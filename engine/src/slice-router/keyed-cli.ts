@@ -1,5 +1,5 @@
 import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
-import { runtimeSettings } from "./router.ts";
+import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
 
 /**
@@ -17,6 +17,9 @@ export function runKeyed(
   const { cwd, route } = context;
   if (command !== "operator-turn" && !keyedCommands.has(command)) return undefined;
   if (runtimeSettings(route.assets, route.env, route).engine !== "ts") return undefined;
+  // An override, or an invalid one, keeps the command and its receipts Python's.
+  const { runtime } = routeCommand(command, route);
+  if (runtime !== "native" && runtime !== "node") return undefined;
   const flag = "--idempotency-key";
   const index = argv.findIndex((arg) => arg === flag || arg.startsWith(flag + "="));
   const separate = argv[index] === flag;

@@ -27,6 +27,8 @@ const INTERRUPTED =
   "inspect the interrupted mutation and its receipt before retrying with a fresh key";
 const CONFLICT =
   "reuse the original command and arguments for this key or pass a new --idempotency-key";
+const UNREAD =
+  "restore access to the idempotency receipts directory and check the mutation state before retrying";
 const refused = (message: string): Outcome => ({ code: -32000, message });
 
 const flock = "/usr/bin/flock";
@@ -91,9 +93,11 @@ function publish(path: string, text: string) {
     throw error;
   }
 }
+/** A receipt only Python reads: it follows links and accepts the NaN and Infinity constants. */
+class PythonReceipt extends Error {}
 function read(path: string): Receipt | undefined {
-  if (fs.lstatSync(path, { throwIfNoEntry: false })?.isFile() === false)
-    throw Error("invalid receipt file");
+  const info = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (info && !info.isFile() && !info.isDirectory()) throw new PythonReceipt();
   let bytes: Buffer;
   try {
     bytes = fs.readFileSync(path);
@@ -101,8 +105,10 @@ function read(path: string): Receipt | undefined {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+  const text = decoder.decode(bytes);
+  if (text.includes("NaN") || text.includes("Infinity")) throw new PythonReceipt();
   const data: unknown = JSON.parse(
-    decoder.decode(bytes),
+    text,
     (_key: string, value: unknown, ctx: { source?: string }) => {
       if (typeof value === "number" && String(value) !== ctx.source && ctx.source !== "-0")
         return null;
@@ -179,9 +185,11 @@ export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invo
       try {
         existing = read(path);
       } catch (error) {
-        const kind = error instanceof SyntaxError || error instanceof TypeError;
+        if (error instanceof PythonReceipt) return undefined;
+        const unparsed = error instanceof SyntaxError || error instanceof TypeError;
+        if (!unparsed && error instanceof Error && "errno" in error) return refused(UNREAD);
         return refused(
-          `inspect the ${kind ? "unreadable" : "invalid"} idempotency receipt before retrying the mutation`,
+          `inspect the ${unparsed ? "unreadable" : "invalid"} idempotency receipt before retrying the mutation`,
         );
       }
       if (existing && (existing.result === undefined || fs.statSync(path).mtimeMs > expiry)) {

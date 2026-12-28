@@ -26,6 +26,14 @@ function sync(path: string, directory = false): void {
 
 const absent = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === "ENOENT";
 
+/** `os.path.realpath` of a path whose last parts may be missing. */
+export function physical(path: string): string {
+  if (fs.lstatSync(path, { throwIfNoEntry: false }) !== undefined)
+    return fs.realpathSync.native(path);
+  const parent = dirname(path);
+  return parent === path ? path : join(physical(parent), path.slice(parent.length));
+}
+
 const segments = (path: string): string[] =>
   fs
     .readdirSync(dirname(path))
@@ -110,8 +118,7 @@ export function syncReceipt(
     const known = [ledger, ledger + ".usage.jsonl", ledger + ".order"];
     if (
       streams.length > 0 &&
-      (fs.realpathSync.native(dirname(ledger)) !== dirname(ledger) ||
-        streams.some((path) => !known.includes(path)))
+      (physical(ledger) !== ledger || streams.some((path) => !known.includes(path)))
     )
       throw Error("recorded ledger path changed");
     const folders = new Set<string>();

@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
 import { assetsPath } from "./core/assets.ts";
-import { durability } from "./idempotency-durable.ts";
+import { durability, physical } from "./idempotency-durable.ts";
 import { encode, fileFlock } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
@@ -68,12 +68,6 @@ function capture(
   } finally {
     resetWrite();
   }
-}
-function physical(path: string): string {
-  if (fs.lstatSync(path, { throwIfNoEntry: false }) !== undefined)
-    return fs.realpathSync.native(path);
-  const parent = dirname(path);
-  return parent === path ? path : join(physical(parent), path.slice(parent.length));
 }
 function unsafePath(path: unknown) {
   return (
@@ -164,7 +158,7 @@ export function keyedMutation(
       root,
       key,
       Number(days),
-      { ledger, fingerprint },
+      { fingerprint, ledger },
       () => capture(command, parsed, { ...caller, env }, ledger, cli ?? runSliceC),
       durable ? caller : undefined,
     );

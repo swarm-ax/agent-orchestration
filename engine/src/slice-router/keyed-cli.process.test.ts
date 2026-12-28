@@ -3,11 +3,15 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   appendFileSync,
+  chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readlinkSync,
   renameSync,
+  rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -107,6 +111,17 @@ for (const { args, count } of forms)
       assert.equal(count(), 1);
     });
 
+void test("both engines write the same receipt bytes", () => {
+  const texts = isPython.map((python) => {
+    cpSync(new URL("./host-shape/home/", import.meta.url), home, { recursive: true });
+    undispatch();
+    rmSync(root, { recursive: true, force: true });
+    assert.equal(call(python, keyed(edit)).status, 0);
+    return read(receipt());
+  });
+  assert.equal(texts[0], texts[1]);
+});
+
 void test("the CLI and the RPC worker share one receipt", () => {
   const first = call(false, keyed(friction));
   assert.deepEqual(result(rpc(false, frame(log()))), first);
@@ -153,6 +168,80 @@ for (const [label, { text, says, extra, key: k = key }] of Object.entries(RECEIP
     assert.deepEqual(call(false, keyed(friction, k), extra), oracle);
     assert.deepEqual(host(), before);
     assert.equal(effects(), 1);
+  });
+
+const RESTORE =
+  "action: restore access to the idempotency receipts directory and check the mutation state before retrying\n";
+const UNREAD: Record<string, () => void> = {
+  "a receipt without read permission": () => chmodSync(receipt(), 0),
+  "a directory in the receipt's place": () => {
+    unlinkSync(receipt());
+    mkdirSync(receipt());
+  },
+};
+for (const [label, damage] of Object.entries(UNREAD))
+  void test(
+    `${label}: both engines ask to restore access`,
+    { skip: process.getuid?.() === 0 },
+    () => {
+      call(true, keyed(friction));
+      damage();
+      const oracle = call(true, keyed(friction));
+      assert.deepEqual(oracle, { status: 1, stdout: RESTORE, stderr: "" });
+      assert.deepEqual(call(false, keyed(friction)), oracle);
+      assert.equal(effects(), 1);
+      if (label.includes("permission")) chmodSync(receipt(), 0o600);
+    },
+  );
+
+const PYTHONS: Record<string, () => void> = {
+  "a receipt behind a link": () => {
+    renameSync(receipt(), join(home, "moved.json"));
+    symlinkSync(join(home, "moved.json"), receipt());
+  },
+  "a dangling receipt link": () => {
+    unlinkSync(receipt());
+    symlinkSync(join(home, "gone.json"), receipt());
+  },
+  // Python's reader accepts these constants, and JSON.parse does not.
+  "a receipt with NaN": () =>
+    writeFileSync(receipt(), read(receipt()).replace("{", '{"extra": NaN, ')),
+  "a receipt whose fingerprint is NaN": () => writeFileSync(receipt(), '{"fingerprint":NaN}'),
+};
+for (const [label, damage] of Object.entries(PYTHONS))
+  void test(`${label} is Python's, with nothing printed or written`, () => {
+    call(true, keyed(friction));
+    damage();
+    const before = host();
+    assert.deepEqual(call(false, keyed(friction)), { status: DEFERRED, stdout: "", stderr: "" });
+    assert.deepEqual(host(), before);
+  });
+
+const pin = (command: string, value = "python") =>
+  writeFileSync(
+    assets,
+    read(assets).replace(
+      "preferences:",
+      `preferences:\n  runtime:\n    slice_overrides: {${command}: ${value}}`,
+    ),
+  );
+const acquire = ["operator-turn", "acquire", "--resource", "r", "--owner", "o", "--operation", "x"];
+for (const [args, value] of [
+  [friction, "python"],
+  [edit, "python"],
+  [acquire, "python"],
+  [friction, "typo"],
+] as const)
+  void test(`an override of ${args[0]} to ${value} leaves keyed calls to Python`, () => {
+    pin(args[0] ?? "", value);
+    const before = host();
+    assert.equal(call(false, keyed(args)).status, DEFERRED);
+    assert.equal(existsSync(root), false);
+    assert.deepEqual(host(), before);
+    call(true, keyed(args));
+    assert.equal(call(false, keyed(args)).status, DEFERRED, "a stored result");
+    const other = args.map((arg) => (arg === "one line" || arg === "x" ? "otra" : arg));
+    assert.equal(call(false, keyed(other)).status, DEFERRED, "a conflict");
   });
 
 function start(python: boolean, args: readonly string[], extra: Extra = {}) {
@@ -274,6 +363,15 @@ const LOST: Record<string, () => void> = {
     writeFileSync(receipt(), read(receipt()).replace('"transient": false', '"transient": 0')),
   "a foreign stream": () =>
     writeFileSync(receipt(), read(receipt()).replace('"streams": []', '"streams": ["/x"]')),
+  // Only the usage stream is synced, so nothing else opens the linked ledger.
+  "a ledger behind a link": () => {
+    renameSync(ledger, join(home, "moved.jsonl"));
+    symlinkSync(join(home, "moved.jsonl"), ledger);
+    const usage = `${ledger}.usage.jsonl`;
+    writeFileSync(usage, "");
+    const text = read(receipt()).replace('"streams": []', `"streams": [${JSON.stringify(usage)}]`);
+    writeFileSync(receipt(), text);
+  },
   "a rotated ledger": () => {
     renameSync(ledger, `${ledger}.archive-0000000000000002`);
     const text = read(receipt()).replace('"streams": []', `"streams": [${JSON.stringify(ledger)}]`);
