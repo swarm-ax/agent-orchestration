@@ -1,43 +1,11 @@
-"""Load the knob contract and inspect the legacy Python consumers."""
+"""Read the knob contract and validate optional Python source syntax trees."""
 
 import ast
 import json
-import os
 from pathlib import Path
-
-from .repo_common import ORCH_SCRIPTS, sh
-
 
 KNOB_CONTRACT = "engine/contracts/knobs-v1.json"
 REGISTRIES = ("PREFERENCE_KEYS", "POLICY_KEYS")
-
-
-def python_paths(directory):
-    """Enumerate Python files without treating a failed scan as an empty tree."""
-    def fail(error):
-        raise error
-
-    return sorted(Path(folder, name) for folder, dirs, files in os.walk(directory, onerror=fail)
-                  for name in dirs + files if name.endswith(".py"))
-
-
-def skill_python_paths(root):
-    paths = python_paths(Path(root, ORCH_SCRIPTS))
-    status, output = sh(["git", "ls-files", "--cached", "-z", "--", ORCH_SCRIPTS], root, timeout=10)
-    if os.path.lexists(Path(root, ".git")):
-        if status:
-            raise OSError(f"cannot verify the Git index for Python skill sources: {output.strip()}")
-        if not output:
-            index_status, index_path = sh(["git", "rev-parse", "--git-path", "index"], root, timeout=10)
-            if index_status or not Path(root, index_path.rstrip("\n")).is_file():
-                raise OSError("cannot verify tracked Python skill sources without a readable Git index; "
-                              "restore the index or use an intact checkout")
-    if status == 0:
-        found = {path.relative_to(root).as_posix() for path in paths}
-        missing = sorted({rel for rel in output.split("\0") if rel.endswith(".py")} - found)
-        if missing:
-            raise FileNotFoundError(f"missing tracked Python skill sources: {', '.join(missing)}")
-    return paths
 
 
 def _valid_keys(keys):
@@ -45,7 +13,7 @@ def _valid_keys(keys):
             and all(isinstance(key, str) and key.strip() for key in keys) and len(keys) == len(set(keys)))
 
 
-def load_registries(root, sources):
+def load_registries(root):
     contract = json.loads(Path(root, KNOB_CONTRACT).read_text(encoding="utf-8"))
     if not isinstance(contract, dict) or contract.keys() != set(REGISTRIES):
         raise ValueError(f"{KNOB_CONTRACT} must contain {', '.join(REGISTRIES)}")
@@ -53,15 +21,18 @@ def load_registries(root, sources):
         keys = contract[name]
         if not _valid_keys(keys):
             raise ValueError(f"{KNOB_CONTRACT}: {name} must list unique non-empty strings")
-        frozen = contract[name] = set(keys)
-        if sources:
-            live = knob_registry(sources, ORCH_SCRIPTS, name)
-            if live != frozen:
-                raise ValueError(
-                    f"{KNOB_CONTRACT}: {name} differs from the Python registry "
-                    f"(missing: {sorted(live - frozen)}, extra: {sorted(frozen - live)})"
-                )
+        contract[name] = set(keys)
     return contract["PREFERENCE_KEYS"], contract["POLICY_KEYS"]
+
+
+def check_registry_parity(sources, scripts, preferences, policies):
+    for name, frozen in zip(REGISTRIES, (preferences, policies)):
+        live = knob_registry(sources, scripts, name)
+        if live != frozen:
+            raise ValueError(
+                f"{KNOB_CONTRACT}: {name} differs from the Python registry "
+                f"(missing: {sorted(live - frozen)}, extra: {sorted(frozen - live)})"
+            )
 
 
 def module_assignments(statements, nested=False):

@@ -403,7 +403,9 @@ def engine_preference_reads(root):
 
 def check_knobs(root, report, sources):
     try:
-        preferences, policies = knobs.load_registries(root, sources)
+        preferences, policies = knobs.load_registries(root)
+        if sources:
+            knobs.check_registry_parity(sources, ORCH_SCRIPTS, preferences, policies)
         namespaces = {key.rsplit(".", i)[0] for key in preferences for i in range(1, key.count(".") + 1)}
         examples = preference_examples(read_text(root, SKILL_PATH + "assets/assets.example.yaml"), namespaces)
         reference = read_text(root, SKILL_PATH + "references/repo-policy.md")
