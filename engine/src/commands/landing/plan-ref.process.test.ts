@@ -63,11 +63,10 @@ function fixture(t: TestContext) {
     appendRow(ledger, { ...row, event: "implementation", model: "gpt-5.4", role: "implementer" });
     appendRow(ledger, cleanRow(plan, base, head, "review-plan"));
   }
-  const args = (ref: string, source: readonly string[]) => [
-    ...["land-check", "--ref", target, "--target", target, "--repo", repo, "--risk", "low"],
-    ...["--ledger", ledger, "--assets", assets, "--write-receipt", receipt],
-    ...[...source, `--plan-ref=${ref}`],
-  ];
+  const options = `--ref ${target} --target ${target} --repo ${repo} --risk low`.split(" ");
+  const paths = ["--ledger", ledger, "--assets", assets, "--write-receipt", receipt];
+  const args = (ref: string, source: readonly string[]) =>
+    ["land-check"].concat(options, paths, source, `--plan-ref=${ref}`);
   const run = (mode: "ts" | "python", argv: readonly string[]) => {
     reset();
     const before = files();
@@ -76,7 +75,7 @@ function fixture(t: TestContext) {
       encoding: "utf8",
       input: "",
       timeout: 60_000,
-      env: { ...env, AO_ENGINE: mode, PATH: `${bin}:${env["PATH"] ?? ""}` },
+      env: { ...env, AO_ENGINE: mode, PATH: `${bin}:${fx.env["PATH"] ?? ""}` },
     });
     return {
       before,
