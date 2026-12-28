@@ -125,6 +125,10 @@ const held: Record<string, { row: Row; assets?: string }> = {
     row: { ...foreign, ref_identity: { ...identity("zzz"), external: "unverified" } },
   },
   "an alias of another name": { row: { ...foreign, repo: "Canon" }, assets: ALIAS_CANON },
+  "an aliased old name in another case": {
+    row: { ...foreign, repo: "WIDGET" },
+    assets: ALIAS_CANON,
+  },
 };
 for (const [name, { row, assets = "" }] of Object.entries(held)) {
   for (const [mode, args] of Object.entries(modes)) {

@@ -2,7 +2,7 @@
 // judges projects by identity projection, and commits shared with the checkout make it hold; only a
 // bare local label with no such evidence is admitted here. Every other shape stays Python's.
 import { pythonRegex } from "../../parity/regex.ts";
-import { aliasRepo, repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
+import { repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
 
 interface Fields {
   get(key: string): unknown;
@@ -50,7 +50,13 @@ export function isolatedProject(row: Fields, label: string): string | undefined 
 /** Whether `other`, as `isolatedProject` read it, can be neither `repo` nor another name for it. */
 export function disjointFrom(other: string | undefined, repo: string, aliases: Aliases): boolean {
   if (other === undefined) return false;
-  const name = (value: string) => repoKey(aliasRepo(value, aliases) ?? value).toLowerCase();
+  // Case is ignored on both sides of an alias, so a differently cased old name is not disjoint.
+  const folded = new Map<string, string>();
+  for (const [old, target] of aliases) folded.set(old.toLowerCase(), target.toLowerCase());
+  const name = (value: string) => {
+    const key = repoKey(value).toLowerCase();
+    return folded.get(key) ?? key;
+  };
   return name(other) !== name(repo);
 }
 
