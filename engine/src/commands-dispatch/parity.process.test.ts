@@ -265,7 +265,7 @@ const cases: Case[] = [
     { defers: true },
   ),
   launch("empty execution flag without a spec", ["--out", ""], { defers: true }),
-  launch("spec alone", ["task.launch.yaml"], { defers: true }),
+  launch("spec alone", ["task.launch.yaml"]),
   launch(
     "print-brief with empty execution flags",
     ["task.launch.yaml", "--print-brief", "--out", ""],
@@ -311,21 +311,17 @@ const cases: Case[] = [
   launch("missing available value", ["task.launch.yaml", "--available"], { defers: true }),
   launch("invalid available", ["task.launch.yaml", "--available", "bad"], { defers: true }),
   launch("directory spec", ["task.launch.yaml", "--phase", "prepare"], {
-    defers: true,
     files: { "task.launch.yaml/child": "" },
   }),
   launch("symlink spec", ["task.launch.yaml", "--phase", "prepare"], {
-    defers: true,
     links: { "task.launch.yaml": "missing" },
   }),
-  launch("unicode spec", ["tâsk.launch.yaml", "--phase", "prepare"], { defers: true }),
-  launch("nested spec", ["folder/task.launch.yaml", "--phase", "prepare"], { defers: true }),
+  launch("unicode spec", ["tâsk.launch.yaml", "--phase", "prepare"]),
+  launch("nested spec", ["folder/task.launch.yaml", "--phase", "prepare"]),
   launch("existing spec", ["task.launch.yaml", "--phase", "prepare"], {
-    defers: true,
     files: { "task.launch.yaml": "role: implementer" },
   }),
   launch("stale payload", ["task.launch.yaml", "--phase", "prepare"], {
-    defers: true,
     files: { "task.payload.json": "{}" },
   }),
   launch("local catalog", ["task.launch.yaml", "--phase", "prepare"], {
