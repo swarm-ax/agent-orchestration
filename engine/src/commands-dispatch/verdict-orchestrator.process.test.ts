@@ -12,6 +12,25 @@ const selection = receipt({
   ref_identity: identity,
 });
 const ledger = lines(selection);
+const mark = [{ reader: "dispatch", current: "same", shadow: "unresolved" }];
+const elsewhere = [
+  "dispatch-check",
+  "select",
+  "select-receipt",
+  "review-round",
+  "review-cap",
+  "escalate",
+  "friction",
+  "merge-review-chain",
+].map((event, index) => ({
+  event,
+  ts: "2026-03-02T11:30:00+00:00",
+  repo: "r",
+  ref: "topic-a",
+  run_id: `shadowed-${String(index)}`,
+  round: 1,
+  ref_shadow: mark,
+}));
 
 await runCases([
   {
@@ -113,6 +132,25 @@ await runCases([
     name: "exact shorthand orchestrator defers a bound replay",
     ledger,
     before: flags({ "--ref": ref }),
+    args: flags({ "--ref": ref }),
+    defers: true,
+  },
+  {
+    name: "exact shorthand orchestrator reads past shadowed rows of other items",
+    ledger: lines(selection, ...elsewhere),
+    args: flags({ "--ref": ref }),
+    strictState: true,
+    oracleOnlyCache: "identity",
+  },
+  {
+    name: "exact shorthand orchestrator defers a damaged shadow mark",
+    ledger: lines(selection, { ...elsewhere[0], ref_shadow: "unresolved" }),
+    args: flags({ "--ref": ref }),
+    defers: true,
+  },
+  {
+    name: "exact shorthand orchestrator defers a shadowed row naming the item",
+    ledger: lines(selection, { ...elsewhere[0], ref }),
     args: flags({ "--ref": ref }),
     defers: true,
   },
