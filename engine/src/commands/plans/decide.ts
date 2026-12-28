@@ -111,7 +111,7 @@ function isValidRejectedDecisions(raw: string): boolean {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return false;
+    deferNow("malformed JSON in Rejected decisions cell needs Python");
   }
   return Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string");
 }
