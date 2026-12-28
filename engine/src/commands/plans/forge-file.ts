@@ -2,22 +2,22 @@
 // lock. Python writers still take `flock` on `<cache>.lock`, so every writer of this file has to
 // move to the engine in one release.
 import { readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
 
-import { writeAtomic } from "../commands/board/snapshot.ts";
-import { JsonDecodeError } from "../commands/landing/forge/errors.ts";
-import { pyDumps } from "../commands/landing/forge/executable.ts";
-import { isDict, pyJsonLoads } from "../commands/landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import { holdingLockDb } from "../commands/shared/lock-db.ts";
-import { deferNow } from "../commands/shared/result.ts";
-import { realPathOf } from "../commands/shared/sandbox.ts";
+import { strictUtf8 } from "../../backlog/source-json.ts";
+import { writeAtomic } from "../board/snapshot.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { pyDumps } from "../landing/forge/executable.ts";
+import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
+import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { holdingLockDb } from "../shared/lock-db.ts";
+import { deferNow } from "../shared/result.ts";
+import { forgeCachePath, isAbsent } from "../shared/sandbox.ts";
 import { EMPTY, type ForgeContext } from "./forge-gh.ts";
 
 export function cachePath(ctx: ForgeContext): string {
   if (ctx.assetsPath.split("/").includes(".."))
     return deferNow("Python resolves `..` in the assets path after links");
-  return join(dirname(realPathOf(resolve(ctx.cwd, ctx.assetsPath))), ".forge-states.json");
+  return forgeCachePath(ctx.cwd, ctx.assetsPath);
 }
 
 /** An absent file is an empty cache; one Python would discard or block on defers. */
@@ -25,9 +25,10 @@ export function readCache(path: string): PyObject {
   let text: string;
   try {
     if (!statSync(path).isFile()) return deferNow("forge cache is not a regular file");
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
+    text = strictUtf8(readFileSync(path));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return EMPTY;
+    // ENOENT with something at the path is a dangling link, which is not an empty cache.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && isAbsent(path)) return EMPTY;
     if (error instanceof Error && "code" in error) return deferNow("forge cache is unreadable");
     throw error;
   }
@@ -41,13 +42,16 @@ export function readCache(path: string): PyObject {
   return isDict(cache) ? cache : deferNow("forge cache is not a JSON object");
 }
 
-/** Read, change and replace the cache under its SQLite lock; `change` returns nothing to skip. */
+/** Change and replace the cache under its SQLite lock; `change` returns nothing to skip. `read`
+ * runs before the lock too, so a cache it rejects leaves no lock file behind. */
 export function updateCache(
   path: string,
+  read: () => PyObject,
   change: (latest: PyObject) => PyObject | undefined,
 ): void {
+  read();
   holdingLockDb(`${path}.lock.sqlite`, () => {
-    const next = change(readCache(path));
+    const next = change(read());
     if (next !== undefined && !writeAtomic(path, `${pyDumps(next)}\n`))
       deferNow("forge cache is not writable");
   });

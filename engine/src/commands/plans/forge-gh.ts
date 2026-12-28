@@ -1,15 +1,15 @@
 // The forge reads behind `.forge-states.json`: `_github_graphql` and `_github_states`
 // (orch_item_refs.py). `gh` runs as an argv array, never through a shell.
-import { issueFields } from "../backlog/config.ts";
-import { UnsupportedBacklog } from "../backlog/identity.ts";
-import { JsonDecodeError } from "../commands/landing/forge/errors.ts";
-import { probeGh } from "../commands/landing/forge/gh-node.ts";
-import { launchOf, type GhContext } from "../commands/landing/forge/gh.ts";
-import { isDict, isList, pyJsonLoads } from "../commands/landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import { pyTruthy } from "../commands/landing/forge/py-value.ts";
-import { deferNow } from "../commands/shared/result.ts";
-import type { Exec } from "../core/git-exec.ts";
+import { issueFields } from "../../backlog/config.ts";
+import { UnsupportedBacklog } from "../../backlog/identity.ts";
+import type { Exec } from "../../core/git-exec.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { probeGh } from "../landing/forge/gh-node.ts";
+import { launchOf, type GhContext } from "../landing/forge/gh.ts";
+import { isDict, isList, pyJsonLoads } from "../landing/forge/py-json.ts";
+import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { pyTruthy } from "../landing/forge/py-value.ts";
+import { deferNow } from "../shared/result.ts";
 
 export interface ForgeContext {
   cwd: string;
@@ -71,7 +71,7 @@ function runGh(
 
 /** `_github_graphql`: the repository's nodes, or nothing when the forge does not answer. A
  * `combined` query keeps its open issues when only its closed-issue search failed. */
-export function graphql(
+function graphql(
   ctx: ForgeContext,
   options: ForgeOptions,
   repo: string,
@@ -99,7 +99,7 @@ export function graphql(
   return nodes;
 }
 
-export const priorityFields = (body: string): PyObject => {
+const priorityFields = (body: string): PyObject => {
   try {
     return issueFields(body);
   } catch (error) {

@@ -22,7 +22,7 @@
     "src/backlog/promotion.ts!",
     "src/backlog/forge-cache.ts!",
     "src/backlog/ledger-source.ts!",
-    "src/plans/forge-cache.ts!",
+    "src/commands/plans/forge-cache.ts!",
     "src/index-store/fixture.ts",
     "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",

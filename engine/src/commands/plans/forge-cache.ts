@@ -1,10 +1,10 @@
 // `_forge_states` over the shared forge cache (orch_item_refs.py). Whatever Python might decide
 // differently defers before the lock and the write.
-import { UnsupportedBacklog } from "../backlog/identity.ts";
-import { backlogMicros } from "../backlog/timestamp.ts";
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import { sameItem } from "../commands/landing/forge/py-value.ts";
-import { deferNow } from "../commands/shared/result.ts";
+import { UnsupportedBacklog } from "../../backlog/identity.ts";
+import { backlogMicros } from "../../backlog/timestamp.ts";
+import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { sameItem } from "../landing/forge/py-value.ts";
+import { deferNow } from "../shared/result.ts";
 import { cachePath, readCache, updateCache } from "./forge-file.ts";
 import {
   EMPTY,
@@ -33,6 +33,13 @@ export function stampOf(entry: PyJson | undefined): number | null {
     if (error instanceof UnsupportedBacklog) return deferNow(error.message);
     throw error;
   }
+}
+
+/** The cache, once every entry of `repos` has a date Python and the engine read alike. */
+export function admitCache(path: string, repos: Iterable<string>): PyObject {
+  const cache = readCache(path);
+  for (const repo of repos) map(cache.get(repo)).forEach((entry) => void stampOf(entry));
+  return cache;
 }
 
 /** `_forge_lookup`: fresh entries answer from the cache; the rest are read in batches. */
@@ -70,10 +77,10 @@ function lookup(
     }
     if (stored.size > 0 || next.size > 0) updated.set(repo, merged(stored, next));
     else updated.delete(repo);
-    for (const [n, entry] of next) {
+    next.forEach((entry, n) => {
       const state = cacheState(map(entry).get("state"));
       if (state !== undefined) states.set(`${repo}#${Number(n)}`, state);
-    }
+    });
   }
   return { states, updated };
 }
@@ -95,17 +102,17 @@ function mergeCache(
     const entries = map(updated.get(repo));
     const old = map(before.get(repo));
     const current = merged(map(latest.get(repo)));
-    let changed = false;
-    for (const [n, entry] of entries) {
-      if (sameItem(entry, old.get(n))) continue;
+    let changes = 0;
+    entries.forEach((entry, n) => {
+      if (sameItem(entry, old.get(n))) return;
       const stamp = stampOf(entry);
       const seen = stampOf(current.get(n));
-      if (seen !== null && (stamp === null || stamp < seen)) continue;
+      if (seen !== null && (stamp === null || stamp < seen)) return;
       current.set(n, entry);
-      changed = true;
-    }
-    if (changed || (!latest.has(repo) && entries.size > 0))
-      result.set(repo, changed ? current : merged(entries));
+      changes++;
+    });
+    if (changes > 0 || (!latest.has(repo) && entries.size > 0))
+      result.set(repo, changes > 0 ? current : merged(entries));
   }
   return result;
 }
@@ -124,12 +131,16 @@ export function forgeStates(
     return deferNow("the forge observer cache needs Python");
   const path = cachePath(ctx);
   // Writers replace the file by rename, so this read needs no lock.
-  const before = readCache(path);
+  const before = admitCache(path, wanted.keys());
   const { states, updated } = lookup(ctx, options, wanted, before, now);
   if (!sameItem(updated, before))
-    updateCache(path, (latest) => {
-      const next = mergeCache(latest, before, updated, wanted.keys());
-      return sameItem(next, latest) ? undefined : next;
-    });
+    updateCache(
+      path,
+      () => admitCache(path, wanted.keys()),
+      (latest) => {
+        const next = mergeCache(latest, before, updated, wanted.keys());
+        return sameItem(next, latest) ? undefined : next;
+      },
+    );
   return states;
 }

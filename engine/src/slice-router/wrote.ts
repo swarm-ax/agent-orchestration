@@ -39,6 +39,20 @@ export function markWrite(path = ""): void {
   if (path !== "") target = path;
 }
 
+/** `markWrite` for an atomic `syscall`: one that throws changed nothing, so the mark is undone. */
+export function markAtomicWrite(path: string, syscall: () => void): void {
+  const priorWrote = wrote;
+  const priorTarget = target;
+  markWrite(path);
+  try {
+    syscall();
+  } catch (error) {
+    wrote = priorWrote;
+    target = priorTarget;
+    throw error;
+  }
+}
+
 /** The last named domain write in this guard, after its reservation succeeded. */
 export function writeTarget(): string | undefined {
   return target === "" ? undefined : target;

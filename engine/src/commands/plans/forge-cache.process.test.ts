@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import test from "node:test";
 
-import type { Exec } from "../core/git-exec.ts";
-import { pythonRegex } from "../parity/regex.ts";
+import type { Exec } from "../../core/git-exec.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { forgeStates } from "./forge-cache.ts";
+import { updateCache } from "./forge-file.ts";
 import {
   FRESH,
   LATER,
@@ -71,4 +81,47 @@ void test("a lock path that is no file defers without writing", (t) => {
     pythonRegex("lock"),
   );
   assert.equal(existsSync(path), false);
+});
+
+const open: Exec = () => reply({ data: { repository: { r1: { issueState: "OPEN" } } } });
+const one = new Map([["o/r", new Set([1])]]);
+
+void test("an entry only the merge would date defers before the lock", (t) => {
+  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28"}}}';
+  const { ctx, path, read } = sandbox(t, none, cache);
+  assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("timestamp"));
+  assert.equal(read(), cache);
+  assert.equal(existsSync(path + ".lock.sqlite"), false);
+});
+
+void test("a cache broken during the fetch defers before the lock", (t) => {
+  let path = "";
+  const box = sandbox(t, (request) => {
+    writeFileSync(path, "[]");
+    return open(request);
+  });
+  path = box.path;
+  assert.throws(() => forgeStates(box.ctx, one, OPTIONS, NOW), pythonRegex("JSON object"));
+  assert.equal(box.read(), "[]");
+  assert.equal(existsSync(path + ".lock.sqlite"), false);
+});
+
+void test("a dangling cache link is unreadable, not absent", (t) => {
+  const { ctx, path } = sandbox(t, none);
+  symlinkSync(path + ".gone", path);
+  assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("unreadable"));
+  assert.equal(lstatSync(path).isSymbolicLink(), true);
+  assert.equal(existsSync(path + ".lock.sqlite"), false);
+});
+
+void test("a failed replacement leaves Python free to run", (t) => {
+  const { path } = sandbox(t, none);
+  resetWrite();
+  const blocked = (): Map<string, null> => {
+    rmSync(path, { force: true });
+    mkdirSync(path);
+    return new Map();
+  };
+  assert.throws(() => updateCache(path, () => new Map(), blocked), pythonRegex("not writable"));
+  assert.equal(writeGuard(["board"]), undefined);
 });

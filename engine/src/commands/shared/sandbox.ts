@@ -13,6 +13,10 @@ export function isAbsent(path: string): boolean {
   }
 }
 
+/** `_forge_cache_path`: the forge cache beside the real assets file. */
+export const forgeCachePath = (cwd: string, assetsPath: string): string =>
+  join(dirname(realPathOf(resolve(cwd, assetsPath))), ".forge-states.json");
+
 /** Assets file, plans directory must be absent, as must the ledger unless its index was admitted. */
 export function requireNoAssetsOrLedger(assets: string, indexed = false): void {
   if (!isAbsent(assets)) deferNow("assets present or unreadable");

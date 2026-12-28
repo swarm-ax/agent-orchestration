@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { markWrite } from "../../slice-router/wrote.ts";
+import { markAtomicWrite } from "../../slice-router/wrote.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathArg, pathFlag } from "./args.ts";
 import { conversation, dump, UNREADABLE, type Json } from "./listing.ts";
@@ -33,8 +33,7 @@ export function writeAtomic(path: string, text: string): boolean {
     for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done);
     closeSync(fd);
     fd = undefined;
-    markWrite(path);
-    renameSync(temp, path);
+    markAtomicWrite(path, () => renameSync(temp, path));
     return true;
   } catch {
     if (fd !== undefined) closeSync(fd);

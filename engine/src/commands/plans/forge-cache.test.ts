@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ExecOutcome, ExecRequest } from "../core/git-exec.ts";
-import { pythonRegex } from "../parity/regex.ts";
+import type { ExecOutcome, ExecRequest } from "../../core/git-exec.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { forgeStates } from "./forge-cache.ts";
 import type { ForgeContext } from "./forge-gh.ts";
 
