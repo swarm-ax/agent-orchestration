@@ -49,7 +49,9 @@ export function runSync(plan: string, rest: readonly string[], env: PlansEnv): C
     if (existsSync(cache)) deferNow("forge state cache present");
     touchCacheLock(cache);
     for (const repo of first.wanted.keys()) {
-      const ids = [...(first.wanted.get(repo) ?? [])];
+      const nums = first.wanted.get(repo);
+      const ids: number[] = [];
+      if (nums !== undefined) for (const n of nums) ids.push(n);
       for (let i = 0; i < ids.length; i += host.forgeBatch) {
         if (githubStates(repo, ids.slice(i, i + host.forgeBatch), env))
           deferNow("forge state returned from gh needs Python cache write");
