@@ -207,12 +207,9 @@ const specs: Spec[] = [
   }),
   ro("history with rows", [["history"]], { home: LEDGER }),
   mut("ledger-check with rows", [["ledger-check"]], { home: LEDGER }),
-  dfr(
-    "digest of a present input",
-    "source present",
-    [["digest", "--from", "codex", "--input", "in.jsonl"]],
-    { work: { "in.jsonl": "{}\n" } },
-  ),
+  ro("digest of a present input", [["digest", "--from", "codex", "--input", "in.jsonl"]], {
+    work: { "in.jsonl": "{}\n" },
+  }),
   ro("handback of a report without status", [["handback", "--ref", "x", "--report", "r.md"]], {
     work: { "r.md": "text\n" },
   }),
