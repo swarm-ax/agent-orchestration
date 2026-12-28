@@ -1,5 +1,6 @@
-// Global provider aliases belong to one quota pool, independent of dispatch spelling.
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
+// Provider aliases belong to one quota pool, independent of dispatch spelling.
+import { detectHarness, scopedProviders } from "../commands/assets/provider-aliases.ts";
+import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { casefold as discoveryKey } from "../plan-catalog/states.ts";
@@ -83,6 +84,21 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
     return pool === undefined ? pair : `${pool}${pair.slice(at)}`;
   };
   return { assets: new Map(assets).set("providers", bare), shared, poolId, rows: rows.map(pooled) };
+}
+
+/** `HarnessAssets` over per-harness `aliases`: the lists the caller's harness sees, which `viewed`
+ * reads as global ones. `named` is `--harness`. Assets without a per-harness map are returned as
+ * they are; a shape Python may reject defers. */
+export function harnessAliases(
+  assets: YamlMap,
+  env: Readonly<Record<string, string | undefined>>,
+  named?: unknown,
+): YamlMap {
+  const pools = assets.get("providers");
+  const mapped = (pool: YamlValue) => pool instanceof Map && pool.get("aliases") instanceof Map;
+  if (!Array.isArray(pools) || !pools.some(mapped)) return assets;
+  const explicit = typeof named === "string" ? strip(named) : "";
+  return scopedProviders(assets, explicit === "" ? detectHarness(env) : explicit);
 }
 
 /** Only readers that use the canonical pool may consume this view. */

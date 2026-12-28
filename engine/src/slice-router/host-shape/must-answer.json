@@ -1285,7 +1285,7 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: provider aliases by harness",
+    "expect": "deferred: scope event",
     "stage": 4
   },
   {
@@ -2150,7 +2150,7 @@
   },
   {
     "args": ["review-round", "--ref", "item-7", "--selection", "sel-fixture-1"],
-    "expect": "deferred: provider aliases by harness",
+    "expect": "deferred: a set receipt TTL may be a float",
     "stage": 4
   },
   {

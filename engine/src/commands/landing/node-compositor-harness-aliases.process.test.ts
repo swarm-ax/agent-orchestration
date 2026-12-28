@@ -12,6 +12,7 @@ import { landCheckCmd } from "./entry-p9b.ts";
 import {
   appendRow,
   cleanRow,
+  git,
   makeAdapter,
   makeRepoFixture,
   runPy,
@@ -71,6 +72,25 @@ function fixture(t: TestContext) {
     join(dir, "adapter.py"),
     `op = req["operation"]\nif op == "read": print(${JSON.stringify(read)})\nelif op == "status": print('{"status":"not admitted"}')\nelif op == "merge": print(json.dumps({"status":"merged","sha":"${head}"}))\nelse: sys.exit(2)`,
   );
+  const fetch = "github.com/org/demo";
+  appendRow(ledger, {
+    event: "implementation",
+    repo: "demo",
+    ref: "github.com-org-demo#7",
+    ref_identity: {
+      version: 1,
+      kind: "pr",
+      authority: "github.com",
+      repo_path: "org/demo",
+      item_id: "7",
+      proof: { fetch },
+    },
+    ref_shadow: { source: "history" },
+    base,
+    head,
+    role: "implementer",
+    ...model,
+  });
   appendRow(ledger, {
     ...cleanRow(TARGET, base, head, "review"),
     ...model,
@@ -79,10 +99,9 @@ function fixture(t: TestContext) {
     role: "reviewer",
     relation: "same-family",
   });
-  const gate = [
-    ...["--ref", TARGET, "--target", TARGET, "--risk", "high", "--repo-dir", fx.repo],
-    ...["--adapter", adapter, "--assets", fx.assets, "--catalog", catalog, "--ledger", ledger],
-  ];
+  const item = ["--ref", TARGET, "--target", TARGET, "--risk", "high", "--repo-dir", fx.repo];
+  const files = ["--assets", fx.assets, "--catalog", catalog, "--ledger", ledger];
+  const gate = item.concat("--adapter", adapter, files);
   return { ...fx, ledger, gate, catalog, seed: readFileSync(ledger) };
 }
 type Fixture = ReturnType<typeof fixture>;
@@ -145,7 +164,8 @@ for (const [name, assets] of INVALID) {
     const state = () =>
       readdirSync(join(fx.dir, "state")).map((n) => [n, readFileSync(join(fx.dir, "state", n))]);
     const before = state();
-    const args = [...fx.gate, "--available", "first:alpha,route:beta"];
+    const receipt = join(fx.dir, "state", "receipt");
+    const args = [...fx.gate, "--available", "first:alpha,route:beta", "--write-receipt", receipt];
     const result = landCheckCmd(args, { cwd: fx.repo, env: { ...fx.env, ...T3 } });
     assert.equal(result.status, "defer", JSON.stringify(result));
     assert.deepEqual(state(), before);
@@ -153,24 +173,28 @@ for (const [name, assets] of INVALID) {
 }
 
 function roundArgs(fx: Fixture): string[] {
-  return [
-    ...["--ref", "item-9", "--result", "clean", "--base", fx.base, "--head", fx.head],
-    ...["--run-id", "r-9", "--implementer", "alpha", "--reviewer", "route:beta@high"],
-    ...["--repo-dir", fx.repo, "--assets", fx.assets, "--catalog", fx.catalog],
-  ];
+  const item = ["--ref", "item-9", "--result", "clean", "--base", fx.base, "--head", fx.head];
+  const who = ["--implementer", "alpha", "--reviewer", "route:beta@high"];
+  const files = ["--repo-dir", fx.repo, "--assets", fx.assets, "--catalog", fx.catalog];
+  return item.concat("--run-id", "r-9", "--evidence", "unit:passed", who, files);
 }
 const rows = (path: string): unknown[] =>
   existsSync(path)
     ? readFileSync(path, "utf8")
         .trim()
         .split("\n")
-        .map((line) => ({ ...(JSON.parse(line) as Record<string, unknown>), ts: null }))
+        .map((line) => ({
+          ...(JSON.parse(line) as Record<string, unknown>),
+          ts: null,
+          idempotency_key: null,
+        }))
     : [];
 
 for (const [name, env, assets] of VALID) {
   void test(`review-round aliases by harness: ${name}`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
+    git(fx.repo, ["remote", "remove", "origin"]);
     const all = { ...fx.env, ...env, AO_NO_DAEMON: "1", XDG_STATE_HOME: join(fx.dir, "xdg") };
     const args = [...roundArgs(fx), "--ledger", fx.ledger];
     const python = spawnSync("python3", [ORCH, "review-round", ...args], {
@@ -178,13 +202,14 @@ for (const [name, env, assets] of VALID) {
       encoding: "utf8",
       env: { ...all, AO_ENGINE: "python" },
     });
+    assert.equal(python.status, 0, python.stdout + python.stderr);
     const expected = rows(fx.ledger);
     writeFileSync(fx.ledger, fx.seed);
     rmSync(join(fx.dir, "xdg"), { recursive: true, force: true });
     const actual = runReviewRoundCommand(args, { cwd: fx.repo, env: all });
-    assert.equal(actual.status, "handled", JSON.stringify(actual));
-    assert.equal(actual.status === "handled" && actual.exitCode, python.status, python.stdout);
-    assert.equal(actual.status === "handled" && actual.stdout, python.stdout);
+    assert.ok(actual.status === "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, python.status, python.stdout);
+    assert.equal(actual.stdout, python.stdout);
     assert.deepEqual(rows(fx.ledger), expected);
   });
 }
