@@ -70,6 +70,7 @@ type Setup = {
   /** `false` leaves out the writers' lock, which Python's audit would create. */
   lock?: false;
   after?: (home: string) => void;
+  stdoutIncludes?: string;
 };
 const ledger = (body: string | Buffer, more: Setup["home"] = {}): Setup => ({
   home: { "ledger.jsonl": body, ...more },
@@ -90,6 +91,25 @@ const handled: [string, string[], Setup][] = [
   ["absent ledger", [], { home: {} }],
   ["gaps", NOW, ledger(GAPS)],
   ["every gap", [...NOW, "--full"], ledger(GAPS)],
+  ["repo", ["--repo", "app"], ledger(CLEAN)],
+  ["repo alias", ["--repo", "old-app"], ledger(CLEAN, prefs("repo_aliases: {old-app: app}"))],
+  [
+    "repo filters other repo gaps and receipts",
+    ["--repo", "app", ...NOW],
+    ledger(
+      select("PR-1", { repo: "app" }) +
+        complete("PR-1", { repo: "app" }) +
+        select("PR-2", { repo: "other" }) +
+        select("PR-3", { repo: "wt-x" }) +
+        select("PR-4", { repo: "wt-app" }),
+      prefs("repo_aliases: {wt-app: app}"),
+    ),
+  ],
+  [
+    "repo skips unreadable thread snapshot",
+    ["--repo", "app", ...NOW],
+    ledger(CLEAN, { "plans/p.threads.json": "{not json" }),
+  ],
   ["gaps with the wall clock", [], ledger(GAPS)],
   ["a daily drop", NOW, ledger(daily(40, 3))],
   ["a daily drop below the baseline", NOW, ledger(daily(19, 0))],
@@ -143,11 +163,17 @@ const handled: [string, string[], Setup][] = [
 const deferred: [string, string[], Setup][] = [
   ["repair", ["--repair"], ledger(CLEAN)],
   ["migrate", ["--migrate"], ledger(CLEAN)],
-  ["repo", ["--repo", "app"], ledger(CLEAN)],
   ["repo-dir", ["--repo-dir", "."], ledger(CLEAN)],
   ["ledger", ["--ledger", "l.jsonl"], ledger(CLEAN)],
   ["naive now", ["--now", "2026-01-02T12:00:00"], ledger(CLEAN)],
-  ["no lock yet", [], { ...ledger(CLEAN), lock: false }],
+  ["repo path needs Python", ["--repo", "org/app"], ledger(CLEAN)],
+  ["repo path without ledger defers", ["--repo", "org/app"], { home: {}, lock: false }],
+  ["repo without ledger defers", ["--repo", "orchard"], { home: {}, lock: false }],
+  [
+    "no lock yet with torn line defers without writing",
+    [],
+    { ...ledger('{"event":'), lock: false },
+  ],
   ["a lock others may read", [], { ...ledger(CLEAN), after: (home) => chmodLock(home, 0o644) }],
   ["a lock its group may read", [], { ...ledger(CLEAN), after: (home) => chmodLock(home, 0o640) }],
   [
@@ -191,6 +217,11 @@ const deferred: [string, string[], Setup][] = [
     { ...ledger(CLEAN), after: (home) => writeFileSync(`${lockOf(home)}-wal`, "") },
   ],
   ["due to rotate", [], ledger(CLEAN, prefs("rotate_bytes: 10"))],
+  [
+    "due to rotate without lock yet leaves no lock",
+    [],
+    { ...ledger(CLEAN, prefs("rotate_bytes: 10")), lock: false },
+  ],
   ["split layout", [], ledger(CLEAN, prefs("layout: split"))],
   ["ordered", [], ledger(CLEAN, { "ledger.jsonl.order": "M" })],
   ["usage stream", [], ledger(CLEAN, { "ledger.jsonl.usage.jsonl": "" })],
@@ -272,8 +303,14 @@ function check(args: string[], setup: Setup, answers: boolean, refused = false):
     const before = tree(box);
     const stamps = times(box);
     const actual = runLedgerCommand("ledger-check", args, { cwd: work, assetsPath, env });
-    assert.deepEqual(tree(box), before, "the port must never write");
-    assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
+    if (setup.lock !== false || !answers) {
+      assert.deepEqual(tree(box), before, "the port must never write");
+      assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
+    } else {
+      const lock = lockOf(home);
+      const lockEntry = `${lock}: ${readFileSync(lock, "base64")}`;
+      assert.deepEqual(tree(box), [...before, lockEntry].sort());
+    }
     assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
     if (!answers && !refused) return;
     const python = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", ...args], {
@@ -286,16 +323,34 @@ function check(args: string[], setup: Setup, answers: boolean, refused = false):
       assert.ok(python.stdout.includes("restore ledger access"), python.stdout);
     }
     if (actual.status !== "handled") return;
+    if (setup.stdoutIncludes !== undefined)
+      assert.ok(actual.stdout.includes(setup.stdoutIncludes), actual.stdout);
     assert.deepEqual(
       [actual.exitCode, actual.stdout, actual.stderr],
       [python.status, python.stdout, python.stderr],
     );
-    assert.deepEqual(tree(box), before, "the oracle must not write for a handled case");
+    if (setup.lock !== false)
+      assert.deepEqual(tree(box), before, "the oracle must not write for a handled case");
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
 }
 
+await test("ledger-check answers without a lock yet and creates only the lock db", () => {
+  check([], { ...ledger(CLEAN), lock: false }, true);
+});
+for (const args of [[], ["--repo", "orchard"]]) {
+  await test(`${["ledger-check", ...args].join(" ")} reports an invalid snapshot schema`, () => {
+    check(
+      [...args, ...NOW],
+      {
+        ...ledger(CLEAN, { "plans/p.threads.json": '{"repo":"orchard","threads":null}' }),
+        stdoutIncludes: "1 unreadable thread snapshot(s)",
+      },
+      true,
+    );
+  });
+}
 for (const [name, args, setup] of handled)
   await test(`ledger-check answers: ${name}`, () => check(args, setup, true));
 for (const [name, args, setup] of deferred)
@@ -336,14 +391,15 @@ const writers: [string, (path: string) => () => void][] = [
   ],
 ];
 
-/** A ledger with an intact lock; `audit` runs the port on it with `PATH` as given. */
+/** A ledger with an optional intact lock; `audit` runs the port with `PATH` as given. */
 async function inHome(
   run: (home: string, audit: (path?: string) => ReturnType<typeof runLedgerCommand>) => unknown,
+  withLock = true,
 ): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "ledger-check-"));
   try {
     writeFileSync(join(home, "ledger.jsonl"), CLEAN);
-    holdLockDb(lockOf(home)).release();
+    if (withLock) holdLockDb(lockOf(home)).release();
     await run(home, (path = process.env.PATH ?? "") =>
       runLedgerCommand("ledger-check", [], {
         cwd: home,
@@ -356,6 +412,36 @@ async function inHome(
   }
 }
 const OK = { status: "handled", exitCode: 0, stdout: "ok: no ledger gaps found\n", stderr: "" };
+
+await test("ledger-check keeps the newly acquired lock if the ledger is replaced above the limit", (t) =>
+  inHome((home, audit) => {
+    const lock = lockOf(home);
+    const replacement = join(home, "replacement");
+    writeFileSync(join(home, "assets.yaml"), prefs("rotate_bytes: 1000")["assets.yaml"] ?? "");
+    writeFileSync(replacement, CLEAN.repeat(20));
+    const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
+      ?.value as DatabaseSync["exec"];
+    let originalInode: bigint | undefined;
+    const hook = t.mock.method(
+      DatabaseSync.prototype,
+      "exec",
+      function (this: DatabaseSync, statement: string) {
+        exec.call(this, statement);
+        if (statement === "BEGIN IMMEDIATE") {
+          originalInode = lstatSync(lock, { bigint: true }).ino;
+          renameSync(replacement, join(home, "ledger.jsonl"));
+        }
+      },
+    );
+    try {
+      assert.deepEqual(audit(), { status: "defer", reason: "ledger needs rotation" });
+    } finally {
+      hook.mock.restore();
+    }
+    assert.notEqual(originalInode, undefined);
+    assert.equal(lstatSync(lock, { bigint: true }).ino, originalInode);
+    assert.equal(write(lock), "entered");
+  }, false));
 
 /** Files the audit opens in this process, each made another name of the writers' lock. */
 const aliases: [string, (home: string) => void][] = [

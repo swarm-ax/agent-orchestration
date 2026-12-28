@@ -158,11 +158,12 @@ const isStale = (receipt: Row, nowUs: bigint, ttlHours: number): boolean => {
   return Number(nowUs - stamp.us) / 1_000_000 >= ttlHours * 3600;
 };
 
-/** Single-pass streaming audit matching `orch_selection_receipts.audit` without `--repo`. */
+/** Single-pass streaming audit matching `orch_selection_receipts.audit`. */
 export function createReceiptScan(
   now: Date,
   ttlHours: number,
   keep: (chars: number) => void,
+  matchRepo?: (row: Row) => boolean,
 ): { add: (pos: number, row: Row) => void; done: () => string[] } {
   const nowUs = BigInt(now.getTime()) * 1000n;
   const receipts = new Map<string, { pos: number; row: Row }>();
@@ -173,6 +174,7 @@ export function createReceiptScan(
     findings.push([pos, reason]);
   };
   const add = (pos: number, row: Row): void => {
+    if (matchRepo !== undefined && !matchRepo(row)) return;
     const { event, run_id: id } = row;
     if (event === "select-receipt") {
       if (!validReceipt(row)) return push(pos, "invalid selection receipt");
