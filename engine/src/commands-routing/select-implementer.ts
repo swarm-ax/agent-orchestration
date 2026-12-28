@@ -7,7 +7,14 @@ import { penalize, paceAdvice, bands } from "./pace-order.ts";
 import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
 import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import {
+  action,
+  deferNow,
+  handled,
+  mustSurface,
+  type RoutingEnv,
+  type RoutingResult,
+} from "./types.ts";
 
 function ranked(
   host: ReturnType<typeof implementerHost>,
@@ -148,6 +155,7 @@ export function selectImplementer(
     const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
     return ranked(host, pairs, family, surface, harness);
   } catch (error) {
+    if (mustSurface(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");
   }
 }

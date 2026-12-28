@@ -5,7 +5,7 @@ import { skillVersion } from "../commands/ops/usage-store.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
-import { underReviewsLock } from "../commands/review/reviews-lock.ts";
+import { underReviewsLock, type ReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { TailInvalidates } from "../commands/review/tail-guard.ts";
 import { withGatesLock, type SelectHost } from "./plan-gate.ts";
 import { conflictDefer, type RoutingEnv } from "./types.ts";
@@ -18,6 +18,8 @@ export type Target = {
   assets: SelectHost["assets"];
   env: Readonly<Record<string, string | undefined>>;
   journal: ReadJournal;
+  /** The command's lock-wait budget, shared by every attempt and lock. */
+  locks: ReviewsLock;
   invalidates?: TailInvalidates | undefined;
   hooks?: RoutingEnv["selectHooks"];
   attempt?: number | undefined;
@@ -26,9 +28,13 @@ export type Target = {
 };
 
 /** Acquires `.reviews.lock.sqlite` for a cap refusal when `--ref` and `--run-id` are set. */
-export function verifyUnderReviewsLock(ledger: string, journal: ReadJournal): void {
+export function verifyUnderReviewsLock(
+  ledger: string,
+  journal: ReadJournal,
+  locks: ReviewsLock,
+): void {
   const real = realpathSync.native(ledger);
-  const changed = underReviewsLock(real, undefined, () =>
+  const changed = underReviewsLock(real, locks, () =>
     journal.verifySnapshot() ? undefined : "the host changed meanwhile",
   );
   if (changed !== undefined) conflictDefer(changed);
@@ -61,7 +67,7 @@ export function append(
       target.companion,
     );
   // Acquire gates.json.lock.sqlite while holding .reviews.lock.sqlite, matching Python's lock order.
-  const lockAndWrite = () => withGatesLock(target.gatesIndex, checkAndWrite);
+  const lockAndWrite = () => withGatesLock(target.gatesIndex, target.locks, checkAndWrite);
   try {
     if (target.wholeSnapshot) {
       appendPreflight(ledger);
@@ -71,7 +77,7 @@ export function append(
     const done =
       run === undefined
         ? lockAndWrite()
-        : underReviewsLock(realpathSync.native(ledger), undefined, () => {
+        : underReviewsLock(realpathSync.native(ledger), target.locks, () => {
             const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
             try {
               if (target.wholeSnapshot && !journal.verifySnapshot())

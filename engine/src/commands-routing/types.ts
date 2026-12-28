@@ -1,4 +1,9 @@
 import type { SelectCapture } from "../commands/ops/discover.ts";
+import {
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+  type ReviewsLockBudget,
+} from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
@@ -22,7 +27,12 @@ export type RoutingEnv = {
   /** Optional lifecycle hooks for concurrency tests and lock measurements. */
   selectHooks?: SelectHooks;
   selectCapture?: SelectCapture | undefined;
+  /** The command's one lock-wait budget; `lockWaitMs` is readable after the call. */
+  lockBudget?: ReviewsLockBudget | undefined;
 };
+
+export const lockBudget = (env: RoutingEnv): ReviewsLockBudget =>
+  env.lockBudget ?? reviewsLockBudget(env.env);
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type RoutingResult =
@@ -45,11 +55,15 @@ export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }
 
-/** Conflict under lock that may trigger one bounded re-read outside the lock. */
+/** Conflict under lock that may trigger a bounded re-read outside the lock. */
 export function conflictDefer(reason: string): never {
   throw new ConflictDeferral(reason);
 }
 export const isConflict = (error: unknown): boolean => error instanceof ConflictDeferral;
+/** What a broad catch must rethrow: a conflict may be retried, and a spent lock budget must not
+ * become a defer. */
+export const mustSurface = (error: unknown): boolean =>
+  isConflict(error) || error instanceof ReviewsLockTimeoutError;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
@@ -62,6 +76,9 @@ export function guarded(run: () => RoutingResult): RoutingResult {
   } catch (error) {
     if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
+    // Python would queue on the same lock and hold it for seconds: fail closed instead.
+    if (error instanceof ReviewsLockTimeoutError)
+      return handled(1, [action(`${error.message}; check active orch processes and rerun select`)]);
     throw error;
   }
 }

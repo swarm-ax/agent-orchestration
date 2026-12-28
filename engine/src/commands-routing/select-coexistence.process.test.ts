@@ -131,7 +131,7 @@ await test("selectInvalidates fails closed on legacy_item_refs, repo_transfers, 
   );
 });
 
-await test("bounded re-read: two consecutive under-lock conflicts reload once then defer cleanly", () => {
+await test("bounded re-read: three consecutive under-lock conflicts reload twice then defer cleanly", () => {
   const box = createBox();
   try {
     const attempts: number[] = [];
@@ -169,8 +169,8 @@ await test("bounded re-read: two consecutive under-lock conflicts reload once th
       },
     };
     const res = runSelect(argv, env);
-    assert.deepEqual(attempts, [0, 1]);
-    assert.equal(reloads, 1);
+    assert.deepEqual(attempts, [0, 1, 2]);
+    assert.equal(reloads, 2);
     assert.deepEqual(res, { kind: "defer", reason: "the ledger changed meanwhile" });
     const receipts = readFileSync(box.ledger, "utf8")
       .trim()

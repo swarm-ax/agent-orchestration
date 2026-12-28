@@ -1,5 +1,6 @@
-// Fail-closed tail-guard predicate for reviewer `select`: wraps `tail-guard.ts` with `selectHold`
-// checks and the isolated F4 select-only outcome/capability predicate.
+// Fail-closed tail-guard predicate for a tracked `select`, reviewer or implementer: wraps
+// `tail-guard.ts` with `selectHold` checks and the isolated F4 select-only outcome/capability
+// predicate. Calibration, measured cost and pacing are ranking inputs: they hold as of the read.
 import { repoAliases } from "../commands/landing/identity.ts";
 import {
   createInvalidates,
@@ -22,7 +23,6 @@ export type SelectTailContext = {
   linkedIssues?: readonly string[] | undefined;
   hasCooldown?: boolean | undefined;
   attempt?: number | undefined;
-  trackedImplementer?: true | undefined;
 };
 export type SelectTailTarget = SelectTailContext & {
   repo: string;
@@ -63,8 +63,6 @@ function selectOutcomeInvalidates(row: TailRow, hasCooldown?: boolean): boolean 
 }
 
 export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
-  // Calibration and cost use evidence across all repositories.
-  if (t.trackedImplementer) return () => true;
   const targetRepos = [...new Set([t.repo, t.rawRepo ?? ""].filter((r) => r !== ""))];
   if (targetRepos.length === 0) return () => true;
   const base = createInvalidates({

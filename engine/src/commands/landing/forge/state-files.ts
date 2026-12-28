@@ -28,8 +28,8 @@ export interface StateFiles {
 }
 
 /**
- * `lock` waits as `bounded_file_lock` without a deadline: a `.lock.sqlite` path polls
- * `core._sqlite_lock(blocking=False)` every 50 ms without limit, any other path takes
+ * `lock` waits as `bounded_file_lock` without a deadline: a `.lock.sqlite` path retries
+ * `core._sqlite_lock(blocking=False)` with a short backoff, any other path takes
  * `core._file_lock`. `tryLock` is one non-blocking attempt. For a `.lock.sqlite` path both raise
  * `LandingLockUnusable` with its message when the file cannot be opened or locked. Production:
  * `nodeLocks` (node-locks.ts).
