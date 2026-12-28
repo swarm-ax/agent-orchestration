@@ -1,8 +1,8 @@
 // Differential parity of plain `defer` gate verdict against real `orch.py`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { comparable, observe, tree } from "../slice-router/host-shape/tree.ts";
@@ -642,5 +642,317 @@ await test("missing ledger parent directory is created on handled verdict", () =
   } finally {
     rmSync(pyBox.base, { recursive: true, force: true });
     rmSync(tsBox.base, { recursive: true, force: true });
+  }
+});
+
+await test("R1: defer --plan with broken dispatch.json defers with zero writes", () => {
+  const box = makeSandbox({ assets: ASSETS });
+  try {
+    const plansDir = join(dirname(box.assetsPath), "plans");
+    mkdirSync(plansDir, { recursive: true });
+    const planPath = join(plansDir, "harvest.md");
+    writeFileSync(
+      planPath,
+      [
+        "# Harvest",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: t-1",
+        "",
+        "### Items",
+        "",
+        "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+        "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+        "| item-7 | Prune | pending | #7 | no | | | | |",
+        "| item-10 | Sharpen | pending | #10 | no | | | | |",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(`${planPath}.dispatch.json`, "{broken");
+    const actual = runTs(box, [
+      "--plan",
+      "harvest",
+      "--ref",
+      "item-7",
+      ...WORKER,
+      "--available",
+      KNOWN,
+      "--now",
+      NOW,
+    ]);
+    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(box.ledgerPath), false, "ledger must not be written before defer");
+    assert.equal(
+      existsSync(`${box.ledgerPath}.gates.json`),
+      false,
+      "gate index must not be written before defer",
+    );
+  } finally {
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+await test("R3: defer --plan exit 5 omits independent items and matches Python", () => {
+  const [pyBox, tsBox] = [makeSandbox({ assets: ASSETS }), makeSandbox({ assets: ASSETS })];
+  const body = [
+    "# Harvest",
+    "",
+    "## Current state",
+    "",
+    "- Owner thread: t-1",
+    "",
+    "### Items",
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+    "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+    "| item-7 | Prune | pending | #7 | no | | | | |",
+    "| item-10 | Sharpen | pending | #10 | no | | | | |",
+    "",
+  ].join("\n");
+  try {
+    for (const box of [pyBox, tsBox]) {
+      const plansDir = join(dirname(box.assetsPath), "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(join(plansDir, "harvest.md"), body);
+    }
+    const args = [
+      "--plan",
+      "harvest",
+      "--ref",
+      "item-7",
+      ...WORKER,
+      "--available",
+      KNOWN,
+      "--now",
+      NOW,
+    ];
+    const [actual, expected] = [runTs(tsBox, args), runPy(pyBox, args)];
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 5);
+    assert.equal(expected.status, 5);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stdout.includes("independent:"), false);
+    assert.equal(actual.stdout.includes("evaluate the listed independent items"), false);
+  } finally {
+    rmSync(pyBox.base, { recursive: true, force: true });
+    rmSync(tsBox.base, { recursive: true, force: true });
+  }
+});
+
+for (const [label, ref, rows] of [
+  ["missing --ref", "item-missing", "| item-7 | Prune | pending | #7 | no | | | | |"],
+  [
+    "duplicate --ref",
+    "item-7",
+    "| item-7 | Prune | pending | #7 | no | | | | |\n| item-7 | Again | pending | #8 | no | | | | |",
+  ],
+] as const) {
+  await test(`F3: defer --plan matches Python diagnostic for ${label}`, () => {
+    const [pyBox, tsBox] = [makeSandbox({ assets: ASSETS }), makeSandbox({ assets: ASSETS })];
+    const body = [
+      "# Harvest",
+      "",
+      "## Current state",
+      "",
+      "- Owner thread: t-1",
+      "",
+      "### Items",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+      "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+      rows,
+      "",
+    ].join("\n");
+    try {
+      for (const box of [pyBox, tsBox]) {
+        const plansDir = join(dirname(box.assetsPath), "plans");
+        mkdirSync(plansDir, { recursive: true });
+        writeFileSync(join(plansDir, "harvest.md"), body);
+      }
+      const args = [
+        "--plan",
+        "harvest",
+        "--ref",
+        ref,
+        ...WORKER,
+        "--available",
+        KNOWN,
+        "--now",
+        NOW,
+      ];
+      const [actual, expected] = [runTs(tsBox, args), runPy(pyBox, args)];
+      assert.equal(actual.kind, "handled", JSON.stringify(actual));
+      assert.equal(expected.status, 1);
+      assert.equal(actual.exitCode, expected.status);
+      assert.equal(actual.stdout, expected.stdout);
+      assert.equal(actual.stderr, expected.stderr);
+    } finally {
+      rmSync(pyBox.base, { recursive: true, force: true });
+      rmSync(tsBox.base, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("R2: defer --plan with missing ID and omitted selection flags defers instead of asking for flags", () => {
+  const box = makeSandbox({ assets: ASSETS });
+  try {
+    const plansDir = join(dirname(box.assetsPath), "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(
+      join(plansDir, "harvest.md"),
+      [
+        "# Harvest",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: t-1",
+        "",
+        "### Items",
+        "",
+        "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+        "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+        "| item-7 | Prune | pending | #7 | no | | | | |",
+        "",
+      ].join("\n"),
+    );
+    const args = ["--plan", "harvest", "--ref", "item-missing", "--now", NOW];
+    const actual = runTs(box, args);
+    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    const expected = runPy(box, args);
+    assert.equal(expected.status, 1);
+    assert.equal(expected.stdout.includes("no item item-missing"), true, expected.stdout);
+  } finally {
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+await test("R3: defer --plan with duplicate title containing spaces returns use a unique item ID", () => {
+  const [pyBox, tsBox] = [makeSandbox({ assets: ASSETS }), makeSandbox({ assets: ASSETS })];
+  const body = [
+    "# Harvest",
+    "",
+    "## Current state",
+    "",
+    "- Owner thread: t-1",
+    "",
+    "### Items",
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+    "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+    "| item-7 | Sharpen tools | pending | #7 | no | | | | |",
+    "| item-8 | Sharpen tools | pending | #8 | no | | | | |",
+    "",
+  ].join("\n");
+  try {
+    for (const box of [pyBox, tsBox]) {
+      const plansDir = join(dirname(box.assetsPath), "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(join(plansDir, "harvest.md"), body);
+    }
+    const args = [
+      "--plan",
+      "harvest",
+      "--ref",
+      "Sharpen tools",
+      ...WORKER,
+      "--available",
+      KNOWN,
+      "--now",
+      NOW,
+    ];
+    const [actual, expected] = [runTs(tsBox, args), runPy(pyBox, args)];
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
+    assert.equal(expected.status, 1);
+    assert.equal(actual.exitCode, expected.status);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stderr, expected.stderr);
+    assert.equal(actual.stdout, "action: use a unique item ID\n");
+  } finally {
+    rmSync(pyBox.base, { recursive: true, force: true });
+    rmSync(tsBox.base, { recursive: true, force: true });
+  }
+});
+
+for (const [label, extra] of [
+  ["--pool-cap 0", [...WORKER, "--available", KNOWN, "--pool-cap", "0"]],
+  ["--available invalid-offer", [...WORKER, "--available", "invalid-offer"]],
+] as const) {
+  await test(`R2: defer --plan with missing ID and ${label} defers with zero writes`, () => {
+    const box = makeSandbox({ assets: ASSETS });
+    try {
+      const plansDir = join(dirname(box.assetsPath), "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(
+        join(plansDir, "harvest.md"),
+        [
+          "# Harvest",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: t-1",
+          "",
+          "### Items",
+          "",
+          "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+          "| -- | ---- | ----- | ---------- | ----------- | ------- | ---- | ----- | ------- |",
+          "| item-7 | Prune | pending | #7 | no | | | | |",
+          "",
+        ].join("\n"),
+      );
+      const args = ["--plan", "harvest", "--ref", "item-missing", ...extra, "--now", NOW];
+      const actual = runTs(box, args);
+      assert.equal(actual.kind, "defer", JSON.stringify(actual));
+      assert.equal(existsSync(box.ledgerPath), false);
+      assert.equal(existsSync(`${box.ledgerPath}.gates.json`), false);
+    } finally {
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("F1: defer --plan defers legacy Items table without ID column with zero writes", () => {
+  const box = makeSandbox({ assets: ASSETS });
+  try {
+    const plansDir = join(dirname(box.assetsPath), "plans");
+    mkdirSync(plansDir, { recursive: true });
+    const legacy = [
+      "# Legacy plan",
+      "",
+      "## Current state",
+      "",
+      "- Owner thread: t-1",
+      "",
+      "### Items",
+      "",
+      "| Item | What | State | Needs owner |",
+      "| ---- | ---- | ----- | ----------- |",
+      "| work | Do work | pending | yes: proceed? |",
+      "| other | Do other | pending | no |",
+      "",
+    ].join("\n");
+    writeFileSync(join(plansDir, "legacy.md"), legacy);
+    const args = [
+      "--plan",
+      "legacy",
+      "--ref",
+      "work",
+      ...WORKER,
+      "--available",
+      PAIR_CODEX,
+      "--pool-busy",
+      "codex=2",
+      "--now",
+      NOW,
+    ];
+    const actual = runTs(box, args);
+    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(box.ledgerPath), false);
+    assert.equal(existsSync(`${box.ledgerPath}.gates.json`), false);
+    const expected = runPy(box, args);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.equal(expected.stdout.includes("independent: other"), true, expected.stdout);
+  } finally {
+    rmSync(box.base, { recursive: true, force: true });
   }
 });
