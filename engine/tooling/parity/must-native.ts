@@ -1,4 +1,4 @@
-// Every `handled` row of host-shape/must-answer.json through a native binary, on the host that
+// Run host-shape/must-answer.json through a native binary on the host that
 // must-answer.process.test.ts builds. The binary runs as the skill launcher runs it: `AO_PYTHON_CLI`
 // names a copy of the skill whose orch.py only exits 97, so exit 97 means the row fell to Python.
 // A retired row runs first and must reach that stub. A handled row that falls, crashes, exits with a
@@ -12,10 +12,12 @@
 // https://github.com/swarm-ax/swarmready/issues/775.
 //
 // Rows marked launcher use the installed skill's default route. Deliberate deferrals must
-// reach the stub silently and leave the host unchanged. Smoke runs both installed entry points
-// for each released command. The native calls cannot see the build checkout by default.
+// reach the stub silently and leave the host unchanged. Full mode runs every covered row.
+// Musl smoke runs one covered row per command, preferring a successful handled row.
+// Both modes run the retired probe, both installed entry points for every released command,
+// and the uncached ledger cases. The binary cannot see the build checkout by default.
 //
-//   node tooling/parity/must-native.ts <binary> [--no-hide-source] [--row '<args as JSON>']
+//   node tooling/parity/must-native.ts <binary> [--no-hide-source] [--musl-smoke | --row '<args as JSON>']
 import { accessSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -78,6 +80,26 @@ const expected = (row: Row): string => (row.launcher === "handled" ? "handled" :
 const expectsFallback = (row: Row): boolean => expected(row).startsWith("deferred: ");
 const covered = (row: Row): boolean =>
   expected(row).startsWith("handled") || row.launcher !== undefined;
+
+function coveredRows(rows: readonly Row[], muslSmoke: boolean): Row[] {
+  const all = rows.filter(covered);
+  if (!muslSmoke) return all;
+  const selected = new Map<string, Row>();
+  for (const row of all) {
+    const command = row.args[0];
+    if (command === undefined) continue;
+    const prior = selected.get(command);
+    if (prior === undefined || (prior.expect !== "handled" && row.expect === "handled"))
+      selected.set(command, row);
+  }
+  return [...selected.values()];
+}
+
+function listedGaps(gaps: readonly Gap[], handled: readonly Row[], muslSmoke: boolean) {
+  const keys = new Set(handled.map((row) => key(row.args)));
+  const listed = muslSmoke ? gaps.filter((gap) => keys.has(key(gap.args))) : gaps;
+  return new Map(listed.map((gap) => [key(gap.args), gap]));
+}
 
 /** Why the binary did not answer `row` itself, or undefined when it did. */
 function failure(row: Row, done: Done, outcome: Outcome): string | undefined {
@@ -146,13 +168,13 @@ export function check(
   rows: readonly Row[],
   gaps: readonly Gap[],
   node: Engine = NODE,
-  options: { wrap?: Wrap; released?: boolean } = {},
+  options: { wrap?: Wrap; released?: boolean; muslSmoke?: boolean } = {},
 ): string[] {
   const wrap = options.wrap ?? unwrapped;
   const { root, env } = setUp(wrap);
   try {
     const probe = rows.find((row) => row.expect === "retired");
-    const handled = rows.filter(covered);
+    const handled = coveredRows(rows, options.muslSmoke === true);
     const host = prepareHost(root, env.PATH);
     const installed =
       options.released === true || handled.some((row) => row.launcher !== undefined)
@@ -165,7 +187,7 @@ export function check(
       problems.push(
         `${probe.args.join(" ")}: a retired row did not reach the Python stub (exit 97)`,
       );
-    const listed = new Map(gaps.map((gap) => [key(gap.args), gap]));
+    const listed = listedGaps(gaps, handled, options.muslSmoke === true);
     for (const row of handled) {
       const engine = row.launcher !== undefined ? launcher : native;
       const vars = row.launcher !== undefined ? releasedEnv(env, root, row.args[0], false) : env;
@@ -322,14 +344,17 @@ function repeat(binary: string, row: Row, wrap: Wrap): number {
 
 function main(argv: string[]): number {
   const wrap = argv.includes("--no-hide-source") ? unwrapped : hideSource;
-  const [path = "", flag, only, extra] = argv.filter((arg) => arg !== "--no-hide-source");
+  const muslSmoke = argv.includes("--musl-smoke");
+  const [path = "", flag, only, extra] = argv.filter(
+    (arg) => arg !== "--no-hide-source" && arg !== "--musl-smoke",
+  );
   if (
     extra !== undefined ||
     path === "" ||
-    (flag !== undefined && (flag !== "--row" || only === undefined))
+    (flag !== undefined && (flag !== "--row" || only === undefined || muslSmoke))
   ) {
     process.stderr.write(
-      "usage: must-native.ts <binary> [--no-hide-source] [--row '<args as JSON>']\n",
+      "usage: must-native.ts <binary> [--no-hide-source] [--musl-smoke | --row '<args as JSON>']\n",
     );
     return 2;
   }
@@ -344,10 +369,10 @@ function main(argv: string[]): number {
   }
   const start = Date.now();
   const problems = [
-    ...check(binary, rows, readGaps(), NODE, { wrap, released: true }),
+    ...check(binary, rows, readGaps(), NODE, { wrap, released: true, muslSmoke }),
     ...uncachedLedger(binary, NODE, wrap),
   ];
-  const exercised = rows.filter(covered).length;
+  const exercised = coveredRows(rows, muslSmoke).length;
   const took = `${((Date.now() - start) / 1000).toFixed(1)} s`;
   process.stdout.write(problems.map((line) => `${line}\n`).join(""));
   process.stdout.write(`must-native: ${exercised} rows, ${problems.length} problems, ${took}\n`);
