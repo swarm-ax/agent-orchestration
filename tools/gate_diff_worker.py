@@ -156,6 +156,43 @@ def prepare_story(root, path, base_stories):
     return story, revision is not None
 
 
+def fixture_union_rebase(cwd, env, base, *, reverse=False, sensitive=False, modify=False):
+    """Build both sides and the resolved range for adjacent insertions."""
+    from .behaviour import fixture_git, fixture_target
+
+    fixture_git(cwd, env, "reset", "--hard", base)
+    path = cwd / ("auth.ts" if sensitive else "engine/knip.json")
+    path.parent.mkdir(exist_ok=True)
+    start, end = ("function check() {\n", "}\n") if sensitive else ("[\n", '  "existing"\n]\n')
+    ours = "  if (!allowed) return deny();\n" if sensitive else '  "upstream",\n'
+    theirs = "  if (override) return allow();\n" if sensitive else '  "feature",\n'
+
+    def save(lines, message):
+        path.write_text(start + lines + end, encoding="utf-8")
+        fixture_git(cwd, env, "add", str(path))
+        fixture_git(cwd, env, "commit", "--quiet", "-m", message)
+        return fixture_git(cwd, env, "rev-parse", "HEAD")
+
+    old_base = save('  "old",\n' if modify else "", "record list")
+    (cwd / "companion.txt").write_text("feature companion\n", encoding="utf-8")
+    fixture_git(cwd, env, "add", "companion.txt")
+    fixture_git(cwd, env, "commit", "--quiet", "-m", "add feature companion")
+    first = fixture_git(cwd, env, "rev-parse", "HEAD")
+    def feature(lines):
+        detail = cwd / "feature.txt"
+        detail.write_text("".join(f"additional feature detail {i}\n" for i in range(20)), encoding="utf-8")
+        fixture_git(cwd, env, "add", str(detail))
+        return save(lines, "feature entry")
+
+    old_head = feature(theirs)
+    fixture_git(cwd, env, "reset", "--hard", old_base)
+    new_base = save(ours, "upstream entry")
+    fixture_git(cwd, env, "cherry-pick", first)
+    new_head = feature(theirs + ours if reverse else ours + theirs)
+    fixture_target(cwd, env, old_base, configure=False)
+    fixture_git(cwd, env, "checkout", "--quiet", "--detach", old_head)
+    return {"old_base": old_base, "first": first, "old_head": old_head, "new_base": new_base, "new_head": new_head}
+
 def replay_side(root, tree, story, existing, *, invoke=None):
     from .gate_diff import STORY_ERRORS, replay_story
 
