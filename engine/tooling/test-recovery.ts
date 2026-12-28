@@ -22,13 +22,35 @@ export function startTestRecovery(group: string | undefined): ContentionSampler 
   return sampler;
 }
 
+export type FileSummary = {
+  file: string;
+  tests: number;
+  skipped: number;
+};
+
 export type FileResult = {
   file: string;
   duration: number;
   timeoutMs: number;
   failed: boolean;
   failures: TimeoutTestFailure[] | null;
+  summary: FileSummary | null;
 };
+
+export function readSummary(report: string): FileSummary | null {
+  try {
+    const raw = readFileSync(report, "utf8").trim();
+    if (raw === "") return null;
+    for (const line of raw.split("\n")) {
+      const event = JSON.parse(line) as FailureEvent;
+      if (event.kind === "summary")
+        return { file: event.file, tests: event.tests, skipped: event.skipped };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 export function readFailures(
   report: string,

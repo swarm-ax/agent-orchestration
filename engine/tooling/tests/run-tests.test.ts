@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, delimiter, join } from "node:path";
 import { test } from "node:test";
 
@@ -29,6 +37,21 @@ void test("per-file deadlines use three times the weight with a 180 second minim
   assert.equal(fileTimeoutMs(file), 180_000);
   processWeights.set(file, 75.5);
   assert.equal(fileTimeoutMs(file), 226_500);
+  assert.equal(fileTimeoutMs("./" + file), 226_500);
+  assert.equal(fileTimeoutMs(join(engineRoot, file)), 226_500);
+  const cliWeight = processWeights.get("src/cli.process.test.ts") ?? 0;
+  const expectedCliTimeout = Math.max(180_000, Math.ceil(3_000 * cliWeight));
+  assert.ok(expectedCliTimeout > 180_000);
+  assert.equal(fileTimeoutMs("./src/cli.process.test.ts"), expectedCliTimeout);
+  assert.equal(fileTimeoutMs(join(engineRoot, "src/cli.process.test.ts")), expectedCliTimeout);
+  const linkDir = mkdtempSync(join(scratchRoot(), "ao-runner-symlink-"));
+  t.after(() => rmSync(linkDir, { recursive: true, force: true }));
+  const linkedEngine = join(linkDir, "engine-link");
+  symlinkSync(engineRoot, linkedEngine);
+  const linkedFile = join(linkDir, "cli-link.process.test.ts");
+  symlinkSync(join(engineRoot, "src/cli.process.test.ts"), linkedFile);
+  assert.equal(fileTimeoutMs(join(linkedEngine, "src/cli.process.test.ts")), expectedCliTimeout);
+  assert.equal(fileTimeoutMs(linkedFile), expectedCliTimeout);
 });
 
 void test("warns once for at least 30 unweighted process files", (t) => {
@@ -328,4 +351,187 @@ void test("perf tests are excluded from unit and covered by process shards and s
     false,
     "cross-directory perf test must not be selected by subtree rules alone",
   );
+});
+
+function runFocused(
+  cwd: string,
+  args: readonly string[],
+  extraArgs: readonly string[] = [],
+  extraEnv: NodeJS.ProcessEnv = {},
+) {
+  return spawnSync(process.execPath, [...extraArgs, runner, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NODE_TEST_CONTEXT: undefined,
+      AO_VERIFY_SLOT: "0",
+      AO_ENGINE_TEST_CONCURRENCY: "2",
+      ...extraEnv,
+    },
+  });
+}
+
+void test("focused files run only the given files, exclude skipped tests from the count, and lower local priority", (t) => {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-focused-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  writeFileSync(
+    join(cwd, "good-a.test.ts"),
+    'import { test } from "node:test"; test("a1", () => {}); test("a2", () => {});\n',
+  );
+  writeFileSync(
+    join(cwd, "good-b.test.ts"),
+    'import { test } from "node:test"; test("b1", () => {}); test.skip("b2", () => {});\n',
+  );
+  const unselectedMarker = join(cwd, "unselected.ran");
+  writeFileSync(
+    join(cwd, "unselected.test.ts"),
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(unselectedMarker)}, "ran"); throw new Error("must not run");\n`,
+  );
+
+  const multi = runFocused(cwd, ["good-a.test.ts", "good-b.test.ts"]);
+  assert.equal(multi.status, 0, multi.stderr + multi.stdout);
+  assert.equal(multi.stdout.trimEnd().split("\n").at(-1), "ran 3 tests in 2 files");
+  assert.equal(existsSync(unselectedMarker), false);
+
+  const dedup = runFocused(cwd, ["good-a.test.ts", "./good-a.test.ts"]);
+  assert.equal(dedup.status, 0, dedup.stderr + dedup.stdout);
+  assert.equal(dedup.stdout.trimEnd().split("\n").at(-1), "ran 2 tests in 1 files");
+  assert.equal(existsSync(unselectedMarker), false);
+
+  const priorityPreload = `
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+os.getPriority = () => 0;
+os.setPriority = (_pid, priority) => console.log("nice", priority);
+syncBuiltinESMExports();
+`;
+  const localPriority = runFocused(
+    cwd,
+    ["good-a.test.ts"],
+    ["--import", `data:text/javascript,${encodeURIComponent(priorityPreload)}`],
+    { CI: "", AO_ENGINE_TEST_CONCURRENCY: "" },
+  );
+  assert.equal(localPriority.status, 0, localPriority.stderr + localPriority.stdout);
+  assert.match(localPriority.stdout, /nice 10/u);
+  assert.equal(localPriority.stdout.trimEnd().split("\n").at(-1), "ran 2 tests in 1 files");
+});
+
+void test("focused files fail on empty files, empty suites, all-skipped files, load errors, and failing tests", (t) => {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-focused-fail-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  writeFileSync(
+    join(cwd, "good-a.test.ts"),
+    'import { test } from "node:test"; test("a", () => {});\n',
+  );
+  writeFileSync(
+    join(cwd, "good-b.test.ts"),
+    'import { test } from "node:test"; test("b", () => {});\n',
+  );
+  writeFileSync(join(cwd, "empty.test.ts"), "export const unused = 1;\n");
+  writeFileSync(
+    join(cwd, "empty-suite.test.ts"),
+    'import { describe } from "node:test"; describe("empty", () => {});\n',
+  );
+  writeFileSync(
+    join(cwd, "all-skipped.test.ts"),
+    'import { test } from "node:test"; test("s1", { skip: true }, () => {}); test("s2", (ctx) => { ctx.skip(); });\n',
+  );
+  writeFileSync(join(cwd, "throw-load.test.ts"), 'throw new Error("load boom");\n');
+  writeFileSync(
+    join(cwd, "failing.test.ts"),
+    'import assert from "node:assert/strict"; import { test } from "node:test"; test("boom", () => assert.fail("boom"));\n',
+  );
+
+  const empty = runFocused(cwd, ["empty.test.ts"]);
+  assert.equal(empty.status, 1, empty.stdout + empty.stderr);
+  assert.match(empty.stderr, /empty\.test\.ts: no tests found/u);
+
+  const emptySuite = runFocused(cwd, ["empty-suite.test.ts"]);
+  assert.equal(emptySuite.status, 1, emptySuite.stdout + emptySuite.stderr);
+  assert.match(emptySuite.stderr, /empty-suite\.test\.ts: no tests found/u);
+
+  const skipped = runFocused(cwd, ["all-skipped.test.ts"]);
+  assert.equal(skipped.status, 1, skipped.stdout + skipped.stderr);
+  assert.match(skipped.stderr, /all-skipped\.test\.ts: all 2 tests are skipped/u);
+
+  const middleEmpty = runFocused(cwd, ["good-a.test.ts", "empty.test.ts", "good-b.test.ts"]);
+  assert.equal(middleEmpty.status, 1, middleEmpty.stdout + middleEmpty.stderr);
+  assert.match(middleEmpty.stderr, /empty\.test\.ts: no tests found/u);
+
+  const middleSkipped = runFocused(cwd, [
+    "good-a.test.ts",
+    "all-skipped.test.ts",
+    "good-b.test.ts",
+  ]);
+  assert.equal(middleSkipped.status, 1, middleSkipped.stdout + middleSkipped.stderr);
+  assert.match(middleSkipped.stderr, /all-skipped\.test\.ts: all 2 tests are skipped/u);
+
+  const loadErr = runFocused(cwd, ["throw-load.test.ts"]);
+  assert.equal(loadErr.status, 1, loadErr.stdout + loadErr.stderr);
+  assert.doesNotMatch(loadErr.stderr, /no tests found/u);
+
+  const failing = runFocused(cwd, ["failing.test.ts"]);
+  assert.equal(failing.status, 1, failing.stdout + failing.stderr);
+
+  const case1Marker = join(cwd, "case1.ran");
+  writeFileSync(
+    join(cwd, "case1.test.ts"),
+    `import { writeFileSync } from "node:fs"; import { test } from "node:test"; test("case1", () => writeFileSync(${JSON.stringify(case1Marker)}, "ran"));\n`,
+  );
+  writeFileSync(join(cwd, "case[1].test.ts"), "export const empty = 1;\n");
+  writeFileSync(
+    join(cwd, "case[2].test.ts"),
+    'import { test } from "node:test"; test("literal bracket", () => {});\n',
+  );
+  const bracketEmpty = runFocused(cwd, ["case[1].test.ts"]);
+  assert.equal(bracketEmpty.status, 1, bracketEmpty.stdout + bracketEmpty.stderr);
+  assert.match(bracketEmpty.stderr, /case\[1\]\.test\.ts: no tests found/u);
+  assert.equal(existsSync(case1Marker), false);
+  const bracketPass = runFocused(cwd, ["case[2].test.ts"]);
+  assert.equal(bracketPass.status, 0, bracketPass.stderr + bracketPass.stdout);
+  assert.equal(bracketPass.stdout.trimEnd().split("\n").at(-1), "ran 1 tests in 1 files");
+});
+
+void test("focused files reject invalid paths and incompatible options", (t) => {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-focused-args-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+  writeFileSync(
+    join(cwd, "good.test.ts"),
+    'import { test } from "node:test"; test("ok", () => {});\n',
+  );
+  writeFileSync(join(cwd, "helper.ts"), "export const x = 1;\n");
+  writeFileSync(join(cwd, "files.txt"), "good.test.ts\n");
+  mkdirSync(join(cwd, "folder"));
+  mkdirSync(join(cwd, "dir.test.ts"));
+
+  for (const [args, expected] of [
+    [["missing.test.ts"], /Test file not found: missing\.test\.ts/u],
+    [["folder"], /Not a file: folder/u],
+    [["dir.test.ts"], /Not a file: dir\.test\.ts/u],
+    [["helper.ts"], /Not a \.test\.ts file: helper\.ts/u],
+    [["--group", "unit", "good.test.ts"], /--group cannot be combined with test files/u],
+    [["--shard", "1/1", "good.test.ts"], /--shard cannot be combined with test files/u],
+    [
+      ["--files-file", "files.txt", "good.test.ts"],
+      /--files-file cannot be combined with test files/u,
+    ],
+    [["--lint", "good.test.ts"], /--lint cannot be combined with test files/u],
+    [
+      ["--print-test-path", "good.test.ts"],
+      /--print-test-path cannot be combined with test files/u,
+    ],
+    [["--pattern", "ok", "good.test.ts"], /Unknown option '--pattern'/u],
+  ] as const) {
+    const res = runFocused(cwd, args);
+    assert.equal(
+      res.status,
+      1,
+      `expected failure for ${args.join(" ")}: ${res.stdout}${res.stderr}`,
+    );
+    assert.match(res.stderr, expected);
+  }
 });
