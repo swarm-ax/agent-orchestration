@@ -394,7 +394,8 @@ export async function runPorted(
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
     const route = routeContext(loaded.assets, env, options);
-    route.lockMeter = lockMeter;
+    // Only `hybrid` records.
+    if (hybrid) route.lockMeter = lockMeter;
     const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
     if (handled !== undefined) return handled;
   }
