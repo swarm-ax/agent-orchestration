@@ -101,13 +101,11 @@ function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
 }
 function checkEntry(r: Row, p: LP, pNum: Str, ap: Apart, bArg: string, hSha?: string): void {
-  if (skipEntry(r, p)) return;
   const [n, sC] = [ld.prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
   const ok = r.ref === p.ref || n !== null || ld.isPlainRef(r.ref);
   const same = sameRef(r, p, pNum, n, sC);
   const repo = ld.aliasRepo(r.repo, p.aliases);
   if (!same && !ok && ap(r)) return;
-  if (ownVerifiedNonReviewRow(r, p)) return;
   if (repo === null && (same || !ok)) defer("missing repo");
   if (same && repo !== p.repo) defer("repo");
   if (repo === null || !p.names.has(repo)) return;
@@ -149,7 +147,10 @@ export function entryCheck(
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
   return (r) => {
-    if (raw !== undefined && r.ref === ref && !rev.isTelemetry(r.event) && r.event !== "friction")
+    // Another repository can flatten to the same ref, so only a verified identity proves the row.
+    const own = ownVerifiedNonReviewRow(r, sp);
+    const read = !rev.isTelemetry(r.event) && r.event !== "friction";
+    if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
     if (raw !== undefined && r.ref === raw && r.event === "review-round") {
       if (
@@ -164,6 +165,7 @@ export function entryCheck(
     if (foreignNumber(r, sp, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, sp, () => {
+      if (skipEntry(r, sp) || own) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
       checkEntry(row, p, num, apart, base, head);
     });
