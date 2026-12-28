@@ -625,7 +625,8 @@ skill_identity() {
       printf '%s\n' "$skill_version"
       [ -h engine-changes ] || for file in engine-changes/*; do
         name=${file#*/}
-        case $name in *[!0-9a-f]*) continue ;; esac
+        # The sh of macOS (bash 3.2) ends this substitution at an unpaired parenthesis.
+        case $name in (*[!0-9a-f]*) continue ;; esac
         [ "${#name}" -ge 12 ] && [ "${#name}" -le 64 ] || continue
         [ -f "$file" ] && [ ! -h "$file" ] && [ ! -s "$file" ] || continue
         printf '%s\n' "$name"

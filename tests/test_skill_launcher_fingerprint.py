@@ -283,6 +283,49 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         (self.skill / "engine-changes" / ("d" * 16)).touch()
         self.assertTrue(answer().endswith("|probe\n"))
 
+    def test_launcher_scripts_avoid_bash32_incompatibilities(self):
+        import re
+
+        scripts = self.skill / "scripts"
+        # Detect unparenthesized `case ... in <pat>)` inside `$(...)` (breaks bash 3.2)
+        # and common bash 4+ constructs in launcher entry scripts.
+        bad_constructs = (
+            (re.compile(r"\b(?:mapfile|readarray)\b"), "mapfile/readarray"),
+            (re.compile(r"\bdeclare\s+-A\b"), "declare -A"),
+            (re.compile(r"\$\{[^}]*(?:,,|\^\^)"), "case modification expansion"),
+            (re.compile(r"(?<!\|)\|&(?!&)"), "|& pipe"),
+        )
+        for name in ("orch", "orch-launcher.sh"):
+            path = scripts / name
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(script=name):
+                check = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True)
+                self.assertEqual(check.returncode, 0, check.stderr)
+                depth = 0
+                in_single = False
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    stripped = line.lstrip()
+                    if stripped.startswith("#"):
+                        continue
+                    if depth > 0 and re.search(r"\bcase\b.*\bin\s+[^(\s]", line):
+                        self.fail(f"{name}:{lineno}: unparenthesized case pattern inside $(...): {line.strip()}")
+                    for pat, label in bad_constructs:
+                        if pat.search(line):
+                            self.fail(f"{name}:{lineno}: bash 4+ {label}: {line.strip()}")
+                    i = 0
+                    while i < len(line):
+                        ch = line[i]
+                        if ch == "'" and (i == 0 or line[i - 1] != "\\"):
+                            in_single = not in_single
+                        elif not in_single and ch == "#" and (i == 0 or line[i - 1].isspace()):
+                            break
+                        elif not in_single and ch == "$" and i + 1 < len(line) and line[i + 1] == "(":
+                            depth += 1
+                            i += 1
+                        elif not in_single and ch == ")" and depth > 0:
+                            depth -= 1
+                        i += 1
+
 
 if __name__ == "__main__":
     unittest.main()
