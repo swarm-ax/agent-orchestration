@@ -39,10 +39,14 @@ function belongs(value: unknown, repo: string): boolean {
   const parts = repo.toLowerCase().split("/");
   return [repo.toLowerCase(), parts.slice(1).join("/"), parts.at(-1)].includes(name);
 }
-function repoMatcher(repo: string, aliases: Aliases): (named: unknown) => boolean {
+const repoSuffix = pythonRegex(String.raw`(?:\.git)?/+\Z|\.git\Z`);
+function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => boolean {
+  const repo = repository.replace(repoSuffix, "");
   const target = aliasRepo(repo, aliases) ?? repo;
-  return (named) => {
-    if (!text(named) || belongs(named, repo)) return true;
+  return (value) => {
+    if (!text(value)) return true;
+    const named = value.replace(repoSuffix, "");
+    if (belongs(named, repo)) return true;
     const resolved = aliasRepo(named, aliases);
     return (
       belongs(resolved, repo) || resolved === target || (target !== repo && belongs(target, named))

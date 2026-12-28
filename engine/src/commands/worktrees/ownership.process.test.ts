@@ -456,3 +456,28 @@ void test("ownership retains qualified plan claims under the old repository name
     { owner_ref: "old", state: "active", branch: "refs/heads/owned" },
   ]);
 });
+
+for (const [origin, header] of [
+  ["swarmready", "swarm-ax/swarmlint.git"],
+  ["swarmlint", "https://github.com/swarm-ax/swarmready.git/"],
+  ["swarmlint", "https://github.com/swarm-ax/swarmready.git"],
+]) {
+  void test(`ownership matches the aliased origin ${origin} to ${header}`, (t) => {
+    const fx = fixture(t);
+    fx.git("remote", "add", "origin", `https://github.com/swarm-ax/${origin}.git`);
+    writeFileSync(
+      fx.env.AGENT_ORCHESTRATION_ASSETS,
+      "preferences:\n  ledger:\n    repo_aliases:\n      swarmlint: swarmready\n",
+    );
+    writeFileSync(
+      join(fx.plans, "renamed.md"),
+      `## Current state\n- Repo: ${header}\n` +
+        "| ID | State | Branch |\n| --- | --- | --- |\n| item | pending | owned |\n",
+    );
+    const output = JSON.parse(fx.orch()) as Snapshot;
+    assert.equal(output.complete, true);
+    assert.deepEqual(output.claims, [
+      { owner_ref: "item", state: "active", branch: "refs/heads/owned" },
+    ]);
+  });
+}
