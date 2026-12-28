@@ -5,7 +5,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import {
   assetsPath,
   GIT_TIMEOUT_CODE,
-  parseAssets,
+  loadAssets,
   runGit,
   spawnUtf8Exec,
   type YamlMap,
@@ -366,25 +366,26 @@ export function landingPaths(
   return { exp, apOf, ledgerOf, lockPath };
 }
 
-type StatusError = { status: "handled"; exitCode: number; stdout: string; stderr: string };
-export function statusOffersError(a: ld.LandArgs, o: Env): StatusError | undefined {
-  if (a["status"] !== true || ld.optStr(a, "available") === undefined) return undefined;
+type OffersError = { status: "handled"; exitCode: number; stdout: string; stderr: string };
+export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefined {
+  if (ld.optStr(a, "available") === undefined) return undefined;
   const path = ld.optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
-  const file = f.pyJoin(o.cwd, f.expandUser(path, o.env));
-  const failure = (stdout: string): StatusError => ({
+  const file = f.pyJoin(o.cwd, path);
+  const failure = (stdout: string): OffersError => ({
     status: "handled",
     exitCode: 1,
     stdout,
     stderr: "",
   });
-  let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    return failure("action: restore read access to assets.yaml and rerun\n");
-  }
-  const loaded = parseAssets(text, path);
+  const loaded = loadAssets(path, () => {
+    try {
+      return readFileSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  });
   if (loaded.ok) return undefined;
+  if (loaded.reason === "unreadable") return failure(`action: ${loaded.message}\n`);
   return failure(`error: ${loaded.message}\nerror: 1 problem(s); action: fix ${path} and rerun\n`);
 }

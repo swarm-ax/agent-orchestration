@@ -284,8 +284,8 @@ for (const scenario of ["cross-range", "different origin", "flattened ledger ref
     const expected = runPy([...fx.args, "--ledger", py], fx.repo, fx.env);
     assert.equal(expected.exitCode, 3, JSON.stringify(expected));
     if (scenario !== "cross-range") {
-      assert.match(expected.stdout, /\(checkout\) current=same shadow=unresolved/);
-      assert.match(readFileSync(py, "utf8"), /"ref_shadow"/);
+      assert.ok(expected.stdout.includes("(checkout) current=same shadow=unresolved"));
+      assert.ok(readFileSync(py, "utf8").includes('"ref_shadow"'));
     }
     const before = fileNames(fx.dir);
     const bytes = readFileSync(ts);

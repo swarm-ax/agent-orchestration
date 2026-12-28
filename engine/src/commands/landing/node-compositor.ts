@@ -386,7 +386,7 @@ export function landCheckCmd(
   const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
   try {
     rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
-    const invalid = nf.statusOffersError(p.namespace, env);
+    const invalid = nf.offersAssetsError(p.namespace, env);
     if (invalid !== undefined) return invalid;
     const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };

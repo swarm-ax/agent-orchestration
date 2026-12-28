@@ -81,7 +81,6 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const m = `record a full review of ${base}..${head}${p.fixedRepo ? t : ""}`;
   throw new p6b.LandingAdviceError(m, [fix]);
 }
-
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
   if (r.event === "review-cap" && sC && r.ref !== ref) defer("review-cap label");
   if (SCOPE.has(r.event)) defer("scope event");
@@ -133,7 +132,10 @@ export function entryCheck(
 ): (r: Row) => void {
   const { ref, signal, approvalAssets } = p;
   const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
-  const raw = reviewOnlyForgeRef(a, p.ref);
+  const raw = reviewOnlyForgeRef(a, ref);
+  const item = raw === undefined ? undefined : ld.parseForgeItem(raw);
+  if (item && git !== undefined && f.checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0)
+    defer("review-only forge ref differs from origin");
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
   const linked = issues.length ? issues : a["_linked_issues"];
@@ -150,6 +152,18 @@ export function entryCheck(
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
   return (r) => {
+    if (raw !== undefined && r.ref === ref && r.event !== "gate" && r.event !== "friction")
+      defer("flattened review-only forge ref");
+    if (raw !== undefined && r.ref === raw && r.event === "review-round") {
+      if (
+        r.base !== base ||
+        r.head !== head ||
+        rev.truthy(r.delta_from) ||
+        r.resolves !== undefined
+      )
+        defer("cross-range review-only forge ref");
+      if (r.cap_decision === "land") rev.identifiedReviewRun(r);
+    }
     if (foreignNumber(r, p, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, p, () => {
