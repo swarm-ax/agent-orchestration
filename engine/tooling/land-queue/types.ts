@@ -14,13 +14,14 @@ export const DEFAULT_CONFIG = {
   holdLabels: ["hold", "parked", "on-hold", "do-not-merge"] as readonly string[],
   landLabel: "land",
   urgentLabel: "land-urgent",
+  requiredSuites: ["validate", "typescript", "native-engine"] as readonly string[],
 };
 
 export type QueueConfig = typeof DEFAULT_CONFIG;
 
 export type AdmittedPull = { pull: PullSnapshot; urgent: boolean; parent: number | undefined };
 
-export type Verdict = { number: number; reason: string };
+type Verdict = { number: number; reason: string };
 
 export type AdmissionResult = { admitted: AdmittedPull[] } & Record<
   "waiting" | "ejected",
@@ -42,6 +43,7 @@ export type PlannedBatch = Pick<AdmissionResult, "waiting" | "ejected"> &
 
 export type StepObservation = Partial<Record<"oom" | "infrastructure", boolean>> &
   Partial<Record<"failedTests" | "intermittentTests", readonly string[]>> & {
+    suite: string;
     role: "suite" | "artifact-upload";
     conclusion: "success" | "failure" | "cancelled" | "timed_out" | "skipped";
     exitCode?: number;
@@ -50,6 +52,7 @@ export type StepObservation = Partial<Record<"oom" | "infrastructure", boolean>>
 export type FailureObservation = Record<"batchSize" | "infraRetries" | "nowMs", number> & {
   steps: readonly StepObservation[];
   maxInfraRetries?: number;
+  requiredSuites?: readonly string[];
 };
 
 export type FailureClass =
@@ -65,6 +68,7 @@ export type FailureDecision =
   | { action: "bisect" | "eject"; failureClass: "functional-defect" };
 
 export type BisectStep =
+  | { kind: "empty-batch" }
   | { kind: "eject-single" | "depth-exceeded"; entries: readonly BatchEntry[] }
   | {
       kind: "probe";

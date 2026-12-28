@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -61,7 +61,7 @@ function fixture(t: TestContext) {
   const isAncestor = (sha: string, of: string) =>
     git("merge-base", "--all", sha, of).split("\n").includes(sha);
   const files = (sha: string) => git("ls-tree", "--name-only", sha).split("\n");
-  return { git, commit, root, pull, plan, isAncestor, files };
+  return { repo, git, commit, root, pull, plan, isAncestor, files };
 }
 
 void test("builds a two-parent merge for one pull without touching the checkout", (t) => {
@@ -185,4 +185,46 @@ void test("lists admitted pulls left out by the batch cap", (t) => {
     [5, 1, 2],
   );
   assert.deepEqual(result.overCap, [3]);
+});
+
+void test("ejects heads already contained in the base or the batch", (t) => {
+  const { git, root, pull, plan } = fixture(t);
+  const one = pull(1);
+  const at = (number: number, sha: string, base = "main"): PullSnapshot => ({
+    ...one,
+    number,
+    headSha: sha,
+    headRef: `branch-${number}`,
+    baseRef: base,
+    body: `<!-- ao-land-head: ${sha} -->`,
+    queuedAt: number,
+  });
+  const empty = plan([at(2, root), pull(3, "f3.txt", "branch-2", root)]);
+  assert.deepEqual(empty.ejected, [
+    { number: 2, reason: "already-merged-or-empty" },
+    { number: 3, reason: "ancestor-ejected:#2" },
+  ]);
+  assert.equal(empty.tipSha, root);
+  const twice = plan([one, at(4, one.headSha), at(5, one.headSha, "branch-4")]);
+  assert.deepEqual(twice.conflicts, [
+    { number: 4, action: "eject", reason: "already-merged-or-empty", files: [] },
+    { number: 5, action: "eject", reason: "ancestor-eject:#4", files: [] },
+  ]);
+  for (const { commitSha } of twice.entries)
+    assert.equal(git("log", "-1", "--format=%P", commitSha).split(" ").length, 2);
+});
+
+void test("fails the plan instead of ejecting pulls when a git object is damaged", (t) => {
+  const { repo, git, pull, plan } = fixture(t);
+  const pulls = [pull(1), pull(2)];
+  const head = pulls[0]?.headSha ?? "";
+  for (const sha of [head, git("rev-parse", `${head}^{tree}`)]) {
+    const path = join(repo, ".git", "objects", sha.slice(0, 2), sha.slice(2));
+    const original = readFileSync(path);
+    chmodSync(path, 0o600);
+    writeFileSync(path, "garbage");
+    assert.throws(() => plan(pulls), /git [a-z-]+ failed/u);
+    writeFileSync(path, original);
+  }
+  assert.equal(plan(pulls).entries.length, 2);
 });

@@ -1,5 +1,5 @@
 import { DEFAULT_CONFIG } from "./types.ts";
-import type { AdmissionResult, Descendant, PullSnapshot, QueueConfig, Verdict } from "./types.ts";
+import type { AdmissionResult, Descendant, PullSnapshot, QueueConfig } from "./types.ts";
 
 export function parseLandHead(body: string): string | undefined {
   const heads = new Set<string | undefined>();
@@ -13,6 +13,8 @@ function hasLabel(pull: PullSnapshot, label: string): boolean {
 }
 
 function rejection(pull: PullSnapshot, config: QueueConfig): string | undefined {
+  if (!Number.isInteger(config.maxRequeues) || config.maxRequeues < 0)
+    throw new Error(`invalid maxRequeues: ${config.maxRequeues}`);
   if (pull.state !== "OPEN") return "not-open";
   if (pull.isDraft) return "draft";
   if (pull.isFork) return "fork";
@@ -42,57 +44,44 @@ function parentsOf(
 export function admit(
   pulls: readonly PullSnapshot[],
   config: QueueConfig = DEFAULT_CONFIG,
+  headProblem: (headSha: string) => string | undefined = () => undefined,
 ): AdmissionResult {
   const result: AdmissionResult = { admitted: [], waiting: [], ejected: [] };
-  const stacked: { pull: PullSnapshot; parent: number }[] = [];
-  const accept = (pull: PullSnapshot, parent: number | undefined) => {
-    result.admitted.push({ pull, parent, urgent: hasLabel(pull, config.urgentLabel) });
-  };
-  for (const pull of pulls) {
+  const linked: { pull: PullSnapshot; parent: number | undefined }[] = [];
+  const numbers = pulls.map((pull) => pull.number);
+  const repeated = new Set(numbers.filter((number, index) => numbers.indexOf(number) !== index));
+  for (const number of repeated) result.ejected.push({ number, reason: "duplicate-pull-snapshot" });
+  const doomed = new Set(repeated);
+  const cascade = (roots: number[]) => cascadeDescendants(roots, pulls, config.defaultBranch);
+  for (const pull of pulls.filter((item) => !repeated.has(item.number))) {
     const parents = parentsOf(pull, pulls, config.defaultBranch);
     const [parent] = parents;
     const isParent = ({ number }: Descendant) => parents.some((other) => other.number === number);
     let reason = rejection(pull, config);
     if (reason === undefined && pull.baseRef !== config.defaultBranch) {
       if (parent === undefined) reason = "unknown-base-branch";
-      else if (cascadeDescendants([pull.number], pulls, config.defaultBranch).some(isParent))
-        reason = "base-branch-cycle";
-      else if (parents.length > 1) reason = "ambiguous-base-branch";
+      else if (cascade([pull.number]).some(isParent)) reason = "base-branch-cycle";
+      else if (parents.some((other) => other.number !== parent.number))
+        reason = "ambiguous-base-branch";
     }
+    const problem = reason === undefined ? headProblem(pull.headSha) : undefined;
+    if (problem !== undefined || reason === "base-branch-cycle") doomed.add(pull.number);
+    reason ??= problem;
     if (reason !== undefined) result.ejected.push({ number: pull.number, reason });
-    else if (parent === undefined) accept(pull, undefined);
-    else stacked.push({ pull, parent: parent.number });
+    else linked.push({ pull, parent: parent?.number });
   }
-  const unready = result.ejected.map((item) => item.number);
-  const blocked = new Set(
-    cascadeDescendants(unready, pulls, config.defaultBranch).map((item) => item.number),
-  );
-  for (const { pull, parent } of stacked) {
-    if (!blocked.has(pull.number)) accept(pull, parent);
-    else result.waiting.push({ number: pull.number, reason: `waiting-for-base:#${parent}` });
-  }
-  const cyclic = result.ejected.filter((item) => item.reason === "base-branch-cycle");
-  ejectDescendants(result, cyclic, pulls, config.defaultBranch);
-  return result;
-}
-
-export function ejectDescendants(
-  result: AdmissionResult,
-  failed: readonly Verdict[],
-  pulls: readonly PullSnapshot[],
-  defaultBranch: string,
-): void {
-  const roots = failed.map((item) => item.number);
-  const found = cascadeDescendants(roots, pulls, defaultBranch);
-  const causes = new Map(found.map((item) => [item.number, item.ancestor]));
-  const keep = (number: number) => {
-    const ancestor = causes.get(number);
+  const fallen = new Map(cascade([...doomed]).map((item) => [item.number, item.ancestor]));
+  const unready = new Set(cascade(result.ejected.map((item) => item.number)).map((i) => i.number));
+  for (const { pull, parent } of linked) {
+    const { number } = pull;
+    const ancestor = fallen.get(number);
     if (ancestor !== undefined)
       result.ejected.push({ number, reason: `ancestor-ejected:#${ancestor}` });
-    return ancestor === undefined;
-  };
-  result.admitted = result.admitted.filter((item) => keep(item.pull.number));
-  result.waiting = result.waiting.filter((item) => keep(item.number));
+    else if (unready.has(number))
+      result.waiting.push({ number, reason: `waiting-for-base:#${parent}` });
+    else result.admitted.push({ pull, parent, urgent: hasLabel(pull, config.urgentLabel) });
+  }
+  return result;
 }
 
 export function cascadeDescendants(

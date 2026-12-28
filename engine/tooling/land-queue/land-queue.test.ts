@@ -76,8 +76,8 @@ void test("links ready stacks and makes children wait on unready parents", () =>
   assert.deepEqual(
     ready.admitted.map((item) => [item.pull.number, item.parent]),
     [
-      [1, undefined],
       [2, 1],
+      [1, undefined],
     ],
   );
   const blocked = admit([pull(1, { labels: [] }), pull(2, on(1)), pull(3, on(2))]);
@@ -138,12 +138,18 @@ void test("caps batches without splitting a stack unless it exceeds the cap", ()
 });
 
 const suite = (extra: Partial<StepObservation> = {}): StepObservation => ({
+  suite: "validate",
   role: "suite",
   conclusion: "failure",
   ...extra,
 });
+const green = ["validate", "typescript", "native-engine"].map((name) =>
+  suite({ suite: name, conclusion: "success" }),
+);
 const decide = (steps: StepObservation[], batchSize = 3, infraRetries = 0) =>
-  classifyFailure({ steps, batchSize, infraRetries, nowMs: 1000 });
+  classifyFailure({ steps: [...steps, ...green], batchSize, infraRetries, nowMs: 1000 });
+const sample = (steps: StepObservation[]) =>
+  classifyFailure({ steps, batchSize: 3, infraRetries: 0, nowMs: 1000 });
 
 void test("applies failure precedence and never blames pulls for infrastructure", () => {
   const infra = suite({ infrastructure: true, exitCode: 137 });
@@ -160,18 +166,28 @@ void test("applies failure precedence and never blames pulls for infrastructure"
     notBeforeMs: 301_000,
   });
   const defect = { action: "bisect", failureClass: "functional-defect" };
-  assert.deepEqual(decide([infra, suite()]), defect);
+  assert.deepEqual(decide([infra, suite()]), retry("infrastructure"));
+  assert.deepEqual(decide([suite(), oom]), retry("environment"));
+  const flakyExit = suite({ exitCode: 137, intermittentTests: ["foo.test.ts"] });
+  assert.deepEqual(decide([flakyExit]), retry("intermittent-test"));
+  assert.deepEqual(decide([suite(), flaky]), retry("intermittent-test"));
   assert.deepEqual(decide([suite({ exitCode: 137, failedTests: ["real"] })]), defect);
   assert.deepEqual(decide([flaky], 3, 1), defect);
   assert.equal(decide([suite()], 1).action, "eject");
 });
 
-void test("preserves a passing verdict only when every suite succeeded", () => {
-  const upload: StepObservation = { role: "artifact-upload", conclusion: "failure" };
-  const passed = suite({ conclusion: "success" });
-  assert.deepEqual(decide([passed, upload]), { action: "pass" });
-  assert.equal(decide([passed, suite({ conclusion: "skipped" })]).action, "retry-failed-jobs");
-  assert.equal(decide([upload]).action, "retry-failed-jobs");
+void test("passes only when every required suite is present and green", () => {
+  const upload = suite({ role: "artifact-upload" });
+  assert.deepEqual(sample([...green, upload]), { action: "pass" });
+  const infrastructure = { action: "retry-failed-jobs", failureClass: "infrastructure" };
+  assert.deepEqual(sample(green.slice(0, 1)), infrastructure);
+  assert.deepEqual(sample([...green.slice(1, 2), suite()]), infrastructure);
+  assert.deepEqual(sample([...green, suite({ conclusion: "skipped" })]), infrastructure);
+  assert.deepEqual(sample([upload]), infrastructure);
+  const only = { steps: green.slice(0, 1), requiredSuites: ["validate"] };
+  assert.deepEqual(classifyFailure({ ...only, batchSize: 1, infraRetries: 0, nowMs: 0 }), {
+    action: "pass",
+  });
 });
 
 void test("redacts local paths and deduplicates the failure summary", () => {
@@ -244,4 +260,49 @@ void test("names a single failing prefix and drops its stacked descendants", () 
     cascaded: [{ number: 2, ancestor: 1 }],
     nextDepth: 1,
   });
+});
+
+void test("redacts quoted paths containing spaces", () => {
+  const lines = [
+    'Error at "/home/automation/my workspace/secret file.ts": failed',
+    "open '/Users/me/my workspace/secret file.ts'",
+    String.raw`open "C:\Users\me\my workspace\secret file.ts" and C:\temp\x`,
+  ];
+  const input = { pr: 1, headSha: SHA, requestId: "r", jobUrl: "u" };
+  const { body } = formatFailureSummary({ ...input, lines });
+  assert.doesNotMatch(body, /workspace|secret|file\.ts|temp/u);
+  assert.match(body, /Error at "<path>": failed/u);
+});
+
+void test("keeps a fitting stack whole when only its base is urgent", () => {
+  const urgent = { labels: ["land-urgent"] };
+  const pulls = [pull(10, urgent), pull(11, on(10)), pull(12, urgent), pull(13, urgent)];
+  assert.deepEqual(order(pulls), [10, 11, 12]);
+});
+
+void test("ejects duplicated snapshots and their stacks", () => {
+  const result = admit([pull(10, { labels: ["land", "hold"] }), pull(10), pull(11, on(10))]);
+  assert.deepEqual(result.ejected, [
+    { number: 10, reason: "duplicate-pull-snapshot" },
+    { number: 11, reason: "ancestor-ejected:#10" },
+  ]);
+  assert.deepEqual([result.admitted, result.waiting], [[], []]);
+});
+
+void test("orders unparseable queue times last regardless of input order", () => {
+  const nan = { queuedAt: Number.NaN };
+  const pulls = [pull(3, nan), pull(2, nan), pull(9, { queuedAt: 5 })];
+  assert.deepEqual(order(pulls), [9, 2, 3]);
+  assert.deepEqual(order(pulls.toReversed()), [9, 2, 3]);
+});
+
+void test("rejects an invalid requeue cap instead of disabling it", () => {
+  for (const maxRequeues of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+    const config = { ...DEFAULT_CONFIG, maxRequeues };
+    assert.throws(() => admit([pull(1, { requeueCount: 3 })], config), /invalid maxRequeues/u);
+  }
+});
+
+void test("reports an empty bisection batch", () => {
+  assert.deepEqual(planBisect([], 0), { kind: "empty-batch" });
 });

@@ -7,7 +7,8 @@ export function planBisect(
   depth: number,
   maxDepth: number = DEFAULT_CONFIG.maxBisectDepth,
 ): BisectStep {
-  if (entries.length <= 1) return { kind: "eject-single", entries };
+  if (entries.length === 0) return { kind: "empty-batch" };
+  if (entries.length === 1) return { kind: "eject-single", entries };
   const mid = Math.floor(entries.length / 2);
   const probe = entries[mid - 1];
   if (depth >= maxDepth || probe === undefined) return { kind: "depth-exceeded", entries };
