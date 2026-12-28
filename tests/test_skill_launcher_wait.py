@@ -315,6 +315,14 @@ class BoundedWait(unittest.TestCase):
             self.assertNotIn(str(lock), fds.values())
         os.killpg(waiter.pid, signal.SIGKILL)
         waiter.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.killpg(waiter.pid, 0)
+            except ProcessLookupError:
+                break
+            self.assertLess(time.monotonic(), deadline, f"waiter group {waiter.pid} still alive")
+            time.sleep(0.01)
         waiter.stdout.close()
         waiter.stderr.close()
         with self.assertRaises(BrokenPipeError):
