@@ -24,7 +24,8 @@ from .repo_engine_release import EnginePending, preview_engine, publish_engine
 from .repo_common import CHANGELOG_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
 from .repo_land_queue import (
-    LAND_CLI, LAND_FIELDS, LAND_QUEUE, LandQueueEjected, labelled_to_land, land_queue_step, queue_detail, select_queue,
+    LAND_CLI, LAND_FIELDS, LAND_QUEUE, admitted_to_land, adopt_queued_release, labelled_to_land, land_queue_status,
+    queue_detail, select_queue,
 )
 from .repo_lock import file_lock
 from .repo_versions import (
@@ -464,28 +465,6 @@ def queue_admission_status(root, run, pr, active, reason, resume, out):
     return "waiting for required checks or queue admission"
 
 
-def land_queue_status(root, run, state, pr, active, out):
-    """Admit or watch the release PR in ao-land-queue; None after reporting an ejection.
-
-    The caller marks a queued PR with a `mergeQueueEntry`, which keeps it from being recut or replaced.
-    """
-    sha, url = active["sha"], active["url"]
-    admitted = active.get("land_admitted") == sha
-    try:
-        status = land_queue_step(root, run, state, pr, active, admitted)
-    except LandQueueEjected as exc:
-        active.pop("land_admitted")
-        active["acknowledged_reason"] = "FAILED_CHECKS"
-        save_queue_release(root, run, active)
-        out(f"error: release PR {exc}; action: fix the cause, then rerun {state['resume']} to re-enqueue {url}")
-        return None
-    if not admitted:
-        active["land_admitted"] = sha
-        active.pop("acknowledged_reason", None)
-        save_queue_release(root, run, active)
-    return status
-
-
 def queued_release(root, run, state, wait_seconds, out, full):
     deadline = state["deadline"] = time.monotonic() + wait_seconds
     base = fetch_release_base(root, run, state["branch"])
@@ -512,6 +491,7 @@ def queued_release(root, run, state, wait_seconds, out, full):
                 ):
                     return finish_queue_release(root, run, state, version, sha, base, out, full)
             active = start_queue_release(root, run, state, state.get("cut") or base)
+            adopt_queued_release(root, run, state, active, base)
         if "merged" in active:
             return finish_queue_release(root, run, state, active["version"], active["merged"], base, out, full, active=active)
 
@@ -536,14 +516,16 @@ def queued_release(root, run, state, wait_seconds, out, full):
             out(closed_release_message(url, state["resume"], replaced=replaced))
             return 0
         seen_open = seen_open or pr["state"] == "OPEN"
-        if pr["state"] == "MERGED":
+        if pr["state"] == "MERGED" and (pr["mergeCommit"] or not land_queue):
             base = fetch_release_base(root, run, state["branch"])
             return finish_queue_release(
                 root, run, state, active["version"], pr["mergeCommit"]["oid"], base, out, full, active=active
             )
 
         status = None
-        if land_queue and pr["state"] == "OPEN" and (active.get("land_admitted") or labelled_to_land(pr)):
+        if land_queue and pr["state"] != "CLOSED" and (
+            admitted_to_land(pr, active) or labelled_to_land(pr) or is_ancestor(root, run, active["sha"], base)
+        ):
             status = land_queue_status(root, run, state, pr, active, out)
             if status is None:
                 return 1
@@ -553,7 +535,8 @@ def queued_release(root, run, state, wait_seconds, out, full):
         base, reconsider, checks_failed = refresh_release_base(
             root, run, state["branch"], pr, active, base, recut_reason, url, fetch_release_base
         )
-        if winner := competing_release(root, run, active, base):
+        own_landed = land_queue and is_ancestor(root, run, active["sha"], base)
+        if not own_landed and (winner := competing_release(root, run, active, base)):
             sha, version = winner
             return finish_queue_release(root, run, state, version, sha, base, out, full, active=active, obsolete_pr=pr)
         replace, recut = release_replacement_needed(

@@ -110,6 +110,8 @@ class EnginePins(unittest.TestCase):
         if argv[1:3] == ["pr", "checks"]:
             return 0, '[{"bucket":"pass"}]'
         if argv[1:3] == ["api", "graphql"]:
+            if "mergeQueue(branch:" in argv[6]:
+                return 0, json.dumps({"data": {"repository": {"mergeQueue": {"id": "queue"}}}})
             if "enqueuePullRequest" in argv[6]:
                 self.queued = True
                 entry = {"id": "entry", "enqueuedAt": "2026-01-01T00:00:00Z"}

@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import shutil
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -19,6 +21,10 @@ URL = "https://github.com/acme/widgets/pull/"
 
 def answer(value):
     return 0, json.dumps({"data": {"repository": value}})
+
+
+def marker(sha):
+    return f"<!-- ao-land-head: {sha} -->"
 
 
 def comment(body, kind="Bot"):
@@ -59,11 +65,13 @@ class FakeQueue:
                          comment("<!-- ao-land-failure: forged -->", "User")]
 
     def __call__(self, argv):
-        if argv[0] == "node":
-            assert argv[1:3] == [CLI, "enqueue"] and argv[4] == "--head", argv
-            self.enqueued.append((argv[3], argv[5]))
+        if CLI in argv:
+            env, repository, _, *command = argv
+            assert [env, repository] == ["env", "GITHUB_REPOSITORY=acme/widgets"], argv
+            assert command[:2] == [CLI, "enqueue"] and command[3] == "--head", argv
+            self.enqueued.append((command[2], command[4]))
             if not self.enqueue_result[0]:
-                self.labels, self.body = ["land"], f"<!-- ao-land-head: {argv[5]} -->"
+                self.labels, self.body = ["land"], marker(command[4])
                 self.after_enqueue()
             return self.enqueue_result
         if argv[:3] == ["gh", "api", "graphql"] and "pullRequest(number:" in argv[6]:
@@ -90,9 +98,12 @@ class ReleaseLandQueue(unittest.TestCase):
             (repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT), (".agents/orchestration.md", POLICY)))
         self.queue = FakeQueue(self.remote, "release/v1.0.1")
         self.sleeps = []
+        self.open_url = ""
 
     def publish(self, wait_seconds=0):
         def stub(argv, cwd):
+            if argv[:3] == ["gh", "pr", "list"]:
+                return 0, self.open_url
             if argv[:3] == ["gh", "pr", "checks"]:
                 return 1, "no required checks reported on the branch"
             return self.queue(argv)
@@ -104,9 +115,10 @@ class ReleaseLandQueue(unittest.TestCase):
         """Merge the PR head into the default branch with two parents, as the queue does."""
         head = self.queue.tip()
         base = git(self.remote, "rev-parse", "trunk").strip()
-        tree = git(self.remote, "rev-parse", head + "^{tree}").strip()
-        merged = git(self.root, "commit-tree", tree, "-p", base, "-p", head, "-m", "Merge release").strip()
-        git(self.root, "push", "-q", "origin", f"{merged}:refs/heads/trunk")
+        tree = git(self.remote, "merge-tree", "--write-tree", base, head).strip()
+        merged = git(self.remote, "-c", "user.name=queue", "-c", "user.email=queue@example.com",
+                     "commit-tree", tree, "-p", base, "-p", head, "-m", "Merge release").strip()
+        git(self.remote, "update-ref", "refs/heads/trunk", merged)
         return merged
 
     def merge(self):
@@ -138,17 +150,77 @@ class ReleaseLandQueue(unittest.TestCase):
     def test_resumes_a_queued_pr_that_this_clone_never_enqueued(self):
         self.queue.enqueue_result = (1, "down")
         self.assertEqual(self.publish()[0], 1)
-        self.queue.labels, self.queue.body = ["land"], f"<!-- ao-land-head: {self.queue.tip()} -->"
+        self.queue.labels, self.queue.body = ["land"], marker(self.queue.tip())
         self.queue.merge_status = "DIRTY"
         rc, lines, calls = self.publish()
         self.assertEqual(rc, 0, lines)
         self.assertEqual(len(self.queue.enqueued), 1)
         self.assertFalse(any(call[:3] == ("gh", "pr", "close") for call in calls))
 
-    def test_stale_head_marker_is_enqueued_again(self):
-        self.queue.labels, self.queue.body = ["land"], f"<!-- ao-land-head: {'0' * 40} -->"
+    def test_a_label_without_one_matching_marker_is_enqueued_again(self):
         self.assertEqual(self.publish()[0], 0)
-        self.assertEqual(self.queue.enqueued, [("1", self.queue.tip())])
+        head = self.queue.tip()
+        bodies = ("", marker("0" * 40), marker(head) + marker("0" * 40), marker(head) + "<!-- ao-land-head: -->")
+        for admitted in (True, False):
+            for body in bodies:
+                with self.subTest(admitted=admitted, body=body):
+                    if not admitted:
+                        self.forget_admission()
+                    self.queue.labels, self.queue.body, self.queue.enqueued = ["land"], body, []
+                    self.assertEqual(self.publish()[0], 0)
+                    self.assertEqual(self.queue.enqueued, [("1", head)])
+
+    def forget_admission(self):
+        key = repo.repo_release.ACTIVE_RELEASE_KEY
+        active = json.loads(git(self.root, "config", "--get", key))
+        active.pop("land_admitted")
+        git(self.root, "config", "--local", key, json.dumps(active))
+
+    def test_another_clone_resumes_the_queued_pr_after_the_base_advances(self):
+        self.assertEqual(self.publish()[0], 0)
+        head = self.queue.tip()
+        write(self.root, "unrelated.txt", "outside the cut")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "advance the base")
+        git(self.root, "push", "-q", "origin", "trunk")
+        self.root, self.open_url = self.clone(), URL + "1"
+        rc, lines, calls = self.publish()
+        self.assertEqual(rc, 0, lines)
+        self.assertIn("(queued in ao-land-queue)", lines[-1])
+        self.assertEqual((self.queue.tip(), len(self.queue.enqueued)), (head, 1))
+        self.assertFalse(any(call[:3] == ("gh", "pr", "create") for call in calls))
+        self.merge()
+        self.assert_released(*self.publish()[:2])
+
+    def test_another_clone_never_adopts_a_pr_outside_the_queue(self):
+        self.assertEqual(self.publish()[0], 0)
+        self.queue.labels = []
+        write(self.root, "unrelated.txt", "outside the cut")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "advance the base")
+        git(self.root, "push", "-q", "origin", "trunk")
+        self.root, self.open_url = self.clone(), URL + "1"
+        rc, lines, _ = self.publish()
+        self.assertEqual(rc, 1, lines)
+        self.assertTrue(any("differs from the planned release" in line for line in lines), lines)
+
+    def test_another_clone_reports_an_ejection_before_enqueueing(self):
+        self.assertEqual(self.publish()[0], 0)
+        self.queue.eject()
+        self.root, self.open_url = self.clone(), URL + "1"
+        rc, lines, _ = self.publish()
+        self.assertEqual((rc, len(self.queue.enqueued)), (1, 1), lines)
+        self.assertIn("ejected from ao-land-queue", lines[-1])
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual(len(self.queue.enqueued), 2)
+
+    def clone(self):
+        root = tempfile.mkdtemp(prefix="test-release-clone-")
+        self.addCleanup(shutil.rmtree, root, True)
+        git(root, "clone", "-q", self.remote, ".")
+        for key, value in (("user.name", "fixture"), ("user.email", "fixture@example.com"), ("commit.gpgsign", "false")):
+            git(root, "config", key, value)
+        return root
 
     def test_ejection_fails_at_once_with_the_queue_comment_then_rerun_enqueues(self):
         self.queue.after_enqueue = self.queue.eject
@@ -174,16 +246,26 @@ class ReleaseLandQueue(unittest.TestCase):
         self.assertEqual(git(self.remote, "branch", "--list", "release/v1.0.1"), "")
         self.assertEqual(self.queue.enqueued[-1], ("1", self.queue.tip()))
 
-    def test_labels_dropped_after_landing_wait_for_the_merge_status(self):
-        def landed():
-            self.queue.merged, self.queue.labels = self.land(), []
-
-        self.queue.after_enqueue = landed
-        rc, lines, _ = self.publish()
-        self.assertEqual(rc, 0, lines)
-        rc, lines, _ = self.publish()
-        self.assertEqual(rc, 0, lines)
+    def test_landed_release_waits_for_the_merge_status_without_publishing(self):
+        self.assertEqual(self.publish()[0], 0)
+        self.queue.labels, merged = [], self.land()
+        finish = repo.repo_release.finish_queue_release
+        for admitted, labels, state in ((True, [], "OPEN"), (False, [], "OPEN"), (True, ["land"], "OPEN"),
+                                        (True, [], "MERGED")):
+            with (self.subTest(admitted=admitted, labels=labels, state=state),
+                  patch.object(repo.repo_release, "finish_queue_release", side_effect=finish) as finished):
+                if not admitted:
+                    self.forget_admission()
+                self.queue.labels, self.queue.state = labels, state
+                rc, lines, calls = self.publish()
+                self.assertEqual(rc, 0, lines)
+                self.assertIn("action: rerun", lines[-1])
+                finished.assert_not_called()
+                self.assertEqual(git(self.remote, "tag", "--list").split(), ["v1.0.0"])
+                self.assertFalse(any(call[:3] in (("gh", "pr", "close"), ("gh", "release", "create")) for call in calls))
         self.assertEqual(len(self.queue.enqueued), 1)
+        self.queue.merged, self.queue.state = merged, "MERGED"
+        self.assert_released(*self.publish()[:2])
 
     def test_closed_or_moved_pr_fails_at_once(self):
         for change, expected in (({"state": "CLOSED"}, "closed without merging"), ({"head": "0" * 40}, "head or target changed")):
@@ -212,7 +294,7 @@ class PinLandQueue(unittest.TestCase):
     def setUp(self):
         test_engine_pins_release.EnginePins.setUp(self)
         self.sha = self.commit(".agents/orchestration.md", POLICY)
-        self.state.update(queue=None, wait_seconds=60)
+        self.state.update(queue="native", wait_seconds=60)
         self.queue = FakeQueue(self.remote, "pin/engine-v1.0.1")
         self.merges = []
 
@@ -253,12 +335,29 @@ class PinLandQueue(unittest.TestCase):
                  (lambda: setattr(self.queue, "head", "0" * 40), "head or target changed"))
         for change, expected in cases:
             with self.subTest(expected):
-                self.queue.state, self.queue.labels, self.queue.head = "OPEN", [], None
+                self.queue.state, self.queue.labels, self.queue.head, self.queue.body = "OPEN", [], None, ""
                 self.queue.after_enqueue = change
                 with self.assertRaisesRegex(ValueError, expected):
                     self.publish()
                 self.assertEqual(self.sleeps, [10])
         self.assertEqual(self.merges, [])
+
+    def test_pin_ejected_between_invocations_is_reported_not_enqueued(self):
+        self.state["wait_seconds"] = 0
+        with self.assertRaises(repo.repo_release.EnginePending):
+            self.publish()
+        self.queue.eject()
+        ejected = repo.repo_release.publish_engine.__globals__["LandQueueEjected"]
+        for _ in range(2):
+            with self.assertRaises(ejected) as raised:
+                self.publish()
+        self.assertIn("validate failed", str(raised.exception))
+        self.assertIn(f"{CLI} enqueue 42 --head {self.queue.tip()}", str(raised.exception))
+        self.assertEqual(len(self.queue.enqueued), 1)
+        self.queue.labels = ["land"]
+        self.state.pop("deadline")
+        with self.assertRaises(repo.repo_release.EnginePending):
+            self.publish()
 
     def test_pin_enqueue_failure_never_falls_back(self):
         self.queue.enqueue_result = (1, "hold label")
@@ -295,19 +394,31 @@ class SelectQueue(unittest.TestCase):
         other = (".agents/orchestration.md", "- Land: squash merge\n")
         self.assertEqual(self.select((other, ("AGENTS.md", POLICY))), "ao-land-queue")
         self.assertEqual(self.select(((".agents/orchestration.md", POLICY),)), "ao-land-queue")
-        self.assertIsNone(self.select((other, ("AGENTS.md", f"See `{CLI}`.\n"))))
+        for text in (f"See `{CLI}`.\n", f"- Land: node {CLI} status\n", f"<!--\n{POLICY}-->\n", f"```\n{POLICY}```\n"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.select((other, ("AGENTS.md", text))))
+        literal = "Text `<!--` is not a comment.\n" + POLICY + "<!-- note -->\n"
+        self.assertEqual(self.select((other, ("AGENTS.md", literal))), "ao-land-queue")
 
     def test_ambiguous_or_unreadable_policy_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "ambiguous Land policy"):
-            self.select((("AGENTS.md", "- Land: squash merge\n" + POLICY),))
+        for text in ("- Land: squash merge\n" + POLICY, POLICY + "- Land: squash merge\n"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "ambiguous Land policy"):
+                self.select((("AGENTS.md", text),))
         with self.assertRaisesRegex(ValueError, "git ls-tree failed"):
             repo_land_queue.select_queue(self.prepare()[0], repo.sh, "missing", False)
 
+    def test_queue_detail_skips_missing_comments_and_other_markers(self):
+        failure = comment("<!-- ao-land-failure: 7 -->\nvalidate failed")
+        nodes = [None, failure, comment("<!-- ao-land-other -->\nnoise"), None]
+        self.assertEqual(repo_land_queue.queue_detail({"comments": {"nodes": nodes}}),
+                         ": ao-land-failure: 7 validate failed")
+        self.assertEqual(repo_land_queue.queue_detail({"comments": {"nodes": [None]}}), "")
+
     def test_queue_cli_runs_with_the_network_timeout(self):
         release = repo.repo_release
-        for node in ("node", "/opt/pinned/node"):
+        for prefix in (["node"], ["env", "GITHUB_REPOSITORY=acme/widgets", "/opt/pinned/node"]):
             with patch.object(release, "sh") as sh:
-                release.run_release_command([node, CLI, "enqueue"], ".")
+                release.run_release_command([*prefix, CLI, "enqueue"], ".")
             self.assertEqual(sh.call_args.kwargs["timeout"], release.RELEASE_NETWORK_TIMEOUT)
 
     def test_queue_cli_prefers_the_pinned_engine_node(self):
@@ -318,13 +429,16 @@ class SelectQueue(unittest.TestCase):
             argv.append(command)
             return 0, ""
 
-        pr = {"labels": {"nodes": []}, "body": ""}
+        pr = {"state": "OPEN", "labels": {"nodes": []}, "body": ""}
         active = {"url": URL + "7", "sha": "a" * 40}
         write(root, "engine/node_modules/.bin/node", "")
         pinned = str(Path(root, "engine/node_modules/.bin/node"))
         for node in (pinned, "node"):
-            repo_land_queue.land_queue_step(root, run, {"branch": "trunk"}, pr, active, False)
-            self.assertEqual(argv.pop(), [node, CLI, "enqueue", "7", "--head", "a" * 40])
+            state = {"branch": "trunk", "repo": "acme/widgets"}
+            with patch.object(repo_land_queue, "is_ancestor", return_value=False):
+                repo_land_queue.land_queue_step(root, run, state, pr, active, False)
+            self.assertEqual(argv.pop(), ["env", "GITHUB_REPOSITORY=acme/widgets", node, CLI, "enqueue", "7",
+                                          "--head", "a" * 40])
             Path(pinned).unlink(missing_ok=True)
 
 

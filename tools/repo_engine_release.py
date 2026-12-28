@@ -4,10 +4,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
 import tempfile
 import time
 
-from .repo_land_queue import LAND_QUEUE, land_queue_step, queue_detail
+from .repo_land_queue import (
+    LAND_QUEUE, LandQueueEjected, enqueue_command, land_queue_step, marked_to_land, queue_detail,
+)
 from .repo_release_notices import release_version_at
 from .repo_versions import SEMVER, git_fetch, git_output
 
@@ -269,9 +272,13 @@ No local execution of downloaded binaries or bundle."""
 
 
 def admit_pins(root, run, state, active):
-    from .repo_release import SavedQueueReleaseError, enqueue_ready_release, release_has_queue, release_pr_status
+    """Land the pin PR through the queue active now, which may differ from the one the release started with."""
+    from .repo_release import (
+        SavedQueueReleaseError, enqueue_ready_release, fetch_release_base, release_has_queue, release_pr_status,
+    )
     url, head = active["url"], active["sha"]
-    queued = state.get("queue") or release_has_queue(root, run, state)
+    fetch_release_base(root, run, state["branch"])
+    queued = release_has_queue(root, run, state)
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
     land_queue = queued == LAND_QUEUE
     state = {**state, "queue": queued}
@@ -286,7 +293,11 @@ def admit_pins(root, run, state, active):
         if pr["state"] != "OPEN":
             raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr) if land_queue else ''}")
         if land_queue:
-            status = land_queue_step(root, run, state, pr, active, requested)
+            try:
+                status = land_queue_step(root, run, state, pr, active, requested or marked_to_land(pr, head))
+            except LandQueueEjected as exc:
+                command = shlex.join(enqueue_command(root, state, active))
+                raise LandQueueEjected(f"{exc}; action: fix the cause and run {command}") from exc
             if not requested:
                 state["out"](f"  engine pins {url} {status} at {head}")
             requested = True
