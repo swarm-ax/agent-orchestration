@@ -82,3 +82,24 @@ export function parseArgs(spec: Spec, argv: readonly string[]): Parsed {
   settle(spec, verb, flags);
   return { verb, flags, on };
 }
+
+// Shared characters bound difflib's matching-block ratio from above. A possible hint or an
+// argparse abbreviation is left to Python.
+const longFlag = pythonRegex(String.raw`^--[a-z][a-z-]*\Z`);
+export function unhintedFlag(spec: Spec, flag: string): boolean {
+  if (!longFlag.test(flag)) return false;
+  const options = ["-h", "--help", ...spec.valued, ...spec.switches];
+  return options.every((option) => {
+    if (option.startsWith(flag)) return false;
+    const remaining = option.split("");
+    let shared = 0;
+    for (const char of flag) {
+      const index = remaining.indexOf(char);
+      if (index >= 0) {
+        remaining.splice(index, 1);
+        shared++;
+      }
+    }
+    return 10 * shared < 4 * (flag.length + option.length);
+  });
+}
