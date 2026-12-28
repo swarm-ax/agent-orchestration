@@ -12,7 +12,6 @@ import { runOpsCommand } from "./entry.ts";
 const root = new URL("../../../../", import.meta.url).pathname;
 const skill = join(root, "skills/agent-orchestration");
 const orch = join(skill, "scripts/orch.py");
-const example = join(skill, "assets/assets.example.yaml");
 
 function both(dir: string, args: string[], env: Record<string, string>, script = orch) {
   const full = { HOME: dir, PATH: process.env.PATH ?? "/usr/bin:/bin", ...env };
@@ -36,7 +35,8 @@ function policy(line: string, check: (answer: ReturnType<typeof both>) => void):
   try {
     mkdirSync(join(dir, ".agents"));
     writeFileSync(join(dir, ".agents/orchestration.md"), `- ${line}\n`);
-    check(both(dir, ["--assets", example], {}));
+    writeFileSync(join(dir, "assets.yaml"), "version: 1\n");
+    check(both(dir, ["--assets", "assets.yaml"], {}));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -245,13 +245,13 @@ await test("every own preference is Python's at its bounds", () => {
   );
 });
 
-await test("only validated legacy settings add retirement warnings to Python's report", () => {
+await test("all nine validated legacy settings add a retirement warning to Python's report", () => {
   const evidence =
     "  evidence_store:\n    enabled: false\n    command: swarmready evidence\n" +
     "    producer: agent-orchestration\n    repo: null\n    timeout_seconds: 2\n";
   differential([
     {
-      name: "every key that can differ from the example, alongside Python's existing warning",
+      name: "all nine keys, alongside Python's existing warning",
       body:
         "preferences:\n" +
         evidence +
@@ -266,6 +266,7 @@ await test("only validated legacy settings add retirement warnings to Python's r
         "ledger.retention_enabled",
         "ledger.retention_days",
         "ledger.session_export_skip_ratio",
+        "review.repo_transfers",
         "rebalance",
         "release.notify",
       ],
@@ -319,15 +320,16 @@ await test("every evidence_store field is Python's at its bounds", () => {
   );
 });
 
-await test("legacy values the example still ships are quiet in any copy of it", () => {
+await test("copies of the example warn about explicitly present legacy defaults", () => {
   const body = readFileSync(join(scripts, "../assets/assets.example.yaml"), "utf8");
   const edited = body
     .split("\n")
     .filter((line) => !line.startsWith("updated:"))
     .join("\n");
+  const retired = ["evidence_store", "ledger.session_export_skip_ratio", "review.repo_transfers"];
   differential([
-    { name: "fresh copy", body, accepted: true },
-    { name: "edited copy", body: edited, accepted: true },
+    { name: "fresh copy", body, accepted: true, retired },
+    { name: "edited copy", body: edited, accepted: true, retired },
   ]);
 });
 

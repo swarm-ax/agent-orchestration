@@ -1,5 +1,5 @@
 // Differential parity of the ported `check` against `python3 -I orch.py check`: what the port
-// handles must match byte for byte, and everything with something to report must defer.
+// handles must match byte for byte apart from TS retirement warnings.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -27,6 +27,10 @@ const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const example = join(root, "skills/agent-orchestration/assets/assets.example.yaml");
 const shipped = readFileSync(example, "utf8");
+const OK = "ok: catalog and assets valid\n";
+const EXAMPLE_WARNING =
+  "warning: retired keys will stop applying; remove from the assets YAML (and any mapping left empty): " +
+  "preferences.evidence_store, preferences.ledger.session_export_skip_ratio, preferences.review.repo_transfers\n";
 
 type Case = {
   name: string;
@@ -233,7 +237,12 @@ for (const spec of cases) {
       assert.deepEqual(port, {
         status: "handled",
         exitCode: run.status,
-        stdout: run.stdout,
+        stdout:
+          args.includes(example) ||
+          spec.repoRoot === true ||
+          spec.files?.["home/.config/agent-orchestration/assets.yaml"] === shipped
+            ? run.stdout.replace(OK, `${EXAMPLE_WARNING}${OK}`)
+            : run.stdout,
         stderr: run.stderr,
       });
     } finally {
@@ -335,9 +344,13 @@ for (const row of [
       });
       assert.deepEqual(
         [cli.status, cli.stdout, cli.stderr],
-        [python.status, python.stdout, python.stderr],
+        [
+          python.status,
+          row === undefined ? python.stdout.replace(OK, `${EXAMPLE_WARNING}${OK}`) : python.stdout,
+          python.stderr,
+        ],
       );
-      assert.equal(cli.stdout === "ok: catalog and assets valid\n", row === undefined, cli.stdout);
+      assert.equal(cli.stdout === `${EXAMPLE_WARNING}${OK}`, row === undefined, cli.stdout);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
