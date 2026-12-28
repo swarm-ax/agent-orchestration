@@ -1,10 +1,10 @@
 // What the single snapshot tick (`tick-single.ts`) reads and requires of the host beside its plan.
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { preference } from "../../core/assets.ts";
 import { entriesOf } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { suspiciousRepo } from "../landing/review-linked-gate.ts";
 import { deferNow } from "../selection/types.ts";
 import { isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
@@ -12,7 +12,6 @@ import { absent } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
 
 export const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9_./-]+\Z`);
-const SPEAKS_OF_REPORTS = pythonRegex(String.raw`reports\s+to`, "i");
 const BOARD_KEYS = ["language", "state_prefixes"];
 const OPEN = ["running", "waiting", "idle"];
 const ROLES = ["implementer", "reviewer", "orchestrator"];
@@ -34,7 +33,7 @@ function word(value: unknown): string {
 /** Only the keys `repo`, `owner_thread` and `threads` of `id`, `ref`, `state` and `role`. */
 export function readThreads(path: string): Snapshot {
   const data = exact(readJson(path), ["repo", "owner_thread", "threads"]);
-  word(own(data, "repo"));
+  if (suspiciousRepo(word(own(data, "repo")))) deferNow("an invalid repo needs Python");
   const rows = own(data, "threads");
   if (!Array.isArray(rows)) return deferNow("thread snapshot needs Python");
   const threads = (rows as unknown[]).map((row) => {
@@ -75,17 +74,5 @@ export function requireDefaults(host: TickHost): void {
     rounds++;
     if (row["result"] !== "clean" || "implementer" in row || "cap_decision" in row || rounds > 1)
       deferNow("review history needs Python");
-  }
-}
-
-/** `discover_children` finds nothing: no other plan beside this one names who it reports to. */
-export function requireNoChildPlans(plan: string): void {
-  const dir = dirname(plan);
-  for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".md") || name.endsWith(".log.md") || name === basename(plan)) continue;
-    const path = join(dir, name);
-    if (!lstatSync(path).isFile() || statSync(path).size > 1024 * 1024)
-      deferNow("child health needs Python");
-    if (SPEAKS_OF_REPORTS.test(readFileSync(path, "utf8"))) deferNow("child health needs Python");
   }
 }

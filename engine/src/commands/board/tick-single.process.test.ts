@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -96,6 +97,18 @@ const threads = (rows: string): string =>
   `{"repo": "orchard", "owner_thread": "t-1", "threads": [${rows}]}\n`;
 const owner = `{"id": "t-1", "ref": "item-7", "state": "running", "role": "orchestrator"}`;
 const unpaused = (): void => edit(plan, '<!-- orch:paused {"item item-9": "waiting"} -->', "");
+const sibling = (name: string, owned: string, status: string, linked: string): void =>
+  writeFileSync(
+    join(work, name),
+    `# ${name}\n\n## Current state\n\n- Owner thread: ${owned}\n\n### Items\n\n` +
+      "| ID  | Item  | State | Needs owner | Threads |\n| --- | ----- | ----- | ----------- | ------- |\n" +
+      `| c-1 | Injerto | ${status} | no | ${linked} |\n`,
+  );
+// A plan of the same coordinator links `t-9`, the owner of another plan.
+const delegating = (status: string): void => {
+  sibling("coordination.md", "t-1", status, "t-9");
+  sibling("graft.md", "t-9", "pendiente", "");
+};
 
 const answered: ReadonlyArray<readonly [string, () => void]> = [
   ["the fixture", () => {}],
@@ -118,6 +131,7 @@ const answered: ReadonlyArray<readonly [string, () => void]> = [
       edit(plan, "| Regar el huerto     | pendiente |", "| Regar el huerto     | blocked   |");
     },
   ],
+  ["a coordinator plan whose only link is done", () => delegating("hecho")],
 ];
 
 for (const [name, change] of answered)
@@ -148,6 +162,7 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
   ["a paused plan", [], () => edit(plan, '"item item-9"', '"plan"')],
   ["a stale plan", [], () => utimesSync(plan, 1_700_000_000, 1_700_000_000)],
   ["a child plan", [], () => writeFileSync(join(work, "child.md"), "- Reports to: t-1\n")],
+  ["a child plan linked by an open row", [], () => delegating("pendiente")],
   ["tick preferences", [], () => edit(assets, "preferences:\n", "preferences:\n  tick: {}\n")],
   [
     "a review that found something",
@@ -184,34 +199,154 @@ for (const [name, flags, change] of deferred)
     assert.deepEqual(tree(box), before);
   });
 
-// A tick of the same snapshot wrote its state while this one waited for the lock.
-void test("reads the state a concurrent tick left under the lock", async () => {
-  build(() => {});
-  const first = engine(["--managed", "harvest.threads.json"]);
-  assert.equal(first.outcome.code, 0, first.outcome.stderr);
-  const written = readFileSync(state, "utf8");
-  rmSync(state);
+void test("orch.py reports the child plan that an open row links", () => {
+  build(() => delegating("pendiente"));
+  const { stdout } = python(["harvest.threads.json"]).outcome;
+  assert.ok(stdout.includes("child health: t-9 | plan graft "), stdout);
+});
+
+for (const repo of [
+  "wt-orchard",
+  "WT",
+  "t3-0a1b2c",
+  "orchard-0a1b2c3d",
+  ".orchard",
+  "maintainers/orchard",
+  "unknown",
+])
+  void test(`defers the invalid repo ${repo} without writing`, () => {
+    const change = (): void => edit(snapshot, '"repo": "orchard"', `"repo": "${repo}"`);
+    build(change);
+    const before = tree(box);
+    const run = engine(["harvest.threads.json"]);
+    assert.equal(run.outcome.code, null, run.outcome.stdout);
+    assert.deepEqual(tree(box), before);
+    const oracle = python(["harvest.threads.json"]).outcome;
+    assert.equal(oracle.code, 1);
+    assert.ok(oracle.stdout.includes("repair invalid thread snapshot"), oracle.stdout);
+  });
+
+type Writes = ReadonlyArray<readonly [string, string]>;
+
+/** Holds the tick's lock, then makes `writes` while the engine waits for it. */
+async function holding(writes: Writes): Promise<{ closed: Promise<unknown> }> {
   const holder = spawn(
     "python3",
     [
       "-c",
-      "import sqlite3,sys,time,os\n" +
+      "import json,os,sqlite3,sys,time\n" +
+        "os.umask(0o077)\n" +
         "db=sqlite3.connect(sys.argv[1],isolation_level=None); db.execute('BEGIN IMMEDIATE')\n" +
-        "print('locked',flush=True); time.sleep(1)\n" +
-        "open(sys.argv[2],'w').write(sys.argv[3]); os.chmod(sys.argv[2],0o600); db.execute('COMMIT')\n",
+        "print('locked',flush=True); time.sleep(2)\n" +
+        "for path,text in json.loads(sys.argv[2]):\n" +
+        "    open(path,'w').write(text)\n" +
+        "db.execute('COMMIT')\n",
       state + ".lock.sqlite",
-      state,
-      written,
+      JSON.stringify(writes),
     ],
     { env, stdio: ["ignore", "pipe", "inherit"] },
   );
   const closed = new Promise((done) => holder.on("close", done));
   await new Promise((done) => holder.stdout.once("data", done));
-  const second = engine(["--managed", "harvest.threads.json"]);
-  await closed;
-  assert.equal(
-    second.outcome.stdout,
-    "action: hold item harvest/item-9 until the owner resumes it\n",
+  // Wrapped: a bare promise would be awaited here, after the holder had already committed.
+  return { closed };
+}
+
+// The lock file's bytes record who created it, and the ledger summary cache is kept only for a
+// ledger old enough when read; every other file must match.
+const unlocked = (run: Run): ReturnType<typeof comparable> => {
+  const { outcome, files } = comparable(run, true);
+  const kept = Object.entries(files).filter(
+    ([name]) => !name.endsWith(".lock.sqlite") && !name.startsWith("home/.cache"),
   );
-  assert.equal(readFileSync(state, "utf8"), written);
-});
+  return { outcome, files: Object.fromEntries(kept) };
+};
+
+/**
+ * What changed during the lock wait must end as `orch.py` on the changed host ends: answered so by
+ * the engine, or deferred with the state as the other writer left it and then run by `orch.py`.
+ */
+async function race(args: string[], writes: () => Writes): Promise<{ run: Run; native: boolean }> {
+  build(() => {});
+  const planned = writes();
+  for (const [path, text] of planned) writeFileSync(path, text, { mode: 0o600 });
+  const reference = python(args);
+
+  build(() => {});
+  const { closed } = await holding(planned);
+  let native = false;
+  const run = observe(box, work, env.PATH ?? "", ["tick", ...args], () => {
+    const mine = engine(args).outcome;
+    native = mine.code !== null;
+    if (native) return mine;
+    const left = planned.find(([path]) => path === state)?.[1];
+    assert.equal(existsSync(state) ? readFileSync(state, "utf8") : undefined, left);
+    return python(args).outcome;
+  });
+  await closed;
+  assert.deepEqual(unlocked(run), unlocked(reference));
+  return { run, native };
+}
+
+const worker = `{"id": "w-1", "ref": "item-7", "state": "running", "role": "implementer"}`;
+const found = Array.from(
+  { length: 6 },
+  () =>
+    `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n`,
+).join("");
+const text = (path: string): string => readFileSync(path, "utf8");
+const stateOf = (ts: string, members: string): string =>
+  `{"ts": "${ts}", "members": ${members}, "quiet": 1, "active": []}\n`;
+// Older than the run, so `comparable` compares it as written.
+const secondsAgo = (age: number): string =>
+  `${new Date(Date.now() - age * 1000).toISOString().slice(0, 19)}+00:00`;
+
+// [name, what the holder writes, answered natively, a line `orch.py` must print]
+const races: ReadonlyArray<readonly [string, () => Writes, boolean, string]> = [
+  [
+    "the snapshot changes",
+    () => [[snapshot, threads(`${owner}, ${worker}`)]],
+    true,
+    "action: hold item",
+  ],
+  [
+    "the plan is paused",
+    () => [[plan, text(plan).replace('"item item-9"', '"plan"')]],
+    false,
+    "action: hold plan",
+  ],
+  [
+    "review rounds are recorded",
+    () => [[ledger, text(ledger) + found]],
+    false,
+    "review rounds exceed cap",
+  ],
+  [
+    "another tick leaves different members",
+    () => [[state, stateOf(now, '[["t-9", "item-7"]]')]],
+    false,
+    "action: ",
+  ],
+  [
+    "another tick leaves an older timestamp",
+    () => [[state, stateOf(secondsAgo(3600), '[["t-1", "item-7"]]')]],
+    false,
+    "action: ",
+  ],
+  [
+    "another tick of the same members finishes",
+    () => [[state, stateOf(secondsAgo(10), '[["t-1", "item-7"]]')]],
+    false,
+    "action: hold item",
+  ],
+];
+
+for (const [name, writes, native, line] of races)
+  for (const args of [["harvest.threads.json"], ["--managed", "harvest.threads.json"]])
+    void test(`while waiting for the lock ${name}: tick ${args.join(" ")}`, async () => {
+      const result = await race(args, writes);
+      assert.equal(result.run.outcome.code, 0, result.run.outcome.stderr);
+      const { stdout } = result.run.outcome;
+      assert.ok(stdout.includes(line), stdout);
+      assert.equal(result.native, native);
+    });
