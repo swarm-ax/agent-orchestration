@@ -1851,7 +1851,7 @@
       "--issue-body",
       "issue.md"
     ],
-    "expect": "deferred: steering variable",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

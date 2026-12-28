@@ -10,6 +10,7 @@ import {
 } from "../../commands-retro/entry.ts";
 import { guarded } from "../../commands-retro/types.ts";
 import { runLandingLane } from "./deferred-landing.ts";
+import { runDeferredUpstream } from "./deferred-upstream.ts";
 import { runDeferredRetroCheck } from "./deferred.ts";
 import { runUpstream } from "./upstream.ts";
 
@@ -26,6 +27,8 @@ export function runRetroUpstream(
   if (second.status !== "defer") return second;
   const third = argv.includes("--landing-lane")
     ? guarded(() => runLandingLane(argv, env))
-    : runDeferredRetroCheck(argv, env);
+    : argv.includes("--upstream")
+      ? guarded(() => runDeferredUpstream(argv, env))
+      : runDeferredRetroCheck(argv, env);
   return third.status === "defer" ? second : third;
 }

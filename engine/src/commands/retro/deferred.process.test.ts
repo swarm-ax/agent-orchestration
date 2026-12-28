@@ -808,3 +808,74 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
     }
   });
 });
+
+void test("retro-check --upstream handles plain assets and clean archives, defers on dirty archive or steering", () => {
+  withBox((box) => {
+    const work = join(box, "orchard");
+    const cfg = join(box, ".config/agent-orchestration");
+    const assetsPath = join(cfg, "assets.yaml");
+    mkdirSync(cfg, { recursive: true });
+    writeFileSync(assetsPath, "version: 1\nproviders: []\n");
+    gitRepo(work);
+    const claim = "449002f8bf705eba132a38364982f6e7";
+    const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      join(cfg, "ledger.jsonl"),
+      `${JSON.stringify({ event: "retro", phase: "start", repo: "orchard", ts: now, claim })}\n`,
+    );
+    writeFileSync(
+      join(cfg, "ledger.jsonl.archive-0000000000000001"),
+      `${JSON.stringify({ event: "select", repo: "orchard", ts: "2026-12-01T10:01:00+00:00" })}\n`,
+    );
+    const argv = [
+      "--repo",
+      "orchard",
+      "--claim",
+      claim,
+      "--upstream",
+      "https://github.com/maintainers/skill/issues/1",
+      "--target-repo",
+      "maintainers/skill",
+      "--issue-body",
+      "issue.md",
+    ];
+    const beforeFiles = readdirSync(cfg).sort();
+    const steered = runRetroUpstream("retro-check", argv, {
+      cwd: work,
+      assetsPath,
+      env: makeEnv(box, { AO_PRIVATE_TERMS: join(box, "terms.txt") }),
+    });
+    assert.equal(steered.status, "defer");
+    assert.deepEqual(readdirSync(cfg).sort(), beforeFiles);
+
+    const oracle = py(work, argv, makeEnv(box));
+    const ts = runRetroUpstream("retro-check", argv, {
+      cwd: work,
+      assetsPath,
+      env: makeEnv(box, { AO_ENGINE: "ts", GIT_EDITOR: "true" }),
+    });
+    assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 1);
+    assert.equal(
+      ts.stdout,
+      "action: link the local tracking issue to a reserved group in this retro claim first\n",
+    );
+    assert.equal(ts.stderr, "");
+    assert.equal(ts.exitCode, oracle.exitCode);
+    assert.equal(ts.stdout, oracle.stdout);
+    assert.equal(ts.stderr, oracle.stderr);
+
+    writeFileSync(
+      join(cfg, "ledger.jsonl.archive-0000000000000002"),
+      `${JSON.stringify({ event: "filing", repo: "orchard", ts: now, claim })}\n`,
+    );
+    const afterDirty = readdirSync(cfg).sort();
+    const dirty = runRetroUpstream("retro-check", argv, {
+      cwd: work,
+      assetsPath,
+      env: makeEnv(box),
+    });
+    assert.equal(dirty.status, "defer");
+    assert.deepEqual(readdirSync(cfg).sort(), afterDirty);
+  });
+});
