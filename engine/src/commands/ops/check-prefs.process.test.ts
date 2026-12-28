@@ -217,6 +217,16 @@ const RULES: [string, Values][] = [
   ]),
 ];
 
+await test("worktree advisory path produces identical check output in both engines", () => {
+  differential(
+    ["false", "/tmp/worktree-advisory.json", "42"].map((value) => ({
+      name: value,
+      body: preference("worktree_advisory_path", value),
+      accepted: true,
+    })),
+  );
+});
+
 await test("every own preference is Python's at its bounds", () => {
   differential(
     RULES.flatMap(([key, [good, bad]]) => [

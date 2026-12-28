@@ -51,6 +51,23 @@ class TestCheckOutput(unittest.TestCase):
 
 
 class TestKnobCoverage(unittest.TestCase):
+    def test_engine_only_preference_requires_a_reader(self):
+        root = fixture_dir(self)
+        script = Path(root, repo.ORCH_ENTRY)
+        script.write_text(script.read_text(encoding="utf-8").replace(
+            'return _preference(assets, "demo.limit", 3)', 'return 3'), encoding="utf-8")
+        write(root, "engine/src/commands/ops/check-prefs.ts",
+              'new Map([[preference(assets, "demo.limit"), () => true]]);\n')
+        write(root, "engine/src/example.test.ts", 'preference(assets, "demo.limit");\n')
+        write(root, "engine/src/reader.ts", '''
+// preference(assets, "demo.limit")
+/* preference(assets, "demo.limit") */
+const example = 'preference(assets, "demo.limit")';
+''')
+        self.assertIn("knobs: unused registered preference demo.limit", repo.run_checks(root).errors)
+        write(root, "engine/src/reader.ts", 'const value = preference(assets.raw, "demo.limit");\n')
+        self.assertEqual(repo.run_checks(root).errors, [])
+
     def test_repository_check_passes_with_and_without_the_python_skill(self):
         root = fixture_dir(self)
         self.assertEqual(repo.run_checks(root).errors, [])
