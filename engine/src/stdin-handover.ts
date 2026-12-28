@@ -8,9 +8,26 @@ import process from "node:process";
 //
 // The engine never waits longer than this for the end of the input: Python may refuse the call
 // without reading it, while its writer stays open.
-const WAIT_MS = 1_000;
+const DEFAULT_WAIT_MS = 1_000;
+const MAX_WAIT_MS = 60_000;
 /** How often the rest is looked for once Python has the call. */
 const POLL_MS = 10;
+
+function isPositiveDigits(raw: string): boolean {
+  if (raw.length === 0 || raw.charCodeAt(0) < 49 || raw.charCodeAt(0) > 57) return false;
+  for (let i = 1; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+function waitMs(): number {
+  const raw = process.env.AO_STDIN_WAIT_MS ?? "";
+  if (!isPositiveDigits(raw)) return DEFAULT_WAIT_MS;
+  const parsed = Number(raw);
+  return parsed <= MAX_WAIT_MS ? parsed : DEFAULT_WAIT_MS;
+}
 
 let taken: Buffer[] | undefined;
 let input = 0;
@@ -70,7 +87,7 @@ export function readStdin(limit: number): Buffer | undefined {
     if (fd === undefined) return undefined;
     input = fd;
     taken = [];
-    pull(fd, taken, limit, performance.now() + WAIT_MS);
+    pull(fd, taken, limit, performance.now() + waitMs());
   }
   return ended && size <= limit ? Buffer.concat(taken, size) : undefined;
 }

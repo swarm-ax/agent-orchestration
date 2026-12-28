@@ -145,8 +145,11 @@ function validateGroupArgs(values: GroupArgs) {
 
 type GroupArgs = { group?: string; shard?: string; "files-file"?: string };
 
-function selectTestGroups(values: GroupArgs): [string, string[], number][] {
-  const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
+export function selectTestGroups(
+  values: GroupArgs,
+  cwd = process.cwd(),
+): [string, string[], number][] {
+  const files = globSync("**/*.test.ts", { cwd, exclude: ["**/node_modules/**"] }).sort();
   const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
   warnMissingProcessWeights(processTests);
   const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
@@ -161,6 +164,7 @@ function selectTestGroups(values: GroupArgs): [string, string[], number][] {
     override !== "" ? concurrency : undefined,
   );
   const allProcess = parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file));
+  const readSource = (file: string) => readText(join(cwd, file));
   const groups: [string, string[], number][] = [
     ["unit", unitTests, concurrency],
     [
@@ -174,10 +178,13 @@ function selectTestGroups(values: GroupArgs): [string, string[], number][] {
     ["native", nativeTests, 1],
     [
       "references",
-      referenceReaders(files.filter((file) => !EXCLUSIVE_TESTS.has(file))),
+      referenceReaders(
+        files.filter((file) => !EXCLUSIVE_TESTS.has(file) && !NATIVE_TESTS.has(file)),
+        readSource,
+      ),
       processConcurrency,
     ],
-    ["references-exclusive", referenceReaders(exclusiveTests), 1],
+    ["references-exclusive", referenceReaders(exclusiveTests, readSource), 1],
   ];
   const selected =
     group === undefined

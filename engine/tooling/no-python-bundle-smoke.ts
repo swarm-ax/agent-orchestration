@@ -22,9 +22,20 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u
 const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle P] [--launcher P]";
 const MIN_TOOLS =
   "sh bash dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail";
-const TIMEOUT_MS = 20_000;
+const DEFAULT_TIMEOUT_MS = 20_000;
 type Verdict = "pass" | "xfail" | "xpass" | "fail";
 type Sb = ReturnType<typeof setupSandbox>;
+
+function resolveTimeoutMs(raw = process.env.AO_SMOKE_TIMEOUT_MS): number {
+  if (raw === undefined || raw === "") return DEFAULT_TIMEOUT_MS;
+  const ms = /^[1-9]\d*$/u.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(ms) || ms < 1) {
+    throw new Error(
+      `Invalid AO_SMOKE_TIMEOUT_MS: expected positive integer, got ${JSON.stringify(raw)}`,
+    );
+  }
+  return ms;
+}
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
   const res = {
@@ -110,7 +121,12 @@ function checkContract(
   return issues;
 }
 
-function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): string | undefined {
+function verifyHybrid(
+  sb: Sb,
+  entry: CommandCase,
+  args: readonly string[],
+  timeoutMs: number,
+): string | undefined {
   const xf = entry.xfail;
   if (xf === undefined) return undefined;
   const probeDir = fs.mkdtempSync(join(sb.homeDir, ".probe-")),
@@ -127,7 +143,7 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
         AO_PYTHON_CLI: join(sb.workDir, "missing.py"),
       },
       encoding: "utf8",
-      timeout: TIMEOUT_MS,
+      timeout: timeoutMs,
       killSignal: "SIGKILL",
     });
     if (r.error) return `hybrid spawn error: ${r.error.message}`;
@@ -176,14 +192,14 @@ function report(
   return "xfail";
 }
 
-function runRow(sb: Sb, entry: CommandCase, ledger: string): Verdict {
+function runRow(sb: Sb, entry: CommandCase, ledger: string, timeoutMs: number): Verdict {
   const before = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const args = [entry.command, ...entry.args.map((a) => a.replaceAll("{ledger}", ledger))];
   const run = spawnSync("sh", [sb.staged, ...args], {
     cwd: sb.workDir,
     env: { ...sb.baseEnv, ...entry.env },
     encoding: "utf8",
-    timeout: TIMEOUT_MS,
+    timeout: timeoutMs,
     killSignal: "SIGKILL",
   });
   const c = `${run.stdout}${run.stderr}`;
@@ -195,7 +211,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string): Verdict {
       : run.status === xf.exit &&
           run.stdout === xf.stdout &&
           isDispatchEnoent(run.stderr, sb.skillDir)
-        ? verifyHybrid(sb, entry, args)
+        ? verifyHybrid(sb, entry, args, timeoutMs)
         : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const leaks = diffMaps(before.map, after.map);
@@ -216,9 +232,15 @@ function main(): number {
     console.log(USAGE);
     return 0;
   }
+  const timeoutMs = resolveTimeoutMs();
   const checkRoot = process.env.AO_SMOKE_SELF_CHECK_ROOT ?? "/";
   const checkPath = process.env.AO_SMOKE_SELF_CHECK_PATH ?? process.env.PATH ?? "/usr/bin:/bin";
-  const found = selfCheck(checkRoot, checkPath, process.env.AO_SMOKE_SELF_CHECK_SH ?? "/bin/sh");
+  const found = selfCheck(
+    checkRoot,
+    checkPath,
+    process.env.AO_SMOKE_SELF_CHECK_SH ?? "/bin/sh",
+    timeoutMs,
+  );
   if (found.length > 0) {
     console.error(`FAIL self-check: python interpreter present: ${found.join(", ")}`);
     return 1;
@@ -236,7 +258,7 @@ function main(): number {
     }
     const ledger = join(sb.homeDir, "ledger.jsonl");
     const counts: Record<Verdict, number> = { pass: 0, xfail: 0, xpass: 0, fail: 0 };
-    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger)] += 1;
+    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger, timeoutMs)] += 1;
     console.log(
       `Summary: ${counts.pass} pass, ${counts.xfail} xfail, ${counts.xpass} xpass, ${counts.fail} fail`,
     );
