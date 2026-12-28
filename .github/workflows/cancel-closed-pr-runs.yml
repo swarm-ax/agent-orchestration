@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   cancel:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.merged
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

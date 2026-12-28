@@ -348,11 +348,28 @@ class SuitePaths(unittest.TestCase):
         )
 
     def test_concurrency_dependencies(self):
+        workflow_path = Path(".github/workflows/concurrency.yml")
         self.check_suite(
-            Path(".github/workflows/concurrency.yml"),
+            workflow_path,
             {"tests/test_concurrency_contract.py", "tests/test_concurrency_recovery.py", "tests/_projected_load.py"},
             set(),
         )
+        text = (ROOT / workflow_path).read_text()
+        triggers = text.split("\non:\n", 1)[1].split("\n\nconcurrency:\n", 1)[0]
+        self.assertIn("  workflow_dispatch:\n", triggers)
+        self.assertIn("  schedule:\n", triggers)
+        pr_section = triggers.split("  pull_request:\n", 1)[1].split("  workflow_dispatch:\n", 1)[0]
+        native_paths = re.findall(r"(?m)^      - (.+)$", pr_section)
+        diff = text.replace("\\\n", " ").split("HEAD --", 1)[1].splitlines()[0]
+        expected_paths = []
+        for pattern in shlex.split(diff):
+            if pattern.endswith("/"):
+                expected_paths.append(pattern + "**")
+            elif "*" in pattern:
+                expected_paths.extend([pattern, pattern + "/**"])
+            else:
+                expected_paths.append(pattern)
+        self.assertEqual(native_paths, expected_paths)
 
 
 class ValidationReuseWiring(unittest.TestCase):
@@ -428,8 +445,21 @@ class ValidationReuseWiring(unittest.TestCase):
                 self.assertIn("fetch-depth: 0", sparse)
                 self.assertIn("persist-credentials: false", sparse)
                 self.assertIn("runner.os == 'Linux'", sparse)
-                for event in ("merge_group", "push"):
+                events = ("merge_group",) if name == "typescript" else ("merge_group", "push")
+                for event in events:
                     self.assertIn(f"github.event_name == '{event}'", sparse)
+                if name == "typescript":
+                    triggers = workflow.split("\non:\n", 1)[1].split("\n\nconcurrency:\n", 1)[0]
+                    push_section = triggers.split("  push:\n", 1)[1].split("  merge_group:\n", 1)[0]
+                    self.assertIn("    branches: [main]\n", push_section)
+                    self.assertEqual(
+                        re.findall(r"(?m)^      - (.+)$", push_section),
+                        ["engine/pnpm-lock.yaml", "engine/package.json", ".nvmrc"],
+                    )
+                    self.assertRegex(triggers, r"(?m)^  merge_group:\s*$")
+                    self.assertRegex(triggers, r"(?m)^  pull_request:\s*$")
+                    self.assertRegex(triggers, r"(?m)^  workflow_dispatch:\s*$")
+                    self.assertNotIn("github.event_name == 'push'", sparse)
                 self.assertIn(f"run: python3 -I tools/validation_key.py probe {name}", workflow)
                 self.assertIn("if [ \"$PRIOR\" = true ]; then\n            echo 'run_suite=false'", workflow)
                 self.assertIn("'tools/validation_key.py'", workflow)
@@ -461,6 +491,13 @@ class ValidationReuseWiring(unittest.TestCase):
         for action in re.findall(r"uses: ([^\s]+)", mac):
             self.assertRegex(action, r"@[0-9a-f]{40}$")
             self.assertIn(action, native)
+        triggers = mac.split("\non:\n", 1)[1].split("\n\npermissions:\n", 1)[0]
+        push_section = triggers.split("  push:\n", 1)[1].split("  schedule:\n", 1)[0]
+        pr_section = triggers.split("  pull_request:\n", 1)[1]
+        push_paths = re.findall(r"(?m)^      - (.+)$", push_section)
+        pr_paths = re.findall(r"(?m)^      - (.+)$", pr_section)
+        self.assertTrue(push_paths)
+        self.assertEqual(push_paths, pr_paths)
 
     def test_full_suite_checkout_isolated_from_probe_on_merge_group_and_push(self):
         for name in ("typescript", "native-engine"):
@@ -485,7 +522,8 @@ class ValidationReuseWiring(unittest.TestCase):
 
             predicate = re.search(r"(?m)^        if: steps\.prior-validation\.outputs\.verified != '([^']+)'$", full)
             self.assertIsNotNone(predicate, name)
-            for event in ("merge_group", "push"):
+            events = ("merge_group",) if name == "typescript" else ("merge_group", "push")
+            for event in events:
                 self.assertIn(f"github.event_name == '{event}'", sparse)
                 for verified, checkout in (("", True), ("false", True), ("true", False)):
                     with self.subTest(workflow=name, event=event, verified=verified):
@@ -538,6 +576,10 @@ class ValidationReuseWiring(unittest.TestCase):
         save = workflow.split("uses: actions/cache/save@", 1)[1].split("      - ", 1)[0]
         self.assertIn("with: *pnpm-cache", save)
         self.assertNotIn("pull_request", save)
+        self.assertIn("github.event_name == 'push'", save)
+        oxlint = workflow.split("- name: Ratchet Oxlint configuration\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn('if [ -z "$CANDIDATE_BASE" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then', oxlint)
+        self.assertIn("CANDIDATE_BASE=$(git -C .. rev-parse HEAD~1 2>/dev/null || git -C .. rev-parse HEAD)", oxlint)
 
     def test_workflow_shell_does_not_interpolate_github_expressions(self):
         for name in ("validate", "typescript", "native-engine", "release", "release-back"):

@@ -2,9 +2,14 @@ name: TypeScript
 on:
   push:
     branches: [main]
+    paths:
+      - engine/pnpm-lock.yaml
+      - engine/package.json
+      - .nvmrc
   merge_group:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
 
 concurrency:
   group: typescript-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -25,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
-        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push')
+        if: runner.os == 'Linux' && github.event_name == 'merge_group'
         continue-on-error: true
         with:
           fetch-depth: 0
@@ -353,7 +358,7 @@ jobs:
       - &install
         run: bash ../scripts/worktree-setup.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        if: steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
         with: *pnpm-cache
       - name: Check vendored CI recovery
         id: ci-recovery
@@ -373,6 +378,9 @@ jobs:
         env:
           CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
+          if [ -z "$CANDIDATE_BASE" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            CANDIDATE_BASE=$(git -C .. rev-parse HEAD~1 2>/dev/null || git -C .. rev-parse HEAD)
+          fi
           # Provisional pending swarm-ax/swarmready#306: surface fragments for cross-family review.
           fragments=$(git -C .. diff --no-renames --diff-filter=A --name-only "$CANDIDATE_BASE...HEAD" -- .swarmready/config-ratchet/ .swarmready/oxlint-nested/)
           if [ -n "$fragments" ]; then
@@ -493,7 +501,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Overlap full 4-shard process tests with unit/gates in merge_group and push (Part of #840, C1).
+  # Overlap full 4-shard process tests with unit/gates in merge_group, push, and workflow_dispatch (Part of #840, C1).
   ts-process-queue:
     needs: [ts-selection]
     if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}

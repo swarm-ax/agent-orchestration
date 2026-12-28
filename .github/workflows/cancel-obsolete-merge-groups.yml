@@ -3,11 +3,6 @@ on:
   merge_group:
   push:
     branches: [main]
-  # Fetches the script from the trusted default branch, never candidate code.
-  workflow_run: # zizmor: ignore[dangerous-triggers]
-    workflows: [Native engine, TypeScript, validate]
-    types: [completed]
-    branches: ['gh-readonly-queue/**']
 
 concurrency:
   group: cancel-obsolete-merge-groups
@@ -20,7 +15,6 @@ permissions:
 
 jobs:
   cancel-obsolete-merge-groups:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'merge_group'
     name: Cancel obsolete merge-group runs
     runs-on: ubuntu-latest
     timeout-minutes: 2

@@ -26,14 +26,10 @@ class CancelObsoleteMergeGroupsWorkflowTests(unittest.TestCase):
         self.assertTrue(CONSOLIDATED.is_file(), f"missing {CONSOLIDATED}")
         text = CONSOLIDATED.read_text(encoding="utf-8")
 
-        # Triggers: merge_group, push to main, workflow_run (completed) of the 3 workflows
         self.assertRegex(text, r"(?m)^  merge_group:\s*$")
         self.assertRegex(text, r"(?m)^  push:\s*\n    branches: \[main\]\s*$")
-        self.assertIn("workflow_run:", text)
-        self.assertIn("types: [completed]", text)
-        self.assertIn("branches: ['gh-readonly-queue/**']", text)
-        for workflow_name in ("Native engine", "TypeScript", "validate"):
-            self.assertIn(workflow_name, text)
+        self.assertNotIn("workflow_run:", text)
+        self.assertNotIn("github.event.workflow_run", text)
 
         # Concurrency block without cancelling in-progress runs of itself
         match = re.search(r"(?m)^concurrency:\n((?:  .+\n)+)", text)
@@ -64,9 +60,6 @@ class CancelObsoleteMergeGroupsWorkflowTests(unittest.TestCase):
         self.assertIn("native-engine.yml,typescript.yml,validate.yml", text)
         run_block = text.split("        run: |\n", 1)[1]
         self.assertNotIn("${{", run_block)
-
-        # Runs on merge_group, push, and merge_group workflow_run completions
-        self.assertIn("github.event_name != 'workflow_run' || github.event.workflow_run.event == 'merge_group'", text)
 
 
 if __name__ == "__main__":
