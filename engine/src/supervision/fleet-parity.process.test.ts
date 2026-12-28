@@ -7,13 +7,13 @@
 // - All plans: one plans dir without the #498 plan, Python's default caps (no --full).
 // Re-record with AO_RECORD_SUPERVISION=1 after an intended Python or fixture change.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import { runOrchPython } from "../../tooling/python-oracle-worker.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   FLEET_SIZES,
@@ -31,7 +31,6 @@ import type { PlanInput } from "./model.ts";
 
 const SEED = 615;
 const recordings = join(import.meta.dirname, "fixtures", "fleet");
-const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 const block = pythonRegex(
   String.raw`^ {2}(?:(\S[^:]*?)(?: \(last activity [^)]*\))? for (\S+?)(?: \(\+\d+ assignments\))?: |(\S+?)(?: \(\+\d+ assignments\))? \| not open: )`,
 );
@@ -58,8 +57,6 @@ function pythonDir(root: string, name: string, plans: readonly PlanInput[]) {
   return (now: string, threads: unknown[], full: boolean): Run => {
     writeFileSync(join(dir, "snapshot.json"), JSON.stringify({ threads, listing: {} }));
     const args = [
-      "-I",
-      orch,
       "tick",
       "--plans-dir",
       join(dir, "plans"),
@@ -67,7 +64,7 @@ function pythonDir(root: string, name: string, plans: readonly PlanInput[]) {
       join(dir, "snapshot.json"),
     ];
     args.push("--assets", join(dir, "assets.yaml"), "--now", now, ...(full ? ["--full"] : []));
-    const result = spawnSync("python3", args, { encoding: "utf8", env, cwd: dir });
+    const result = runOrchPython(args, { env, cwd: dir, timeoutMs: 120_000 });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const state = JSON.parse(
       readFileSync(join(dir, "plans", ".conversations.tick.json"), "utf8"),

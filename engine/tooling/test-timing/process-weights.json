@@ -671,6 +671,7 @@
   "tooling/parity/twin/replay-fixtures.process.test.ts": 0.1,
   "tooling/parity/twin/replay.process.test.ts": 36.7,
   "tooling/parity/twin/twin.process.test.ts": 21.2,
+  "tooling/python-oracle-worker.process.test.ts": 45.0,
   "tooling/release-manifest.process.test.ts": 0.7,
   "tooling/release/back.process.test.ts": 27.6,
   "tooling/release/changelog.process.test.ts": 5.3,

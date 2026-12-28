@@ -33,9 +33,8 @@ import {
   trackedCases,
   trackedNotes,
   trackedDefers,
+  runOrchPython,
 } from "./reviewer-other-cases.test.ts";
-
-const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
 const ASSETS = [
   "version: 1",
@@ -245,11 +244,10 @@ function both(spec: Case) {
       for (const copy of [box, port]) chmodSync(join(copy.root, "work/AGENTS.md"), 0);
     if (spec.broken === "mode")
       for (const copy of [box, port]) chmodSync(join(copy.root, "other/AGENTS.md"), 0);
-    const done = spawnSync("python3", ["-I", orch, "select", ...args], {
+    const done = runOrchPython(["select", ...args], {
       cwd: box.env.cwd,
       env: box.env.env,
-      encoding: "utf8",
-      timeout: 60_000,
+      timeoutMs: 60_000,
     });
     const before = ledger(port);
     resetWrite();
