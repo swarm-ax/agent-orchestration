@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -109,7 +109,36 @@ void test("unbundled src/cli.ts smoke covers cli, routes, ctx, daemon, pipe, rpc
 void test("unbundled wire-node.ts lazy-loads only the requested slice module", () => {
   const scratch = mkdtempSync(join(tmpdir(), "ao-lazy-slice-"));
   const home = join(scratch, "home");
-  mkdirSync(home, { recursive: true });
+  const shims = join(scratch, "shims");
+  const repo = join(scratch, "repo");
+  mkdirSync(join(home, ".config/agent-orchestration"), { recursive: true });
+  mkdirSync(shims, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    join(home, ".config/agent-orchestration/assets.yaml"),
+    "providers:\n  antigravity:\n    status: ok\n",
+  );
+  const pyStub = join(shims, "python3");
+  writeFileSync(pyStub, "#!/bin/sh\nexit 99\n");
+  chmodSync(pyStub, 0o755);
+  const gitEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "T",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "T",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+  };
+  assert.equal(spawnSync("git", ["init", "-b", "main"], { cwd: repo, env: gitEnv }).status, 0);
+  writeFileSync(join(repo, "a.txt"), "hi\n");
+  assert.equal(spawnSync("git", ["add", "."], { cwd: repo, env: gitEnv }).status, 0);
+  assert.equal(spawnSync("git", ["commit", "-m", "init"], { cwd: repo, env: gitEnv }).status, 0);
+  const headSha = spawnSync("git", ["rev-parse", "HEAD"], {
+    cwd: repo,
+    env: gitEnv,
+    encoding: "utf8",
+  }).stdout.trim();
   const loaderPath = join(scratch, "trace-loader.mjs");
   const hookPath = join(scratch, "trace-hook.mjs");
   const tracePath = join(scratch, "loaded.log");
@@ -117,8 +146,9 @@ void test("unbundled wire-node.ts lazy-loads only the requested slice module", (
     hookPath,
     `import { appendFileSync } from "node:fs";
 export async function load(url, context, nextLoad) {
+  const loaded = await nextLoad(url, context);
   if (/\\/slice-[abc]\\.ts$/u.test(url)) appendFileSync(process.env.AO_SLICE_TRACE, url + "\\n");
-  return nextLoad(url, context);
+  return loaded;
 }
 `,
   );
@@ -129,11 +159,13 @@ register(${JSON.stringify(pathToFileURL(hookPath).href)});
 `,
   );
   try {
+    const cleanPath = `${shims}:${dirname(process.execPath)}:/usr/bin:/bin`;
     const cases: readonly {
       label: string;
       args: readonly string[];
       mustLoad: string;
       mustSkip: readonly string[];
+      expectStdout: RegExp;
     }[] = [
       {
         label: "slice-a",
@@ -154,27 +186,41 @@ register(${JSON.stringify(pathToFileURL(hookPath).href)});
         ],
         mustLoad: "/slice-a.ts",
         mustSkip: ["/slice-b.ts", "/slice-c.ts"],
+        expectStdout: /complexity: trivial/u,
       },
       {
         label: "slice-b",
-        args: ["scope", "--base", "HEAD"],
+        args: ["scope", "--base", headSha, "--head", headSha, "--repo-dir", repo],
         mustLoad: "/slice-b.ts",
         mustSkip: ["/slice-a.ts", "/slice-c.ts"],
+        expectStdout: /^action: ok/mu,
       },
       {
         label: "slice-c",
-        args: ["check"],
+        args: ["followups"],
         mustLoad: "/slice-c.ts",
         mustSkip: ["/slice-a.ts", "/slice-b.ts"],
+        expectStdout: /no followups/u,
       },
     ];
     for (const item of cases) {
       writeFileSync(tracePath, "");
-      const done = runUnbundled(item.args, {
-        env: { HOME: home, AO_ENGINE: "ts", AO_SLICE_TRACE: tracePath },
-        nodeArgs: [`--import=${pathToFileURL(loaderPath).href}`],
-      });
+      const env: NodeJS.ProcessEnv = {
+        HOME: home,
+        PATH: cleanPath,
+        LANG: "C.UTF-8",
+        AO_ENGINE: "ts",
+        AO_SLICE_TRACE: tracePath,
+      };
+      assert.equal(testCliEntry(env), UNBUNDLED_CLI_ENTRY);
+      const done = spawnSync(
+        process.execPath,
+        [`--import=${pathToFileURL(loaderPath).href}`, UNBUNDLED_CLI_ENTRY, ...item.args],
+        { cwd: home, env, encoding: "utf8", timeout: 60_000 },
+      );
       assert.equal(done.signal, null, item.label);
+      assert.equal(done.status, 0, `${item.label} failed (${done.status}): ${done.stderr}`);
+      assert.match(done.stdout, item.expectStdout, item.label);
       const loaded = readFileSync(tracePath, "utf8");
       assert.ok(loaded.includes(item.mustLoad), `${item.label} did not load ${item.mustLoad}`);
       for (const skipped of item.mustSkip) {

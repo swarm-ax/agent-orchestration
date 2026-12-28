@@ -72,11 +72,24 @@ void test("bundle tooling stays outside prod/native, triggers full process selec
     assert.equal(selected.full, true, `${changed} must select the full process suite`);
   }
 
+  const partialPipe = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/pipe/step-runner.ts"],
+    repoRoot: REPO_ROOT,
+  });
+  assert.equal(partialPipe.full, false);
+  assert.ok(
+    partialPipe.files.includes("tooling/tests/unbundled-cli-smoke.process.test.ts"),
+    "partial PR selecting bundled CLI consumers must include unbundled-cli-smoke",
+  );
+
   const fakeId = join(ENGINE_ROOT, "src/fake.ts");
   for (const snippet of [
     "export const m = import.meta;",
     'export const u = import.meta["url"];',
     "export const { url } = import.meta;",
+    "export const { url } = import /* origin */.meta;",
+    'export const r = import.meta.resolve("./input.txt");',
   ]) {
     assert.throws(
       () => rewriteImportMeta(snippet, fakeId, "../../../src/fake.ts", false, ENGINE_ROOT),
@@ -86,7 +99,7 @@ void test("bundle tooling stays outside prod/native, triggers full process selec
   }
 });
 
-void test("buildTestCliBundle refuses non-empty --out-dir without deleting pre-existing files", async () => {
+void test("buildTestCliBundle refuses non-empty --out-dir and preserves concurrent writers", async () => {
   const cacheRoot = join(ENGINE_ROOT, "node_modules/.cache");
   mkdirSync(cacheRoot, { recursive: true });
   const existing = mkdtempSync(join(cacheRoot, "ao-test-cli-nonempty-"));
@@ -97,6 +110,8 @@ void test("buildTestCliBundle refuses non-empty --out-dir without deleting pre-e
     staleChunk,
     `export const leak = ${JSON.stringify(ENGINE_ROOT + "/src/cli.ts")};\n`,
   );
+  const raceEmpty = mkdtempSync(join(cacheRoot, "ao-test-cli-race-"));
+  const raceNew = join(cacheRoot, `ao-test-cli-race-new-${process.pid}-${Date.now()}`);
   try {
     await assert.rejects(
       () => buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: existing }),
@@ -105,8 +120,23 @@ void test("buildTestCliBundle refuses non-empty --out-dir without deleting pre-e
     assert.equal(existsSync(keepFile), true);
     assert.equal(readFileSync(keepFile, "utf8"), "preserve me\n");
     assert.equal(existsSync(staleChunk), true);
+
+    const pendingEmpty = buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: raceEmpty });
+    const rivalEntry = join(raceEmpty, "cli.mjs");
+    writeFileSync(rivalEntry, "// concurrent writer\n", "utf8");
+    await assert.rejects(() => pendingEmpty);
+    assert.equal(readFileSync(rivalEntry, "utf8"), "// concurrent writer\n");
+
+    const pendingNew = buildTestCliBundle({ engineRoot: ENGINE_ROOT, outDir: raceNew });
+    mkdirSync(raceNew, { recursive: true });
+    const rivalKeep = join(raceNew, "keep.txt");
+    writeFileSync(rivalKeep, "concurrent keep\n", "utf8");
+    await assert.rejects(() => pendingNew);
+    assert.equal(readFileSync(rivalKeep, "utf8"), "concurrent keep\n");
   } finally {
     rmSync(existing, { recursive: true, force: true });
+    rmSync(raceEmpty, { recursive: true, force: true });
+    rmSync(raceNew, { recursive: true, force: true });
   }
 });
 

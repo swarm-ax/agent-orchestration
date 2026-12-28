@@ -1,11 +1,14 @@
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,
+  rmdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -22,7 +25,7 @@ type ParseSyncFn = (file: string, src: string) => { program: AstNode; errors: re
 const DEFAULT_ENGINE_ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
 const META_FILE_URL_FN = "__aoMetaFileURLToPath";
 const META_DIRNAME_FN = "__aoMetaDirname";
-const DIRECT_META_PROPS = new Set(["url", "filename", "dirname", "main", "resolve"]);
+const DIRECT_META_PROPS = new Set(["url", "filename", "dirname", "main"]);
 
 let cachedParseSync: ParseSyncFn | undefined;
 
@@ -121,7 +124,7 @@ export function rewriteImportMeta(
   isEntry: boolean,
   engineRoot = DEFAULT_ENGINE_ROOT,
 ): string | null {
-  if (!code.includes("import.meta")) return null;
+  if (!code.includes("import") || !code.includes("meta")) return null;
   const parseSync = getParseSync(resolve(engineRoot));
   const { program, errors } = parseSync(absId, code);
   if (errors.length > 0) {
@@ -174,31 +177,55 @@ export function hasCheckoutPath(text: string, engineRoot: string): boolean {
   return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
 }
 
-function prepareTargetDir(
-  engineRoot: string,
-  requested?: string,
-): { outDir: string; createdDir: boolean } {
-  const cacheRoot = resolve(engineRoot, "node_modules/.cache");
-  mkdirSync(cacheRoot, { recursive: true });
-  if (requested === undefined || requested === "") {
-    const dir = mkdtempSync(join(cacheRoot, "ao-test-cli-"));
-    chmodSync(dir, 0o700);
-    return { outDir: dir, createdDir: true };
-  }
+function validateRequestedDir(cacheRoot: string, requested: string): string {
   const resolved = resolve(requested);
   if (!resolved.startsWith(`${cacheRoot}/`)) {
     throw new Error(`--out-dir must stay inside ${cacheRoot} so relative import.meta paths hold`);
   }
   if (existsSync(resolved)) {
-    if (readdirSync(resolved).length > 0) {
+    if (!statSync(resolved).isDirectory() || readdirSync(resolved).length > 0) {
       throw new Error(`--out-dir must be empty or not yet exist: ${resolved}`);
     }
-    chmodSync(resolved, 0o700);
-    return { outDir: resolved, createdDir: false };
   }
-  mkdirSync(resolved, { recursive: true, mode: 0o700 });
-  chmodSync(resolved, 0o700);
-  return { outDir: resolved, createdDir: true };
+  return resolved;
+}
+
+function publishStagedChunks(
+  stageDir: string,
+  targetDir: string,
+  chunks: readonly { fileName: string }[],
+): void {
+  mkdirSync(dirname(targetDir), { recursive: true });
+  let createdTarget = false;
+  try {
+    mkdirSync(targetDir, { mode: 0o700 });
+    createdTarget = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (!statSync(targetDir).isDirectory() || readdirSync(targetDir).length > 0) {
+      throw new Error(`--out-dir must be empty or not yet exist: ${targetDir}`, { cause: error });
+    }
+  }
+  chmodSync(targetDir, 0o700);
+  const linkedFiles: string[] = [];
+  try {
+    for (const chunk of chunks) {
+      const dst = join(targetDir, chunk.fileName);
+      linkSync(join(stageDir, chunk.fileName), dst);
+      linkedFiles.push(dst);
+    }
+  } catch (error) {
+    for (const file of linkedFiles) rmSync(file, { force: true });
+    if (createdTarget) {
+      try {
+        rmdirSync(targetDir);
+      } catch (cleanupError) {
+        const code = (cleanupError as NodeJS.ErrnoException).code;
+        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "ENOENT") throw cleanupError;
+      }
+    }
+    throw error;
+  }
 }
 
 export interface TestCliBundle {
@@ -216,14 +243,24 @@ export async function buildTestCliBundle(options?: {
   }
   const engineRoot = resolve(options?.engineRoot ?? DEFAULT_ENGINE_ROOT);
   const entryAbs = resolve(engineRoot, "src/cli.ts");
-  const { outDir, createdDir } = prepareTargetDir(engineRoot, options?.outDir);
-  const writtenFiles: string[] = [];
+  const cacheRoot = resolve(engineRoot, "node_modules/.cache");
+  mkdirSync(cacheRoot, { recursive: true });
+  const requested =
+    options?.outDir !== undefined && options.outDir !== ""
+      ? validateRequestedDir(cacheRoot, options.outDir)
+      : undefined;
+  const stageDir = mkdtempSync(
+    join(cacheRoot, requested === undefined ? "ao-test-cli-" : ".ao-test-cli-stage-"),
+  );
+  chmodSync(stageDir, 0o700);
+  const finalDir = requested ?? stageDir;
+  let keepStage = false;
   try {
     const bundle = await rolldown({
       input: entryAbs,
       platform: "node",
       external: [/^node:/u],
-      plugins: [relativeImportMetaPlugin(outDir, engineRoot, entryAbs)],
+      plugins: [relativeImportMetaPlugin(finalDir, engineRoot, entryAbs)],
     });
     let outputs: readonly { fileName: string; code: string }[];
     try {
@@ -245,19 +282,17 @@ export async function buildTestCliBundle(options?: {
       }
     }
     for (const chunk of outputs) {
-      const target = join(outDir, chunk.fileName);
-      writeFileSync(target, chunk.code, "utf8");
-      writtenFiles.push(target);
+      writeFileSync(join(stageDir, chunk.fileName), chunk.code, { encoding: "utf8", flag: "wx" });
+    }
+    if (requested !== undefined) {
+      publishStagedChunks(stageDir, requested, outputs);
+    } else {
+      keepStage = true;
     }
     const files = outputs.map((chunk) => chunk.fileName).sort();
-    return { outDir, entry: join(outDir, "cli.mjs"), files };
-  } catch (error) {
-    if (createdDir) {
-      rmSync(outDir, { recursive: true, force: true });
-    } else {
-      for (const file of writtenFiles) rmSync(file, { force: true });
-    }
-    throw error;
+    return { outDir: finalDir, entry: join(finalDir, "cli.mjs"), files };
+  } finally {
+    if (!keepStage) rmSync(stageDir, { recursive: true, force: true });
   }
 }
 
