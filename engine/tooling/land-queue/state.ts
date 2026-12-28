@@ -1,4 +1,4 @@
-import { git, hasCommit, isAncestor } from "./git-ops.ts";
+import { git, hasCommit, isAncestor, isSha, isShallow } from "./git-ops.ts";
 const REF = "refs/ao-queue/state";
 export type WalPull = Record<"headSha" | "originalBase", string> &
   Record<"retargeted", boolean> & { number: number; external?: true };
@@ -7,34 +7,56 @@ export type ActiveWal = Ledger &
   Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", string> &
   Record<"attempt" | "infraRetries", number> &
   Partial<Record<"validationRunId" | "notBeforeMs", number>> & { pulls: WalPull[] };
-export type IdleWal = Ledger & { batchId: null };
+export type IdleWal = Ledger &
+  Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", null> & { pulls: [] };
 export type QueueWal = ActiveWal | IdleWal;
-const isSha = (value: unknown) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
 const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 type Sha = string | null;
 type Kind = "already-landed" | "resume-batch" | "base-moved";
 type Reconciled = { kind: Kind; wal: ActiveWal; retargetsToRestore?: WalPull[] };
+const BRANCH = /^land\/(?!.*(?:\.\.|\.lock$|\.$))[A-Za-z0-9][\w.-]*$/u;
+const isRecord = (value: unknown) =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isText = (value: unknown) => typeof value === "string" && value !== "";
+const isOptionalCount = (value: unknown) => value === undefined || isCount(value);
+const isPull = (pull: WalPull) =>
+  isRecord(pull) &&
+  isCount(pull.number) &&
+  pull.number > 0 &&
+  isSha(pull.headSha) &&
+  isText(pull.originalBase) &&
+  typeof pull.retargeted === "boolean" &&
+  [undefined, true].includes(pull.external);
+const isRequeue = ([key, count]: [string, unknown]) =>
+  /^[1-9]\d*:[0-9a-f]{40}$/u.test(key) && isCount(count);
+const isBatch = (wal: QueueWal) =>
+  wal.batchId === null
+    ? ([wal.baseSha, wal.candidateSha, wal.tempBranch] as unknown[]).every((v) => v === null) &&
+      !wal.pulls.length
+    : isText(wal.batchId) &&
+      /^[\w.-]+$/u.test(wal.batchId) &&
+      [wal.baseSha, wal.candidateSha].every(isSha) &&
+      isText(wal.tempBranch) &&
+      BRANCH.test(wal.tempBranch) &&
+      [wal.attempt, wal.infraRetries].every(isCount) &&
+      [wal.validationRunId, wal.notBeforeMs].every(isOptionalCount);
 function parseWal(text: string): QueueWal {
   const wal = JSON.parse(text) as QueueWal;
-  const counts = [wal.updatedAt, ...Object.values(wal.requeueCounts)];
-  const ledger = (wal.version as unknown) === 1 && counts.every(isCount);
-  if (ledger && wal.batchId === null && !("pulls" in wal)) return wal;
   const valid =
-    ledger &&
-    typeof wal.batchId === "string" &&
-    [wal.baseSha, wal.candidateSha].every(isSha) &&
-    /^land\/[\w.-]+$/u.test(wal.tempBranch) &&
-    [wal.attempt, wal.infraRetries].every(isCount) &&
-    [wal.validationRunId ?? 0, wal.notBeforeMs ?? 0].every(isCount) &&
-    wal.pulls.every(
-      ({ number, headSha, originalBase, retargeted }) =>
-        isCount(number) && isSha(headSha) && originalBase !== "" && typeof retargeted === "boolean",
-    );
+    isRecord(wal) &&
+    (wal.version as unknown) === 1 &&
+    isCount(wal.updatedAt) &&
+    isRecord(wal.requeueCounts) &&
+    Object.entries(wal.requeueCounts).every(isRequeue) &&
+    Array.isArray(wal.pulls) &&
+    wal.pulls.every(isPull) &&
+    isBatch(wal);
   if (!valid) throw new Error(`invalid ${REF} state.json`);
   return wal;
 }
 export function idleWal({ requeueCounts }: QueueWal): IdleWal {
-  return { version: 1, batchId: null, requeueCounts, updatedAt: Date.now() };
+  const none = { batchId: null, baseSha: null, candidateSha: null, tempBranch: null };
+  return { version: 1, ...none, pulls: [], requeueCounts, updatedAt: Date.now() };
 }
 export function readWal(repo: string, remote: string): { wal: QueueWal | null; refSha: Sha } {
   if (git(repo, ["ls-remote", "--", remote, REF]) === "") return { wal: null, refSha: null };
@@ -59,6 +81,7 @@ export function clearWalCas(repo: string, remote: string, expected: string): voi
   git(repo, ["push", `--force-with-lease=${REF}:${expected}`, "--", remote, `:${REF}`]);
 }
 export function reconcileWal(repo: string, baseTipSha: string, wal: ActiveWal): Reconciled {
+  if (isShallow(repo)) throw new Error("shallow repository: cannot reconcile the WAL");
   if (!hasCommit(repo, baseTipSha)) throw new Error(`base tip ${baseTipSha} is not fetched`);
   if (hasCommit(repo, wal.candidateSha) && isAncestor(repo, wal.candidateSha, baseTipSha))
     return { kind: "already-landed", wal };

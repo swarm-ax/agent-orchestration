@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 
 import { admit } from "./admission.ts";
-import { git } from "./git-ops.ts";
+import { git, isSha } from "./git-ops.ts";
 import { createGitHub, type GitHub } from "./github.ts";
 import { readWal, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
@@ -26,6 +26,9 @@ export function resolveToken(env: NodeJS.ProcessEnv, fallback: () => string = gh
   if (token === "") throw new Error("set GH_TOKEN or GITHUB_TOKEN, or run gh auth login");
   return token;
 }
+const ORIGIN =
+  /^(?:https?:\/\/(?:[^/@]+@)?|ssh:\/\/git@|git@)github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u;
+export const parseGitHubRepo = (url: string): string | undefined => ORIGIN.exec(url)?.[1];
 const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot => ({
   ...pull,
   requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
@@ -35,8 +38,10 @@ async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
   const pull = withRequeues(await github.pull(n), readState?.());
   const rest = pull.body.replaceAll(/<!--\s*ao-land-head\b(?:(?!<!--)[\s\S])*?-->/gu, "").trimEnd();
   const body = `${rest}${rest ? "\n\n" : ""}<!-- ao-land-head: ${head} -->`;
-  const candidate = { ...pull, body, labels: [...pull.labels, label], baseRef: defaultBranch };
-  const reason = admit([candidate]).ejected[0]?.reason;
+  const candidate = { ...pull, body, labels: [...pull.labels, label] };
+  const others = pull.baseRef === defaultBranch ? [] : await github.openPulls();
+  const stack = [...others.filter((other) => other.number !== n), candidate];
+  const reason = admit(stack).ejected.find((item) => item.number === n)?.reason;
   if (reason !== undefined) {
     out(`rejected: #${n} ${reason}`);
     return 1;
@@ -89,7 +94,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
     return status(deps, values.json === true);
   const number = /^[1-9]\d*$/u.test(pr) && extra.length === 0 ? Number(pr) : undefined;
   const { head = "", urgent, json } = values;
-  const pinned = /^[0-9a-f]{40}$/u.test(head) && json !== true;
+  const pinned = isSha(head) && json !== true;
   if (number !== undefined && command === "enqueue" && pinned)
     return enqueue(deps, number, head, urgent === true ? URGENT : LAND);
   if (number !== undefined && command === "withdraw" && flags === "") {
@@ -104,8 +109,7 @@ if (import.meta.main) {
   try {
     const token = resolveToken(process.env);
     const url = git(process.cwd(), ["ls-remote", "--get-url", "origin"]);
-    const slug = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1] ?? "";
-    const repo = process.env["GITHUB_REPOSITORY"] ?? slug;
+    const repo = process.env["GITHUB_REPOSITORY"] ?? parseGitHubRepo(url) ?? "";
     if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
     process.exitCode = await runCli(process.argv.slice(2), {
       github: createGitHub({ repo, token }),
