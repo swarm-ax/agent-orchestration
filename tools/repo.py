@@ -517,12 +517,27 @@ def needs_scratch(a):
     return a.run if a.cmd == "unit-shards" else a.cmd not in {"load", "golden-diff"}
 
 
+def needs_slot(a):
+    """Tell whether the command is heavy enough to lower priority and take a verify slot."""
+    if a.cmd == "check":
+        return bool(a.base or a.self_test)
+    if a.cmd == "unit-shards":
+        return bool(a.run)
+    if a.cmd == "perf":
+        return bool(a.suite)
+    return a.cmd in {"behaviour", "gate-diff", "gate-fuzz", "conformance"}
+
+
 def main(argv=None):
+    from .local_slot import lower_priority_locally, verify_slot
     from .test_scratch import test_scratch
 
     parser = build_parser()
     a = parser.parse_args(argv)
-    with test_scratch() if needs_scratch(a) else nullcontext():
+    heavy = needs_slot(a)
+    if heavy:
+        lower_priority_locally()
+    with (verify_slot() if heavy else nullcontext()), (test_scratch() if needs_scratch(a) else nullcontext()):
         return _main(a, parser)
 
 

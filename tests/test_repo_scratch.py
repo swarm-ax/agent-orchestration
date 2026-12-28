@@ -395,3 +395,31 @@ except SystemExit:
                     self.assertEqual(behaviour.fixture_git(second, env, "rev-parse", "HEAD"), head)
                     self.assertEqual(behaviour.fixture_git(second, env, "status", "--porcelain"), "")
                     self.assertEqual((second / ".githooks/pre-commit").is_file(), hook_change)
+
+    def test_exports_and_restores_all_scratch_root_vars(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ):
+            prior = {"TMPDIR": "", "TMP": "/prior-tmp", "TEMP": "/prior-temp", "AO_TEST_TMPDIR": root}
+            os.environ.update(prior)
+            with test_scratch.test_scratch():
+                scratch = os.environ["TMPDIR"]
+                self.assertEqual(Path(scratch).parent, Path(root) / self.user)
+                for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
+                    self.assertEqual(os.environ[name], scratch)
+            for name, value in prior.items():
+                self.assertEqual(os.environ.get(name), value)
+            self.assertNotIn("AO_SCRATCH_MANAGED_DIR", os.environ)
+
+            managed = Path(root) / "managed"
+            managed.mkdir()
+            os.environ.update(TMPDIR=str(managed), AO_SCRATCH_MANAGED_DIR=str(managed))
+            os.environ.pop("TMP", None)
+            os.environ.pop("TEMP", None)
+            os.environ.pop("AO_TEST_TMPDIR", None)
+            with test_scratch.test_scratch():
+                for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR"):
+                    self.assertEqual(os.environ[name], str(managed))
+                self.assertEqual(os.environ["AO_SCRATCH_MANAGED_DIR"], str(managed))
+                self.assertEqual(os.listdir(managed), [])
+            self.assertEqual(os.environ["TMPDIR"], str(managed))
+            for name in ("TMP", "TEMP", "AO_TEST_TMPDIR"):
+                self.assertNotIn(name, os.environ)

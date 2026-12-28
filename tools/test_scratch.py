@@ -17,6 +17,9 @@ from .scratch_place import ScratchError, place_scratch
 
 OWNER_LOCK = ".owner.lock.sqlite"
 PRUNE_LOCK = ".prune.lock.sqlite"
+SCRATCH_ROOT_ENV = ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR")
+MANAGED_ENV = "AO_SCRATCH_MANAGED_DIR"
+SCRATCH_ENV_VARS = (*SCRATCH_ROOT_ENV, MANAGED_ENV)
 SHARED_ROOTS = ("/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm")
 PRUNE_INTERVAL_SECONDS = 60
 UNLOCKED_AGE_SECONDS = 6 * 60 * 60
@@ -247,10 +250,10 @@ def _exported(path, *names):
 
 @contextmanager
 def test_scratch(estimated_bytes=0):
-    """Point TMPDIR and tempfile at a private folder; reuse the one a parent process manages."""
+    """Point TMPDIR, TMP, TEMP, AO_TEST_TMPDIR and tempfile at a private folder; reuse the parent's."""
     if managed := _managed_root():
         os.makedirs(managed, exist_ok=True)
-        with _exported(managed, "TMPDIR"):
+        with _exported(managed, *SCRATCH_ROOT_ENV):
             yield
         return
     try:
@@ -260,7 +263,7 @@ def test_scratch(estimated_bytes=0):
 
     restore_sigterm = (threading.current_thread() is threading.main_thread()
                        and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
-    with scratch_dir("ao-test-", root) as path, _exported(path, "TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
+    with scratch_dir("ao-test-", root) as path, _exported(path, *SCRATCH_ENV_VARS):
         try:
             if restore_sigterm:
                 signal.signal(signal.SIGTERM, _exit_on_sigterm)

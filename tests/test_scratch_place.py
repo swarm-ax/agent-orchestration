@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
-from tools import gate_combine, gate_diff, gate_fuzz, repo, test_scratch, unit_shards
+from tools import gate_combine, gate_diff, gate_fuzz, local_slot, repo, test_scratch, unit_shards
 from tools.scratch_place import ScratchError, place_scratch
 
 TABLE = json.loads((Path(__file__).parent / "fixtures/scratch-placement.json").read_text(encoding="utf-8"))
@@ -119,13 +119,26 @@ class ScratchPlaceTests(unittest.TestCase):
                          "action: free space there or run again with AO_TEST_TMPDIR=<folder on disk with 2048 MiB free>")
         self.assertEqual(prune.call_args_list, [call(["/missing", "/shared"], force=True)] * 2)
 
-    def run_repo(self, *args):
+    def run_repo(self, *args, events=None):
         """Run a repo.py command whose work only reports that it started, and return what stopped it."""
         started = []
         names = ("cmd_lint", "cmd_check", "cmd_self_test", "cmd_load", "cmd_golden_diff", "cmd_check_pr", "cmd_perf",
                  "cmd_behaviour", "cmd_conformance", "cmd_release")
+
+        @contextlib.contextmanager
+        def record_slot(*_args, **_kwargs):
+            if events is not None:
+                events.append("slot")
+            yield 0
+
+        def record_nice():
+            if events is not None:
+                events.append("nice")
+
         with contextlib.ExitStack() as stack, contextlib.redirect_stderr(io.StringIO()), \
                 contextlib.redirect_stdout(io.StringIO()):
+            stack.enter_context(patch.object(local_slot, "lower_priority_locally", record_nice))
+            stack.enter_context(patch.object(local_slot, "verify_slot", record_slot))
             for owner, name in (*((repo, name) for name in names), (unit_shards, "run_selection"), (gate_diff, "run"),
                                 (gate_combine, "run"), (gate_fuzz, "run")):
                 stack.enter_context(patch.object(owner, name, lambda *_args, **_kwargs: started.append(1) or 0))
@@ -134,6 +147,24 @@ class ScratchPlaceTests(unittest.TestCase):
             except SystemExit as stopped:
                 return bool(started), stopped.code
         return bool(started), None
+
+    def test_only_heavy_commands_lower_priority_and_take_a_verify_slot(self):
+        self.host({"/var/tmp": 9000}, memory=(0, 0))
+        heavy = ("check --base HEAD", "check --self-test", "behaviour", "gate-diff --base HEAD",
+                 "gate-fuzz --base HEAD", "conformance", "perf --suite", "unit-shards --all --run")
+        light = ("check", "lint", "lint --base HEAD", "check-pr --body-file x", "load", "golden-diff --base HEAD",
+                 "unit-shards --all", "unit-shards --base HEAD --with-count", "perf", "perf --launcher", "release")
+        with patch.object(repo, "needs_scratch", return_value=False):
+            for command in heavy:
+                events = []
+                with self.subTest(heavy=command):
+                    self.assertEqual(self.run_repo(*command.split(), events=events), (True, None))
+                    self.assertEqual(events, ["nice", "slot"])
+            for command in light:
+                events = []
+                with self.subTest(light=command):
+                    self.assertEqual(self.run_repo(*command.split(), events=events), (True, None))
+                    self.assertEqual(events, [])
 
     def test_only_commands_that_write_scratch_need_room_for_it(self):
         self.host({})
