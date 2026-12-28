@@ -500,7 +500,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: observed binding needs Python",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

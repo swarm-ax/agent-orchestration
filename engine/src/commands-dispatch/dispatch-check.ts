@@ -27,7 +27,7 @@ import {
   readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { finalCheckout, finalFlags } from "./verdict-range.ts";
+import { finalCheckout, finalFlags, mismatchedImplementerRange } from "./verdict-final.ts";
 import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
@@ -86,6 +86,12 @@ function selectionRefusal(
   const rawObs = flagValue(args, "--observed");
   const rawRepo = flagValue(args, "--repo-name");
   const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
+  const checkRangeFirst =
+    args.flags.has("--final-review") &&
+    args.flags.has("--worker-run") &&
+    rawObs !== undefined &&
+    rawObs !== "-" &&
+    repoName === undefined;
   const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
     let found: ReturnType<typeof readReceipt>;
@@ -94,8 +100,17 @@ function selectionRefusal(
     try {
       const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
       assets = receiptAssets(checkout, prepared.assetsPath);
-      file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
+      if (!checkRangeFirst)
+        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
+      if (checkRangeFirst) {
+        // Python refuses an incompatible receipt range before decoding the observation.
+        if (typeof found !== "string") {
+          const refusal = mismatchedImplementerRange(attemptArgs, found, checkout);
+          if (refusal !== undefined) return refusal;
+        }
+        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
+      }
     } catch (error) {
       return deferKeepingReason(error, "receipt state needs Python");
     }
