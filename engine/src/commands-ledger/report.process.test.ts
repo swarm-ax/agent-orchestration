@@ -388,6 +388,7 @@ conn = sqlite3.connect(db_path, isolation_level=None)
 conn.execute("CREATE TABLE IF NOT EXISTS guard (id INTEGER PRIMARY KEY CHECK (id = 1))")
 conn.execute("INSERT OR IGNORE INTO guard (id) VALUES (1)")
 conn.execute("PRAGMA user_version = 1")
+os.chmod(db_path, 0o600)
 conn.execute("BEGIN IMMEDIATE")
 open(ready, "w").close()
 deadline = time.monotonic() + 5.0
@@ -427,6 +428,7 @@ await test("R2: host-id removed while waiting for SQLite write lock defers witho
     };
     const driver = `import { runLedgerMutation } from ${JSON.stringify(mutation)};
 const inputs = { cwd: process.cwd(), assetsPath: process.env.AGENT_ORCHESTRATION_ASSETS, env: process.env, skillVersion: "0.0.0" };
+process.stdout.write("PRE_LOCK\\n");
 process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.slice(1), inputs)));`;
     const tsProc = spawn(
       process.execPath,
@@ -435,8 +437,13 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
     );
     let tsOut = "";
     let tsErr = "";
+    let preLockSeen!: () => void;
+    const preLock = new Promise<void>((resolve) => {
+      preLockSeen = resolve;
+    });
     tsProc.stdout.on("data", (chunk: Buffer) => {
       tsOut += chunk.toString("utf8");
+      if (tsOut.includes("PRE_LOCK\n")) preLockSeen();
     });
     tsProc.stderr.on("data", (chunk: Buffer) => {
       tsErr += chunk.toString("utf8");
@@ -446,15 +453,17 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
       tsProc.once("close", resolve);
     });
 
-    // Give TS time to read the existing host-id and block on the SQLite write lock.
+    await preLock;
+    // Give TS time to read the existing host-id and block on SQLITE_BUSY.
     await new Promise((resolve) => setTimeout(resolve, 150));
     rmSync(hostIdFile);
     writeFileSync(go, "");
 
     assert.equal(await holderDone, 0);
     assert.equal(await tsDone, 0, tsErr);
-    const actual = JSON.parse(tsOut) as Run;
-    assert.equal(actual.status, "defer", tsOut);
+    const jsonOut = tsOut.replace("PRE_LOCK\n", "");
+    const actual = JSON.parse(jsonOut) as Run;
+    assert.equal(actual.status, "defer", jsonOut);
     assert.equal(actual.reason, "host id needs Python");
     assert.equal(existsSync(hostIdFile), false, "must not recreate host-id");
     assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");
