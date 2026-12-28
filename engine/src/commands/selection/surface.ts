@@ -6,7 +6,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
 import { writeCommandGate } from "../ledger/command-gate.ts";
 import { indexedLedger } from "../ledger/gate-context.ts";
-import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
+import { checkoutRoot, parseJson, readAssetsPair, readPolicy } from "./io.ts";
 import { SURFACE } from "./policy-fields.ts";
 import {
   action,
@@ -119,11 +119,11 @@ function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
 
 function otherRepository(
   repo: string | true | undefined,
-  assetsPath: string,
+  rawAssets: YamlMap,
   policy: Policy,
 ): boolean {
   if (typeof repo !== "string") return false;
-  const aliases = foldedAliases(readAssets(assetsPath, false));
+  const aliases = foldedAliases(rawAssets);
   const current = policy.fields.get("Repo-name");
   if (current === undefined || policy.invalidFields.has("Repo-name") || !validRepo(current))
     deferNow("repository identity needs inference");
@@ -222,13 +222,13 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
         return handled(1, [action("pass a canonical repository name or alias with --repo")]);
     }
     const assets = surfaceAssets(env.cwd, flagText(flags, "--assets", env.assetsPath));
-    const prefs = readAssets(assets);
+    const { quoted: prefs, raw: rawPrefs } = readAssetsPair(assets);
     if (prefs.has("harnesses")) deferNow("harness preference overlays");
     const root = surfaceRoot(env);
     const [policy, project] = surfaceSettings(root);
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
-    const otherRepo = otherRepository(repo, assets, policy);
+    const otherRepo = otherRepository(repo, rawPrefs, policy);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [
       flags.has("--owner-steers") && at("on_owner_steers") === true,

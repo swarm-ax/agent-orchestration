@@ -142,6 +142,8 @@ const REASONS: ReadonlySet<string> = new Set([
   "plan changed or read short",
   "plan is not a plain file of sane size",
   "plan unreadable for a reason other than absence",
+  "malformed ledger.repo_aliases",
+  "non-ASCII repository alias",
   "positional after a flag",
   "repair line names orch.py",
   "repeated flag",

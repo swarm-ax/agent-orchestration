@@ -37,23 +37,18 @@ const quoteFloats = (text: string): string =>
     .map((part, at) => (at % 3 === 2 && isFloat(part) ? `"${part}"` : part))
     .join("");
 
-/** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
-export function readAssets(path: string, quoteSurfaceFloats = true): YamlMap {
-  const load = loadAssets(path, (file) => {
-    try {
-      const bytes = readFileSync(file);
-      const text = bytes.toString("utf8");
-      if (quoteSurfaceFloats) {
-        if (oddThreshold.test(text)) deferNow("surface threshold form");
-        const quoted = quoteFloats(text);
-        if (quoted !== text) return Buffer.from(quoted);
-      }
-      return bytes;
-    } catch (error) {
-      if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-      throw error;
-    }
-  });
+/** Reads raw bytes once; missing files yield `undefined`. */
+function readOptionalBytes(file: string): Buffer | undefined {
+  try {
+    return readFileSync(file);
+  } catch (error) {
+    if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  }
+}
+
+function parseAssets(path: string, bytes: Buffer | undefined): YamlMap {
+  const load = loadAssets(path, () => bytes);
   // Python's own message names the path, which the call record must not hold.
   if (!load.ok)
     return deferNow(
@@ -61,6 +56,26 @@ export function readAssets(path: string, quoteSurfaceFloats = true): YamlMap {
     );
   requireDistinctPools(load.assets.get("providers"));
   return load.assets;
+}
+
+/** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
+export function readAssets(path: string): YamlMap {
+  return readAssetsPair(path).quoted;
+}
+
+/** Reads assets.yaml once and returns both the surface float-quoted view and raw view. */
+export function readAssetsPair(path: string): { quoted: YamlMap; raw: YamlMap } {
+  const bytes = readOptionalBytes(path);
+  let quotedBytes = bytes;
+  if (bytes !== undefined) {
+    const text = bytes.toString("utf8");
+    if (oddThreshold.test(text)) deferNow("surface threshold form");
+    const quoted = quoteFloats(text);
+    if (quoted !== text) quotedBytes = Buffer.from(quoted);
+  }
+  const quoted = parseAssets(path, quotedBytes);
+  const raw = quotedBytes === bytes ? quoted : parseAssets(path, bytes);
+  return { quoted, raw };
 }
 
 /** Python refuses a provider id listed twice, ignoring case. */
