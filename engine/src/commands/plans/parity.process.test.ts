@@ -282,7 +282,6 @@ cases.push(
   }),
   resume("leaving a ref pause", P, {
     files: { "p.md": state([mark('{"plan": "x", "ref #4": "y"}')]) },
-    defers: true,
   }),
 );
 for (const args of [
@@ -403,7 +402,6 @@ cases.push(
   }),
   resume("leaving prototype-named items", P, {
     files: { "p.md": state([mark(protos.replace("{", '{"plan": "x", '))]) },
-    defers: true,
   }),
   resume("leaving only prototype-named items", P, {
     files: {
