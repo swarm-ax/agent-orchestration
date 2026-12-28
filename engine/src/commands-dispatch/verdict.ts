@@ -89,12 +89,12 @@ function decide(
     tier: flagValue(args, "--service-tier"),
     executed: flagValue(args, "--executed-model"),
   };
-  const settings = verified(row, observed, assets, assetsPath, file?.catalog);
+  const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
+  const settings = verified(row, observed, assets, assetsPath, file?.catalog, aliasHarness);
   const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real);
   requireNoHold(view.real, { repo: checked.subject.repo, ref: checked.subject.ref });
-  const { now, harness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
   const { shadowed, rounds, claim } = checkDispatchHistory(
     args,
