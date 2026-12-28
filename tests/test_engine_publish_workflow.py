@@ -113,8 +113,16 @@ class EnginePublish(unittest.TestCase):
         self.assertLess(build.index('export AO_BUILD_SOURCE_HASH="$source_hash"'),
                         build.index("node tooling/native-build.ts linux-x64-gnu"))
         self.assertIn('--coverage-out "$coverage"', build)
-        self.assertIn("for target in " + " ".join(TARGETS[1:]) + "; do", build)
-        self.assertIn('--skip-coverage "$coverage"', build)
+        self.assertIn('lowered="$RUNNER_TEMP/native.lowered"', build)
+        self.assertIn("""trap 'rm -f -- "$lowered"' EXIT""", build)
+        self.assertIn('--coverage-out "$coverage" --emit-lowered "$lowered"', build)
+        self.assertIn("for target in " + " ".join(TARGETS[1:-1]) + "; do", build)
+        self.assertIn('--skip-coverage "$coverage" --from-lowered "$lowered"', build)
+        self.assertIn(
+            'node tooling/native-build.ts darwin-arm64 "$ASSETS/agent-orchestration-darwin-arm64" '
+            '--skip-coverage "$coverage"',
+            " ".join(build.replace("\\\n", " ").split()),
+        )
         self.assertIn('node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"', build)
         self.assertEqual(self.verify.count("if: steps.release.outputs.build == 'true'"), 5)
 

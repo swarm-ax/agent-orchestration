@@ -100,14 +100,19 @@ jobs:
           source_hash="${SOURCE_HASH:?}"
           export AO_BUILD_SOURCE_HASH="$source_hash"
           # Use native-build.ts for release (-O2), stamp and header checks.
-          # Only coverage is shared until the builder supports lowered input.
+          # Linux targets share platform branches. Lower Darwin separately because
+          # engine/src checks process.platform for daemon paths and Linux-only FIFO handling.
           coverage="$RUNNER_TEMP/native-coverage.digest"
+          lowered="$RUNNER_TEMP/native.lowered"
+          trap 'rm -f -- "$lowered"' EXIT
           node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
-            --coverage-out "$coverage"
-          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
+            --coverage-out "$coverage" --emit-lowered "$lowered"
+          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl; do
             node tooling/native-build.ts "$target" "$ASSETS/agent-orchestration-$target" \
-              --skip-coverage "$coverage"
+              --skip-coverage "$coverage" --from-lowered "$lowered"
           done
+          node tooling/native-build.ts darwin-arm64 "$ASSETS/agent-orchestration-darwin-arm64" \
+            --skip-coverage "$coverage"
           node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
       - name: Verify executable identities and smoke-test musl and Node
         if: steps.release.outputs.build == 'true'

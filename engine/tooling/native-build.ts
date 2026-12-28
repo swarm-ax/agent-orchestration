@@ -184,17 +184,41 @@ function stampDefines({
   ];
 }
 
+const buildUsage =
+  "Usage: pnpm check:native, native-build.ts --coverage-only, or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>] [--emit-lowered|--from-lowered <path>]";
+
+function optionPaths(options: string[]): Map<string, string> {
+  const paths = new Map<string, string>();
+  for (let i = 0; i < options.length; i += 2) {
+    const flag = options[i] ?? "";
+    const path = options[i + 1];
+    if (
+      !["--coverage-out", "--skip-coverage", "--emit-lowered", "--from-lowered"].includes(flag) ||
+      paths.has(flag) ||
+      path === undefined ||
+      path === "" ||
+      path.startsWith("--")
+    ) {
+      throw new Error(buildUsage);
+    }
+    paths.set(flag, resolve(path));
+  }
+  return paths;
+}
+
 function buildOptions(args: string[], host: Target) {
-  const [requested, output, flag, receipt, extra] = args;
+  const [requested, output, ...options] = args;
+  const paths = optionPaths(options);
+  const coverageIn = paths.get("--skip-coverage");
+  const coverageOut = paths.get("--coverage-out");
+  const emitLowered = paths.get("--emit-lowered");
+  const fromLowered = paths.get("--from-lowered");
   if (
-    extra !== undefined ||
     (requested === undefined) !== (output === undefined) ||
-    (flag === undefined) !== (receipt === undefined) ||
-    (flag !== undefined && flag !== "--coverage-out" && flag !== "--skip-coverage")
+    (coverageIn !== undefined && coverageOut !== undefined) ||
+    (emitLowered !== undefined && fromLowered !== undefined)
   ) {
-    throw new Error(
-      "Usage: pnpm check:native, native-build.ts --coverage-only, or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>]",
-    );
+    throw new Error(buildUsage);
   }
   const target = requested === undefined || requested === "native" ? host : requested;
   if (!isTarget(target)) {
@@ -202,18 +226,23 @@ function buildOptions(args: string[], host: Target) {
       `Unsupported native target ${target}; choose from ${Object.keys(targets).join(", ")}`,
     );
   }
-  if (flag === "--skip-coverage" && target === host) {
+  if (coverageIn !== undefined && target === host) {
     throw new Error("Only cross-builds can reuse coverage receipts.");
   }
-  if (receipt !== undefined && output !== undefined && resolve(receipt) === resolve(output)) {
+  const receipt = coverageIn ?? coverageOut;
+  const executable = output === undefined ? undefined : resolve(output);
+  if (receipt !== undefined && receipt === executable) {
     throw new Error("The coverage receipt and executable must have different paths.");
   }
-  return {
-    target,
-    output,
-    coverageIn: flag === "--skip-coverage" ? receipt : undefined,
-    coverageOut: flag === "--coverage-out" ? receipt : undefined,
-  };
+  const lowered = emitLowered ?? fromLowered;
+  if (lowered !== undefined && [executable, receipt].includes(lowered)) {
+    throw new Error("The lowered file, executable and coverage receipt must have different paths.");
+  }
+  const loweredArgs = [];
+  if (emitLowered !== undefined) loweredArgs.push("--emit-lowered", emitLowered);
+  if (fromLowered !== undefined)
+    loweredArgs.push("--from-lowered", fromLowered, "--from-lowered-accept=options");
+  return { target, output, coverageIn, coverageOut, loweredArgs };
 }
 
 function publishExecutable(binary: string, output: string): void {
@@ -236,7 +265,10 @@ async function main(): Promise<void> {
   const host = hostTarget();
   const args = process.argv.slice(2);
   const coverageOnly = args.length === 1 && args[0] === "--coverage-only";
-  const { target, output, coverageIn, coverageOut } = buildOptions(coverageOnly ? [] : args, host);
+  const { target, output, coverageIn, coverageOut, loweredArgs } = buildOptions(
+    coverageOnly ? [] : args,
+    host,
+  );
   lowerPriorityLocally();
   const estimate = output !== undefined ? BUILD_SCRATCH_BYTES : CHECK_SCRATCH_BYTES;
   const configuredCache = buildCachePath(output !== undefined);
@@ -282,10 +314,11 @@ async function main(): Promise<void> {
         }
         const stamp = resolveBuildStamp(before);
         withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
-          compile("build", [...stampDefines(stamp), "--strip", "--no-keep-llvm", "-o", binary], {
-            ...env,
-            SCRIPTC_STATE_DIR: compilerState,
-          });
+          compile(
+            "build",
+            [...stampDefines(stamp), ...loweredArgs, "--strip", "--no-keep-llvm", "-o", binary],
+            { ...env, SCRIPTC_STATE_DIR: compilerState },
+          );
           verifyHeader(binary, target);
           if (inputDigest() !== before)
             throw new Error("Native build inputs changed; rerun the build.");
