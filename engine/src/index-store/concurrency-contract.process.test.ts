@@ -56,11 +56,15 @@ const statusUrl = new URL("../commands/assets/entry.ts", import.meta.url).href;
 const ledgerUrl = new URL("../commands/ledger/entry.ts", import.meta.url).href;
 const opsUrl = new URL("../commands/ops/entry.ts", import.meta.url).href;
 const plansUrl = new URL("../commands/plans/entry.ts", import.meta.url).href;
+const storeUrl = new URL("../commands/ledger/store.ts", import.meta.url).href;
 const readerUrl = new URL("../commands/ledger/reader.ts", import.meta.url).href;
 
 const WRITER_CODE = `
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { runStatusCommand } from ${JSON.stringify(statusUrl)};
 import { runLedgerMutation } from ${JSON.stringify(ledgerUrl)};
+import { appendLocked } from ${JSON.stringify(storeUrl)};
 import { runOpsCommand } from ${JSON.stringify(opsUrl)};
 import { runPlansItem } from ${JSON.stringify(plansUrl)};
 const [index, assets, ledger, plan, now] = process.argv.slice(1);
@@ -73,11 +77,38 @@ const check = (label, got) => {
     process.exit(1);
   }
 };
+const hasShared = () =>
+  readFileSync(ledger, "utf8")
+    .split("\\n")
+    .some((line) => {
+      if (line === "") return false;
+      const row = JSON.parse(line);
+      return row.event === "select" && row.repo === "fixture-0" && row.ref === "shared";
+    });
 process.stdout.write("ready\\n");
 await new Promise((resolve) => process.stdin.once("data", resolve));
 const baseLog = ["--event", "select", "--repo", "fixture-0", "--role", "implementer", "--provider", "fixture", "--model", "fixture-model", "--effort", "medium", "--complexity", "standard", "--risk", "low", "--now", now];
 check("log-writer", runLedgerMutation("log", [...baseLog, "--ref", "writer-" + index], ctx));
-check("log-shared", runLedgerMutation("log", [...baseLog, "--ref", "shared"], ctx));
+if (index === "0") process.stdout.write("wrote\\n");
+appendLocked(ledger, true, () =>
+  hasShared()
+    ? undefined
+    : JSON.stringify({
+        event: "select",
+        repo: "fixture-0",
+        ref: "shared",
+        ts: now,
+        role: "implementer",
+        provider: "fixture",
+        model: "fixture-model",
+        effort: "medium",
+        complexity: "standard",
+        risk: "low",
+        skill_version: "1.0.0",
+        host_id: env.AO_HOST_ID,
+        idempotency_key: randomUUID(),
+      }) + "\\n",
+);
 check("usage", runOpsCommand("usage", ["--from", "manual", "--run-id", "shared-usage", "--role", "implementer", "--assets", assets, "--ledger", ledger, "--now", now], ctx));
 check("item", runPlansItem([plan, "Writer " + index, "--new", "--now", now], { cwd, repoRoot: cwd, assetsPath: assets, env }));
 check("status", runStatusCommand(["fixture-" + index, "low", "--assets", assets, "--now", now], { env, home: env.HOME }));
@@ -198,6 +229,12 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     spawnChild(READER_CODE, [assets, ledger, plan]),
   );
   const children = [...writers, ...readers];
+  t.after(() => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      child.stdin.destroy();
+    }
+  });
   const stderrs = children.map((child) => {
     let text = "";
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -212,13 +249,45 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     });
     return () => text;
   });
-  const ready = children.map((child) =>
-    once(child.stdout, "data").then(([chunk]) => String(chunk)),
-  );
+  const waitLine = (child: (typeof children)[number], expected: string, label: string) =>
+    new Promise<void>((resolve, reject) => {
+      let buf = "";
+      const onData = (chunk: Buffer | string) => {
+        buf += String(chunk);
+        if (buf.includes(expected)) {
+          cleanup();
+          resolve();
+        }
+      };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        cleanup();
+        reject(new Error(`${label} exited before ${expected.trim()} (${code}, ${signal})`));
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const cleanup = () => {
+        child.stdout.off("data", onData);
+        child.off("exit", onExit);
+        child.off("error", onError);
+      };
+      child.stdout.on("data", onData);
+      child.once("exit", onExit);
+      child.once("error", onError);
+    });
   const exits = Promise.all(children.map((child) => once(child, "exit")));
 
-  await Promise.all(ready);
-  for (const child of children) child.stdin.end("go\n");
+  const writer0 = writers[0];
+  const reader0 = readers[0];
+  const reader1 = readers[1];
+  assert.ok(writer0 !== undefined && reader0 !== undefined && reader1 !== undefined);
+  const writer0Wrote = waitLine(writer0, "wrote\n", "writer-0");
+  await Promise.all(children.map((child, at) => waitLine(child, "ready\n", `child-${at}`)));
+  for (const child of [...writers, reader0]) child.stdin.end("go\n");
+  // Ensure reader-1 observes at least one confirmed write (writer-0).
+  await writer0Wrote;
+  reader1.stdin.end("go\n");
 
   const results = await exits;
   for (const [at, status] of results.entries()) {
@@ -248,8 +317,11 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
   const writerRows = selectAppended.filter(
     (entry) => typeof entry.ref === "string" && entry.ref.startsWith("writer-"),
   );
+  const sharedRows = selectAppended.filter((entry) => entry.ref === "shared");
   assert.deepEqual(new Set(writerRows.map((entry) => entry.ref)), expectedWriterRefs);
   assert.equal(writerRows.length, WRITERS);
+  assert.equal(sharedRows.length, 1, `expected 1 shared select row, got ${sharedRows.length}`);
+  assert.equal(rows.length, BASE_ROWS + WRITERS + 2);
   const usageKey = typeof usageAppended[0]?.run_key === "string" ? usageAppended[0].run_key : "";
   assert.equal(isHex64(usageKey), true, usageKey);
 
@@ -279,7 +351,7 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     usageKey,
     ...Array.from({ length: Math.ceil(BASE_ROWS / 32) }, (_, i) => `seed-${i * 32}`),
   ]);
-  for (const getOut of readerOut) {
+  for (const [readerIndex, getOut] of readerOut.entries()) {
     const raw = getOut();
     const line = (raw.startsWith("ready\n") ? raw.slice(6) : raw).trim();
     const snapshots = JSON.parse(line) as Array<{
@@ -292,6 +364,9 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
     const [before, after] = snapshots;
     assert.ok(before !== undefined && after !== undefined);
     assert.deepEqual(after.refs.slice(0, before.refs.length), before.refs);
+    if (readerIndex === 1) {
+      assert.ok(before.refs.includes("writer-0"), "reader-1 did not observe confirmed writer-0");
+    }
     for (const snap of snapshots) {
       assert.equal(snap.refs.length, new Set(snap.refs).size);
       for (const ref of snap.refs) assert.ok(expectedWriterRefs.has(ref), ref);
