@@ -105,11 +105,11 @@ function recurringItems(
         : `${repo ?? "None"}#${n}`;
       return recurringItem(label, item, item.score, false);
     });
-  for (const [signature, signal] of signals) {
-    if (signal.windowCount < (signal.closedRef ? 1 : Math.min(2, threshold))) continue;
+  signals.forEach((signal, signature) => {
+    if (signal.windowCount < (signal.closedRef ? 1 : Math.min(2, threshold))) return;
     const score = weightedEvidence(weights, signal.recurrence, 0, 0, 0);
     result.push(recurringItem(signature, signal, score, true));
-  }
+  });
   return result.sort(
     (a, b) =>
       b.score - a.score ||
