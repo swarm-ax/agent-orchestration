@@ -221,7 +221,8 @@ export function pauseMatcher(
   const repo = pauseRepoOf(file.plain, file.span);
   const refCol = layout?.columns.get("ref") ?? -1;
   const rows = layout?.rows ?? [];
-  const rowLabels = new Map<Row, Set<string>>();
+  const refIndex = buildRefIndex(records, repo);
+  const rowFirstRef = new Map<Row, FirstRef | undefined>();
   const exactRows = new Map<string, IndexedRow[]>();
   const numberRows = new Map<string, IndexedRow[]>();
   for (let i = 0; i < rows.length; i++) {
@@ -229,14 +230,15 @@ export function pauseMatcher(
     if (row === undefined) continue;
     const entry = { index: i, row };
     const found = labels(row.id, unescape(row.cells[refCol] ?? ""), repo);
-    rowLabels.set(row, found);
+    let first: FirstRef | undefined;
     for (const label of found) {
       pushIndexedRow(exactRows, label, entry);
       const num = forgeRefNumber(label);
       if (num !== undefined) pushIndexedRow(numberRows, num, entry);
+      first = pickFirst(first, refIndex.exact.get(label));
     }
+    rowFirstRef.set(row, first);
   }
-  const refIndex = buildRefIndex(records, repo);
   return (target: string): string | undefined => {
     const query = refKey(target, repo);
     const matched =
@@ -251,11 +253,7 @@ export function pauseMatcher(
     }
     let best = pickFirst(undefined, refIndex.exact.get(query));
     if (isBareRefNumber(query)) best = pickFirst(best, refIndex.numbers.get(query));
-    for (const row of matched) {
-      const found = rowLabels.get(row);
-      if (found === undefined) continue;
-      for (const label of found) best = pickFirst(best, refIndex.exact.get(label));
-    }
+    for (const row of matched) best = pickFirst(best, rowFirstRef.get(row));
     return best?.key;
   };
 }
