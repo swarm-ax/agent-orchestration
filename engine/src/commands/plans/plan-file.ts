@@ -28,7 +28,7 @@ import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox
 /** The caller's `env` supplies `PATH` and the `AO_PLAN_LOCK_FD` of a parent that holds the plan's lock. */
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
 
-const MAX_PLAN_BYTES = 4 * 1024 * 1024;
+export const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 // A bare or relative path of plain segments: no `~`, `.`, `..` or empty segment, so `realpath`
 // and `expanduser` cannot read the name any other way than the port does. A hidden segment
 // (`.config`, `..d`) is a plain name to both.

@@ -33,6 +33,7 @@ const DEFER: Spec = {
     "--pool-cap": "digits",
     "--assets": null,
     "--ledger": null,
+    "--plan": null,
     "--repo": null,
     "--now": null,
   },
@@ -186,6 +187,7 @@ function dispatchUserHold(
   present: boolean,
   env: RoutingEnv,
 ): RoutingResult {
+  if (flags.has("--plan")) deferNow("defer --user-hold --plan needs Python");
   const hasSelectionFlags =
     text(flags, "--complexity") !== "" ||
     text(flags, "--risk") !== "" ||
@@ -207,6 +209,22 @@ function dispatchUserHold(
     },
     env,
   );
+}
+
+function poolCapOf(flags: Flags): number {
+  const rawCap = flags.get("--pool-cap");
+  if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
+    deferNow("pool cap past 2**53");
+  return typeof rawCap === "string" ? Number(rawCap) : 2;
+}
+
+function refuseOrDeferForPlan(
+  hasPlan: boolean,
+  result: RoutingResult,
+  reason: string,
+): RoutingResult {
+  if (hasPlan) deferNow(reason);
+  return result;
 }
 
 /**
@@ -231,8 +249,10 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");
     if (flags.has("--user-hold")) return dispatchUserHold(flags, argv, ledgerFlag, present, runEnv);
+    const hasPlan = flags.has("--plan");
     const holdFlags = ownerHoldFlagRefusal(flags);
-    if (holdFlags !== null) return holdFlags;
+    if (holdFlags !== null)
+      return refuseOrDeferForPlan(hasPlan, holdFlags, "plan validation precedes hold flag refusal");
     const given: Given = {
       role: text(flags, "--role"),
       implementer: text(flags, "--implementer"),
@@ -244,30 +264,38 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const effective = given.role || (given.implementer !== "" ? "reviewer" : "implementer");
     const refusal =
       effective === "orchestrator" ? orchestratorRefusal(given) : workerRefusal(given, effective);
-    if (refusal !== null) return refusal;
+    if (refusal !== null)
+      return refuseOrDeferForPlan(
+        hasPlan,
+        refusal,
+        "plan validation precedes selection flag refusal",
+      );
     const capped = poolLimits(flags, pairs, host);
-    if (!(capped instanceof Map)) return capped;
+    if (!(capped instanceof Map))
+      return refuseOrDeferForPlan(hasPlan, capped, "plan validation precedes pool cap refusal");
     const bad = badPairs(pairs);
     if (bad.length > 0)
-      return handled(1, [
-        `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
-        action(
-          "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
-        ),
-      ]);
+      return refuseOrDeferForPlan(
+        hasPlan,
+        handled(1, [
+          `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
+          action(
+            "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+          ),
+        ]),
+        "plan validation precedes --available refusal",
+      );
     if (flags.get("--implementer") === "") deferNow("empty --implementer");
-    const rawCap = flags.get("--pool-cap");
-    if (typeof rawCap === "string" && !Number.isSafeInteger(Number(rawCap)))
-      deferNow("pool cap past 2**53");
     const call = {
       ...given,
       poolBusy: text(flags, "--pool-busy") || null,
       capped,
       ref: text(flags, "--ref"),
       effective,
+      plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
       ledger: ledgerFlag,
       nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
-      poolCap: typeof rawCap === "string" ? Number(rawCap) : 2,
+      poolCap: poolCapOf(flags),
       pairs,
       present,
     };

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -351,6 +358,67 @@ for (const lockExists of [true, false]) {
       assert.ok(after[ledgerName + ".write.lock.sqlite"] !== undefined);
       delete after[ledgerName + ".write.lock.sqlite"];
       assert.deepEqual(after, before);
+    }
+  });
+}
+
+for (const [label, extra] of [
+  ["--approved without --to", ["--approved"]],
+  ["--approved --to unknown target", ["--approved", "--to", "codex:not-a-model@medium"]],
+] as const) {
+  void test(`R3 F2: quiet host ${label} without --complexity/--risk matches Python`, (t) => {
+    const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "escalate-r3-f2-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const home = join(dir, "home");
+    const cwd = join(dir, "orchard");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    const env = {
+      HOME: home,
+      PATH: process.env.PATH ?? "",
+      TZ: process.env.TZ,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+    };
+    const argv = [
+      "--role",
+      "implementer",
+      "--ref",
+      "item-7",
+      "--current",
+      "codex:gpt-6-2-sol@medium",
+      "--cause",
+      "rework",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      ...extra,
+    ];
+    const actual = dispatchSliceA("escalate", argv, {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+    });
+    const py = spawnSync(
+      "python3",
+      [join(root, "skills/agent-orchestration/scripts/orch.py"), "escalate", ...argv],
+      { cwd, env, encoding: "utf8", timeout: 15_000 },
+    );
+    assert.ifError(py.error);
+    assert.equal(py.status, 1, py.stdout);
+    assert.match(py.stdout, pythonRegex("--approved and --to"));
+    if (actual.status === "handled") {
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: py.status,
+        stdout: py.stdout,
+        stderr: py.stderr,
+      });
+    } else {
+      assert.equal(actual.status, "defer");
     }
   });
 }
