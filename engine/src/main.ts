@@ -147,6 +147,10 @@ async function runCommand(
   return dispatch(prepared.argv, undefined, native);
 }
 
+function isHookHelp(argv: readonly string[]): boolean {
+  return argv.length === 4 && argv[2] === "hook" && ["--help", "-h"].includes(argv[3] ?? "");
+}
+
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
 export async function main(
   ported?: (argv: string[], selectCapture?: SelectCapture) => Promise<number | undefined>,
@@ -192,7 +196,8 @@ export async function main(
     const { rpcDispatch } = await import("./daemon-rpc.ts");
     return rpcDispatch(native);
   }
-  if (process.argv[2] !== "hook") return runCommand(process.argv.slice(2), ported, native);
+  if (process.argv[2] !== "hook" || isHookHelp(process.argv))
+    return runCommand(process.argv.slice(2), ported, native);
   return hook();
 }
 
@@ -203,13 +208,6 @@ function hook(): number | Promise<number> {
   if (subcommand === "pre-tool-use") return preToolUseHook();
   if (process.argv.length === 4) {
     if (subcommand === "probe") return probe();
-    if (subcommand === "-h" || subcommand === "--help") {
-      console.log(hookUsage);
-      console.log(
-        "example: python3 skills/agent-orchestration/scripts/orch.py hook probe < event.json",
-      );
-      return 0;
-    }
   }
   console.error(hookUsage);
   return 2;
