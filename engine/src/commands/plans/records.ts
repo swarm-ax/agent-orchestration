@@ -5,10 +5,11 @@ import { pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
+  forgeRefNumber,
+  isBareRefNumber,
   labels,
   pauseRepoOf,
   refKey,
-  sameRef,
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
 import { deferNow } from "../shared/result.ts";
@@ -136,6 +137,129 @@ export function scopeOf(path: string, key: string): string {
 export const holdOf = (path: string, key: string): string =>
   `hold ${scopeOf(path, key)} until the owner resumes it`;
 
+type IndexedRow = { index: number; row: Row };
+type FirstRef = { index: number; key: string };
+
+function pushIndexedRow(map: Map<string, IndexedRow[]>, key: string, entry: IndexedRow): void {
+  const list = map.get(key);
+  if (list === undefined) {
+    map.set(key, [entry]);
+  } else if (list[list.length - 1]?.index !== entry.index) {
+    list.push(entry);
+  }
+}
+
+function mergeIndexedRows(a: IndexedRow[], b: IndexedRow[]): Row[] {
+  const out: Row[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const ai = a[i];
+    const bj = b[j];
+    if (ai === undefined || bj === undefined) break;
+    if (ai.index < bj.index) {
+      out.push(ai.row);
+      i += 1;
+    } else if (bj.index < ai.index) {
+      out.push(bj.row);
+      j += 1;
+    } else {
+      out.push(ai.row);
+      i += 1;
+      j += 1;
+    }
+  }
+  while (i < a.length) {
+    const ai = a[i++];
+    if (ai !== undefined) out.push(ai.row);
+  }
+  while (j < b.length) {
+    const bj = b[j++];
+    if (bj !== undefined) out.push(bj.row);
+  }
+  return out;
+}
+
+function buildRefIndex(
+  records: Records,
+  repo: string | undefined,
+): { exact: Map<string, FirstRef>; numbers: Map<string, FirstRef> } {
+  const exact = new Map<string, FirstRef>();
+  const numbers = new Map<string, FirstRef>();
+  let index = 0;
+  for (const key of records.keys()) {
+    if (!key.startsWith("ref ")) continue;
+    const candidate = refKey(key.slice(4), repo);
+    const entry = { index, key };
+    index += 1;
+    if (!exact.has(candidate)) exact.set(candidate, entry);
+    const num = forgeRefNumber(candidate);
+    if (num !== undefined && !numbers.has(num)) numbers.set(num, entry);
+  }
+  return { exact, numbers };
+}
+
+function pickFirst(
+  current: FirstRef | undefined,
+  next: FirstRef | undefined,
+): FirstRef | undefined {
+  if (next === undefined) return current;
+  return current === undefined || next.index < current.index ? next : current;
+}
+
+/**
+ * Builds an O(N + P) matcher for `orch_pause.pause_scope(plan, ref=...)` without thread or
+ * repository aliases, so callers checking many rows avoid rebuilding row labels per query.
+ */
+export function pauseMatcher(
+  file: Plan,
+  layout: Layout | undefined,
+  records: Records,
+): (target: string) => string | undefined {
+  if (records.size === 0) return () => undefined;
+  if (records.has("plan")) return () => "plan";
+  const repo = pauseRepoOf(file.plain, file.span);
+  const refCol = layout?.columns.get("ref") ?? -1;
+  const rows = layout?.rows ?? [];
+  const rowLabels = new Map<Row, Set<string>>();
+  const exactRows = new Map<string, IndexedRow[]>();
+  const numberRows = new Map<string, IndexedRow[]>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row === undefined) continue;
+    const entry = { index: i, row };
+    const found = labels(row.id, unescape(row.cells[refCol] ?? ""), repo);
+    rowLabels.set(row, found);
+    for (const label of found) {
+      pushIndexedRow(exactRows, label, entry);
+      const num = forgeRefNumber(label);
+      if (num !== undefined) pushIndexedRow(numberRows, num, entry);
+    }
+  }
+  const refIndex = buildRefIndex(records, repo);
+  return (target: string): string | undefined => {
+    const query = refKey(target, repo);
+    const matched =
+      query === ""
+        ? []
+        : isBareRefNumber(query)
+          ? mergeIndexedRows(exactRows.get(query) ?? [], numberRows.get(query) ?? [])
+          : (exactRows.get(query)?.map((entry) => entry.row) ?? []);
+    for (const row of matched) {
+      const key = `item ${row.id}`;
+      if (records.has(key)) return key;
+    }
+    let best = pickFirst(undefined, refIndex.exact.get(query));
+    if (isBareRefNumber(query)) best = pickFirst(best, refIndex.numbers.get(query));
+    for (const row of matched) {
+      const found = rowLabels.get(row);
+      if (found === undefined) continue;
+      for (const label of found) best = pickFirst(best, refIndex.exact.get(label));
+    }
+    return best?.key;
+  };
+}
+
 /** Python `orch_pause.pause_scope(plan, ref=...)` without thread or repository aliases. */
 export function pauseScope(
   file: Plan,
@@ -143,38 +267,7 @@ export function pauseScope(
   records: Records,
   target: string,
 ): string | undefined {
-  if (records.size === 0) return undefined;
-  if (records.has("plan")) return "plan";
-  const repo = pauseRepoOf(file.plain, file.span);
-  const query = refKey(target, repo);
-  const refCol = layout?.columns.get("ref") ?? -1;
-  const rows = layout?.rows ?? [];
-  const rowLabels = new Map(
-    rows.map((row) => [row, labels(row.id, unescape(row.cells[refCol] ?? ""), repo)]),
-  );
-  const matched =
-    query === ""
-      ? []
-      : rows.filter((row) => {
-          for (const label of rowLabels.get(row) ?? []) {
-            if (sameRef(query, label)) return true;
-          }
-          return false;
-        });
-  for (const row of matched) {
-    const key = `item ${row.id}`;
-    if (records.has(key)) return key;
-  }
-  const refs = new Set<string>();
-  for (const row of matched) {
-    for (const label of rowLabels.get(row) ?? []) refs.add(label);
-  }
-  for (const key of records.keys()) {
-    if (!key.startsWith("ref ")) continue;
-    const candidate = refKey(key.slice(4), repo);
-    if (refs.has(candidate) || sameRef(query, candidate)) return key;
-  }
-  return undefined;
+  return pauseMatcher(file, layout, records)(target);
 }
 
 /** The pause records `plan_hold` can apply by item ID alone: plan and item scopes over local refs. */

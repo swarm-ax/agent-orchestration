@@ -392,3 +392,32 @@ await test("item ready on thousands of independent rows stays linear", { timeout
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+await test("item ready on 2400 rows with 1 item pause stays linear", { timeout: 10000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "item-ready-paused-big-"));
+  try {
+    writeFileSync(
+      join(dir, "p.md"),
+      plan(
+        Array.from({ length: 2400 }, (_, i) => row(`r${i}`, `Task ${i}`)),
+        ["Owner thread: t-1", '<!-- orch:paused {"item r0": "waiting"} -->'],
+      ),
+    );
+    const env = {
+      cwd: dir,
+      assetsPath: join(dir, "assets.yaml"),
+      home: dir,
+      repoRoot: dir,
+      env: {},
+    };
+    const started = process.cpuUsage();
+    const res = runPlansItem(["ready", "p.md"], env);
+    const used = process.cpuUsage(started);
+    assert.equal(res.status, "handled");
+    assert.ok((used.user + used.system) / 1e6 < 1, `${used.user + used.system} us`);
+    assert.ok(res.stdout.includes("hold item p/r0 until the owner resumes it"));
+    assert.ok(!res.stdout.includes("ready: r0 "));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

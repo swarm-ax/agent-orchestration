@@ -214,6 +214,20 @@ export function refKey(value: string, inferred: string | undefined): string {
     : text;
 }
 
+/** True when `query` is a bare `#<digits>` ref that `sameRef` matches against any valid repo. */
+export function isBareRefNumber(query: string): boolean {
+  return query.startsWith("#") && digits.test(query.slice(1));
+}
+
+/** If `candidate` is `<valid forgeRepo>#<digits>`, returns `#<digits>` for `sameRef` indexing. */
+export function forgeRefNumber(candidate: string): string | undefined {
+  const at = candidate.indexOf("#");
+  if (at < 0) return undefined;
+  const repoName = candidate.slice(0, at);
+  const number = candidate.slice(at + 1);
+  return digits.test(number) && forgeRepo(repoName) !== undefined ? `#${number}` : undefined;
+}
+
 /** `_same_ref` without repository aliases (as `partition_paused_work` calls it). */
 export function sameRef(query: string, candidate: string): boolean {
   if (query === candidate) return true;

@@ -9,7 +9,7 @@ import { readHost, show, type ReadHost } from "./read-host.ts";
 import {
   holdOf,
   openRequests,
-  pauseScope,
+  pauseMatcher,
   readRecords,
   type Records,
   type Request,
@@ -60,9 +60,8 @@ function projectQueue(file: Plan, layout: Layout | undefined, host: ReadHost, re
   const rows = layout === undefined ? [] : graphRows(layout);
   project(rows, host.folded);
   const { records: paused } = readRecords(file);
-  const heldIds = new Set(
-    rows.filter((r) => pauseScope(file, layout, paused, r.id) !== undefined).map((r) => r.id),
-  );
+  const matchPause = pauseMatcher(file, layout, paused);
+  const heldIds = new Set(rows.filter((r) => matchPause(r.id) !== undefined).map((r) => r.id));
   const closed = new Set(
     rows
       .filter((r) => stateKind(r.state, host.folded) === "done" || heldIds.has(r.id))

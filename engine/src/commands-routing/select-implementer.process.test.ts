@@ -107,6 +107,19 @@ await compare(
       reason: "plan item paused",
     },
     {
+      name: "a stable item sharing a ref with a paused item",
+      args: plan,
+      assets: plain,
+      git: true,
+      files: { "AGENTS.md": "## Orchestration\n\n- Repo-name: garden\n" },
+      home: {
+        [file]:
+          garden +
+          '| water | Water | pending | seed | no | | | | |\n\n<!-- orch:paused {"item water": "waiting"} -->\n',
+      },
+      reason: "plan item paused",
+    },
+    {
       name: "an empty gate index must be removed by Python",
       args: plan,
       assets: plain,
