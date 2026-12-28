@@ -603,3 +603,69 @@ await test("F4: extra positional argument defers with zero writes and matches Py
     rmSync(cwd, { force: true, recursive: true });
   }
 });
+
+await test("R3 F3: decide --reject skips FIFO plans/worker.log.md without blocking", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r3-f3-"));
+  try {
+    const assetsPath = join(cwd, "assets.yaml");
+    const plansDir = join(cwd, "plans");
+    mkdirSync(plansDir, { recursive: true });
+    writeFileSync(assetsPath, "version: 1\n");
+    writeFileSync(join(plansDir, "harvest.md"), plan);
+    const fifo = join(plansDir, "worker.log.md");
+    const mkfifo = spawnSync("mkfifo", [fifo], { encoding: "utf8", timeout: 5_000 });
+    assert.ifError(mkfifo.error);
+    assert.equal(mkfifo.status, 0, mkfifo.stderr);
+    const env = {
+      HOME: cwd,
+      PATH: process.env.PATH,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
+      TZ: "UTC",
+      LANG: "C.UTF-8",
+    };
+    const argv = ["--reject", "harvest", "a"];
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+          import { dispatchSliceC } from ${JSON.stringify(new URL("./slice-c.ts", import.meta.url).href)};
+          const res = dispatchSliceC("decide", ${JSON.stringify(argv)}, {
+            cwd: ${JSON.stringify(cwd)},
+            route: {
+              assets: { preferences: { runtime: { engine: "ts" } } },
+              env: ${JSON.stringify(env)},
+              nativeAvailable: true,
+              nodeAvailable: true,
+            },
+            repoRoot: ${JSON.stringify(cwd)},
+          });
+          process.stdout.write(JSON.stringify(res));
+        `,
+      ],
+      { cwd, env, encoding: "utf8", timeout: 3_000 },
+    );
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, child.stderr);
+    const actual = JSON.parse(child.stdout) as ReturnType<typeof dispatchSliceC>;
+    const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(expected.error);
+    assert.equal(expected.status, 0, expected.stderr);
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: expected.status,
+      stdout: expected.stdout,
+      stderr: expected.stderr,
+    });
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});

@@ -67,6 +67,8 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
       "--findings N is required for --cause findings",
       "--findings (required for --cause findings)",
     );
+  if (flags.has("--approved") || text(flags, "--to") !== "")
+    deferNow("--approved and --to need Python");
   if (role === "orchestrator")
     return text(flags, "--coordination") === ""
       ? fix(

@@ -110,6 +110,7 @@ function checkNoopMigration(real: string, repoKey: (name: string) => string): vo
     } catch {
       deferNow("invalid UTF-8 in ledger segment");
     }
+    if (raw.includes("\r")) deferNow("CR line terminator needs Python");
     if (raw !== "" && !raw.endsWith("\n")) deferNow("incomplete trailing line");
     for (const line of raw.split("\n")) {
       if (line === "" || line === "\r") continue;
