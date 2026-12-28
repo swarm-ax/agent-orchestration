@@ -395,7 +395,7 @@ test("only test", () => assert.equal(1, 1));
     const beatDir = mkdtempSync(join(tmpdir(), "ao-mutate-beat-"));
     t.after(() => rmSync(beatDir, { recursive: true, force: true }));
     const beatFile = join(beatDir, "heartbeat.txt");
-    const childCode = `import fs from "node:fs"; process.on("SIGTERM", () => {}); let n = 0; setInterval(() => fs.writeFileSync(${JSON.stringify(beatFile)}, String(++n)), 25).unref(); setTimeout(() => {}, 30000);`;
+    const childCode = `import fs from "node:fs"; process.on("SIGTERM", () => {}); let n = 0; const beat = () => fs.writeFileSync(${JSON.stringify(beatFile)}, String(++n)); beat(); setInterval(beat, 25).unref(); setTimeout(() => {}, 30000);`;
     writeFileSync(
       join(repo, "engine/src/ignore-term.test.ts"),
       `import { spawn } from "node:child_process";
@@ -420,7 +420,7 @@ test("spawns detached grandchild ignoring sigterm", async () => {
       mutations: [{ dest: "engine/src/math.ts", src: mutant }],
       fast: ["engine/src/ignore-term.test.ts"],
       slow: [],
-      timeoutMs: 400,
+      timeoutMs: 3_000,
     });
     assert.equal(result.verdict, "timeout");
     assert.equal(result.exitCode, 124);
