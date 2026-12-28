@@ -18,7 +18,14 @@ import {
   requireFreeLock,
   requirePlainLock,
 } from "../commands/ledger/lock-probe.ts";
-import { hasOddArchive, LEDGER_LOCK, rolledUp, withLedgerLock } from "../commands/ledger/store.ts";
+import {
+  atomicRewriteSegment,
+  hasOddArchive,
+  LEDGER_LOCK,
+  rolledUp,
+  syncDirectory,
+  withLedgerLock,
+} from "../commands/ledger/store.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
@@ -36,12 +43,24 @@ const LEDGER_CHECK: Spec = {
  * the writers' lock to decide the latter, so a damaged or held lock defers; when absent and rotation
  * is due to be checked, the port creates the lock only after the audit succeeds.
  */
+function requireWritableDir(dir: string): void {
+  try {
+    accessSync(dir, constants.W_OK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS")
+      deferNow("ledger directory is not writable");
+    throw error;
+  }
+}
+
 function auditedFolder(
   env: LedgerEnv,
   vars: NonNullable<LedgerEnv["env"]>,
   lock: string,
   lockAbsent: boolean,
   repoArg: string,
+  migrate: boolean,
 ): {
   folder: string;
   real: string;
@@ -65,6 +84,9 @@ function auditedFolder(
   }
   const real = join(realpathSync(folder), "ledger.jsonl");
   if (hasOddArchive(real)) deferNow("segment name needs Python");
+  const hasRepoAliases = history.hasRepoAliases === true;
+  // Check writability before any SQLite lock probe when migrating with aliases.
+  if (migrate && hasRepoAliases) requireWritableDir(dirname(real));
   const needsLock = rotateAt > 0 && !isAbsent(real);
   if (needsLock) {
     if (!lockAbsent) requireFreeLock(real + LEDGER_LOCK);
@@ -77,7 +99,7 @@ function auditedFolder(
     real,
     rotateAt,
     needsLock,
-    hasRepoAliases: history.hasRepoAliases === true,
+    hasRepoAliases,
     options: {
       repoKey: (name) => history.repoKey(name),
       ttlHours,
@@ -126,37 +148,88 @@ function migrationConflictResult(repoArg: string, nowArg: string): LedgerCommand
   ]);
 }
 
-function noopMigrationReason(real: string, repoKey: (name: string) => string): string | undefined {
-  if (rolledUp(real)) return "ledger rollup present";
+type SegmentPlan = { path: string; content: string; changed: number };
+
+function segmentFiles(real: string): string[] {
   const dir = dirname(real);
   const name = basename(real);
-  const files = readdirSync(dir)
+  return readdirSync(dir)
     .filter((entry) => entry === name || entry.startsWith(`${name}.archive-`))
-    .sort();
-  for (const entry of files) {
-    let raw: string;
+    .sort()
+    .map((entry) => join(dir, entry));
+}
+
+function planSegmentRewrite(path: string, repoKey: (name: string) => string): SegmentPlan | string {
+  let raw: string;
+  try {
+    raw = UTF8_DECODER.decode(readFileSync(path));
+  } catch {
+    return "invalid UTF-8 in ledger segment";
+  }
+  if (raw.includes("\r")) return "CR line terminator needs Python";
+  if (raw !== "" && !raw.endsWith("\n")) return "incomplete trailing line";
+  const parts = raw.split("\n");
+  let changed = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const line = parts[i] ?? "";
+    if (line === "") continue;
+    let parsed: unknown;
     try {
-      raw = UTF8_DECODER.decode(readFileSync(join(dir, entry)));
+      parsed = JSON.parse(line);
     } catch {
-      return "invalid UTF-8 in ledger segment";
+      return "unparseable JSON line needs Python";
     }
-    if (raw.includes("\r")) return "CR line terminator needs Python";
-    if (raw !== "" && !raw.endsWith("\n")) return "incomplete trailing line";
-    for (const line of raw.split("\n")) {
-      if (line === "" || line === "\r") continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        return "unparseable JSON line needs Python";
-      }
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      const repo = (parsed as Record<string, unknown>).repo;
-      if (typeof repo === "string" && repoKey(repo) !== repo)
-        return "ledger alias rewrite needs Python";
-    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const row = parsed as Record<string, unknown>;
+    if (typeof row.repo !== "string") continue;
+    const mapped = repoKey(row.repo);
+    if (mapped === row.repo) continue;
+    row.repo = mapped;
+    parts[i] = JSON.stringify(row);
+    changed += 1;
+  }
+  return { path, content: parts.join("\n"), changed };
+}
+
+function noopMigrationReason(real: string, repoKey: (name: string) => string): string | undefined {
+  if (rolledUp(real)) return "ledger rollup present";
+  for (const path of segmentFiles(real)) {
+    const plan = planSegmentRewrite(path, repoKey);
+    if (typeof plan === "string") return plan;
+    if (plan.changed > 0) return "ledger alias rewrite needs Python";
   }
   return undefined;
+}
+
+function migrateSegmentsLocked(
+  dir: string,
+  real: string,
+  usage: string,
+  repoKey: (name: string) => string,
+): number | string {
+  if (hasOddArchive(real) || hasOddArchive(usage)) return "segment name needs Python";
+  if (rolledUp(real) || rolledUp(usage)) return "ledger rollup present";
+  const targets = existsUsage(dir)
+    ? [...segmentFiles(real), ...segmentFiles(usage)]
+    : segmentFiles(real);
+  const plans: SegmentPlan[] = [];
+  for (const path of targets) {
+    const plan = planSegmentRewrite(path, repoKey);
+    if (typeof plan === "string") return plan;
+    if (plan.changed > 0) plans.push(plan);
+  }
+  if (plans.length === 0) return 0;
+  let migrated = 0;
+  try {
+    for (const plan of plans) {
+      atomicRewriteSegment(plan.path, plan.content);
+      migrated += plan.changed;
+    }
+    syncDirectory(dirname(real));
+  } catch {
+    return "ledger write failed during alias migration";
+  }
+  return migrated;
 }
 
 function preflightNoopMigration(
@@ -165,14 +238,7 @@ function preflightNoopMigration(
   repoKey: ((name: string) => string) | undefined,
 ): void {
   const keyOf = repoKey ?? deferNow("repository key resolver missing");
-  try {
-    accessSync(dirname(real), constants.W_OK);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EACCES" || code === "EPERM" || code === "EROFS")
-      deferNow("ledger directory is not writable");
-    throw error;
-  }
+  requireWritableDir(dirname(real));
   const mainLock = real + LEDGER_LOCK;
   if (!isAbsent(mainLock)) requireFreeLock(mainLock);
   const usage = `${real}.usage.jsonl`;
@@ -224,23 +290,21 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
       needsLock,
       hasRepoAliases,
       options,
-    } = auditedFolder(env, env.env, lock, lockAbsent, repoArg);
+    } = auditedFolder(env, env.env, lock, lockAbsent, repoArg, migrate);
     if (migrate && hasRepoAliases) preflightNoopMigration(dir, real, options.repoKey);
     const lines = auditLines(dir, now, flags.has("--full"), options);
     if (needsLock && lockAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
     if (migrate && hasRepoAliases) {
       const keyOf = options.repoKey ?? deferNow("repository key resolver missing");
       const usage = `${real}.usage.jsonl`;
-      const conflict = withLedgerLock(real, () =>
-        withLedgerLock(usage, () => {
-          if (hasOddArchive(real) || hasOddArchive(usage)) return "segment name needs Python";
-          return (
-            noopMigrationReason(real, keyOf) ??
-            (existsUsage(dir) ? noopMigrationReason(usage, keyOf) : undefined)
-          );
-        }),
+      const outcome = withLedgerLock(real, () =>
+        withLedgerLock(usage, () => migrateSegmentsLocked(dir, real, usage, keyOf)),
       );
-      if (conflict !== undefined) return migrationConflictResult(repoArg, nowArg);
+      if (typeof outcome === "string") return migrationConflictResult(repoArg, nowArg);
+      if (outcome > 0) {
+        const migratedLines = auditLines(dir, now, flags.has("--full"), options);
+        return handled(0, [`migrated: ${outcome} row(s)`, ...migratedLines]);
+      }
     }
     return handled(0, migrate ? ["migrated: 0 row(s)", ...lines] : lines);
   });

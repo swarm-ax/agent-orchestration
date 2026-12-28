@@ -235,12 +235,43 @@ export function withLedgerLock<T>(real: string, work: () => T): T {
   }
 }
 
-function syncDirectory(folder: string): void {
+export function syncDirectory(folder: string): void {
   const fd = openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     fsyncSync(fd);
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * Atomically replace `path` with `content` using a temporary `.orch-` file in the same directory.
+ * Mirrors `_migrate_ledger_segment` + `os.replace` in `orch_ledger_reports.py`.
+ */
+export function atomicRewriteSegment(path: string, content: string): void {
+  const tag = `${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const tmp = join(dirname(path), `.orch-${tag}`);
+  const fd = openSync(
+    tmp,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    try {
+      writeAllBytes(fd, Buffer.from(content, "utf8"));
+      fsyncSync(fd);
+    } finally {
+      release(fd);
+    }
+    markWrite(path);
+    renameSync(tmp, path);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // Preserve the original failure when cleanup also fails.
+    }
+    throw error;
   }
 }
 
