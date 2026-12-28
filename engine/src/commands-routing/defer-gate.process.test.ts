@@ -291,7 +291,12 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     assets: `${ASSETS}preferences:\n  runtime:\n    engine: ts\n`,
     exit: 5,
   },
-  // Must-defer forms (Slice B, Slice C, pool caps, unmodelled)
+  {
+    name: "user-hold with a tier records resume followup and owner-hold gate",
+    args: ["--ref", "X", "--user-hold", "--needs", "T2"],
+    compareFiles: true,
+    exit: 0,
+  },
   {
     name: "user-hold records resume followup and owner-hold gate",
     args: ["--ref", "PR-60", "--user-hold", "--needs", "provider:codex/T3"],
@@ -343,6 +348,7 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
       "version: 1\nproviders:\n  - id: claude\n    status: ok\n    aliases:\n      claude-local: [opus]\n",
     defers: true,
   },
+  // Must-defer forms (Slice B, Slice C, pool caps, unmodelled)
   {
     name: "--plan defers",
     args: ["--ref", "PR-62", "--plan", "p.md", ...WORKER, "--available", KNOWN],
