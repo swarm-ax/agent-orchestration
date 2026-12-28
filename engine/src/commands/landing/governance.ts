@@ -156,7 +156,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     if (
       invalidates(row) ||
       sharesCap(p, row) ||
-      (a["plan_ref"] !== undefined && !guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event)))
+      (typeof a["plan_ref"] === "string" && !guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event)))
     )
       return true;
     // A structurally disjoint ref can still require Python in the Node preflight.

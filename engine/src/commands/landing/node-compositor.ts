@@ -282,7 +282,11 @@ export function nodeCompositorPorts(
         facts,
       };
       const res = ld.landingPolicy({ ...p1, ...p2 });
-      if ("rc" in res) return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
+      if ("rc" in res) {
+        if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
+          rh.defer("plan transfer ledger identity");
+        return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
+      }
       Object.assign(pre.gate, { repo: res.repo });
       const result: NodePol = { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy };
       if (ld.optStr(a, "plan_ref") !== undefined) {

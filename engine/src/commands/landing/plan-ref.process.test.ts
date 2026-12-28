@@ -55,7 +55,15 @@ function fixture(t: TestContext) {
       .sort()
       .map((name) => [name, readFileSync(join(work, name), "utf8")] as const);
   function reset(
-    rows: "plan" | "ambiguous" | "cap" | "missing" | "discovery" | "history" = "plan",
+    rows:
+      | "plan"
+      | "ambiguous"
+      | "cap"
+      | "missing"
+      | "discovery"
+      | "history"
+      | "dirty"
+      | "candidate" = "plan",
   ) {
     rmSync(work, { recursive: true, force: true });
     rmSync(seen, { force: true });
@@ -72,7 +80,14 @@ function fixture(t: TestContext) {
         ref_identity: identity,
       };
       appendRow(ledger, { ...row, event: "implementation", model: "gpt-5.4", role: "implementer" });
-      appendRow(ledger, { ...cleanRow(ref, base, head, `review-${ref}`), ref_identity: identity });
+      appendRow(ledger, {
+        ...cleanRow(ref, base, head, `review-${ref}`),
+        ref_identity: identity,
+        ...(rows === "dirty" ? { dirty: true } : {}),
+        ...(rows === "candidate"
+          ? { candidate_sha256: "a".repeat(64), candidate_parent: "b".repeat(40) }
+          : {}),
+      });
     };
     if (rows === "missing") writeFileSync(ledger, "");
     else if (rows === "discovery") appendRow(ledger, cleanRow(target, base, head, "own"));
@@ -204,25 +219,42 @@ void test("land-check --plan discovers a reviewed range without writes", (t) => 
   assert.ok(!existsSync(fx.calls));
 });
 
-void test("land-check --plan-ref defers unported implementation history before writing", (t) => {
-  const fx = fixture(t);
-  const argv = fx.args(plan, fx.live);
-  fx.reset("history");
-  const before = fx.files();
-  const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
-  assert.deepEqual(direct, { status: "defer", reason: "plan transfer implementation history" });
-  assert.deepEqual(fx.files(), before);
+for (const [rows, extra, reason, message] of [
+  ["history", [], "plan transfer implementation history", "hold landing"],
+  ["dirty", [], "plan transfer ledger history", "current evidence is from a dirty tree"],
+  [
+    "candidate",
+    [],
+    "plan transfer ledger history",
+    "candidate not applied: commit parent differs from the reviewed checkout HEAD",
+  ],
+  ["plan", ["--repo-name", "other"], "plan transfer ledger identity", "overlaps"],
+] as const) {
+  void test(`land-check --plan-ref defers ${extra.length > 0 ? "a repository mismatch" : rows} before writing`, (t) => {
+    const fx = fixture(t);
+    const argv = [...fx.args(plan, fx.live), ...extra];
+    fx.reset(rows);
+    const before = fx.files();
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+    assert.deepEqual(direct, { status: "defer", reason });
+    assert.deepEqual(fx.files(), before);
 
-  const ts = fx.run("ts", argv);
-  assert.ok(existsSync(fx.seen), "engine did not hand off to Python");
-  const rows = (before[0]?.[1] ?? "").trimEnd().split("\n");
-  assert.deepEqual(
-    readFileSync(fx.seen, "utf8").trimEnd().split("\n"),
-    rows.map((line) => `./ledger.jsonl:${line}`).sort(),
-  );
-  fx.reset("history");
-  const python = fx.run("python", argv);
-  assert.deepEqual(ts, python);
-  assert.equal(python.exitCode, 3, python.stdout + python.stderr);
-  assert.equal(fx.receiptText(), null);
-});
+    const ts = fx.run("ts", argv);
+    assert.ok(existsSync(fx.seen), "engine did not hand off to Python");
+    const ledger = (before[0]?.[1] ?? "").trimEnd().split("\n");
+    assert.deepEqual(
+      readFileSync(fx.seen, "utf8").trimEnd().split("\n"),
+      ledger.map((line) => `./ledger.jsonl:${line}`).sort(),
+    );
+    const receipt = fx.receiptText();
+    fx.reset(rows);
+    const python = fx.run("python", argv);
+    assert.deepEqual(ts, python);
+    assert.ok(python.stdout.includes(message), python.stdout);
+    assert.equal(fx.receiptText(), receipt);
+    if (rows !== "candidate") {
+      assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+      assert.equal(receipt, null);
+    }
+  });
+}

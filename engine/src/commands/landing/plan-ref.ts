@@ -12,26 +12,17 @@ import type { LandingPolicy } from "./policy.ts";
 
 const INVALID =
   "hold landing; pass a local plan label with --plan-ref, --adapter and --target HOST/REPO#NUMBER";
-const DISCOVERY_OMIT = [
-  "operation",
-  "receipt",
-  "write_receipt",
-  "adapter",
-  "forge_state",
-  "target",
-  "merge_method",
-];
+const DISCOVERY_OMIT =
+  "operation receipt write_receipt adapter forge_state target merge_method".split(" ");
 const short = rx(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
 const flat = rx("^https?:-", "i");
 const claim = (ref: string) =>
   ref.includes("#") || ref.includes("://") || flat.test(ref) || short.test(ref);
 const safe = (ref: string) => ref.length > 0 && ref.trim() === ref && isPrintable(ref);
 const local = (ref: string) => isAscii(ref) && isPlainRef(ref) && !claim(ref);
-
 const targetShape = rx(
   String.raw`^(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z0-9]+/(?:[A-Za-z0-9_~-]+/)+[A-Za-z0-9_~-]+#[1-9][0-9]*\Z`,
 );
-
 export function planRefArgumentHold(a: LandArgs): string | undefined {
   const label = optStr(a, "plan_ref");
   if (label === undefined) return undefined;
@@ -55,16 +46,16 @@ export function planRefArgumentHold(a: LandArgs): string | undefined {
 
 function validatePlanPayload(raw: Entry[1]): void {
   const fields = ["repo", "target", "base_ref", "base", "head"];
-  for (const [key, value] of raw) {
+  raw.forEach((value, key) => {
     if (
       fields.includes(key) ||
       (key === "draft" && value === false) ||
       (key === "body" && typeof value === "string")
     )
-      continue;
-    if (key === "linked_issues" && Array.isArray(value) && value.length === 0) continue;
+      return;
+    if (key === "linked_issues" && Array.isArray(value) && value.length === 0) return;
     throw new Defer("plan transfer live payload");
-  }
+  });
   const branch = raw.get("base_ref");
   if (typeof branch !== "string" || !rx(String.raw`^[A-Za-z0-9_./-]+\Z`).test(branch))
     throw new Defer("plan transfer live branch");
@@ -131,7 +122,11 @@ function reviewedPlans(entries: readonly Entry[], p: LandingPolicy, base: string
     if (event === "implementation") {
       if (implementations.has(name)) throw new Defer("plan transfer implementation history");
       implementations.add(name);
-    } else if (implementations.has(name)) reviewed.add(name);
+    } else {
+      if (row.get("dirty") !== false || row.has("candidate_sha256"))
+        throw new Defer("plan transfer ledger history");
+      if (implementations.has(name)) reviewed.add(name);
+    }
   }
   return reviewed;
 }
