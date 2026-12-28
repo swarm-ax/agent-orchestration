@@ -25,23 +25,29 @@ const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_./:@%+=,-]+\Z`);
 const BARE_CR = pythonRegex(String.raw`\r(?!\n)`);
 const NON_ASCII = pythonRegex(String.raw`[\u007f-\uffff]`, "g");
-const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const DEFAULT_OPTIMISTIC_ATTEMPTS = 2;
 
-export type SegmentStamp = readonly [
+type SegmentStamp = readonly [
   dev: bigint,
   ino: bigint,
   size: bigint,
   mtimeNs: bigint,
   ctimeNs: bigint,
 ];
-export type SegmentRevision = readonly (readonly [path: string, stamp: SegmentStamp | undefined])[];
+type SegmentRevision = readonly (readonly [path: string, stamp: SegmentStamp | undefined])[];
 
 export type MigrateHooks = {
   /** Called right before `renameSync` (after locking and before the final revision re-check). */
   beforeRename?: (targets: readonly string[]) => void;
+  /** Called right after each segment rename completes (for deterministic F1 conflict tests). */
+  afterRename?: (target: string) => void;
+  /** Overrides atomic segment replacement (for deterministic durability/error testing). */
+  replaceSegment?: (tmp: string, target: string) => void;
   /** Overrides directory `fsync` (for deterministic durability error testing). */
   syncDirectory?: (dir: string) => void;
+  /** Overrides lock acquisition (for deterministic cleanup testing on lock failure). */
+  withLocks?: <T>(paths: readonly [string, string], work: () => T) => T;
   optimisticAttempts?: number;
 };
 
@@ -49,20 +55,20 @@ export type MigrateResult =
   | { readonly ok: true; readonly migrated: number }
   | { readonly ok: false; readonly lines: readonly string[] };
 
-export class MigrationConflict extends Error {
+class MigrationConflict extends Error {
   constructor() {
     super("ledger changed during alias migration");
   }
 }
 
-export class MigrationDirectoryError extends Error {
+class MigrationDirectoryError extends Error {
   constructor(message: string) {
     super(message);
   }
 }
 
 /** Verifies the ledger folder is readable, writable, and searchable before any SQLite lock probe. */
-export function requireWritableDir(dir: string): void {
+function requireWritableDir(dir: string): void {
   try {
     accessSync(dir, constants.R_OK | constants.W_OK | constants.X_OK);
   } catch {
@@ -71,7 +77,7 @@ export function requireWritableDir(dir: string): void {
 }
 
 /** Checks odd archives and rollups (including `.rollup` / `.rollup-<seq>` with no active file). */
-export function requirePlainStreamLayout(streamPath: string): string[] {
+function requirePlainStreamLayout(streamPath: string): string[] {
   const suffixes = suffixesOf(streamPath);
   if (suffixes.some((suffix) => suffix.startsWith(".rollup"))) deferNow("rolled-up ledger segment");
   if (suffixes.some((suffix) => suffix.startsWith(".archive-") && !ARCHIVE.test(suffix)))
@@ -108,7 +114,8 @@ function splitValidatedLines(text: string): string[] {
       try {
         JSON.parse(body);
       } catch {
-        deferNow("ledger row needs Python");
+        // Match Python: a leading UTF-8 BOM makes the first line non-JSON and leaves it untouched.
+        if (!(start === 0 && body.startsWith("\ufeff"))) deferNow("ledger row needs Python");
       }
     }
     lines.push(line);
@@ -118,7 +125,7 @@ function splitValidatedLines(text: string): string[] {
 }
 
 /** Checks layout, encoding, line endings, strict JSON, and existing lock files before locking. */
-export function preflightMigrate(real: string): {
+function preflightMigrate(real: string): {
   paths: readonly [string, string];
   segments: string[];
 } {
@@ -237,14 +244,19 @@ function jsonAsciiString(value: string): string {
  * - Only rewrites when `aliases.get(repoKey(raw))` yields a target different from `raw` (R3-3).
  * - Preserves non-safe integers (e.g. `9007199254740993`) and exact key order (e.g. `"9"` before `"1"`) (R3-2).
  */
-export function rewriteRepoLine(
+function rewriteRepoLine(
   line: string,
   aliases: ReadonlyMap<string, string>,
 ): { line: string; changed: boolean } {
   const ending = line.endsWith("\r\n") ? "\r\n" : line.endsWith("\n") ? "\n" : "";
   const body = ending === "" ? line : line.slice(0, -ending.length);
   if (pyStrip(body) === "") return { line, changed: false };
-  const parsed = JSON.parse(body) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return { line, changed: false };
+  }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
     return { line, changed: false };
   const raw = (parsed as Record<string, unknown>).repo;
@@ -275,17 +287,31 @@ function revisionOf(paths: readonly [string, string]): SegmentRevision {
   return out;
 }
 
+function sameStamp(a: SegmentStamp | undefined, b: SegmentStamp | undefined): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  for (let j = 0; j < 5; j++) if (a[j] !== b[j]) return false;
+  return true;
+}
+
 function sameRevision(a: SegmentRevision, b: SegmentRevision): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     const left = a[i];
     const right = b[i];
     if (left === undefined || right === undefined || left[0] !== right[0]) return false;
-    const sa = left[1];
-    const sb = right[1];
-    if (sa === undefined && sb === undefined) continue;
-    if (sa === undefined || sb === undefined) return false;
-    for (let j = 0; j < 5; j++) if (sa[j] !== sb[j]) return false;
+    if (!sameStamp(left[1], right[1])) return false;
+  }
+  return true;
+}
+
+function matchesRevision(
+  current: SegmentRevision,
+  expected: ReadonlyMap<string, SegmentStamp | undefined>,
+): boolean {
+  if (current.length !== expected.size) return false;
+  for (const [path, stamp] of current) {
+    if (!expected.has(path) || !sameStamp(stamp, expected.get(path))) return false;
   }
   return true;
 }
@@ -307,25 +333,38 @@ function stageSegment(path: string, aliases: ReadonlyMap<string, string>): Stage
 }
 
 function cleanupStaged(staged: readonly Staged[]): void {
-  for (const item of staged) if (item.tmp !== undefined) removeStagedSegment(item.tmp);
+  for (const item of staged) {
+    if (item.tmp !== undefined) {
+      removeStagedSegment(item.tmp);
+      item.tmp = undefined;
+    }
+  }
 }
 
-/** Publishes staged segments and always runs the dir fsync barrier when `migrated || (staged && !total)` (R3-4). */
+/** Publishes staged segments, re-checking revisions before every rename, and runs the dir fsync barrier. */
 function publishMigration(
   paths: readonly [string, string],
   staged: readonly Staged[],
   hooks: MigrateHooks,
+  initialRevision: SegmentRevision,
 ): number {
   const total = staged.reduce((sum, item) => sum + item.changed, 0);
   let migrated = 0;
   const syncDir = hooks.syncDirectory ?? syncDirectory;
+  const replaceSegment = hooks.replaceSegment ?? replaceStagedSegment;
+  const expected = new Map<string, SegmentStamp | undefined>(
+    initialRevision.map(([path, stamp]) => [path, stamp]),
+  );
   let primaryError: Error | undefined;
   try {
     for (const item of staged) {
       if (item.changed > 0 && item.tmp !== undefined) {
-        replaceStagedSegment(item.tmp, item.target);
+        if (!matchesRevision(revisionOf(paths), expected)) throw new MigrationConflict();
+        replaceSegment(item.tmp, item.target);
         item.tmp = undefined;
         migrated += item.changed;
+        expected.set(item.target, segmentStamp(item.target));
+        hooks.afterRename?.(item.target);
       }
     }
   } catch (error) {
@@ -339,9 +378,7 @@ function publishMigration(
         const message = (error as Error).message;
         const state =
           migrated > 0 ? `migration applied to ${migrated} of ${total} row(s)` : "no rows changed";
-        primaryError ??= new MigrationDirectoryError(
-          `${state}, durability unconfirmed: ${message}`,
-        );
+        primaryError = new MigrationDirectoryError(`${state}, durability unconfirmed: ${message}`);
       }
     }
   }
@@ -422,9 +459,18 @@ export function preflightMigrateContext(
   return safeRepoAliases(assets);
 }
 
+/** Computes the byte length `path` would have after rewriting aliases. */
+export function projectedActiveSize(path: string, aliases: ReadonlyMap<string, string>): number {
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return 0;
+  const lines = splitValidatedLines(readRegularUtf8(path));
+  let size = 0;
+  for (const line of lines) size += Buffer.byteLength(rewriteRepoLine(line, aliases).line, "utf8");
+  return size;
+}
+
 /**
  * Migrates aliased `repo` fields across main and usage segments matching `_migrate_ledger`.
- * Re-checks segment revisions under both locks right before `renameSync` (R3-1).
+ * Re-checks segment revisions under both locks right before each `renameSync` (F1, R3-1).
  */
 export function migrateLedger(
   real: string,
@@ -435,6 +481,7 @@ export function migrateLedger(
   if (aliases.size === 0) return { ok: true, migrated: 0 };
   const { paths } = preflightMigrate(real);
   const attempts = hooks.optimisticAttempts ?? DEFAULT_OPTIMISTIC_ATTEMPTS;
+  const acquireLocks = hooks.withLocks ?? withBothLocks;
   try {
     for (let attempt = 0; attempt <= attempts; attempt++) {
       const locked = attempt === attempts;
@@ -442,32 +489,34 @@ export function migrateLedger(
         const revision = revisionOf(paths);
         const staged: Staged[] = [];
         try {
-          for (const [name, stamp] of revision) {
-            if (stamp !== undefined) staged.push(stageSegment(name, aliases));
+          try {
+            for (const [name, stamp] of revision) {
+              if (stamp !== undefined) staged.push(stageSegment(name, aliases));
+            }
+          } catch (error) {
+            if (
+              (error as NodeJS.ErrnoException).code === "ENOENT" &&
+              !sameRevision(revisionOf(paths), revision)
+            ) {
+              if (locked) throw new MigrationConflict();
+              return undefined;
+            }
+            throw error;
           }
-        } catch (error) {
+          const finalize = (): number | undefined => {
+            hooks.beforeRename?.(staged.filter((s) => s.changed > 0).map((s) => s.target));
+            if (!sameRevision(revisionOf(paths), revision)) {
+              if (locked) throw new MigrationConflict();
+              return undefined;
+            }
+            return publishMigration(paths, staged, hooks, revision);
+          };
+          return locked ? finalize() : acquireLocks(paths, finalize);
+        } finally {
           cleanupStaged(staged);
-          if (
-            (error as NodeJS.ErrnoException).code === "ENOENT" &&
-            !sameRevision(revisionOf(paths), revision)
-          ) {
-            if (locked) throw new MigrationConflict();
-            return undefined;
-          }
-          throw error;
         }
-        const finalize = (): number | undefined => {
-          hooks.beforeRename?.(staged.filter((s) => s.changed > 0).map((s) => s.target));
-          if (!sameRevision(revisionOf(paths), revision)) {
-            cleanupStaged(staged);
-            if (locked) throw new MigrationConflict();
-            return undefined;
-          }
-          return publishMigration(paths, staged, hooks);
-        };
-        return locked ? finalize() : withBothLocks(paths, finalize);
       };
-      const result = locked ? withBothLocks(paths, runAttempt) : runAttempt();
+      const result = locked ? acquireLocks(paths, runAttempt) : runAttempt();
       if (result !== undefined) return { ok: true, migrated: result };
     }
     throw new MigrationConflict();

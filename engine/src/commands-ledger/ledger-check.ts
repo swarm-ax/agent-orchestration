@@ -26,6 +26,7 @@ import {
   migrateLedger,
   migrateRetryCommand,
   preflightMigrateContext,
+  projectedActiveSize,
   type MigrateHooks,
 } from "./ledger-migrate.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
@@ -96,6 +97,33 @@ function checkRotationLock(real: string, rotateAt: number, lockAbsent: boolean):
   return needsLock;
 }
 
+function checkSizeLimit(real: string, rotateAt: number): void {
+  if (rotateAt > 0 && (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
+    deferNow("ledger needs rotation");
+}
+
+function runMigrateStep(
+  dir: string,
+  real: string,
+  rotateAt: number,
+  aliases: ReadonlyMap<string, string>,
+  now: Date,
+  full: boolean,
+  options: AuditOptions,
+  retryCommand: string,
+  migrateHooks: MigrateHooks | undefined,
+): { ok: true; migratedRan: boolean; line: string } | { ok: false; lines: readonly string[] } {
+  checkSizeLimit(real, rotateAt);
+  if (aliases.size === 0) return { ok: true, migratedRan: false, line: "migrated: 0 row(s)" };
+  // Preflight auditability and post-migration size before creating locks or writing (F3).
+  auditLines(dir, now, full, options);
+  if (rotateAt > 0 && projectedActiveSize(real, aliases) >= rotateAt)
+    deferNow("ledger needs rotation");
+  const result = migrateLedger(real, aliases, retryCommand, migrateHooks);
+  if (!result.ok) return { ok: false, lines: result.lines };
+  return { ok: true, migratedRan: true, line: `migrated: ${result.migrated} row(s)` };
+}
+
 /**
  * `orch.py ledger-check` with `--now`, `--full`, `--repo`, and `--migrate`.
  * Repair, `--repo-dir`, `--ledger`, and a ledger due to rotate defer.
@@ -133,26 +161,30 @@ export function runLedgerCheck(
       aliases,
       options,
     } = loadCheckContext(env, env.env, lock, lockAbsent, repoArg, migrate);
+    const full = flags.has("--full");
     const prefix: string[] = [];
+    let migratedRan = false;
     if (migrate) {
-      if (rotateAt > 0 && (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
-        deferNow("ledger needs rotation");
-      if (aliases.size > 0) {
-        const result = migrateLedger(
-          real,
-          aliases,
-          migrateRetryCommand(repoArg, nowArg, real),
-          migrateHooks,
-        );
-        if (!result.ok) return handled(1, [...result.lines]);
-        prefix.push(`migrated: ${result.migrated} row(s)`);
-      } else {
-        prefix.push("migrated: 0 row(s)");
-      }
+      const step = runMigrateStep(
+        dir,
+        real,
+        rotateAt,
+        aliases,
+        now,
+        full,
+        options,
+        migrateRetryCommand(repoArg, nowArg, real),
+        migrateHooks,
+      );
+      if (!step.ok) return handled(1, [...step.lines]);
+      prefix.push(step.line);
+      migratedRan = step.migratedRan;
     }
     const lockNowAbsent = isAbsent(real + LEDGER_LOCK);
-    const needsLock = checkRotationLock(real, rotateAt, lockNowAbsent);
-    const lines = auditLines(dir, now, flags.has("--full"), options);
+    let needsLock = false;
+    if (migratedRan) checkSizeLimit(real, rotateAt);
+    else needsLock = checkRotationLock(real, rotateAt, lockNowAbsent);
+    const lines = auditLines(dir, now, full, options);
     if (needsLock && lockNowAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
     return handled(0, [...prefix, ...lines]);
   });

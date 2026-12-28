@@ -809,3 +809,199 @@ for (const [label, extra, lockMode] of [
     );
   });
 }
+
+// --- Round 1 review regression tests (F1–F6) ---
+
+const orchTemps = (dir: string): string[] =>
+  readdirSync(dir).filter((name) => name.startsWith(".orch-"));
+
+await test("ledger-check --migrate F1: concurrent append after first rename does not lose PR-3", () => {
+  const archiveName = "ledger.jsonl.archive-0000000000000001";
+  const archiveBody = select("PR-1", { repo: "old-app" });
+  const activeBody = select("PR-2", { repo: "old-app" });
+  withMigrateHome(
+    ledger(activeBody, { [archiveName]: archiveBody, ...ALIAS_PREFS }),
+    (home, assetsPath, env) => {
+      const ledgerPath = join(home, "ledger.jsonl");
+      let injected = false;
+      const result = runLedgerCheck(
+        ["--migrate", ...NOW],
+        { cwd: home, assetsPath, env },
+        {
+          optimisticAttempts: 0,
+          afterRename: (target) => {
+            if (!injected && target.endsWith(archiveName)) {
+              injected = true;
+              writeFileSync(ledgerPath, activeBody + select("PR-3", { repo: "app" }));
+            }
+          },
+        },
+      );
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 1);
+      assert.ok(result.stdout.includes("ledger changed during alias migration"), result.stdout);
+      const after = readFileSync(ledgerPath, "utf8");
+      assert.ok(after.includes('"ref":"PR-3"'), `PR-3 was lost: ${after}`);
+      assert.deepEqual(orchTemps(home), [], "must clean up remaining .orch- temp files");
+    },
+  );
+});
+
+await test("ledger-check --migrate F2: succeeds in a non-Node binary with no pre-existing lock", () => {
+  const input = select("PR-1", { repo: "old-app" }) + complete("PR-1", { repo: "old-app" });
+  withMigrateHome({ ...ledger(input, ALIAS_PREFS), lock: false }, (home, assetsPath, env) => {
+    const [node = ""] = process.argv;
+    process.argv[0] = "scriptc";
+    try {
+      const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 0);
+      assert.ok(result.stdout.includes("migrated: 2 row(s)"), result.stdout);
+    } finally {
+      process.argv[0] = node;
+    }
+  });
+});
+
+await test("ledger-check --migrate F3: old-app + org/other defers without migrating or creating locks", () => {
+  const input =
+    select("PR-1", { repo: "old-app" }) +
+    '{"ts":"2026-01-02T03:04:05Z","event":"select","repo":"org/other","ref":"PR-2"}\n';
+  withMigrateHome({ ...ledger(input, ALIAS_PREFS), lock: false }, (home, assetsPath, env) => {
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(readFileSync(join(home, "ledger.jsonl"), "utf8"), input);
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+      "must not create main lock when deferring",
+    );
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+      "must not create usage lock when deferring",
+    );
+  });
+});
+
+await test("ledger-check --migrate F3: alias expanding size >= rotate_bytes defers before writing", () => {
+  const input = select("PR-1", { repo: "a" });
+  const expandPrefs = prefs(
+    "rotate_bytes: " +
+      (Buffer.byteLength(input, "utf8") + 5) +
+      "\n    repo_aliases: {a: very-long-repo-name}",
+  );
+  withMigrateHome({ ...ledger(input, expandPrefs), lock: false }, (home, assetsPath, env) => {
+    const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(result.reason, "ledger needs rotation");
+    assert.equal(readFileSync(join(home, "ledger.jsonl"), "utf8"), input);
+    assert.equal(
+      lstatSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+      undefined,
+    );
+  });
+});
+
+await test("ledger-check --migrate F4: leading UTF-8 BOM preserves first row and migrates second row", () => {
+  const bomRow = "\ufeff" + select("PR-1", { repo: "old-app" });
+  const secondRow = select("PR-2", { repo: "old-app" });
+  const input = Buffer.from(bomRow + secondRow, "utf8");
+  const expected = Buffer.from(bomRow + select("PR-2", { repo: "app" }), "utf8");
+  withMigrateHome(ledger(input, ALIAS_PREFS), (home) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    const result = migrateLedger(
+      ledgerPath,
+      new Map([["old-app", "app"]]),
+      "orch.py ledger-check --migrate",
+    );
+    assert.deepEqual(result, { ok: true, migrated: 1 });
+    assert.deepEqual(readFileSync(ledgerPath), expected);
+    // Match Python byte-for-byte.
+    withMigrateHome(ledger(input, ALIAS_PREFS), (pyHome, pyAssets, pyEnv) => {
+      const py = spawnSync(
+        "python3",
+        ["-I", "-B", orch.pathname, "ledger-check", "--migrate", ...NOW],
+        { cwd: pyHome, env: { ...pyEnv, AGENT_ORCHESTRATION_ASSETS: pyAssets }, encoding: "utf8" },
+      );
+      assert.equal(py.status, 0, py.stdout + py.stderr);
+      assert.deepEqual(readFileSync(join(pyHome, "ledger.jsonl")), expected);
+    });
+  });
+});
+
+await test("ledger-check --migrate F5: EIO on second rename + EIO on dir fsync reports durability unconfirmed", () => {
+  const archiveName = "ledger.jsonl.archive-0000000000000001";
+  const archiveBody = select("PR-1", { repo: "old-app" });
+  const activeBody = select("PR-2", { repo: "old-app" });
+  withMigrateHome(
+    ledger(activeBody, { [archiveName]: archiveBody, ...ALIAS_PREFS }),
+    (home, assetsPath, env) => {
+      let renames = 0;
+      const result = runLedgerCheck(
+        ["--migrate", ...NOW],
+        { cwd: home, assetsPath, env },
+        {
+          replaceSegment: (tmp, target) => {
+            renames++;
+            if (renames === 2) {
+              const err = new Error("EIO: i/o error, rename") as NodeJS.ErrnoException;
+              err.code = "EIO";
+              throw err;
+            }
+            renameSync(tmp, target);
+          },
+          syncDirectory: () => {
+            const err = new Error("EIO: i/o error, fsync") as NodeJS.ErrnoException;
+            err.code = "EIO";
+            throw err;
+          },
+        },
+      );
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 1);
+      assert.ok(
+        result.stdout.includes("migration applied to 1 of 2 row(s), durability unconfirmed"),
+        result.stdout,
+      );
+      assert.deepEqual(orchTemps(home), [], "must clean up remaining .orch- temp files");
+    },
+  );
+});
+
+await test("ledger-check --migrate F6: rollup during final revision check leaves zero .orch- temps", () => {
+  const input = select("PR-1", { repo: "old-app" });
+  withMigrateHome(ledger(input, ALIAS_PREFS), (home) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    assert.throws(() =>
+      migrateLedger(ledgerPath, new Map([["old-app", "app"]]), "orch.py ledger-check --migrate", {
+        optimisticAttempts: 0,
+        beforeRename: () => {
+          writeFileSync(join(home, "ledger.jsonl.rollup"), "{}");
+        },
+      }),
+    );
+    assert.deepEqual(orchTemps(home), [], "must clean up .orch- temp files on rollup defer");
+  });
+});
+
+await test("ledger-check --migrate F6: lock acquisition failure leaves zero .orch- temps", () => {
+  const input = select("PR-1", { repo: "old-app" });
+  withMigrateHome(ledger(input, ALIAS_PREFS), (home) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    const result = migrateLedger(
+      ledgerPath,
+      new Map([["old-app", "app"]]),
+      "orch.py ledger-check --migrate",
+      {
+        withLocks: () => {
+          const err = new Error("SQLITE_BUSY: database is locked") as NodeJS.ErrnoException;
+          err.code = "SQLITE_BUSY";
+          throw err;
+        },
+      },
+    );
+    assert.equal(result.ok, false);
+    assert.deepEqual(orchTemps(home), [], "must clean up .orch- temp files on lock failure");
+  });
+});

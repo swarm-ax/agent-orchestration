@@ -262,15 +262,23 @@ export function createStagedSegment(dir: string, content: Buffer): string {
     constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
     0o600,
   );
+  let closed = false;
   try {
     writeAllBytes(fd, content);
     fsyncSync(fd);
-  } catch (error) {
+    closed = true;
     closeSync(fd);
+  } catch (error) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Preserve the original write/fsync error when closing also fails.
+      }
+    }
     removeStagedSegment(tmp);
     throw error;
   }
-  closeSync(fd);
   return tmp;
 }
 
