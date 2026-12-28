@@ -24,12 +24,6 @@ concurrency:
 permissions:
   contents: read
 
-# A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
-# (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
-env:
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "30"
-
 jobs:
   validate:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
@@ -39,7 +33,12 @@ jobs:
       actions: read
       contents: read
     steps:
+      # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
+      # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         with:
           ref: ${{ inputs.head_sha || github.sha }}
           fetch-depth: 0 # tools/ci_diff_base.py, tools/repo.py check --base, and gate-fuzz need merge-base history

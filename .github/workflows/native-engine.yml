@@ -27,10 +27,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
-  # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "30"
   NATIVE_CACHE_WRITE: >-
     ${{ inputs.base_sha == '' &&
         ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -45,7 +41,12 @@ jobs:
       run_suite: ${{ steps.source-hash.outputs.run_suite || steps.changes.outputs.run_suite }}
       run_host: ${{ steps.source-hash.outputs.run_host || steps.changes.outputs.run_host }}
     steps:
+      # A stalled HTTP transfer (under 1000 B/s for 30 s) fails the git command, so actions/checkout retries it
+      # (3 attempts, 10-20 s apart) instead of hanging until the job timeout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         id: validation-source
         # A batch never reuses a marker: a pull request's run does not prove the combined tree against base_sha.
         if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push') && inputs.base_sha == ''
@@ -87,6 +88,9 @@ jobs:
         run: python3 -I tools/validation_key.py probe native-engine-host
       - name: Check out full suite source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         if: steps.prior-validation.outputs.verified != 'true'
         with:
           ref: ${{ inputs.head_sha }}
@@ -481,8 +485,14 @@ jobs:
       NATIVE_TARGET: linux-x64-gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         with: { ref: "${{ inputs.head_sha }}", fetch-depth: 0, persist-credentials: false }
       - name: Fetch mixed-process test base
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         run: git cat-file -e 84bf832b1691a8b70328ddc67e1972a7232c2dac || git fetch --no-tags --depth=1 origin 84bf832b1691a8b70328ddc67e1972a7232c2dac
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -708,6 +718,9 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
         id: marker-checkout
         if: needs.native-selection.outputs.run_suite == 'true' && needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && inputs.base_sha == ''
         continue-on-error: true

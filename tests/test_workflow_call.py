@@ -84,6 +84,21 @@ def checkouts(name):
             for part in text(name).split("uses: actions/checkout@")[1:]]
 
 
+def expanded_steps(name):
+    """Every job step's text in order, with each `- *alias` replaced by its anchored step."""
+    anchors, steps = {}, []
+    for block in re.findall(r"(?m)^    steps:\n((?:(?:      .*)?\n)+)", text(name) + "\n"):
+        for step in re.split(r"(?m)^(?=      - )", block):
+            if not step.startswith("      - "):
+                continue
+            step = step.rstrip() + "\n"
+            alias = re.match(r"      - \*([\w-]+)\n", step)
+            if anchor := re.match(r"      - &([\w-]+)\n", step):
+                anchors[anchor[1]] = step
+            steps.append(anchors[alias[1]] if alias else step)
+    return steps
+
+
 def run(command, cwd, env):
     return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=cwd, env={**os.environ, **env},
                           capture_output=True, text=True, timeout=30)
@@ -439,14 +454,21 @@ class TwoEnginePullRequests(unittest.TestCase):
 class CheckoutStallGuard(unittest.TestCase):
     """actions/checkout's git inherits these variables; an aborted fetch is retried and then fails the job."""
 
-    def test_required_workflows_set_the_low_speed_guard_for_every_job(self):
-        for name in FIRST_JOBS:
+    def test_every_network_git_step_and_no_other_scope_sets_the_guard(self):
+        guard = ['GIT_HTTP_LOW_SPEED_LIMIT: "1000"', 'GIT_HTTP_LOW_SPEED_TIME: "30"']
+        for name, checkout_count, fetch_count in (("validate", 1, 0), ("typescript", 8, 0), ("native-engine", 4, 1)):
             with self.subTest(workflow=name):
-                block = re.search(r"(?m)^env:\n((?:  .*\n)+)", text(name))
-                self.assertIsNotNone(block)
-                for key, value in (("GIT_HTTP_LOW_SPEED_LIMIT", "1000"), ("GIT_HTTP_LOW_SPEED_TIME", "30")):
-                    self.assertEqual(re.findall(rf'(?m)^\s*{key}: (.+)$', text(name)), [f'"{value}"'])
-                    self.assertIn(f'  {key}: "{value}"\n', block[1])
+                steps = expanded_steps(name)
+                checkout = [step for step in steps if "uses: actions/checkout@" in step]
+                fetch = [step for step in steps if re.search(r"\bgit (fetch|clone|pull|ls-remote)\b", step)]
+                self.assertEqual((len(checkout), len(fetch)), (checkout_count, fetch_count))
+                for step in checkout + fetch:
+                    self.assertIn("        env:\n" + "".join(f"          {line}\n" for line in guard), step)
+                # Any other GIT_* variable makes the engine defer to Python, which fails its parity tests.
+                outside = text(name)
+                for step in checkout + fetch:
+                    outside = outside.replace(step, "")
+                self.assertNotRegex(outside, r"\bGIT_\w+\s*[:=]")
 
     @unittest.skipUnless(shutil.which("git"), "git is required")
     def test_git_aborts_a_stalled_http_transfer(self):
@@ -471,7 +493,6 @@ class CheckoutStallGuard(unittest.TestCase):
         port = listener.getsockname()[1]
         server.start()
         try:
-            # No inherited or configured http.lowSpeed*: only the variables under test may abort the transfer.
             env = {key: value for key, value in os.environ.items()
                    if not key.startswith("GIT_") and not key.lower().endswith("_proxy")}
             env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
