@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import {
   verifySourceHash,
   type BuildStamp,
 } from "./build-identity.ts";
+import { parseAst } from "./engine-source-hash.ts";
 
 const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
 const USAGE = "Usage: node tooling/build-node-bundle.ts <output>";
@@ -41,29 +42,93 @@ type BundleResult = BuildStamp & {
   inputDigest: string;
 };
 
+type AstNode = { type: string; [key: string]: unknown };
+
+const isNode = (value: unknown): value is AstNode =>
+  typeof value === "object" && value !== null && typeof (value as AstNode).type === "string";
+
+function collectNodes(program: AstNode): AstNode[] {
+  const nodes: AstNode[] = [];
+  const pending: unknown[] = [program];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (Array.isArray(value)) {
+      for (const item of value as unknown[]) pending.push(item);
+    } else if (isNode(value)) {
+      nodes.push(value);
+      pending.push(...Object.values(value));
+    }
+  }
+  return nodes;
+}
+
+function staticText(node: unknown): string | undefined {
+  if (!isNode(node)) return undefined;
+  if (node.type === "Identifier") return node.name as string;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateElement") return (node.value as { cooked?: string }).cooked;
+  return undefined;
+}
+
+function plainMember(node: unknown): { object: unknown; name: string | undefined } | undefined {
+  if (!isNode(node) || node.type !== "MemberExpression") return undefined;
+  if (node.computed === true || node.optional === true) return undefined;
+  return { object: node.object, name: staticText(node.property) };
+}
+
+function envName(node: AstNode): string | undefined {
+  const variable = plainMember(node);
+  const env = plainMember(variable?.object);
+  if (env?.name !== "env" || !isNode(env.object) || env.object.type !== "Identifier") {
+    return undefined;
+  }
+  return env.object.name === "process" ? variable?.name : undefined;
+}
+
+function stampSource(code: string, id: string, values: ReadonlyMap<string, string>): string {
+  const edits = collectNodes(parseAst(code, id).program)
+    .map((node) => ({
+      name: envName(node) ?? "",
+      start: node.start as number,
+      end: node.end as number,
+    }))
+    .filter(({ name }) => values.has(name))
+    .sort((a, b) => b.start - a.start);
+  let stamped = code;
+  for (const { name, start, end } of edits) {
+    stamped = stamped.slice(0, start) + JSON.stringify(values.get(name)) + stamped.slice(end);
+  }
+  for (const name of values.keys()) {
+    if (!edits.some((edit) => edit.name === name)) {
+      throw new Error(`Expected process.env.${name} in ${id}`);
+    }
+  }
+  for (const node of collectNodes(parseAst(stamped, id).program)) {
+    const name = staticText(node);
+    if (name !== undefined && values.has(name)) {
+      throw new Error(`Unstamped reference to ${name} in ${id}`);
+    }
+  }
+  return stamped;
+}
+
 function stampPlugin(
   mainPath: string,
   { engineVersion = "", sourceTree = "", sourceHash = "" }: BuildStamp,
 ): Plugin {
+  const values = new Map([
+    ["AO_BUILD_ENGINE_VERSION", engineVersion],
+    ["AO_BUILD_SOURCE_TREE", sourceTree],
+    ["COMPILED_ENGINE_SOURCE_HASH", sourceHash],
+  ]);
   let stamped = false;
   return {
     name: "ao-build-stamp",
     transform: {
       filter: { id: /main\.ts$/u },
       handler(code, id) {
-        if (resolve(id) !== mainPath) return null;
-        let contents = code;
-        const replacements: [string, string][] = [
-          ["process.env.AO_BUILD_ENGINE_VERSION", JSON.stringify(engineVersion)],
-          ["process.env.AO_BUILD_SOURCE_TREE", JSON.stringify(sourceTree)],
-          ["process.env.COMPILED_ENGINE_SOURCE_HASH", JSON.stringify(sourceHash)],
-        ];
-        for (const [token, literal] of replacements) {
-          if (!contents.includes(token)) {
-            throw new Error(`Expected ${token} in ${id}`);
-          }
-          contents = contents.replaceAll(token, literal);
-        }
+        if (realpathSync(id) !== mainPath) return null;
+        const contents = stampSource(code, id, values);
         stamped = true;
         return { code: contents };
       },
@@ -96,28 +161,61 @@ export function hasCheckoutPath(text: string, engineRoot: string): boolean {
   return containsRootPath(text, normalizedEngine) || containsRootPath(text, repoRoot);
 }
 
+function assertSelfContained(text: string): void {
+  const isBuiltin = (node: unknown) =>
+    isNode(node) && node.type === "Literal" && staticText(node)?.startsWith("node:") === true;
+  for (const node of collectNodes(parseAst(text, "bundle.mjs").program)) {
+    const isModuleLoad =
+      node.type === "ImportExpression" ||
+      node.type === "ImportDeclaration" ||
+      node.type === "ExportAllDeclaration" ||
+      (node.type === "ExportNamedDeclaration" && isNode(node.source));
+    const isRequire = node.type === "CallExpression" && staticText(node.callee) === "require";
+    const target = isRequire ? (node.arguments as unknown[])[0] : node.source;
+    const unresolved = (isModuleLoad || isRequire) && !isBuiltin(target);
+    if (unresolved || staticText(node) === "createRequire") {
+      const source = text.slice(node.start as number, node.end as number).slice(0, 200);
+      throw new Error(`Node bundle has an unbundled module load: ${source}`);
+    }
+  }
+}
+
 export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promise<string> {
   const { output: outputOptions, ...inputOptions } = BUNDLE_OPTIONS;
+  const realRoot = realpathSync(engineRoot);
   const bundle = await rolldown({
     ...inputOptions,
-    cwd: engineRoot,
-    plugins: [stampPlugin(join(engineRoot, "src", "main.ts"), stamp)],
+    cwd: realRoot,
+    plugins: [stampPlugin(realpathSync(join(realRoot, "src", "main.ts")), stamp)],
   });
+  let text: string;
   try {
     const { output } = await bundle.generate(outputOptions);
     const [chunk, extra] = output;
     if (extra !== undefined || chunk.code.length === 0) {
       throw new Error("rolldown did not produce a single non-empty bundle");
     }
-    const unbundled = [...chunk.imports, ...chunk.dynamicImports].filter(
-      (id) => !id.startsWith("node:"),
-    );
-    if (unbundled.length > 0) {
-      throw new Error(`Node bundle has unbundled imports: ${unbundled.join(", ")}`);
-    }
-    return chunk.code;
+    text = chunk.code;
   } finally {
     await bundle.close();
+  }
+  assertSelfContained(text);
+  if (hasCheckoutPath(text, engineRoot) || hasCheckoutPath(text, realRoot)) {
+    throw new Error("Node bundle contains a build machine checkout path");
+  }
+  return text;
+}
+
+function writeAtomic(output: string, contents: Buffer): void {
+  const parent = dirname(output);
+  mkdirSync(parent, { recursive: true });
+  const temp = join(parent, `.bundle-${process.pid}-${Date.now()}.tmp`);
+  try {
+    writeFileSync(temp, contents);
+    renameSync(temp, output);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
   }
 }
 
@@ -133,20 +231,13 @@ async function buildNodeBundle(
   const before = inputDigest(normalizedEngine);
   const stamp = resolveBuildStamp(before, normalizedEngine, env);
   const text = await bundleSource(normalizedEngine, stamp);
-  if (hasCheckoutPath(text, normalizedEngine)) {
-    throw new Error("Node bundle contains a build machine checkout path");
-  }
   if (inputDigest(normalizedEngine) !== before) {
     throw new Error("Node bundle build inputs changed; rerun the build.");
   }
   if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash, normalizedEngine, env);
   const contents = Buffer.from(text, "utf8");
   const resolvedOutput = resolve(output);
-  const parent = dirname(resolvedOutput);
-  mkdirSync(parent, { recursive: true });
-  const temp = join(parent, `.bundle-${process.pid}-${Date.now()}.tmp`);
-  writeFileSync(temp, contents);
-  renameSync(temp, resolvedOutput);
+  writeAtomic(resolvedOutput, contents);
   const sha256 = createHash("sha256").update(contents).digest("hex");
   return {
     output: resolvedOutput,
