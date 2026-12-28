@@ -10,7 +10,7 @@ import {
   realpathSync,
   type Stats,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { preference, runGit, spawnTextExec, type Policy, type YamlMap } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
@@ -28,6 +28,7 @@ import { deferNow } from "../selection/types.ts";
 import { deferralReason } from "../shared/result.ts";
 
 const SUMMARY_PREFIX = ".worktrees-";
+const ADVISORY_PREFIX = "worktree-advisory-";
 const SUMMARY_TTL_SECONDS = 3600;
 const SUMMARY_MAX_BYTES = 64 * 1024;
 const GIT_SECONDS = 2;
@@ -74,13 +75,13 @@ function pathKey(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
 
-function safeSummaryFile(info: Stats, uid: number): boolean {
+function safeSummaryFile(info: Stats, uid: number, external: boolean): boolean {
   return (
     info.isFile() &&
     info.nlink === 1 &&
     info.size <= SUMMARY_MAX_BYTES &&
     info.uid === uid &&
-    (info.mode & 0o077) === 0
+    (external ? (info.mode & 0o7777) === 0o600 : (info.mode & 0o077) === 0)
   );
 }
 
@@ -105,7 +106,7 @@ function checkUtf8Bytes(bytes: Buffer): string {
   }
 }
 
-function readSummaryFile(path: string): LoadedSummary {
+function readSummaryFile(path: string, external: boolean): LoadedSummary {
   const uid = process.getuid?.();
   if (uid === undefined) deferNow("worktree summary uid check needs Python");
   let linfo: Stats;
@@ -116,7 +117,7 @@ function readSummaryFile(path: string): LoadedSummary {
       ? { kind: "missing" }
       : { kind: "invalid" };
   }
-  if (!safeSummaryFile(linfo, uid)) return { kind: "invalid" };
+  if (!safeSummaryFile(linfo, uid, external)) return { kind: "invalid" };
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -127,7 +128,7 @@ function readSummaryFile(path: string): LoadedSummary {
   }
   let bytes: Buffer;
   try {
-    if (!safeSummaryFile(fstatSync(fd), uid)) return { kind: "invalid" };
+    if (!safeSummaryFile(fstatSync(fd), uid, external)) return { kind: "invalid" };
     const buffer = Buffer.alloc(SUMMARY_MAX_BYTES + 1);
     let size = 0;
     for (let got = 1; got > 0 && size < buffer.length; size += got)
@@ -198,7 +199,11 @@ function cwdMatches(eligible: readonly PyJson[], cwdInput: string): boolean | un
   }
 }
 
-function isFreshSummary(data: ReadonlyMap<string, PyJson>, now: number): boolean | undefined {
+function freshTimestamp(
+  data: ReadonlyMap<string, PyJson>,
+  now: number,
+  ttl: number,
+): number | false | undefined {
   if (!data.has("min_idle_hours")) return undefined;
   const hours = data.get("min_idle_hours");
   const hoursMatch =
@@ -218,7 +223,17 @@ function isFreshSummary(data: ReadonlyMap<string, PyJson>, now: number): boolean
           : undefined;
   if (atSeconds === undefined) return undefined;
   const age = now - atSeconds;
-  return age >= 0 && age < SUMMARY_TTL_SECONDS;
+  return age >= 0 && age < ttl ? atSeconds : false;
+}
+
+type FreshSummary = { at: number; advice: string | undefined };
+
+function summaryTtl(data: ReadonlyMap<string, PyJson>): number | undefined {
+  const raw = data.get("ttl_seconds");
+  if (raw === undefined) return SUMMARY_TTL_SECONDS;
+  const ttl = raw instanceof PyFloat ? raw.value : raw;
+  if (typeof ttl === "number" && Number.isInteger(ttl) && ttl > 0) return ttl;
+  return undefined;
 }
 
 function summaryAdvice(
@@ -226,24 +241,69 @@ function summaryAdvice(
   identity: string,
   cwdInput: string,
   now: number,
-): string | undefined {
+): FreshSummary | string | undefined {
   if (!isDict(data) || data.get("repo") !== identity) return undefined;
+  const schema = data.get("schema");
+  if (schema !== undefined && schema !== 1) return undefined;
+  const ttl = summaryTtl(data);
+  if (ttl === undefined) return undefined;
   const rawCount = data.get("count");
   if (rawCount instanceof PyInt) return rawCount.value <= 0n ? undefined : REFRESH_SUMMARY;
-  if (typeof rawCount !== "number" || rawCount <= 0) return undefined;
+  if (typeof rawCount !== "number" || rawCount < 0) return undefined;
   const eligible = data.get("eligible");
-  if (!isList(eligible) || eligible.length !== rawCount) return REFRESH_SUMMARY;
+  if (!isList(eligible) || eligible.length !== rawCount)
+    return rawCount === 0 ? undefined : REFRESH_SUMMARY;
   const inside = cwdMatches(eligible, cwdInput);
   if (inside === undefined) return undefined;
   const count = inside ? rawCount - 1 : rawCount;
-  if (count === 0) return undefined;
-  const fresh = isFreshSummary(data, now);
-  if (fresh === undefined) return undefined;
-  if (!fresh) return REFRESH_SUMMARY;
-  if (count > DEFAULT_ADVISE_OVER) {
-    return `${count} worktrees can be retired; from the repository checkout run orch.py worktrees --retire`;
+  const at = freshTimestamp(data, now, ttl);
+  if (at === false) return !data.has("ttl_seconds") && count > 0 ? REFRESH_SUMMARY : undefined;
+  if (at === undefined) return undefined;
+  const advice =
+    count > DEFAULT_ADVISE_OVER
+      ? `${count} worktrees can be retired; from the repository checkout run orch.py worktrees --retire`
+      : undefined;
+  return { at, advice };
+}
+
+function mightHaveSummary(dir: string, prefix: string): boolean {
+  try {
+    return readdirSync(dir).some((name) => name.startsWith(prefix));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
-  return undefined;
+}
+
+function advisoryLocation(input: SummaryInput, assetsDir: string) {
+  const override = input.assets && preference(input.assets, "worktree_advisory_path");
+  if (override === false) return undefined;
+  if (typeof override === "string" && override !== "") {
+    const path = resolve(assetsDir, override);
+    return { path, dir: dirname(path), prefix: basename(path) };
+  }
+  const env = input.env ?? process.env;
+  const xdg = env.XDG_STATE_HOME ?? "";
+  const home = env.HOME ?? "";
+  const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
+  if (state === "") return undefined;
+  return { path: undefined, dir: join(state, "swarmready"), prefix: ADVISORY_PREFIX };
+}
+
+function loadAdvice(
+  path: string,
+  context: { identity: string; cwd: string; now: number; hasRepo: boolean },
+  external: boolean,
+  hasAlternative = false,
+) {
+  try {
+    const loaded = readSummaryFile(path, external);
+    if (loaded.kind === "data")
+      return summaryAdvice(loaded.value, context.identity, context.cwd, context.now);
+    return loaded.kind === "missing" && !external && context.hasRepo ? REFRESH_SUMMARY : undefined;
+  } catch (error) {
+    if ((external || hasAlternative) && deferralReason(error) !== undefined) return undefined;
+    throw error;
+  }
 }
 
 export function readWorktreeAdvisory(input: SummaryInput): string | undefined {
@@ -251,33 +311,53 @@ export function readWorktreeAdvisory(input: SummaryInput): string | undefined {
   const resolvedAssets = resolvePath(resolve(input.cwd, plainPath(input.assetsPath)));
   if (resolvedAssets === undefined) return undefined;
   const assetsDir = dirname(resolvedAssets);
-  if (!hasRepo) {
-    try {
-      if (!readdirSync(assetsDir).some((name) => name.startsWith(SUMMARY_PREFIX))) return undefined;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    }
-  }
+  const advisory = advisoryLocation(input, assetsDir);
+  if (
+    !hasRepo &&
+    !mightHaveSummary(assetsDir, SUMMARY_PREFIX) &&
+    (advisory === undefined || !mightHaveSummary(advisory.dir, advisory.prefix))
+  )
+    return undefined;
+  checkSummaryPolicy(input);
+  const location = summaryLocation(input, assetsDir);
+  if (location === undefined) return undefined;
+  return readSources(location, advisory, input, hasRepo);
+}
+
+function checkSummaryPolicy(input: SummaryInput): void {
   if (input.assets !== undefined && preference(input.assets, "worktrees") !== undefined) {
     deferNow("worktree preferences need Python");
   }
-  if (input.policy !== undefined) {
-    let policy: Policy;
-    try {
-      policy = input.policy();
-    } catch (error) {
-      const reason = deferralReason(error);
-      if (reason !== undefined) deferNow(reason);
-      throw error;
-    }
-    if (policy.fields.has("Worktrees") || policy.invalidFields.has("Worktrees")) {
-      deferNow("repository policy overrides worktree options");
-    }
-  }
-  const location = summaryLocation(input, assetsDir);
-  if (location === undefined) return undefined;
-  const loaded = readSummaryFile(location.path);
-  if (loaded.kind === "missing") return hasRepo ? REFRESH_SUMMARY : undefined;
-  if (loaded.kind === "invalid") return undefined;
-  return summaryAdvice(loaded.value, location.identity, input.cwd, input.now ?? Date.now() / 1000);
+  const policy = input.policy?.();
+  if (
+    policy !== undefined &&
+    (policy.fields.has("Worktrees") || policy.invalidFields.has("Worktrees"))
+  )
+    deferNow("repository policy overrides worktree options");
+}
+
+function readSources(
+  location: { path: string; identity: string },
+  advisory: ReturnType<typeof advisoryLocation>,
+  input: SummaryInput,
+  hasRepo: boolean,
+): string | undefined {
+  const context = {
+    identity: location.identity,
+    cwd: input.cwd,
+    now: input.now ?? Date.now() / 1000,
+    hasRepo,
+  };
+  const extra =
+    advisory &&
+    loadAdvice(
+      advisory.path ?? join(advisory.dir, `${ADVISORY_PREFIX}${location.identity}.json`),
+      context,
+      true,
+    );
+  const external = typeof extra === "object" ? extra : undefined;
+  const local = loadAdvice(location.path, context, false, external !== undefined);
+  if (typeof local === "object")
+    return external && external.at > local.at ? external.advice : local.advice;
+  return external ? external.advice : local;
 }
