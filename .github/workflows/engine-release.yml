@@ -18,24 +18,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One job, because binaries never go through Actions artifacts (#618). Only the last two steps use
-  # the write permissions, and only for a tag. It restores no cache: what it attests is built here.
-  release:
+  # Decides between the two ways to get the engine. `engine-publish.yml` normally published it for this
+  # source already; then its files are verified here and nothing is built. Without that release, three
+  # jobs build it. A release or tag that exists but fails a check stops the run and is never rebuilt over.
+  check:
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    env:
-      INPUT_VERSION: ${{ inputs.version }}
+    timeout-minutes: 15
+    permissions: { contents: read, attestations: read }
+    outputs:
+      sha: ${{ steps.version.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      source_hash: ${{ steps.engine.outputs.source_hash }}
+      build: ${{ steps.engine.outputs.build }}
+      sums: ${{ steps.engine.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Resolve the engine version
+        id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           skill=$(sed -n 's/^  version: *"\([0-9.]*\)"$/\1/p' skills/agent-orchestration/SKILL.md)
           version=${INPUT_VERSION:-$skill}
@@ -48,10 +53,10 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || {
             echo "::error::The engine version is not <major>.<minor>.<patch>[-<prerelease>]"; exit 1; }
           {
-            echo "AO_BUILD_ENGINE_VERSION=$version"
-            echo "SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
-            echo "ASSETS=$RUNNER_TEMP/release/engine-v$version"
-          } >> "$GITHUB_ENV"
+            echo "version=$version"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+          echo "ASSETS=$RUNNER_TEMP/engine-assets" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -59,10 +64,96 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: engine/package.json
+      - run: bash scripts/worktree-setup.sh
+      - name: Find and verify the published engine of this source
+        id: engine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source_hash=$(node engine/tooling/build-identity.ts)
+          [[ "$source_hash" =~ ^[0-9a-f]{64}$ ]]
+          echo "source_hash=$source_hash" >> "$GITHUB_OUTPUT"
+          tag="engine-src-$source_hash"
+          refuse() { echo "::error::$tag: $1. Inspect or repair it; it is never rebuilt over." >&2; exit 1; }
+          # The tag is read first, so a release published in between is reused instead of refused.
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq length)
+          if ! draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1); then
+            [[ "$draft" == "release not found" ]] || { echo "$draft" >&2; exit 1; }
+            [[ "$tags" == 0 ]] || refuse "the tag exists without a release"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "Not published yet, building: $tag" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$draft" == false ]] || refuse "the release is a draft"
+          files=(agent-orchestration-{darwin-arm64,linux-arm64-gnu,linux-arm64-musl,linux-x64-gnu,linux-x64-musl,node.mjs})
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$ASSETS"
+          cd "$ASSETS" || exit 1
+          [[ "$(find . -mindepth 1 -type f -printf '%P\n' | LC_ALL=C sort)" == "$(printf '%s\n' "${files[@]}" manifest.json)" ]] ||
+            refuse "the release does not have exactly the seven expected files"
+          for file in manifest.json "${files[@]}"; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-ref refs/heads/main \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/engine-publish.yml" ||
+              refuse "the provenance of $file does not verify"
+          done
+          jq -se --arg hash "$source_hash" --arg tag "$tag" \
+            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].release_tag == $tag' \
+            manifest.json >/dev/null || refuse "manifest.json describes another engine"
+          sums="$RUNNER_TEMP/engine-assets.sha256"
+          jq -r '(.assets + {"node.mjs": .node}) | to_entries | sort_by(.key)[]
+            | "\(.value.sha256)  agent-orchestration-\(.key)"' manifest.json > "$sums"
+          [[ "$(cut -d' ' -f3- "$sums")" == "$(printf '%s\n' "${files[@]}")" ]] || refuse "manifest.json lists other files"
+          sha256sum --check --strict "$sums" || refuse "a file differs from its SHA-256 in manifest.json"
+          # The engine-v* release gets its own manifest.json, which `assemble` writes.
+          rm -- manifest.json
+          {
+            echo "sums=$(base64 -w0 "$sums")"
+            echo "build=false"
+          } >> "$GITHUB_OUTPUT"
+          echo "Reusing the verified engine: $tag" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.engine.outputs.build == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-build-published
+          path: ${{ env.ASSETS }}/*
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # It restores no cache: what the release attests is built here or verified by `check`. A leg lowers
+  # its own input, because engine/src checks process.platform for daemon paths and Linux-only FIFO handling.
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions: { contents: read }
+    strategy:
+      matrix:
+        build: [linux-x64, linux-arm64, darwin-arm64]
+    env:
+      BUILD: ${{ matrix.build }}
+      SOURCE_HASH: ${{ needs.check.outputs.source_hash }}
+    outputs:
+      linux_x64: ${{ steps.sums.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.sums.outputs.linux_arm64 }}
+      darwin_arm64: ${{ steps.sums.outputs.darwin_arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - run: bash scripts/worktree-setup.sh
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: bash scripts/worktree-setup.sh
       - name: Install the cross-build tools
         run: |
           venv="$RUNNER_TEMP/native-venv"
@@ -73,56 +164,145 @@ jobs:
           printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
           pnpm -C engine setup:cross
       # The Zig linker signs darwin-arm64 ad hoc, which is what Apple silicon needs to run it.
-      - name: Build the five POSIX targets
+      - name: Build the targets of this leg
         shell: bash
         working-directory: engine
         run: |
           export PATH="$PWD/node_modules/.bin:$PATH"
           export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
           export SCRIPTC_CACHE_DIR="$RUNNER_TEMP/scriptc-cache"
-          trap 'rm -rf -- "$SCRIPTC_CACHE_DIR"' EXIT
+          lowered="$RUNNER_TEMP/native.lowered"
+          trap 'rm -f -- "$lowered"; rm -rf -- "$SCRIPTC_CACHE_DIR"' EXIT
           rm -rf -- "$SCRIPTC_CACHE_DIR"
           mkdir -- "$SCRIPTC_CACHE_DIR"
-          mkdir -p "$ASSETS"
+          ASSETS="$RUNNER_TEMP/engine-assets"
+          echo "ASSETS=$ASSETS" >> "$GITHUB_ENV"
+          mkdir -- "$ASSETS"
+          source_hash="${SOURCE_HASH:?}"
+          export AO_BUILD_SOURCE_HASH="$source_hash"
           coverage="$RUNNER_TEMP/native-coverage.digest"
-          node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
-            --coverage-out "$coverage"
-          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
-            node tooling/native-build.ts "$target" "$ASSETS/agent-orchestration-$target" \
-              --skip-coverage "$coverage"
-          done
-      - name: Build the Node 26 bundle
+          case "$BUILD" in
+            linux-x64)
+              node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
+                --coverage-out "$coverage" --emit-lowered "$lowered"
+              node tooling/native-build.ts linux-x64-musl "$ASSETS/agent-orchestration-linux-x64-musl" \
+                --skip-coverage "$coverage" --from-lowered "$lowered"
+              node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
+              ;;
+            linux-arm64)
+              node tooling/native-build.ts linux-arm64-gnu "$ASSETS/agent-orchestration-linux-arm64-gnu" \
+                --coverage-out "$coverage" --emit-lowered "$lowered"
+              node tooling/native-build.ts linux-arm64-musl "$ASSETS/agent-orchestration-linux-arm64-musl" \
+                --skip-coverage "$coverage" --from-lowered "$lowered"
+              ;;
+            darwin-arm64)
+              node tooling/native-build.ts darwin-arm64 "$ASSETS/agent-orchestration-darwin-arm64"
+              ;;
+            *) echo "::error::Unknown build $BUILD" >&2; exit 1 ;;
+          esac
+      - name: Smoke-test musl and the Node 26 bundle
+        if: matrix.build == 'linux-x64'
         shell: bash
         working-directory: engine
         run: |
-          mkdir -p "$ASSETS"
-          node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
-      - name: Check the stamp of the host binary and Node 26 bundle
+          wrapper="$RUNNER_TEMP/orch-node"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$ASSETS/agent-orchestration-node.mjs" > "$wrapper"
+          chmod 0755 "$wrapper"
+          for engine in "$ASSETS/agent-orchestration-linux-x64-musl" "$wrapper"; do
+            TMPDIR=/tmp node tooling/parity/must-native.ts "$engine" --no-hide-source --musl-smoke
+          done
+      - name: Record the checksums of this leg
+        id: sums
         shell: bash
         run: |
-          orch="$ASSETS/agent-orchestration-linux-x64-gnu"
-          clean=$(env -i "$orch" --self-check)
-          spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$orch" --self-check)
-          [ "$clean" = "$spoofed" ] || { echo "::error::The environment changes --self-check"; exit 1; }
-          jq -e --arg version "$AO_BUILD_ENGINE_VERSION" --arg tree "$SOURCE_TREE" \
-            '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$clean"
-          bundle="$ASSETS/agent-orchestration-node.mjs"
-          node_bin=$(command -v node)
-          bundle_clean=$(env -i "$node_bin" "$bundle" --self-check)
-          bundle_spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$node_bin" "$bundle" --self-check)
-          [ "$bundle_clean" = "$bundle_spoofed" ] || { echo "::error::The environment changes bundle --self-check"; exit 1; }
-          [ "$bundle_clean" = "$clean" ] || { echo "::error::Bundle --self-check differs from host binary"; exit 1; }
+          cd "$ASSETS" || exit 1
+          echo "${BUILD//-/_}=$(sha256sum agent-orchestration-* | base64 -w0)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-build-${{ matrix.build }}
+          path: ${{ env.ASSETS }}/*
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # Both ways meet here. `!cancelled()` lets the job run when the builds were skipped.
+  assemble:
+    needs: [check, build]
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.check.outputs.build == 'false')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions: { contents: read, actions: read }
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      SOURCE_HASH: ${{ needs.check.outputs.source_hash }}
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Collect the six verified files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.check.outputs.sums }}
+          LINUX_X64: ${{ needs.build.outputs.linux_x64 }}
+          LINUX_ARM64: ${{ needs.build.outputs.linux_arm64 }}
+          DARWIN_ARM64: ${{ needs.build.outputs.darwin_arm64 }}
+        run: |
+          ASSETS="$RUNNER_TEMP/release/engine-v$VERSION"
+          echo "ASSETS=$ASSETS" >> "$GITHUB_ENV"
+          mkdir -p -- "$ASSETS"
+          sums="$RUNNER_TEMP/engine-assets.sha256"
+          legs=(published)
+          [[ -n "$PUBLISHED" ]] || legs=(linux-x64 linux-arm64 darwin-arm64)
+          for leg in "${legs[@]}"; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "engine-build-$leg" --dir "$ASSETS"
+            name="${leg//-/_}"
+            name="${name^^}"
+            base64 -d <<< "${!name}" >> "$sums"
+          done
+          cd "$ASSETS" || exit 1
+          [[ $(find . -mindepth 1 -printf . | wc -c) == 6 && $(sort -u "$sums" | wc -l) == 6 ]] || {
+            echo "::error::Expected six files with checksums" >&2; exit 1; }
+          sha256sum --check --strict "$sums"
+          chmod 0755 agent-orchestration-*
+      - name: Check the stamp of the x64 binaries and Node 26 bundle
+        shell: bash
+        run: |
+          expected=
+          check_stamp() {
+            local clean spoofed
+            clean=$(env -i "$@" --self-check)
+            spoofed=$(COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$@" --self-check)
+            [ "$clean" = "$spoofed" ] || { echo "::error::The environment changes --self-check"; exit 1; }
+            [ "$clean" = "${expected:=$clean}" ] || { echo "::error::--self-check differs from the host binary"; exit 1; }
+            jq -se --arg hash "$SOURCE_HASH" 'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash' <<< "$clean"
+          }
+          check_stamp "$ASSETS/agent-orchestration-linux-x64-gnu"
+          check_stamp "$ASSETS/agent-orchestration-linux-x64-musl"
+          check_stamp "$(command -v node)" "$ASSETS/agent-orchestration-node.mjs"
       - name: Write manifest.json and engine.txt
+        id: manifest
         shell: bash
         run: |
           binaries=()
-          for target in linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
-            binaries+=("$target=$ASSETS/agent-orchestration-$target")
+          for name in linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
+            binaries+=("$name=$ASSETS/agent-orchestration-$name")
           done
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/engine-v$AO_BUILD_ENGINE_VERSION"
-          node engine/tooling/release-manifest.ts "$AO_BUILD_ENGINE_VERSION" "$SOURCE_TREE" "$url" \
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/engine-v$VERSION"
+          node engine/tooling/release-manifest.ts "$VERSION" "sha256:$SOURCE_HASH" "$url" \
             "$ASSETS" --node "$ASSETS/agent-orchestration-node.mjs" "${binaries[@]}"
-          cat "$ASSETS/manifest.json" "$ASSETS/engine.txt"
+          cd "$ASSETS" || exit 1
+          cat manifest.json engine.txt
+          digest=$(sha256sum manifest.json engine.txt agent-orchestration-* | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Install the release from a local mirror
         shell: bash
         run: |
@@ -132,22 +312,58 @@ jobs:
           export AO_BIN_CACHE_DIR="$RUNNER_TEMP/engine-cache" AO_NATIVE=require
           AO_RELEASE_BASE_URL=http://127.0.0.1:8618 bin/orch install --manifest "$ASSETS/manifest.json"
           bin/orch --self-check
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-release
+          path: ${{ env.ASSETS }}/*
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # The only job with write permissions. It runs no code of the repository.
+  release:
+    needs: [check, assemble]
+    if: ${{ !cancelled() && needs.assemble.result == 'success' && github.event_name == 'push' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions: { contents: write, id-token: write, attestations: write, actions: read }
+    steps:
+      - name: Require the exact files that assemble checked
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.assemble.outputs.artifact }}
+          EXPECTED: ${{ needs.assemble.outputs.digest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          ASSETS="$RUNNER_TEMP/engine-assets"
+          echo "ASSETS=$ASSETS" >> "$GITHUB_ENV"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$RUNNER_TEMP/assets.zip"
+          unzip -q "$RUNNER_TEMP/assets.zip" -d "$ASSETS"
+          cd "$ASSETS" || exit 1
+          files=(manifest.json engine.txt agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs})
+          [[ $(find . -mindepth 1 -printf . | wc -c) == 8 ]]
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]]
+          done
+          digest=$(sha256sum manifest.json engine.txt agent-orchestration-* | sha256sum | cut -d' ' -f1)
+          [[ "$digest" == "$EXPECTED" ]] || { echo "::error::Verified assets changed"; exit 1; }
       - name: Attest the build provenance
-        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ env.ASSETS }}/*
       # `gh release create` fails when the release exists, so published assets are never replaced.
       # `--latest=false` keeps the skill release (v*) as the latest one.
       - name: Publish the GitHub Release
-        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_HASH: ${{ needs.check.outputs.source_hash }}
         run: |
           node_sha=$(jq -er '.node.sha256' "$ASSETS/manifest.json")
           gh release create "$GITHUB_REF_NAME" "$ASSETS"/* --repo "$GITHUB_REPOSITORY" --verify-tag \
             --latest=false --title "$GITHUB_REF_NAME" \
-            --notes "Native engine binaries and Node 26 bundle of source_tree $SOURCE_TREE.
+            --notes "Native engine binaries and Node 26 bundle of source_hash $SOURCE_HASH.
           agent-orchestration-node.mjs sha256: $node_sha
           Verify any asset with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"

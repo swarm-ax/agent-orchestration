@@ -151,13 +151,19 @@ another way is refused until this module changes.
 
 ## Engine releases
 
-`.github/workflows/engine-release.yml` builds the five targets for an `engine-v<version>` tag and
-publishes them with `manifest.json` and `engine.txt` as the assets of one GitHub Release. The tag
-must name the version of `SKILL.md` on a commit of `main`:
+`.github/workflows/engine-release.yml` publishes the five targets and the Node bundle for an
+`engine-v<version>` tag, with `manifest.json` and `engine.txt`, as the assets of one GitHub Release.
+The tag must name the version of `SKILL.md` on a commit of `main`:
 
 ```sh
 git tag engine-v0.144.0 v0.144.0 && git push origin engine-v0.144.0
 ```
+
+When `engine-src-<source_hash>` exists for that commit, the workflow verifies the provenance and the
+SHA-256 of its files and releases those files without a build. Otherwise three parallel jobs build
+them. A partial `engine-src` release, or one that fails a check, stops the run: inspect or repair it,
+then rerun. Either way the binaries report `source_hash`, and the attestation of the `engine-v`
+release names `engine-release.yml`.
 
 Before it publishes, the workflow installs the release from a local mirror through `bin/orch`. It
 never replaces the assets of an existing release. A manual run (`gh workflow run engine-release.yml`)
