@@ -50,7 +50,7 @@ in either place wins.
 `ts` asks the engine for every command. `hybrid` asks it only for the forms of approved cutover
 stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
 as `python` does. Stage 1 (`classify`, `policy` without `--check`, `plan-check`,
-`operator-turn status`) and the released commands `check`, `item`, `log` and `dispatch-check` are
+`operator-turn status`) and the released commands `check`, `item`, `log`, `snapshot` and `select` are
 approved. A `slice_overrides` entry of `python` moves one command back (including on
 `AO_ENGINE=hybrid` hosts).
 Until a form has either 50 shadow comparisons with 0 differences or a replay of all distinct real
