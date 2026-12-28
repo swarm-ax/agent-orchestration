@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -25,6 +26,7 @@ import { acquireLockDb, deadline } from "./locks.ts";
 
 const TEST_BOOT: Boot = { kind: "linux", value: "12345678-1234-1234-1234-123456789abc" };
 const GEN = "00000000000000000000000000000001";
+const GEN2 = "00000000000000000000000000000002";
 const FAST_SETTINGS = { timeout: 200, min: 5, max: 20 };
 
 function stamp(ledger: string, suffix = ""): FileStamp {
@@ -263,4 +265,226 @@ void test("missing, empty, unsafe, corrupt, and boot-mismatched projections defe
   const emptyDb = openInProcessProjection(base, () => 1);
   assert.equal(emptyDb.status, "defer");
   assert.equal(emptyDb.reason, "empty");
+});
+
+void test("F1: omitted boot on darwin defers boot_unavailable without subprocess import", (t) => {
+  const fx = setupFixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+
+  for (const name of ["./in-process.ts", "./in-process-guards.ts"]) {
+    const source = readFileSync(new URL(name, import.meta.url), "utf8");
+    assert.equal(source.includes("hostBoot"), false);
+    assert.equal(source.includes("sysctl"), false);
+    assert.equal(source.includes("node:child_process"), false);
+  }
+
+  const original = process.platform;
+  Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+  try {
+    const result = openInProcessProjection(
+      {
+        ledger: fx.ledger,
+        cacheDir: fx.cacheDir,
+        files: fx.files(),
+        settings: FAST_SETTINGS,
+      },
+      () => 1,
+    );
+    assert.equal(result.status, "defer");
+    assert.equal(result.reason, "boot_unavailable");
+  } finally {
+    Object.defineProperty(process, "platform", { value: original, configurable: true });
+  }
+});
+
+void test("F2: current changing before lock acquisition opens the new generation", async (t) => {
+  const fx = setupFixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+
+  assert.equal(
+    buildInProcessGeneration({
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      generation: GEN,
+      boot: TEST_BOOT,
+      settings: FAST_SETTINGS,
+    }).status,
+    "ok",
+  );
+  assert.equal(
+    buildInProcessGeneration({
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      generation: GEN2,
+      boot: TEST_BOOT,
+      settings: FAST_SETTINGS,
+    }).status,
+    "ok",
+  );
+  writePointer(fx.cacheDir, GEN);
+
+  const locksUrl = new URL("./locks.ts", import.meta.url).href;
+  const script = `
+    import { writeFileSync } from "node:fs";
+    import { acquireLockDb, deadline } from ${JSON.stringify(locksUrl)};
+    const [lockPath, ptrPath, payload] = process.argv.slice(1);
+    const lock = acquireLockDb(lockPath, { limit: deadline({ timeout: 500, min: 5, max: 15 }) });
+    process.stdout.write("READY\\n");
+    setTimeout(() => {
+      writeFileSync(ptrPath, payload, { mode: 0o600 });
+      lock.release();
+    }, 60);
+  `;
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      script,
+      `${fx.ledger}.lock.sqlite`,
+      join(fx.cacheDir, "current"),
+      JSON.stringify({ schema: 1, generation: GEN2, boot: TEST_BOOT }),
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+
+  await new Promise<void>((resolve, reject) => {
+    child.stdout.once("data", () => resolve());
+    child.once("error", reject);
+  });
+
+  const result = openInProcessProjection(
+    {
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      boot: TEST_BOOT,
+      settings: { timeout: 1000, min: 5, max: 15 },
+    },
+    (db, session) => ({
+      generation: session.generation,
+      count: db.prepare("SELECT COUNT(*) AS n FROM meta").get()?.n,
+    }),
+  );
+
+  const exitCode = await new Promise<number | null>((resolve) => child.once("close", resolve));
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "ok");
+  assert.equal(result.meta.generation, GEN2);
+  assert.equal(result.value.generation, GEN2);
+  assert.equal(result.value.count, 1);
+});
+
+void test("F3: cacheDir with mode 0755 defers unsafe_cache even when files are 0600", (t) => {
+  const fx = setupFixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+
+  assert.equal(
+    buildInProcessGeneration({
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      generation: GEN,
+      boot: TEST_BOOT,
+      settings: FAST_SETTINGS,
+    }).status,
+    "ok",
+  );
+  writePointer(fx.cacheDir, GEN);
+  chmodSync(join(fx.cacheDir, "current"), 0o600);
+  chmodSync(join(fx.cacheDir, `${GEN}.sqlite`), 0o600);
+  chmodSync(fx.cacheDir, 0o755);
+
+  try {
+    const result = openInProcessProjection(
+      {
+        ledger: fx.ledger,
+        cacheDir: fx.cacheDir,
+        files: fx.files(),
+        boot: TEST_BOOT,
+        settings: FAST_SETTINGS,
+      },
+      () => 1,
+    );
+    assert.equal(result.status, "defer");
+    assert.equal(result.reason, "unsafe_cache");
+  } finally {
+    chmodSync(fx.cacheDir, 0o700);
+  }
+});
+
+void test("F4: async callback is rejected synchronously and does not return ok", async (t) => {
+  const fx = setupFixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+
+  assert.equal(
+    buildInProcessGeneration({
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      generation: GEN,
+      boot: TEST_BOOT,
+      settings: FAST_SETTINGS,
+    }).status,
+    "ok",
+  );
+  writePointer(fx.cacheDir, GEN);
+
+  const result = openInProcessProjection(
+    {
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      boot: TEST_BOOT,
+      settings: FAST_SETTINGS,
+    },
+    // @ts-expect-error -- async callback must be rejected at compile time and runtime
+    async (db) => {
+      await Promise.resolve();
+      return db.prepare("SELECT COUNT(*) AS n FROM meta").get()?.n;
+    },
+  );
+  assert.equal(result.status, "defer");
+  assert.equal(result.reason, "io_error");
+  assert.ok(result.detail.includes("Async callback is not supported"));
+  await Promise.resolve();
+});
+
+void test("F5: lock file with mode 0644 defers unsafe_cache", (t) => {
+  const fx = setupFixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+
+  const lockPath = `${fx.ledger}.lock.sqlite`;
+  writeFileSync(lockPath, "");
+  chmodSync(lockPath, 0o644);
+
+  const openResult = openInProcessProjection(
+    {
+      ledger: fx.ledger,
+      cacheDir: fx.cacheDir,
+      files: fx.files(),
+      boot: TEST_BOOT,
+      settings: FAST_SETTINGS,
+    },
+    () => 1,
+  );
+  assert.equal(openResult.status, "defer");
+  assert.equal(openResult.reason, "unsafe_cache");
+
+  const rebuildLockPath = `${fx.ledger}.rebuild.lock.sqlite`;
+  writeFileSync(rebuildLockPath, "");
+  chmodSync(rebuildLockPath, 0o644);
+
+  const buildResult = buildInProcessGeneration({
+    ledger: fx.ledger,
+    cacheDir: fx.cacheDir,
+    files: fx.files(),
+    generation: GEN,
+    boot: TEST_BOOT,
+    settings: FAST_SETTINGS,
+  });
+  assert.equal(buildResult.status, "defer");
+  assert.equal(buildResult.reason, "unsafe_cache");
 });

@@ -1,10 +1,9 @@
-import { chmodSync, lstatSync, readFileSync, type Stats as FsStats } from "node:fs";
+import { chmodSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ScannerRequired } from "../projection/fold.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
-import { boot as hostBoot, type Boot } from "./boot.ts";
 import { candidates } from "./candidates.ts";
 import { canonical, revision, type Manifest, type Stats } from "./cursor.ts";
 import {
@@ -15,6 +14,14 @@ import {
   update,
   type Session,
 } from "./generation.ts";
+import {
+  checkCacheDir,
+  checkLockFile,
+  isPrivateFile,
+  isThenable,
+  resolveBootId,
+  type Boot,
+} from "./in-process-guards.ts";
 import { busy, deadline, locked, streams, type Deadline, type Settings } from "./locks.ts";
 
 const DEFAULT_SETTINGS: Settings = { timeout: 5000, min: 50, max: 500 };
@@ -77,21 +84,28 @@ class InProcessError extends Error {
   }
 }
 
-function isPrivateFile(stat: FsStats): boolean {
-  const uid = process.getuid?.();
-  return (
-    uid !== undefined &&
-    stat.isFile() &&
-    stat.nlink === 1 &&
-    (stat.mode & 0o077) === 0 &&
-    stat.uid === uid
-  );
-}
-
 function resolveBoot(override: Boot | null | undefined): Boot {
-  const identity = override === undefined ? hostBoot() : override;
+  const identity = resolveBootId(override);
   if (!identity) throw new InProcessError("boot_unavailable", "Boot identity unavailable");
   return identity;
+}
+
+function requireSafeCacheDir(cacheDir: string): void {
+  const err = checkCacheDir(cacheDir);
+  if (err) throw new InProcessError(err.reason, err.message);
+}
+
+function requireSafeLockFile(lockPath: string): void {
+  const msg = checkLockFile(lockPath);
+  if (msg !== null) throw new InProcessError("unsafe_cache", msg);
+}
+
+function assertSyncResult<T>(value: T): T {
+  if (isThenable(value)) {
+    if (value instanceof Promise) value.catch(() => {});
+    throw new InProcessError("io_error", "Async callback is not supported");
+  }
+  return value;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -176,12 +190,14 @@ function toDefer(error: unknown): InProcessDefer {
   return { status: "defer", reason: "io_error", busy: false, code, detail };
 }
 
-function resolveExisting(options: InProcessOptions): { session: Session; files: Manifest } {
-  const identity = resolveBoot(options.boot);
+function resolveExisting(
+  options: InProcessOptions,
+  identity: Boot,
+  limit: Deadline,
+): { session: Session; files: Manifest } {
   const pointer = readPointer(options.cacheDir);
   if (pointer.boot.kind !== identity.kind || pointer.boot.value !== identity.value)
     throw new InProcessError("boot_mismatch", "Projection boot identity mismatch");
-  const limit = deadline(options.settings ?? DEFAULT_SETTINGS);
   const session = makeSession(options, pointer.generation, identity, limit);
   requireDatabaseFile(session.path);
   return { session, files: canonical(options.files) };
@@ -203,14 +219,20 @@ function checkFresh(db: DatabaseSync, session: Session, files: Manifest): void {
 
 export function openInProcessProjection<T>(
   options: InProcessOptions,
-  operation: (db: DatabaseSync, session: Session) => T,
+  operation: (db: DatabaseSync, session: Session) => T extends PromiseLike<unknown> ? never : T,
 ): InProcessResult<T> {
   try {
-    const { session, files } = resolveExisting(options);
-    const value = streams(session.ledger, session.limit, () =>
-      database(session, false, (db) => operation(db, session)),
-    );
-    return { status: "ok", meta: sessionMeta(session, files), value };
+    const identity = resolveBoot(options.boot);
+    requireSafeCacheDir(options.cacheDir);
+    requireSafeLockFile(`${options.ledger}.lock.sqlite`);
+    requireSafeLockFile(`${options.ledger}.usage.lock.sqlite`);
+    const limit = deadline(options.settings ?? DEFAULT_SETTINGS);
+    return streams(options.ledger, limit, () => {
+      requireSafeCacheDir(options.cacheDir);
+      const { session, files } = resolveExisting(options, identity, limit);
+      const value = database(session, false, (db) => assertSyncResult(operation(db, session)));
+      return { status: "ok", meta: sessionMeta(session, files), value };
+    });
   } catch (error) {
     return toDefer(error);
   }
@@ -259,6 +281,8 @@ export function buildInProcessGeneration(
     if (!isGenerationId(options.generation))
       throw new InProcessError("rebuild", "Invalid generation id");
     const identity = resolveBoot(options.boot);
+    requireSafeCacheDir(options.cacheDir);
+    requireSafeLockFile(`${options.ledger}.rebuild.lock.sqlite`);
     const limit = deadline(options.settings ?? DEFAULT_SETTINGS);
     const files = canonical(options.files);
     const session = makeSession(options, options.generation, identity, limit);
