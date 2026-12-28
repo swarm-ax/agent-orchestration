@@ -297,6 +297,53 @@ void test("merge_group accepts two concurrent engine PRs in one group and a stac
   assert.equal(checkCombined.status, 0, checkCombined.stderr || checkCombined.stdout);
 });
 
+void test("a land-queue batch of two engine PRs is checked against origin/main", (t) => {
+  const root = initFixtureRepo(t);
+  const main = git(root, "rev-parse", "HEAD");
+  // PR branches carry their own marker (tests/test_workflow_call.py has the repo.py half of this batch).
+  const batch = (name: string, markers: "own" | "none" | "invalid"): string => {
+    const edits = [
+      { "engine/src/main.ts": `export const main = () => "${name}";\n` },
+      { "engine/src/native.ts": 'import { main } from "./main.ts";\nvoid main(); void 2;\n' },
+    ];
+    for (const [index, files] of edits.entries()) {
+      git(root, "checkout", "-qb", `${name}/pr-${index}`, main);
+      writeFiles(root, files);
+      git(root, "add", ".");
+      git(root, "commit", "-qm", `engine PR ${index}`);
+      if (markers === "own")
+        assert.equal(runEngineMarker(root, { check: false, baseRef: main }).exitCode, 0);
+      if (markers === "invalid")
+        writeFiles(root, { [`skills/agent-orchestration/engine-changes/not-hex-${index}`]: "" });
+      git(root, "add", ".");
+      if (markers !== "none") git(root, "commit", "-qm", "marker");
+    }
+    git(root, "checkout", "-qb", `land/${name}`, main);
+    for (const index of edits.keys())
+      git(root, "merge", "-q", "--no-ff", "-m", `M${index + 1}`, `${name}/pr-${index}`);
+    assert.equal(git(root, "rev-parse", "HEAD~2"), main);
+    return git(root, "rev-parse", "HEAD");
+  };
+  for (const [name, markers, status] of [
+    ["both", "own", 0],
+    ["missing", "none", 1],
+    ["invalid", "invalid", 1],
+  ] as const) {
+    const head = batch(name, markers);
+    for (const args of [
+      ["--base", main],
+      ["--base", main, "--head", head],
+    ]) {
+      const checked = spawnSync(
+        process.execPath,
+        [MARKER_CLI, "--check", "--root", root, ...args],
+        { encoding: "utf8" },
+      );
+      assert.equal(checked.status, status, `${name}: ${checked.stderr}${checked.stdout}`);
+    }
+  }
+});
+
 void test("revert of A after B merged passes in full and shallow (--depth 1) clones; non-empty markers never count", (t) => {
   const root = initFixtureRepo(t);
   git(root, "checkout", "-qb", "main-a", "main");

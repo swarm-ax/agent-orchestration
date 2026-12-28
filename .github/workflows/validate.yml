@@ -4,9 +4,21 @@ on:
   workflow_dispatch:
   pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review]
+  # Batch validation (land queue). Inside a call, github.event_name and github.sha are the caller's;
+  # inputs.base_sha != '' identifies a batch, which is validated like a merge_group candidate.
+  workflow_call:
+    inputs:
+      base_sha:
+        description: The origin/main commit that the whole batch is compared against
+        required: true
+        type: string
+      head_sha:
+        description: The batch merge commit to check out and validate
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ inputs.head_sha || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -23,9 +35,30 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.head_sha || github.sha }}
           fetch-depth: 0 # tools/ci_diff_base.py, tools/repo.py check --base, and gate-fuzz need merge-base history
           persist-credentials: false
+      # The workflow_ref clause also catches a call whose inputs are both empty, which would validate the caller's commit.
+      - name: Verify the batch candidate
+        if: inputs.base_sha != '' || inputs.head_sha != '' || !contains(github.workflow_ref, '/.github/workflows/validate.yml@')
+        env:
+          BATCH_BASE: ${{ inputs.base_sha }}
+          BATCH_HEAD: ${{ inputs.head_sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::error::A pull_request caller would select partial suites. Call this workflow from workflow_dispatch or schedule."
+            exit 1
+          fi
+          for sha in "$BATCH_BASE" "$BATCH_HEAD"; do
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::base_sha and head_sha must be full lowercase commit SHAs."
+              exit 1
+            fi
+          done
+          if [ "$(git rev-parse HEAD)" != "$BATCH_HEAD" ]; then
+            echo "::error::The checkout is not the batch candidate $BATCH_HEAD."
+            exit 1
+          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -34,9 +67,9 @@ jobs:
           package-manager-cache: false
       - name: Find the diff base
         id: diff-base
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || inputs.base_sha != ''
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          EVENT_BASE: ${{ inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
       - name: Check prior edit reuse
         id: edited-metadata
@@ -84,12 +117,15 @@ jobs:
           python3 -I tools/repo.py check-pr --base "${PR_BASE:-origin/$BASE_REF}" --body-file "$body_file"
       - name: Probe reusable gate-diff
         id: gate-reuse
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' || inputs.base_sha != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-        run: python3 -I tools/validation_key.py probe validate
+          BASE_SHA: ${{ inputs.base_sha || github.event.merge_group.base_sha }}
+          PROBE_EVENT: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
+          PROBE_SHA: ${{ inputs.head_sha || github.sha }}
+        # GitHub ignores step env entries named GITHUB_*, so the command sets them.
+        run: GITHUB_EVENT_NAME="$PROBE_EVENT" GITHUB_SHA="$PROBE_SHA" python3 -I tools/validation_key.py probe validate
       - name: Compute validation marker
         id: validation-key
         if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'
@@ -113,9 +149,9 @@ jobs:
         id: rules
         if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ inputs.base_sha == '' && github.base_ref || '' }}
           GH_TOKEN: ${{ github.token }} # read-only: a changed engine.txt row is checked against its attested release
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE: ${{ inputs.base_sha || github.event.merge_group.base_sha }}
           PR_BASE: ${{ steps.diff-base.outputs.sha }}
           MARKER: ${{ steps.validation-key.outputs.marker }}
           GATE_REUSED: ${{ steps.gate-reuse.outputs.verified }}
@@ -186,7 +222,7 @@ jobs:
         id: selection
         if: steps.edited-metadata.outputs.verified != 'true'
         env:
-          AO_EVENT: ${{ github.event_name }}
+          AO_EVENT: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
           AO_BASE: ${{ steps.diff-base.outputs.sha }}
         run: |
           args=(--all)

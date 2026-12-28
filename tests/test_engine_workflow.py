@@ -463,7 +463,8 @@ class ValidationReuseWiring(unittest.TestCase):
                     self.assertRegex(triggers, r"(?m)^  pull_request:\s*$")
                     self.assertRegex(triggers, r"(?m)^  workflow_dispatch:\s*$")
                     self.assertNotIn("github.event_name == 'push'", sparse)
-                self.assertIn(f"run: python3 -I tools/validation_key.py probe {name}", workflow)
+                self.assertIn('run: GITHUB_EVENT_NAME="$PROBE_EVENT" GITHUB_SHA="$PROBE_SHA" '
+                              f"python3 -I tools/validation_key.py probe {name}\n", workflow)
                 self.assertIn("if [ \"$PRIOR\" = true ]; then\n            echo 'run_suite=false'", workflow)
                 self.assertIn("'tools/validation_key.py'", workflow)
                 self.assertIn("retention-days: 1", workflow)
@@ -658,12 +659,13 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertEqual(
             concurrency,
             "  group: ${{ github.workflow }}-${{ github.event_name }}-"
-            "${{ github.event.pull_request.number || github.ref }}\n"
+            "${{ inputs.head_sha || github.event.pull_request.number || github.ref }}\n"
             "  cancel-in-progress: true",
         )
         body = workflow.split("\n  validate:\n", 1)[1]
         self.assertIn("permissions:\n      actions: read\n      contents: read", body)
-        self.assertIn("run: python3 -I tools/validation_key.py probe validate", body)
+        self.assertIn('run: GITHUB_EVENT_NAME="$PROBE_EVENT" GITHUB_SHA="$PROBE_SHA" '
+                      "python3 -I tools/validation_key.py probe validate\n", body)
         self.assertNotIn("sparse-checkout:", body)
         self.assertLess(body.index("uses: actions/checkout@"), body.index("id: gate-reuse"))
         self.assertIn("if: github.event_name == 'merge_group'", body.split("id: gate-reuse")[1])

@@ -1,0 +1,421 @@
+"""A land-queue batch calls the three required workflows and is validated like a merge_group candidate."""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+from tests._isolation import isolate_module
+from tests.test_ci_diff_base import job, step_env
+from tests.test_repo import git, git_fixture, repo, write
+from tools import validation_key as keys
+from tools.repo_common import SKILL_PATH
+
+setUpModule = isolate_module
+ROOT = Path(__file__).resolve().parents[1]
+FIRST_JOBS = {"validate": "validate", "typescript": "ts-selection", "native-engine": "native-selection"}
+BASE, HEAD, CALLER = "a" * 40, "b" * 40, "c" * 40
+VERIFY = "Verify the batch candidate"
+ENGINE_SRC = "engine/" + "src/"
+MARKERS = SKILL_PATH + "engine-changes/"
+EVENTS = {
+    "pull_request": {"github.event.pull_request.number": "7", "github.event.pull_request.base.sha": BASE,
+                     "github.base_ref": "main", "github.ref": "refs/pull/7/merge"},
+    "merge_group": {"github.event.merge_group.base_sha": BASE, "github.event.merge_group.base_ref": "refs/heads/main",
+                    "github.ref": "refs/heads/gh-readonly-queue/main/pr-7"},
+    "push": {"github.event.before": BASE, "github.ref": "refs/heads/main"},
+    "workflow_dispatch": {"github.ref": "refs/heads/main"},
+    "schedule": {"github.ref": "refs/heads/main"},
+}
+BATCH_CALLERS = ("workflow_dispatch", "schedule")
+
+
+def text(name):
+    return (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
+
+
+def expression(source, context):
+    """Evaluate an Actions expression: `&&` and `||` return operands, and a missing property equals ''."""
+    source = source.strip().removeprefix("${{").removesuffix("}}").strip()
+    operators = {"&&": " and ", "||": " or ", "!": " not ", "==": "==", "!=": "!=", "(": "(", ")": ")", ",": ","}
+
+    def token(match):
+        word = match[0]
+        if word in operators or word.startswith("'"):
+            return operators.get(word, word)
+        if word in ("contains", "cancelled"):
+            return word
+        if not word.startswith(("github.", "inputs.", "steps.", "needs.", "runner.")):
+            raise AssertionError(f"unsupported symbol {word!r} in {source!r}")
+        return repr(context.get(word, ""))
+
+    python = re.sub(r"'[^']*'|&&|\|\||==|!=|[!(),]|[\w.-]+", token, source)
+    return eval(python, {"contains": lambda whole, part: part in whole, "cancelled": lambda: False})
+
+
+def context(name, event, *, batch=False, **extra):
+    values = {"github.event_name": event, "github.sha": CALLER, "runner.os": "Linux", **EVENTS[event],
+              "github.workflow_ref": f"o/r/.github/workflows/{'land-queue' if batch else name}.yml@refs/heads/main"}
+    return values | ({"inputs.base_sha": BASE, "inputs.head_sha": HEAD} if batch else {}) | extra
+
+
+def condition(step):
+    found = re.search(r"(?m)^        if: (>-\n(?:          .+\n?)+|.+)", step)
+    return found[1].removeprefix(">-\n").replace("\n", " ")
+
+
+def script(step):
+    return textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+
+def checkouts(name):
+    """Every checkout's `with:` text; YAML aliases reuse one of them."""
+    return [re.split(r"\n      - |\n\n  ", part, maxsplit=1)[0]
+            for part in text(name).split("uses: actions/checkout@")[1:]]
+
+
+def run(command, cwd, env):
+    return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=cwd, env={**os.environ, **env},
+                          capture_output=True, text=True, timeout=30)
+
+
+class Contract(unittest.TestCase):
+    def test_both_commit_inputs_are_required_strings(self):
+        for name in FIRST_JOBS:
+            with self.subTest(workflow=name):
+                call = text(name).split("\n  workflow_call:\n", 1)[1].split("\n\n", 1)[0]
+                inputs = dict(re.findall(r"(?m)^      (\w+):\n((?:        .+(?:\n|\Z))+)", call))
+                self.assertEqual(list(inputs), ["base_sha", "head_sha"])
+                for body in inputs.values():
+                    self.assertIn("        required: true\n        type: string", body)
+                    self.assertNotIn("default:", body)
+
+    def test_every_checkout_uses_the_candidate_and_keeps_the_default_ref_otherwise(self):
+        for name, count in (("validate", 1), ("typescript", 4), ("native-engine", 4)):
+            refs = [re.search(r"\bref: \"?(\$\{\{ .+? \}\})", step) for step in checkouts(name)]
+            self.assertEqual(len(refs), count)
+            for ref in refs:
+                self.assertIsNotNone(ref, name)
+                for event in BATCH_CALLERS:
+                    self.assertEqual(expression(ref[1], context(name, event, batch=True)), HEAD)
+                for event in EVENTS:
+                    self.assertEqual(expression(ref[1], context(name, event)), CALLER if name == "validate" else "")
+
+    def test_candidate_check_runs_only_for_calls_and_before_any_use_of_the_base(self):
+        for name, first in FIRST_JOBS.items():
+            steps, _ = job(name, first)
+            guard = condition(steps[VERIFY])
+            order = list(steps)
+            self.assertLess(order.index(VERIFY), order.index("diff-base"))
+            self.assertNotIn("continue-on-error", steps[VERIFY])
+            for event in EVENTS:
+                with self.subTest(workflow=name, event=event):
+                    self.assertFalse(expression(guard, context(name, event)))
+                    self.assertTrue(expression(guard, context(name, event, batch=True)))
+                    for missing in ({"inputs.base_sha": ""}, {"inputs.head_sha": ""},
+                                    {"inputs.base_sha": "", "inputs.head_sha": ""}):
+                        self.assertTrue(expression(guard, context(name, event, batch=True, **missing)))
+
+    def test_concurrency_separates_batches_and_keeps_existing_groups(self):
+        for name in FIRST_JOBS:
+            tail = re.search(r"(?m)^  group: .*-(\$\{\{ [^}]+ \}\})$", text(name))[1]
+            for event, values in EVENTS.items():
+                with self.subTest(workflow=name, event=event):
+                    self.assertEqual(expression(tail, context(name, event)), values.get(
+                        "github.event.pull_request.number", values["github.ref"]))
+                    self.assertEqual(expression(tail, context(name, event, batch=True)), HEAD)
+
+    def test_batch_takes_the_merge_group_route_and_other_events_keep_theirs(self):
+        places = (
+            ("validate", "validate", "gate-reuse", "PROBE_EVENT"), ("validate", "validate", "selection", "AO_EVENT"),
+            ("typescript", "ts-selection", "prior-validation", "PROBE_EVENT"),
+            ("typescript", "ts-unit-and-gates", "process-selection", "EVENT_NAME"),
+            ("typescript", "typescript", "tests", "EVENT_NAME"),
+            ("native-engine", "native-selection", "prior-validation", "PROBE_EVENT"),
+            ("native-engine", "native-selection", "prior-host", "PROBE_EVENT"),
+        )
+        for name, job_name, step, variable in places:
+            env = step_env(job(name, job_name)[0][step])
+            for event in EVENTS:
+                with self.subTest(workflow=name, step=step, event=event):
+                    self.assertEqual(expression(env[variable], context(name, event)), event)
+                    batch = context(name, event, batch=True)
+                    self.assertEqual(expression(env[variable], batch), "merge_group")
+                    if variable == "PROBE_EVENT":
+                        self.assertEqual(expression(env["PROBE_SHA"], batch), HEAD)
+                        self.assertEqual(expression(env["PROBE_SHA"], context(name, event)), CALLER)
+                        self.assertEqual(expression(env["BASE_SHA"], batch), BASE)
+
+    def test_batch_enables_the_queue_steps_and_no_marker_or_cache_writes(self):
+        """`None` marks steps that stay off even when the caller's own event would run them."""
+        on = {"steps.diff-base.outputs.sha": BASE, "steps.changes.outputs.run_suite": "true",
+              "steps.probe-python.outcome": "success", "needs.ts-selection.outputs.run_suite": "true",
+              "needs.ts-unit-and-gates.outputs.process_full": "true", "needs.native-selection.outputs.run_suite": "true",
+              "needs.native-selection.outputs.run_host": "true", "steps.marker-checkout.outcome": "success",
+              "steps.marker-python.outcome": "success"}
+        cases = (
+            ("validate", "validate", "diff-base", {"pull_request", "merge_group"}, True),
+            ("validate", "validate", "gate-reuse", {"merge_group"}, True),
+            ("validate", "validate", "validation-key", {"pull_request"}, False),
+            ("typescript", "ts-selection", "validation-source", {"merge_group"}, True),
+            ("typescript", "typescript", "validation-key", {"pull_request", "merge_group"}, None),
+            ("native-engine", "native-selection", "validation-source", {"merge_group", "push"}, True),
+            ("native-engine", "native-selection", "prior-host", {"merge_group"}, True),
+            ("native-engine", "native-selection", "hash-node", {"merge_group", "push"}, True),
+            ("native-engine", "native-linux-host", "host-key", {"pull_request"}, False),
+            ("native-engine", "native", "marker-checkout", {"pull_request", "merge_group"}, None),
+            ("native-engine", "native", "marker-python", {"pull_request", "merge_group"}, None),
+            ("native-engine", "native", "validation-key", {"pull_request", "merge_group"}, None),
+        )
+        for name, job_name, step, events, in_batch in cases:
+            guard = condition(job(name, job_name)[0][step])
+            with self.subTest(workflow=name, step=step):
+                self.assertEqual({event for event in EVENTS if expression(guard, context(name, event, **on))}, events)
+                callers = [event for event in EVENTS if event != "pull_request"] if in_batch is None else BATCH_CALLERS
+                for event in callers:
+                    self.assertEqual(bool(expression(guard, context(name, event, batch=True, **on))), bool(in_batch), event)
+        save = re.search(r"actions/cache/save@.+\n        if: (.+)", text("typescript"))[1]
+        native = re.search(r"NATIVE_CACHE_WRITE: >-\n((?:    .+\n)+)", text("native-engine"))[1].replace("\n", " ")
+        for name, guard, events in (("typescript", save, {"merge_group", "push", "workflow_dispatch"}),
+                                    ("native-engine", native, {"merge_group", "push"})):
+            self.assertEqual({event for event in EVENTS if expression(guard, context(name, event))}, events)
+            self.assertFalse([event for event in EVENTS if expression(guard, context(name, event, batch=True))])
+
+    def test_batch_runs_all_four_process_shards(self):
+        _, jobs_text = text("typescript").split("\njobs:\n", 1)
+        guards = dict(re.findall(r"(?ms)^  ([\w-]+):\n(?:(?!^  [\w-]+:\n).)*?^    if: ([^\n]+)$", jobs_text))
+        needs = {"needs.ts-selection.outputs.run_suite": "true", "needs.ts-unit-and-gates.result": "success"}
+        for event in BATCH_CALLERS:
+            started = {name for name, guard in guards.items()
+                       if expression(guard, context("typescript", event, batch=True, **needs))}
+            self.assertEqual(started, {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process-queue", "typescript"})
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
+class Scripts(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(git_fixture(self))
+        self.base = self.commit("base.txt")
+        self.head = self.commit("head.txt")
+
+    def commit(self, path, content="x\n"):
+        write(self.root, path, content)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", path)
+        return git(self.root, "rev-parse", "HEAD").strip()
+
+    def stubs(self, *names):
+        """Commands that only log their arguments."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for name in names:
+            (folder / name).write_text(f'#!/bin/sh\nprintf "%s\\n" "{name} $*" >> "{folder}/log"\n')
+            (folder / name).chmod(0o755)
+        return folder, {"PATH": f"{folder}:{os.environ['PATH']}"}
+
+    def test_candidate_check_fails_closed(self):
+        source = self.root / ".validation-source"
+        git(self.root, "worktree", "add", "-q", "--detach", str(source), self.base)
+        for name, first in FIRST_JOBS.items():
+            command = script(job(name, first)[0][VERIFY])
+            for base, head, event, allowed in (
+                (self.base, self.head, "workflow_dispatch", True), (self.base, self.head, "schedule", True),
+                (self.base, self.head, "pull_request", False), ("", "", "workflow_dispatch", False),
+                ("", self.head, "workflow_dispatch", False), (self.base, "", "workflow_dispatch", False),
+                (self.base[:12], self.head, "workflow_dispatch", False), ("main", self.head, "workflow_dispatch", False),
+                (self.base.upper() + "0", self.head, "workflow_dispatch", False),
+                (self.base + "\n", self.head, "workflow_dispatch", False),
+                (self.base, self.head[:12], "workflow_dispatch", False), (self.base, "HEAD", "workflow_dispatch", False),
+                (self.base, self.base, "workflow_dispatch", False), (self.base, "f" * 40, "workflow_dispatch", False),
+            ):
+                with self.subTest(workflow=name, base=base, head=head, event=event):
+                    env = {"BATCH_BASE": base, "BATCH_HEAD": head, "GITHUB_EVENT_NAME": event, "SOURCE": "."}
+                    checked = run(command, self.root, env)
+                    self.assertEqual(checked.returncode, 0 if allowed else 1, checked.stdout + checked.stderr)
+                    self.assertEqual("::error::" in checked.stdout, not allowed)
+            if name != "validate":
+                env = {"BATCH_BASE": self.base, "GITHUB_EVENT_NAME": "schedule", "SOURCE": ".validation-source"}
+                self.assertEqual(run(command, self.root, env | {"BATCH_HEAD": self.base}).returncode, 0)
+                self.assertEqual(run(command, self.root, env | {"BATCH_HEAD": self.head}).returncode, 1)
+
+    def test_oxlint_never_compares_a_batch_with_the_previous_commit(self):
+        command = script(job("typescript", "ts-unit-and-gates")[0]["oxlint"])
+        engine = self.root / "engine"
+        engine.mkdir(exist_ok=True)
+        for batch, candidate, compared in (
+            (self.base, self.base, self.base), (self.base, "", None), (self.base, self.head, None),
+            ("main", "main", None), ("", "", self.base), ("", self.head, self.head),
+        ):
+            with self.subTest(batch=batch, candidate=candidate):
+                folder, env = self.stubs("pnpm")
+                checked = run(command, engine, env | {
+                    "BATCH_BASE": batch, "CANDIDATE_BASE": candidate, "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "GITHUB_STEP_SUMMARY": str(folder / "summary")})
+                self.assertEqual(checked.returncode, 0 if compared else 1, checked.stderr)
+                if compared:
+                    self.assertIn(f"swarmready-config-ratchet --base {compared} ", (folder / "log").read_text())
+                else:
+                    self.assertFalse((folder / "log").exists())
+
+    def test_rules_step_checks_a_batch_as_a_merge_group(self):
+        step = job("validate", "validate")[0]["rules"]
+        reused, computed = "steps.gate-reuse.outputs.verified", {"steps.diff-base.outputs.sha": BASE}
+        for event, batch, extra, expected in (
+            ("workflow_dispatch", True, {}, f"--base {BASE} --merge-group"),
+            ("schedule", True, {reused: "true"}, f"--base {BASE} --merge-group --skip-gate-diff"),
+            ("workflow_dispatch", True, {"github.base_ref": "main"}, f"--base {BASE} --merge-group"),
+            ("merge_group", False, {}, f"--base {BASE} --merge-group"),
+            ("pull_request", False, {}, f"--base {BASE}"), ("workflow_dispatch", False, {}, ""),
+        ):
+            with self.subTest(event=event, batch=batch, extra=extra):
+                folder, env = self.stubs("python3", "node")
+                diffed = {} if (event, batch) == ("workflow_dispatch", False) else computed
+                values = context("validate", event, batch=batch, **diffed, **extra)
+                env |= {key: str(expression(value, values)) for key, value in step_env(step).items()
+                        if key not in ("GH_TOKEN",)}
+                self.assertEqual(run(script(step), self.root, env).returncode, 0)
+                rules, pins = (folder / "log").read_text().splitlines()
+                self.assertEqual(rules, f"python3 -I tools/repo.py check {expected}".rstrip())
+                self.assertEqual(f"--base {BASE}" in pins, bool(expected))
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
+class ProbeCommand(unittest.TestCase):
+    """Run the typescript probe command as the caller's job does: GITHUB_* still describe the caller."""
+
+    def setUp(self):
+        self.root = Path(git_fixture(self))
+        for path in (keys.workflow_path("typescript"), keys.PRODUCER):
+            write(self.root, path, (ROOT / path).read_text(encoding="utf-8"))
+        write(self.root, ".nvmrc", "26.15.0\n")
+        write(self.root, "engine/" + "package.json", '{"devEngines":{"packageManager":{"version":"11.0.0"}}}')
+        write(self.root, keys.OX_CONFIG, "{}")
+        self.main = self.commit("trust inputs")
+        self.scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.scratch)
+        self.prs = [self.pull_request(name) for name in ("one", "two")]
+
+    def commit(self, message):
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", message)
+        return git(self.root, "rev-parse", "HEAD").strip()
+
+    def pull_request(self, name):
+        git(self.root, "checkout", "-q", "--detach", self.main)
+        write(self.root, f"{ENGINE_SRC}{name}.ts", f"export const {name} = 1;\n")
+        return self.commit(name)
+
+    def merge(self, base, *heads, message="land"):
+        git(self.root, "checkout", "-q", "--detach", base)
+        for head in heads:
+            git(self.root, "merge", "-q", "--no-ff", "-m", message, head)
+        return git(self.root, "rev-parse", "HEAD").strip()
+
+    def invoke(self, command, **env):
+        output = self.scratch / "output"
+        output.write_text("")
+        result = run(command, self.root, {
+            "PATH": f"{self.scratch}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(self.scratch), "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64", "ImageOS": "ubuntu",
+            "ImageVersion": "1", "GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": "123", "GITHUB_RUN_ATTEMPT": "1",
+            **env})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return output.read_text().strip()
+
+    def publish_marker(self):
+        """Compute the first pull request's marker on its merge ref and serve that run from a fake `gh`."""
+        merge_ref, event = self.merge(self.main, self.prs[0], message="refs/pull/1/merge"), self.scratch / "event.json"
+        event.write_text(json.dumps({"action": "opened", "pull_request": {"head": {"repo": {"id": 123}}}}))
+        marker = self.invoke("python3 -I tools/validation_key.py compute typescript", GITHUB_EVENT_NAME="pull_request",
+                             GITHUB_SHA=merge_ref, BASE_SHA=self.main, GITHUB_EVENT_PATH=str(event)).removeprefix("marker=")
+        self.assertRegex(marker, r"^validation-key-[0-9a-f]{64}$")
+        now, head, repo_id = datetime.now(timezone.utc).isoformat(), self.prs[0], {"id": 123}
+        done = {"status": "completed", "conclusion": "success"}
+        job_name, steps = keys.WORKFLOWS["typescript"]
+        steps = [{"name": name, **done, "started_at": now, "completed_at": now}
+                 for name in (*steps, "Check added comments", keys.UPLOAD)]
+        responses = {
+            f"actions/artifacts?name={marker}&per_page=20": {"artifacts": [{
+                "name": marker, "expired": False, "created_at": now, "workflow_run": {
+                    "id": 9, "repository_id": 123, "head_repository_id": 123, "head_sha": head}}]},
+            "actions/runs/9": {"id": 9, "event": "pull_request", **done, "path": keys.workflow_path("typescript"),
+                               "head_sha": head, "repository": repo_id, "head_repository": repo_id, "run_attempt": 1},
+            f"compare/{self.main}...{head}": {
+                "status": "ahead", "behind_by": 0, "base_commit": {"sha": self.main},
+                "merge_base_commit": {"sha": self.main}, "files": [{"filename": f"{ENGINE_SRC}one.ts"}]},
+            "actions/runs/9/attempts/1/jobs?per_page=100": {
+                "total_count": 1, "jobs": [{"name": job_name, **done, "head_sha": head, "steps": steps}]},
+        }
+        (self.scratch / "responses.json").write_text(json.dumps(responses))
+        fake = self.scratch / "gh"
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                        f"served = json.load(open({str(self.scratch / 'responses.json')!r}))\n"
+                        "path = sys.argv[2].removeprefix('repos/o/r/')\n"
+                        "empty = {'artifacts': []} if path.startswith('actions/artifacts?') else None\n"
+                        "print(json.dumps(served.get(path, empty)))\n")
+        fake.chmod(0o755)
+
+    def probe(self, base, head):
+        step = job("typescript", "ts-selection")[0]["prior-validation"]
+        values = context("typescript", "workflow_dispatch", batch=True) | {"inputs.base_sha": base, "inputs.head_sha": head}
+        env = {key: expression(value, values) for key, value in step_env(step).items() if key != "GH_TOKEN"}
+        command = re.search(r"(?m)^        run: (.+)$", step)[1]
+        return self.invoke(command, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA=self.main, **env)
+
+    def test_single_pull_request_reuses_its_marker_and_a_larger_or_rebased_batch_does_not(self):
+        self.publish_marker()
+        self.assertEqual(self.probe(self.main, self.merge(self.main, self.prs[0])), "verified=true")
+        self.assertEqual(self.probe(self.main, self.merge(self.main, *self.prs)), "")
+        git(self.root, "checkout", "-q", "--detach", self.main)
+        write(self.root, f"{ENGINE_SRC}landed.ts", "export const landed = 1;\n")
+        moved = self.commit("main moved")
+        self.assertEqual(self.probe(moved, self.merge(moved, self.prs[0])), "")
+        candidate = self.merge(self.main, self.prs[0])
+        git(self.root, "checkout", "-q", "--detach", self.main)
+        self.assertEqual(self.probe(self.main, candidate), "", "the checkout is not the candidate")
+
+
+class TwoEnginePullRequests(unittest.TestCase):
+    """The engine-marker.ts half of this batch is in engine-marker.process.test.ts, which has its dependencies."""
+
+    def batch(self, *markers):
+        root = git_fixture(self)
+        main = git(root, "rev-parse", "HEAD").strip()
+        heads = []
+        for index, (marker, content) in enumerate(markers):
+            git(root, "checkout", "-q", "--detach", main)
+            write(root, f"{ENGINE_SRC}change{index}.ts", f"export const change = {index};\n")
+            write(root, MARKERS + marker, content)
+            git(root, "add", "-A")
+            git(root, "commit", "-qm", f"engine change {index}")
+            heads.append(git(root, "rev-parse", "HEAD").strip())
+        git(root, "checkout", "-q", "--detach", main)
+        for head in heads:
+            git(root, "merge", "-q", "--no-ff", "-m", "land", head)
+        self.assertEqual(git(root, "rev-parse", "HEAD~2").strip(), main)
+        lines = []
+        return repo.cmd_check(root, main, out=lines.append, merge_group=True), lines
+
+    def test_repo_rules_accept_both_markers_against_origin_main(self):
+        code, lines = self.batch(("0123456789ab", ""), ("ba9876543210", ""))
+        self.assertEqual(code, 0, lines)
+
+    def test_repo_rules_reject_an_invalid_marker_from_either_pull_request(self):
+        valid = ("0123456789ab", "")
+        for invalid in (("not-hex", ""), ("ba9876543210", "text\n"), ("ba98", "")):
+            for markers in ((valid, invalid), (invalid, valid)):
+                with self.subTest(markers=markers):
+                    code, lines = self.batch(*markers)
+                    self.assertEqual(code, 1, lines)
+                    self.assertTrue(any("guarded changes require exactly one new fragment" in line for line in lines), lines)
+
+
+if __name__ == "__main__":
+    unittest.main()
