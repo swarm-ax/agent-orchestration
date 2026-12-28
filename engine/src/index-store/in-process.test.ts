@@ -334,8 +334,9 @@ void test("F2: current changing before lock acquisition opens the new generation
     process.stdout.write("READY\\n");
     setTimeout(() => {
       writeFileSync(ptrPath, payload, { mode: 0o600 });
+      process.stdout.write(\`UPDATED:\${Date.now()}\\n\`);
       lock.release();
-    }, 60);
+    }, 250);
   `;
   const child = spawn(
     process.execPath,
@@ -355,13 +356,21 @@ void test("F2: current changing before lock acquisition opens the new generation
     child.once("error", reject);
   });
 
+  let updatedAt = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    for (const line of chunk.toString("utf8").split("\n")) {
+      if (line.startsWith("UPDATED:")) updatedAt = Number(line.slice("UPDATED:".length));
+    }
+  });
+
+  const beforeOpen = Date.now();
   const result = openInProcessProjection(
     {
       ledger: fx.ledger,
       cacheDir: fx.cacheDir,
       files: fx.files(),
       boot: TEST_BOOT,
-      settings: { timeout: 1000, min: 5, max: 15 },
+      settings: { timeout: 1500, min: 5, max: 15 },
     },
     (db, session) => ({
       generation: session.generation,
@@ -371,6 +380,7 @@ void test("F2: current changing before lock acquisition opens the new generation
 
   const exitCode = await new Promise<number | null>((resolve) => child.once("close", resolve));
   assert.equal(exitCode, 0);
+  assert.ok(updatedAt >= beforeOpen, `expected update (${updatedAt}) after open (${beforeOpen})`);
   assert.equal(result.status, "ok");
   assert.equal(result.meta.generation, GEN2);
   assert.equal(result.value.generation, GEN2);
@@ -473,6 +483,7 @@ void test("F5: lock file with mode 0644 defers unsafe_cache", (t) => {
   assert.equal(openResult.status, "defer");
   assert.equal(openResult.reason, "unsafe_cache");
 
+  chmodSync(lockPath, 0o600);
   const rebuildLockPath = `${fx.ledger}.rebuild.lock.sqlite`;
   writeFileSync(rebuildLockPath, "");
   chmodSync(rebuildLockPath, 0o644);
