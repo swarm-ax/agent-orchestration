@@ -20,6 +20,14 @@ import {
 import { distinctIssuePick, sameIdentity } from "./pick-labels.ts";
 
 type PlainObject = Record<string, unknown>;
+/** A verdict of select's history. `tentative` is a row only newly read natively: it admits the call
+ * only when no review round or cap decision exists anywhere under the number. */
+export type History = "round" | "skip" | "uncertain" | "tentative" | undefined;
+/** Python's `ref_shadow`: the list of readers' differences it stamps on a row. The reader wraps a
+ * decimal in an object of its own, which is no difference. */
+export const wellFormedShadow = (shadow: unknown): boolean =>
+  Array.isArray(shadow) &&
+  shadow.every((entry) => isRecord(entry) && !Object.hasOwn(entry, "\u0000float"));
 const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([1-9][0-9]*)\Z`, "i");
 const PICKS = new Set<unknown>([
   "select",
@@ -77,11 +85,7 @@ function ownPick(
   if (!PICKS.has(row.event) || !safeShortLabel(row.ref) || SHORT.exec(row.ref)?.[1] !== number)
     return false;
   const held = row.ref_identity;
-  if (
-    row.ref_shadow !== undefined &&
-    !(Array.isArray(row.ref_shadow) && row.ref_shadow.every(isRecord))
-  )
-    return false;
+  if (row.ref_shadow !== undefined && !wellFormedShadow(row.ref_shadow)) return false;
   if (sameIdentity(held, subject.identity)) return true;
   if (!isRecord(held) || held.version !== 1) return false;
   if (held.kind === "local")
@@ -109,15 +113,27 @@ function plainHistory(row: PlainObject, repo: string): boolean {
 export function selectHistoryRow(
   row: PlainObject,
   subject: { repo: string; ref: string; identity: PlainObject; trackedImplementer?: true },
-): "round" | "skip" | "uncertain" | undefined {
+): History {
   if (!plainHistory(row, subject.repo)) return;
   const label = row.ref;
   if (!safeShortLabel(label) || subject.ref.length >= 64) return;
   const number = SHORT.exec(subject.ref)?.[1];
   if (number !== undefined && subject.identity.kind !== "pr" && ownPick(row, subject, number))
     return "skip";
-  if (row.ref_shadow !== undefined) return;
-  return unmarkedHistory(row, label, subject);
+  if (row.ref_shadow === undefined) return unmarkedHistory(row, label, subject);
+  return shadowedHistory(row, label, subject);
+}
+
+/** A shadow mark on earlier pick work says nothing about rounds or caps. The row must still pass
+ * every other identity rule; an implementation is authorship evidence and stays Python's. */
+function shadowedHistory(
+  row: PlainObject,
+  label: string,
+  subject: { repo: string; ref: string; identity: PlainObject; trackedImplementer?: true },
+): History {
+  if (!PICK_HISTORY.has(row.event) || row.event === "implementation") return;
+  if (!wellFormedShadow(row.ref_shadow)) return;
+  return unmarkedHistory(row, label, subject) === undefined ? undefined : "tentative";
 }
 
 function unmarkedHistory(

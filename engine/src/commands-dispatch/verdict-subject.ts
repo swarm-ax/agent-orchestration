@@ -16,7 +16,8 @@ import { deferNow, type DispatchEnv } from "./result.ts";
 export { sameIdentity, parseGithubRemote };
 export { CONTROLS, hasParentLink } from "../host/other-identity.ts";
 export { unverified } from "../commands/ledger/attempt.ts";
-export { selectHistoryRow } from "../host/select-history.ts";
+export { selectHistoryRow, type History } from "../host/select-history.ts";
+export { noteElsewhere, noteOwn, requireSettled } from "../host/select-doubt.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(
@@ -43,7 +44,10 @@ export type Subject = {
   identity: Record<string, unknown>;
   /** For another repository's own item under the number: whether Python's advisory is about it.
    * `undefined` when the row could stand for this pull request. */
-  elsewhere: (row: Record<string, unknown>, selecting?: boolean) => boolean | undefined;
+  elsewhere: (
+    row: Record<string, unknown>,
+    selecting?: boolean,
+  ) => boolean | "tentative" | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
 };

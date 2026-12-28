@@ -9,8 +9,10 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import {
   ambiguousPath,
   classifyOtherItem,
+  isRecord,
   parseGithubForge,
   sameIdentity,
+  UNVERIFIED_KEYS,
 } from "./other-identity.ts";
 import { foreignPr, plainForeign } from "./select-history.ts";
 
@@ -149,6 +151,21 @@ function declared(where: Where): string[] {
   });
 }
 
+/** Another repository's work row under the bare number, whose identity claims no repository. */
+function unclaimedWork(row: Record<string, unknown>, number: string): "tentative" | undefined {
+  const { ref: label, ref_identity: held, event } = row;
+  if (event === "implementation" || selectionNotice(row) !== false) return;
+  if (typeof label !== "string" || SHORT.exec(label)?.[1] !== number) return;
+  const unclaimed =
+    isRecord(held) &&
+    Object.keys(held).every((key) => UNVERIFIED_KEYS.has(key)) &&
+    held.version === 1 &&
+    held.kind === "unverified" &&
+    held.claim === "" &&
+    held.item_id === number;
+  return unclaimed ? "tentative" : undefined;
+}
+
 export interface OtherItemEvidence {
   declaredNames: () => string[];
   hasObject: (oid: string) => boolean;
@@ -167,7 +184,8 @@ interface Checkout {
 }
 
 /** For a row of another repository: whether Python's advisory is about it. `undefined` when the row
- * could stand for this pull request. */
+ * could stand for this pull request. `tentative` passes it only for a `select` with no review
+ * history under the number. */
 export function otherItems({
   repo,
   number,
@@ -204,11 +222,14 @@ export function otherItems({
     return (short?.[1] ?? named?.[2]) === number;
   };
   const verified = path !== undefined && ref !== undefined && ref.length < 64;
-  return (row: Record<string, unknown>, selecting = false): boolean | undefined => {
+  // Another repository's row with an identity of its own, for a `select` of the bare number.
+  const heldElsewhere = (row: Record<string, unknown>, listed: NonNullable<typeof selectRemotes>) =>
+    isForeign(row) ? (foreignPr(row, number, listed) ?? unclaimedWork(row, number)) : undefined;
+  return (row: Record<string, unknown>, selecting = false): boolean | "tentative" | undefined => {
     const { ref: label, ref_identity: held, event } = row;
     if (typeof label !== "string") return;
     if (selecting && selectRemotes !== undefined && held !== undefined && row.repo !== repo) {
-      return isForeign(row) ? foreignPr(row, number, selectRemotes) : undefined;
+      return heldElsewhere(row, selectRemotes);
     }
     const verifiedSelect = selecting && verified;
     if (event === "review-cap" && (!verifiedSelect || held !== undefined)) return;
