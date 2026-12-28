@@ -78,6 +78,31 @@ beside the manifest, if there is one, and refuses a release it does not pin (`pi
 dangling link counts as an unreadable file, not as an absent one. The
 launcher reads the one beside `bin/orch`, so keep the manifest there too.
 
+## Engine by signed fingerprint (opt-in)
+
+`engine.txt` chooses the engine unless `AO_ENGINE_FINGERPRINT` is `1` or `require`. The opt-in
+applies to the skill launcher and to `bin/orch install` without arguments:
+
+1. `install` computes the engine identity of the skill folder: SHA-256 of the version in `SKILL.md`
+   and the sorted names of the empty files in `engine-changes/`, one per line.
+2. `fingerprint.ts` asks GitHub once for the attestations of that identity. An answer counts only when
+   the pinned Sigstore key certifies `engine-publish.yml` on `main`, that certificate signs the
+   statement, and the statement is for this identity. Its predicate, of type
+   `https://github.com/swarm-ax/agent-orchestration/engine-identity/v1`, is the schema 2
+   `manifest.json` of the `engine-src-<source_hash>` release.
+3. The launcher records the answer in `<cache>/identity-<fingerprint>` and downloads that binary. It
+   checks the SHA-256 and that `--self-check` reports the same `source_hash`.
+
+Other commands read the record and never ask. Without a record or its verified binary, `engine.txt`
+decides. Offline, on Node older than 24, or when no answer exists, `install` also uses `engine.txt`,
+and `require` makes it exit 1 instead. An answer that fails a check always exits 1 and installs
+nothing.
+
+Limits: `engine-publish.yml` does not attest identities yet, so today every lookup ends without an
+answer. Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
+The transparency log is not consulted, so the 10-minute validity of a signing certificate is not
+checked. `orch gc` does not read the records.
+
 ## Engine releases
 
 `.github/workflows/engine-release.yml` builds the five targets for an `engine-v<version>` tag and
@@ -106,6 +131,7 @@ its output with the parsers of the installer.
 ```text
 <cache>/install.lock.sqlite                     one lock for installs, activation and collection
 <cache>/native.health.json                      the last install outcome, mode 0600
+<cache>/identity-<fingerprint>                  the signed engine of a skill folder, one row per target
 <cache>/current -> <version>/<target>-<sha12>
 <cache>/current.blocked                         `current`, after the host refused to run its binary
 <cache>/<version>/<target>-<sha12>/orch

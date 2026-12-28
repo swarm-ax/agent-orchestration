@@ -12,6 +12,7 @@ export type Manifest = {
   provenance: string | undefined;
   assets: ReadonlyMap<string, Asset>;
 };
+export type ContentManifest = { sourceHash: string; assets: ReadonlyMap<string, Asset> };
 const GIT_TREE = pythonRegex("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const PROVENANCE = pythonRegex("\\A[!-~]{1,512}\\Z");
 const TRAILING_SLASHES = pythonRegex("/+\\Z");
@@ -39,15 +40,38 @@ function parseAsset(value: unknown, field: string): Asset {
     return invalid(`${field}.bytes`);
   return { url: parsed.href, sha256: text(sha256, `${field}.sha256`, SHA256), bytes };
 }
+
+function parseAssets(value: unknown): ReadonlyMap<string, Asset> {
+  const assets = new Map<string, Asset>();
+  for (const [target, asset] of Object.entries(record(value, "assets"))) {
+    if (!TARGETS.includes(target)) return invalid(`assets.${target}`);
+    assets.set(target, parseAsset(asset, `assets.${target}`));
+  }
+  return assets;
+}
+
+/** The manifest of an `engine-src-<source_hash>` release: every target, each at its own URL there. */
+export function parseContentManifest(value: unknown, downloads: string): ContentManifest {
+  const raw = record(value, "document");
+  if (raw.schema !== 2) return invalid("schema");
+  const sourceHash = text(raw.source_hash, "source_hash", SHA256);
+  const tag = `engine-src-${sourceHash}`;
+  if (raw.release_tag !== tag) return invalid("release_tag");
+  const assets = parseAssets(raw.assets);
+  for (const target of TARGETS) {
+    const asset = assets.get(target);
+    if (asset === undefined) return invalid(`assets.${target}`);
+    if (asset.url !== `${downloads}/${tag}/agent-orchestration-${target}`)
+      return invalid(`assets.${target}.url`);
+  }
+  return { sourceHash, assets };
+}
+
 export function parseManifest(value: unknown): Manifest {
   const raw = record(value, "document");
   const version = text(raw.engine_version, "engine_version", VERSION);
   if (raw.release_tag !== `engine-v${version}`) return invalid("release_tag");
-  const assets = new Map<string, Asset>();
-  for (const [target, asset] of Object.entries(record(raw.assets, "assets"))) {
-    if (!TARGETS.includes(target)) return invalid(`assets.${target}`);
-    assets.set(target, parseAsset(asset, `assets.${target}`));
-  }
+  const assets = parseAssets(raw.assets);
   const sealed = raw.schema === 2;
   if (!sealed && raw.schema !== undefined && raw.schema !== 1) return invalid("schema");
   if (sealed && raw.source_tree !== undefined) return invalid("source_tree");
