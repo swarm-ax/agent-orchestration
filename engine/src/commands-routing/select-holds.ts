@@ -3,7 +3,7 @@
 import { join, resolve } from "node:path";
 
 import { requireNoPause } from "../commands-dispatch/pause-check.ts";
-import { budgetOptions, capped } from "../commands-dispatch/verdict-holds.ts";
+import { budgetOptions, capped, type History } from "../commands-dispatch/verdict-holds.ts";
 import { type Scan, scanItem, selectAncestors } from "../commands-dispatch/verdict-state.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { sameSelectionCap } from "../host/other-items.ts";
@@ -20,6 +20,8 @@ export type HeldCall = {
   repo?: string;
   repoDir?: string;
   trackedImplementer?: true;
+  /** Count adjudicated rounds here; without it they defer to Python. */
+  adjudicated?: true;
 };
 
 export type SelectHold = {
@@ -37,6 +39,7 @@ export type SelectCorrection = (
   rounds: Scan["rounds"],
   subject: { repo: string; ref: string },
   caps: Scan["rounds"],
+  history?: History,
 ) => string | undefined | { reserved: true };
 
 const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
@@ -46,6 +49,8 @@ const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 function budgetRows(rounds: Scan["rounds"], ref: string): Scan["rounds"] {
   if (!ref.startsWith("github.com/") || new Set(rounds.map((row) => row.get("ref"))).size < 2)
     return rounds;
+  // An adjudication is bound to the ref its round recorded.
+  if (rounds.some((row) => row.has("adjudication_ids"))) return rounds;
   const seen = new Set<string>();
   for (const row of rounds) {
     const run = row.get("run_id");
@@ -97,6 +102,7 @@ function capHold(
     range,
     current_harness,
     correction,
+    history,
   }: {
     current_harness: string;
     ref: string;
@@ -105,6 +111,7 @@ function capHold(
     checkout: string | undefined;
     range: HeldCall["range"];
     correction: SelectCorrection | undefined;
+    history: History;
   },
 ): string | undefined {
   if (range?.final !== true && caps.length === 0 && rounds.length === 0) return undefined;
@@ -126,11 +133,11 @@ function capHold(
     return read.kind === "file" ? read.bytes : undefined;
   });
   const budget = budgetRows(rounds, ref);
-  const corrected = correction?.(budget, { repo, ref }, caps);
+  const corrected = correction?.(budget, { repo, ref }, caps, history);
   if (typeof corrected === "object") return undefined;
   if (corrected !== undefined) return corrected;
   requireLegacyRange(range, caps, rounds);
-  const reached = capped(budget, { repo, ref }, options);
+  const reached = capped(budget, { repo, ref }, options, history);
   if (range?.final === true && unclaimed(caps)) return undefined;
   const decision = recordedCap(caps);
   if (decision !== undefined)
@@ -249,6 +256,7 @@ function held(
     current_harness: call.context?.actionHarness ?? "",
     checkout: inside ? root : undefined,
     correction,
+    history: call.adjudicated ? () => host.rows : undefined,
   };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.

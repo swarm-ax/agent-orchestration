@@ -14,9 +14,9 @@ export function selectCorrection(target: Target, input: Replay): SelectCorrectio
   if (!budget) return undefined;
   const { max_rounds, round_counting } = budget;
   const { range } = input;
-  return (rounds, subject, caps) => {
+  return (rounds, subject, caps, ledger) => {
     if (rounds.some((row) => row.has("cap_decision") || row.has("cap_cycle"))) return unsupported();
-    const history = budgetHistory(rounds, subject);
+    const history = budgetHistory(rounds, subject, ledger);
     const counts = numberedRounds(history, { round_counting });
     const spend = history.find((_, i) => (counts[i] ?? 0) >= max_rounds);
     if (!spend) return undefined;

@@ -1,5 +1,5 @@
 // The review rounds of a ref on the record path: `_review_rows` and `remember_round`
-// (orch_review_rounds.py), the raw-row checks of `orch_review_adjudicate.attach`, and `cap_ref_key`
+// (orch_review_rounds.py), with `orch_review_adjudicate.attach`, and `cap_ref_key`
 // (orch_review_cap.py), which keys the peer rounds an incoming turn is compared with.
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
@@ -8,10 +8,11 @@ import type { Aliases } from "../landing/identity.ts";
 import type { Entry } from "./ledger-read.ts";
 import { historical, roundEvidence } from "./moved.ts";
 import type { Peer, Positioned } from "./moved.ts";
-import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { reviewRowShape, runKey } from "./resolutions.ts";
+import { attach } from "./review-adjudicate.ts";
+import type { History } from "./review-adjudicate.ts";
 import { reviewRow } from "./row-types.ts";
 
 // `re.fullmatch(r"(?:pr-|.*#)([0-9]+)", ref.strip(), re.I)` with the strip and `lstrip("0") or "0"`
@@ -37,6 +38,8 @@ export interface RoundsInput {
   readonly candidate?: string | undefined;
   /** `validate=True`: every round, not only a range-diff one, must have the recorded shape. */
   readonly validate?: boolean;
+  /** The ledger's rows, for adjudicated rounds; without it they defer to Python. */
+  readonly history?: History | undefined;
   /** `_refs.shadow_match(row, admitted, reader, repo)`; without an identity snapshot, `admitted`. */
   readonly shadowMatch: (row: Row, admitted: boolean, reader: string) => boolean;
 }
@@ -87,10 +90,7 @@ export function reviewRows(entries: readonly Entry[], input: RoundsInput): Revie
       return invalid("repair the malformed review round in the review ledger");
     rounds.set(JSON.stringify([pyStr(ref), runKey(row.run_id) ?? pos]), row);
   }
-  const rows = Array.from(rounds.values());
-  if (rows.some((row) => Object.hasOwn(row, "_adjudications")))
-    return invalid("remove injected dispositions from the raw review ledger and rerun land-check");
-  if (rows.some((row) => truthy(row.adjudication_ids)))
-    throw new Defer("adjudicated rounds need the adjudication history");
-  return { kind: "rows", rows, peers: Array.from(peers.values()) };
+  const attached = attach(Array.from(rounds.values()), input.history);
+  if ("message" in attached) return invalid(attached.message);
+  return { kind: "rows", rows: attached.rows, peers: Array.from(peers.values()) };
 }

@@ -59,7 +59,8 @@ const SCOPE_EVENTS = new Set<unknown>([
 function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   const { host, at } = loadHeldHost(initial, env);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
-  const held = selectHold(prepared.call, host, env, at, prepared.correction);
+  const counted = { ...prepared.call, adjudicated: true as const };
+  const held = selectHold(counted, host, env, at, prepared.correction);
   // Python's orch_cap_update.authors() scans all 5 legacy scope events via
   // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows.
   if (prepared.call.range?.reservation) {
