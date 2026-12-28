@@ -79,11 +79,12 @@ await test("the fingerprint covers the version and the marker names only", (t) =
   assert.equal(skillFingerprint(skill).fingerprint, bare);
 });
 
-await test("a signed schema-2 manifest resolves to one row per target with one request", async (t) => {
+await test("a signed schema-2 manifest resolves to one row per target and the Node bundle with one request", async (t) => {
   const { skill, fingerprint, statement } = skillFolder(t);
   const answer = answering(attest(statement()));
   const rows = await resolveEngine(skill, answer);
-  const expected = TARGETS.map((target) => `1.2.3 ${target} ${assetOf(target).sha256} ${HASH}`);
+  const expected = TARGETS.map((target) => `1.2.3 ${target} ${assetOf(target).sha256} ${HASH} 4`);
+  expected.push(`1.2.3 node-bundle ${assetOf("node.mjs").sha256} ${HASH} 4`);
   assert.deepEqual(rows.split("\n").slice(0, -1), expected.sort());
   assert.equal(answer.urls.length, 1);
   assert.equal(answer.urls[0]?.split("/").at(-1), `sha256:${fingerprint}?per_page=100`);
@@ -97,8 +98,17 @@ await test("every tampered, mismatched or missing manifest field is refused", as
     ...valid,
     assets: { ...valid.assets, [target]: { ...assetOf(target), ...change } },
   });
+  const withNode = (change: object) => ({ ...valid, node: { ...valid.node, ...change } });
   const cases: [string, unknown][] = [
     ["document", null],
+    ["node", { ...valid, node: undefined }],
+    ["node.sha256", withNode({ sha256: "0".repeat(63) })],
+    ["node.bytes", withNode({ bytes: 0 })],
+    ["node.bytes", withNode({ bytes: "4" })],
+    ["node.url", withNode({ url: "https://example.test/agent-orchestration-node.mjs" })],
+    ["node.url", withNode({ url: assetOf("node.mjs", "6".repeat(64)).url })],
+    ["node.url", withNode({ url: `${valid.node.url}?x` })],
+    ["node.url", withNode({ url: assetOf(target).url })],
     ["schema", { ...valid, schema: 1 }],
     ["schema", { ...valid, schema: undefined }],
     ["source_hash", { ...valid, source_hash: HASH.slice(1) }],
@@ -162,16 +172,16 @@ await test("only the publisher on main, signing this fingerprint for one engine,
   await assert.rejects(resolveEngine(skill, answering(elsewhere)), { reason: "provenance" });
 });
 
-await test("exit 3 means no answer and exit 1 a refused one", async (t) => {
+await test("exit 3 means no answer, exit 4 no reply and exit 1 a refused answer", async (t) => {
   const { skill, fingerprint, statement } = skillFolder(t);
   t.mock.method(console, "error", () => undefined);
   const written = t.mock.method(process.stdout, "write", () => true);
   const status = (fetch: () => Promise<Response>) =>
     runResolve([skill, fingerprint], { fetch, trust });
   assert.equal(await status(() => Promise.resolve(new Response("", { status: 404 }))), 3);
-  assert.equal(await status(() => Promise.resolve(new Response("", { status: 403 }))), 3);
-  assert.equal(await status(() => Promise.resolve(new Response("not JSON"))), 3);
-  assert.equal(await status(() => Promise.reject(new Error("no network"))), 3);
+  assert.equal(await status(() => Promise.resolve(new Response("", { status: 403 }))), 4);
+  assert.equal(await status(() => Promise.resolve(new Response("not JSON"))), 4);
+  assert.equal(await status(() => Promise.reject(new Error("no network"))), 4);
   const provenance = attest({ ...statement(), predicateType: "https://slsa.dev/provenance/v1" });
   assert.equal(await runResolve([skill, fingerprint], answering(provenance)), 3);
   const forged = attest(statement(), { by: keys("P-384") });

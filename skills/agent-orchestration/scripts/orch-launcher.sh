@@ -27,6 +27,8 @@ outcome() {
     fi
     set -- fallback python "\"$1\""
   fi
+  # The record is about the native engine: `board` accepts no other target.
+  [ "$target" != node-bundle ] || signed_row "$host" && [ "$target" != node-bundle ] || return 0
   stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) && health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
   printf '{"schema":1,"status":"%s","engine":"%s","reason":%s,"version":"%s","target":"%s","sha256":"%s","updated_at":"%s"}\n' \
     "$1" "$2" "$3" "$version" "$target" "$sha" "$stamp" >"$health" && mv -f "$health" "$cache/native.health.json" ||
@@ -123,16 +125,31 @@ python_pinned() {
   [ "$engine_pin" = python ]
 }
 
+# The Node bundle to run: with AO_ENGINE_FINGERPRINT the verified one of the signed
+# record, else the scripts/engine.mjs of the skill.
 has_bundle() {
-  [ -f "$scripts/engine.mjs" ] && [ -r "$scripts/engine.mjs" ] && [ -s "$scripts/engine.mjs" ]
+  if [ -z "$bundle" ]; then
+    bundle=$scripts/engine.mjs
+    case ${AO_ENGINE_FINGERPRINT:-} in 1|require) bundle=$(signed_bundle) || bundle=$scripts/engine.mjs ;; esac
+  fi
+  [ -f "$bundle" ] && [ -r "$bundle" ] && [ -s "$bundle" ]
 }
 
-# Check Node >= 26 before loading scripts/engine.mjs: older Node fails while
+# Runs in a subshell, so that the caller keeps its own version, entry and native.
+signed_bundle() {
+  read_record && signed_row node-bundle && verified 2>/dev/null && printf '%s\n' "$native"
+}
+
+# Check Node >= 26 before loading the bundle: older Node fails while
 # linking node:sqlite with an unclear error. AO_NODE overrides node when it is
 # an absolute path to a usable executable; otherwise it is ignored.
 node_ok() {
   node_bin= node_ver= node_need=
-  has_bundle || return 1
+  has_bundle && node_26
+}
+
+node_26() {
+  node_bin= node_ver= node_need=
   if [ -n "${AO_NODE:-}" ]; then
     case $AO_NODE in /*) if usable "$AO_NODE"; then node_bin=$AO_NODE; fi ;; esac
   fi
@@ -178,7 +195,7 @@ run_node_exec() {
   else
     unset AO_ENGINE_DIR
   fi
-  exec "$node_bin" "$scripts/engine.mjs" "$@"
+  exec "$node_bin" "$bundle" "$@"
 }
 
 # On a miss with no Python, answer on the Node 26 bundle instead of waiting.
@@ -510,7 +527,8 @@ digest_ok() {
   else
     sum=$(shasum -a 256 <"$1") || return 1
   fi
-  [ "${sum%% *}" = "$sha" ]
+  [ "${sum%% *}" = "$sha" ] || return 1
+  [ -z "$bytes" ] || [ "$(($(wc -c <"$1")))" -eq "$bytes" ]
 }
 
 publish_pin() {
@@ -535,14 +553,26 @@ publish_pin() {
   return 1
 }
 
-# A signed answer also names the sources that the binary must report.
+self_check() {
+  if [ "$target" = node-bundle ]; then "$node_bin" "$1" --self-check; else "$1" --self-check; fi
+}
+
+# A signed answer also names the sources that the engine must report.
 check_sources() {
   [ -n "$source_hash" ] || return 0
-  report=$("$1" --self-check) || manual 'engine self-check failed' skew
+  report=$(self_check "$1") || manual 'engine self-check failed' skew
   case $report in
     *"\"source_hash\":\"$source_hash\""*) ;;
     *) manual 'the engine was built from other sources' skew ;;
   esac
+}
+
+unreachable() {
+  manual "download failed: cannot reach $1; connect to the network and rerun the install" offline
+}
+
+ensure_engine() {
+  if ! verified || ! digest_ok "$native"; then fetch_pin; else check_sources "$native"; fi
 }
 
 fetch_pin() {
@@ -550,15 +580,22 @@ fetch_pin() {
   case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
   release=engine-v$version
   [ -z "$source_hash" ] || release=engine-src-$source_hash
-  url=${base%/}/$release/agent-orchestration-$target
+  asset=$target
+  [ "$target" != node-bundle ] || asset=node.mjs
+  url=${base%/}/$release/agent-orchestration-$asset
   tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR' sandbox
   if command -v curl >/dev/null; then
-    curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || manual 'download failed' offline
+    curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || unreachable "$release"
   else
-    wget -T 30 -t 1 -qO- "$url" >"$tmp" || manual 'download failed' offline
+    wget -T 30 -t 1 -qO- "$url" >"$tmp" || unreachable "$release"
   fi
   digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror' sha_mismatch
-  chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed' skew
+  if [ "$target" = node-bundle ]; then  # Node reads a file as a module by its suffix
+    staged=$tmp
+    tmp=$tmp.mjs
+    mv -f "$staged" "$tmp" || { rm -f "$staged"; manual 'cannot stage the Node bundle' sandbox; }
+  fi
+  chmod 700 "$tmp" && self_check "$tmp" >/dev/null || manual 'engine self-check failed' skew
   check_sources "$tmp"
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine' sandbox
 }
@@ -575,7 +612,7 @@ lock_takeover() {
   stale "$lock" || return 1
   rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
   # So is a download nobody wrote to for as long: its group was killed.
-  find "$entry" -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
+  find "$cache/$version" -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   lock_create
 }
 
@@ -601,12 +638,21 @@ install_pin() {
   done
   # Under the lock, a finished install or a .retry not yet due ends a background one.
   if "$background"; then ! verified && due || exit 0; fi
-  if ! verified || ! digest_ok "$native"; then fetch_pin; else check_sources "$native"; fi
+  ensure_engine
+  # The Node bundle of the same answer serves the calls that cannot use the binary.
+  if [ -n "$source_hash" ] && [ "$host" != node-bundle ] && node_26; then
+    signed_row node-bundle || manual 'the signed engine answer names no Node bundle'
+    safe_cache 2>/dev/null || manual 'choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks' sandbox
+    ensure_engine
+    signed_row "$host"
+  fi
+  node_need=
   record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
     manual 'cannot record the requesting skill folder' sandbox
   # Last, so that a failed install keeps the signed engine in use before it.
   if [ -n "$source_hash" ]; then
-    tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") && printf '%s\n' "$answer" >"$tmp" &&
+    tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") &&
+      printf '%s\n' "$answer" | while read -r row; do printf '%s\n' "${row% *}"; done >"$tmp" &&
       mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
   fi
   outcome ok
@@ -635,15 +681,25 @@ skill_identity() {
   ) && id=${id%% *} && [ "${#id}" = 64 ]
 }
 
-# Select the row of this host in $answer: <version> <target> <sha256> <source_hash>.
+# Set answer from the record of this folder, which holds no sizes.
+read_record() {
+  skill_identity && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
+    [ -O "$cache/identity-$id" ] && answer=$(cat "$cache/identity-$id")
+}
+
+# Select the row of target $1 in $answer: <version> <target> <sha256> <source_hash>,
+# and <bytes> in the answer of an install.
 signed_row() {
-  while read -r version target sha source_hash; do
-    [ "$target" = "$host" ] || continue
+  while read -r version target sha source_hash bytes; do
+    [ "$target" = "$1" ] || continue
     case $version in ''|.|..|*[!0-9.]*) return 1 ;; esac
     case $sha$source_hash in *[!a-f0-9]*) return 1 ;; esac
     [ "${#sha}:${#source_hash}" = 64:64 ] || return 1
+    case $install:$bytes in false:|true:[1-9]*) ;; *) return 1 ;; esac
+    case $bytes in *[!0-9]*|??????????*) return 1 ;; esac
     entry=$cache/$version/$target-${sha%"${sha#????????????}"}
     native=$entry/orch
+    [ "$target" != node-bundle ] || native=$native.mjs
     marker=$native.verified
     return 0
   done <<EOF
@@ -653,8 +709,8 @@ EOF
 }
 
 # Ask engine-resolver.mjs (built from fingerprint.ts) for the signed engine of this
-# folder: 0 sets answer, 3 means that there is no answer, any other status that the
-# answer was rejected.
+# folder: 0 sets answer, 3 means that there is no answer, 4 that the network gave
+# none, any other status that the answer was rejected.
 resolve_rows() {
   skill_identity || return 3
   resolver=$scripts/engine-resolver.mjs
@@ -665,29 +721,42 @@ resolve_rows() {
   answer=$(node "$resolver" "$skill" "$id" </dev/null)
 }
 
+no_build() {
+  printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
+  exit 0
+}
+
 # AO_ENGINE_FINGERPRINT (off by default) looks the engine up by the signed
 # identity of this folder. `install` asks and records the answer; every other
 # call only reads that record and never uses the network. Returning leaves the
 # choice to engine.txt; `require` makes install fail instead.
 signed_engine() {
-  skill=${scripts%/*}
   if [ "$install" = false ]; then
-    if skill_identity && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
-      [ -O "$cache/identity-$id" ] && answer=$(cat "$cache/identity-$id") && signed_row; then
-      verified 2>/dev/null && run_native "$native" "$@"
-    fi
-    source_hash=
+    if read_record && signed_row "$host"; then verified 2>/dev/null && run_native "$native" "$@"; fi
+    source_hash= bytes=
     return 0
   fi
   ! "$background" || return 0
   resolved=0
   resolve_rows || resolved=$?
+  if [ "$resolved" = 4 ]; then
+    # The identity names one engine for good, so a verified record needs no new answer.
+    if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then
+      printf 'ok: the signed engine is already installed; the network gave no answer\n'
+      exit 0
+    fi
+    [ "$AO_ENGINE_FINGERPRINT" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ] ||
+      unreachable 'the signed engine answer of this skill folder'
+    printf 'orch: the network gave no signed engine; using engine.txt\n' >&2
+    return 0
+  fi
   if [ "$resolved" = 3 ]; then
     [ "$AO_ENGINE_FINGERPRINT" != require ] || manual 'no signed engine is available for this skill folder'
+    [ "$host" != node-bundle ] || no_build
     printf 'orch: no signed engine for this skill folder; using engine.txt\n' >&2
     return 0
   fi
-  [ "$resolved" = 0 ] && signed_row || manual 'the signed engine answer for this skill folder was rejected'
+  [ "$resolved" = 0 ] && signed_row "$host" || manual 'the signed engine answer for this skill folder was rejected'
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   install_pin
 }
@@ -745,6 +814,10 @@ skill_dispatch() {
   node_need=
   engine_only=false
   bg_started=false
+  skill=${scripts%/*}
+  install=false
+  bundle=
+  source_hash= bytes=
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
@@ -757,39 +830,42 @@ skill_dispatch() {
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
   fi
   arch=${platform#* }
+  host=
   case "$os-$arch" in
     Linux-x86_64) host=linux-x64-musl ;;
     Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
     Darwin-arm64) host=darwin-arm64 ;;
     *)
       if [ "${1:-}" = install ]; then
-        [ "${AO_ENGINE_FINGERPRINT:-}" != require ] || manual "no engine build for $os $arch"
-        printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
-        exit 0
-      fi
-      if "$engine_only"; then
-        [ "${AO_NATIVE:-}" != require ] || manual 'AO_NATIVE=require needs a verified engine'
-        if node_ok; then
-          [ "${AO_NATIVE:-}" != 0 ] || run_node_exec disabled "$@"
-          run_node_exec unsupported "$@"
+        case ${AO_ENGINE_FINGERPRINT:-}:${2:-} in *:--background) ;; 1:*|require:*) node_26 && host=node-bundle ;; esac
+        if [ -z "$host" ]; then
+          [ "${AO_ENGINE_FINGERPRINT:-}" != require ] || manual "no engine build for $os $arch"
+          no_build
         fi
-        engine_only_fail disabled
-      fi
-      unset _AO_RELEASED
-      if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
-        case $1 in *' '*) ;; *) case " $RELEASED " in *" $1 "*) export _AO_RELEASED=1 ;; esac ;; esac
-      fi
-      case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in
-        ts:0) if node_ok; then run_node_exec disabled "$@"; fi ;;
-        python:*|*:0|*:require) ;;
-        *) if ! has_python && has_bundle && ! python_pinned && node_ok; then run_node_exec unsupported "$@"; fi ;;
-      esac
-      [ -z "${AO_ENGINE:-}" ] ||
-        printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
-      python_cli "$@" ;;
+      else
+        if "$engine_only"; then
+          [ "${AO_NATIVE:-}" != require ] || manual 'AO_NATIVE=require needs a verified engine'
+          if node_ok; then
+            [ "${AO_NATIVE:-}" != 0 ] || run_node_exec disabled "$@"
+            run_node_exec unsupported "$@"
+          fi
+          engine_only_fail disabled
+        fi
+        unset _AO_RELEASED
+        if [ -z "${AO_ENGINE:-}" ] && [ -n "${1:-}" ] && [ -n "$RELEASED" ] && [ "${AO_NATIVE:-}" != 0 ]; then
+          case $1 in *' '*) ;; *) case " $RELEASED " in *" $1 "*) export _AO_RELEASED=1 ;; esac ;; esac
+        fi
+        case ${AO_ENGINE:-${_AO_RELEASED:-python}}:${AO_NATIVE:-} in
+          ts:0) if node_ok; then run_node_exec disabled "$@"; fi ;;
+          python:*|*:0|*:require) ;;
+          *) if ! has_python && has_bundle && ! python_pinned && node_ok; then run_node_exec unsupported "$@"; fi ;;
+        esac
+        [ -z "${AO_ENGINE:-}" ] ||
+          printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
+        python_cli "$@"
+      fi ;;
   esac
   required=false
-  install=false
   if [ "${1:-}" = install ]; then
     install=true
     [ "${2:-}" != --background ] || background=true
@@ -817,7 +893,6 @@ skill_dispatch() {
     fi
   fi
   problem=
-  source_hash=
   case ${AO_ENGINE_FINGERPRINT:-} in 1|require) signed_engine "$@" ;; esac
   if [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do

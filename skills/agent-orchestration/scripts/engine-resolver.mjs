@@ -155,9 +155,12 @@ function parseContentManifest(value, downloads) {
 		if (asset === void 0) return invalid(`assets.${target}`);
 		if (asset.url !== `${downloads}/${tag}/agent-orchestration-${target}`) return invalid(`assets.${target}.url`);
 	}
+	const node = parseAsset(raw.node, "node");
+	if (node.url !== `${downloads}/${tag}/agent-orchestration-node.mjs`) return invalid("node.url");
 	return {
 		sourceHash,
-		assets
+		assets,
+		node
 	};
 }
 
@@ -400,8 +403,14 @@ const DOWNLOADS = `https://github.com/${REPOSITORY}/releases/download`;
 const ATTESTATIONS = `https://api.github.com/repos/${REPOSITORY}/attestations`;
 const PREDICATE_TYPE = `https://github.com/${REPOSITORY}/engine-identity/v1`;
 const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
+const NODE_BUNDLE = "node-bundle";
 const MARKER = pythonRegex("\\A[0-9a-f]{12,64}\\Z");
 const VERSION_LINE = pythonRegex("\\A  version: *\"([0-9.]+)\" *\\Z");
+var Unreachable = class extends InstallError {
+	constructor(message) {
+		super("offline", message);
+	}
+};
 function skillVersion(skill) {
 	const [first, ...lines] = readFileSync(join(skill, "SKILL.md"), "utf8").split("\n");
 	const end = first === "---" ? lines.indexOf("---") : 0;
@@ -455,7 +464,7 @@ async function attestations(fingerprint, get) {
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		reply = await response.json();
 	} catch (error) {
-		throw new InstallError("offline", `Cannot read ${url}: ${messageOf(error)}`);
+		throw new Unreachable(`Cannot read ${url}: ${messageOf(error)}`);
 	}
 	return list(at(reply, "attestations")).map((entry) => at(entry, "bundle"));
 }
@@ -475,12 +484,13 @@ async function resolveEngine(skill, { fetch: get = fetch, trust = TRUST } = {}) 
 		}
 		if (at(statement, "_type") !== STATEMENT_TYPE || at(statement, "predicateType") !== "https://github.com/swarm-ax/agent-orchestration/engine-identity/v1") throw new InstallError("provenance", `A signed answer for ${fingerprint} is not an identity statement`);
 		if (!list(at(statement, "subject")).some((subject) => at(subject, "digest", "sha256") === fingerprint)) throw new InstallError("provenance", `A signed answer is not for ${fingerprint}`);
-		const { sourceHash, assets } = parseContentManifest(at(statement, "predicate"), DOWNLOADS);
-		const rows = [...assets].map(([target, { sha256 }]) => [
+		const { sourceHash, assets, node } = parseContentManifest(at(statement, "predicate"), DOWNLOADS);
+		const rows = [...assets, [NODE_BUNDLE, node]].map(([target, { sha256, bytes }]) => [
 			version,
 			target,
 			sha256,
-			sourceHash
+			sourceHash,
+			bytes
 		].join(" "));
 		answers.add(rows.sort().join("\n") + "\n");
 	}
@@ -497,6 +507,7 @@ async function runResolve([skill = "", expected = ""], options = {}) {
 		return 0;
 	} catch (error) {
 		console.error(`orch: engine fingerprint: ${messageOf(error)}`);
+		if (error instanceof Unreachable) return 4;
 		return error instanceof InstallError && error.reason === "offline" ? 3 : 1;
 	}
 }

@@ -90,14 +90,22 @@ applies to the skill launcher and to `bin/orch install` without arguments:
    statement is for this identity. Its predicate, of type
    `https://github.com/swarm-ax/agent-orchestration/engine-identity/v1`, is the schema 2
    `manifest.json` of the `engine-src-<source_hash>` release.
-3. The launcher downloads that binary, or reuses the cached one, and checks the SHA-256 and that
+3. The launcher downloads that binary and, with Node 26+ on the host, the `agent-orchestration-node.mjs`
+   of the same manifest, or reuses the cached files. For each it checks the SHA-256, the size and that
    `--self-check` reports the same `source_hash`. Only then does it record the answer in
-   `<cache>/identity-<fingerprint>`, so a failed install keeps the record and engine before it.
+   `<cache>/identity-<fingerprint>`, so a failed install keeps the record and engine before it. A host
+   without a published binary installs the Node bundle alone.
 
-Other commands read the record and never ask. Without a record or its verified binary, `engine.txt`
-decides. Offline, on Node older than 24, without a build for the host, or when no answer exists,
-`install` keeps its default behavior, and `require` makes it exit 1 instead. An answer that fails a
-check always exits 1 and installs nothing.
+Other commands read the record and never ask, so they need no network. Without a record or its verified
+binary, `engine.txt` decides. A call that runs on Node takes the verified Node bundle of the record,
+else `scripts/engine.mjs`. On Node older than 24, without a build for the host, or when no answer
+exists, `install` keeps its default behavior, and `require` makes it exit 1 instead. An answer that
+fails a check always exits 1 and installs nothing.
+
+A first install needs the network. When it gets no reply, or a download fails, `install` prints one
+`action:` line that names the command to rerun, exits 1 and leaves no download and no record. With `1`
+and an `engine.txt`, `install` first tries that pin. When the recorded engine is already installed,
+`install` without a reply exits 0.
 
 `engine-publish.yml` first creates the immutable `engine-src-<source_hash>` release if it is missing.
 Then it verifies the `manifest.json` of that release and attests the identity with it, also when only
@@ -190,11 +198,12 @@ its output with the parsers of the installer.
 ```text
 <cache>/install.lock.sqlite                     one lock for installs, activation and collection
 <cache>/native.health.json                      the last install outcome, mode 0600
-<cache>/identity-<fingerprint>                  the signed engine of a skill folder, one row per target
+<cache>/identity-<fingerprint>                  the signed engine of a skill folder, one row per target and `node-bundle`
 <cache>/current -> <version>/<target>-<sha12>
 <cache>/current.blocked                         `current`, after the host refused to run its binary
 <cache>/<version>/<target>-<sha12>/orch
 <cache>/<version>/<target>-<sha12>/orch.verified  the pinned SHA-256, written last
+<cache>/<version>/node-bundle-<sha12>/orch.mjs    the signed Node bundle, with its `orch.mjs.verified`
 <cache>/<version>/<target>-<sha12>/skill.<random>  the skill folder whose launcher installed it
 <cache>/<version>/<target>-<sha12>/.install       the skill launcher's install lock, with its owner token
 <cache>/<version>/<target>-<sha12>/.retry         the next background attempt, the failures, the reason

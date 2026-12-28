@@ -12,7 +12,12 @@ export type Manifest = {
   provenance: string | undefined;
   assets: ReadonlyMap<string, Asset>;
 };
-export type ContentManifest = { sourceHash: string; assets: ReadonlyMap<string, Asset> };
+export type ContentManifest = {
+  sourceHash: string;
+  assets: ReadonlyMap<string, Asset>;
+  /** The Node bundle, for hosts and calls that cannot use a binary. */
+  node: Asset;
+};
 const GIT_TREE = pythonRegex("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const PROVENANCE = pythonRegex("\\A[!-~]{1,512}\\Z");
 const TRAILING_SLASHES = pythonRegex("/+\\Z");
@@ -50,7 +55,7 @@ function parseAssets(value: unknown): ReadonlyMap<string, Asset> {
   return assets;
 }
 
-/** The manifest of an `engine-src-<source_hash>` release: every target, each at its own URL there. */
+/** The manifest of an `engine-src-<source_hash>` release: every target and the Node bundle, each at its own URL there. */
 export function parseContentManifest(value: unknown, downloads: string): ContentManifest {
   const raw = record(value, "document");
   if (raw.schema !== 2) return invalid("schema");
@@ -64,7 +69,9 @@ export function parseContentManifest(value: unknown, downloads: string): Content
     if (asset.url !== `${downloads}/${tag}/agent-orchestration-${target}`)
       return invalid(`assets.${target}.url`);
   }
-  return { sourceHash, assets };
+  const node = parseAsset(raw.node, "node");
+  if (node.url !== `${downloads}/${tag}/agent-orchestration-node.mjs`) return invalid("node.url");
+  return { sourceHash, assets, node };
 }
 
 export function parseManifest(value: unknown): Manifest {
