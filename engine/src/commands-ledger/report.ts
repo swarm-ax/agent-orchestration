@@ -1,16 +1,16 @@
 /**
- * `orch.py report` for an event the ledger already records: Python then prints
- * `action: none` and appends nothing. A new event defers: Python holds `<ledger>.reports.lock` (a
- * `flock` the engine cannot take) around its duplicate check, so only Python may append the row.
+ * `orch.py report` backed by `withLedgerLock` (`<ledger>.write.lock.sqlite`): duplicate detection
+ * and `appendLocked` run under the SQLite writers' lock, without porting POSIX `flock`. A
+ * lightweight existence/writable/no-symlink preflight still runs on `<ledger>.reports.lock` until
+ * PR 5b removes that lock file.
  */
-import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
-import { repoName } from "./checkout.ts";
-import { configuredReportRepo, recordedReport, reportLedger } from "./report-host.ts";
+import { configuredReportContext, defaultReportContext } from "./report-host.ts";
+import { recordReport, reportLedger } from "./report-lock.ts";
 import { climbs } from "./sandbox.ts";
 import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
@@ -25,22 +25,12 @@ const REPORT: Spec = {
   required: ["--event", "--kind"],
 };
 
-/**
- * Python opens `<ledger>.reports.lock` before it reads a row and refuses when it cannot. A lock that
- * is absent (Python creates it), not a plain file or not openable for writing is Python's to answer.
- */
-function requireReportsLock(ledger: string): void {
-  const { O_RDWR, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = constants;
-  let fd = -1;
-  let plain = false;
-  try {
-    fd = openSync(`${ledger}.reports.lock`, O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
-    plain = fstatSync(fd).isFile();
-  } catch {
-    // ENOENT, EISDIR, ELOOP, EACCES, ...: all end in the deferral below
-  }
-  if (fd >= 0) closeSync(fd);
-  if (!plain) deferNow("the report lock needs Python");
+const BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
+
+function formatAction(seen: boolean, silent: boolean, kind: string, language: string): string {
+  if (seen || silent) return "action: none";
+  const report = `report once in ${language}`;
+  return kind === "update" ? `action: ${report}; then ${BOARD_HINT}` : `action: ${report}`;
 }
 
 export function runReport(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
@@ -51,11 +41,22 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
       deferNow("assets path needs Python");
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");
-    const repo = isAbsent(assets) ? repoName(env) : configuredReportRepo(env);
-    const real = reportLedger(text(flags, "--ledger"), assets, env.cwd);
-    if (!recordedReport(real, repo, event))
-      deferNow("a report appends to the ledger and only Python holds its report lock");
-    requireReportsLock(real);
-    return handled(0, ["action: none"]);
+    const kind = text(flags, "--kind");
+    const caller = env.env ?? deferNow("the caller's environment is unknown");
+    const ctx = isAbsent(assets) ? defaultReportContext(env) : configuredReportContext(env);
+    const silent =
+      kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
+    const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
+    const seen = recordReport({
+      ledger,
+      repo: ctx.repo,
+      event,
+      kind,
+      silent,
+      rotateAt: ctx.rotateAt,
+      caller,
+      skillVersion: env.skillVersion,
+    });
+    return handled(0, [formatAction(seen, silent, kind, ctx.language)]);
   });
 }
