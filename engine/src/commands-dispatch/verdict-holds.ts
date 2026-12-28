@@ -80,6 +80,10 @@ export function requireUnderCap(
   if (capped(rounds, subject, options)) deferNow("the pull request is at its review cap");
 }
 
+export function hasGateIndex(ledger: string): boolean {
+  return existsSync(`${ledger}.gates.json`);
+}
+
 /** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */
 export function requireNoHold(ledger: string, subject: Pick<Subject, "repo" | "ref">): void {
   const index = `${realpathSync.native(ledger)}.gates.json`;

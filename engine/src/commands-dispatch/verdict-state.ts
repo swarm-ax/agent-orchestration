@@ -16,6 +16,8 @@ import {
 } from "./verdict-retro.ts";
 import {
   localSubjectOf,
+  CONTROLS,
+  hasParentLink,
   PULL,
   sameIdentity,
   selectHistoryRow,
@@ -195,6 +197,26 @@ function differs(row: Record<string, unknown>, { repo, ref, identity }: Subject)
 
 type CapMatcher = (row: Record<string, unknown>) => boolean;
 
+// Legacy local rows have no identity snapshot. Only accept the exact local label and
+// events whose admission is determined here; corrections and shadow metadata need Python.
+export function legacyLocal(row: Record<string, unknown>, subject: Subject): boolean {
+  return (
+    subject.identity.kind === "local" &&
+    row.repo === subject.repo &&
+    row.ref === subject.ref &&
+    row.ref_identity === undefined &&
+    row.ref_shadow === undefined &&
+    ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"].every(
+      (field) => row[field] === undefined,
+    ) &&
+    ["select", "dispatch-check", "friction", "review-round"].includes(String(row.event)) &&
+    !hasParentLink(row) &&
+    !CONTROLS.some((field) => Boolean(row[field])) &&
+    (row.linked_issues === undefined ||
+      (Array.isArray(row.linked_issues) && row.linked_issues.length === 0))
+  );
+}
+
 /** Keeps a round of the item, or its `review-cap` row for a caller that reads them. */
 function keep(
   row: Record<string, unknown>,
@@ -291,6 +313,20 @@ function selectionHistory(
   return history === "uncertain";
 }
 
+function itemHistory(
+  row: Record<string, unknown>,
+  subject: Subject,
+  source: Source,
+  rounds: PyObject[],
+  selecting: boolean,
+  allowSameOther: boolean,
+): boolean | undefined {
+  if (selecting) return selectionHistory(row, subject, source, rounds);
+  if (!allowSameOther || !legacyLocal(row, subject)) return;
+  if (row.event === "review-round") rounds.push(parsedRow(source));
+  return false;
+}
+
 function hasReviewHistory(rounds: PyObject[], selecting: boolean, caps?: PyObject[]): boolean {
   return rounds.length > 0 || (selecting && (caps?.length ?? 0) > 0);
 }
@@ -331,7 +367,7 @@ export function scanItem(
       if (advised) passed.add(advisoryEvent(row.event, selecting));
       continue;
     }
-    const history = selecting ? selectionHistory(row, subject, source, rounds) : undefined;
+    const history = itemHistory(row, subject, source, rounds, selecting, allowSameOther);
     if (history !== undefined) {
       skipped = true;
       uncertain ||= history;
