@@ -84,6 +84,24 @@ class TestReleaseCut(unittest.TestCase):
         self.assertTrue(Path(root, LATER_FRAGMENT).is_file())
         self.assertEqual(repo.release_plan(root, "HEAD")[2], [LATER_FRAGMENT])
 
+    def test_cut_without_python_skips_golden_regeneration(self):
+        root, remote = self.prepare("pr")
+        entry = Path(root, repo.ORCH_ENTRY)
+        original = entry.read_text(encoding="utf-8")
+        git(root, "rm", "--", repo.ORCH_ENTRY)
+        cut = self.advance(root, repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT)
+        self.advance(root, repo.ORCH_ENTRY, original)
+
+        rc, lines, _ = self.run_release(root, False, cut=cut, perf_runs=0)
+        self.assertEqual(rc, 0, lines)
+        self.assertIn("  consume 1 fragment(s), commit and push to release/v1.0.1", lines)
+
+        rc, lines, calls = self.run_release(root, True, cut=cut)
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(git(remote, "rev-parse", f"{RELEASE_REF}^").strip(), cut)
+        self.assertFalse(any(call[:2] == ("env", "GOLDEN_UPDATE=1") for call in calls))
+        self.assertTrue(entry.is_file())
+
     def test_shipped_drift_is_reported_and_publication_finishes(self):
         for queued in (False, True):
             with self.subTest(queued=queued):

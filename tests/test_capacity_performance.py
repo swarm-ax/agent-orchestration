@@ -14,6 +14,11 @@ from tools import performance
 setUpModule = isolate_module
 ROOT = Path(__file__).resolve().parents[1]
 BASE = os.environ.get("AO_PERF_BASE")
+PYTHON_ENTRY = "skills/agent-orchestration/scripts/orch.py"
+PYTHON_SELECT = [
+    "select", "--complexity", "standard", "--risk", "low", "--available", performance.AVAILABLE,
+    "--assets", "quota.yaml", "--now", performance.NOW,
+]
 
 
 def closure_rows(item):
@@ -94,8 +99,6 @@ class CapacityA5(unittest.TestCase):
                     works = [Path(tmp) / f"{archived}-{capacity}-{i}" for i in range(2)]
                     for work in works:
                         write_a5(work, archived, capacity)
-                    name = performance.LARGE_LEDGER_SELECT
-                    args = performance.commands()[name]
                     trees = (base, ROOT)
                     samples = [[], []]
                     for round_index in range(16):
@@ -106,7 +109,7 @@ class CapacityA5(unittest.TestCase):
                                    "CLAUDE_CONFIG_DIR": home, "CODEX_HOME": home, "PATH": "",
                                    "LANG": "C.UTF-8", "NO_COLOR": "1", "GIT_CONFIG_NOSYSTEM": "1"}
                             start = perf_counter()
-                            result = run_cli(trees[i] / performance.ENTRY, *args, cwd=works[i], env=env, capture_output=True)
+                            result = run_cli(trees[i] / PYTHON_ENTRY, *PYTHON_SELECT, cwd=works[i], env=env, capture_output=True)
                             ms = (perf_counter() - start) * 1000
                             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                             if round_index:

@@ -185,18 +185,6 @@ class Shadow(TestCase):
                     adapter.run_child(child, interrupted(error))
                 self.assertIs(raised.exception, error)
 
-    def test_paired_margin_and_interleaving(self):
-        for delay, fails in ((2, False), (2.01, True)):
-            calls = []
-
-            def sample(*args, engine, calls=calls, delay=delay):
-                calls.append(engine)
-                return 10 + (delay if engine == "hybrid" else 0)
-
-            self.assertEqual(performance.paired(Path.home(), 2, 2, lambda _: None, sample), fails)
-            self.assertEqual(calls, ["python", "hybrid", "hybrid", "python", "python", "hybrid"] * 4)
-
-
 class ShadowIsolation(ReceiptFixture, TestCase):
     def test_poison_cannot_change_review_or_merge_decisions(self):
         self.scope()

@@ -26,6 +26,7 @@ from tests._isolation import isolate_module, run_cli  # noqa: E402
 from tools import performance, repo, suite_weights  # noqa: E402
 
 setUpModule = isolate_module
+PYTHON_ENTRY = ROOT / "skills/agent-orchestration/scripts/orch.py"
 
 
 class PerformanceDelta(unittest.TestCase):
@@ -47,12 +48,16 @@ class ReleasePerformance(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        entry = self.root / performance.ENTRY
+        entry = self.root / performance.ENGINE_ENTRY
         entry.parent.mkdir(parents=True)
         (self.root / "tests/fixtures/golden/input").mkdir(parents=True)
         entry.write_text("10.0\n", encoding="utf-8")
+        legacy = self.root / "skills/legacy/scripts/orch.py"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("raise AssertionError('Python CLI must not run')\n", encoding="utf-8")
         repo._git_repo(tmp.name)
         self.git("tag", "v1.0.0")
+        self.git("rm", "-q", "--", str(legacy))
         self.git("remote", "add", "origin", ".")
         entry.write_text("8.0\n", encoding="utf-8")
         self.git("commit", "-qam", "Release candidate")
@@ -80,6 +85,9 @@ class ReleasePerformance(unittest.TestCase):
 
     @staticmethod
     def timing(entry, *_args, **_kwargs):
+        tree = entry.parents[2]
+        if list(tree.glob("skills/**/*.py")):
+            raise AssertionError("unexpected skill Python in the benchmark tree")
         return float(entry.read_text(encoding="utf-8"))
 
     def test_planned_release_prints_measured_delta_at_default_sample_count(self):
@@ -389,16 +397,17 @@ class PerformanceGuard(unittest.TestCase):
             self.assertIn("AssertionError: worker assertion", output.getvalue())
             self.assertIn("RuntimeError: worker error", output.getvalue())
 
-    @unittest.skipUnless(shutil.which("git"), "land-check benchmark requires Git")
-    def test_land_check_sample_has_a_resolvable_target(self):
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_engine_measures_without_skill_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
-            work, home = Path(tmp) / "work", Path(tmp) / "home"
-            shutil.copytree(ROOT / "tests/fixtures/golden/input", work)
-            env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
-                   "PATH": performance.landing_fixture(work, home), "AGENT_ORCHESTRATION_ASSETS": str(work / "quota.yaml")}
-            done = run_cli(ROOT / performance.ENTRY, *performance.commands()["land-check"], cwd=work, env=env,
-                           capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            tree = Path(tmp)
+            shutil.copytree(ROOT / "engine/src", tree / "engine/src")
+            shutil.copyfile(ROOT / "engine/package.json", tree / "engine/package.json")
+            entry = tree / performance.ENGINE_ENTRY
+            self.assertFalse((tree / "skills").exists())
+            self.assertGreater(performance.measure_cli(entry, tree, tree, "hook", ["hook", "probe"]), 0)
+            with self.assertRaisesRegex(ValueError, "command not ported"):
+                performance.measure_cli(entry, tree, tree, "test", ["unported-command"])
 
     def test_tighter_of_absolute_and_relative_limits_wins(self):
         lines = []
@@ -454,14 +463,19 @@ class PerformanceGuard(unittest.TestCase):
             order.append(entry.relative_to(ROOT).parts[0])
             return next(samples)
 
-        with patch.object(performance, "commands", return_value={"select": ["select"]}):
+        with (patch.object(performance, "commands", return_value={"select": ["select"]}),
+              patch.object(Path, "is_file", return_value=True)):
             medians = performance.measure(head, 2, base, sample=sample)
         self.assertEqual(order, ["base", "candidate", "candidate", "base", "base", "candidate"])
         self.assertEqual(medians, ({"select": 33}, {"select": 54}))
 
-    def test_unavailable_default_ref_uses_committed_baseline(self):
-        args = repo.build_parser().parse_args(["perf", "--root", str(ROOT)])
+    def test_unavailable_default_ref_uses_baseline_file(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        args = repo.build_parser().parse_args(["perf", "--root", str(root)])
         measured = {name: 35.0 for name in performance.commands()}
+        path = root / "tools/perf-baseline.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(measured), encoding="utf-8")
         lines = []
         with patch.object(performance, "resolve_base", return_value=None):
             self.assertEqual(performance.run(args, lines.append, benchmark=lambda *_: (measured, None)), 0)
@@ -760,7 +774,7 @@ class PerformanceGuard(unittest.TestCase):
 
 class InstalledCache(unittest.TestCase):
     def test_core_loads_by_path_without_registration(self):
-        core_path = (ROOT / performance.ENTRY).with_name("orch_core.py")
+        core_path = PYTHON_ENTRY.with_name("orch_core.py")
         spec = importlib.util.spec_from_file_location("unregistered_orch_core", core_path)
         core = importlib.util.module_from_spec(spec)
         self.assertNotIn(spec.name, sys.modules)
@@ -775,7 +789,7 @@ class InstalledCache(unittest.TestCase):
             project = Path(tmp)
             scripts = project / ".agents/skills/agent-orchestration/scripts"
             scripts.mkdir(parents=True)
-            for source in (ROOT / performance.ENTRY).parent.glob("*.py"):
+            for source in PYTHON_ENTRY.parent.glob("*.py"):
                 shutil.copyfile(source, scripts / source.name)
 
             def git(*args):

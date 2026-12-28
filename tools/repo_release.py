@@ -21,7 +21,7 @@ from .repo_release_plan import (
 from .repo_release_weights import WEIGHTS_RUN_TRAILER, refresh_release_weights, release_weights_body
 from .repo_checks import run_checks
 from .repo_engine_release import EnginePending, preview_engine, publish_engine
-from .repo_common import CHANGELOG_PATH, capped, load_repo_tool, sh
+from .repo_common import CHANGELOG_PATH, ORCH_ENTRY, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
 from .repo_lock import file_lock
 from .repo_versions import (
@@ -176,7 +176,8 @@ def publish_release_commit(root, run, state):
                 file.write_bytes(text.encode("utf-8"))
             for fragment in fragments:
                 Path(checkout, fragment).unlink()
-            release_step(checkout, run, ["env", "GOLDEN_UPDATE=1", sys.executable, "-m", "unittest", "tests.test_golden"])
+            if Path(checkout, ORCH_ENTRY).is_file():
+                release_step(checkout, run, ["env", "GOLDEN_UPDATE=1", sys.executable, "-m", "unittest", "tests.test_golden"])
             expected = set(replacements).union(fragments)
             weights_run = refresh_release_weights(checkout, run, state) if state["mode"] == "pr" else None
             if weights_run:
@@ -582,8 +583,6 @@ def release_performance_lines(root, state, run, perf_runs):
         else:
             tag, commit = previous
         title = f"Performance delta vs {tag}"
-        if not Path(root, perf.ENTRY).is_file():
-            raise ValueError("the checkout has no Python CLI")
         measured, baseline = perf.measure_against(Path(root), perf_runs, commit, candidate_commit=candidate)
         return [title, *perf.release_delta_rows(measured, baseline)]
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -692,7 +691,8 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         out(f"cut: {cut} (origin/{state['branch']} is {origin}, {later} commit(s) later stay unreleased)")
     if state["plan"]:
         count = len(state["plan"][2])
-        out(f"  consume {count} fragment(s), regenerate golden snapshots, commit and push to {state['target']}")
+        golden = ", regenerate golden snapshots" if git_files(root, run, state["head"], ORCH_ENTRY) else ""
+        out(f"  consume {count} fragment(s){golden}, commit and push to {state['target']}")
         if state["mode"] == "pr":
             out(f"  open a release PR into {state['branch']}; tag and publish after it lands")
     for argv in steps:
