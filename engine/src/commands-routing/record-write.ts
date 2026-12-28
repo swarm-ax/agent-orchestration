@@ -21,16 +21,20 @@ export type Target = {
   invalidates?: TailInvalidates | undefined;
   hooks?: RoutingEnv["selectHooks"];
   attempt?: number | undefined;
+  lockMeter?: RoutingEnv["lockMeter"];
   /** Recheck the whole snapshot under the reviews lock before taking lower-level locks. */
   wholeSnapshot?: true | undefined;
 };
 
 /** Acquires `.reviews.lock.sqlite` for a cap refusal when `--ref` and `--run-id` are set. */
-export function verifyUnderReviewsLock(ledger: string, journal: ReadJournal): void {
+export function verifyUnderReviewsLock(
+  ledger: string,
+  journal: ReadJournal,
+  meter?: RoutingEnv["lockMeter"],
+): void {
   const real = realpathSync.native(ledger);
-  const changed = underReviewsLock(real, undefined, () =>
-    journal.verifySnapshot() ? undefined : "the host changed meanwhile",
-  );
+  const verify = () => (journal.verifySnapshot() ? undefined : "the host changed meanwhile");
+  const changed = underReviewsLock(real, undefined, verify, meter);
   if (changed !== undefined) conflictDefer(changed);
 }
 export function append(
@@ -71,17 +75,22 @@ export function append(
     const done =
       run === undefined
         ? lockAndWrite()
-        : underReviewsLock(realpathSync.native(ledger), undefined, () => {
-            const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
-            try {
-              if (target.wholeSnapshot && !journal.verifySnapshot())
-                conflictDefer("the host changed meanwhile");
-              state.hostVerified = false;
-              return lockAndWrite();
-            } finally {
-              target.hooks?.onLockMs?.(globalThis.performance.now() - start);
-            }
-          });
+        : underReviewsLock(
+            realpathSync.native(ledger),
+            undefined,
+            () => {
+              const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
+              try {
+                if (target.wholeSnapshot && !journal.verifySnapshot())
+                  conflictDefer("the host changed meanwhile");
+                state.hostVerified = false;
+                return lockAndWrite();
+              } finally {
+                target.hooks?.onLockMs?.(globalThis.performance.now() - start);
+              }
+            },
+            target.lockMeter,
+          );
     if (done.value !== undefined) conflictDefer(done.value);
     return { ok: true, gateWarning: done.gateWarning };
   } catch (error) {

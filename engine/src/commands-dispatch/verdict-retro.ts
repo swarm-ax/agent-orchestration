@@ -8,7 +8,7 @@ import { createInvalidates, type TailInvalidates } from "../commands/review/entr
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { deferNow } from "./result.ts";
+import { deferNow, type DispatchEnv } from "./result.ts";
 
 const RETRO_EVENTS: readonly string[] = ["dispatch", "dispatch-exempt", "dispatch-hold"];
 const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -84,11 +84,17 @@ export function buildDispatchInvalidates(
   });
 }
 
-export function withDispatchLocks(real: string, isImp: boolean, body: () => void): void {
+export function withDispatchLocks(
+  real: string,
+  isImp: boolean,
+  body: () => void,
+  meter?: DispatchEnv["lockMeter"],
+): void {
   deferOnUnsafeLocks(real, isImp);
-  underReviewsLock(real, undefined, () => {
+  const locked = () => {
     if (isImp) underRetroLock(real, () => (body(), true));
     else body();
     return true;
-  });
+  };
+  underReviewsLock(real, undefined, locked, meter);
 }

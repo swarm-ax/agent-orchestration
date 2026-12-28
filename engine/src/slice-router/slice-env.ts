@@ -56,5 +56,6 @@ export function resolveEnv(ctx: SliceAContext, needsRepo: boolean): SliceAEnv | 
     repoRoot,
     env: ctx.route.env,
     selectCapture: ctx.route.selectCapture,
+    lockMeter: ctx.route.lockMeter,
   };
 }

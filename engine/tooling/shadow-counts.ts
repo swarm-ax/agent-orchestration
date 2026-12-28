@@ -98,6 +98,42 @@ function failures({ records }: Records): string {
   return [...commands].map(([command, count]) => `${String(command)}=${count}`).join(" ") || "none";
 }
 
+/** Past this p95 wait, another process holding the reviews lock is what makes calls slow. */
+const CONTENDED_MS = 5000;
+
+/** Nearest rank of a sorted, non-empty list. */
+const rank = (sorted: readonly number[], share: number) =>
+  sorted[Math.ceil(share * sorted.length) - 1] ?? 0;
+
+/** Per command that waited on the reviews lock: the wait, and the engine's own time (`ms` less it). */
+function lockWaits({ records }: Records): string[] {
+  const commands = new Map<string, { wait: number[]; work: number[] }>();
+  for (const row of records) {
+    const wait = row.lock_wait_ms;
+    if (typeof wait !== "number") continue;
+    const found = commands.get(row.command) ?? { wait: [], work: [] };
+    found.wait.push(wait);
+    found.work.push(Math.max(0, row.ms - wait));
+    commands.set(row.command, found);
+  }
+  return [...commands].map(([command, { wait, work }]) => {
+    const waits = wait.toSorted((a, b) => a - b);
+    const worked = work.toSorted((a, b) => a - b);
+    const high = rank(waits, 0.95);
+    return (
+      `lock wait ${command}: calls=${waits.length} lock_wait_ms p50=${rank(waits, 0.5)} ` +
+      `p95=${high} max=${rank(waits, 1)} work_ms p95=${rank(worked, 0.95)}` +
+      (high > CONTENDED_MS ? "  CONTENDED (another process holds the reviews lock)" : "")
+    );
+  });
+}
+
+/** The released report covers the same day as its defer health. */
+const lastDay = ({ records, skipped }: Records): Records => ({
+  records: records.filter((row) => Date.parse(row.at) >= Date.now() - 24 * 60 * 60 * 1000),
+  skipped,
+});
+
 function table(now: Records, before: Records): string {
   const live = tally(now);
   const replays = tally(before);
@@ -111,7 +147,11 @@ function table(now: Records, before: Records): string {
     );
   });
   lines.push(`handler failed: live ${failures(now)} | replay ${failures(before)}`);
-  lines.push(...NOTES, `skipped record lines: live ${now.skipped}, replay ${before.skipped}`);
+  lines.push(
+    ...lockWaits(now),
+    ...NOTES,
+    `skipped record lines: live ${now.skipped}, replay ${before.skipped}`,
+  );
   return lines.join("\n") + "\n";
 }
 
@@ -272,7 +312,8 @@ const dir = recordDir(process.env);
 if (dir === undefined) throw new Error("set HOME or XDG_STATE_HOME to an absolute path");
 if (released === true) {
   const report = releasedReport(readDeferHealth(process.env));
-  process.stdout.write(report.text);
+  const waits = lockWaits(lastDay(readRecords(process.env)));
+  process.stdout.write(report.text + waits.map((line) => line + "\n").join(""));
   if (report.failed) process.exitCode = 1;
 } else {
   if (input !== undefined) await replayFile(input, dir);

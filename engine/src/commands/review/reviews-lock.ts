@@ -6,17 +6,41 @@ import { reviewsLockPath, type Locks } from "../landing/forge/state-files.ts";
 
 export type ReviewsLock = Pick<Locks, "lock">;
 
+/** One routed call's waiting and tries, for its `engine-calls` row (#618); one per call. */
+export class LockMeter {
+  waitMs = 0;
+  attempts = 0;
+}
+
 const pause = new Int32Array(new SharedArrayBuffer(4));
 /** `time.sleep`: it blocks, as Python's waiting does. */
 const sleep = (seconds: number) => void Atomics.wait(pause, 0, 0, seconds * 1000);
 
-/** `work` under the reviews lock of the ledger at `real` (its realpath): `locks`, else `nodeLocks`. */
+/**
+ * `work` under the reviews lock of the ledger at `real` (its realpath): `locks`, else `nodeLocks`.
+ * `meter` gets the time until the lock is taken, or given up on.
+ */
 export function underReviewsLock<T>(
   real: string,
   locks: ReviewsLock | undefined,
   work: () => T,
+  meter?: LockMeter,
 ): T {
-  return (locks ?? nodeLocks({ sleep })).lock(reviewsLockPath(real), work);
+  const start = globalThis.performance.now();
+  let pending = true;
+  // Once: when the lock is taken, else when the attempt to take it throws.
+  const waited = () => {
+    if (pending && meter !== undefined) meter.waitMs += globalThis.performance.now() - start;
+    pending = false;
+  };
+  try {
+    return (locks ?? nodeLocks({ sleep })).lock(reviewsLockPath(real), () => {
+      waited();
+      return work();
+    });
+  } finally {
+    waited();
+  }
 }
 
 /** The bounded lock gave up: another process held the reviews lock for the whole wait. */

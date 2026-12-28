@@ -1,9 +1,10 @@
+import type { SelectCapture } from "../commands/ops/discover.ts";
 /**
  * Per-command runtime router. Pure: the caller injects the loaded assets,
  * the environment and the probed runtime availability; nothing here reads
  * files or spawns processes. Settings, defaults and overrides: README.md.
  */
-import type { SelectCapture } from "../commands/ops/discover.ts";
+import type { LockMeter } from "../commands/review/reviews-lock.ts";
 import { isMap, resolveSlices, type SliceDecision } from "./resolve.ts";
 
 export type Runtime = "native" | "node" | "python-bridge" | "unavailable";
@@ -84,6 +85,7 @@ export interface RouteContext extends RuntimeOptions {
   assets: unknown;
   env: Env;
   selectCapture?: SelectCapture | undefined;
+  lockMeter?: LockMeter | undefined;
   /** A working, parity-green native target exists for this host. */
   nativeAvailable: boolean;
   /** The pinned Node (Active LTS, major >= 26) and TypeScript source exist. */

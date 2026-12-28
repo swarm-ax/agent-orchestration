@@ -287,3 +287,21 @@ await test("a replay compares only write-free calls with Python and keeps names 
   assert.match(later, /^classify +stage 1 +live same=0 .*replay same=2 different=0 /mu);
   assert.deepEqual(readdirSync(folder), ["engine-shadow-replays.jsonl"]);
 });
+
+await test("lock waits are reported per command, apart from the engine's own time", () => {
+  const waited = join(base, "lock-wait");
+  const folder = join(waited, "agent-orchestration/engine-calls");
+  mkdirSync(folder, { recursive: true });
+  const at = new Date().toISOString();
+  writeFileSync(
+    join(folder, `engine-calls-${at.slice(0, 10)}.jsonl`),
+    line("select", { at, ms: 100, lock_wait_ms: 40, exit: 0 }) +
+      line("select", { at, ms: 9000, lock_wait_ms: 8000, exit: 0 }) +
+      line("select", { at, ms: 500, exit: 0 }),
+  );
+  const env = { HOME: base, XDG_STATE_HOME: waited };
+  const expected =
+    /^lock wait select: calls=2 lock_wait_ms p50=40 p95=8000 max=8000 work_ms p95=1000 {2}CONTENDED/mu;
+  assert.match(counts(env), expected);
+  assert.match(counts(env, ["--released"]), expected);
+});

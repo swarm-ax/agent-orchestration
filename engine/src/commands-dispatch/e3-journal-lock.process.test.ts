@@ -159,30 +159,42 @@ void test("E3 retries once on a relevant write then succeeds, and falls back aft
   withBox({ name: "retry-once", ledger: lines(receipt()) }, (box, env) => {
     const ledger = join(box.home, "ledger.jsonl");
     const reloads: [number, boolean][] = [];
-    const res = runHooked(flags(), env, {
-      onReload: (attempt, ser) => reloads.push([attempt, ser]),
-      insideLock: (attempt) => {
-        if (attempt === 0) appendFileSync(ledger, lines(round({ run_id: "r-concurrent" })));
+    const lockMeter = { waitMs: 0, attempts: 0 };
+    const res = runHooked(
+      flags(),
+      { ...env, lockMeter },
+      {
+        onReload: (attempt, ser) => reloads.push([attempt, ser]),
+        insideLock: (attempt) => {
+          if (attempt === 0) appendFileSync(ledger, lines(round({ run_id: "r-concurrent" })));
+        },
       },
-    });
+    );
     assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 0);
     assert.deepEqual(reloads, [[1, false]]);
+    assert.equal(lockMeter.attempts, 2);
+    assert.ok(lockMeter.waitMs > 0);
   });
 
   withBox({ name: "fallback-3", ledger: lines(receipt()) }, (box, env) => {
     const reloads: [number, boolean][] = [];
     const reads: boolean[] = [];
-    const res = runHooked(flags(), env, {
-      onLedgerRead: (inside) => reads.push(inside),
-      onReload: (attempt, ser) => reloads.push([attempt, ser]),
-      insideLock: (attempt) => {
-        writeFileSync(
-          join(box.work, "AGENTS.md"),
-          `## Orchestration\n\n- Repo-name: r\n# ${attempt}\n`,
-        );
+    const lockMeter = { waitMs: 0, attempts: 0 };
+    const res = runHooked(
+      flags(),
+      { ...env, lockMeter },
+      {
+        onLedgerRead: (inside) => reads.push(inside),
+        onReload: (attempt, ser) => reloads.push([attempt, ser]),
+        insideLock: (attempt) => {
+          writeFileSync(
+            join(box.work, "AGENTS.md"),
+            `## Orchestration\n\n- Repo-name: r\n# ${attempt}\n`,
+          );
+        },
       },
-    });
+    );
     assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 0);
     assert.deepEqual(reloads, [
@@ -191,6 +203,7 @@ void test("E3 retries once on a relevant write then succeeds, and falls back aft
       [3, true],
     ]);
     assert.equal(reads.at(-1), true, "serialized fallback must read inside lock");
+    assert.equal(lockMeter.attempts, 4);
   });
 });
 

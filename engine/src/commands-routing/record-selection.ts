@@ -75,6 +75,7 @@ function write(
     invalidates,
     hooks: env.selectHooks,
     attempt: c?.attempt,
+    lockMeter: env.lockMeter,
     wholeSnapshot: call.orchestrator,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
@@ -90,9 +91,9 @@ function observed(context: SelectTailContext | undefined, run: string | undefine
 }
 
 /** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */
-export function lockCapHold(host: SelectHost): void {
+export function lockCapHold(host: SelectHost, env: RoutingEnv): void {
   try {
-    verifyUnderReviewsLock(ledgerOf(host), host.journal);
+    verifyUnderReviewsLock(ledgerOf(host), host.journal, env.lockMeter);
   } catch (error) {
     if (isConflict(error)) throw error;
     deferNow("the holds need Python");

@@ -36,6 +36,13 @@ if (!process.argv.includes("--refresh"))
         "capacity cooldowns: stage not approved",
         `prod-check ${argv[3] ?? ""} path needs Python`,
         `follow-ups: ${argv[3] ?? ""}`,
+        "the ledger changed meanwhile",
+        "tail changed",
+        "the reviews lock stayed busy",
+        "the ledger lacks a final newline",
+        "ledger moved",
+        "retro lock",
+        `ledger moved: ${argv[3] ?? ""}`,
       ];
       for (const defer of reasons) recordCall(env, argv, Date.now(), { defer });
       const dir = join(root, "agent-orchestration", "engine-calls");
@@ -61,6 +68,13 @@ if (!process.argv.includes("--refresh"))
           "other",
           "stage not approved",
           "other",
+          "other",
+          "the ledger changed meanwhile",
+          "tail changed",
+          "the reviews lock stayed busy",
+          "the ledger lacks a final newline",
+          "ledger moved",
+          "retro lock",
           "other",
         ],
       );
@@ -472,6 +486,13 @@ function inventory() {
   const fixed = new Set<string>([
     "catalog.yaml is not pinned",
     "assets/assets.example.yaml is not pinned",
+    // Write conflicts and lock refusals that reach the record through a variable or a plain Error.
+    "ledger moved",
+    "retro lock",
+    "tail changed",
+    "the ledger changed meanwhile",
+    "the ledger lacks a final newline",
+    "the reviews lock stayed busy",
   ]);
   const interpolated = new Set<string>();
   const files = globSync("src/**/*.ts", { cwd: engine }).filter(
