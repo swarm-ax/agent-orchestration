@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -58,7 +59,7 @@ type Fixture = {
 };
 
 function fixture(t: TestContext, assets?: string): Fixture {
-  const cwd = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-probe-cap-"));
+  const cwd = mkdtempSync(join(tmpdir(), "ao-probe-cap-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const env = {
     HOME: cwd,

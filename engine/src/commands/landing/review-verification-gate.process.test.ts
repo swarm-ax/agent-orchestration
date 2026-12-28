@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -115,7 +116,7 @@ function runOracle(homeDir: string, ops: readonly Op[]): unknown[] {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: homeDir,
-      TMPDIR: process.env.TMPDIR ?? "/dev/shm",
+      TMPDIR: tmpdir(),
       AO_NO_DAEMON: "1",
       AO_REQUIRE_ENGINE_SANDBOX: "1",
       PYTHONIOENCODING: "utf-8",
@@ -291,7 +292,7 @@ function evalOp(op: Op): unknown {
 }
 
 void test("2,000 op differential parity for verification gate & helpers + silent Defer", () => {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-p6b-verif-"));
+  const dir = mkdtempSync(join(tmpdir(), "ao-p6b-verif-"));
   try {
     const rng = mulberry32(0x617b7a6b);
     const ops = [...buildCheckVerifOps(rng, dir, 1200), ...buildHelperOps(rng, dir, 800)];

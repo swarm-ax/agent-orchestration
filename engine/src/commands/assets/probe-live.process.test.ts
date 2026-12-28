@@ -10,6 +10,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,7 +24,7 @@ const ORCH_PY = join(SCRIPTS_DIR, "orch.py");
 const NOW = "2026-12-25T12:00:00+00:00";
 
 function sandbox(t: TestContext): string {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-probe-live-diff-"));
+  const dir = mkdtempSync(join(tmpdir(), "ao-probe-live-diff-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

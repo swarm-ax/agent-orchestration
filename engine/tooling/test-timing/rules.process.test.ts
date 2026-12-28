@@ -146,3 +146,41 @@ void test("exemptions suppress only matching findings and warn when invalid or s
   assert.match(result.stderr, /Remove stale exemption/u);
   assert.match(result.stderr, /Fix or remove invalid exemption/u);
 });
+
+void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and allows rule tests", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "timing-dev-shm-"));
+  cpSync(join(engine, "tooling"), join(dir, "tooling"), { recursive: true });
+  cpSync(join(engine, "package.json"), join(dir, "package.json"));
+  symlinkSync(join(engine, "node_modules"), join(dir, "node_modules"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const shm = ["", "dev", "shm"].join("/");
+  const write = (rel: string, content: string) => {
+    const target = join(dir, rel);
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, content);
+  };
+  write("src/slice-router/shadow.test.ts", `const p = "${shm}/ao-none";\nvoid p;\n`);
+  write(
+    "src/commands/landing/forge/gh-path.process.test.ts",
+    `const p = "${shm}/gh-input-";\nvoid p;\n`,
+  );
+  write("src/comment-only.test.ts", `// TMPDIR=${shm}\n/* ${shm} */\nexport const ok = 1;\n`);
+  const allowedRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(allowedRun.status, 0, allowedRun.stderr);
+  assert.doesNotMatch(allowedRun.stderr, /no-fixed-dev-shm/u);
+
+  write("src/bad.test.ts", `const p = "${shm}/ao-leak-";\nvoid p;\n`);
+  const badRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(badRun.status, 1, badRun.stdout + badRun.stderr);
+  assert.match(badRun.stderr, /src\/bad\.test\.ts:1: error:.*no-fixed-dev-shm/u);
+  assert.match(badRun.stderr, /action:.*tmpdir\(\).*scratchRoot\(\)/u);
+  assert.doesNotMatch(badRun.stderr, /shadow\.test\.ts/u);
+  assert.doesNotMatch(badRun.stderr, /gh-path\.process\.test\.ts/u);
+  assert.doesNotMatch(badRun.stderr, /comment-only\.test\.ts/u);
+});

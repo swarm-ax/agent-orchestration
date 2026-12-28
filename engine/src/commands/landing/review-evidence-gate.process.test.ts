@@ -125,7 +125,7 @@ function runOracle(homeDir: string, ops: readonly Op[]): unknown[] {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: homeDir,
-      TMPDIR: process.env.TMPDIR ?? "/dev/shm",
+      TMPDIR: process.env.TMPDIR ?? "/tmp",
       AO_NO_DAEMON: "1",
       AO_REQUIRE_ENGINE_SANDBOX: "1",
       PYTHONIOENCODING: "utf-8",
@@ -315,7 +315,7 @@ function evalEvidence(op: Op, cached: ReadonlyMap<string, readonly Entry[]>): un
 }
 
 void test("1,600 op differential parity for _landing_review_evidence + approved #1716 v2 divergence + silent Defer", () => {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-p6b-ev-"));
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p6b-ev-"));
   try {
     const [ledgerA, ledgerB, ledgerC] = ["a.jsonl", "b.jsonl", "c.jsonl"].map((n) =>
       join(dir, n),

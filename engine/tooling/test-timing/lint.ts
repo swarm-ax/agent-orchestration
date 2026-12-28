@@ -33,7 +33,57 @@ function isDiagnostic(value: unknown): value is Diagnostic {
   );
 }
 
+const DEV_SHM_ALLOWLIST = new Set([
+  "src/slice-router/shadow.test.ts",
+  "src/commands/landing/forge/gh-path.process.test.ts",
+  "tooling/parity/twin/box.test.ts",
+  "tooling/tests/scratch-dir.test.ts",
+  "tooling/tests/scratch-place.test.ts",
+]);
+
+function devShmLines(source: string): number[] {
+  const lines: number[] = [];
+  let inBlock = false;
+  for (const [index, raw] of source.split(/\r?\n/u).entries()) {
+    let code = "";
+    let i = 0;
+    while (i < raw.length) {
+      if (inBlock) {
+        const end = raw.indexOf("*/", i);
+        if (end === -1) break;
+        inBlock = false;
+        i = end + 2;
+      } else if (raw.startsWith("/*", i)) {
+        inBlock = true;
+        i += 2;
+      } else if (raw.startsWith("//", i)) {
+        break;
+      } else {
+        code += raw[i];
+        i += 1;
+      }
+    }
+    if (/["'`][^"'`]*\/dev\/shm\b/u.test(code)) lines.push(index + 1);
+  }
+  return lines;
+}
+
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
+const devShmFindings: Array<{ file: string; line: number }> = [];
+for (const file of files) {
+  const normalized = file.replaceAll("\\", "/");
+  if (DEV_SHM_ALLOWLIST.has(normalized)) continue;
+  for (const line of devShmLines(readFileSync(file, "utf8")))
+    devShmFindings.push({ file: normalized, line });
+}
+for (const { file, line } of devShmFindings) {
+  console.error(
+    `${file}:${line}: error: hardcoded "/dev/shm" literal is forbidden in *.test.ts (test-timing/no-fixed-dev-shm)\n` +
+      `action: replace "/dev/shm" with tmpdir() (from "node:os") or scratchRoot() (from tooling/scratch-root.ts) so tests inherit the managed scratch folder.`,
+  );
+}
+if (devShmFindings.length > 0) process.exitCode = 1;
+
 const fragments = globSync("tooling/test-timing/exemptions/**/*.json").sort();
 type Exemption = {
   path: string;

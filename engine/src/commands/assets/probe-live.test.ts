@@ -5,6 +5,7 @@
 // Check #62 defer-before-mkdir/lock/write, Check #65 under-lock fail-closed, durability + single lock.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -22,7 +23,7 @@ import { nodeAssetsFileOps, type AssetsFileOps } from "./transaction.ts";
 const NOW = "2026-12-25T12:00:00+00:00";
 
 function sandbox(t: TestContext): string {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-probe-live-unit-"));
+  const dir = mkdtempSync(join(tmpdir(), "ao-probe-live-unit-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
