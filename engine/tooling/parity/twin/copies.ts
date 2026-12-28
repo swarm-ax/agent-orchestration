@@ -18,13 +18,19 @@ import {
   rmSync,
 } from "node:fs";
 import type { Socket } from "node:net";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { cgroupMemory, readText } from "../../cgroup.ts";
 import { tryLock } from "../../scratch-dir.ts";
 import { placeScratch } from "../../scratch-place.ts";
 import type { Copy, Real } from "./box.ts";
+
+export interface ArchiveStamp {
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+}
 
 export interface Workdir {
   readonly root: string;
@@ -36,10 +42,13 @@ export interface Workdir {
   readonly watcher: Socket;
   /** Kernel-released owner lock for dead-folder pruning. */
   readonly ownerLock: DatabaseSync | undefined;
+  /** Relative paths under `python.root` hardlinked into `engine.root`. */
+  readonly sharedArchives: Set<string>;
 }
 
-const ARCHIVE_FILE = /\.archive-.*\.jsonl$/u;
+const ARCHIVE_FILE = /\.archive-(?:\d+|.*\.jsonl)$/u;
 const OWNER_LOCK = ".owner.lock.sqlite";
+const SLASH = Buffer.from("/");
 
 /** Removes the folder `$0` once stdin closes, unless it reads `keep` first. */
 const WATCH = 'read -r line; [ "$line" = keep ] || rm -rf -- "$0"';
@@ -66,9 +75,10 @@ function copied(from: string, to: string): void {
   if (done.status !== 0) throw new Error("the twin replay could not copy a folder");
 }
 
-/** Copies `from` to `to`, hardlinking immutable `*.archive-*.jsonl` files (falling back to `cp -a`
- *  across filesystems or for directories containing non-UTF-8 filenames). */
-function copyWithArchiveLinks(from: string, to: string): void {
+/** Copies `from` to `to`, hardlinking immutable archive files (falling back to `cp -a` across
+ *  filesystems or for directories containing non-UTF-8 filenames). Records hardlinked paths in
+ *  `shared` relative to `base`. */
+function copyWithArchiveLinks(from: string, to: string, shared: Set<string>, base = ""): void {
   const stat = lstatSync(from);
   if (stat.isDirectory()) {
     const entries = readdirSync(from, { encoding: "buffer" });
@@ -79,15 +89,17 @@ function copyWithArchiveLinks(from: string, to: string): void {
     mkdirSync(to, { mode: 0o700 });
     for (const raw of entries) {
       const name = raw.toString("utf8");
-      copyWithArchiveLinks(join(from, name), join(to, name));
+      const rel = base === "" ? name : `${base}/${name}`;
+      copyWithArchiveLinks(join(from, name), join(to, name), shared, rel);
     }
-    chmodSync(to, stat.mode & 0o777);
+    chmodSync(to, stat.mode & 0o7777);
     spawnSync("touch", ["-r", from, "--", to], { stdio: "ignore" });
     return;
   }
   if (stat.isFile() && ARCHIVE_FILE.test(basename(from))) {
     try {
       linkSync(from, to);
+      shared.add(base);
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
@@ -96,24 +108,29 @@ function copyWithArchiveLinks(from: string, to: string): void {
   copied(from, to);
 }
 
-/** Estimates peak bytes for `python` + `engine` copies, counting hardlinked archives once. */
-function treeBytes(root: string, countArchives: boolean): number {
-  let total = 0;
+/** Sums regular file bytes using raw Buffer paths so non-UTF-8 names are always counted. */
+function treeBytes(root: Buffer, name: Buffer, countArchives: boolean): number {
   const stat = lstatSync(root, { throwIfNoEntry: false });
   if (stat === undefined || stat.isSymbolicLink()) return 0;
   if (stat.isDirectory()) {
-    for (const name of readdirSync(root)) total += treeBytes(join(root, name), countArchives);
+    let total = 0;
+    for (const entry of readdirSync(root, { encoding: "buffer" })) {
+      total += treeBytes(Buffer.concat([root, SLASH, entry]), entry, countArchives);
+    }
     return total;
   }
   if (!stat.isFile()) return 0;
-  if (!countArchives && ARCHIVE_FILE.test(basename(root))) return 0;
+  if (!countArchives && ARCHIVE_FILE.test(name.toString("latin1"))) return 0;
   return stat.size;
 }
 
-/** Enforces `AO_SCRATCH_MAX_BYTES` (and the 2 GiB RAM cap) before copying real folders. */
-function checkScratchBudget(real: Real, scratch: string): void {
-  const estimate =
-    treeBytes(real.config, true) + treeBytes(real.config, false) + 2 * treeBytes(real.state, true);
+const sizeOf = (path: string, countArchives: boolean): number => {
+  const raw = Buffer.from(path);
+  return treeBytes(raw, Buffer.from(basename(path)), countArchives);
+};
+
+/** Enforces `AO_SCRATCH_MAX_BYTES` (and the 2 GiB RAM cap) for `estimate` bytes under `scratch`. */
+function checkBudget(estimate: number, scratch: string): void {
   if (estimate === 0) return;
   placeScratch(estimate, {
     env: { ...process.env, AO_TEST_TMPDIR: scratch },
@@ -123,6 +140,44 @@ function checkScratchBudget(real: Real, scratch: string): void {
     memory: cgroupMemory,
     prune: () => undefined,
   });
+}
+
+/** Enforces `AO_SCRATCH_MAX_BYTES` (and the 2 GiB RAM cap) before copying real folders. */
+function checkScratchBudget(real: Real, scratch: string): void {
+  const estimate =
+    sizeOf(real.config, true) + sizeOf(real.config, false) + 2 * sizeOf(real.state, true);
+  checkBudget(estimate, scratch);
+}
+
+/** Captures `(size, mtimeNs, ctimeNs)` for every hardlinked archive file under `work.python.root`. */
+export function archiveStamps(work: Workdir): Map<string, ArchiveStamp> {
+  const stamps = new Map<string, ArchiveStamp>();
+  for (const rel of work.sharedArchives) {
+    const stat = lstatSync(join(work.python.root, rel), { bigint: true, throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    stamps.set(rel, { size: stat.size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs });
+  }
+  return stamps;
+}
+
+/** Returns hardlinked archive paths whose stat changed or disappeared between `before` and `after`. */
+export function changedSharedArchives(
+  before: ReadonlyMap<string, ArchiveStamp>,
+  after: ReadonlyMap<string, ArchiveStamp>,
+): string[] {
+  const changed: string[] = [];
+  for (const [rel, prev] of before) {
+    const next = after.get(rel);
+    if (
+      next === undefined ||
+      next.size !== prev.size ||
+      next.mtimeNs !== prev.mtimeNs ||
+      next.ctimeNs !== prev.ctimeNs
+    ) {
+      changed.push(rel);
+    }
+  }
+  return changed;
 }
 
 /** A new work folder under `scratch`, readable only by its owner, with `python` and `engine`
@@ -146,6 +201,7 @@ export function workdir(real: Real, scratch: string): Workdir {
     return { root: join(root, name), tmp: join(root, `${name}.tmp`) };
   };
   let ownerLock: DatabaseSync | undefined;
+  const sharedArchives = new Set<string>();
   try {
     ownerLock = tryLock(join(root, OWNER_LOCK));
     const [python, engine, again] = [side("python"), side("engine"), side("again", false)];
@@ -153,9 +209,14 @@ export function workdir(real: Real, scratch: string): Workdir {
     copied(real.config, join(python.root, "config"));
     copied(real.state, join(python.root, "state"));
     mkdirSync(engine.root);
-    copyWithArchiveLinks(join(python.root, "config"), join(engine.root, "config"));
+    copyWithArchiveLinks(
+      join(python.root, "config"),
+      join(engine.root, "config"),
+      sharedArchives,
+      "config",
+    );
     copied(join(python.root, "state"), join(engine.root, "state"));
-    return { root, python, engine, again, watcher: watching, ownerLock };
+    return { root, python, engine, again, watcher: watching, ownerLock, sharedArchives };
   } catch (error) {
     ownerLock?.close();
     rmSync(root, { recursive: true, force: true });
@@ -164,21 +225,36 @@ export function workdir(real: Real, scratch: string): Workdir {
   }
 }
 
-/** Materializes `work.again` lazily from `source` (defaults to `work.python.root`), hardlinking
- *  immutable `*.archive-*.jsonl` files. */
+/** Materializes `work.again` lazily from `source` (defaults to `work.python.root`), re-checking
+ *  `AO_SCRATCH_MAX_BYTES` and hardlinking immutable archive files. */
 export function ensureAgain(work: Workdir, source = work.python.root): Copy {
   if (existsSync(work.again.root)) return work.again;
+  const estimate =
+    sizeOf(work.python.root, true) +
+    sizeOf(join(work.engine.root, "config"), false) +
+    sizeOf(join(work.engine.root, "state"), true) +
+    sizeOf(join(source, "config"), false) +
+    sizeOf(join(source, "state"), true);
+  checkBudget(estimate, dirname(work.root));
   mkdirSync(work.again.tmp, { recursive: true });
   mkdirSync(work.again.root);
-  copyWithArchiveLinks(join(source, "config"), join(work.again.root, "config"));
+  copyWithArchiveLinks(
+    join(source, "config"),
+    join(work.again.root, "config"),
+    work.sharedArchives,
+    "config",
+  );
   copied(join(source, "state"), join(work.again.root, "state"));
   return work.again;
 }
 
 export function removeWorkdir(work: Workdir): void {
-  work.ownerLock?.close();
-  rmSync(work.root, { recursive: true, force: true });
-  work.watcher.end();
+  try {
+    work.ownerLock?.close();
+    rmSync(work.root, { recursive: true, force: true });
+  } finally {
+    work.watcher.end();
+  }
 }
 
 const present = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;

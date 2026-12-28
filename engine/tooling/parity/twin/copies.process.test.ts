@@ -314,11 +314,24 @@ void test("a copy that fails leaves no work folder behind", () =>
 void test("immutable archive jsonl files are hardlinked and resync never mutates originals", () =>
   folders((real, scratch) => {
     const archiveName = "events.archive-2026-11.jsonl";
+    const segmentName = "ledger.jsonl.archive-2026122800000001";
     writeFileSync(join(real.config, archiveName), '{"id":1}\n');
+    writeFileSync(join(real.config, segmentName), '{"seq":1}\n');
     const work = workdir(real, scratch);
     const pyArchive = join(work.python.root, "config", archiveName);
     const enArchive = join(work.engine.root, "config", archiveName);
-    assert.equal(statSync(pyArchive).ino, statSync(enArchive).ino, "engine hardlinks archive");
+    const pySegment = join(work.python.root, "config", segmentName);
+    const enSegment = join(work.engine.root, "config", segmentName);
+    assert.equal(
+      statSync(pyArchive).ino,
+      statSync(enArchive).ino,
+      "engine hardlinks .jsonl archive",
+    );
+    assert.equal(
+      statSync(pySegment).ino,
+      statSync(enSegment).ino,
+      "engine hardlinks rotated ledger.jsonl.archive-<digits>",
+    );
     assert.notEqual(
       statSync(pyArchive).ino,
       statSync(join(real.config, archiveName)).ino,
@@ -339,7 +352,28 @@ void test("immutable archive jsonl files are hardlinked and resync never mutates
     // ensureAgain also hardlinks immutable archive files
     ensureAgain(work);
     const agArchive = join(work.again.root, "config", archiveName);
-    assert.equal(statSync(agArchive).ino, statSync(pyArchive).ino, "again hardlinks archive");
+    const agSegment = join(work.again.root, "config", segmentName);
+    assert.equal(
+      statSync(agArchive).ino,
+      statSync(pyArchive).ino,
+      "again hardlinks .jsonl archive",
+    );
+    assert.equal(
+      statSync(agSegment).ino,
+      statSync(pySegment).ino,
+      "again hardlinks rotated ledger.jsonl.archive-<digits>",
+    );
+    removeWorkdir(work);
+  }));
+
+void test("workdir preserves full directory mode bits including setgid", () =>
+  folders((real, scratch) => {
+    const restricted = join(real.config, "groupdir");
+    mkdirSync(restricted);
+    chmodSync(restricted, 0o2750);
+    const work = workdir(real, scratch);
+    const copiedDir = join(work.engine.root, "config", "groupdir");
+    assert.equal(statSync(copiedDir).mode & 0o7777, 0o2750);
     removeWorkdir(work);
   }));
 
@@ -358,3 +392,53 @@ void test("workdir refuses copies exceeding AO_SCRATCH_MAX_BYTES", () =>
       else process.env["AO_SCRATCH_MAX_BYTES"] = saved;
     }
   }));
+
+void test("ensureAgain re-checks AO_SCRATCH_MAX_BYTES for the third copy", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-budget-again-"));
+  const saved = process.env["AO_SCRATCH_MAX_BYTES"];
+  try {
+    const real = { config: join(top, "config"), state: join(top, "state") };
+    const scratch = join(top, "scratch");
+    mkdirSync(real.config);
+    mkdirSync(real.state);
+    mkdirSync(scratch);
+    writeFileSync(join(real.config, "data.bin"), "x".repeat(70));
+    process.env["AO_SCRATCH_MAX_BYTES"] = "150";
+    const work = workdir(real, scratch);
+    try {
+      assert.throws(
+        () => ensureAgain(work),
+        /error: scratch needs .* more than the limit of .* action:/u,
+      );
+    } finally {
+      removeWorkdir(work);
+    }
+  } finally {
+    if (saved === undefined) Reflect.deleteProperty(process.env, "AO_SCRATCH_MAX_BYTES");
+    else process.env["AO_SCRATCH_MAX_BYTES"] = saved;
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("AO_SCRATCH_MAX_BYTES counts files with non-UTF-8 names", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-budget-raw-"));
+  const saved = process.env["AO_SCRATCH_MAX_BYTES"];
+  try {
+    const real = { config: join(top, "config"), state: join(top, "state") };
+    const scratch = join(top, "scratch");
+    mkdirSync(real.config);
+    mkdirSync(real.state);
+    mkdirSync(scratch);
+    const badPath = Buffer.concat([Buffer.from(`${real.config}/`), Buffer.from("bad\xff")]);
+    writeFileSync(badPath, "x".repeat(100));
+    process.env["AO_SCRATCH_MAX_BYTES"] = "150";
+    assert.throws(
+      () => workdir(real, scratch),
+      /error: scratch needs .* more than the limit of .* action:/u,
+    );
+  } finally {
+    if (saved === undefined) Reflect.deleteProperty(process.env, "AO_SCRATCH_MAX_BYTES");
+    else process.env["AO_SCRATCH_MAX_BYTES"] = saved;
+    rmSync(top, { recursive: true, force: true });
+  }
+});

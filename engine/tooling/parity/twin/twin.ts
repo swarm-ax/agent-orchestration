@@ -12,7 +12,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { lowerPriorityLocally } from "../../local-priority.ts";
-import { scratchRoot } from "../../scratch-root.ts";
+import { defaultScratchRoot } from "../../scratch-dir.ts";
 import { REFUSAL } from "./box.ts";
 import { extract } from "./calls.ts";
 import { replay, type ReplayOptions } from "./replay.ts";
@@ -65,7 +65,15 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
       strict: true,
       allowPositionals: false,
     }));
-  } catch {
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    const msg = error instanceof Error ? error.message : "";
+    if (code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" && msg.includes("--command")) {
+      process.stderr.write(
+        "error: --command requires a non-empty command name; action: pass a valid orch.py command\n",
+      );
+      return "error";
+    }
     return undefined;
   }
   const [hours, min] = [Number(values.hours ?? 48), Number(values["min-distinct"] ?? 1)];
@@ -80,7 +88,7 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
     return "error";
   }
   const chain = values.chain === true;
-  return { hours, min, home, native, chain, selected, scratch: values.scratch ?? scratchRoot() };
+  return { hours, min, home, native, chain, selected, scratch: values.scratch };
 }
 
 /** Writes a progress line to stderr every 25 calls, after a minute without one, and at `total`. */
@@ -137,7 +145,7 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
       },
       env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, LANG: "C.UTF-8" },
       now: `${new Date().toISOString().slice(0, 19)}+00:00`,
-      scratch,
+      scratch: scratch ?? defaultScratchRoot(),
       orch,
       chain,
       progress: progress(calls.length),

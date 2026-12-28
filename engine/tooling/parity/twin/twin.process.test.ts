@@ -363,6 +363,13 @@ void test("without bwrap on PATH the report prints only the refusal and writes n
 void test("repeatable --command filters replayed calls and rejects empty or unknown names", () => {
   const top = mkdtempSync(join(tmpdir(), "ao-twin-cmd-filter-"));
   try {
+    const missing = spawnSync(process.execPath, [TWIN, "--command"], {
+      env: { HOME: top, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    assert.equal(missing.status, 2);
+    assert.match(missing.stderr, /error: --command requires a non-empty command name; action:/u);
+
     const empty = spawnSync(process.execPath, [TWIN, "--command", "   "], {
       env: { HOME: top, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
       encoding: "utf8",
@@ -422,6 +429,22 @@ void test("repeatable --command filters replayed calls and rejects empty or unkn
     assert.match(done.stdout, /^classify:/mu);
     assert.match(done.stdout, /^board:/mu);
     assert.doesNotMatch(done.stdout, /^tick:/mu);
+
+    // Without --scratch, twin creates ao-scratch-<uid> under scratchRoot() for the P6a pruner.
+    const defaultTmp = join(top, "default-tmp");
+    mkdirSync(defaultTmp);
+    const withDefault = spawnSync(process.execPath, [TWIN, "--command", "classify"], {
+      env: {
+        HOME: home,
+        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+        TMPDIR: defaultTmp,
+        AO_TEST_TMPDIR: defaultTmp,
+      },
+      encoding: "utf8",
+      timeout: 100_000,
+    });
+    assert.equal(withDefault.status, 0, withDefault.stderr);
+    assert.deepEqual(readdirSync(defaultTmp), [`ao-scratch-${String(process.getuid?.())}`]);
   } finally {
     rmSync(top, { recursive: true, force: true });
   }

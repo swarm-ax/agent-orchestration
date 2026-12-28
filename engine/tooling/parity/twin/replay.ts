@@ -26,7 +26,15 @@ import { isWriteGuardOutput } from "../write-guard.ts";
 import { bound, bwrapWorks, inBox, REFUSAL } from "./box.ts";
 import type { Binds, Copy, Ran, Real } from "./box.ts";
 import { compareCall, type Difference, type Side } from "./compare.ts";
-import { ensureAgain, removeWorkdir, resync, workdir, type Workdir } from "./copies.ts";
+import {
+  archiveStamps,
+  changedSharedArchives,
+  ensureAgain,
+  removeWorkdir,
+  resync,
+  workdir,
+  type Workdir,
+} from "./copies.ts";
 import { ENGINE_CALL } from "./engine-call.ts";
 import { addIds, found, named, notRead, remember, scanTmp } from "./ids.ts";
 import { same, snapshot, touched, type Tree } from "./tree.ts";
@@ -253,11 +261,29 @@ function secondRun(state: State, onPython: OnPython, argv: readonly string[], co
   return { touched: touched(state.python, after), left };
 }
 
+/** Marks a call diverged when Python mutated a hardlinked archive file in place. */
+function withArchiveDiffs(
+  result: { verdict: Verdict; differences: readonly Difference[] },
+  mutated: readonly string[],
+) {
+  if (mutated.length === 0) return result;
+  const archiveDiffs: Difference[] = mutated.map((path) => ({
+    where: "tree",
+    path,
+    what: "content",
+  }));
+  return { verdict: "diverged" as const, differences: [...result.differences, ...archiveDiffs] };
+}
+
 /** Ensures `work.again` holds pre-call state for Python's second run on the first divergence. */
-function readyAgain(state: State, wrote: number, unchanged: boolean): boolean {
+function readyAgain(state: State, pythonUnchanged: boolean, engineUnchanged: boolean): boolean {
   if (state.againReady) return true;
-  const { work } = state;
-  const source = wrote === 0 ? work.python.root : unchanged ? work.engine.root : undefined;
+  const { options, work } = state;
+  const source = pythonUnchanged
+    ? work.python.root
+    : engineUnchanged && options.chain !== true
+      ? work.engine.root
+      : undefined;
   if (source === undefined) return false;
   ensureAgain(work, source);
   state.tmps.set(work.again.tmp, taken(state, work.again.tmp));
@@ -290,12 +316,14 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   state.takes.set(command, pinned);
   const argv = pinNow(words, pinned, options.now);
   walk(state, [cwd, ...argv], cwd);
+  const beforeArchives = archiveStamps(work);
   const start = Date.now();
   const ran = timed(state, "python", () => onPython(work.python, argv));
   // A box that never started Python (its folder is not in the box) leaves nothing to compare.
   if (!ran.started && ran.exit !== -1) return { command, ...gone, differences: [] };
   const pythonAfter = taken(state, work.python.root, state.python);
   const { output, after: engineAfter, unchanged, handed } = engineSide(state, run, onPython, argv);
+  const mutatedArchives = changedSharedArchives(beforeArchives, archiveStamps(work));
   const wrote = touched(state.python, pythonAfter);
   const theirsTouched = touched(state.engine, engineAfter);
   // An entry not read may hold an id this or a later call shows: none of them is compared.
@@ -306,13 +334,18 @@ function replayCall(state: State, { argv: words, cwd }: Call): Row {
   const at = { root: work.engine.root, before: state.engine, after: engineAfter };
   const theirs = (out: EngineOutput): Side => ({ ...at, ...out, exit: out.exit ?? -1 });
   const compared = (answered: EngineOutput) => compareCall(ours, theirs(answered), window, ids);
-  let result = verdictOf(output, unchanged, compared, handed, blind);
+  let result = withArchiveDiffs(
+    verdictOf(output, unchanged, compared, handed, blind),
+    mutatedArchives,
+  );
   let again: string[] = [];
   // A first run cut tells nothing about what Python repeats, so its divergence stands; nor does a
   // run nothing is compared with.
   const answered = output?.deferred === false && ran.started && blind.length === 0;
   const reran =
-    answered && result.verdict === "diverged" && readyAgain(state, wrote.length, unchanged);
+    answered &&
+    result.verdict === "diverged" &&
+    readyAgain(state, same(state.python, pythonAfter), unchanged);
   if (reran) {
     const second = secondRun(state, onPython, argv, (steady) =>
       compareCall(ours, theirs(output), window, ids, steady, window && { start, end: Date.now() }),
@@ -355,6 +388,8 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       writeFileSync(stub, "import sys\nsys.exit(97)\n");
     }
     const given = [...Object.values(env), options.real.config, options.real.state, work.root];
+    const againReady = options.chain === true;
+    if (againReady) ensureAgain(work);
     const state: State = {
       options,
       real,
@@ -370,12 +405,15 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
       python: new Map(),
       engine: new Map(),
       turns: 0,
-      againReady: false,
+      againReady,
       cut: 0,
     };
     [state.python, state.engine] = [taken(state, work.python.root), taken(state, work.engine.root)];
     // Each TMPDIR as it starts: the native engine's holds a copy of the skill folder.
-    for (const { tmp } of [work.python, work.engine]) state.tmps.set(tmp, taken(state, tmp));
+    const initTmps = againReady
+      ? [work.python, work.engine, work.again]
+      : [work.python, work.engine];
+    for (const { tmp } of initTmps) state.tmps.set(tmp, taken(state, tmp));
     walk(state, given, "/");
     for (const [root, tree] of [[work.python.root, state.python], ...state.tmps] as const)
       state.skipped.push(...addIds(state.ids, root, tree, [...tree.keys()]));
@@ -388,7 +426,10 @@ export function replay(calls: readonly Call[], options: ReplayOptions): Row[] {
     }
     return rows;
   } finally {
-    if (work !== undefined) removeWorkdir(work);
-    slot.release();
+    try {
+      if (work !== undefined) removeWorkdir(work);
+    } finally {
+      slot.release();
+    }
   }
 }
