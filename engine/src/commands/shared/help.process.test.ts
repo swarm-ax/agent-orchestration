@@ -10,6 +10,8 @@ import { runSelect } from "../../commands-routing/entry.ts";
 import { landCheckCmd } from "../landing/node-compositor.ts";
 import { runPlansItem } from "../plans/entry.ts";
 
+const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");
+
 // Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
 // edit to a Python flag or help string fails here until `help.ts` follows it.
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -195,7 +197,7 @@ void test("land-check accepts its command prefix and defers a harness prefix", (
 
 void test("CLI routes land-check help to the native handler", () => {
   for (const flag of ["--help", "-h"]) {
-    const run = spawnSync(process.execPath, [`${root}engine/src/cli.ts`, "land-check", flag], {
+    const run = spawnSync(process.execPath, [testCliEntry(), "land-check", flag], {
       cwd: box,
       env: { HOME: box, PATH: "" },
       encoding: "utf8",

@@ -30,6 +30,8 @@ import {
 } from "./daemon-checkout.ts";
 import { settings } from "./daemon-rpc.ts";
 
+const { testCliEntry } = await import("../tooling/test-cli-entry.ts");
+
 async function launchCopy(t: TestContext, edit = false) {
   const { dir, start, cli } = isolate(t);
   writeFileSync(
@@ -207,7 +209,7 @@ await test("off and kill switch never connect, auto and on fall back directly", 
       durable: false,
     });
     for (const disable of ["1", "0"]) {
-      const result = spawnSync(process.execPath, ["src/cli.ts", "--rpc"], {
+      const result = spawnSync(process.execPath, [testCliEntry(), "--rpc"], {
         env: { ...process.env, AO_NO_DAEMON: disable },
         input,
         encoding: "utf8",

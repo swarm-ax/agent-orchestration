@@ -21,6 +21,8 @@ import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { plainAssets } from "./check-data.ts";
 import { runOpsCommand } from "./entry.ts";
 
+const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");
+
 const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const example = join(root, "skills/agent-orchestration/assets/assets.example.yaml");
@@ -327,7 +329,7 @@ for (const row of [
         env: { HOME: home, PATH: path, _AO_HANDED_OFF: "1" },
       });
       // Without a PATH a clean run cannot have come from the Python bridge.
-      const cli = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {
+      const cli = spawnSync(process.execPath, [testCliEntry(), ...args], {
         ...options,
         env: { HOME: home, PATH: row === undefined ? "" : path },
       });
