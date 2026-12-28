@@ -241,6 +241,7 @@ void test("real item, pause, close and reopen command outputs keep the catalog i
     runPlansPause(["--plan", draft, "--item", itemId, "--reason", "Hold"], plansEnv),
   );
   commitFromCommand(() => runPlansReopen(["close", draft, "--note", "bye"], plansEnv));
+  assert.ok(readFileSync(plan, "utf8").includes("orch:closed"));
   commitFromCommand(() => runPlansReopen(["reopen", draft], plansEnv));
 
   const finalText = readFileSync(plan, "utf8");
