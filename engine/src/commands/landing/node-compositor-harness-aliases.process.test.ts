@@ -194,7 +194,8 @@ for (const [writer, merger] of [
     const offers = ["--available", "first:alpha", "--write-receipt", receipt];
     const written = run(writer, fx.gate.concat(offers));
     assert.equal(written.exitCode, 0, written.stdout);
-    const merged = run(merger, fx.gate.concat("--receipt", receipt, "--operation", "merge"));
+    const use = ["--available", "first:alpha", "--receipt", receipt, "--operation", "merge"];
+    const merged = run(merger, fx.gate.concat(use));
     assert.equal(merged.exitCode, 0, merged.stdout);
   });
 }
