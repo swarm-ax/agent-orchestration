@@ -4,7 +4,7 @@ import { runKey } from "../review/resolutions.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import { reviewRow } from "../review/row-types.ts";
 import { pyEquals } from "../review/values.ts";
-import { aliasRepo, parseForgeItem, type LandingPolicy } from "./entry.ts";
+import { aliasRepo, type LandingPolicy } from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { entryRole, ledgerRefKey } from "./governance.ts";
 import { observeClaim } from "./ref-shadow.ts";
@@ -13,9 +13,10 @@ export { ledgerRefKey };
 
 const TELEMETRY = "skill:agent-orchestration";
 
-function matches(p: LandingPolicy, ref: unknown, project: boolean) {
-  const key = (value: unknown) => (project ? ledgerRefKey(value) : value);
-  return key(ref) === key(p.ref) || Boolean(p.legacyItem && key(ref) === key(p.legacyItem.ref));
+// Python projects both refs with `_ledger_ref_key`, with or without `--target`.
+function matches(p: LandingPolicy, ref: unknown) {
+  const key = ledgerRefKey(ref);
+  return key === ledgerRefKey(p.ref) || (!!p.legacyItem && key === ledgerRefKey(p.legacyItem.ref));
 }
 
 export function receiptFor(
@@ -34,7 +35,7 @@ export function receiptFor(
         raw.get("base") !== base ||
         raw.get("head") !== head ||
         aliasRepo(raw.get("repo"), p.aliases) !== p.repo ||
-        !matches(p, raw.get("ref"), parseForgeItem(p.ref) !== undefined)
+        !matches(p, raw.get("ref"))
       )
         continue;
       // _unique_scope_receipt ignores identity metadata only for equality. The
@@ -98,7 +99,7 @@ export function scopeRows(
       r.get("component") === TELEMETRY ||
       !selections.has(r.get("event")) ||
       aliasRepo(r.get("repo"), p.aliases) !== p.repo ||
-      (cap ? capRefKey(r.get("ref")) !== capRefKey(p.ref) : !matches(p, r.get("ref"), true))
+      (cap ? capRefKey(r.get("ref")) !== capRefKey(p.ref) : !matches(p, r.get("ref")))
     )
       continue;
     const row: LandingPolicy["approvalAssets"] = new Map();

@@ -202,3 +202,19 @@ export function neverForeign(authorities: readonly string[]): void {
     });
   }
 }
+
+// The subject's own rows (#617 C1-B5b): `select` and its receipts store the flattened ref.
+export const FLAT = "github.com-org-demo#17";
+// Strata 05 (plain) and 17 (`--operation merge`) of the C1 measurement.
+export const MERGE = ["--operation", "merge"];
+export const identity = (path = "org/demo", item = "17", extra: Row = {}): Row => ({
+  version: 1,
+  kind: "pr",
+  authority: "github.com",
+  repo_path: path,
+  item_id: item,
+  proof: { fetch: "github.com/" + path },
+  ...extra,
+});
+export const own = (event: string, ref_identity: unknown = identity(), extra: Row = {}): Row =>
+  other(FLAT, "demo", { event, ref_identity, ...extra });
