@@ -19,6 +19,18 @@ const legacy = (event: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
+const otherHold = {
+  "dispatch-check:r/#99": {
+    gate: "dispatch-check",
+    ref: "r/#99",
+    reason: "settings-mismatch",
+    inputs: null,
+    grants: {},
+    retry_after: null,
+    followups: [],
+  },
+};
+
 const cases: Case[] = [
   {
     name: "legacy local work and review history",
@@ -51,11 +63,16 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "legacy local work with a gate index defers before writing",
+    name: "legacy local work with an empty gate index clears it",
     args,
     ledger: lines(selected, legacy("select")),
     files: { "ledger.jsonl.gates.json": "{}" },
-    defers: true,
+  },
+  {
+    name: "legacy local work preserves an unrelated pending gate",
+    args,
+    ledger: lines(selected, legacy("select")),
+    files: { "ledger.jsonl.gates.json": JSON.stringify(otherHold) },
   },
 ];
 

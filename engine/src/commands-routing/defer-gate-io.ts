@@ -17,6 +17,9 @@ import {
 } from "./defer-gate-ports.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
+export { precheckStrictGateIndex } from "../commands/ledger/gate-state.ts";
+export { gatePorts, parseGateStamp, recordGate, GATE_RECORD_WARNING } from "./defer-gate-ports.ts";
+
 export function gateRepo(assets: YamlMap | null, env: RoutingEnv): string {
   const aliases = repoAliases(assets ?? new Map());
   return (

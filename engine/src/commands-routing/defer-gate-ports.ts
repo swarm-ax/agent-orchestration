@@ -38,15 +38,27 @@ export function deferGatePorts(
   env: RoutingEnv,
   notes: string[],
 ): GatePorts {
+  return gatePorts(ledger, assets, env.cwd, env.env, notes);
+}
+
+export function gatePorts(
+  ledger: string,
+  assets: { map: YamlMap; text: string },
+  cwd: string,
+  vars: RoutingEnv["env"],
+  notes: string[],
+  beforeLock?: () => void,
+): GatePorts {
   return {
-    files: nodeStateFiles(env.cwd),
-    locks: nodeLocks({ sleep }),
+    files: nodeStateFiles(cwd),
+    locks: nodeLocks({ sleep }, beforeLock),
     ledger,
     print: (line) => notes.push(line),
     clock: { monotonic: () => performance.now() / 1000, sleep },
     append: (row, comp) => {
       try {
-        const held = writer(ledger, assets, env)(row, () => undefined, undefined, comp);
+        const write = reviewWriter(ledger, assets, { env: vars, skillVersion: installedVersion() });
+        const held = write(row, () => undefined, undefined, comp);
         if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
       } catch (error) {
         if (error instanceof AppendFailed) throw error;

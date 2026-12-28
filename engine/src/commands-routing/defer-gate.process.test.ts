@@ -265,6 +265,12 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     home: { "ledger.jsonl.gates.json": '{"bad":{"not":"valid"}}\n' },
     exit: 5,
   },
+  ...["{", "[]"].map((index) => ({
+    name: `malformed gate index ${index} is repaired with Python parity`,
+    args: ["--ref", "PR-53", ...WORKER, "--available", PAIR_CLAUDE],
+    home: { "ledger.jsonl.gates.json": index },
+    exit: 5,
+  })),
   {
     name: "implementer with prior complete row in ledger matches Python",
     args: ["--ref", "PR-76", ...WORKER, "--available", KNOWN],

@@ -39,6 +39,7 @@ export type GatePorts = {
   clock: SleepClock;
   ledger: string;
   plainIndex?: boolean;
+  checkIndex?: (index: PyObject) => void;
   append: Append;
   print: (line: string) => void;
 };
@@ -55,8 +56,8 @@ function readPlainIndex(index: string): Buffer {
   }
 }
 
-/** `json.load` of the index: `{}` when missing, `null` when it is not UTF-8 JSON. */
-function load(index: string, plain: boolean): PyJson {
+/** Missing indexes return undefined. Invalid UTF-8 or JSON returns null. */
+function load(index: string, plain: boolean): PyJson | undefined {
   let bytes: Buffer;
   try {
     if (plain) bytes = readPlainIndex(index);
@@ -66,7 +67,7 @@ function load(index: string, plain: boolean): PyJson {
       bytes = readFileSync(index);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
   try {
@@ -94,7 +95,24 @@ function checkRetryDates(loaded: PyJson): void {
 
 /** Admit plain indexes using the same reader as the locked write. */
 export function checkPlainGateIndex(index: string): void {
-  checkRetryDates(load(index, true));
+  checkRetryDates(load(index, true) ?? null);
+}
+
+function strictIndex(loaded: PyJson): PyObject {
+  if (!isDict(loaded)) deferNow("gate index is not a readable UTF-8 JSON object");
+  loaded.forEach((entry, key) => {
+    if (!validEntry(key, entry)) deferNow("gate index needs Python");
+  });
+  checkRetryDates(loaded);
+  return loaded;
+}
+
+/** Uses the locked writer's validation, with no lock or mutation. */
+export function precheckStrictGateIndex(index: string, check: (state: PyObject) => void): boolean {
+  const loaded = load(index, true);
+  if (loaded === undefined) return false;
+  check(strictIndex(loaded));
+  return true;
 }
 
 /** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; here it is a `PyTimeoutError`, the same note. */
@@ -123,14 +141,17 @@ function withState(
   else if (commit === undefined && !files.exists(index)) return work(null);
   const deadline = ports.clock.monotonic() + LOCK_WAIT_SECONDS;
   boundedLock(ports.locks, ports.clock, gatesLockPath(index), deadline, () => {
-    const loaded = load(index, ports.plainIndex === true);
-    if (ports.plainIndex === true) checkRetryDates(loaded);
+    const loaded = load(index, ports.plainIndex === true || ports.checkIndex !== undefined);
+    const entries = loaded === undefined ? new Map<string, PyJson>() : loaded;
+    if (ports.checkIndex !== undefined) ports.checkIndex(strictIndex(entries));
+    else if (ports.plainIndex === true) checkRetryDates(entries);
     const state = new Map<string, PyJson>();
-    if (isDict(loaded))
-      for (const [key, entry] of Array.from(loaded))
+    if (isDict(entries))
+      entries.forEach((entry, key) => {
         if (validEntry(key, entry)) state.set(key, entry);
+      });
     if (commit !== undefined && !commit()) return false;
-    if (!isDict(loaded) || state.size !== loaded.size)
+    if (!isDict(entries) || state.size !== entries.size)
       ports.print("note: invalid gate index entries ignored");
     work(state);
     if (state.size === 0) {
@@ -139,7 +160,7 @@ function withState(
       } catch (error) {
         if (!(error instanceof PyFileNotFoundError)) throw error;
       }
-    } else if (!sameItem(state, loaded)) files.atomicText(index, `${compact(state)}\n`);
+    } else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
     return true;
   });
 }

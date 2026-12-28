@@ -1,16 +1,14 @@
+import { precheckStrictGateIndex } from "../commands-routing/defer-gate-io.ts";
 // The holds of a reviewer dispatch: a pending `dispatch-check`, and the review cap of `dispatch_hold`
 // (orch_review_cap.py) with the `max_rounds` and `round_counting` of `_review_options`.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-
-import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
+import type { PyObject } from "../commands/landing/forge/py-json.ts";
+import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
 import { ordinaryBudget } from "../commands/review/outcome.ts";
 import { reviewRows, type RoundsInput } from "../commands/review/review-rows.ts";
 import { readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField, parseField } from "../commands/selection/policy-fields.ts";
 import { loadPolicy, preference, type PolicyRead, type YamlMap } from "../core/entry.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
-import type { Subject } from "./verdict-subject.ts";
 
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
@@ -89,20 +87,12 @@ export function requireUnderCap(
   if (capped(rounds, subject, options)) deferNow("the pull request is at its review cap");
 }
 
-export function hasGateIndex(ledger: string): boolean {
-  return existsSync(`${ledger}.gates.json`);
+/** Matching holds need the legacy dispatch gate input fingerprint to resolve. */
+export function requireNoHold(held: PyObject, repo: string, ref: string): void {
+  const key = `dispatch-check:${gateRepoLabel(repo)}/${gateLabel(ref)}`;
+  if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
 }
 
-/** A `dispatch-check` hold this pass would resolve, or an index Python would report, is Python's. */
-export function requireNoHold(ledger: string, subject: Pick<Subject, "repo" | "ref">): void {
-  const index = `${realpathSync.native(ledger)}.gates.json`;
-  if (!existsSync(index)) return;
-  const held: unknown = pyJsonLoads(readFileSync(index, "utf8"));
-  if (
-    !(held instanceof Map) ||
-    [...held].some(([key, entry]) => !validEntry(String(key), entry as PyJson))
-  )
-    return deferNow("gate index needs Python");
-  const key = `dispatch-check:${gateRepoLabel(subject.repo)}/${gateLabel(subject.ref)}`;
-  if (held.has(key)) deferNow("a held dispatch-check awaits resolution");
+export function precheckDispatchGate(real: string, repo: string, ref: string): boolean {
+  return precheckStrictGateIndex(`${real}.gates.json`, (index) => requireNoHold(index, repo, ref));
 }

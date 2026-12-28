@@ -1,10 +1,11 @@
-import { Buffer } from "node:buffer";
+import { existsSync } from "node:fs";
 
 import { deferOnUnsafeSidecars, nodeLocks } from "../commands/landing/forge/node-locks.ts";
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
-import { pySplit, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { gatesLockPath, pySplit, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
+import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow } from "./result.ts";
@@ -20,13 +21,15 @@ function retroLockPath(real: string): string {
   return lock;
 }
 
-/** Both locks a verdict write takes, checked before either file is created. */
-export function deferOnUnsafeLocks(real: string, isImp: boolean): void {
+/** Check sidecars before any lock file is created. */
+function deferOnUnsafeLocks(real: string, isImp: boolean): void {
   deferOnUnsafeSidecars(reviewsLockPath(real));
   if (isImp) deferOnUnsafeSidecars(retroLockPath(real));
+  const index = `${real}.gates.json`;
+  if (existsSync(index)) deferOnUnsafeSidecars(gatesLockPath(index));
 }
 
-export function underRetroLock<T>(real: string, work: () => T): T {
+function underRetroLock<T>(real: string, work: () => T): T {
   return nodeLocks({ sleep }).lock(retroLockPath(real), work);
 }
 
@@ -78,5 +81,14 @@ export function buildDispatchInvalidates(
     targetRunIds: [...runs],
     repoTransfers: preference(assets, "review.repo_transfers"),
     legacyItemRefs: preference(assets, "review.legacy_item_refs"),
+  });
+}
+
+export function withDispatchLocks(real: string, isImp: boolean, body: () => void): void {
+  deferOnUnsafeLocks(real, isImp);
+  underReviewsLock(real, undefined, () => {
+    if (isImp) underRetroLock(real, () => (body(), true));
+    else body();
+    return true;
   });
 }
