@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -19,7 +21,43 @@ const args = (over: Record<string, string | null> = {}) => [
   "--final-review",
 ];
 const cap = { event: "review-cap", repo: "r", ref, decision: "final-review" };
+const observed = args({
+  "--harness": "codex",
+  "--provider": null,
+  "--model": null,
+  "--effort": null,
+  "--service-tier": null,
+  "--observed": "observed.json",
+});
 const cases: Case[] = [
+  {
+    name: "range refusal precedes checking a different observed turn",
+    ledger: lines(imp()),
+    args: observed,
+    prepare({ work }) {
+      writeFileSync(join(work, "observed.json"), JSON.stringify({ run: "another-turn" }));
+    },
+  },
+  {
+    name: "range refusal precedes opening a missing observation",
+    ledger: lines(imp()),
+    args: observed,
+  },
+  {
+    name: "matching reviewer receipt defers a conflicting observation",
+    ledger: lines(receipt({ base, head }), {
+      ...cap,
+      base,
+      head,
+      ts: "2026-03-02T10:00:00+00:00",
+    }),
+    args: observed,
+    defers: true,
+    refused: true,
+    prepare({ work }) {
+      writeFileSync(join(work, "observed.json"), JSON.stringify({ run: "another-turn" }));
+    },
+  },
   {
     name: "unavailable range on a rangeless implementer receipt",
     ledger: lines(imp()),
