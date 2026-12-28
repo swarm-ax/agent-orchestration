@@ -1148,7 +1148,7 @@
   },
   {
     "args": ["tick", "--managed", "harvest.threads.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1894,7 +1894,7 @@
   },
   {
     "args": ["tick", "harvest.threads.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "handled",
     "stage": 3
   },
   {
