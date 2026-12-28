@@ -1,4 +1,4 @@
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { aliasRepo, type Aliases, repoAliases } from "../commands/landing/identity.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
@@ -13,6 +13,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
+export { aliasRepo };
 export { sameIdentity, parseGithubRemote };
 export { CONTROLS, hasParentLink } from "../host/other-identity.ts";
 export { unverified } from "../commands/ledger/attempt.ts";
@@ -38,6 +39,7 @@ export type Subject = {
   trackedImplementer?: true;
   ref: string;
   repo: string;
+  aliases?: Aliases;
   /** Whether a row's label could name the item. */
   names: (label: string) => boolean;
   /** The `ref_identity` a fetch remote proves for the ref. */
@@ -101,7 +103,16 @@ export function subjectOf(
     classifyOwnRow(row, { repo, ref, path, number });
   const unverifiedReceipt = (row: Record<string, unknown>): boolean =>
     isPlainUnverifiedReceipt(row, { repo, ref, number });
-  return { ref, repo, names: numbered(number), identity, elsewhere, sameRow, unverifiedReceipt };
+  return {
+    ref,
+    repo,
+    aliases,
+    names: numbered(number),
+    identity,
+    elsewhere,
+    sameRow,
+    unverifiedReceipt,
+  };
 }
 
 export function localSubjectOf(
@@ -119,5 +130,5 @@ export function localSubjectOf(
   const folded = ref.toLowerCase();
   const names = (label: string): boolean =>
     label.toLowerCase().includes(folded) || cleanRef(label)?.toLowerCase() === folded;
-  return { ref, repo, names, identity, elsewhere: () => undefined };
+  return { ref, repo, aliases, names, identity, elsewhere: () => undefined };
 }

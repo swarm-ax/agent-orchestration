@@ -68,13 +68,13 @@ export function itemOf(
     let remotes: ReadonlySet<string> | undefined;
     const selectRemotes = () => (remotes ??= checkoutRemotes(where));
     const elsewhere = otherItems({ repo, number, alias, where, evidence, selectRemotes });
-    return { ref, repo, number, identity, elsewhere, names: numbered(number) };
+    return { ref, repo, aliases, number, identity, elsewhere, names: numbered(number) };
   }
   const label = ref.toLowerCase();
   // Another repository's row under the same label could be this item's.
   const elsewhere = (): undefined => undefined;
   const names = (held: string): boolean => held.toLowerCase().includes(label);
-  return { ref, repo, number, identity, elsewhere, names };
+  return { ref, repo, aliases, number, identity, elsewhere, names };
 }
 
 const PLAN_MOVES = "a local plan may move its rounds here";
