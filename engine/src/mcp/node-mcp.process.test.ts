@@ -387,6 +387,31 @@ void test("damaged worker reply, bad defer framing, and timeout are terminal wit
   assert.equal(existsSync(pyLog), false);
 });
 
+void test("late Python reply after valid defer is rejected past the shared deadline", async () => {
+  const pyMarker = join(home, "late-py");
+  writeFileSync(
+    join(home, "python3"),
+    `#!/bin/sh\necho py >> ${JSON.stringify(pyMarker)}\nprintf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"status":0,"stdout":"late\\n","stderr":""}}'\n`,
+    { mode: 0o700 },
+  );
+  const realNow = performance.now.bind(performance);
+  performance.now = () => (existsSync(pyMarker) ? 1500 : 0);
+  try {
+    await assert.rejects(
+      transportSend(1000, { ...options.env, AO_ENGINE: "ts" })({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "query",
+        params: { command: "board", argv: ["--json"] },
+      }),
+      { message: "timeout" },
+    );
+  } finally {
+    performance.now = realNow;
+  }
+  assert.equal(existsSync(pyMarker), true);
+});
+
 void test("enabled daemon keeps query and keyed mutation routing while unkeyed mutate uses TS", () => {
   writeFileSync(assets, "preferences:\n  daemon:\n    mode: on\n");
   const plan = join(state, "plans", "harvest.md");
