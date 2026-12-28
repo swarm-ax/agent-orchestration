@@ -261,6 +261,78 @@ await test(
   },
 );
 
+await test(
+  "options.root inside AO_SCRATCH_MANAGED_DIR enforces rule 9 for missing, dead, and live owners",
+  limit,
+  (t) => {
+    const outer = mkdtempSync(join(diskTempBase(), "ao-root-rule9-"));
+    t.after(() => rmSync(outer, { recursive: true, force: true }));
+    const runWithRoot = (managed: string, nested: string) =>
+      spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import { withScratchDir } from ${JSON.stringify(modulePath)};
+           const names = ["TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR", "AO_SCRATCH_MANAGED_DIR"];
+           const inside = await withScratchDir("r-", 0, (path) => ({
+             path,
+             env: Object.fromEntries(names.map((k) => [k, process.env[k] ?? null])),
+           }), { root: ${JSON.stringify(nested)} });
+           console.log(JSON.stringify(inside));`,
+        ],
+        {
+          env: { PATH: process.env.PATH, [MARKER_NAME]: managed },
+          encoding: "utf8",
+        },
+      );
+
+    const missing = join(outer, "missing");
+    const missingNested = join(missing, "nested");
+    const missingRes = runWithRoot(missing, missingNested);
+    assert.notEqual(missingRes.status, 0);
+    assert.ok(
+      missingRes.stderr.includes(
+        `error: ${missing} has no live owner; action: unset ${MARKER_NAME}, AO_TEST_TMPDIR, TMPDIR, TMP and TEMP, then run again`,
+      ),
+      missingRes.stderr,
+    );
+    assert.equal(existsSync(missing), false);
+
+    const noLock = join(outer, "no-lock");
+    mkdirSync(noLock);
+    const noLockRes = runWithRoot(noLock, join(noLock, "nested"));
+    assert.notEqual(noLockRes.status, 0);
+    assert.ok(noLockRes.stderr.includes(`error: ${noLock} has no live owner`), noLockRes.stderr);
+    assert.equal(existsSync(join(noLock, "nested")), false);
+
+    const dead = join(outer, "dead");
+    mkdirSync(dead);
+    writeFileSync(join(dead, OWNER_LOCK), "");
+    const deadRes = runWithRoot(dead, join(dead, "nested"));
+    assert.notEqual(deadRes.status, 0);
+    assert.ok(deadRes.stderr.includes(`error: ${dead} has no live owner`), deadRes.stderr);
+    assert.equal(existsSync(join(dead, "nested")), false);
+
+    const live = join(outer, "live");
+    mkdirSync(live);
+    const liveLock = tryLock(join(live, OWNER_LOCK));
+    assert.ok(liveLock !== undefined);
+    t.after(() => liveLock.close());
+    const liveNested = join(live, "nested");
+    const liveRes = runWithRoot(live, liveNested);
+    assert.equal(liveRes.status, 0, liveRes.stderr);
+    const parsed = JSON.parse(liveRes.stdout.trim()) as {
+      path: string;
+      env: Record<string, string | null>;
+    };
+    assert.equal(dirname(parsed.path), liveNested);
+    for (const key of FOUR_VARS) assert.equal(parsed.env[key], parsed.path);
+    assert.equal(parsed.env[MARKER_NAME], live);
+    assert.equal(existsSync(parsed.path), false);
+  },
+);
+
 for (const mode of ["normal", "sigkill"] as const) {
   await test(
     `rule 9: late children stop during ${mode} deletion and leave no recreated folder`,
@@ -268,18 +340,33 @@ for (const mode of ["normal", "sigkill"] as const) {
     async (t) => {
       const root = mkdtempSync(join(diskTempBase(), "ao-late-"));
       t.after(() => rmSync(root, { recursive: true, force: true }));
-      const ownerScript = `
-        import { mkdirSync, writeFileSync } from "node:fs";
-        import { withScratchDir } from ${JSON.stringify(modulePath)};
-        await withScratchDir("own-", 0, async (path) => {
-          for (let d = 0; d < 120; d++) {
-            mkdirSync(path + "/d" + d);
-            for (let i = 0; i < 40; i++) writeFileSync(path + "/d" + d + "/f" + i, "");
-          }
-          console.log(path);
-          await new Promise((done) => process.stdin.once("data", done));
-        });
-      `;
+      const ownerScript =
+        mode === "normal"
+          ? `
+            import childProcess from "node:child_process";
+            import { readFileSync } from "node:fs";
+            import { syncBuiltinESMExports } from "node:module";
+            const orig = childProcess.spawnSync;
+            childProcess.spawnSync = (...args) => {
+              if (args[0] === "/bin/sh" && Array.isArray(args[1]) && String(args[1][1] ?? "").includes("rm -rf")) {
+                console.log("DELETING");
+                readFileSync(0);
+              }
+              return orig(...args);
+            };
+            syncBuiltinESMExports();
+            const { withScratchDir } = await import(${JSON.stringify(modulePath)});
+            await withScratchDir("own-", 0, (path) => {
+              console.log("OPENED " + path);
+            });
+          `
+          : `
+            import { withScratchDir } from ${JSON.stringify(modulePath)};
+            await withScratchDir("own-", 0, async (path) => {
+              console.log("OPENED " + path);
+              await new Promise((done) => process.stdin.once("data", done));
+            });
+          `;
       const lateScript = `
         import { writeFileSync } from "node:fs";
         import { withScratchDir } from ${JSON.stringify(modulePath)};
@@ -295,8 +382,18 @@ for (const mode of ["normal", "sigkill"] as const) {
       });
       t.after(() => owner.kill("SIGKILL"));
       const ownerExited = once(owner, "exit");
-      const [chunk] = (await once(owner.stdout, "data")) as [Buffer];
-      const managed = chunk.toString().trim();
+      let ownerStdout = "";
+      owner.stdout.on("data", (b: Buffer) => {
+        ownerStdout += b.toString();
+      });
+      const waitForLine = async (prefix: string) => {
+        for (;;) {
+          const line = ownerStdout.split("\n").find((l) => l.startsWith(prefix));
+          if (line !== undefined) return line;
+          await once(owner.stdout, "data");
+        }
+      };
+      const managed = (await waitForLine("OPENED ")).slice("OPENED ".length).trim();
       const lateEnv: NodeJS.ProcessEnv = {
         PATH: process.env.PATH,
         TMPDIR: managed,
@@ -305,42 +402,46 @@ for (const mode of ["normal", "sigkill"] as const) {
         AO_TEST_TMPDIR: managed,
         [MARKER_NAME]: managed,
       };
+      let pausedWatcher: number | undefined;
       if (mode === "normal") {
-        owner.stdin.end("go\n");
+        await waitForLine("DELETING");
       } else {
+        const pgrep = spawnSync("pgrep", ["-P", String(owner.pid), "-f", "read -r line"], {
+          encoding: "utf8",
+        });
+        const pid = Number(pgrep.stdout.trim().split("\n")[0]);
+        assert.ok(Number.isInteger(pid) && pid > 0, pgrep.stderr);
+        pausedWatcher = pid;
+        t.after(() => {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            return;
+          }
+        });
+        process.kill(pid, "SIGSTOP");
         assert.equal(signalGroup(Number(owner.pid), "SIGKILL"), true);
         await ownerExited;
       }
-      const lateRuns = Array.from({ length: 6 }, () =>
-        spawn(process.execPath, ["--input-type=module", "-e", lateScript], {
+      assert.equal(existsSync(join(managed, OWNER_LOCK)), true);
+      const expectedError = `error: ${managed} has no live owner; action: unset ${MARKER_NAME}, AO_TEST_TMPDIR, TMPDIR, TMP and TEMP, then run again`;
+      for (let i = 0; i < 6; i++) {
+        const run = spawnSync(process.execPath, ["--input-type=module", "-e", lateScript], {
           env: lateEnv,
-          stdio: ["ignore", "pipe", "pipe"],
-        }),
-      );
-      const outputs = await Promise.all(
-        lateRuns.map(async (child) => {
-          let out = "";
-          let err = "";
-          child.stdout.on("data", (b: Buffer) => {
-            out += b.toString();
-          });
-          child.stderr.on("data", (b: Buffer) => {
-            err += b.toString();
-          });
-          const [code] = (await once(child, "exit")) as [number | null];
-          return { code, out, err };
-        }),
-      );
-      if (mode === "normal") await ownerExited;
-      while (existsSync(managed)) await delay(20);
-      for (const run of outputs) {
-        if (run.out.includes("REUSED")) {
-          assert.equal(mode, "normal", "SIGKILL must never allow a late child to reuse");
-        } else {
-          assert.notEqual(run.code, 0);
-          assert.ok(run.err.includes("has no live owner"), run.err);
-        }
+          encoding: "utf8",
+        });
+        assert.equal(run.stdout.includes("REUSED"), false, run.stdout);
+        assert.notEqual(run.status, 0, run.stdout);
+        assert.ok(run.stderr.includes(expectedError), run.stderr);
       }
+      if (mode === "normal") {
+        owner.stdin.end();
+        const [code] = (await ownerExited) as [number | null];
+        assert.equal(code, 0);
+      } else if (pausedWatcher !== undefined) {
+        process.kill(pausedWatcher, "SIGCONT");
+      }
+      while (existsSync(managed)) await delay(20);
       const remaining = readdirSync(join(root, userFolder)).filter(
         (name) => !name.startsWith(".prune.lock"),
       );
@@ -356,7 +457,7 @@ for (const mode of ["normal", "sigkill"] as const) {
         ],
         { env: lateEnv, encoding: "utf8" },
       );
-      assert.ok(syncLate.includes("has no live owner"), syncLate);
+      assert.ok(syncLate.includes(expectedError), syncLate);
       assert.equal(existsSync(managed), false);
     },
   );

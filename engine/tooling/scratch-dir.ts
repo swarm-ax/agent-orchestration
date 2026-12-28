@@ -239,22 +239,21 @@ async function openScratchDir(
   estimatedBytes: number,
   fixedRoot?: string,
 ): Promise<{ path: string; owned: boolean; close(): Promise<void> }> {
-  if (fixedRoot === undefined) {
-    const inherited = resolve(scratchRoot());
-    const managed = process.env[MANAGED_ENV] ?? "";
-    const managedDir = managed === "" ? "" : resolve(managed);
-    const managedPrefix = managedDir === "/" ? "/" : `${managedDir}/`;
-    if (managedDir !== "" && (inherited === managedDir || inherited.startsWith(managedPrefix))) {
-      if (!hasLiveOwner(managedDir))
-        throw new Error(
-          `error: ${managedDir} has no live owner; action: unset ${MANAGED_ENV}, AO_TEST_TMPDIR, TMPDIR, TMP and TEMP, then run again`,
-        );
-      mkdirSync(inherited, { recursive: true });
-      const path = resolve(mkdtempSync(join(inherited, prefix)));
-      return { path, owned: false, close: () => Promise.resolve(remove(path)) };
-    }
+  const hasFixedRoot = fixedRoot !== undefined && fixedRoot !== "";
+  const chosen = hasFixedRoot ? resolve(fixedRoot) : resolve(scratchRoot());
+  const managed = process.env[MANAGED_ENV] ?? "";
+  const managedDir = managed === "" ? "" : resolve(managed);
+  const managedPrefix = managedDir === "/" ? "/" : `${managedDir}/`;
+  if (managedDir !== "" && (chosen === managedDir || chosen.startsWith(managedPrefix))) {
+    if (!hasLiveOwner(managedDir))
+      throw new Error(
+        `error: ${managedDir} has no live owner; action: unset ${MANAGED_ENV}, AO_TEST_TMPDIR, TMPDIR, TMP and TEMP, then run again`,
+      );
+    mkdirSync(chosen, { recursive: true });
+    const path = resolve(mkdtempSync(join(chosen, prefix)));
+    return { path, owned: false, close: () => Promise.resolve(remove(path)) };
   }
-  const root = fixedRoot === undefined ? rootFor(estimatedBytes) : resolve(fixedRoot);
+  const root = hasFixedRoot ? chosen : rootFor(estimatedBytes);
   const folder = createUserFolder(root);
   pruneScratch(pruneRoots(root));
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
