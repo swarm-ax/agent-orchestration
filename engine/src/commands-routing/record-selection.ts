@@ -45,7 +45,13 @@ function write(
   const repo = named(call.repo ?? "");
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
-  const stamp = { now, repo, identity, shadowed: pick.shadowed === true };
+  const stamp = {
+    now,
+    repo,
+    identity,
+    shadowed: pick.shadowed === true,
+    scopeShadowed: call.range?.scopeShadowed === true,
+  };
   const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
   const row =
     runId === undefined

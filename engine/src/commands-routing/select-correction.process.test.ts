@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   mkdirSync,
@@ -15,7 +15,6 @@ import {
   fixture,
   jsonLine,
   provenRound,
-  pythonSelect,
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
@@ -26,6 +25,17 @@ import { runSelect } from "./entry.ts";
 const ref = "github.com/acme/orchard#7";
 const offers = "claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
 const correction = '- Review-options: {"post_cap_fix_review":"once"}\n';
+function pythonSelect(b: Box, args: string[]) {
+  const script = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
+  const result = spawnSync("python3", ["-I", script, "select", ...args], {
+    cwd: b.work,
+    env: { ...b.env.env, _AO_HANDED_OFF: "1" },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
 const scoped =
   '- High risk: src/**\n- Review-options: {"post_cap_fix_review":"once","by_harness":{"t3":{"cross_family_high_risk":true}}}\n';
 const SCOPE_EVENTS = [
@@ -59,6 +69,7 @@ type Example = {
   rounds?: "complete" | "fix" | "other" | "bad-target" | "empty";
   snapshot?: "prior" | "broken" | "current" | "invalid";
   snapshotExtra?: Record<string, unknown>;
+  rows?: Record<string, unknown>[];
 };
 
 function checkout(b: Box, spec: Example) {
@@ -129,7 +140,12 @@ function initialLedger(spec: Example, base: string, head: string, fork: string) 
     )
     .join("");
   const foreign = (spec.foreign ?? []).map(foreignLine).join("");
-  return foreign + rounds + (spec.final === "open" ? jsonLine(cap) : "");
+  return (
+    foreign +
+    (spec.rows ?? []).map(jsonLine).join("") +
+    rounds +
+    (spec.final === "open" ? jsonLine(cap) : "")
+  );
 }
 
 function argumentsFor(spec: Example, base: string, head: string): string[] {
@@ -183,33 +199,41 @@ function expectedMarks(foreign: readonly ForeignEvent[]) {
 
 function checkToctou(b: Box, args: string[], start: string) {
   const added = foreignLine("implementation");
+  writeFileSync(b.ledger, start + added);
+  const p = pythonSelect(b, args);
+  assert.equal(p.status, 0, p.stdout + p.stderr);
+  const expected = taken(b, start + added, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
+  writeFileSync(b.ledger, start);
+  clearLocks(b.ledger);
   let reloads = 0;
   let locks = 0;
   b.env.selectHooks = {
     beforeLock: (attempt) => {
-      assert.equal(attempt, 0, "retry must defer before lock admission");
       locks += 1;
-      appendFileSync(b.ledger, added);
+      if (attempt === 0) appendFileSync(b.ledger, added);
     },
     onReload: () => {
       reloads += 1;
     },
   };
   const result = runSelect(args, b.env);
-  assert.deepEqual(result, { kind: "defer", reason: "final review correction policy" });
-  assert.equal(locks, 1);
+  assert.equal(result.kind, "handled");
+  assert.equal(locks, 2);
   assert.equal(reloads, 1);
-  assert.equal(readFileSync(b.ledger, "utf8"), start + added);
-  assert.equal(writeGuard(["select", ...args]), undefined);
-
-  const p = pythonSelect(b, args);
-  assert.equal(p.status, 0, p.stdout + p.stderr);
-  const expected = taken(b, start + added, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
+  const actual = taken(b, start + added, {
+    exit: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  });
   const scopeMarks = expectedMarks(["implementation"]);
-  assert.deepEqual(
-    expected.rows.map((row) => (row as Record<string, unknown>)["ref_shadow"]),
-    [scopeMarks, scopeMarks],
-  );
+  for (const answer of [expected, actual]) {
+    assert.deepEqual(
+      answer.rows.map((row) => (row as Record<string, unknown>)["ref_shadow"]),
+      [scopeMarks, scopeMarks],
+    );
+    for (const row of answer.rows as Record<string, unknown>[]) row["cycle"] = "generated";
+  }
+  assert.deepEqual(actual, expected);
 }
 
 function checkAnswer(b: Box, spec: Example, args: string[], head: string, start: string) {
@@ -273,18 +297,16 @@ function exercise(b: Box, spec: Example) {
 
 const foreignCases: Example[] = [
   ...SCOPE_EVENTS.map((event): Example => ({
-    name: "standalone foreign " + event + " defers before lock",
+    name: "standalone foreign " + event + " matches Python",
     foreign: [event],
     rounds: "fix",
     final: "absent",
-    reason: "final review correction policy",
   })),
   ...SCOPE_EVENTS.map((event): Example => ({
-    name: "foreign review-cap + " + event + " defers before lock",
+    name: "foreign review-cap + " + event + " matches Python",
     foreign: ["review-cap", event],
     rounds: "fix",
     final: "absent",
-    reason: "final review correction policy",
   })),
   {
     name: "foreign review-cap only fast path matches Python",
@@ -293,7 +315,7 @@ const foreignCases: Example[] = [
     final: "absent",
   },
   {
-    name: "TOCTOU foreign implementation beforeLock defers on retry",
+    name: "TOCTOU foreign implementation beforeLock matches Python on retry",
     rounds: "fix",
     final: "absent",
     race: "toctou-implementation",
@@ -301,6 +323,28 @@ const foreignCases: Example[] = [
 ];
 
 const reservationCases: Example[] = [
+  {
+    name: "ambiguous same repository scope row defers",
+    rows: [{ event: "implementation", repo: "orchard", ref: "#7" }],
+    rounds: "fix",
+    final: "absent",
+    exit: 3,
+    reason: "other rows name the pull request",
+  },
+  ...[null, "cap", [null], { reader: "scope" }].map((ref_shadow): Example => ({
+    name: `malformed foreign ref_shadow ${JSON.stringify(ref_shadow)} defers`,
+    rows: [{ event: "implementation", repo: "grove", ref: "#7", ref_shadow }],
+    rounds: "fix",
+    final: "absent",
+    reason: "final review correction policy",
+  })),
+  ...["range-diff", "unknown", null, {}].map((scope): Example => ({
+    name: `foreign scope ${JSON.stringify(scope)} defers`,
+    rows: [{ event: "implementation", repo: "grove", ref: "#7", scope }],
+    rounds: "fix",
+    final: "absent",
+    reason: "final review correction policy",
+  })),
   {
     name: "malformed reservation version",
     rounds: "fix",
@@ -395,3 +439,38 @@ const reservationCases: Example[] = [
 
 for (const spec of [...foreignCases, ...reservationCases])
   await test("select correction " + spec.name, () => fixture((b) => exercise(b, spec)));
+
+await test("select correction delegates verified repository transfers before locking", () =>
+  fixture((b) => {
+    const spec: Example = { name: "transfer", rounds: "fix", final: "absent" };
+    const { base, head, fork } = checkout(b, spec);
+    const start =
+      initialLedger(spec, base, head, fork) +
+      jsonLine({
+        event: "implementation",
+        repo: "grove",
+        ref: "github.com/acme/grove#7",
+        ref_identity: {
+          version: 1,
+          authority: "github.com",
+          repo_path: "acme/grove",
+          kind: "pr",
+          item_id: "7",
+          proof: { fetch: "github.com/acme/grove" },
+        },
+      });
+    writeFileSync(b.ledger, start);
+    appendFileSync(
+      b.env.assetsPath,
+      '\npreferences:\n  review:\n    repo_transfers:\n      "github.com/acme/grove": "github.com/acme/orchard"\n',
+    );
+    const args = argumentsFor(spec, base, head);
+    const oracle = pythonSelect(b, args);
+    assert.notEqual(oracle.status, null, oracle.stderr);
+    writeFileSync(b.ledger, start);
+    clearLocks(b.ledger);
+    b.env.selectHooks = { beforeLock: () => assert.fail("transfer reached the lock") };
+    assert.deepEqual(runSelect(args, b.env), { kind: "defer", reason: "YAML needs Python" });
+    assert.equal(readFileSync(b.ledger, "utf8"), start);
+    assert.equal(writeGuard(["select", ...args]), undefined);
+  }));
