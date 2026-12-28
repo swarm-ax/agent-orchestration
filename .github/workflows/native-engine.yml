@@ -43,7 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
-        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push' || inputs.base_sha != '')
+        # A batch never reuses a marker: a pull request's run does not prove the combined tree against base_sha.
+        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push') && inputs.base_sha == ''
         continue-on-error: true
         with:
           ref: ${{ inputs.head_sha }}
@@ -69,23 +70,17 @@ jobs:
         working-directory: .validation-source
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ inputs.base_sha || github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
-          PROBE_EVENT: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
-          PROBE_SHA: ${{ inputs.head_sha || github.sha }}
-        # GitHub ignores step env entries named GITHUB_*, so the command sets them.
-        run: GITHUB_EVENT_NAME="$PROBE_EVENT" GITHUB_SHA="$PROBE_SHA" python3 -I tools/validation_key.py probe native-engine
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I tools/validation_key.py probe native-engine
       - name: Probe reusable host validation
         id: prior-host
-        if: (github.event_name == 'merge_group' || inputs.base_sha != '') && steps.prior-validation.outputs.verified != 'true' && steps.probe-python.outcome == 'success'
+        if: github.event_name == 'merge_group' && steps.prior-validation.outputs.verified != 'true' && steps.probe-python.outcome == 'success'
         continue-on-error: true
         working-directory: .validation-source
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ inputs.base_sha || github.event.merge_group.base_sha }}
-          PROBE_EVENT: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
-          PROBE_SHA: ${{ inputs.head_sha || github.sha }}
-        # GitHub ignores step env entries named GITHUB_*, so the command sets them.
-        run: GITHUB_EVENT_NAME="$PROBE_EVENT" GITHUB_SHA="$PROBE_SHA" python3 -I tools/validation_key.py probe native-engine-host
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python3 -I tools/validation_key.py probe native-engine-host
       - name: Check out full suite source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.prior-validation.outputs.verified != 'true'

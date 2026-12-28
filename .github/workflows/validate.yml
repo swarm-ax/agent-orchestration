@@ -117,15 +117,13 @@ jobs:
           python3 -I tools/repo.py check-pr --base "${PR_BASE:-origin/$BASE_REF}" --body-file "$body_file"
       - name: Probe reusable gate-diff
         id: gate-reuse
-        if: github.event_name == 'merge_group' || inputs.base_sha != ''
+        # A batch never reuses a marker: a pull request's run does not prove the combined tree against base_sha.
+        if: github.event_name == 'merge_group' && inputs.base_sha == ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ inputs.base_sha || github.event.merge_group.base_sha }}
-          PROBE_EVENT: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
-          PROBE_SHA: ${{ inputs.head_sha || github.sha }}
-        # GitHub ignores step env entries named GITHUB_*, so the command sets them.
-        run: GITHUB_EVENT_NAME="$PROBE_EVENT" GITHUB_SHA="$PROBE_SHA" python3 -I tools/validation_key.py probe validate
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python3 -I tools/validation_key.py probe validate
       - name: Compute validation marker
         id: validation-key
         if: github.event_name == 'pull_request' && steps.edited-metadata.outputs.verified != 'true'

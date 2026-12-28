@@ -134,24 +134,16 @@ class Contract(unittest.TestCase):
 
     def test_batch_takes_the_merge_group_route_and_other_events_keep_theirs(self):
         places = (
-            ("validate", "validate", "gate-reuse", "PROBE_EVENT"), ("validate", "validate", "selection", "AO_EVENT"),
-            ("typescript", "ts-selection", "prior-validation", "PROBE_EVENT"),
+            ("validate", "validate", "selection", "AO_EVENT"),
             ("typescript", "ts-unit-and-gates", "process-selection", "EVENT_NAME"),
             ("typescript", "typescript", "tests", "EVENT_NAME"),
-            ("native-engine", "native-selection", "prior-validation", "PROBE_EVENT"),
-            ("native-engine", "native-selection", "prior-host", "PROBE_EVENT"),
         )
         for name, job_name, step, variable in places:
             env = step_env(job(name, job_name)[0][step])
             for event in EVENTS:
                 with self.subTest(workflow=name, step=step, event=event):
                     self.assertEqual(expression(env[variable], context(name, event)), event)
-                    batch = context(name, event, batch=True)
-                    self.assertEqual(expression(env[variable], batch), "merge_group")
-                    if variable == "PROBE_EVENT":
-                        self.assertEqual(expression(env["PROBE_SHA"], batch), HEAD)
-                        self.assertEqual(expression(env["PROBE_SHA"], context(name, event)), CALLER)
-                        self.assertEqual(expression(env["BASE_SHA"], batch), BASE)
+                    self.assertEqual(expression(env[variable], context(name, event, batch=True)), "merge_group")
 
     def test_batch_enables_the_queue_steps_and_no_marker_or_cache_writes(self):
         """`None` marks steps that stay off even when the caller's own event would run them."""
@@ -162,12 +154,12 @@ class Contract(unittest.TestCase):
               "steps.marker-python.outcome": "success"}
         cases = (
             ("validate", "validate", "diff-base", {"pull_request", "merge_group"}, True),
-            ("validate", "validate", "gate-reuse", {"merge_group"}, True),
+            ("validate", "validate", "gate-reuse", {"merge_group"}, None),
             ("validate", "validate", "validation-key", {"pull_request"}, False),
-            ("typescript", "ts-selection", "validation-source", {"merge_group"}, True),
+            ("typescript", "ts-selection", "validation-source", {"merge_group"}, None),
             ("typescript", "typescript", "validation-key", {"pull_request", "merge_group"}, None),
-            ("native-engine", "native-selection", "validation-source", {"merge_group", "push"}, True),
-            ("native-engine", "native-selection", "prior-host", {"merge_group"}, True),
+            ("native-engine", "native-selection", "validation-source", {"merge_group", "push"}, None),
+            ("native-engine", "native-selection", "prior-host", {"merge_group"}, False),
             ("native-engine", "native-selection", "hash-node", {"merge_group", "push"}, True),
             ("native-engine", "native-linux-host", "host-key", {"pull_request"}, False),
             ("native-engine", "native", "marker-checkout", {"pull_request", "merge_group"}, None),
@@ -269,7 +261,8 @@ class Scripts(unittest.TestCase):
         reused, computed = "steps.gate-reuse.outputs.verified", {"steps.diff-base.outputs.sha": BASE}
         for event, batch, extra, expected in (
             ("workflow_dispatch", True, {}, f"--base {BASE} --merge-group"),
-            ("schedule", True, {reused: "true"}, f"--base {BASE} --merge-group --skip-gate-diff"),
+            ("schedule", True, {}, f"--base {BASE} --merge-group"),
+            ("merge_group", False, {reused: "true"}, f"--base {BASE} --merge-group --skip-gate-diff"),
             ("workflow_dispatch", True, {"github.base_ref": "main"}, f"--base {BASE} --merge-group"),
             ("merge_group", False, {}, f"--base {BASE} --merge-group"),
             ("pull_request", False, {}, f"--base {BASE}"), ("workflow_dispatch", False, {}, ""),
@@ -287,8 +280,8 @@ class Scripts(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("git"), "requires bash and git from the workflow runner")
-class ProbeCommand(unittest.TestCase):
-    """Run the typescript probe command as the caller's job does: GITHUB_* still describe the caller."""
+class BatchNeverReusesMarkers(unittest.TestCase):
+    """A pull request's marker can match a batch it does not prove, so a batch must not probe at all."""
 
     def setUp(self):
         self.root = Path(git_fixture(self))
@@ -300,17 +293,16 @@ class ProbeCommand(unittest.TestCase):
         self.main = self.commit("trust inputs")
         self.scratch = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.scratch)
-        self.prs = [self.pull_request(name) for name in ("one", "two")]
 
     def commit(self, message):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", message)
         return git(self.root, "rev-parse", "HEAD").strip()
 
-    def pull_request(self, name):
-        git(self.root, "checkout", "-q", "--detach", self.main)
-        write(self.root, f"{ENGINE_SRC}{name}.ts", f"export const {name} = 1;\n")
-        return self.commit(name)
+    def pull_request(self, path, parent=None):
+        git(self.root, "checkout", "-q", "--detach", parent or self.main)
+        write(self.root, path, "change\n")
+        return self.commit(path)
 
     def merge(self, base, *heads, message="land"):
         git(self.root, "checkout", "-q", "--detach", base)
@@ -329,14 +321,15 @@ class ProbeCommand(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return output.read_text().strip()
 
-    def publish_marker(self):
-        """Compute the first pull request's marker on its merge ref and serve that run from a fake `gh`."""
-        merge_ref, event = self.merge(self.main, self.prs[0], message="refs/pull/1/merge"), self.scratch / "event.json"
+    def publish_marker(self, base, head, batch_base):
+        """Compute a pull request's marker on its merge ref and serve that run from a fake `gh`."""
+        merge_ref, event = self.merge(base, head, message="refs/pull/1/merge"), self.scratch / "event.json"
         event.write_text(json.dumps({"action": "opened", "pull_request": {"head": {"repo": {"id": 123}}}}))
         marker = self.invoke("python3 -I tools/validation_key.py compute typescript", GITHUB_EVENT_NAME="pull_request",
-                             GITHUB_SHA=merge_ref, BASE_SHA=self.main, GITHUB_EVENT_PATH=str(event)).removeprefix("marker=")
+                             GITHUB_SHA=merge_ref, BASE_SHA=base, GITHUB_EVENT_PATH=str(event)).removeprefix("marker=")
         self.assertRegex(marker, r"^validation-key-[0-9a-f]{64}$")
-        now, head, repo_id = datetime.now(timezone.utc).isoformat(), self.prs[0], {"id": 123}
+        now, repo_id = datetime.now(timezone.utc).isoformat(), {"id": 123}
+        behind = int(batch_base != self.main)
         done = {"status": "completed", "conclusion": "success"}
         job_name, steps = keys.WORKFLOWS["typescript"]
         steps = [{"name": name, **done, "started_at": now, "completed_at": now}
@@ -347,8 +340,8 @@ class ProbeCommand(unittest.TestCase):
                     "id": 9, "repository_id": 123, "head_repository_id": 123, "head_sha": head}}]},
             "actions/runs/9": {"id": 9, "event": "pull_request", **done, "path": keys.workflow_path("typescript"),
                                "head_sha": head, "repository": repo_id, "head_repository": repo_id, "run_attempt": 1},
-            f"compare/{self.main}...{head}": {
-                "status": "ahead", "behind_by": 0, "base_commit": {"sha": self.main},
+            f"compare/{batch_base}...{head}": {
+                "status": "diverged" if behind else "ahead", "behind_by": behind, "base_commit": {"sha": batch_base},
                 "merge_base_commit": {"sha": self.main}, "files": [{"filename": f"{ENGINE_SRC}one.ts"}]},
             "actions/runs/9/attempts/1/jobs?per_page=100": {
                 "total_count": 1, "jobs": [{"name": job_name, **done, "head_sha": head, "steps": steps}]},
@@ -362,24 +355,47 @@ class ProbeCommand(unittest.TestCase):
                         "print(json.dumps(served.get(path, empty)))\n")
         fake.chmod(0o755)
 
-    def probe(self, base, head):
-        step = job("typescript", "ts-selection")[0]["prior-validation"]
-        values = context("typescript", "workflow_dispatch", batch=True) | {"inputs.base_sha": base, "inputs.head_sha": head}
-        env = {key: expression(value, values) for key, value in step_env(step).items() if key != "GH_TOKEN"}
-        command = re.search(r"(?m)^        run: (.+)$", step)[1]
-        return self.invoke(command, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA=self.main, **env)
+    def assert_batch_runs_in_full(self, base, head):
+        """The marker would verify this candidate; no caller may probe it, so the selection runs the suite."""
+        self.assertEqual(self.invoke("python3 -I tools/validation_key.py probe typescript", BASE_SHA=base,
+                                     GITHUB_EVENT_NAME="merge_group", GITHUB_SHA=head), "verified=true")
+        for name, step, earlier in (
+            ("validate", "gate-reuse", ()), ("typescript", "validation-source", ()),
+            ("typescript", "prior-validation", ("validation-source",)),
+            ("native-engine", "validation-source", ()), ("native-engine", "probe-python", ("validation-source",)),
+            ("native-engine", "prior-validation", ("probe-python",)), ("native-engine", "prior-host", ("probe-python",)),
+        ):
+            guard = condition(job(name, FIRST_JOBS[name])[0][step])
+            skipped = {f"steps.{item}.outcome": "skipped" for item in earlier}
+            for event in BATCH_CALLERS:
+                values = context(name, event, batch=True, **{"inputs.base_sha": base, "inputs.head_sha": head}, **skipped)
+                self.assertFalse(expression(guard, values), (name, step, event))
+        for name in ("typescript", "native-engine"):
+            selected = self.invoke(textwrap.dedent(re.split(r"\n\n  \S", script(
+                job(name, FIRST_JOBS[name])[0]["changes"]), maxsplit=1)[0]),
+                PRIOR="", PRIOR_HOST="", CANDIDATE_BASE=base, GITHUB_EVENT_NAME="workflow_dispatch")
+            self.assertIn("run_suite=true", selected.splitlines())
 
-    def test_single_pull_request_reuses_its_marker_and_a_larger_or_rebased_batch_does_not(self):
-        self.publish_marker()
-        self.assertEqual(self.probe(self.main, self.merge(self.main, self.prs[0])), "verified=true")
-        self.assertEqual(self.probe(self.main, self.merge(self.main, *self.prs)), "")
-        git(self.root, "checkout", "-q", "--detach", self.main)
-        write(self.root, f"{ENGINE_SRC}landed.ts", "export const landed = 1;\n")
-        moved = self.commit("main moved")
-        self.assertEqual(self.probe(moved, self.merge(moved, self.prs[0])), "")
-        candidate = self.merge(self.main, self.prs[0])
-        git(self.root, "checkout", "-q", "--detach", self.main)
-        self.assertEqual(self.probe(self.main, candidate), "", "the checkout is not the candidate")
+    def test_single_pull_request(self):
+        one = self.pull_request(f"{ENGINE_SRC}one.ts")
+        self.publish_marker(self.main, one, self.main)
+        self.assert_batch_runs_in_full(self.main, self.merge(self.main, one))
+
+    def test_second_pull_request_changes_only_docs(self):
+        one, docs = self.pull_request(f"{ENGINE_SRC}one.ts"), self.pull_request("docs/note.md")
+        self.publish_marker(self.main, one, self.main)
+        self.assert_batch_runs_in_full(self.main, self.merge(self.main, one, docs))
+
+    def test_stacked_engine_pull_requests(self):
+        lower = self.pull_request(f"{ENGINE_SRC}one.ts")
+        upper = self.pull_request(f"{ENGINE_SRC}two.ts", lower)
+        self.publish_marker(lower, upper, self.main)
+        self.assert_batch_runs_in_full(self.main, self.merge(self.main, lower, upper))
+
+    def test_main_diverged_with_docs(self):
+        one, moved = self.pull_request(f"{ENGINE_SRC}one.ts"), self.pull_request("docs/landed.md")
+        self.publish_marker(self.main, one, moved)
+        self.assert_batch_runs_in_full(moved, self.merge(moved, one))
 
 
 class TwoEnginePullRequests(unittest.TestCase):
