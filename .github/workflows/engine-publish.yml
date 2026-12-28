@@ -16,7 +16,8 @@ jobs:
       source_hash: ${{ steps.release.outputs.source_hash }}
       digest: ${{ steps.assets.outputs.digest }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
-      identity: ${{ steps.assets.outputs.identity }}
+      skill_identity: ${{ steps.identity.outputs.skill_identity }}
+      skill_identity_text: ${{ steps.identity.outputs.skill_identity_text }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,7 +44,10 @@ jobs:
           tag="engine-src-$source_hash"
           if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" 2>&1); then
             echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
-            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "already_published=true"
+              echo "source_hash=$source_hash"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
@@ -75,6 +79,27 @@ jobs:
           echo "source_hash=$source_hash" >> "$GITHUB_OUTPUT"
           echo "SOURCE_HASH=$source_hash" >> "$GITHUB_ENV"
           echo "ASSETS=$RUNNER_TEMP/engine-assets" >> "$GITHUB_ENV"
+      # A version bump changes the skill identity but not the engine, so this also runs for a published engine.
+      - name: Compute the skill identity
+        id: identity
+        if: steps.release.outputs.source_hash != ''
+        shell: bash
+        run: |
+          # The resolver asks for this digest, so it comes from the resolver's own function. The hashed
+          # text goes along because `gh attestation verify` reads a file, not a digest.
+          node --input-type=module >> "$GITHUB_OUTPUT" <<'JS'
+          import { createHash } from "node:crypto";
+          import { readdirSync } from "node:fs";
+          import { skillFingerprint } from "./engine/src/installer/fingerprint.ts";
+          const skill = "skills/agent-orchestration";
+          const { version, fingerprint } = skillFingerprint(skill);
+          const markers = readdirSync(skill + "/engine-changes").filter(name => /^[0-9a-f]{12,64}$/.test(name));
+          const text = [version, ...markers.sort(), ""].join("\n");
+          if (createHash("sha256").update(text).digest("hex") !== fingerprint)
+            throw new Error("The identity text does not hash to the skill fingerprint");
+          console.log("skill_identity=" + fingerprint);
+          console.log("skill_identity_text=" + Buffer.from(text).toString("base64"));
+          JS
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: steps.release.outputs.build == 'true'
         with:
@@ -157,14 +182,6 @@ jobs:
             cat "$ASSETS/manifest.json"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          # The resolver asks for this digest, so it comes from the resolver's own function.
-          identity=$(node --input-type=module <<'JS'
-          import { skillFingerprint } from "./engine/src/installer/fingerprint.ts";
-          console.log(skillFingerprint("skills/agent-orchestration").fingerprint);
-          JS
-          )
-          [[ "$identity" =~ ^[0-9a-f]{64}$ ]]
-          echo "identity=$identity" >> "$GITHUB_OUTPUT"
           cd "$ASSETS" || exit 1
           digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -181,7 +198,7 @@ jobs:
 
   publish:
     needs: verify
-    if: needs.verify.outputs.already_published != 'true' && needs.verify.outputs.verified == 'true' && vars.ENGINE_PUBLISH_LIVE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: needs.verify.outputs.source_hash != '' && (needs.verify.outputs.already_published == 'true' || needs.verify.outputs.verified == 'true') && vars.ENGINE_PUBLISH_LIVE == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     concurrency: { group: engine-publish-live, cancel-in-progress: false }
@@ -189,11 +206,13 @@ jobs:
     env:
       SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
     steps:
+      # Phase A creates the immutable release. It is skipped when the release exists.
       - name: Recheck the release before publication
         id: recheck
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFIED: ${{ needs.verify.outputs.verified }}
         run: |
           [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
           tag="engine-src-$SOURCE_HASH"
@@ -212,6 +231,10 @@ jobs:
             cat "$tag_err" >&2
             exit 1
           fi
+          if [[ "$VERIFIED" != true ]]; then
+            echo "::error::Release $tag disappeared after verification, and this run built no assets for it." >&2
+            exit 1
+          fi
           echo "already_published=false" >> "$GITHUB_OUTPUT"
       - name: Require the exact seven verified files
         if: steps.recheck.outputs.already_published == 'false'
@@ -220,10 +243,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ needs.verify.outputs.artifact }}
           EXPECTED: ${{ needs.verify.outputs.digest }}
-          IDENTITY: ${{ needs.verify.outputs.identity }}
         run: |
           [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$IDENTITY" =~ ^[0-9a-f]{64}$ ]]
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           cd "$RUNNER_TEMP" || exit 1
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
@@ -243,14 +264,6 @@ jobs:
         if: steps.recheck.outputs.already_published == 'false'
         with:
           subject-path: ${{ runner.temp }}/engine-assets/*
-      # `orch-launcher.sh` looks the engine up by this identity; see engine/src/installer/README.md.
-      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
-        if: steps.recheck.outputs.already_published == 'false'
-        with:
-          subject-name: engine-identity
-          subject-digest: sha256:${{ needs.verify.outputs.identity }}
-          predicate-type: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
-          predicate-path: ${{ runner.temp }}/engine-assets/manifest.json
       - name: Create immutable content release
         if: steps.recheck.outputs.already_published == 'false'
         shell: bash
@@ -262,3 +275,88 @@ jobs:
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
             --title "$tag" --notes "Verified engine-publish.yml run $GITHUB_RUN_ID" manifest.json \
             agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs}
+      # Phase B attests the skill identity against the release, whichever run created it.
+      - name: Verify the manifest of the immutable release
+        id: manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="engine-src-$SOURCE_HASH"
+          dir="$RUNNER_TEMP/release-manifest"
+          mkdir -- "$dir"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern manifest.json --dir "$dir"
+          gh attestation verify "$dir/manifest.json" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/engine-publish.yml" --source-ref refs/heads/main
+          jq -se --arg hash "$SOURCE_HASH" --arg tag "$tag" \
+            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].release_tag == $tag' \
+            "$dir/manifest.json" >/dev/null || { echo "::error::Release manifest metadata mismatch: $tag" >&2; exit 1; }
+          echo "path=$dir/manifest.json" >> "$GITHUB_OUTPUT"
+      - name: Check the existing identity attestations
+        id: existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKILL_IDENTITY: ${{ needs.verify.outputs.skill_identity }}
+          SKILL_IDENTITY_TEXT: ${{ needs.verify.outputs.skill_identity_text }}
+          MANIFEST: ${{ steps.manifest.outputs.path }}
+          PREDICATE_TYPE: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
+        run: |
+          [[ "$SKILL_IDENTITY" =~ ^[0-9a-f]{64}$ ]]
+          subject="$RUNNER_TEMP/skill-identity.txt"
+          base64 -d <<< "$SKILL_IDENTITY_TEXT" > "$subject"
+          [[ $(sha256sum < "$subject") == "$SKILL_IDENTITY  -" ]] || { echo "::error::The identity text does not hash to $SKILL_IDENTITY" >&2; exit 1; }
+          api_err="$RUNNER_TEMP/attestations.err"
+          # One count per page.
+          pages="$RUNNER_TEMP/attestation-pages.txt"
+          if ! gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/attestations/sha256:$SKILL_IDENTITY" \
+            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 --jq '.attestations | length' > "$pages" 2>"$api_err"; then
+            # Only a 404 on the first page means that there are none.
+            if ! grep -qE '^gh: .* \(HTTP 404\)$' "$api_err" || grep -qE '^[0-9]+$' "$pages"; then
+              cat "$api_err" >&2
+              exit 1
+            fi
+            echo 0 > "$pages"
+          fi
+          total=$(jq -se 'if length > 0 and all(.[]; type == "number") then add else error end' "$pages" 2>/dev/null) || {
+            echo "::error::Invalid attestation count for skill identity $SKILL_IDENTITY" >&2
+            exit 1
+          }
+          if [[ "$total" == 0 ]]; then
+            echo "skip_attest=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # `gh attestation verify` reads at most 1000 attestations.
+          if (( total > 1000 )); then
+            echo "::error::Skill identity $SKILL_IDENTITY has $total attestations, too many to verify. Inspect them before attesting again." >&2
+            exit 1
+          fi
+          # A failed verification can also be a network error, so it never leads to a second attestation.
+          found="$RUNNER_TEMP/identity-attestations.json"
+          gh attestation verify "$subject" --repo "$GITHUB_REPOSITORY" --predicate-type "$PREDICATE_TYPE" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/engine-publish.yml" --source-ref refs/heads/main \
+            --limit 1000 --format json > "$found" || {
+              echo "::error::Cannot verify the existing attestations of skill identity $SKILL_IDENTITY. Inspect them before attesting again." >&2
+              exit 1
+            }
+          # gh succeeds when one attestation verifies and drops the others, so count them.
+          verified=$(jq -e length "$found")
+          if [[ "$verified" != "$total" ]]; then
+            echo "::error::Only $verified of $total attestations of skill identity $SKILL_IDENTITY verify. Inspect them before attesting again." >&2
+            exit 1
+          fi
+          jq -e --slurpfile manifest "$MANIFEST" \
+            'length > 0 and all(.[]; .verificationResult.statement.predicate == $manifest[0])' "$found" >/dev/null || {
+              echo "::error::Skill identity $SKILL_IDENTITY is already attested for a different engine than engine-src-$SOURCE_HASH." >&2
+              exit 1
+            }
+          echo "Already attested: $SKILL_IDENTITY for engine-src-$SOURCE_HASH" >> "$GITHUB_STEP_SUMMARY"
+          echo "skip_attest=true" >> "$GITHUB_OUTPUT"
+      # `orch-launcher.sh` looks the engine up by this identity; see engine/src/installer/README.md.
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        if: steps.existing.outputs.skip_attest != 'true'
+        with:
+          subject-name: engine-identity
+          subject-digest: sha256:${{ needs.verify.outputs.skill_identity }}
+          predicate-type: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
+          predicate-path: ${{ steps.manifest.outputs.path }}
