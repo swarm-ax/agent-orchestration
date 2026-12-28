@@ -206,6 +206,8 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
             ("tests/test_engine_workflow.py", "src/config.ts"),
+            ("tests/test_native_cross_job.py", "src"),
+            ("tests/test_native_cross_job.py", "tooling/native-build.ts"),
             ("tests/test_native_pull_request_selection.py", "src/config.ts"),
             ("tests/test_native_pull_request_selection.py", "src/slice-router/host-shape/must-answer.json"),
             ("tests/test_native_pull_request_selection.py", "src/slice-router/host-shape/native-gaps.json"),
@@ -396,7 +398,11 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertEqual(len(restores), 4)
         self.assertEqual(len(saves), 3)
         self.assertNotIn("uses: actions/cache@", workflow)
-        self.assertNotIn("restore-keys:", workflow)
+        restore_ids = {re.search(r"(?m)^        id: ([\w-]+)$", step).group(1): step for step in restores}
+        self.assertEqual(set(restore_ids), {"hash-toolchain-cache", "toolchain-cache", "compiler-cache", "apt-cache"})
+        for cache_id, step in restore_ids.items():
+            with self.subTest(cache_id=cache_id):
+                self.assertEqual("restore-keys:" in step, cache_id == "compiler-cache")
         self.assertIn("${{ env.SCRIPTC_CACHE_DIR }}", workflow)
         self.assertIn("${{ env.ZIG_LOCAL_CACHE_DIR }}", workflow)
         self.assertIn("${{ runner.temp }}/native-apt", workflow)
