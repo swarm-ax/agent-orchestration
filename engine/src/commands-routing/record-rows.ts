@@ -42,6 +42,7 @@ export type RecordedPick = {
   /** Set when Python would also record a follow-up in the assets. */
   followup?: { needs: string } | undefined;
   /** Set when the cap advisory about another repository's round is printed. */
+  overrideMetadata?: { overrideReason: string; preOverridePick?: string } | undefined;
   shadowed?: boolean;
 };
 
@@ -124,6 +125,12 @@ export function receiptRow(
       row.set("usable_review_families", usable);
     }
     if (call.range.reservation) row.set("cycle", call.range.reservation.get("cycle") ?? null);
+  }
+  if (pick.overrideMetadata !== undefined) {
+    row.set("override", true);
+    row.set("override_reason", pick.overrideMetadata.overrideReason);
+    if (pick.overrideMetadata.preOverridePick !== undefined)
+      row.set("pre_override_pick", pick.overrideMetadata.preOverridePick);
   }
   row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
   row.set("quota_reason_mask", pick.quotaReasonMask);

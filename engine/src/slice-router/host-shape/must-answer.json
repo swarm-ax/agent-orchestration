@@ -1486,7 +1486,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

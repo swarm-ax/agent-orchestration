@@ -120,3 +120,15 @@ void test("F4: select --run-id auto does NOT mask a pre-existing 32-hex ID from 
   assert.ok(ledger.includes(EXISTING_ID), "pre-existing ID in input must stay unmasked");
   assert.ok(!ledger.includes(ID_A), "newly generated auto run_id must be masked");
 });
+
+void test("override auto IDs preserve the binding between output and receipt", () => {
+  const args = ["select", "--override", "codex:gpt-6-2-sol@medium", "--reason", "trial"];
+  const run = (printed: string, written: string) =>
+    makeRun(
+      args,
+      `action: bind with --selection ${printed}\n`,
+      `{"event":"select-receipt","run_id":"${written}"}\n`,
+    );
+  assert.deepEqual(comparable(run(ID_A, ID_A), true), comparable(run(ID_B, ID_B), true));
+  assert.notDeepEqual(comparable(run(ID_A, ID_B), true), comparable(run(ID_C, ID_C), true));
+});
