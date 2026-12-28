@@ -652,6 +652,7 @@
   "tooling/guard/hook-native.process.test.ts": 6.0,
   "tooling/guard/hook.process.test.ts": 1.7,
   "tooling/guardrails.process.test.ts": 3.8,
+  "tooling/in-process-cli.process.test.ts": 29.0,
   "tooling/merge-group-unit-workflow.process.test.ts": 1.7,
   "tooling/native-build.process.test.ts": 5.0,
   "tooling/native-rpc.process.test.ts": 0.1,

@@ -34,6 +34,20 @@ let input = 0;
 let size = 0;
 let ended = false;
 
+export function resetStdinHandover(): void {
+  const fd = input;
+  taken = undefined;
+  input = 0;
+  size = 0;
+  ended = false;
+  if (fd === 0) return;
+  try {
+    closeSync(fd);
+  } catch {
+    return;
+  }
+}
+
 /**
  * A descriptor of standard input whose reads never block, or `undefined` for one that has none: a
  * terminal, a device, a socket, or a pipe outside Linux. Opening the pipe again gives it a
@@ -110,7 +124,9 @@ export function feedStdin(child: ChildProcess): void {
     if (!open) return;
     open = false;
     clearTimeout(timer);
-    if (input !== 0) closeSync(input);
+    const fd = input;
+    input = 0;
+    if (fd !== 0) closeSync(fd);
   };
   const step = (error?: Error | null): void => {
     // Python closed its input: the rest has no reader.

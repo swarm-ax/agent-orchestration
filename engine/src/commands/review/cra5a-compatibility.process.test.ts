@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { runPortedInProcess } from "../../../tooling/in-process-cli.ts";
 import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const ref = "github.com/acme/widget#42";
-const wire = new URL("../../slice-router/wire-node.ts", import.meta.url);
 const good = "- Skill-version: >=0.1.0";
 const cases = {
   outdated: "- Skill-version: >=99.0.0",
@@ -88,7 +87,7 @@ for (const [name, declaration] of Object.entries(cases)) {
       ["--cap"],
       ["--cap", "--close-and-redesign"],
     ]) {
-      await t.test(mode.join(" "), () => {
+      await t.test(mode.join(" "), async () => {
         const seed = mode.includes("r1") ? Buffer.alloc(0) : prior;
         const { env, assets, pyLedger, tsLedger } = makeBox("", seed);
         const flags = [...args, "--assets", assets, "--ledger"];
@@ -107,17 +106,11 @@ for (const [name, declaration] of Object.entries(cases)) {
           assert.ok(py.stdout.includes("Skill-version"), py.stdout);
           assert.deepEqual(readFileSync(pyLedger), seed);
         }
-        const cli = spawnSync(
-          process.execPath,
-          [
-            "--input-type=module",
-            "--eval",
-            `import { runNodePorted } from ${JSON.stringify(wire.href)};
-process.exitCode = (await runNodePorted(${JSON.stringify(["review-round", ...argv])}, { follow: new Map() })) ?? 97;`,
-          ],
-          { cwd, env: { ...env, AO_ENGINE: "ts" }, encoding: "utf8" },
-        );
-        assert.deepEqual([cli.status, cli.stdout, cli.stderr], [97, "", ""]);
+        const cli = await runPortedInProcess(["review-round", ...argv], {
+          cwd,
+          env: { ...env, AO_ENGINE: "ts" },
+        });
+        assert.deepEqual([cli.status, cli.stdout, cli.stderr], [undefined, "", ""]);
         assert.deepEqual(readFileSync(tsLedger), seed);
       });
     }

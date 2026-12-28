@@ -186,6 +186,7 @@ export async function buildTestCliBundle(options?: {
   const rawEngineRoot = resolve(options?.engineRoot ?? DEFAULT_ENGINE_ROOT);
   const engineRoot = realpathSync(rawEngineRoot);
   const entryAbs = realpathSync(join(engineRoot, "src/cli.ts"));
+  const inProcessAbs = realpathSync(join(engineRoot, "tooling/in-process-bundle-entry.ts"));
   const cacheDir = join(engineRoot, "node_modules/.cache");
   mkdirSync(cacheDir, { recursive: true });
   const cacheRoot = realpathSync(cacheDir);
@@ -194,7 +195,7 @@ export async function buildTestCliBundle(options?: {
   let keepOutDir = false;
   try {
     const bundle = await rolldown({
-      input: entryAbs,
+      input: { cli: entryAbs, "in-process": inProcessAbs },
       platform: "node",
       external: [/^node:/u],
       plugins: [relativeImportMetaPlugin(outDir, engineRoot, entryAbs)],
@@ -203,7 +204,7 @@ export async function buildTestCliBundle(options?: {
     try {
       const generated = await bundle.generate({
         format: "esm",
-        entryFileNames: "cli.mjs",
+        entryFileNames: "[name].mjs",
         chunkFileNames: "[name]-[hash].mjs",
         codeSplitting: true,
       });

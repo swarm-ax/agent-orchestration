@@ -299,6 +299,10 @@ export function named(path: string, fail: Fail): Stats | undefined {
 // Synchronous dynamic scope, like Python's ledger snapshot. Nested turns restore their caller.
 let snapshot: { path: string; lines: readonly LedgerLine[] } | undefined;
 
+export function resetLedgerSnapshot(): void {
+  snapshot = undefined;
+}
+
 export function withLedgerSnapshot<T>(
   path: string,
   lines: readonly LedgerLine[],
