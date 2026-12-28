@@ -1,0 +1,127 @@
+import { spawnSync } from "node:child_process";
+import { parseArgs } from "node:util";
+
+import { admit } from "./admission.ts";
+import { git, isSha } from "./git-ops.ts";
+import { createGitHub, type GitHub } from "./github.ts";
+import { readWal, type QueueWal } from "./state.ts";
+import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
+export type CliDeps = {
+  github: Pick<GitHub, "pull" | "openPulls" | "setBody" | "addLabel" | "removeLabel">;
+  readState?: (() => QueueWal | null) | undefined;
+  out: (line: string) => void;
+};
+const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
+const queueLabels = ({ labels }: PullSnapshot) =>
+  labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
+const isUrgent = ({ labels }: PullSnapshot) => labels.some((l) => l.toLowerCase() === URGENT);
+const since = ({ queuedAt }: PullSnapshot) => (Number.isNaN(queuedAt) ? Infinity : queuedAt);
+const ghToken = () => {
+  const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
+  return run.status === 0 ? String(run.stdout) : "";
+};
+export function resolveToken(env: NodeJS.ProcessEnv, fallback: () => string = ghToken): string {
+  const set = [env["GH_TOKEN"], env["GITHUB_TOKEN"]].find((v) => v !== undefined && v !== "");
+  const token = set ?? fallback().trim();
+  if (token === "") throw new Error("set GH_TOKEN or GITHUB_TOKEN, or run gh auth login");
+  return token;
+}
+const SLUG = /^\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u;
+export function parseGitHubRepo(url: string): string {
+  const web = URL.parse(url);
+  const ours = web?.hostname.toLowerCase() === "github.com" && !/[?#]/u.test(url);
+  const path = ours && /^(?:https?|ssh):$/u.test(web.protocol) ? web.pathname : "";
+  const scp = /^git@github\.com:([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1];
+  return scp ?? SLUG.exec(path)?.[1] ?? "";
+}
+const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot => ({
+  ...pull,
+  requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
+});
+async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
+  const { github, readState, out } = deps;
+  const pull = withRequeues(await github.pull(n), readState?.());
+  const rest = pull.body.replaceAll(/<!--\s*ao-land-head\b(?:(?!<!--)[\s\S])*?-->/gu, "").trimEnd();
+  const body = `${rest}${rest ? "\n\n" : ""}<!-- ao-land-head: ${head} -->`;
+  const candidate = { ...pull, body, labels: [...pull.labels, label] };
+  const others = pull.baseRef === defaultBranch ? [] : await github.openPulls();
+  const stack = [...others.filter((other) => other.number !== n), candidate];
+  const reason = admit(stack).ejected.find((item) => item.number === n)?.reason;
+  if (reason !== undefined) {
+    out(`rejected: #${n} ${reason}`);
+    return 1;
+  }
+  if (body !== pull.body) await github.setBody(n, body);
+  for (const other of queueLabels(pull).filter((name) => name.toLowerCase() !== label))
+    await github.removeLabel(n, other);
+  await github.addLabel(n, label);
+  out(`enqueued: #${n} head=${head} label=${label}`);
+  return 0;
+}
+async function status({ github, readState, out }: CliDeps, json: boolean) {
+  const wal = readState?.();
+  const pulls = (await github.openPulls()).map((pull) => withRequeues(pull, wal));
+  const { waiting, ejected } = admit(pulls);
+  const reasons = new Map([...waiting, ...ejected].map((item) => [item.number, item.reason]));
+  const rank = (pull: PullSnapshot) => (isUrgent(pull) ? 0 : 1);
+  const queued = pulls
+    .filter((pull) => queueLabels(pull).length > 0)
+    .toSorted((a, b) => rank(a) - rank(b) || since(a) - since(b) || a.number - b.number)
+    .map((pull) => ({
+      number: pull.number,
+      head: pull.headSha,
+      base: pull.baseRef,
+      priority: isUrgent(pull) ? "urgent" : "normal",
+      state: reasons.get(pull.number) ?? "ready",
+    }));
+  const batch = wal && wal.batchId !== null ? wal : null;
+  if (json) {
+    out(JSON.stringify({ active: wal === undefined ? "unknown" : batch, queued }));
+    return 0;
+  }
+  const active =
+    batch &&
+    `${batch.batchId} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join()}`;
+  out(`active: ${active ?? (wal === undefined ? "unknown" : "none")}`);
+  out(`queued: ${queued.length}`);
+  for (const q of queued) out(`#${q.number} ${q.priority} base=${q.base} ${q.state}`);
+  return 0;
+}
+export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args: [...argv],
+    allowPositionals: true,
+    options: { head: { type: "string" }, urgent: { type: "boolean" }, json: { type: "boolean" } },
+  });
+  const [command, pr = "", ...extra] = positionals;
+  const flags = Object.keys(values).join();
+  if (command === "status" && pr === "" && ["", "json"].includes(flags))
+    return status(deps, values.json === true);
+  const number = /^[1-9]\d*$/u.test(pr) && extra.length === 0 ? Number(pr) : undefined;
+  const { head = "", urgent, json } = values;
+  if (number !== undefined && command === "enqueue" && isSha(head) && json !== true)
+    return enqueue(deps, number, head, urgent === true ? URGENT : LAND);
+  if (number !== undefined && command === "withdraw" && flags === "") {
+    for (const label of queueLabels(await deps.github.pull(number)))
+      await deps.github.removeLabel(number, label);
+    deps.out(`withdrawn: #${number}`);
+    return 0;
+  }
+  throw new Error("usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json]");
+}
+if (import.meta.main) {
+  try {
+    const token = resolveToken(process.env);
+    const url = git(process.cwd(), ["ls-remote", "--get-url", "origin"]);
+    const repo = process.env["GITHUB_REPOSITORY"] ?? parseGitHubRepo(url);
+    if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
+    process.exitCode = await runCli(process.argv.slice(2), {
+      github: createGitHub({ repo, token }),
+      readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
+      out: (line) => console.log(line),
+    });
+  } catch (error) {
+    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 2;
+  }
+}
