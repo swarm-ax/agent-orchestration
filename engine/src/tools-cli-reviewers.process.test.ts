@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { testCliEntry } from "../tooling/test-cli-entry.ts";
+
 void test("reviewers CLI dispatch and input handling", () => {
   const dir = mkdtempSync(join(tmpdir(), "reviewers-"));
   const file = join(dir, "input.json");
   const run = (...args: string[]) =>
-    spawnSync(process.execPath, ["src/cli.ts", "reviewers", ...args], { encoding: "utf8" });
+    spawnSync(process.execPath, [testCliEntry(), "reviewers", ...args], { encoding: "utf8" });
   try {
     const help = run("--help");
     assert.equal(help.status, 0);

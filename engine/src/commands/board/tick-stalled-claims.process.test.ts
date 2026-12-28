@@ -21,6 +21,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { runTick } from "./entry.ts";
 
+const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");
+
 const root = new URL("../../../..", import.meta.url).pathname;
 const HEX32 = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 const HEX64 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
@@ -28,7 +30,7 @@ const ISO_SEC = pythonRegex(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\
 const HOST_ID_RE = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
-const cli = join(root, "engine/src/cli.ts");
+const cli = testCliEntry();
 const NOW = "2026-03-04T05:06:07Z";
 const NEXT_DAY = "2026-03-05T05:06:07Z";
 const USAGE_ON = "preferences:\n  ledger:\n    usage_enabled: true\n";

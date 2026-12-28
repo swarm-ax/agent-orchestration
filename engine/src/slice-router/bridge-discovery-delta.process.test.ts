@@ -18,6 +18,8 @@ import { buildDiscoveryCache, discoveryCachePath, writeDiscoveryCache } from "..
 import { applyDiscoveryBridge, prepareBridgeArgv } from "./bridge-discovery.ts";
 import { runPorted } from "./wire.ts";
 
+const { testCliEntry } = await import("../../tooling/test-cli-entry.ts");
+
 const UNPINNED_ASSETS_YAML = `providers:
   - id: claude
     type: subscription
@@ -374,7 +376,7 @@ void test("B2a §5.5: bridge probe advisory save never holds and RELEASED check 
 
 void test("B2a F1, F2/X3, X4 through main: released check untouched and --available inserts before --", async () => {
   await withTemp((dir, assets, assetsMap) => {
-    const cli = join(ENGINE_ROOT, "src/cli.ts");
+    const cli = testCliEntry();
     const unpinnedAssets = join(dir, "assets-unpinned.yaml");
     writeFileSync(unpinnedAssets, UNPINNED_ASSETS_YAML, "utf8");
     const { binDir, logFile } = makePythonShim(dir);

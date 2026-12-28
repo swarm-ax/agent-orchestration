@@ -10,8 +10,10 @@ import { briefStream } from "./brief.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceA } from "./slice-router/slice-a.ts";
 
+const { testCliEntry } = await import("../tooling/test-cli-entry.ts");
+
 const root = resolve(import.meta.dirname, "../..");
-const cli = join(root, "engine/src/cli.ts");
+const cli = testCliEntry();
 const ts = "2026-12-25T12:34:56.789999Z";
 const nowMs = Date.parse(ts.replace("789999", "789"));
 const request = {
