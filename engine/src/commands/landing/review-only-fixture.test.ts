@@ -30,8 +30,8 @@ type Fixture = ReturnType<typeof makeRepoFixture> &
     options: Parameters<typeof landCheckCmd>[1];
   }>;
 
-export function setup(t: TestContext, path = "org/demo"): Fixture {
-  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
+export function setup(t: TestContext, path = "org/demo", policy = "- Merge-queue: on\n"): Fixture {
+  const fx = makeRepoFixture(`## Orchestration\n- Repo-name: demo\n${policy}`);
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
   git(fx.repo, ["remote", "set-url", "origin", `https://github.com/${path}.git`]);
   writeFileSync(
@@ -76,11 +76,12 @@ function appended(path: string, skip: number): Row[] {
   return lines.map((line) => ({ ...(JSON.parse(line) as Row), ts: "", idempotency_key: "" }));
 }
 
-export function matchesPython(
+/** Python's answer, once the engine gave the same one and wrote the same ledger rows. */
+export function samePython(
   fx: Fixture,
   rows: readonly Row[],
   flags: readonly string[] = [],
-): number {
+): ReturnType<typeof runPy> {
   const py = ledger(fx, "py.jsonl", rows);
   const expected = runPy([...fx.args, ...flags, "--ledger", py], fx.repo, fx.env);
   const written = appended(py, rows.length);
@@ -92,8 +93,13 @@ export function matchesPython(
     JSON.stringify(rows[0]),
   );
   assert.deepEqual(appended(ts, rows.length), written, JSON.stringify(rows[0]));
-  return expected.exitCode;
+  return expected;
 }
+export const matchesPython = (
+  fx: Fixture,
+  rows: readonly Row[],
+  flags: readonly string[] = [],
+): number => samePython(fx, rows, flags).exitCode;
 
 /** A silent delegation: the same ledger bytes and no new file, so no lock and no receipt. */
 export function defers(
