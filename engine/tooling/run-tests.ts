@@ -145,17 +145,21 @@ function validateGroupArgs(values: GroupArgs) {
 
 type GroupArgs = { group?: string; shard?: string; "files-file"?: string };
 
+export function isProcessGroupTest(file: string): boolean {
+  return file.endsWith(".process.test.ts") || file.endsWith(".perf.test.ts");
+}
+
 export function selectTestGroups(
   values: GroupArgs,
   cwd = process.cwd(),
 ): [string, string[], number][] {
   const files = globSync("**/*.test.ts", { cwd, exclude: ["**/node_modules/**"] }).sort();
-  const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
+  const processTests = files.filter((file) => isProcessGroupTest(file));
   warnMissingProcessWeights(processTests);
   const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
   const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
   const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
-  const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
+  const unitTests = files.filter((file) => !isProcessGroupTest(file));
   const group = values.group;
   validateGroupArgs(values);
   const concurrency = testConcurrency(override);

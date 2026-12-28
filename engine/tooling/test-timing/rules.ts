@@ -23,6 +23,8 @@ const report = (context: Context, node: ESTree.Node, text: string) =>
   context.report({ node, message: text });
 const isTest = (filename: string) => /\.test\.[cm]?[jt]s$/u.test(filename);
 const isProcess = (filename: string) => /\.process\.test\.[cm]?[jt]s$/u.test(filename);
+const isProcessGroup = (filename: string) =>
+  /\.(?:process|perf)\.test\.[cm]?[jt]s$/u.test(filename);
 const contains = (node: unknown, predicate: (node: ESTree.Node) => boolean): boolean => {
   if (node === null || typeof node !== "object") return false;
   if ("type" in node && typeof node.type === "string" && predicate(node as ESTree.Node))
@@ -177,7 +179,7 @@ export default definePlugin({
       ImportDeclaration(node) {
         if (
           isTest(context.filename) &&
-          !isProcess(context.filename) &&
+          !isProcessGroup(context.filename) &&
           ["child_process", "node:child_process"].includes(node.source.value)
         )
           report(context, node, "Move the test to a *.process.test.ts file.");
@@ -185,7 +187,7 @@ export default definePlugin({
       CallExpression(node) {
         if (
           isTest(context.filename) &&
-          !isProcess(context.filename) &&
+          !isProcessGroup(context.filename) &&
           ["require", "import"].includes(name(node.callee)) &&
           node.arguments[0]?.type === "Literal" &&
           typeof node.arguments[0].value === "string" &&
@@ -196,7 +198,7 @@ export default definePlugin({
       ImportExpression(node) {
         if (
           isTest(context.filename) &&
-          !isProcess(context.filename) &&
+          !isProcessGroup(context.filename) &&
           node.source.type === "Literal" &&
           typeof node.source.value === "string" &&
           ["child_process", "node:child_process"].includes(node.source.value)

@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 const SPAWN_RE = /\b(?:spawn|spawnSync|execFile|execFileSync|subprocess\.run)\b/u;
 const DYN_ORCH_RE =
   /(?:\borch(?:\.pathname|\.lead)?|scripts\/orch\.py["']?)\s*,\s*(?:\.\.\.)?[a-zA-Z_$]/u;
-const GLOBS = ["src/**/*.process.test.ts", "tooling/**/*.process.test.ts"];
+const GLOBS = [
+  "src/**/*.process.test.ts",
+  "src/**/*.perf.test.ts",
+  "tooling/**/*.process.test.ts",
+  "tooling/**/*.perf.test.ts",
+];
 
 export function releasedCommands(repoRoot: string): string[] {
   const path = join(repoRoot, "skills/agent-orchestration/scripts/orch-launcher.sh");
