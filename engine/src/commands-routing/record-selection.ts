@@ -83,9 +83,8 @@ function write(
 
 /** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */
 export function lockCapHold(host: SelectHost): void {
-  if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   try {
-    verifyUnderReviewsLock(ledgerOf(host), host.journal);
+    verifyUnderReviewsLock(ledgerOf(host), host.journal, host.pendingDefer === undefined);
   } catch (error) {
     if (isConflict(error)) throw error;
     deferNow("the holds need Python");

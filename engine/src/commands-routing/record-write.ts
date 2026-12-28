@@ -24,10 +24,14 @@ export type Target = {
 };
 
 /** Acquires `.reviews.lock.sqlite` for a cap refusal when `--ref` and `--run-id` are set. */
-export function verifyUnderReviewsLock(ledger: string, journal: ReadJournal): void {
+export function verifyUnderReviewsLock(
+  ledger: string,
+  journal: ReadJournal,
+  verify: boolean,
+): void {
   const real = realpathSync.native(ledger);
   const changed = underReviewsLock(real, undefined, () =>
-    journal.verify() ? undefined : "the host changed meanwhile",
+    !verify || journal.verify() ? undefined : "the host changed meanwhile",
   );
   if (changed !== undefined) conflictDefer(changed);
 }
