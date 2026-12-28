@@ -537,7 +537,9 @@ publish_pin() {
 
 # A signed answer also names the sources that the binary must report.
 check_sources() {
-  [ -z "$source_hash" ] || case $("$1" --self-check) in
+  [ -n "$source_hash" ] || return 0
+  report=$("$1" --self-check) || manual 'engine self-check failed' skew
+  case $report in
     *"\"source_hash\":\"$source_hash\""*) ;;
     *) manual 'the engine was built from other sources' skew ;;
   esac

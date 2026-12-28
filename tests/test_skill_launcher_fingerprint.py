@@ -218,6 +218,19 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1").returncode, 0)
         self.assertEqual(len(self.lines("log")), 1)
 
+    def test_a_cached_binary_whose_self_check_fails_is_refused(self):
+        self.signed.write_text(self.signed.read_text() + '[ ! -e "$HOME/broken" ]\n')
+        sha = hashlib.sha256(self.signed.read_bytes()).hexdigest()
+        first = f"1.2.3 {base.TARGET} {sha} {SOURCE_HASH}"
+        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1", ROWS=first).returncode, 0)
+        before = self.record.read_bytes()
+        (self.root / "broken").touch()
+        rows = f"{first}\n1.2.3 linux-other {sha} {SOURCE_HASH}"
+        result = self.run_orch("install", AO_ENGINE_FINGERPRINT="1", ROWS=rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("engine self-check failed", result.stderr)
+        self.assertEqual(self.record.read_bytes(), before)
+
     def test_a_host_without_a_build_fails_only_when_required(self):
         self.write("busybox", 'if [ "$1" = uname ]; then echo Darwin x86_64; else exec "$@"; fi\n')
         for entry in (None, self.bundled):
