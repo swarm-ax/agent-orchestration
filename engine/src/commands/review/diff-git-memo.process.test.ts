@@ -10,17 +10,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
-const FLAGS_WITH_VALUE = new Set([
-  "-C",
-  "-c",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--config-env",
-  "--super-prefix",
-  "--list-cmds",
-]);
-
+const GLOBAL_NO_VALUE = new Set(["--no-replace-objects", "--no-optional-locks", "--no-pager"]);
+const SAFE_CONFIG_OVERRIDES = new Set(["core.fsmonitor=false", "core.hooksPath=/dev/null"]);
 const READ_ONLY_SUBCOMMANDS = new Set([
   "cat-file",
   "for-each-ref",
@@ -32,24 +23,36 @@ const READ_ONLY_SUBCOMMANDS = new Set([
   "rev-parse",
   "show-ref",
 ]);
-
 const DIFF_LIKE_SUBCOMMANDS = new Set(["diff", "diff-tree", "log"]);
-
+const SYMBOLIC_REF_FLAGS = new Set(["-q", "--quiet", "--short", "--no-recurse"]);
 const CONFIG_READ_FLAGS = new Set(["--get", "--get-all", "--get-regexp", "--list", "-l"]);
-const CONFIG_WRITE_FLAGS = new Set([
-  "--add",
-  "--edit",
-  "-e",
-  "--remove-section",
-  "--rename-section",
-  "--replace-all",
-  "--set",
-  "--set-all",
-  "--unset",
-  "--unset-all",
+const CONFIG_ALLOWED_FLAGS = new Set([
+  ...CONFIG_READ_FLAGS,
+  "--null",
+  "-z",
+  "--local",
+  "--global",
+  "--system",
+  "--show-origin",
+  "--show-scope",
+  "--bool",
+  "--int",
+  "--path",
+  "--includes",
+  "--no-includes",
 ]);
-
-const REMOTE_READ_SUBS = new Set(["get-url", "show"]);
+const ALLOWED_NODE_OPTS = new Set([
+  "cwd",
+  "env",
+  "encoding",
+  "input",
+  "maxBuffer",
+  "shell",
+  "stdio",
+  "timeout",
+  "killSignal",
+  "windowsHide",
+]);
 
 function resolvePathSafe(target: string): string {
   try {
@@ -73,37 +76,54 @@ function findGitSubcommand(
       i += 1;
       continue;
     }
-    if (FLAGS_WITH_VALUE.has(token)) {
+    if (token === "-c") {
+      const next = args[i + 1];
+      if (next === undefined || !SAFE_CONFIG_OVERRIDES.has(next)) {
+        return { subIndex: -1, effectiveCwd: resolvePathSafe(effectiveCwd) };
+      }
       i += 1;
       continue;
     }
-    if (!token.startsWith("-")) return { subIndex: i, effectiveCwd: resolvePathSafe(effectiveCwd) };
+    if (GLOBAL_NO_VALUE.has(token)) continue;
+    if (token.startsWith("-")) return { subIndex: -1, effectiveCwd: resolvePathSafe(effectiveCwd) };
+    return { subIndex: i, effectiveCwd: resolvePathSafe(effectiveCwd) };
   }
   return { subIndex: -1, effectiveCwd: resolvePathSafe(effectiveCwd) };
 }
 
 function isReadOnlySymbolicRef(rest: readonly string[]): boolean {
-  if (rest.some((arg) => arg === "-d" || arg === "--delete")) return false;
   let positionals = 0;
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i] ?? "";
-    if (arg === "-m") {
-      i += 1;
-      continue;
-    }
     if (arg === "--") {
       positionals += rest.length - i - 1;
       break;
     }
-    if (!arg.startsWith("-")) positionals += 1;
+    if (arg.startsWith("-")) {
+      if (!SYMBOLIC_REF_FLAGS.has(arg)) return false;
+      continue;
+    }
+    positionals += 1;
   }
   return positionals <= 1;
+}
+
+function isReadOnlyConfig(rest: readonly string[]): boolean {
+  let hasRead = false;
+  for (const arg of rest) {
+    if (arg === "--") break;
+    if (!arg.startsWith("-")) continue;
+    if (!CONFIG_ALLOWED_FLAGS.has(arg)) return false;
+    if (CONFIG_READ_FLAGS.has(arg)) hasRead = true;
+  }
+  return hasRead;
 }
 
 function isReadOnlyRemote(rest: readonly string[]): boolean {
   if (rest.length === 0) return true;
   if (rest.length === 1 && (rest[0] === "-v" || rest[0] === "--verbose")) return true;
-  return rest[0] !== undefined && REMOTE_READ_SUBS.has(rest[0]);
+  if (rest[0] !== "get-url" || rest.length < 2) return false;
+  return rest.slice(1).every((arg) => !arg.startsWith("-") || arg === "--all" || arg === "--push");
 }
 
 function isReadOnlySubcommand(sub: string, rest: readonly string[]): boolean {
@@ -114,26 +134,11 @@ function isReadOnlySubcommand(sub: string, rest: readonly string[]): boolean {
     return rest.some((arg) => arg === "--porcelain" || arg.startsWith("--porcelain="));
   }
   if (sub === "symbolic-ref") return isReadOnlySymbolicRef(rest);
-  if (sub === "config") {
-    return (
-      rest.some((flag) => CONFIG_READ_FLAGS.has(flag)) &&
-      !rest.some((flag) => CONFIG_WRITE_FLAGS.has(flag))
-    );
-  }
+  if (sub === "config") return isReadOnlyConfig(rest);
   if (sub === "remote") return isReadOnlyRemote(rest);
   if (sub === "replace") return rest.length === 1 && (rest[0] === "-l" || rest[0] === "--list");
-  if (sub === "submodule") return rest[0] === "status";
+  if (sub === "submodule") return rest.length === 1 && rest[0] === "status";
   return false;
-}
-
-function classifySubcommand(
-  sub: string,
-  rest: readonly string[],
-): { readOnly: boolean; allowInput: boolean } {
-  if (READ_ONLY_SUBCOMMANDS.has(sub)) {
-    return { readOnly: true, allowInput: sub === "patch-id" || sub === "cat-file" };
-  }
-  return { readOnly: isReadOnlySubcommand(sub, rest), allowInput: false };
 }
 
 export function inspectGitCommand(
@@ -143,7 +148,14 @@ export function inspectGitCommand(
   const { subIndex, effectiveCwd } = findGitSubcommand(args, baseCwd);
   if (subIndex < 0) return { readOnly: false, effectiveCwd, allowInput: false };
   const sub = args[subIndex] ?? "";
-  return { effectiveCwd, ...classifySubcommand(sub, args.slice(subIndex + 1)) };
+  if (READ_ONLY_SUBCOMMANDS.has(sub)) {
+    return { readOnly: true, effectiveCwd, allowInput: sub === "patch-id" || sub === "cat-file" };
+  }
+  return {
+    readOnly: isReadOnlySubcommand(sub, args.slice(subIndex + 1)),
+    effectiveCwd,
+    allowInput: false,
+  };
 }
 
 function insideRepo(cwd: string, repoRoot: string): boolean {
@@ -202,13 +214,16 @@ function isCacheableNodeTimeout(timeout: number | undefined): boolean {
   return timeout === undefined || timeout === 0 || (Number.isFinite(timeout) && timeout >= 1000);
 }
 
-function maxBufferKey(maxBuffer: number | undefined): string {
-  return maxBuffer === undefined ? "default" : String(maxBuffer);
+function hasOnlyAllowedNodeOpts(opts: Record<string, unknown>): boolean {
+  return Object.entries(opts).every(
+    ([key, value]) => value === undefined || ALLOWED_NODE_OPTS.has(key),
+  );
 }
 
 function canCacheSpawnOptions(opts: SpawnSyncOptions | undefined, allowInput: boolean): boolean {
   if (opts === undefined) return true;
-  if (opts.shell === true || !isCacheableNodeTimeout(opts.timeout)) return false;
+  if (!hasOnlyAllowedNodeOpts(opts as Record<string, unknown>)) return false;
+  if (!isCacheableNodeTimeout(opts.timeout)) return false;
   if (!isEmptyInput(opts.input) && (!allowInput || inputKey(opts.input) === undefined))
     return false;
   if (opts.stdio !== undefined && opts.stdio !== "pipe") {
@@ -220,7 +235,8 @@ function canCacheSpawnOptions(opts: SpawnSyncOptions | undefined, allowInput: bo
 
 function canCacheExecOptions(opts: ExecFileSyncOptions | undefined, allowInput: boolean): boolean {
   if (opts === undefined) return true;
-  if (opts.shell === true || !isCacheableNodeTimeout(opts.timeout)) return false;
+  if (!hasOnlyAllowedNodeOpts(opts as Record<string, unknown>)) return false;
+  if (!isCacheableNodeTimeout(opts.timeout)) return false;
   if (!isEmptyInput(opts.input) && (!allowInput || inputKey(opts.input) === undefined))
     return false;
   if (opts.stdio !== undefined && opts.stdio !== "pipe") return false;
@@ -230,6 +246,21 @@ function canCacheExecOptions(opts: ExecFileSyncOptions | undefined, allowInput: 
 function cwdOf(cwd: string | URL | undefined): string {
   if (cwd === undefined) return process.cwd();
   return typeof cwd === "string" ? cwd : cwd.pathname;
+}
+
+function nodeCacheKey(
+  args: readonly string[],
+  cwd: string,
+  opts: SpawnSyncOptions | ExecFileSyncOptions | undefined,
+): string {
+  return JSON.stringify({
+    args,
+    cwd,
+    encoding: opts?.encoding ?? null,
+    maxBuffer: opts?.maxBuffer === undefined ? "default" : String(opts.maxBuffer),
+    input: inputKey(opts?.input),
+    gitEnv: gitEnvKey(opts?.env),
+  });
 }
 
 export interface GitMemoHandle {
@@ -258,28 +289,21 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
   ): SpawnSyncReturns<string | Buffer> {
     const argList = Array.isArray(args) ? (args as readonly string[]) : undefined;
     const opts = Array.isArray(args) ? options : (args as SpawnSyncOptions | undefined);
+    if (Boolean(opts?.shell) && insideRepo(resolvePathSafe(cwdOf(opts?.cwd)), root)) {
+      invalidate();
+      return realSpawnSync(command, argList ?? [], opts);
+    }
     if (command !== "git" || argList === undefined) {
       return realSpawnSync(command, argList ?? [], opts);
     }
     const { readOnly, effectiveCwd, allowInput } = inspectGitCommand(argList, cwdOf(opts?.cwd));
-    if (!insideRepo(effectiveCwd, root)) {
-      return realSpawnSync(command, argList, opts);
-    }
+    if (!insideRepo(effectiveCwd, root)) return realSpawnSync(command, argList, opts);
     if (!readOnly) {
       invalidate();
       return realSpawnSync(command, argList, opts);
     }
-    if (!canCacheSpawnOptions(opts, allowInput)) {
-      return realSpawnSync(command, argList, opts);
-    }
-    const key = JSON.stringify({
-      args: argList,
-      cwd: effectiveCwd,
-      encoding: opts?.encoding ?? null,
-      maxBuffer: maxBufferKey(opts?.maxBuffer),
-      input: inputKey(opts?.input),
-      gitEnv: gitEnvKey(opts?.env),
-    });
+    if (!canCacheSpawnOptions(opts, allowInput)) return realSpawnSync(command, argList, opts);
+    const key = nodeCacheKey(argList, effectiveCwd, opts);
     const hit = spawnCache.get(key);
     if (hit !== undefined) {
       stats.hits += 1;
@@ -287,7 +311,7 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
     }
     stats.misses += 1;
     const res = realSpawnSync(command, argList, opts);
-    if (res.error === undefined) spawnCache.set(key, cloneSpawnResult(res));
+    if (res.error === undefined && res.signal === null) spawnCache.set(key, cloneSpawnResult(res));
     return res;
   };
 
@@ -298,28 +322,21 @@ export function installImmutableGitMemo(repoRoot: string): GitMemoHandle {
   ): string | Buffer {
     const argList = Array.isArray(args) ? (args as readonly string[]) : undefined;
     const opts = Array.isArray(args) ? options : (args as ExecFileSyncOptions | undefined);
+    if (Boolean(opts?.shell) && insideRepo(resolvePathSafe(cwdOf(opts?.cwd)), root)) {
+      invalidate();
+      return realExecFileSync(file, argList ?? [], opts);
+    }
     if (file !== "git" || argList === undefined) {
       return realExecFileSync(file, argList ?? [], opts);
     }
     const { readOnly, effectiveCwd, allowInput } = inspectGitCommand(argList, cwdOf(opts?.cwd));
-    if (!insideRepo(effectiveCwd, root)) {
-      return realExecFileSync(file, argList, opts);
-    }
+    if (!insideRepo(effectiveCwd, root)) return realExecFileSync(file, argList, opts);
     if (!readOnly) {
       invalidate();
       return realExecFileSync(file, argList, opts);
     }
-    if (!canCacheExecOptions(opts, allowInput)) {
-      return realExecFileSync(file, argList, opts);
-    }
-    const key = JSON.stringify({
-      args: argList,
-      cwd: effectiveCwd,
-      encoding: opts?.encoding ?? null,
-      maxBuffer: maxBufferKey(opts?.maxBuffer),
-      input: inputKey(opts?.input),
-      gitEnv: gitEnvKey(opts?.env),
-    });
+    if (!canCacheExecOptions(opts, allowInput)) return realExecFileSync(file, argList, opts);
+    const key = nodeCacheKey(argList, effectiveCwd, opts);
     const hit = execCache.get(key);
     if (hit !== undefined) {
       stats.hits += 1;
@@ -352,11 +369,17 @@ import subprocess as _sp
 _MEMO_ROOT = ${JSON.stringify(root)}
 _REAL_RUN = _sp.run
 _GIT_CACHE = {}
-_VAL_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--list-cmds"}
+_GLOBAL_NO_VAL = {"--no-replace-objects", "--no-optional-locks", "--no-pager"}
+_SAFE_C = {"core.fsmonitor=false", "core.hooksPath=/dev/null"}
 _RO_SUBS = {"cat-file", "for-each-ref", "ls-files", "ls-tree", "merge-base", "patch-id", "rev-list", "rev-parse", "show-ref"}
 _DIFF_SUBS = {"diff", "diff-tree", "log"}
+_SYM_FLAGS = {"-q", "--quiet", "--short", "--no-recurse"}
 _CFG_READ = {"--get", "--get-all", "--get-regexp", "--list", "-l"}
-_CFG_WRITE = {"--add", "--edit", "-e", "--remove-section", "--rename-section", "--replace-all", "--set", "--set-all", "--unset", "--unset-all"}
+_CFG_ALLOWED = _CFG_READ | {"--null", "-z", "--local", "--global", "--system", "--show-origin", "--show-scope", "--bool", "--int", "--path", "--includes", "--no-includes"}
+_ALLOWED_KW = {"cwd", "env", "timeout", "input", "stdin", "stdout", "stderr", "capture_output", "text", "universal_newlines", "encoding", "errors", "check", "shell"}
+
+def _in_repo(path):
+    return path == _MEMO_ROOT or path.startswith(_MEMO_ROOT + "/")
 
 def _inspect_git(args, base_cwd):
     eff = base_cwd
@@ -370,12 +393,16 @@ def _inspect_git(args, base_cwd):
             eff = os.path.join(eff, args[i + 1])
             i += 2
             continue
-        if tok in _VAL_FLAGS:
+        if tok == "-c":
+            if i + 1 >= len(args) or args[i + 1] not in _SAFE_C:
+                return False, os.path.realpath(eff), False
             i += 2
             continue
-        if tok.startswith("-"):
+        if tok in _GLOBAL_NO_VAL:
             i += 1
             continue
+        if tok.startswith("-"):
+            return False, os.path.realpath(eff), False
         sub_idx = i
         break
     eff = os.path.realpath(eff)
@@ -390,52 +417,74 @@ def _inspect_git(args, base_cwd):
     if sub == "status":
         return any(a == "--porcelain" or a.startswith("--porcelain=") for a in rest), eff, False
     if sub == "symbolic-ref":
-        if any(a in {"-d", "--delete"} for a in rest):
-            return False, eff, False
-        pos, j = 0, 0
-        while j < len(rest):
-            a = rest[j]
-            if a == "-m":
-                j += 2
-                continue
+        pos = 0
+        for idx, a in enumerate(rest):
             if a == "--":
-                pos += len(rest) - j - 1
+                pos += len(rest) - idx - 1
                 break
-            if not a.startswith("-"):
+            if a.startswith("-"):
+                if a not in _SYM_FLAGS:
+                    return False, eff, False
+            else:
                 pos += 1
-            j += 1
         return pos <= 1, eff, False
     if sub == "config":
-        return (any(a in _CFG_READ for a in rest) and not any(a in _CFG_WRITE for a in rest)), eff, False
+        has_read = False
+        for a in rest:
+            if a == "--":
+                break
+            if not a.startswith("-"):
+                continue
+            if a not in _CFG_ALLOWED:
+                return False, eff, False
+            if a in _CFG_READ:
+                has_read = True
+        return has_read, eff, False
     if sub == "remote":
-        ok = (len(rest) == 0 or (len(rest) == 1 and rest[0] in {"-v", "--verbose"}) or (len(rest) > 0 and rest[0] in {"get-url", "show"}))
+        ok = (len(rest) == 0 or (len(rest) == 1 and rest[0] in {"-v", "--verbose"}) or (len(rest) >= 2 and rest[0] == "get-url" and all(not a.startswith("-") or a in {"--all", "--push"} for a in rest[1:])))
         return ok, eff, False
     if sub == "replace":
         return (len(rest) == 1 and rest[0] in {"-l", "--list"}), eff, False
     if sub == "submodule":
-        return (len(rest) >= 1 and rest[0] == "status"), eff, False
+        return (len(rest) == 1 and rest[0] == "status"), eff, False
     return False, eff, False
 
 def _memo_run(args, *p, **kw):
+    base_cwd = os.fspath(kw["cwd"]) if kw.get("cwd") is not None else os.getcwd()
+    if kw.get("shell"):
+        if _in_repo(os.path.realpath(base_cwd)):
+            _GIT_CACHE.clear()
+        return _REAL_RUN(args, *p, **kw)
     if p or not isinstance(args, (list, tuple)) or len(args) < 2 or args[0] != "git":
         return _REAL_RUN(args, *p, **kw)
-    if kw.get("shell") or kw.get("stdin") not in (None, _sp.DEVNULL):
-        return _REAL_RUN(args, *p, **kw)
-    timeout = kw.get("timeout")
-    if timeout is not None and timeout < 1:
-        return _REAL_RUN(args, *p, **kw)
-    base_cwd = os.fspath(kw["cwd"]) if kw.get("cwd") is not None else os.getcwd()
     ro, eff, allow_input = _inspect_git(args, base_cwd)
-    if eff != _MEMO_ROOT and not eff.startswith(_MEMO_ROOT + "/"):
+    if not _in_repo(eff):
         return _REAL_RUN(args, *p, **kw)
     if not ro:
         _GIT_CACHE.clear()
         return _REAL_RUN(args, *p, **kw)
-    inp = kw.get("input")
-    empty_inp = inp is None or inp == "" or inp == b""
-    if not empty_inp and (not allow_input or not isinstance(inp, (str, bytes))):
+    if not set(kw).issubset(_ALLOWED_KW):
+        return _REAL_RUN(args, *p, **kw)
+    timeout = kw.get("timeout")
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout < 1):
+        return _REAL_RUN(args, *p, **kw)
+    if kw.get("stdin") not in (None, _sp.DEVNULL):
+        return _REAL_RUN(args, *p, **kw)
+    if kw.get("capture_output") and (kw.get("stdout") is not None or kw.get("stderr") is not None):
         return _REAL_RUN(args, *p, **kw)
     if not (kw.get("capture_output") or kw.get("stdout") == _sp.PIPE):
+        return _REAL_RUN(args, *p, **kw)
+    text_mode = bool(kw.get("text") or kw.get("universal_newlines") or kw.get("encoding") is not None or kw.get("errors") is not None)
+    inp = kw.get("input")
+    if inp is not None:
+        if kw.get("stdin") is not None:
+            return _REAL_RUN(args, *p, **kw)
+        if text_mode and not isinstance(inp, str):
+            return _REAL_RUN(args, *p, **kw)
+        if not text_mode and not isinstance(inp, bytes):
+            return _REAL_RUN(args, *p, **kw)
+    empty_inp = inp is None or inp == "" or inp == b""
+    if not empty_inp and not allow_input:
         return _REAL_RUN(args, *p, **kw)
     env_src = kw.get("env") if kw.get("env") is not None else os.environ
     global_off = env_src.get("GIT_CONFIG_GLOBAL") == "/dev/null"
@@ -443,8 +492,8 @@ def _memo_run(args, *p, **kw):
         (k, v) for k, v in env_src.items()
         if k.startswith("GIT_") or k in {"PATH", "LC_ALL", "LANG"} or (not global_off and k in {"HOME", "XDG_CONFIG_HOME"})
     ))
-    inp_key = None if empty_inp else (inp.encode(kw.get("encoding") or "utf-8") if isinstance(inp, str) else inp)
-    key = (tuple(args), eff, bool(kw.get("text") or kw.get("universal_newlines")), kw.get("encoding"), kw.get("errors"), bool(kw.get("capture_output")), kw.get("stdout"), kw.get("stderr"), inp_key, git_env)
+    inp_key = None if inp is None else (type(inp).__name__, inp)
+    key = (tuple(args), eff, text_mode, kw.get("encoding"), kw.get("errors"), bool(kw.get("capture_output")), kw.get("stdout"), kw.get("stderr"), inp_key, git_env)
     hit = _GIT_CACHE.get(key)
     if hit is None:
         call_kw = dict(kw)
@@ -483,13 +532,16 @@ if (import.meta.main) {
 
       for (const [args, expected] of [
         [["-C", dir, "rev-parse", "HEAD"], true],
+        [[`-C${dir}`, "rev-parse", "HEAD"], false],
         [["-C", dir, "config", "--get", "user.name"], true],
+        [["-C", dir, "config", "-le"], false],
         [["-C", dir, "config", "user.name", "x"], false],
         [["replace", "-l"], true],
         [["replace", "-d", "abc"], false],
         [["submodule", "status"], true],
         [["submodule", "update"], false],
-        [["symbolic-ref", "HEAD"], true],
+        [["symbolic-ref", "--quiet", "HEAD"], true],
+        [["symbolic-ref", "-qd", "refs/test/pointer"], false],
         [["symbolic-ref", "HEAD", "refs/heads/next"], false],
         [["diff", "--output=out"], false],
         [["status"], false],
@@ -518,8 +570,11 @@ if (import.meta.main) {
           git(["rev-parse", "HEAD"], { env: { ...env, PATH: "/no-such-path" } }).error,
           undefined,
         );
-        const tinyBuf = git(["rev-parse", "HEAD"], { maxBuffer: 1 });
-        assert.equal((tinyBuf.error as NodeJS.ErrnoException | undefined)?.code, "ENOBUFS");
+        assert.equal(
+          (git(["rev-parse", "HEAD"], { maxBuffer: 1 }).error as NodeJS.ErrnoException | undefined)
+            ?.code,
+          "ENOBUFS",
+        );
         assert.throws(
           () =>
             childProcess.execFileSync("git", ["rev-parse", "HEAD"], {
@@ -537,24 +592,20 @@ if (import.meta.main) {
         const catStr = git(["cat-file", "--batch-check"], { input: "SEVBRAo=" });
         assert.notEqual(catBuf.stdout.toString("utf8"), catStr.stdout.toString("utf8"));
 
+        git(["symbolic-ref", "refs/test/pointer", "refs/heads/main"]);
         assert.equal(
-          git(["symbolic-ref", "HEAD"]).stdout.toString("utf8").trim(),
+          git(["symbolic-ref", "refs/test/pointer"]).stdout.toString("utf8").trim(),
           "refs/heads/main",
         );
-        git(["symbolic-ref", "HEAD", "refs/heads/next"]);
-        assert.equal(
-          git(["symbolic-ref", "HEAD"]).stdout.toString("utf8").trim(),
-          "refs/heads/next",
-        );
-        git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+        assert.equal(git(["symbolic-ref", "-qd", "refs/test/pointer"]).status, 0);
+        assert.notEqual(git(["symbolic-ref", "refs/test/pointer"]).status, 0);
 
         writeFileSync(join(dir, "a.txt"), "v2\n");
         git(["add", "."]);
         git(["commit", "-m", "c2"]);
         assert.ok(memo.stats.invalidations >= 4);
-        const afterCommit = git(["rev-parse", "HEAD"]);
         assert.notEqual(
-          afterCommit.stdout.toString("utf8").trim(),
+          git(["rev-parse", "HEAD"]).stdout.toString("utf8").trim(),
           third.stdout.toString("utf8").trim(),
         );
       } finally {
@@ -568,18 +619,34 @@ if (import.meta.main) {
           "-c",
           `import os, subprocess
 ${pythonGitMemoSnippet(dir)}
-r1 = subprocess.run(["git", "symbolic-ref", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
-subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/next"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
-r2 = subprocess.run(["git", "symbolic-ref", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
-assert r1.stdout.strip() == "refs/heads/main" and r2.stdout.strip() == "refs/heads/next"
-subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, check=True)
+run = lambda args, **kw: subprocess.run(args, cwd=${JSON.stringify(dir)}, capture_output=True, **kw)
+run(["git", "symbolic-ref", "refs/test/pointer", "refs/heads/main"], text=True, check=True)
+assert run(["git", "symbolic-ref", "refs/test/pointer"], text=True, check=True).stdout.strip() == "refs/heads/main"
+assert run(["git", "symbolic-ref", "-qd", "refs/test/pointer"], text=True).returncode == 0
+assert run(["git", "symbolic-ref", "refs/test/pointer"], text=True).returncode != 0
+assert run(["git", "symbolic-ref", "HEAD"], text=True, check=True).stdout.strip() == "refs/heads/main"
+run(["git", "symbolic-ref", "HEAD", "refs/heads/next"], text=True, timeout=0.5, check=True)
+assert run(["git", "symbolic-ref", "HEAD"], text=True, check=True).stdout.strip() == "refs/heads/next"
+run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], text=True, check=True)
+assert run(["git", "cat-file", "--batch-check"], input=b"HEAD\\n").returncode == 0
 try:
-    subprocess.run(["git", "rev-parse", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, env={**os.environ, "PATH": "/no-such-path"})
+    run(["git", "cat-file", "--batch-check"], input="HEAD\\n")
+    raise AssertionError("expected TypeError")
+except TypeError:
+    pass
+assert run(["git", "cat-file", "--batch-check"], input="HEAD\\n", text=True).returncode == 0
+try:
+    run(["git", "cat-file", "--batch-check"], input=b"HEAD\\n", text=True)
+    raise AssertionError("expected TypeError/AttributeError")
+except (TypeError, AttributeError):
+    pass
+try:
+    run(["git", "rev-parse", "HEAD"], text=True, env={**os.environ, "PATH": "/no-such-path"})
     raise AssertionError("expected FileNotFoundError")
 except FileNotFoundError:
     pass
 try:
-    subprocess.run(["git", "rev-parse", "HEAD"], cwd=${JSON.stringify(dir)}, capture_output=True, text=True, timeout=0)
+    run(["git", "rev-parse", "HEAD"], text=True, timeout=0)
     raise AssertionError("expected TimeoutExpired")
 except subprocess.TimeoutExpired:
     pass
