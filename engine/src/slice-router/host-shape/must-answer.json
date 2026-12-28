@@ -1023,12 +1023,12 @@
   },
   {
     "args": ["item", "sync", "harvest"],
-    "expect": "deferred: item mode",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["item", "sync", "harvest", "--apply"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1672,7 +1672,7 @@
   },
   {
     "args": ["item", "sync", "harvest", "--receipt"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
