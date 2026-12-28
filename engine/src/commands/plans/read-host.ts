@@ -6,7 +6,14 @@ import { openAssets } from "../../host/assets.ts";
 import { printable, utf8Io } from "../../host/text.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { checkPolicy, FORGE_DEFAULTS, itemGateLedger, requireHost, type Host } from "./host.ts";
+import {
+  checkPolicy,
+  defaultHost,
+  FORGE_DEFAULTS,
+  itemGateLedger,
+  requireHost,
+  type Host,
+} from "./host.ts";
 import { forgeRepo } from "./plan-fields.ts";
 import { requireSandbox, type PlansEnv } from "./plan-file.ts";
 
@@ -64,6 +71,34 @@ export function itemHost(env: PlansEnv): Host & { gateLedger: string | undefined
 }
 
 export type { Host };
+
+export type SyncHost = Pick<Host, "prefixes" | "folded" | "unblocks" | "defaultRepo"> & {
+  readonly forge: { ttlSeconds: number; batchSize: number; timeoutSeconds: number };
+};
+
+/** Host options for `item sync`: board prefixes, default repo and forge cache settings. */
+export function syncHost(env: PlansEnv): SyncHost {
+  utf8Io(env.env);
+  if (isAbsent(resolve(env.cwd, env.assetsPath))) {
+    checkPolicy(env);
+    return { ...defaultHost(), forge: { ttlSeconds: 1800, batchSize: 100, timeoutSeconds: 10 } };
+  }
+  const { board, raw } = openAssets(env);
+  checkPolicy(env);
+  if (board.threadIdMax !== undefined && board.threadIdMax !== 200)
+    deferNow("board.thread_id_max_chars is not the default");
+  const named = preference(raw, "board.default_repo");
+  const n = (k: string, min: number, d: number) => {
+    const v = preference(raw, k);
+    return typeof v === "number" && Number.isInteger(v) && v >= min ? v : d;
+  };
+  const forge = {
+    ttlSeconds: n("board.forge_cache_ttl_seconds", 0, 1800),
+    batchSize: n("board.forge_batch_size", 1, 100),
+    timeoutSeconds: n("board.forge_timeout_seconds", 1, 10),
+  };
+  return { ...board, defaultRepo: typeof named === "string" ? forgeRepo(named) : undefined, forge };
+}
 
 /**
  * The host of a whole-plan hold or reopen. Python reads nothing but the assets (and, for `policy`,

@@ -264,7 +264,18 @@ export function editPlan(
   }
 }
 
-function saveEdit(plan: Plan, edit: Edit): CommandResult {
+export { holdPlanLock } from "../../plan-catalog/lock.ts";
+
+export function requireSyncDir(path: string): void {
+  if (process.platform === "win32") return;
+  try {
+    accessSync(dirname(path), constants.R_OK | constants.W_OK);
+  } catch {
+    deferNow("plan directory cannot be opened for sync");
+  }
+}
+
+export function saveEdit(plan: Plan, edit: Edit): CommandResult {
   if (edit.lines !== undefined) {
     const bytes = Buffer.from(edit.lines.join(""), "utf8");
     try {

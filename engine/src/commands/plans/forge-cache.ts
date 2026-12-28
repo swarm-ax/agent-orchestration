@@ -23,6 +23,11 @@ export interface Instant {
   iso: string;
 }
 
+export const instantOf = (micro: string, local: string): Instant => ({
+  micros: backlogMicros(micro, true) ?? deferNow("invalid timestamp"),
+  iso: local.replace(".000000", ""),
+});
+
 const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
   value === "open" || value === "closed" || value === "merged" ? value : undefined;
 
@@ -40,7 +45,7 @@ function readStamp(entry: PyJson | undefined): number | null | undefined {
   }
 }
 
-export function stampOf(entry: PyJson | undefined): number | null {
+function stampOf(entry: PyJson | undefined): number | null {
   const stamp = readStamp(entry);
   return stamp === undefined ? deferNow("timestamp outside the supported ISO form") : stamp;
 }
