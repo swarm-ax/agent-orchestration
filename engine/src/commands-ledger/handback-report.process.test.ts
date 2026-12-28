@@ -596,3 +596,17 @@ await test("F4: handback.auto_classify: false defers cleanly with zero writes", 
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+await test("HB2: --receipt with a regular file at ledger.jsonl.receipts defers without write lock", () => {
+  const box = sandbox("STATUS: BLOCKED\n", { assets: REAL_ASSETS });
+  try {
+    writeFileSync(join(box.work, "sidecar.json"), VALID_BLOCKED_RECEIPT);
+    writeFileSync(join(box.home, "ledger.jsonl.receipts"), "not a directory", { mode: 0o600 });
+    const args = ["--ref", "task-1", "--report", "r.md", "--receipt", "sidecar.json"];
+    const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
+    assert.equal(result.status, "defer");
+    assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl.receipts"]);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
