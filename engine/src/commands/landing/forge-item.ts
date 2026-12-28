@@ -36,3 +36,34 @@ export function policyForgeRepo(repo: string, defaultPort: string): string {
 /** `ForgeItem.policy_key` as one comparable string (neither part contains `#`). */
 export const policyKey = (item: ForgeItem): string =>
   `${policyForgeRepo(item.repo, "443")}#${item.itemId}`;
+
+// Only a plain host name proves which forge a URL names. A port, user info, IP literal, escape or
+// backslash in the authority proves nothing.
+const PLAIN_HOST = "[A-Za-z0-9.-]+";
+const PLAIN_AUTHORITY = pythonRegex(`^https?://${PLAIN_HOST}(?:[/?#]|\\Z)`, "i");
+const WEB_ITEM = pythonRegex(
+  `^https?://(${PLAIN_HOST}` +
+    String.raw`(?:/[A-Za-z0-9_.~-]+)+?)(?:/-)?` +
+    String.raw`/(?:pull|pulls|pull-requests|merge_requests|issues)/([1-9][0-9]*)` +
+    String.raw`(?:/(?:files|commits|changes|diffs|checks|conversation|overview)(?:/[a-fA-F0-9]+)?)?` +
+    String.raw`/?(?:[?#]\S*)?\Z`,
+  "i",
+);
+
+/** A URL that does not name its forge as a plain web host, so no reader may prove it foreign. */
+export const opaqueAuthority = (label: string): boolean =>
+  label.includes("://") && !PLAIN_AUTHORITY.test(label);
+
+/**
+ * What a web item URL says about `item`, read from its `OWNER/REPO/ROUTE/NUMBER` segments: this
+ * item's own page, another repository's same number, or another number. Undefined when unreadable,
+ * and always for an opaque authority.
+ */
+export function webClaim(label: string, item: ForgeItem): "own" | "foreign" | "other" | undefined {
+  const [, repo, number] = WEB_ITEM.exec(label) ?? [];
+  if (repo === undefined || number === undefined) return undefined;
+  if (repo.split("/").some((part) => part === "." || part === "..")) return undefined;
+  if (number !== item.itemId) return "other";
+  const own = policyForgeRepo(item.repo, "443").toLowerCase();
+  return policyForgeRepo(repo, "443").toLowerCase() === own ? "own" : "foreign";
+}

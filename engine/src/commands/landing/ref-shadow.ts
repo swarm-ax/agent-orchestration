@@ -9,14 +9,20 @@ type Mark = { reader: string; current: string; shadow: string };
 // Mirrors change_input for synchronous landing calls. Restore the enclosing
 // comparison on every exit, including a nested pre-lock probe or a Defer.
 let differences: Mark[] | undefined;
+// Python names the supplied claim, which a review-only forge ref flattens in the policy.
+let claimed: string | undefined;
 export function withRefShadow<T>(work: () => T): T {
-  const prior = differences;
+  const [prior, priorClaim] = [differences, claimed];
   differences = [];
   try {
     return work();
   } finally {
-    differences = prior;
+    [differences, claimed] = [prior, priorClaim];
   }
+}
+
+export function nameClaim(ref: string | undefined): string | undefined {
+  return (claimed = ref);
 }
 
 export function refShadow(): readonly Mark[] {
@@ -71,5 +77,5 @@ export function observeClaim(out: Emit, p: LandingPolicy, raw: Entry[1], reader:
   if (ref !== "PR-" + number && !(ref.endsWith("#" + number) && (mapped || !ref.includes("/"))))
     return;
   const same = mapped && reader === "cap" && capRefKey(ref) === capRefKey(p.ref);
-  observe(out, p.ref, reader, same ? "same" : "distinct", "unresolved");
+  observe(out, claimed ?? p.ref, reader, same ? "same" : "distinct", "unresolved");
 }

@@ -5,7 +5,7 @@ import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { defer, foreignNumberCandidate } from "./complex-ref.ts";
 import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.ts";
-import { policyKey, type ForgeItem } from "./forge-item.ts";
+import { policyKey, webClaim, type ForgeItem } from "./forge-item.ts";
 import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
 import { observe } from "./ref-shadow.ts";
@@ -27,7 +27,10 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
   if (label.includes("://")) {
     const url = legacyPrUrlKey(label);
     if (url !== null) return url === policyKey(item) ? "external" : null;
-    if (label.split("?")[0]?.split("#")[0]?.split("/").includes(item.itemId) === true)
+    const web = webClaim(label, item);
+    const segments = label.split("?")[0]?.split("#")[0]?.split("/");
+    // An unreadable URL can name the item with any of its segments.
+    if (web === undefined ? segments?.includes(item.itemId) === true : web === "own")
       defer("legacy URL identity");
     return null;
   }
