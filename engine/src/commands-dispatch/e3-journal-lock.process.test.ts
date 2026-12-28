@@ -155,7 +155,7 @@ void test("E3 pre-lock read: disjoint ledger and git writes incur 0 reloads and 
   });
 });
 
-void test("E3 retries once on a relevant write then succeeds, and falls back after 3 conflicts", () => {
+void test("E3 retries once on a relevant write then succeeds, and skips serialization on host changes", () => {
   withBox({ name: "retry-once", ledger: lines(receipt()) }, (box, env) => {
     const ledger = join(box.home, "ledger.jsonl");
     const reloads: [number, boolean][] = [];
@@ -174,7 +174,7 @@ void test("E3 retries once on a relevant write then succeeds, and falls back aft
     assert.equal(res.exitCode, 0);
     assert.deepEqual(reloads, [[1, false]]);
     assert.equal(lockMeter.attempts, 2);
-    assert.ok(lockMeter.waitMs > 0);
+    assert.equal(lockMeter.waitMs, 0);
   });
 
   withBox({ name: "fallback-3", ledger: lines(receipt()) }, (box, env) => {
@@ -195,15 +195,13 @@ void test("E3 retries once on a relevant write then succeeds, and falls back aft
         },
       },
     );
-    assert.equal(res.status, "handled");
-    assert.equal(res.exitCode, 0);
+    assert.deepEqual(res, { status: "defer", reason: "tail changed" });
     assert.deepEqual(reloads, [
       [1, false],
       [2, false],
-      [3, true],
     ]);
-    assert.equal(reads.at(-1), true, "serialized fallback must read inside lock");
-    assert.equal(lockMeter.attempts, 4);
+    assert.deepEqual(reads, [false, false, false]);
+    assert.equal(lockMeter.attempts, 3);
   });
 });
 
@@ -346,7 +344,7 @@ void test("E3 a journal defer keeps its own reason", () => {
   });
 });
 
-void test("E3 foreign row carrying commit SHAs rebuilds under the lock instead of trusting pre-lock object checks", () => {
+void test("E3 foreign commit SHAs use journaled object checks outside the lock", () => {
   withBox(
     {
       name: "foreign-sha",
@@ -365,13 +363,9 @@ void test("E3 foreign row carrying commit SHAs rebuilds under the lock instead o
       const res = runHooked(flags(), env, {
         onReload: (attempt, ser) => reloads.push([attempt, ser]),
       });
-      assert.equal(res.status, "handled");
+      assert.equal(res.status, "handled", JSON.stringify(res));
       assert.equal(res.exitCode, 0);
-      assert.equal(
-        reloads.some(([, ser]) => ser),
-        true,
-        `expected a serialized reload under reviews.lock.sqlite, got ${JSON.stringify(reloads)}`,
-      );
+      assert.deepEqual(reloads, []);
     },
   );
 });

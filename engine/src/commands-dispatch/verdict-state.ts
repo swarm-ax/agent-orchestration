@@ -108,7 +108,7 @@ export function requireAttempt(
   ancestry: ReturnType<typeof selectAncestors>;
   ancestryTip: { value?: string };
 } {
-  const { row } = accepted;
+  const { row, assets, journal } = accepted;
   const role = dispatchRole(row);
   const orchestrator = role === "orchestrator";
   const shorthand = row.exact_shorthand === true;
@@ -128,14 +128,9 @@ export function requireAttempt(
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const ancestryTip: { value?: string } = {};
-  const ancestry = selectAncestors(
-    { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") },
-    accepted.assets,
-    () => ancestryTip.value,
-  );
-  const workerScope = shorthand
-    ? undefined
-    : workerSubject(ref, repo, accepted.assets, where, ancestry);
+  const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
+  const ancestry = selectAncestors(root, assets, () => ancestryTip.value, journal);
+  const workerScope = shorthand ? undefined : workerSubject(ref, repo, assets, where, ancestry);
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
   if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))

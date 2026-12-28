@@ -13,6 +13,7 @@ import {
   paused,
   receipt,
   ref,
+  round,
   rounds,
   sandbox,
   type Fields,
@@ -253,23 +254,24 @@ void test("a bound re-check verifies the journal on the serialized attempt too",
       env: vars,
     };
     assert.equal(runDispatchCheck(flags(), env).status, "handled");
-    const before = readFileSync(join(home, "ledger.jsonl"), "utf8");
-    const change = (file: string): void => appendFileSync(file, "\n");
+    const ledger = join(home, "ledger.jsonl");
+    let expected = readFileSync(ledger, "utf8");
     let serialized = false;
-    let changed = false;
     const out = runDispatchCheck(flags(), env, {
-      beforeLock: () => change(join(work, "AGENTS.md")),
-      onReload: (_attempt, last) => (serialized = last),
-      // After the serialized attempt read the assets, before it verifies.
-      onLedgerRead: (insideLock) => {
-        if (!insideLock || !serialized || changed) return;
-        changed = true;
-        change(env.assetsPath);
+      insideLock: (attempt) => {
+        const tail = lines(round({ event: "dispatch-check", run_id: "other-" + attempt }));
+        appendFileSync(ledger, tail);
+        expected += tail;
+      },
+      onReload: (_attempt, last) => {
+        if (!last) return;
+        serialized = true;
+        appendFileSync(env.assetsPath, "\n");
       },
     });
-    assert.ok(changed, "the serialized attempt did not run");
-    assert.equal(out.status, "defer");
-    assert.equal(readFileSync(join(home, "ledger.jsonl"), "utf8"), before);
+    assert.ok(serialized, "the serialized attempt did not run");
+    assert.deepEqual(out, { status: "defer", reason: "tail changed" });
+    assert.equal(readFileSync(ledger, "utf8"), expected);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -326,7 +328,7 @@ void test("cross-repo object appearing after the first read cannot admit stale e
     if (actual.status === "defer")
       assert.equal(readFileSync(join(a.home, "ledger.jsonl"), "utf8"), before);
     else {
-      assert.ok(serialized, "an admission must be rebuilt under the reviews lock");
+      assert.equal(serialized, false, "object changes must retry outside the lock");
       assert.deepEqual(
         [actual.exitCode, actual.stdout, actual.stderr, added(a.home, before)],
         [expected.status, expected.stdout, expected.stderr, added(b.home, before)],

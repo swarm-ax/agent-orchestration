@@ -1,4 +1,4 @@
-import type { LockMeter } from "../commands/review/reviews-lock.ts";
+import type { LockMeter, ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
@@ -13,6 +13,8 @@ export type DispatchHooks = {
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export { Defer } from "../commands/review/report-text.ts";
 export type DispatchEnv = {
+  /** Callers collecting lockWaitMs can supply the command's budget. */
+  lockBudget?: ReviewsLockBudget | undefined;
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;

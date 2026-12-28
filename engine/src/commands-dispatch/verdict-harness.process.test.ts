@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -212,6 +213,8 @@ export function sandbox(spec: Case, base: string): Sandbox {
   };
   const git = (...args: string[]) => assert.equal(spawnSync("git", args, { env }).status, 0);
   git("init", "-q", work);
+  // A newly created pack directory is deliberately too recent for journaled object reads.
+  rmdirSync(join(work, ".git/objects/pack"));
   git("-C", work, "remote", "add", "origin", spec.remote ?? "https://github.com/o/r.git");
   const policy = spec.policy === undefined ? "" : `- ${spec.policy}\n`;
   const text = (name: string): string => `## Orchestration\n\n- Repo-name: ${name}\n${policy}`;

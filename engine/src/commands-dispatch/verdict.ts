@@ -46,7 +46,6 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
-  insideLock: boolean,
 ): ReturnType<typeof shadowOf> {
   const { assets, row, view, journal } = accepted;
   const retro = (): void => {
@@ -66,9 +65,6 @@ function checkDispatchHistory(
     now,
     checked.bound,
   );
-  // Object lookups have no journal in dispatch. Rebuild under the lock instead of
-  // allowing an optimistic decision to cross it with unverified object reads.
-  if (checked.ancestry.readObjects() && !insideLock) journal.addCheck(() => false);
   journal.addCheck(checked.ancestry.unchanged);
   requireUnshadowed(args, checked.bound, history.shadowed);
   retro();
@@ -80,7 +76,6 @@ function decide(
   accepted: Accepted,
   env: DispatchEnv,
   file?: FileObservation,
-  insideLock = false,
 ): PreparedAttempt {
   const vars = env.env ?? deferNow("no environment");
   if (accepted.row.role !== "orchestrator")
@@ -102,15 +97,7 @@ function decide(
   watchGatesIndex(journal, view.real);
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, claim } = checkDispatchHistory(
-    args,
-    accepted,
-    checked,
-    env,
-    now,
-    slot,
-    insideLock,
-  );
+  const { shadowed, rounds, claim } = checkDispatchHistory(args, accepted, checked, env, now, slot);
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const mismatch = contextMismatch(args, row);
@@ -155,7 +142,7 @@ function decide(
 export function runVerdict(
   first: LoadedAttempt,
   env: DispatchEnv,
-  reload: (insideLock: boolean) => LoadedAttempt | DispatchResult,
+  reload: () => LoadedAttempt | DispatchResult,
   hooks?: DispatchHooks,
 ): DispatchResult {
   try {
@@ -167,11 +154,9 @@ export function runVerdict(
     if ("status" in initial) return initial;
     return record(
       initial,
-      (insideLock): PreparedAttempt => {
-        const next = reload(insideLock);
-        return "status" in next
-          ? next
-          : decide(next.args, next.accepted, env, next.file, insideLock);
+      (): PreparedAttempt => {
+        const next = reload();
+        return "status" in next ? next : decide(next.args, next.accepted, env, next.file);
       },
       env,
       hooks,

@@ -16,7 +16,16 @@ import {
   handled,
 } from "./result.ts";
 import { commitDispatchGate } from "./verdict-gate.ts";
-import { withDispatchLocks } from "./verdict-retro.ts";
+import {
+  withDispatchLocks,
+  requireFastLock,
+  sameTarget,
+  trackConflict,
+  type WriteEnv,
+  metered,
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+} from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 
 const MAX_ATTEMPTS = 3;
@@ -70,76 +79,96 @@ const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
 function bind(
   cur: ReadyAttempt,
   write: ReviewWrite,
-  env: DispatchEnv,
+  env: WriteEnv,
   hooks: DispatchHooks | undefined,
+  beforeVerify?: () => void,
 ): Committed | undefined {
   const notes = commitDispatchGate(
     cur,
     env,
-    () => verifyJournal(cur) && appendBound(write, cur),
+    () => {
+      beforeVerify?.();
+      return verifyJournal(cur) && appendBound(write, cur);
+    },
     hooks?.beforeGateLock,
   );
   return notes === undefined ? undefined : { status: "done", current: cur, write, notes };
 }
 
-function commitLocked(
+// Prepare all Git and ledger inputs outside. Only consume the cached plan under
+// the lock, with the same journal checks at bind time as an optimistic attempt.
+function serialized(
   initial: ReadyAttempt,
-  rebuild: (insideLock: boolean) => PreparedAttempt,
-  env: DispatchEnv,
+  rebuild: () => PreparedAttempt,
+  env: WriteEnv,
   hooks?: DispatchHooks,
 ): LoopOutcome {
-  let [cur, real] = [initial, initial.accepted.view.real];
+  const real = initial.accepted.view.real;
+  requireFastLock(real, env.lockBudget);
+  if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
+  const next = rebuild();
+  if ("status" in next) return next;
+  if (!sameTarget(initial, next)) throw new Error("tail changed");
+  if (next.plan.run === "") return missingTurn(next.plan);
+  const write = makeWriter(next.accepted, real, env);
+  const box: { out?: Committed | undefined } = {};
+  withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
+    requireFastLock(real, env.lockBudget);
+    box.out = bind(next, write, env, hooks, () => {
+      requireFastLock(real, env.lockBudget);
+      hooks?.onReload?.(MAX_ATTEMPTS, true);
+    });
+  });
+  if (box.out === undefined) throw new Error("tail changed");
+  return box.out;
+}
+
+function commitLocked(
+  initial: ReadyAttempt,
+  rebuild: () => PreparedAttempt,
+  env: WriteEnv,
+  hooks?: DispatchHooks,
+): LoopOutcome {
+  let conflicts = 0;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (env.lockMeter !== undefined) env.lockMeter.attempts = attempt + 1;
-    if (attempt > 0) {
-      hooks?.onReload?.(attempt, false);
-      const next = rebuild(false);
-      if ("status" in next) return next;
-      [cur, real] = [next, next.accepted.view.real];
-    }
+    if (attempt > 0) hooks?.onReload?.(attempt, false);
+    const cur = attempt === 0 ? initial : rebuild();
+    if ("status" in cur) return cur;
     if (cur.plan.run === "") return missingTurn(cur.plan);
+    const real = cur.accepted.view.real;
     const write = makeWriter(cur.accepted, real, env);
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
     const box: { out?: Committed | undefined } = {};
-    const body = () => {
+    withDispatchLocks(real, cur.plan.role === "implementer", env.lockBudget, () => {
       hooks?.insideLock?.(attempt);
-      box.out = bind(cur, write, env, hooks);
-    };
-    withDispatchLocks(real, cur.plan.role === "implementer", body, env.lockMeter);
+      const tracked = trackConflict(initial, cur, () => conflicts++);
+      box.out = bind(tracked, write, env, hooks);
+    });
     if (box.out !== undefined) return box.out;
   }
-  const heldRetro = cur.plan.role === "implementer";
-  const box: { out?: LoopOutcome | undefined } = {};
-  if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
-  const fallback = () => {
-    hooks?.onReload?.(MAX_ATTEMPTS, true);
-    const next = rebuild(true);
-    if ("status" in next) box.out = next;
-    else if (next.plan.role === "implementer" && !heldRetro) throw new Error("retro lock");
-    else if (next.accepted.view.real !== real) throw new Error("ledger moved");
-    else if (next.plan.run === "") box.out = missingTurn(next.plan);
-    else {
-      const write = makeWriter(next.accepted, real, env);
-      box.out = bind(next, write, env, hooks);
-      if (box.out === undefined) throw new Error("tail changed");
-    }
-  };
-  withDispatchLocks(real, heldRetro, fallback, env.lockMeter);
-  if (box.out === undefined) throw new Error("no outcome");
-  return box.out;
+  if (conflicts !== MAX_ATTEMPTS) throw new Error("tail changed");
+  return serialized(initial, rebuild, env, hooks);
 }
 
 export function record(
   initial: ReadyAttempt,
-  rebuild: (insideLock: boolean) => PreparedAttempt,
+  rebuild: () => PreparedAttempt,
   env: DispatchEnv,
   hooks?: DispatchHooks,
 ): DispatchResult {
   let outcome: LoopOutcome;
   try {
-    outcome = commitLocked(initial, rebuild, env, hooks);
+    const lockBudget = env.lockBudget ?? reviewsLockBudget(env.env ?? {});
+    outcome = metered(lockBudget, env.lockMeter, () =>
+      commitLocked(initial, rebuild, { ...env, lockBudget }, hooks),
+    );
   } catch (error) {
+    if (error instanceof ReviewsLockTimeoutError)
+      return handled(1, [
+        action(`${error.message}; check active orch processes and rerun dispatch-check`),
+      ]);
     if (!(error instanceof AppendFailed)) throw error;
     return handled(1, [action("restore ledger access and rerun dispatch-check")]);
   }
