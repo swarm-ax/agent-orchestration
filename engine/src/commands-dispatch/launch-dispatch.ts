@@ -11,7 +11,7 @@ import {
   type YamlMap,
 } from "../core/entry.ts";
 import { loadCatalog } from "../reviewer-selection/entry.ts";
-import { checkLaunchPause, finishLaunchLocks } from "./launch-gate.ts";
+import { finishLaunchLocks } from "./launch-gate.ts";
 import {
   cleanupStaleLaunchPayloads,
   defaultPayloadPath,
@@ -24,6 +24,7 @@ import {
 } from "./launch-payload.ts";
 import { resolveLaunchHarness, resolveLaunchModel } from "./launch-resolve.ts";
 import { readLaunchSpec, type LaunchWorkspace, type ParsedLaunchSpec } from "./launch-spec.ts";
+import { requireNoPause } from "./pause-check.ts";
 import {
   action,
   deferKeepingReason,
@@ -298,7 +299,7 @@ export function dispatchLaunch(
     deferNow("only non-compiled non-plan implementer launch is wired");
   if (spec.repo?.startsWith("~") === true) deferNow("tilde repo path");
   const slug = slugOf(spec.title);
-  checkLaunchPause(env.assetsPath, slug);
+  requireNoPause(join(dirname(resolve(env.assetsPath)), "plans"), slug);
   const assets = canSkipProbe(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
   const specAbs = resolve(env.cwd, specPath);

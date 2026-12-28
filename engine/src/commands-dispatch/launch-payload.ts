@@ -1,6 +1,15 @@
 // Pure payload formatting, ledger row building, CLI output formatting, and atomic private file
 // writing for `orch launch` (parity with `orch_dispatch_launch.py` and `orch_launch_reporting.py`).
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
@@ -345,13 +354,11 @@ export function formatCompiledLaunchOutput(input: CompiledReportInput): LaunchCl
 /** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const formatPrepareOutput = (input: CompiledReportInput): LaunchCliOutput =>
   formatCompiledLaunchOutput(input);
-/** @public Shared with upcoming LN-5 compiled launch and tests. */
-export function isLaunchPayloadFile(path: string): boolean {
+function isLaunchPayloadText(text: string): boolean {
+  const nl = text.indexOf("\n");
+  const first = nl < 0 ? text : text.slice(0, nl);
+  if ((first.endsWith("\r") ? first.slice(0, -1) : first) === PLAIN_PAYLOAD_MARKER) return true;
   try {
-    const text = readFileSync(path, "utf8");
-    const nl = text.indexOf("\n");
-    const first = nl < 0 ? text : text.slice(0, nl);
-    if ((first.endsWith("\r") ? first.slice(0, -1) : first) === PLAIN_PAYLOAD_MARKER) return true;
     const parsed: unknown = JSON.parse(text);
     return (
       typeof parsed === "object" &&
@@ -360,6 +367,15 @@ export function isLaunchPayloadFile(path: string): boolean {
       "modelSelection" in parsed &&
       "clientRequestId" in parsed
     );
+  } catch {
+    return false;
+  }
+}
+
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
+export function isLaunchPayloadFile(path: string): boolean {
+  try {
+    return isLaunchPayloadText(readFileSync(path, "utf8"));
   } catch {
     return false;
   }
@@ -387,12 +403,22 @@ export function cleanupStaleLaunchPayloads(specAbs: string, cliHarness?: string)
   const modes = cliHarness !== undefined && cliHarness !== "" ? [cliHarness] : ["t3", "text"];
   for (const mode of modes) {
     const outPath = defaultPayloadPath(specAbs, mode);
+    let fd: number | undefined;
     try {
-      const st = lstatSync(outPath);
-      if (st.isSymbolicLink() || !st.isFile() || !isLaunchPayloadFile(outPath)) continue;
+      fd = openSync(outPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const st = fstatSync(fd);
+      if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) continue;
+      const cur = lstatSync(outPath);
+      if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) continue;
       if (removeMarkedFile(outPath)) notes.push(`note: removed stale payload ${outPath}`);
-    } catch {
-      // Missing or unreadable stale output is ignored.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ELOOP" && isLaunchPayloadFile(outPath)) {
+        notes.push(
+          `warning: stale payload at ${outPath} is a symlink; remove or replace it before dispatch`,
+        );
+      }
+    } finally {
+      if (fd !== undefined) closeSync(fd);
     }
   }
   return notes;
@@ -409,10 +435,9 @@ export function writeLaunchPayloadFile(outPath: string, content: string): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  if (!writeAtomic(outPath, content, existingMode ?? 0o666)) {
+  if (!writeAtomic(outPath, content, existingMode ?? 0o666, existingMode !== undefined)) {
     throw new Error(`cannot write payload to ${outPath}`);
   }
-  if (existingMode !== undefined) chmodSync(outPath, existingMode);
 }
 
 /** @public Shared with upcoming LN-5 compiled launch and tests. */

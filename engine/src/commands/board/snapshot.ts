@@ -1,5 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  openSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { markAtomicWrite } from "../../slice-router/wrote.ts";
@@ -24,13 +32,14 @@ const failed = (decision: string): SelectionResult =>
  * `core._atomic_text`: a private temp file beside the target, then a rename over it. The temp file
  * is mode 0600 (as `mkstemp` makes it) and is removed when anything fails. False means an OSError.
  */
-export function writeAtomic(path: string, text: string, mode = 0o600): boolean {
+export function writeAtomic(path: string, text: string, mode = 0o600, exactMode = false): boolean {
   const temp = join(dirname(path), ".orch-" + randomBytes(6).toString("hex"));
   let fd: number | undefined;
   try {
     fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
     const bytes = Buffer.from(text);
     for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done);
+    if (exactMode) fchmodSync(fd, mode);
     closeSync(fd);
     fd = undefined;
     markAtomicWrite(path, () => renameSync(temp, path));

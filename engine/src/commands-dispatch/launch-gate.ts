@@ -1,19 +1,15 @@
 // Pause precheck and gate resolution helpers for `orch launch` (LN-4, #618).
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { withGatesLock } from "../commands-routing/plan-gate.ts";
 import { withAssetsLock } from "../commands/assets/lock.ts";
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
+import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
+import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
+import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
 import { appendLine, hostLine, ledgerPath } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
-import { requireNoPause } from "./pause-check.ts";
-import type { DispatchEnv } from "./result.ts";
-
-export function checkLaunchPause(assetsPath: string, slug: string): void {
-  requireNoPause(join(dirname(resolve(assetsPath)), "plans"), slug);
-}
+import { boundedLock } from "../commands/review/reviews-lock.ts";
 
 type GateEntry = { gate?: unknown; ref?: unknown; reason?: unknown; inputs?: unknown };
 
@@ -28,8 +24,12 @@ function readGateState(gatesIndex: string): Record<string, GateEntry> | undefine
   }
 }
 
-/** Acquire assets/gates locks and resolve any prior `launch:<repo>/spec-<digest20>` gate entry. */
-export function finishLaunchLocks(specAbs: string, env: DispatchEnv): void {
+/** Acquire assets/gates locks and resolve any prior `launch:<repo>/<item-hash>` gate entry.
+ * When the gates lock is unusable, leaves `gates.json` untouched instead of writing unlocked. */
+export function finishLaunchLocks(
+  specAbs: string,
+  env: { assetsPath: string; env?: Readonly<Record<string, string | undefined>> | undefined },
+): void {
   const assetsReal = resolve(env.assetsPath);
   withAssetsLock(assetsReal, () => undefined);
   const ledger = ledgerPath(assetsReal);
@@ -43,34 +43,41 @@ export function finishLaunchLocks(specAbs: string, env: DispatchEnv): void {
   } catch {
     return;
   }
-  const suffix = `/spec-${createHash("sha256").update(realSpec).digest("hex").slice(0, 20)}`;
-  withGatesLock(gatesIndex, () => {
-    const state = readGateState(gatesIndex);
-    if (state === undefined) return;
-    const matchKey = Object.keys(state).find((k) => k.startsWith("launch:") && k.endsWith(suffix));
-    if (matchKey === undefined) return;
-    const entry = state[matchKey];
-    const ref = typeof entry?.ref === "string" ? entry.ref : "";
-    const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
-    const ts = `${new Date().toISOString().slice(0, 19)}+00:00`;
-    const rowEnv = env.env ?? process.env;
-    const realLedger = gatesIndex.slice(0, -".gates.json".length);
-    const ver = skillVersion();
-    const row = hostLine(rowEnv, (host) =>
-      JSON.stringify({
-        event: "gate",
-        gate: "launch",
-        ref,
-        reason,
-        ts,
-        component: "skill:agent-orchestration",
-        host_id: host,
-        skill_version: ver,
-      }),
-    );
-    appendLine(realLedger, row, false);
-    delete state[matchKey];
-    if (Object.keys(state).length === 0) removeMarkedFile(gatesIndex);
-    else writeAtomic(gatesIndex, `${JSON.stringify(state)}\n`, 0o600);
-  });
+  const suffix = `/${gateLabel(`spec-${gateDigest(realSpec).slice(0, 20)}`)}`;
+  try {
+    boundedLock(30).lock(gatesLockPath(gatesIndex), () => {
+      const state = readGateState(gatesIndex);
+      if (state === undefined) return;
+      const matchKey = Object.keys(state).find(
+        (k) => k.startsWith("launch:") && k.endsWith(suffix),
+      );
+      if (matchKey === undefined) return;
+      const entry = state[matchKey];
+      const ref = typeof entry?.ref === "string" ? entry.ref : "";
+      const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
+      const ts = `${new Date().toISOString().slice(0, 19)}+00:00`;
+      const rowEnv = env.env ?? process.env;
+      const realLedger = gatesIndex.slice(0, -".gates.json".length);
+      const ver = skillVersion();
+      const row = hostLine(rowEnv, (host) =>
+        JSON.stringify({
+          event: "gate",
+          gate: "launch",
+          ref,
+          reason,
+          ts,
+          component: "skill:agent-orchestration",
+          host_id: host,
+          skill_version: ver,
+        }),
+      );
+      appendLine(realLedger, row, false);
+      delete state[matchKey];
+      if (Object.keys(state).length === 0) removeMarkedFile(gatesIndex);
+      else writeAtomic(gatesIndex, `${JSON.stringify(state)}\n`, 0o600);
+    });
+  } catch (error) {
+    if (error instanceof LandingLockUnusable) return;
+    throw error;
+  }
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -7,8 +7,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -146,28 +146,39 @@ await test("finding 3: repo Worker-self-review: full is written into payload mes
   );
 });
 
-await test("finding 4: successful launch resolves prior no-offers gate entry and logs resolution", (t) => {
-  const { work, state, env } = makeBox(t);
-  const realSpec = realpathSync(join(work, "task.launch.yaml"));
-  const specDigest = createHash("sha256").update(realSpec).digest("hex").slice(0, 20);
-  const ref = `repo/spec-${specDigest}`;
-  const key = `launch:${ref}`;
+await test("finding 4: successful launch resolves real Python no-offers gate entry and logs resolution", (t) => {
+  const { home, work, state, env } = makeBox(t);
+  const specPath = join(work, "task.launch.yaml");
   const gatesIndex = join(state, "ledger.jsonl.gates.json");
-  writeFileSync(
-    gatesIndex,
-    `${JSON.stringify({
-      [key]: {
-        gate: "launch",
-        ref,
-        reason: "no-offers",
-        inputs: "0".repeat(64),
-        grants: {},
-        retry_after: null,
-        followups: [],
+  // Produce a real `no-dispatchable-model` launch gate entry with Python (`--exclude-provider codex`).
+  const py = skillFile("scripts/orch.py");
+  try {
+    execFileSync("python3", [py, "launch", specPath, "--exclude-provider", "codex"], {
+      cwd: work,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_STATE_HOME: join(home, ".local/state"),
+        AGENT_ORCHESTRATION_ASSETS: join(state, "assets.yaml"),
       },
-    })}\n`,
-    "utf8",
-  );
+      stdio: "pipe",
+    });
+    assert.fail("expected Python to exit 3 on no-dispatchable-model");
+  } catch (error) {
+    assert.equal((error as { status?: number }).status, 3);
+  }
+  const before = JSON.parse(readFileSync(gatesIndex, "utf8")) as Record<
+    string,
+    { ref: string; reason: string }
+  >;
+  const keys = Object.keys(before);
+  assert.equal(keys.length, 1);
+  const gateKey = keys[0];
+  assert.ok(gateKey !== undefined && gateKey.startsWith("launch:"));
+  const expectedRef = before[gateKey]?.ref;
+  assert.ok(expectedRef !== undefined && expectedRef.includes("/item-"));
+
   const res = dispatchLaunch(
     "task.launch.yaml",
     skillFile("catalog.yaml"),
@@ -184,13 +195,35 @@ await test("finding 4: successful launch resolves prior no-offers gate entry and
     .map(
       (line) => JSON.parse(line) as { event: string; gate: string; ref: string; reason: string },
     );
-  assert.equal(lines.length, 1);
-  const firstRow = lines[0];
-  assert.ok(firstRow !== undefined);
-  assert.equal(firstRow.event, "gate");
-  assert.equal(firstRow.gate, "launch");
-  assert.equal(firstRow.ref, ref);
-  assert.equal(firstRow.reason, "resolved-changed");
+  const resolved = lines.find((row) => row.event === "gate" && row.reason === "resolved-changed");
+  assert.ok(resolved !== undefined);
+  assert.equal(resolved.gate, "launch");
+  assert.equal(resolved.ref, expectedRef);
+});
+
+await test("finding 4b: symlink pointing to stale payload emits Python warning without removing symlink", (t) => {
+  const { work, env } = makeBox(t);
+  const target = join(work, "saved.payload.json");
+  const link = join(work, "task.payload.json");
+  writeFileSync(target, '{"modelSelection":{},"clientRequestId":"x"}\n', "utf8");
+  symlinkSync(target, link);
+  writeFileSync(join(work, "task.launch.yaml"), `${SPEC("missing-brief.txt")}\n`, "utf8");
+  const res = dispatchLaunch(
+    "task.launch.yaml",
+    skillFile("catalog.yaml"),
+    undefined,
+    undefined,
+    env,
+  );
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 1);
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(
+    res.stdout.includes(
+      `warning: stale payload at ${link} is a symlink; remove or replace it before dispatch`,
+    ),
+    true,
+  );
 });
 
 await test("finding 5: overwriting private 0o600 payload preserves mode and writeAtomic keeps 0o600 default", (t) => {
