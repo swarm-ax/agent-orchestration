@@ -1,0 +1,118 @@
+name: ao-land-queue
+run-name: ao-land-queue ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
+# Shadow mode: candidates go to land/shadow-* only. Nothing here moves main or writes to a pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      batch_id: { type: string, description: "Batch name (default: run id and attempt)" }
+      pr_numbers: { type: string, description: "Open pull requests to try without a land label, such as 101,102" }
+      bisect_depth: { type: string, default: "0", description: "Bisection depth of this batch, 0 to 4" }
+      base_sha: { type: string, description: "Refuse to plan unless main is still at this commit" }
+      probe_tree: { type: string, description: "Refuse to plan unless the batch has exactly this Git tree" }
+  schedule: [{ cron: "*/5 * * * *" }]
+
+concurrency: { group: ao-land-queue-main, cancel-in-progress: false }
+
+permissions: {}
+
+jobs:
+  plan:
+    # Set LAND_QUEUE_SHADOW only after the environment exists: a missing one is created without its branch policy.
+    if: vars.LAND_QUEUE_SHADOW == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: land-queue-publisher
+    permissions: { actions: read, contents: read }
+    outputs:
+      has_batch: ${{ steps.plan.outputs.has_batch }}
+      batch_id: ${{ steps.plan.outputs.batch_id }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+      candidate_sha: ${{ steps.plan.outputs.candidate_sha }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: refs/heads/main, fetch-depth: 0, persist-credentials: false }
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc, package-manager-cache: false }
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          app-id: ${{ vars.LAND_APP_ID }}
+          private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: read
+          permission-workflows: write
+      - name: Plan a shadow batch
+        id: plan
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_TOKEN: ${{ github.token }}
+          BATCH_ID: ${{ inputs.batch_id }}
+          PR_NUMBERS: ${{ inputs.pr_numbers }}
+          BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
+          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}
+          PROBE_TREE: ${{ inputs.probe_tree }}
+        run: >-
+          node engine/tooling/land-queue/coordinator.ts plan --mode=shadow --batch-id="$BATCH_ID"
+          --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH" --expected-base-sha="$EXPECTED_BASE_SHA"
+          --expected-probe-tree="$PROBE_TREE"
+
+  validate:
+    needs: [plan]
+    if: needs.plan.outputs.has_batch == 'true'
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/validate.yml # zizmor: ignore[self-repository]
+    with: &batch
+      base_sha: ${{ needs.plan.outputs.base_sha }}
+      head_sha: ${{ needs.plan.outputs.candidate_sha }}
+
+  typescript:
+    needs: [plan]
+    if: needs.plan.outputs.has_batch == 'true'
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/typescript.yml # zizmor: ignore[self-repository]
+    with: *batch
+
+  native-engine:
+    needs: [plan]
+    if: needs.plan.outputs.has_batch == 'true'
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/native-engine.yml # zizmor: ignore[self-repository]
+    with: *batch
+
+  finalize:
+    needs: [plan, validate, typescript, native-engine]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read } # annotations are where exit 137 shows
+    steps:
+      - *checkout
+      - *node
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          app-id: ${{ vars.LAND_APP_ID }}
+          private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Judge the shadow batch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_TOKEN: ${{ github.token }}
+          BATCH_ID: ${{ needs.plan.outputs.batch_id }}
+          CANDIDATE_SHA: ${{ needs.plan.outputs.candidate_sha }}
+          PR_NUMBERS: ${{ inputs.pr_numbers }}
+          BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
+          NATIVE_ENGINE_RESULT: ${{ needs.native-engine.result }}
+        run: >-
+          node engine/tooling/land-queue/coordinator.ts finalize --mode=shadow --batch-id="$BATCH_ID"
+          --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
+          --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
