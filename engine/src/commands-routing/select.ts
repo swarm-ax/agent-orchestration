@@ -40,6 +40,7 @@ import {
   deferNow,
   guarded,
   handled,
+  withLockBudget,
   type SelectContext,
   type RoutingEnv,
   type RoutingResult,
@@ -228,7 +229,7 @@ function selectWithOffers(
   env: RoutingEnv,
 ): RoutingResult {
   const res = guarded(() => evaluateSelection(flags, request, resolved, env));
-  // A bounded retry may have replaced the context. Never print a note on defer.
+  // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
   return note !== "" && res.kind === "handled"
     ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
@@ -250,7 +251,11 @@ function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): Routi
  * implementer, reviewer or orchestrator ranking over the shared select host, and the reviewer
  * call of an item with its cap hold and record. Every other stop or question defers to Python.
  */
-export function runSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
+export function runSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
+  return withLockBudget(host, (env) => routeSelect(argv, env));
+}
+
+function routeSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
     const help = helpText("select", argv, env.env);
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };

@@ -7,6 +7,7 @@ import { append } from "../../commands-routing/record-write.ts";
 import { runPorted } from "../../slice-router/wire.ts";
 import { createReadJournal } from "../review/entry-e1.ts";
 import { reviewWriter } from "../review/review-append.ts";
+import { reviewsLockBudget } from "../review/reviews-lock.ts";
 
 const skillVersion =
   readFileSync(join(import.meta.dirname, "../../../../skills/agent-orchestration/SKILL.md"), "utf8")
@@ -85,6 +86,7 @@ await test("append Held defer with host-id absent leaves no state and passes wri
                 assets: new Map(),
                 env,
                 journal,
+                locks: reviewsLockBudget({}),
               },
               { event: "select", repo: "demo", ref: "item-1", run_id: "r1" },
               "r1",

@@ -106,14 +106,39 @@ function tryLock<T>(
   }
 }
 
-/** The landing locks; `lock` tries every 50 ms without limit, as `bounded_file_lock` without a deadline. */
-export const nodeLocks = (clock: Pick<SleepClock, "sleep">, before?: () => void): Locks => ({
+/** What a command may spend waiting for held locks. `waiting` starts or continues a wait and returns
+ * the milliseconds left, or throws when none are; `stop` ends the wait, before any work runs. */
+export interface LockWait {
+  waiting(path: string): number;
+  stop(): void;
+}
+
+const [FIRST_WAIT_MS, LAST_WAIT_MS] = [5, 50];
+/** ±25 %, so processes that found the lock held together do not retry together. */
+const jittered = (ms: number): number => ms * (0.75 + Math.random() * 0.5);
+
+/** The landing locks; `lock` retries after 5, 10, 20, 40, then every 50 ms (each ±25 %). Without
+ * `wait` it has no limit, as `bounded_file_lock` without a deadline. */
+export const nodeLocks = (
+  clock: Pick<SleepClock, "sleep">,
+  before?: () => void,
+  wait?: LockWait,
+): Locks => ({
   tryLock: (path, work) => tryLock(path, work, before),
   lock<T>(path: string, work: () => T): T {
-    for (;;) {
-      const held = tryLock(path, work, before);
-      if (held !== undefined) return held.value;
-      clock.sleep(0.05);
+    const locked = (): T => {
+      wait?.stop();
+      return work();
+    };
+    try {
+      for (let step = FIRST_WAIT_MS; ; step = Math.min(step * 2, LAST_WAIT_MS)) {
+        const held = tryLock(path, locked, before);
+        if (held !== undefined) return held.value;
+        const left = wait?.waiting(path) ?? Number.POSITIVE_INFINITY;
+        clock.sleep(Math.min(jittered(step), left) / 1000);
+      }
+    } finally {
+      wait?.stop();
     }
   },
 });

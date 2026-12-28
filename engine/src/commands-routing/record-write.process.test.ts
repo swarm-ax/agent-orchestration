@@ -8,6 +8,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { createReadJournal } from "../commands/review/entry-e1.ts";
+import { reviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { requireNoPendingGate } from "./record-state.ts";
 import { append } from "./record-write.ts";
 
@@ -21,7 +22,8 @@ await test("a newly created gate index invalidates admission, before the row", (
     journal.scanLedger(ledger, (view) => [...view.readActiveChunks()]);
     requireNoPendingGate(journal, ledger, "item", () => "repo");
     const hooks = { beforeLock: () => writeFileSync(ledger + ".gates.json", "{}") };
-    const target = { ledger, assetsPath, assets: new Map(), journal, hooks };
+    const locks = reviewsLockBudget({});
+    const target = { ledger, assetsPath, assets: new Map(), journal, locks, hooks };
     const env = { HOME: home, XDG_STATE_HOME: home, AO_HOST_ID: "h", PATH: process.env.PATH };
     const row = { event: "select-receipt" };
     assert.throws(() => append({ ...target, env }, row, "run-1"), {

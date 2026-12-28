@@ -5,7 +5,7 @@ import { skillVersion } from "../commands/ops/usage-store.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
-import { underReviewsLock } from "../commands/review/reviews-lock.ts";
+import { underReviewsLock, type ReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { TailInvalidates } from "../commands/review/tail-guard.ts";
 import { withGatesLock, type SelectHost } from "./plan-gate.ts";
 import { conflictDefer, type RoutingEnv } from "./types.ts";
@@ -18,10 +18,11 @@ export type Target = {
   assets: SelectHost["assets"];
   env: Readonly<Record<string, string | undefined>>;
   journal: ReadJournal;
+  /** The command's lock-wait budget, shared by every attempt and lock. */
+  locks: ReviewsLock;
   invalidates?: TailInvalidates | undefined;
   hooks?: RoutingEnv["selectHooks"];
   attempt?: number | undefined;
-  lockMeter?: RoutingEnv["lockMeter"];
   /** Recheck the whole snapshot under the reviews lock before taking lower-level locks. */
   wholeSnapshot?: true | undefined;
 };
@@ -30,11 +31,12 @@ export type Target = {
 export function verifyUnderReviewsLock(
   ledger: string,
   journal: ReadJournal,
-  meter?: RoutingEnv["lockMeter"],
+  locks: ReviewsLock,
 ): void {
   const real = realpathSync.native(ledger);
-  const verify = () => (journal.verifySnapshot() ? undefined : "the host changed meanwhile");
-  const changed = underReviewsLock(real, undefined, verify, meter);
+  const changed = underReviewsLock(real, locks, () =>
+    journal.verifySnapshot() ? undefined : "the host changed meanwhile",
+  );
   if (changed !== undefined) conflictDefer(changed);
 }
 export function append(
@@ -65,7 +67,7 @@ export function append(
       target.companion,
     );
   // Acquire gates.json.lock.sqlite while holding .reviews.lock.sqlite, matching Python's lock order.
-  const lockAndWrite = () => withGatesLock(target.gatesIndex, checkAndWrite);
+  const lockAndWrite = () => withGatesLock(target.gatesIndex, target.locks, checkAndWrite);
   try {
     if (target.wholeSnapshot) {
       appendPreflight(ledger);
@@ -75,22 +77,17 @@ export function append(
     const done =
       run === undefined
         ? lockAndWrite()
-        : underReviewsLock(
-            realpathSync.native(ledger),
-            undefined,
-            () => {
-              const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
-              try {
-                if (target.wholeSnapshot && !journal.verifySnapshot())
-                  conflictDefer("the host changed meanwhile");
-                state.hostVerified = false;
-                return lockAndWrite();
-              } finally {
-                target.hooks?.onLockMs?.(globalThis.performance.now() - start);
-              }
-            },
-            target.lockMeter,
-          );
+        : underReviewsLock(realpathSync.native(ledger), target.locks, () => {
+            const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
+            try {
+              if (target.wholeSnapshot && !journal.verifySnapshot())
+                conflictDefer("the host changed meanwhile");
+              state.hostVerified = false;
+              return lockAndWrite();
+            } finally {
+              target.hooks?.onLockMs?.(globalThis.performance.now() - start);
+            }
+          });
     if (done.value !== undefined) conflictDefer(done.value);
     return { ok: true, gateWarning: done.gateWarning };
   } catch (error) {

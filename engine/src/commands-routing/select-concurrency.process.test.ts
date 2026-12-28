@@ -492,12 +492,14 @@ await test("conflict on the re-read is bounded (at most one re-read) and defers 
     await holder.release();
     child.proceed();
 
-    // Child reloads once and signals BEFORE_LOCK:1 before acquiring lock on attempt 1.
-    await child.waitBeforeLock(1);
-    holder2 = await holdReviewsLock(box.ledger);
-    await holder2.append(round(1));
-    await holder2.release();
-    child.proceed();
+    // Child reloads and signals BEFORE_LOCK:<attempt> before acquiring the lock again.
+    for (const attempt of [1, 2]) {
+      await child.waitBeforeLock(attempt);
+      holder2 = await holdReviewsLock(box.ledger);
+      await holder2.append(round(attempt));
+      await holder2.release();
+      child.proceed();
+    }
 
     const res = await child.result;
     assert.equal(
