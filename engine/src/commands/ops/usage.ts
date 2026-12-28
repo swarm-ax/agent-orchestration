@@ -4,19 +4,25 @@ import { resolve } from "node:path";
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import { parseArgs, type Parsed, type Spec } from "./argv.ts";
+import { parseArgs, plain, type Parsed, type Spec } from "./argv.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 import {
   boundOf,
   checkUsageLedger,
   emptyExport,
+  emptyMapFrom,
   readUsageAssets,
   requirePlainPaths,
   requirePlainUsagePolicy,
   workspace,
 } from "./usage-config.ts";
 import { sessionRows, sessionsRoot, type Source } from "./usage-sessions.ts";
-import { appendBulk, appendUsage, UsageWriteFailed } from "./usage-store.ts";
+import {
+  appendBulk,
+  appendUsage,
+  requireExistingSingleLedger,
+  UsageWriteFailed,
+} from "./usage-store.ts";
 
 const SPEC: Spec = {
   command: "usage",
@@ -126,6 +132,26 @@ function written(run: () => SelectionResult): SelectionResult {
 const BULK_CONFLICT = words(
   "--run-id --role --ref --model --estimate --quality --refresh --refresh-from",
 );
+/** Python checks these with truthiness rather than `is not None`, so `""` does not conflict. */
+const TRUTHY_BULK_CONFLICT = words("--role --ref --model --estimate --quality");
+
+/** Pulls `--map-from HARNESS FILE...` out before `parseArgs`, deferring forms it cannot validate. */
+function takeMapFrom(argv: readonly string[]): {
+  rest: string[];
+  mapFrom: string[] | undefined;
+} {
+  const at = argv.indexOf("--map-from");
+  if (at < 0) return { rest: [...argv], mapFrom: undefined };
+  if (argv.includes("--map-from", at + 1)) deferNow("repeated --map-from");
+  if (argv.some((token) => !plain.test(token))) deferNow("non-ASCII argument");
+  const values: string[] = [];
+  let end = at + 1;
+  while (end < argv.length && !(argv[end] ?? "").startsWith("-")) values.push(argv[end++] ?? "");
+  if (values.length === 0) deferNow("flag value needs argparse");
+  if (values.slice(1).some((value) => value.trim() === ""))
+    deferNow("empty or whitespace --map-from path");
+  return { rest: [...argv.slice(0, at), ...argv.slice(end)], mapFrom: values };
+}
 
 function recordSessions(
   parsed: Parsed,
@@ -133,17 +159,39 @@ function recordSessions(
   assetsArg: string,
   assets: YamlMap,
   source: Source | "t3",
+  mapFrom: readonly string[] | undefined,
 ): SelectionResult {
   const { flags, on } = parsed;
   if (on.has("--skip-incomplete") || flags.has("--since")) deferNow("session options need Python");
-  // Python reaches this refusal through the ledger write path, which can fail or create files.
-  if ([...flags.keys(), ...on].some((name) => BULK_CONFLICT.includes(name)))
-    deferNow("bulk options need Python");
   const allowed = source === "t3" ? [...BULK, "--input"] : BULK;
-  if ([...flags.keys(), ...on].some((name) => !allowed.includes(name)))
+  const given = [...flags.keys(), ...on];
+  if (given.some((name) => !allowed.includes(name) && !BULK_CONFLICT.includes(name)))
     deferNow("only a plain bulk session capture is decided here");
+  // Python reaches this refusal through the ledger write path, which creates a missing ledger
+  // directory or host-id and reads the ledger before iterating bulk_entries.
+  if (given.some((name) => BULK_CONFLICT.includes(name))) {
+    if (source === "t3") deferNow("bulk options need Python");
+    if (TRUTHY_BULK_CONFLICT.some((name) => flags.get(name) === ""))
+      deferNow("empty bulk option needs Python");
+    requirePlainPaths(flags, ctx);
+    const space = workspace(flags, ctx, assetsArg, false);
+    requireExistingSingleLedger(space.ledger, ctx.env);
+    return handled(1, [
+      "action: omit --run-id, --role, --ref, --model, --estimate, --quality and refresh flags for bulk capture",
+    ]);
+  }
   requirePlainPaths(flags, ctx);
   const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES);
+  if (mapFrom !== undefined) {
+    if (source === "t3") deferNow("--map-from needs Python");
+    const space = workspace(flags, ctx, assetsArg, false);
+    sessionsRoot(flags.get("--sessions"), ctx);
+    emptyMapFrom(ctx.cwd, mapFrom, limit);
+    requireExistingSingleLedger(space.ledger, ctx.env);
+    return handled(1, [
+      "action: export T3 sessions or save t3_thread_read results with worktreePath and timestamps",
+    ]);
+  }
   const input = flags.get("--input");
   if (source === "t3") {
     if (input === undefined || flags.has("--sessions")) deferNow("T3 source needs Python");
@@ -234,7 +282,8 @@ function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): Selec
 
 export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
   return opsResult((): SelectionResult => {
-    const parsed = parseArgs(SPEC, argv);
+    const { rest, mapFrom } = takeMapFrom(argv);
+    const parsed = parseArgs(SPEC, rest);
     const { flags, on } = parsed;
     if (on.has("--refresh") && flags.has("--refresh-from")) deferNow("exclusive refresh flags");
     const from = flags.get("--from");
@@ -247,8 +296,10 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       (from === "t3" && !flags.has("--run-id") && flags.has("--input"));
     requirePlainUsagePolicy(ctx);
     checkUsageLedger(raw, assets, bulk);
-    return bulk
-      ? recordSessions(parsed, ctx, assetsArg, assets, from)
-      : recordManual(parsed, ctx, assetsArg);
+    if (!bulk) {
+      if (mapFrom !== undefined) deferNow("--map-from needs Python");
+      return recordManual(parsed, ctx, assetsArg);
+    }
+    return recordSessions(parsed, ctx, assetsArg, assets, from, mapFrom);
   });
 }
