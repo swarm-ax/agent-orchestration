@@ -19,7 +19,9 @@ import type { ParsedLaunchSpec } from "./launch-spec.ts";
 import { pyStrip } from "./pycompat.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
-export { classifyRubric, effortOptionKey, resolveLaunchHarness, t3SelectionOptions };
+/** @public Re-exported for launch tests and upcoming LN-5 wiring. */
+export { classifyRubric, effortOptionKey, t3SelectionOptions };
+export { resolveLaunchHarness };
 
 type LaunchResolveInput = {
   spec: ParsedLaunchSpec;

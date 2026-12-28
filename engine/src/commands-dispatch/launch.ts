@@ -6,6 +6,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { loadCatalog } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { printBrief } from "./launch-brief.ts";
+import { dispatchLaunch } from "./launch-dispatch.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
 import {
   action,
@@ -114,6 +115,47 @@ function checkBriefFile(
   ]);
 }
 
+function runSpecLaunch(
+  args: ReturnType<typeof readArgs>,
+  spec: string,
+  used: string[],
+  role: string | undefined,
+  printing: boolean,
+  env: DispatchEnv,
+): DispatchResult {
+  const emit = (lines: string[]): DispatchResult =>
+    printing ? handled(1, [], lines) : handled(1, lines);
+  if (printing && used.length > 0) {
+    return emit([action("use --print-brief without --out, --run-id, or Codex execution options")]);
+  }
+  // `--available` is checked against assets.yaml before the spec is read.
+  if (printing && !args.flags.has("--available")) {
+    return printBrief(spec, flagValue(args, "--harness"), env);
+  }
+  if (
+    missingOptions.some((flag) => args.flags.has(flag)) &&
+    used.length === 0 &&
+    role === undefined &&
+    missingFile(spec, env)
+  ) {
+    return emit([
+      `error: spec file not found: ${spec}`,
+      `error: 1 problem(s); action: fix ${spec} and rerun launch`,
+    ]);
+  }
+  // Note from LN-2 review: Python applies Review-skip with --paths also to non-compiled reviewers.
+  if (args.flags.has("--paths") || used.length > 0 || role !== undefined || printing) {
+    return deferNow("a launch resolves models and writes state");
+  }
+  return dispatchLaunch(
+    spec,
+    skillFile("catalog.yaml"),
+    flagValue(args, "--available"),
+    flagValue(args, "--harness"),
+    env,
+  );
+}
+
 export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchResult {
   return guarded(() => {
     const args = readArgs(
@@ -138,27 +180,9 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
       return checkBriefFile(check, role, spec, env);
     }
     // Python prints the action line to stderr under --print-brief, where stdout carries the brief.
-    const emit = (lines: string[]): DispatchResult =>
-      printing ? handled(1, [], lines) : handled(1, lines);
-    const say = (text: string): DispatchResult => emit([action(text)]);
-    if (spec === undefined) return say(missingSpec);
-    if (printing && used.length > 0) {
-      return say("use --print-brief without --out, --run-id, or Codex execution options");
+    if (spec === undefined) {
+      return printing ? handled(1, [], [action(missingSpec)]) : handled(1, [action(missingSpec)]);
     }
-    // `--available` is checked against assets.yaml before the spec is read.
-    if (printing && !args.flags.has("--available"))
-      return printBrief(spec, flagValue(args, "--harness"), env);
-    if (
-      missingOptions.some((flag) => args.flags.has(flag)) &&
-      used.length === 0 &&
-      role === undefined &&
-      missingFile(spec, env)
-    ) {
-      return emit([
-        `error: spec file not found: ${spec}`,
-        `error: 1 problem(s); action: fix ${spec} and rerun launch`,
-      ]);
-    }
-    return deferNow("a launch resolves models and writes state");
+    return runSpecLaunch(args, spec, used, role, printing, env);
   });
 }

@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { writeAtomic } from "../commands/board/snapshot.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip, shellQuote } from "./pycompat.ts";
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const PLAIN_PAYLOAD_MARKER = "<!-- orch.py launch payload -->";
 const SPEC_EXTENSIONS = [".launch.yaml", ".launch.yml", ".yaml", ".yml"] as const;
 const MAX_LINE_LENGTH = 350;
@@ -40,6 +41,7 @@ export type LaunchPayload = {
   command?: string;
 };
 export type LaunchCliOutput = { stdout: string[]; stderr: string[] };
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export type PrivateWriteResult =
   | { ok: true; path: string }
   | { ok: false; error: string; code?: string };
@@ -109,7 +111,9 @@ export function t3WorkspaceStrategy(ws: LaunchWorkspace): T3WorkspaceStrategy {
     ? { type: "existing_worktree", worktreePath: ws.worktreePath }
     : { type: "root" };
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const renderPayloadJson = (payload: LaunchPayload): string => pyJsonDumps(payload, 2) + "\n";
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const renderPayloadText = (message: string): string =>
   message.startsWith(`${PLAIN_PAYLOAD_MARKER}\n`) ? message : `${PLAIN_PAYLOAD_MARKER}\n${message}`;
 export const renderLaunchPayload = (payload: LaunchPayload, plain: boolean): string =>
@@ -146,6 +150,7 @@ export function formatCodexCommand(input: {
   const command = `cd ${shellQuote(input.workdir)} && ${[...env, ...argv].map(shellQuote).join(" ")} < /dev/null`;
   return codexHome === undefined ? { argv, command } : { argv, codexHome, command };
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function buildSelectReceiptRow(i: {
   ts: string;
   repo: string;
@@ -194,6 +199,7 @@ export function buildSelectReceiptRow(i: {
   if (i.paths !== undefined) row.paths = [...i.paths];
   return row;
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const renderSelectLedgerLine = (row: Record<string, unknown>): string =>
   pyJsonDumps(row) + "\n";
 type ReportCommon = {
@@ -239,7 +245,7 @@ function formatLogLine(
     hasText(input.defaultAssetsPath) &&
     safeRealPath(input.assetsPath) !== safeRealPath(input.defaultAssetsPath)
   ) {
-    optional.unshift(["--assets", shellQuote(resolve(input.assetsPath))]);
+    optional.unshift(["--assets", shellQuote(pyExpandAbs(input.assetsPath))]);
   }
   const tier = input.serviceTier !== "default" ? ` --service-tier ${input.serviceTier}` : "";
   const req = `--role ${input.role} --complexity ${input.complexity} --risk ${input.risk} --provider ${input.provider} --model ${input.modelId} --effort ${input.effort}${tier} --rubric ${input.rubricStr} --requested ${reqStr} --ref ${input.ref}`;
@@ -303,6 +309,7 @@ type CompiledReportInput = ReportCommon & {
   selectionId?: string | null;
   verifyCommand?: string | null;
 };
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function formatCompiledLaunchOutput(input: CompiledReportInput): LaunchCliOutput {
   const stdout = [
     input.roleHeading,
@@ -335,8 +342,10 @@ export function formatCompiledLaunchOutput(input: CompiledReportInput): LaunchCl
     stderr: [],
   };
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const formatPrepareOutput = (input: CompiledReportInput): LaunchCliOutput =>
   formatCompiledLaunchOutput(input);
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function isLaunchPayloadFile(path: string): boolean {
   try {
     const text = readFileSync(path, "utf8");
@@ -372,6 +381,15 @@ function checkPathSymlinks(target: string): PrivateWriteResult | undefined {
     cur = parent;
   }
 }
+/** Write a launch payload atomically with Python's `open(path, "w")` umask-derived file mode. */
+export function writeLaunchPayloadFile(outPath: string, content: string): void {
+  mkdirSync(dirname(outPath), { recursive: true });
+  if (!writeAtomic(outPath, content, 0o666)) {
+    throw new Error(`cannot write payload to ${outPath}`);
+  }
+}
+
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function writePrivatePayload(outPath: string, content: string): PrivateWriteResult {
   if (outPath === "" || outPath.includes("\0"))
     return { ok: false, error: "payload path must be a non-empty path without NUL bytes" };
