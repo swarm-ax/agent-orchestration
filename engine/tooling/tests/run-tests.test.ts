@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, delimiter, join } from "node:path";
 import { test } from "node:test";
 
@@ -36,6 +44,14 @@ void test("per-file deadlines use three times the weight with a 180 second minim
   assert.ok(expectedCliTimeout > 180_000);
   assert.equal(fileTimeoutMs("./src/cli.process.test.ts"), expectedCliTimeout);
   assert.equal(fileTimeoutMs(join(engineRoot, "src/cli.process.test.ts")), expectedCliTimeout);
+  const linkDir = mkdtempSync(join(scratchRoot(), "ao-runner-symlink-"));
+  t.after(() => rmSync(linkDir, { recursive: true, force: true }));
+  const linkedEngine = join(linkDir, "engine-link");
+  symlinkSync(engineRoot, linkedEngine);
+  const linkedFile = join(linkDir, "cli-link.process.test.ts");
+  symlinkSync(join(engineRoot, "src/cli.process.test.ts"), linkedFile);
+  assert.equal(fileTimeoutMs(join(linkedEngine, "src/cli.process.test.ts")), expectedCliTimeout);
+  assert.equal(fileTimeoutMs(linkedFile), expectedCliTimeout);
 });
 
 void test("warns once for at least 30 unweighted process files", (t) => {

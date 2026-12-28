@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,16 @@ import { readFailures, readSummary, type FileResult } from "./test-recovery.ts";
 const useProcessGroups = process.platform !== "win32";
 const terminationGraceMs = 2_000;
 const engineRoot = resolve(import.meta.dirname, "..");
+const realEngineRoot = tryRealpath(engineRoot);
 const reporter = fileURLToPath(new URL("./test-failure-reporter.ts", import.meta.url));
+
+function tryRealpath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
 
 function toPosixRelative(base: string, target: string): string | null {
   const rel = relative(base, target).replaceAll("\\", "/");
@@ -20,7 +29,10 @@ function toPosixRelative(base: string, target: string): string | null {
 
 export function normalizeEnginePath(path: string, cwd = process.cwd()): string {
   const target = resolve(cwd, path);
+  const realTarget = tryRealpath(target);
   return (
+    toPosixRelative(realEngineRoot, realTarget) ??
+    toPosixRelative(tryRealpath(cwd), realTarget) ??
     toPosixRelative(engineRoot, target) ??
     toPosixRelative(cwd, target) ??
     path.replaceAll("\\", "/").replace(/^\.\//u, "")
@@ -106,10 +118,27 @@ export function reportFocusedSummaries(
   console.log(`ran ${totalRan} tests in ${files.length} files`);
 }
 
+function focusedExecArgv(execArgv: readonly string[]): string[] {
+  const forwarded: string[] = [];
+  for (let i = 0; i < execArgv.length; i++) {
+    const arg = execArgv[i];
+    if (arg === undefined || arg === "--test") continue;
+    if (arg === "--test-reporter" || arg === "--test-reporter-destination") {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--test-reporter=") || arg.startsWith("--test-reporter-destination="))
+      continue;
+    forwarded.push(arg);
+  }
+  return forwarded;
+}
+
 function buildFileArgs(file: string, report: string | null, collectSummary: boolean): string[] {
   const target = resolve(file);
   if (collectSummary && report !== null) {
     return [
+      ...focusedExecArgv(process.execArgv),
       "--test-reporter=spec",
       "--test-reporter-destination=stdout",
       `--test-reporter=${reporter}`,

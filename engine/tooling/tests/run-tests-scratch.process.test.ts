@@ -61,9 +61,11 @@ function makeSuite(t: TestContext, testSource: string) {
 
 const exitEnvPreload = `
 const keys = ["TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR", "AO_SCRATCH_MANAGED_DIR"];
-process.on("exit", () => {
-  process.stderr.write("EXIT_ENV=" + JSON.stringify(Object.fromEntries(keys.map((k) => [k, process.env[k] ?? null]))) + "\\n");
-});
+if (process.argv[1] === ${JSON.stringify(runner)}) {
+  process.on("exit", () => {
+    process.stderr.write("EXIT_ENV=" + JSON.stringify(Object.fromEntries(keys.map((k) => [k, process.env[k] ?? null]))) + "\\n");
+  });
+}
 `;
 
 function parseExitEnv(stderr: string): Record<string, string | null> {
