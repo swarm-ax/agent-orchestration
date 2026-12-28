@@ -178,7 +178,10 @@ function advice(c: Context, [n, row]: Pair, targets: readonly Pair[] | null): ne
   if (issue !== null) {
     if (targets.some(([, r]) => r.head !== from || !rev.resolutionTarget(r)))
       defer("indirect delta recovery");
-    const full = cmd(issue.endsWith(" is empty") ? ids : []);
+    // empty_delta_resolution_action names the row's own claim, which a review-only ref keeps unflattened.
+    const own = { ...spec, repo: String(row.repo), ref: String(row.ref), delta: null };
+    const resolves = issue.endsWith(" is empty") ? ids : [];
+    const full = rev.reviewFixCommand({ ...rc.a, cmd: "review-round" }, { ...own, resolves });
     const message =
       issue +
       "; cannot resolve " +

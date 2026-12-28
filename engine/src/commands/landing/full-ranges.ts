@@ -303,9 +303,12 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
   for (const r of rows)
     if (rev.reviewCommit(rc.git, r.base) !== r.base || rev.reviewCommit(rc.git, r.head) !== r.head)
       defer("non-commit review object");
+  const { localTip, localRemote } = rc.pre.li;
+  // A supplied base that is its own merge base is never replaced, whatever base the rows have.
   if (
-    (rc.pre.li.localTip !== null || rc.pre.li.localRemote !== null) &&
-    (rows.some((r) => r.base !== base) || rev.uniqueMergeBase(rc.git, base, head) !== base)
+    (localTip !== null && rows.some((r) => r.base !== base)) ||
+    ((localTip !== null || localRemote !== null) &&
+      rev.uniqueMergeBase(rc.git, base, head) !== base)
   )
     defer("local review base");
   if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
