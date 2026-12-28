@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -9,7 +9,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -71,6 +72,7 @@ const REPORTER_SOURCE = `export default async function* mutateReporter(source) {
         kind: "fail",
         name: String(data.name ?? ""),
         file: typeof data.file === "string" ? data.file : undefined,
+        failureType: typeof err?.failureType === "string" ? err.failureType : undefined,
         errorName: typeof (cause?.name ?? err?.name) === "string" ? (cause?.name ?? err?.name) : undefined,
         errorCode: typeof (cause?.code ?? err?.code) === "string" ? (cause?.code ?? err?.code) : undefined,
         message: String(cause?.message ?? err?.message ?? "").slice(0, 400),
@@ -79,6 +81,7 @@ const REPORTER_SOURCE = `export default async function* mutateReporter(source) {
   }
 }\n`;
 
+const SUPPORTED_EXTS = new Set([".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"]);
 const INFRA_CODES = new Set([
   "ERR_MODULE_NOT_FOUND",
   "ERR_UNKNOWN_FILE_EXTENSION",
@@ -112,16 +115,33 @@ function validateMutation(realRoot: string, cwd: string, spec: MutateSpec): Muta
       "pass --mutate <relative-dest=src> with a path inside the repo root",
     );
   const relDest = parts.join("/");
+  const ext = extname(relDest).toLowerCase();
+  if (!SUPPORTED_EXTS.has(ext))
+    throw usageError(
+      `unsupported mutation file extension (${ext === "" ? "none" : ext}): ${relDest}`,
+      "mutate-check supports JS/TS modules only; Python/other mutations require a full-copy harness",
+    );
   const destPath = resolve(realRoot, relDest);
   if (!isWithin(realRoot, destPath))
     throw usageError(
       `mutated target escapes the repo root: ${spec.dest}`,
       "pass --mutate <relative-dest=src> inside the repo root",
     );
-  const hint = "point --mutate <dest=src> at a regular file inside the repo";
+  const hint = "point --mutate <dest=src> at a regular file without symlinked parent directories";
+  for (let i = 0; i < parts.length - 1; i++) {
+    const segPath = resolve(realRoot, parts.slice(0, i + 1).join("/"));
+    const segStat = lstatSync(segPath, { throwIfNoEntry: false });
+    if (segStat === undefined)
+      throw usageError(`mutated target directory does not exist: ${relDest}`, hint);
+    if (segStat.isSymbolicLink() || !segStat.isDirectory())
+      throw usageError(
+        `mutated target contains a symlinked directory: ${parts.slice(0, i + 1).join("/")}`,
+        hint,
+      );
+  }
   requireRegularFile(destPath, "mutated target", hint);
-  if (!isWithin(realRoot, realpathSync(destPath)))
-    throw usageError(`mutated target escapes the repo root via symlink: ${relDest}`, hint);
+  if (realpathSync(destPath) !== destPath)
+    throw usageError(`mutated target escapes canonical path via symlink: ${relDest}`, hint);
   const srcPath = resolve(cwd, spec.src);
   requireRegularFile(srcPath, "mutated source", "pass a regular file as source in --mutate");
   return { dest: relDest, src: realpathSync(srcPath) };
@@ -170,7 +190,17 @@ function childEnvWithHook(
     hookPath,
     `import { registerHooks } from "node:module";
 const redirects = ${JSON.stringify(redirects)};
-registerHooks({ resolve(s, c, next) { const r = next(s, c); const t = redirects[r.url]; return t ? { ...r, url: t, shortCircuit: true } : r; } });\n`,
+registerHooks({
+  resolve(s, c, next) {
+    const r = next(s, c);
+    const q = r.url.indexOf("?"), h = r.url.indexOf("#");
+    const i = q >= 0 && h >= 0 ? Math.min(q, h) : Math.max(q, h);
+    const base = i >= 0 ? r.url.slice(0, i) : r.url;
+    const suffix = i >= 0 ? r.url.slice(i) : "";
+    const t = redirects[base];
+    return t ? { ...r, url: t + suffix, shortCircuit: true } : r;
+  },
+});\n`,
     "utf8",
   );
   const hookUrl = pathToFileURL(hookPath).href;
@@ -202,22 +232,75 @@ function resolveTestFile(
 }
 
 const isInfraFailure = (event: FailEvent, stderr: string): boolean =>
+  event.failureType === "hookFailed" ||
   event.errorName === "SyntaxError" ||
   (event.errorCode !== undefined && INFRA_CODES.has(event.errorCode)) ||
   (event.file !== undefined && event.name === event.file) ||
   INFRA_STDERR_RE.test(stderr);
 
-function terminateGroup(pid: number | undefined): void {
+let bwrapAvailable: boolean | undefined;
+function hasBwrap(): boolean {
+  if (bwrapAvailable !== undefined) return bwrapAvailable;
+  if (process.platform !== "linux") return (bwrapAvailable = false);
+  const probe = spawnSync("bwrap", ["--bind", "/", "/", "--", "/bin/true"], { stdio: "ignore" });
+  bwrapAvailable = probe.status === 0;
+  return bwrapAvailable;
+}
+
+function wrapCommand(
+  realRoot: string,
+  scratch: string,
+  nodeArgs: readonly string[],
+): { cmd: string; args: string[] } {
+  if (!hasBwrap()) return { cmd: process.execPath, args: [...nodeArgs] };
+  return {
+    cmd: "bwrap",
+    args: [
+      "--bind",
+      "/",
+      "/",
+      "--ro-bind",
+      realRoot,
+      realRoot,
+      "--bind",
+      scratch,
+      scratch,
+      "--die-with-parent",
+      "--",
+      process.execPath,
+      ...nodeArgs,
+    ],
+  };
+}
+
+async function terminateGroup(pid: number | undefined): Promise<void> {
   if (pid === undefined) return;
-  if (useProcessGroups) {
-    signalGroup(pid, "SIGTERM");
-    setTimeout(() => signalGroup(pid, "SIGKILL"), TERMINATION_GRACE_MS).unref();
-  } else {
+  const alive = () => {
+    if (useProcessGroups) return signalGroup(pid, 0);
     try {
-      process.kill(pid, "SIGTERM");
+      process.kill(pid, 0);
+      return true;
     } catch {
-      // Child already exited.
+      return false;
     }
+  };
+  const send = (sig: NodeJS.Signals) => {
+    if (useProcessGroups) signalGroup(pid, sig);
+    else {
+      try {
+        process.kill(pid, sig);
+      } catch {
+        // Child already exited.
+      }
+    }
+  };
+  send("SIGTERM");
+  const deadline = performance.now() + TERMINATION_GRACE_MS;
+  while (alive() && performance.now() < deadline) await delay(25);
+  if (alive()) {
+    send("SIGKILL");
+    const killDeadline = performance.now() + 500;
+    while (alive() && performance.now() < killDeadline) await delay(20);
   }
 }
 
@@ -275,13 +358,20 @@ async function runTestFile(
   cwd: string,
   reporterPath: string,
   env: NodeJS.ProcessEnv,
+  realRoot: string,
+  scratch: string,
   remainingMs: number,
   pattern?: string,
 ): Promise<FileOutcome> {
   if (remainingMs <= 0) return { verdict: "timeout", ran: 0, reason: "timeout exceeded" };
-  const args = ["--test", `--test-reporter=${reporterPath}`, "--test-reporter-destination=stdout"];
-  if (pattern !== undefined) args.push(`--test-name-pattern=${pattern}`);
-  args.push("--", file);
+  const nodeArgs = [
+    "--test",
+    `--test-reporter=${reporterPath}`,
+    "--test-reporter-destination=stdout",
+  ];
+  if (pattern !== undefined) nodeArgs.push(`--test-name-pattern=${pattern}`);
+  nodeArgs.push("--", file);
+  const { cmd, args } = wrapCommand(realRoot, scratch, nodeArgs);
 
   const controller = new AbortController();
   const state: {
@@ -289,13 +379,14 @@ async function runTestFile(
     abortedOnFail: boolean;
     firstFail?: FailEvent;
     summary?: SummaryEvent;
+    termination?: Promise<void>;
   } = {
     timedOut: false,
     abortedOnFail: false,
   };
   let stderr = "";
   let stdoutBuf = "";
-  const child = spawn(process.execPath, args, {
+  const child = spawn(cmd, args, {
     cwd,
     env,
     detached: useProcessGroups,
@@ -304,8 +395,14 @@ async function runTestFile(
   const timer = setTimeout(() => {
     state.timedOut = true;
     controller.abort();
-  }, remainingMs).unref();
-  controller.signal.addEventListener("abort", () => terminateGroup(child.pid), { once: true });
+  }, remainingMs);
+  controller.signal.addEventListener(
+    "abort",
+    () => {
+      state.termination ??= terminateGroup(child.pid);
+    },
+    { once: true },
+  );
 
   const handleLine = (line: string) => {
     if (line.trim() === "") return;
@@ -334,6 +431,7 @@ async function runTestFile(
     child.once("error", () => done(null)).once("close", done);
   });
   clearTimeout(timer);
+  if (state.termination !== undefined) await state.termination;
   if (stdoutBuf.trim() !== "") handleLine(stdoutBuf);
   return interpretOutcome(state, stderr, code, remainingMs);
 }
@@ -405,6 +503,8 @@ export async function runMutateCheck(options: MutateCheckOptions): Promise<Mutat
                     target.cwd,
                     reporterPath,
                     env,
+                    realRoot,
+                    scratch,
                     deadline - performance.now(),
                     pattern,
                   );

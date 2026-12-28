@@ -389,4 +389,175 @@ test("only test", () => assert.equal(1, 1));
     assert.equal(noMatch.verdict, "error");
     assert.equal(noMatch.exitCode, 3);
   });
+
+  void it("SIGKILLs a child ignoring SIGTERM before returning on timeout", async (t) => {
+    const repo = makeRepo(t);
+    const pidDir = mkdtempSync(join(tmpdir(), "ao-mutate-pid-"));
+    t.after(() => rmSync(pidDir, { recursive: true, force: true }));
+    const pidFile = join(pidDir, "child.pid");
+    writeFileSync(
+      join(repo, "engine/src/ignore-term.test.ts"),
+      `import { writeFileSync } from "node:fs";
+import { test } from "node:test";
+test("ignores sigterm", async () => {
+  process.on("SIGTERM", () => {});
+  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+  await new Promise((r) => setTimeout(r, 30_000));
+});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/ignore-term.test.ts"],
+      slow: [],
+      timeoutMs: 300,
+    });
+    assert.equal(result.verdict, "timeout");
+    assert.equal(result.exitCode, 124);
+    assert.equal(existsSync(pidFile), true);
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  });
+
+  void it("prevents writes through the overlay from modifying the original workspace", async (t) => {
+    const repo = makeRepo(t);
+    const untouched = join(repo, "engine/src/untouched.txt");
+    writeFileSync(untouched, "original\n", "utf8");
+    writeFileSync(
+      join(repo, "engine/src/writer.test.ts"),
+      `import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { test } from "node:test";
+test("cannot mutate original repo", () => {
+  assert.throws(() => writeFileSync(${JSON.stringify(untouched)}, "corrupted\\n"), { code: "EROFS" });
+});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/writer.test.ts"],
+      slow: [],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "survived");
+    assert.equal(readFileSync(untouched, "utf8"), "original\n");
+  });
+
+  void it("redirects imports with query strings to the mutated copy", async (t) => {
+    const repo = makeRepo(t);
+    writeFileSync(
+      join(repo, "engine/src/query.test.ts"),
+      `import assert from "node:assert/strict";
+import { test } from "node:test";
+import { add } from "./math.ts?mode=demo";
+test("query import catches mutant", () => assert.equal(add(1, 2), 3));
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/query.test.ts"],
+      slow: [],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "killed");
+    assert.equal(result.exitCode, 0);
+  });
+
+  void it("rejects unsupported .py mutations and symlinked intermediate directories", (t) => {
+    const repo = makeRepo(t);
+    mkdirSync(join(repo, "skills"), { recursive: true });
+    writeFileSync(join(repo, "skills/helper.py"), "def f(): return 1\n", "utf8");
+    const pyMutant = makeMutantFile("helper.py", "def f(): return 2\n");
+    t.after(() => rmSync(resolve(pyMutant, ".."), { recursive: true, force: true }));
+    symlinkSync(join(repo, "engine/src"), join(repo, "engine/alias"));
+    const tsMutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(tsMutant, ".."), { recursive: true, force: true }));
+
+    const pyCli = runCli([
+      "--repo",
+      repo,
+      "--mutate",
+      `skills/helper.py=${pyMutant}`,
+      "--fast",
+      "engine/src/math.ts",
+    ]);
+    assert.equal(pyCli.status, 2);
+    assert.match(pyCli.stderr, /error:.*unsupported mutation file extension/u);
+    assert.match(pyCli.stderr, /action:/u);
+
+    const symCli = runCli([
+      "--repo",
+      repo,
+      "--mutate",
+      `engine/alias/math.ts=${tsMutant}`,
+      "--fast",
+      "engine/src/math.ts",
+    ]);
+    assert.equal(symCli.status, 2);
+    assert.match(symCli.stderr, /error:.*symlinked directory/u);
+    assert.match(symCli.stderr, /action:/u);
+  });
+
+  void it("reports error (never false killed) when a Phase 2 before() hook throws", async (t) => {
+    const repo = makeRepo(t);
+    writeFileSync(
+      join(repo, "engine/src/fast.test.ts"),
+      `import assert from "node:assert/strict";
+import { test } from "node:test";
+test("fast passes", () => assert.equal(1, 1));
+`,
+      "utf8",
+    );
+    writeFileSync(
+      join(repo, "engine/src/hook-fail.test.ts"),
+      `import { before, test } from "node:test";
+before(() => { throw new Error("setup boom"); });
+test("never runs", () => {});
+`,
+      "utf8",
+    );
+    const mutant = makeMutantFile(
+      "math.ts",
+      "export const add = (a: number, b: number) => a - b;\n",
+    );
+    t.after(() => rmSync(resolve(mutant, ".."), { recursive: true, force: true }));
+
+    const result = await runMutateCheck({
+      repoRoot: repo,
+      mutations: [{ dest: "engine/src/math.ts", src: mutant }],
+      fast: ["engine/src/fast.test.ts"],
+      slow: ["engine/src/hook-fail.test.ts"],
+      timeoutMs: 30_000,
+    });
+    assert.equal(result.verdict, "error");
+    assert.equal(result.phase, "slow");
+    assert.equal(result.exitCode, 3);
+  });
 });
