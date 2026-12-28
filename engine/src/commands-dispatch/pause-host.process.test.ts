@@ -23,6 +23,7 @@ const cases: {
   handled?: boolean;
   sidecar?: boolean;
   oracle?: string;
+  extra?: string;
 }[] = [
   {
     name: "unrelated paused item and another matching row",
@@ -51,6 +52,40 @@ const cases: {
     oracle: "hold item p/12 until the owner resumes it",
   },
   {
+    name: "bare unrelated ref and embedded digits",
+    ref: "#618",
+    record: "ref #1209",
+    extra: "PR #1618 d61828a",
+    handled: true,
+  },
+  {
+    name: "bare matching ref",
+    ref: "#618",
+    record: "ref #618",
+    oracle: "hold ref p/#618 until the owner resumes it",
+  },
+  {
+    name: "bare qualified matching ref",
+    ref: "#618",
+    record: "ref owner/repo#618",
+  },
+  {
+    name: "bare matching row",
+    ref: "#618",
+    record: "ref #1209",
+    extra: "| 618 | Other | pending | #618 | |",
+  },
+  {
+    name: "bare noncanonical pause key",
+    ref: "#618",
+    record: "ref https://github.com/o/r/pull/1209",
+  },
+  ...["#0", "#0618", "#618 ", "#618\n", "#1234567890"].map((ref) => ({
+    name: `malformed bare ${JSON.stringify(ref)}`,
+    ref,
+    record: "ref #1209",
+  })),
+  {
     name: "plan basename",
     ref: "p",
     record: "plan",
@@ -76,9 +111,12 @@ for (const spec of cases) {
       mkdirSync(work);
       writeFileSync(
         join(home, "plans/p.md"),
-        [...table, `<!-- orch:paused ${JSON.stringify({ [spec.record]: "wait" })} -->`, ""].join(
-          "\n",
-        ),
+        [
+          ...table,
+          spec.extra ?? "",
+          `<!-- orch:paused ${JSON.stringify({ [spec.record]: "wait" })} -->`,
+          "",
+        ].join("\n"),
       );
       if (spec.sidecar === true) writeFileSync(join(home, "plans/p.threads.json"), "{}");
       const before = readdirSync(join(home, "plans")).map((name) => [
