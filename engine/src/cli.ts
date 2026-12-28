@@ -25,10 +25,6 @@ async function landHelp(command: string | undefined, args: string[]): Promise<nu
   return runRoute(command, args);
 }
 
-function daemonBackend(): "python" | "ts" {
-  return process.env.AO_DAEMON_BACKEND === "ts" ? "ts" : "python";
-}
-
 async function nodeMain(): Promise<number | undefined> {
   if (process.platform === "win32") return main();
   const [command, ...args] = process.argv.slice(2);
@@ -66,7 +62,7 @@ async function nodeMain(): Promise<number | undefined> {
         throw new Error(
           "action: background mode arrives with automatic spawn; run daemon --foreground",
         );
-      return await daemon(values["idle-seconds"], values["http-port"], daemonBackend());
+      return await daemon(values["idle-seconds"], values["http-port"]);
     } catch (error) {
       const message = String(error instanceof Error ? error.message : error)
         .replaceAll("\r", " ")
@@ -96,7 +92,7 @@ async function entry(): Promise<number | undefined> {
     if (
       process.platform !== "win32" &&
       process.argv[2] === "--rpc" &&
-      process.env.AO_ENGINE === "ts"
+      (await import("./env-backend.ts")).envBackend(process.env) === "ts"
     )
       return (await import("./node-rpc.ts")).nodeRpc();
   }

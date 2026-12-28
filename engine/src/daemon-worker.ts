@@ -5,6 +5,7 @@ import { lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
 import { interpreter } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
+export { daemonBackend, permitsLine } from "./rpc-backend.ts";
 
 export async function workerProcess(
   stop: () => void,

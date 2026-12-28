@@ -233,6 +233,7 @@ await test("the worker uses each caller’s state and creation permissions", asy
 
 await test("another interpreter or startup-only variable runs the caller locally", async (t) => {
   const { dir, start, cli } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const child = start();
   await once(child.stdout, "data");
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
@@ -264,6 +265,7 @@ await test("another interpreter or startup-only variable runs the caller locally
 
 await test("relative PATH entries and .. through a symlink run the caller locally", async (t) => {
   const { dir, start, cli } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const expected = direct(query(1));
   const cwd = process.cwd();
   process.chdir(dir);
@@ -334,6 +336,7 @@ await test("EOF during a reply retries the original keyed CLI request locally", 
 
 await test("health identifies the worker and its death removes the socket", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const { remote } = await client(dir);
   const child = start();
   await once(child.stdout, "data");
@@ -353,6 +356,7 @@ await test("health identifies the worker and its death removes the socket", asyn
 
 await test("a worker exiting mid-frame cannot turn its tail into a reply", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const { remote } = await client(dir);
   writeFileSync(dir + "/python3", "#!/bin/sh\nread -r line\nprintf '{\"jsonrpc\":'\n", {
     mode: 0o700,
@@ -435,6 +439,7 @@ await test("daemon startup errors give a single actionable line", (t) => {
 
 await test("source shutdown drains a keyed write despite SIGTERM", async (t) => {
   const { dir, start, cli } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const { remote } = await client(dir);
   const gate = createServer();
   gate.listen(dir + "/gate");

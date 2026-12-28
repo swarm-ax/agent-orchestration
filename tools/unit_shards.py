@@ -342,11 +342,12 @@ ENGINE_STANDALONE = {
     "tooling/function-limits.json",
     "src/idempotency-durable.ts", "src/idempotency-store.ts", "src/rpc-idempotency.ts",
     "src/rpc-key-lock.process.test.ts", "src/rpc-key.process.test.ts",
+    "src/env-backend.ts", "src/rpc-backend.ts",
     "src/rpc-executor-parity.process.test.ts", "src/rpc-executor.test.ts", "src/rpc-executor.ts", "src/rpc-worker.ts",
     *{f"src/{name}.test.ts" for name in (
         "brief", "brief.process", "cli.process", "contracts", "ctx-cli", "ctx-cli-plan-pauses.process",
         "ctx-cli-plan-ready.process", "ctx-cli.process",
-        "daemon-checkout.process", "daemon-cwd.process", "daemon-events", "daemon-events.process",
+        "daemon-checkout.process", "daemon-cwd.process", "daemon-default.process", "daemon-events", "daemon-events.process",
         "daemon-group", "daemon-group.process", "daemon-http.process", "daemon-keepalive.process",
         "daemon-lanes", "daemon-lanes.process", "daemon-ledger-rpc", "daemon-ledger-rpc.process",
         "daemon-parity.process", "daemon-services",

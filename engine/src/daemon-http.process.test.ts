@@ -254,6 +254,7 @@ await test("HTTP is opt-in, supports preferences and honors the kill switch", as
 
 await test("a malformed dispatcher reply never reaches HTTP clients", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   writeFileSync(
     dir + "/engine/bridge.py",
     'import sys\nfor line in sys.stdin: print("invalid",flush=True)\n',
@@ -282,6 +283,7 @@ await test("an occupied port leaves neither discovery nor a running UDS server",
 
 await test("HTTP enforces the shared client deadline even during worker dispatch", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const source = dir + "/engine/src/daemon-client.ts";
   writeFileSync(
     source,
@@ -409,6 +411,7 @@ await test("UDS commits wake HTTP readers and restart invalidates the cursor", a
 for (const exit of ["SIGTERM", "idle", "crash"]) {
   await test("waiting readers receive a final snapshot on " + exit, async (t) => {
     const { dir, start } = isolate(t);
+    if (exit === "crash") process.env.AO_DAEMON_BACKEND = "python";
     observeWaiters(dir);
     const child = start(exit === "idle" ? "1" : "60", "0");
     const data = await ready(child);
@@ -507,6 +510,7 @@ await test("slow HTTP headers expire and the server still accepts requests", asy
 
 await test("a worker reply after the HTTP deadline still publishes", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const source = dir + "/engine/src/daemon-client.ts";
   writeFileSync(
     source,

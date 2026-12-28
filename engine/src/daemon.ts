@@ -30,7 +30,7 @@ import {
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { interpreter } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
-import { workerProcess } from "./daemon-worker.ts";
+import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -231,11 +231,7 @@ async function serve(
   }
 }
 
-export async function daemon(
-  seconds?: string,
-  httpPort?: string,
-  backend?: "python" | "ts",
-): Promise<number> {
+export async function daemon(seconds?: string, httpPort?: string): Promise<number> {
   const config = await settings(true);
   const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
     config,
@@ -279,7 +275,7 @@ export async function daemon(
       services: new DaemonRuntimeServices(undefined, process.env.AO_DAEMON_STATE_STORE),
       ledger: new DaemonLedgerSessions(),
       config,
-      backend: backend ?? "python",
+      ...daemonBackend(process.env, config.durable),
       pythonState: {},
       port,
       lane2MaxWorkers,
@@ -374,6 +370,7 @@ type ListenArgs = {
   ledger: DaemonLedgerSessions;
   config: { delay: number; durable: boolean };
   backend: "python" | "ts";
+  pins: boolean;
   pythonState: PythonState;
   port?: number | undefined;
   lane2MaxWorkers: number;
@@ -486,12 +483,13 @@ async function runServer(
     try {
       if (reply !== undefined) return await reply;
       const slow = classifyLane(batch) === "slow-io";
-      if (!slow) {
+      const python = args.pins && !permitsLine(line, batch);
+      if (!slow && !python) {
         const primary = await dispatcher.dispatch(line, batch);
         if (primary !== undefined) return primary;
       }
       return await (slow ? lanePool : fast).dispatch(line, batch, reqSignal, {
-        python: !slow,
+        python: !slow || python,
         key: `${slow ? "slow-io" : "fast"}|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
         guard: () =>
           caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreter()?.id)

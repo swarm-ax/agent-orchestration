@@ -557,6 +557,7 @@
   "src/ctx-cli.process.test.ts": 7.5,
   "src/daemon-checkout.process.test.ts": 28.2,
   "src/daemon-cwd.process.test.ts": 5.2,
+  "src/daemon-default.process.test.ts": 17.0,
   "src/daemon-events.process.test.ts": 11.6,
   "src/daemon-group.process.test.ts": 18.3,
   "src/daemon-http.process.test.ts": 26.4,
