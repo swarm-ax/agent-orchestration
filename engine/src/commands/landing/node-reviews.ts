@@ -8,7 +8,10 @@ import {
   disjointLedgerRow,
   namesSubject,
   githubLabel,
-  badRef,
+  precheckPolicy,
+  chainAdv,
+  hasStore,
+  reviewOnlyForgeRef,
   prNum,
   isPlainRef,
   checkIdentity,
@@ -29,6 +32,7 @@ import {
   type RC,
 } from "./node-review-context.ts";
 export * from "./node-review-context.ts";
+export { precheckPolicy } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
@@ -46,7 +50,6 @@ type CS = p8b.ChainState;
 type LP = ld.LandingPolicy;
 type G = rev.Git;
 type Env = p9a.Env;
-type Assets = p7a.ApprovalPolicy["assets"];
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
 const deferredFields = [
@@ -62,9 +65,6 @@ const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-const g = (m: unknown, k: string): unknown => (m instanceof Map ? m.get(k) : undefined);
-const chainAdv = (m: Assets) => g(g(g(m, "preferences"), "review"), "chain_plan") === "advisory";
-const hasStore = (e?: Env) => ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
 function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
   if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
@@ -80,16 +80,6 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
   const m = `record a full review of ${base}..${head}${p.fixedRepo ? t : ""}`;
   throw new p6b.LandingAdviceError(m, [fix]);
-}
-
-function precheckPolicy(a: Ns, pol: LP, git: G | undefined, env?: Env, cl?: boolean) {
-  if ((cl !== true && hasStore(env)) || badRef(a, pol.ref)) defer("store-or-ref");
-  if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
-  if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
-  const [bArg, hArg] = [ld.optStr(a, "base")?.toLowerCase(), ld.optStr(a, "head")?.toLowerCase()];
-  if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
-  if (git !== undefined && rev.reviewCommit(git, bArg) === undefined) defer("unresolvable --base");
-  return [bArg, hArg ?? (git !== undefined ? rev.reviewCommit(git, "HEAD") : undefined)] as const;
 }
 
 function checkRow(r: Row, ref: string, sC: boolean, b: string, h?: string): void {
@@ -135,13 +125,15 @@ function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSh
 export function entryCheck(
   a: Ns,
   p: LP,
-  git?: G,
+  git: G | undefined,
   env?: Env,
   cl?: boolean,
   issues: readonly string[] = [],
   later?: (check: () => void) => void,
 ): (r: Row) => void {
-  const [base, head] = precheckPolicy(a, p, git, env, cl);
+  const { ref, signal, approvalAssets } = p;
+  const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
+  const raw = reviewOnlyForgeRef(a, p.ref);
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
   const linked = issues.length ? issues : a["_linked_issues"];
@@ -160,7 +152,10 @@ export function entryCheck(
   return (r) => {
     if (foreignNumber(r, p, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
-    const check = checkIdentity(r, p, () => checkEntry(r, p, num, linked, base, head));
+    const check = checkIdentity(r, p, () => {
+      const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
+      checkEntry(row, p, num, linked, base, head);
+    });
     if (advice && checkAlternate(r)) later?.(check);
     else check();
   };

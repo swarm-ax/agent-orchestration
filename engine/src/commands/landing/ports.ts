@@ -103,7 +103,7 @@ export interface PolicyFacts {
     aliases: Aliases,
   ): { readonly names: readonly string[]; readonly inferred: readonly string[] };
   /** The repository keys `ref_rows` adds for `ref`; null when the ledger is unreadable. */
-  ledgerRepos(ref: string, strict: boolean): readonly string[] | null;
+  ledgerRepos(ref: string, strict: boolean, signal: string): readonly string[] | null;
   /** `_review_options(assets, policy)`, or `_review_options({}, {})` with `defaults`. */
   reviewOptions(defaults: boolean): JsonObject;
   /** `_legacy_item_refs(value)`: the owners in order, null when it rejects the value. */

@@ -15,6 +15,8 @@ import {
 } from "./node-compositor-fixture.test.ts";
 
 const target = "github.com/org/demo#17";
+const fileNames = (dir: string): Set<string> =>
+  new Set(readdirSync(dir, { recursive: true, encoding: "utf8" }));
 
 function setup(t: TestContext, ref = target) {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
@@ -114,10 +116,10 @@ void test("status with offers validates assets before calling the queue adapter"
     const expected = runPy(offers, fx.repo, fx.env);
     assert.equal(expected.exitCode, 1, JSON.stringify(expected));
     assert.equal(existsSync(called), false);
-    const before = readdirSync(fx.dir, { recursive: true }).sort();
+    const before = fileNames(fx.dir);
     assert.deepEqual(landCheckCmd(offers, fx.options), { status: "handled", ...expected });
     assert.equal(existsSync(called), false);
-    assert.deepEqual(readdirSync(fx.dir, { recursive: true }).sort(), before);
+    assert.deepEqual(fileNames(fx.dir), before);
   }
 });
 
@@ -139,7 +141,7 @@ for (const [ref, flags, reason] of [
     const expected = runPy([...args, "--ledger", py], fx.repo, fx.env);
     assert.equal(expected.exitCode, 3, JSON.stringify(expected));
     const before = readFileSync(ts);
-    const names = readdirSync(fx.dir, { recursive: true }).sort();
+    const names = fileNames(fx.dir);
     let batches = 0;
     const result = landCheckCmd([...args, "--ledger", ts], {
       ...fx.options,
@@ -152,7 +154,7 @@ for (const [ref, flags, reason] of [
     assert.deepEqual(result, { status: "defer", reason });
     assert.equal(batches, 0, "ledgerNames must not inspect checkout commits");
     assert.deepEqual(readFileSync(ts), before);
-    assert.deepEqual(readdirSync(fx.dir, { recursive: true }).sort(), names);
+    assert.deepEqual(fileNames(fx.dir), names);
   });
 }
 
@@ -190,6 +192,7 @@ void test("a different explicit --target cannot approve a clean canonical --ref"
   assert.equal(existsSync(receipt), false);
 });
 
+// An installed scriptc binary needs the matching SKILL.md alongside it.
 const binary = process.env["AO_TEST_LAND_CHECK_BINARY"];
 void test("mapped legacy hold records ref_shadow", (t) => {
   const fx = setup(t);
@@ -239,14 +242,18 @@ void test("mapped legacy hold records ref_shadow", (t) => {
       encoding: "utf8",
       env: { ...fx.env, AO_ENGINE: "ts", AO_NO_DAEMON: "1", AO_PYTHON_CLI: stub },
     });
-    assert.equal(res.status, 3, res.stderr);
+    assert.equal(res.status, 3, res.stderr + res.stdout);
     assert.equal(res.stderr, "");
     assert.equal(res.stdout, expected.stdout.replaceAll(py, ts));
   }
-  const record = (ledger: string) =>
-    JSON.parse(readFileSync(ledger, "utf8").trim().split("\n").at(-1)!);
-  const expectedShadow = record(py).ref_shadow;
+  const shadow = (ledger: string): unknown => {
+    const last = readFileSync(ledger, "utf8").trim().split("\n").at(-1);
+    assert.ok(last !== undefined);
+    const gate = JSON.parse(last) as Record<string, unknown>;
+    return gate["ref_shadow"];
+  };
+  const expectedShadow = shadow(py);
   assert.ok(Array.isArray(expectedShadow) && expectedShadow.length > 0);
-  assert.deepEqual(record(ts).ref_shadow, expectedShadow);
+  assert.deepEqual(shadow(ts), expectedShadow);
   assert.equal(existsSync(receipt), false);
 });

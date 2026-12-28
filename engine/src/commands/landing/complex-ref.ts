@@ -1,5 +1,6 @@
 // A negative identity result only relaxes preflight. The full ledger still feeds every reader.
 import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
+import { preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import * as rev from "../review/entry.ts";
@@ -298,9 +299,41 @@ function matchesRef(value: unknown, ref: string): boolean {
   );
 }
 const exactTarget = (a: Ns, r: string) => a["target"] === r && ld.parseForgeItem(r) !== undefined;
-export const badRef = (a: Ns, r: string): boolean =>
-  (!exactTarget(a, r) && (prNum(r) !== null || !isPlainRef(r))) ||
-  !matchesRef(ld.optStr(a, "ref") ?? r, r);
+export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
+  const raw = ld.optStr(a, "ref");
+  const target = a["target"];
+  if ((target !== undefined && target !== null) || ld.usesLandingForge(a) || raw === undefined)
+    return undefined;
+  return ld.parseForgeItem(raw) && cleanRef(raw) === ref ? raw : undefined;
+}
+
+const badRef = (a: Ns, r: string): boolean =>
+  reviewOnlyForgeRef(a, r) === undefined &&
+  ((!exactTarget(a, r) && (prNum(r) !== null || !isPlainRef(r))) ||
+    !matchesRef(ld.optStr(a, "ref") ?? r, r));
+
+type Env = Readonly<Record<string, string | undefined>>;
+export const hasStore = (e?: Env): boolean =>
+  ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
+export const chainAdv = (assets: ld.LandingPolicy["approvalAssets"]): boolean =>
+  preference(assets, "review.chain_plan") === "advisory";
+
+export function precheckPolicy(
+  a: Ns,
+  pol: Pick<ld.LandingPolicy, "ref" | "signal" | "approvalAssets">,
+  git: rev.Git | undefined,
+  env?: Env,
+  cl?: boolean,
+): readonly [string, string | undefined] {
+  if ((cl !== true && hasStore(env)) || badRef(a, pol.ref)) defer("store-or-ref");
+  if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
+  if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
+  const bArg = ld.optStr(a, "base")?.toLowerCase();
+  if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
+  if (git !== undefined && rev.reviewCommit(git, bArg) === undefined) defer("unresolvable --base");
+  const hArg = ld.optStr(a, "head")?.toLowerCase();
+  return [bArg, hArg ?? (git !== undefined ? rev.reviewCommit(git, "HEAD") : undefined)];
+}
 
 // A legacy-only review can still provide recovery advice. Combining it with canonical
 // delta or resolution evidence requires Python, whichever row occurs first.
