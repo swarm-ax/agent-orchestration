@@ -5,11 +5,13 @@ import {
   openSync,
   readFileSync,
   readSync,
+  realpathSync,
   statSync,
   type Stats,
 } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import { assistantFinal, type CodexRecord } from "../codex-assistant-final.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -148,11 +150,21 @@ function readCodex(full: string): string | undefined {
   return scan.final;
 }
 
-function readT3(full: string, run: string): string | undefined {
-  const db = new DatabaseSync(full, { readOnly: true });
+function readT3(realPath: string, run: string): string | undefined {
+  let db: DatabaseSync;
+  try {
+    // The database can switch to WAL after the header check.
+    db = new DatabaseSync(pathToFileURL(realPath).href + "?mode=ro&immutable=1", {
+      readOnly: true,
+    });
+  } catch {
+    return deferNow("SQLite immutable open failed");
+  }
   try {
     const row = db.prepare(T3_TERMINAL_SQL).get(run);
     return typeof row?.text === "string" ? row.text : undefined;
+  } catch {
+    return undefined;
   } finally {
     db.close();
   }
@@ -201,10 +213,17 @@ export function runDigest(argv: readonly string[], env: LedgerEnv): LedgerComman
 }
 
 function readT3Safe(full: string, run: string): string | undefined {
+  let realPath: string;
+  let wal: boolean;
   try {
-    if (!isWalDatabase(full)) return readT3(full, run);
+    realPath = realpathSync(full);
+    wal =
+      isWalDatabase(realPath) ||
+      lstatSync(realPath + "-wal", { throwIfNoEntry: false }) !== undefined ||
+      lstatSync(realPath + "-shm", { throwIfNoEntry: false }) !== undefined;
   } catch {
     return undefined;
   }
-  return deferNow("opening a WAL database can create SQLite sidecars");
+  if (wal) deferNow("WAL database needs Python");
+  return readT3(realPath, run);
 }
