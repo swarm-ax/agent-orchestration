@@ -54,6 +54,7 @@ function matchesPython(fx: Fixture, rows: readonly Row[], flags: readonly string
   const py = ledger(fx, "py.jsonl", rows);
   const ts = ledger(fx, "ts.jsonl", rows);
   const expected = runPy([...fx.args, ...flags, "--ledger", py], fx.repo, fx.env);
+  rmSync(join(fx.dir, "receipt.json"), { force: true });
   assert.deepEqual(
     landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options),
     { status: "handled", ...expected, stdout: expected.stdout.replaceAll(py, ts) },
@@ -132,7 +133,8 @@ function paths(fx: Fixture): readonly (readonly string[])[] {
     join(fx.dir, "adapter"),
     `print(${JSON.stringify(JSON.stringify(forge))})`,
   );
-  return [[], ["--target", target, "--adapter", adapter]];
+  const receipt = join(fx.dir, "receipt.json");
+  return [[], ["--target", target, "--adapter", adapter, "--write-receipt", receipt]];
 }
 
 const ELSEWHERE = [
@@ -165,6 +167,9 @@ void test("another repository's row carrying the subject's own URL defers", (t) 
         const row = other(`https://github.com/org/demo/${route}`, "swarmready", { event });
         const py = ledger(fx, "py.jsonl", [row, fx.clean]);
         assert.equal(runPy([...fx.args, ...flags, "--ledger", py], fx.repo, fx.env).exitCode, 3);
-        defers(fx, row, "unverified ref identity", flags);
+        // With `--target`, the legacy owner check reads implementation rows before this filter.
+        const owner = route === "issues/17" ? "legacy URL identity" : "legacy project identity";
+        const early = flags.length > 0 && event === "implementation";
+        defers(fx, row, early ? owner : "unverified ref identity", flags);
       }
 });

@@ -5,7 +5,7 @@ import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { defer, foreignNumberCandidate } from "./complex-ref.ts";
 import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.ts";
-import { policyKey, type ForgeItem } from "./forge-item.ts";
+import { policyKey, urlNames, type ForgeItem } from "./forge-item.ts";
 import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
 import { observe } from "./ref-shadow.ts";
@@ -27,8 +27,7 @@ function claim(label: string, item: ForgeItem): "external" | "local" | null {
   if (label.includes("://")) {
     const url = legacyPrUrlKey(label);
     if (url !== null) return url === policyKey(item) ? "external" : null;
-    if (label.split("?")[0]?.split("#")[0]?.split("/").includes(item.itemId) === true)
-      defer("legacy URL identity");
+    if (urlNames(label, item) === true) defer("legacy URL identity");
     return null;
   }
   if (short.exec(label)?.[1] === item.itemId) return "local";

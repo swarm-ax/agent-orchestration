@@ -36,3 +36,29 @@ export function policyForgeRepo(repo: string, defaultPort: string): string {
 /** `ForgeItem.policy_key` as one comparable string (neither part contains `#`). */
 export const policyKey = (item: ForgeItem): string =>
   `${policyForgeRepo(item.repo, "443")}#${item.itemId}`;
+
+// The repository of a web item URL, split at the last route as Python does. A user name or an
+// escape leaves the label unmatched.
+const WEB = pythonRegex(
+  String.raw`^https?://([A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9_.~-]+)+)` +
+    String.raw`/(?:pull|pulls|pull-requests|merge_requests|issues)/[1-9][0-9]*` +
+    String.raw`(?:/[^?#\s]*)?(?:[?#]\S*)?\Z`,
+  "i",
+);
+function elsewhere(label: string, item: ForgeItem): boolean {
+  const found = WEB.exec(label)?.[1];
+  if (found === undefined) return false;
+  const path = found.endsWith("/-") ? found.slice(0, -2) : found;
+  if (path.split("/").some((part) => part === "." || part === "..")) return false;
+  const port = label.toLowerCase().startsWith("https:") ? "443" : "80";
+  const own = policyForgeRepo(item.repo, "443").toLowerCase();
+  return policyForgeRepo(path, port).toLowerCase() !== own;
+}
+
+/** Whether a URL label names the item: false for another repository's URL, undefined to read it on. */
+export function urlNames(label: string, item: ForgeItem): boolean | undefined {
+  if (!label.includes("://")) return undefined;
+  if (elsewhere(label, item)) return false;
+  const bare = label.split("?")[0]?.split("#")[0] ?? "";
+  return bare.split("/").includes(item.itemId) ? true : undefined;
+}
