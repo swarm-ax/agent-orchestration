@@ -22,9 +22,44 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u
 const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle P] [--launcher P]";
 const MIN_TOOLS =
   "sh bash dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail";
-const TIMEOUT_MS = 20_000;
+const DEFAULT_TIMEOUT_MS = 20_000;
 type Verdict = "pass" | "xfail" | "xpass" | "fail";
 type Sb = ReturnType<typeof setupSandbox>;
+
+const VALID_TIMEOUT_TARGETS = new Set([
+  "self-check",
+  ...COMMANDS.flatMap((entry) => [
+    `row:${entry.command}`,
+    ...(entry.xfail === undefined ? [] : [`hybrid:${entry.command}`]),
+  ]),
+]);
+type TimeoutConfig = { ms: number; target: string | undefined };
+
+function resolveTimeouts(
+  rawMs = process.env.AO_SMOKE_TIMEOUT_MS,
+  rawTarget = process.env.AO_SMOKE_TIMEOUT_TARGET,
+): TimeoutConfig {
+  let ms = DEFAULT_TIMEOUT_MS;
+  if (rawMs !== undefined) {
+    const parsed = /^[1-9]\d*$/u.test(rawMs) ? Number(rawMs) : Number.NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      throw new Error(
+        `Invalid AO_SMOKE_TIMEOUT_MS: expected positive integer, got ${JSON.stringify(rawMs)}`,
+      );
+    }
+    ms = parsed;
+  }
+  if (rawTarget !== undefined && !VALID_TIMEOUT_TARGETS.has(rawTarget)) {
+    throw new Error(`Invalid AO_SMOKE_TIMEOUT_TARGET: ${JSON.stringify(rawTarget)}`);
+  }
+  return { ms, target: rawTarget };
+}
+
+function timeoutFor(timeouts: TimeoutConfig, scope: string): number {
+  return timeouts.target === undefined || timeouts.target === scope
+    ? timeouts.ms
+    : DEFAULT_TIMEOUT_MS;
+}
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
   const res = {
@@ -110,7 +145,12 @@ function checkContract(
   return issues;
 }
 
-function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): string | undefined {
+function verifyHybrid(
+  sb: Sb,
+  entry: CommandCase,
+  args: readonly string[],
+  timeoutMs: number,
+): string | undefined {
   const xf = entry.xfail;
   if (xf === undefined) return undefined;
   const probeDir = fs.mkdtempSync(join(sb.homeDir, ".probe-")),
@@ -127,7 +167,7 @@ function verifyHybrid(sb: Sb, entry: CommandCase, args: readonly string[]): stri
         AO_PYTHON_CLI: join(sb.workDir, "missing.py"),
       },
       encoding: "utf8",
-      timeout: TIMEOUT_MS,
+      timeout: timeoutMs,
       killSignal: "SIGKILL",
     });
     if (r.error) return `hybrid spawn error: ${r.error.message}`;
@@ -176,14 +216,14 @@ function report(
   return "xfail";
 }
 
-function runRow(sb: Sb, entry: CommandCase, ledger: string): Verdict {
+function runRow(sb: Sb, entry: CommandCase, ledger: string, timeouts: TimeoutConfig): Verdict {
   const before = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const args = [entry.command, ...entry.args.map((a) => a.replaceAll("{ledger}", ledger))];
   const run = spawnSync("sh", [sb.staged, ...args], {
     cwd: sb.workDir,
     env: { ...sb.baseEnv, ...entry.env },
     encoding: "utf8",
-    timeout: TIMEOUT_MS,
+    timeout: timeoutFor(timeouts, `row:${entry.command}`),
     killSignal: "SIGKILL",
   });
   const c = `${run.stdout}${run.stderr}`;
@@ -195,7 +235,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string): Verdict {
       : run.status === xf.exit &&
           run.stdout === xf.stdout &&
           isDispatchEnoent(run.stderr, sb.skillDir)
-        ? verifyHybrid(sb, entry, args)
+        ? verifyHybrid(sb, entry, args, timeoutFor(timeouts, `hybrid:${entry.command}`))
         : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const leaks = diffMaps(before.map, after.map);
@@ -216,9 +256,15 @@ function main(): number {
     console.log(USAGE);
     return 0;
   }
+  const timeouts = resolveTimeouts();
   const checkRoot = process.env.AO_SMOKE_SELF_CHECK_ROOT ?? "/";
   const checkPath = process.env.AO_SMOKE_SELF_CHECK_PATH ?? process.env.PATH ?? "/usr/bin:/bin";
-  const found = selfCheck(checkRoot, checkPath, process.env.AO_SMOKE_SELF_CHECK_SH ?? "/bin/sh");
+  const found = selfCheck(
+    checkRoot,
+    checkPath,
+    process.env.AO_SMOKE_SELF_CHECK_SH ?? "/bin/sh",
+    timeoutFor(timeouts, "self-check"),
+  );
   if (found.length > 0) {
     console.error(`FAIL self-check: python interpreter present: ${found.join(", ")}`);
     return 1;
@@ -236,7 +282,7 @@ function main(): number {
     }
     const ledger = join(sb.homeDir, "ledger.jsonl");
     const counts: Record<Verdict, number> = { pass: 0, xfail: 0, xpass: 0, fail: 0 };
-    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger)] += 1;
+    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger, timeouts)] += 1;
     console.log(
       `Summary: ${counts.pass} pass, ${counts.xfail} xfail, ${counts.xpass} xpass, ${counts.fail} fail`,
     );

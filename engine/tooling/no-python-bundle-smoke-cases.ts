@@ -81,11 +81,16 @@ export const COMMANDS: readonly CommandCase[] = [
   },
 ];
 
-export function selfCheck(root: string, pathEnv: string, shBin = "/bin/sh"): string[] {
+export function selfCheck(
+  root: string,
+  pathEnv: string,
+  shBin = "/bin/sh",
+  timeoutMs = 20_000,
+): string[] {
   const hits = new Set<string>();
   const f = spawnSync("find", [root, "-xdev", "-name", "python*", "-type", "f", "-perm", "/111"], {
     encoding: "utf8",
-    timeout: 20_000,
+    timeout: timeoutMs,
     killSignal: "SIGKILL",
   });
   if (f.error) return [`find failed: ${f.error.message}`];
@@ -97,7 +102,12 @@ export function selfCheck(root: string, pathEnv: string, shBin = "/bin/sh"): str
       "-c",
       'for p in python python3; do out=$(command -v "$p"); rc=$?; if [ "$rc" -eq 0 ]; then printf "%s\\n" "$out"; elif [ "$rc" -ne 1 ] && [ "$rc" -ne 127 ]; then exit "$rc"; fi; done',
     ],
-    { env: { PATH: pathEnv }, encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" },
+    {
+      env: { PATH: pathEnv },
+      encoding: "utf8",
+      timeout: Math.min(5_000, timeoutMs),
+      killSignal: "SIGKILL",
+    },
   );
   if (c.error) return [`command -v failed: ${c.error.message}`];
   if (c.status !== 0)

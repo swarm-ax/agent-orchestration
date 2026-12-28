@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { globSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { dirname, delimiter, join } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -11,6 +11,7 @@ import {
   NATIVE_TESTS,
   processShard,
   processWeights,
+  selectTestGroups,
   warnMissingProcessWeights,
 } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
@@ -195,4 +196,52 @@ void test("the bridge, process and exclusive tests omit the engine CLI shim dire
     const output = run("--group", group, ...args);
     assert.ok(output.includes("child PATH " + cwd + "\n"), output);
   }
+});
+
+void test("references group excludes every native test while native still includes all of them", (t) => {
+  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-refs-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const writeReader = (rel: string) => {
+    const full = join(cwd, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, 'export const doc = "references/example.md";\n');
+  };
+  for (const file of NATIVE_TESTS) writeReader(file);
+  writeReader("unit-reader.test.ts");
+  writeReader("process-reader.process.test.ts");
+  writeReader("src/daemon.process.test.ts");
+
+  const refGroups = new Map(
+    selectTestGroups({ group: "references" }, cwd).map(([label, paths]) => [label, paths]),
+  );
+  assert.deepEqual(refGroups.get("references"), [
+    "process-reader.process.test.ts",
+    "unit-reader.test.ts",
+  ]);
+  assert.deepEqual(refGroups.get("references-exclusive"), ["src/daemon.process.test.ts"]);
+  for (const paths of refGroups.values()) {
+    for (const file of paths) {
+      assert.equal(NATIVE_TESTS.has(file), false, `references must exclude native test ${file}`);
+    }
+  }
+
+  const nativeGroups = selectTestGroups({ group: "native" }, cwd);
+  assert.deepEqual(nativeGroups[0]?.[1], [...NATIVE_TESTS].sort());
+  assert.deepEqual(selectTestGroups({ group: "unit" }, cwd)[0]?.[1], ["unit-reader.test.ts"]);
+  assert.deepEqual(selectTestGroups({ group: "process", shard: "1/1" }, cwd)[0]?.[1], [
+    "process-reader.process.test.ts",
+  ]);
+  assert.deepEqual(selectTestGroups({ group: "exclusive" }, cwd)[0]?.[1], [
+    "src/daemon.process.test.ts",
+  ]);
+
+  const repoRefFiles = selectTestGroups({ group: "references" }, engineRoot).flatMap(
+    ([, paths]) => paths,
+  );
+  assert.ok(repoRefFiles.length > 0);
+  for (const file of repoRefFiles) {
+    assert.equal(NATIVE_TESTS.has(file), false, `repo references must exclude ${file}`);
+  }
+  const repoNativeFiles = selectTestGroups({ group: "native" }, engineRoot)[0]?.[1];
+  assert.deepEqual(repoNativeFiles, [...NATIVE_TESTS].sort());
 });

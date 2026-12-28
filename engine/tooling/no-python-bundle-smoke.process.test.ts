@@ -391,20 +391,17 @@ void test("contract: rejects Python traceback and JS stack trace", () => {
   }
 });
 
-void test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", () => {
+void test("contract: kills TERM-ignoring hung launcher promptly with SIGKILL", (t) => {
   const dir = makeTmp("ao-hang-");
   const launcher = makeFakeLauncher(
     dir,
     `if [ "$1" = "item" ]; then trap '' TERM; exec sleep 60; fi\nexec sh "${defaultLauncher}" "$@"`,
   );
-  const ctx = runSmoke({ launcher, timeout: 40_000 });
-  try {
-    assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /signal or timeout/u);
-  } finally {
-    cleanup(ctx.root);
-    cleanup(dir);
-  }
+  const env = { AO_SMOKE_TIMEOUT_MS: "500", AO_SMOKE_TIMEOUT_TARGET: "row:item" };
+  const ctx = runSmoke({ launcher, env, timeout: 10_000 });
+  t.after(() => (cleanup(ctx.root), cleanup(dir)));
+  assert.equal(ctx.res.status, 1, ctx.out);
+  assert.match(ctx.out, /^FAIL item:.*process terminated by signal or timeout/mu);
 });
 
 void test("F2: self-check fails closed when find exits non-zero (exit 2)", () => {
@@ -440,14 +437,14 @@ void test("F2: self-check fails closed when sh exits non-zero", () => {
   }
 });
 
-void test("F4: verifyHybrid kills TERM-ignoring hung bundle with SIGKILL", () => {
+void test("F4: verifyHybrid kills TERM-ignoring hung bundle with SIGKILL", (t) => {
   const dir = makeTmp("ao-f4-hyb-");
   const bundle = makeFakeBundle(
     dir,
     `import process from "node:process";
 if (process.env.AO_ENGINE === "hybrid" && process.argv[2] === "log") {
   process.on("SIGTERM", () => {});
-  setTimeout(() => {}, 60_000);
+  setTimeout(() => {}, 15_000);
 } else if (process.argv[2] === "select") {
   process.stderr.write("orch.py select: error: the following arguments are required:\\n");
   process.exit(2);
@@ -456,30 +453,25 @@ if (process.env.AO_ENGINE === "hybrid" && process.argv[2] === "log") {
   process.exit(1);
 }`,
   );
-  const ctx = runSmoke({ bundle, timeout: 40_000 });
-  try {
-    assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /hybrid spawn error:.*ETIMEDOUT|hybrid process terminated/u);
-  } finally {
-    cleanup(ctx.root);
-    cleanup(dir);
-  }
+  const env = { AO_SMOKE_TIMEOUT_MS: "1000", AO_SMOKE_TIMEOUT_TARGET: "hybrid:log" };
+  const ctx = runSmoke({ bundle, env, timeout: 15_000 });
+  t.after(() => (cleanup(ctx.root), cleanup(dir)));
+  assert.equal(ctx.res.status, 1, ctx.out);
+  assert.match(ctx.out, /^FAIL log:.*hybrid (?:spawn error:.*ETIMEDOUT|process terminated)/mu);
 });
 
-void test("F4: self-check kills TERM-ignoring hung find with SIGKILL", () => {
+void test("F4: self-check kills TERM-ignoring hung find with SIGKILL", (t) => {
   const bin = makeTmp("ao-f4-find-");
   fs.writeFileSync(join(bin, "find"), "#!/bin/sh\ntrap '' TERM\nexec sleep 60\n", { mode: 0o755 });
-  const ctx = runSmoke({
-    env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}` },
-    timeout: 40_000,
-  });
-  try {
-    assert.equal(ctx.res.status, 1, ctx.out);
-    assert.match(ctx.out, /FAIL self-check:.*find failed:.*ETIMEDOUT/u);
-  } finally {
-    cleanup(ctx.root);
-    cleanup(bin);
-  }
+  const env = {
+    PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    AO_SMOKE_TIMEOUT_MS: "500",
+    AO_SMOKE_TIMEOUT_TARGET: "self-check",
+  };
+  const ctx = runSmoke({ env, timeout: 10_000 });
+  t.after(() => (cleanup(ctx.root), cleanup(bin)));
+  assert.equal(ctx.res.status, 1, ctx.out);
+  assert.match(ctx.out, /FAIL self-check:.*find failed:.*ETIMEDOUT/u);
 });
 
 void test("contract: two-line ENOENT fallback stays XFAIL on dispatch-check (never XPASS)", () => {
@@ -585,6 +577,20 @@ void test("contract: native answer on xfail row triggers XPASS and update-table 
     cleanup(unknown.root);
     cleanup(known.root);
     cleanup(dir);
+  }
+});
+
+void test("contract: rejects invalid AO_SMOKE_TIMEOUT_MS and target", (t) => {
+  for (const env of [
+    { AO_SMOKE_TIMEOUT_MS: "0" },
+    { AO_SMOKE_TIMEOUT_MS: "" },
+    { AO_SMOKE_TIMEOUT_TARGET: "bogus" },
+    { AO_SMOKE_TIMEOUT_TARGET: "hybrid:select" },
+  ]) {
+    const ctx = runSmoke({ env });
+    t.after(() => cleanup(ctx.root));
+    assert.equal(ctx.res.status, 1, ctx.out);
+    assert.match(ctx.out, /Invalid AO_SMOKE_TIMEOUT_(?:MS|TARGET)/u);
   }
 });
 

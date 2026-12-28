@@ -45,11 +45,14 @@ const feeds = {
   closed: '"$@" <&-',
   // The writer stays open, so reading to the end would outlast the timeout.
   open: '{ sleep 30 & echo $! >"$IN.pid"; wait; } | { "$@"; code=$?; kill "$(cat "$IN.pid")"; exit $code; }',
-  // Slower than the engine waits for the end, then an end. The wait starts when the engine first
-  // reads, so the margin also covers a slow engine start on a loaded runner.
-  late: '{ head -c 20 "$IN"; sleep 8; tail -c +21 "$IN"; sleep 0.3; } | "$@"',
-  // Everything at once, but the end only later.
-  held: '{ cat "$IN"; sleep 8; } | "$@"',
+  // Slower than the engine waits for the end, then an end. Writes the prefix before launching the
+  // command so the bytes are buffered before the wait timer starts, then releases the remainder
+  // once the Python handoff recorder starts (bounded by a fallback timeout).
+  late: '{ head -c 20 "$IN"; : >"$PREFIX_READY"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; tail -c +21 "$IN"; sleep 0.05; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i+1)); done; if [ ! -f "$PREFIX_READY" ]; then echo "prefix-ready barrier timed out" >&2; exit 1; fi; "$@"; }',
+  // Everything at once, but the end only after the engine hands off to Python. Buffers an initial
+  // prefix (<=4 KiB, well below the pipe capacity) before launching the command without blocking on
+  // multi-megabyte inputs.
+  held: '{ head -c 4096 "$IN"; : >"$PREFIX_READY"; tail -c +4097 "$IN"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 250 ]; do sleep 0.02; i=$((i+1)); done; if [ ! -f "$PREFIX_READY" ]; then echo "prefix-ready barrier timed out" >&2; exit 1; fi; "$@"; }',
   socket: `"${python}" -c 'import os, socket, subprocess, sys
 ours, theirs = socket.socketpair()
 child = subprocess.Popen(sys.argv[1:], stdin=theirs)
@@ -162,8 +165,10 @@ function recorder(base: string): string {
   const bin = join(base, "bin");
   mkdirSync(bin);
   const text = `#!/bin/sh
+if [ -n "$HANDED_OFF" ]; then : >"$HANDED_OFF"; fi
 if [ "$REPLAY" = 1 ]; then cat >"$KEPT"; exec "${python}" "$@" <"$KEPT"; fi
-: >"$KEPT"; exec "${python}" "$@"
+if [ -n "$KEPT" ]; then : >"$KEPT"; fi
+exec "${python}" "$@"
 `;
   writeFileSync(join(bin, "python3"), text);
   chmodSync(join(bin, "python3"), 0o755);
@@ -328,15 +333,26 @@ for (const spec of cases)
       const oracle = build(spec, join(base, "b"));
       const input = join(base, "input");
       const kept = join(base, "kept");
+      const handedOff = join(base, "handed-off");
+      const prefixReady = join(base, "prefix-ready");
       writeFileSync(input, spec.input);
       const unread = ["null", "closed", "tty", "open"].includes(spec.feed ?? "pipe");
+      const shortWait = spec.feed === "open" || spec.feed === "late" || spec.feed === "held";
       const actual = call(engine, spec, input, [process.execPath, cli], {
         AO_ENGINE: "ts",
+        ...(shortWait ? { AO_STDIN_WAIT_MS: "150" } : {}),
+        HANDED_OFF: handedOff,
+        PREFIX_READY: prefixReady,
         KEPT: kept,
         REPLAY: unread ? "0" : "1",
         PATH: `${recorder(base)}:${process.env.PATH ?? ""}`,
       });
-      const alone: StdinCase = spec.feed === "closed" ? { ...spec, feed: "null" } : spec;
+      const alone: StdinCase =
+        spec.feed === "closed"
+          ? { ...spec, feed: "null" }
+          : spec.feed === "late" || spec.feed === "held" || spec.feed === "slow"
+            ? { ...spec, feed: "pipe" }
+            : spec;
       const expected = call(oracle, alone, input, [python, orch], {});
       // Only Linux can bound a pipe read, so elsewhere a pipe is Python's, unread.
       const defers = spec.defers === true || (process.platform !== "linux" && spec.feed !== "file");
@@ -364,7 +380,7 @@ void test("dispatch-check --observed -: no Python, with an open writer", () => {
       symlinkSync(found.stdout.trim(), join(bin, tool));
     }
     const input = join(base, "input");
-    const more = { AO_ENGINE: "ts", PATH: bin };
+    const more = { AO_ENGINE: "ts", AO_STDIN_WAIT_MS: "150", PATH: bin };
     const done = call(side, spec, input, [process.execPath, cli], more);
     assert.equal(done.code, 1, JSON.stringify(done));
     assert.ok(done.stderr.includes("Python is unavailable"), done.stderr);
@@ -377,16 +393,22 @@ const driver = `import os, signal, subprocess, sys, time
 child = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE)
 child.stdin.write(b"{")
 child.stdin.flush()
-time.sleep(float(os.environ["AFTER"]))
+wait_file = os.environ.get("WAIT_FILE", "")
+if wait_file:
+    deadline = time.monotonic() + 10.0
+    while not os.path.exists(wait_file):
+        if child.poll() is not None: sys.exit(99)
+        if time.monotonic() >= deadline: sys.exit(98)
+        time.sleep(0.02)
+    time.sleep(0.05)
+else:
+    time.sleep(float(os.environ["AFTER"]))
 if child.poll() is not None: sys.exit(99)
 child.send_signal(int(os.environ["SIGNAL"]))
 code = child.wait(10)
 sys.exit(code if code >= 0 else 128 - code)`;
 
-for (const [phase, after] of [
-  ["waiting", "0.7"],
-  ["streaming", "3"],
-] as const)
+for (const phase of ["waiting", "streaming"] as const)
   for (const signal of [2, 15])
     void test(`dispatch-check --observed -: signal ${signal} while ${phase}`, () => {
       const base = realpathSync(mkdtempSync(join(tmpdir(), "dispatch-stdin-")));
@@ -394,9 +416,20 @@ for (const [phase, after] of [
         const spec: StdinCase = { name: "signal", input: "" };
         const side = build(spec, join(base, "a"));
         const before = side.state();
+        const handedOff = join(base, "handed-off");
+        const phaseEnv: Record<string, string> =
+          phase === "streaming"
+            ? {
+                AO_STDIN_WAIT_MS: "150",
+                HANDED_OFF: handedOff,
+                WAIT_FILE: handedOff,
+                REPLAY: "0",
+                PATH: `${recorder(base)}:${process.env.PATH ?? ""}`,
+              }
+            : { AFTER: "0.7" };
         const done = call(side, spec, "", [python, "-c", driver, process.execPath, cli], {
           AO_ENGINE: "ts",
-          AFTER: after,
+          ...phaseEnv,
           SIGNAL: String(signal),
         });
         assert.equal(done.code, 128 + signal, JSON.stringify(done));
