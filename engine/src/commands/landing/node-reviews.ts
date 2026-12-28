@@ -32,7 +32,7 @@ import {
   type RC,
 } from "./node-review-context.ts";
 export * from "./node-review-context.ts";
-export { precheckPolicy } from "./complex-ref.ts";
+export { precheckPolicy, reviewOnlyForgeRef } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
@@ -49,18 +49,14 @@ type Cap = readonly [Str, ld.FinalRange | null];
 type CS = p8b.ChainState;
 type LP = ld.LandingPolicy;
 type G = rev.Git;
+type Apart = (row: Row) => boolean;
 type Env = p9a.Env;
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
-const deferredFields = [
-  "scope",
-  "old_base",
-  "old_head",
-  "candidate_sha256",
-  "candidate_manifest_sha256",
-  "unexecuted",
-  "adjudication_ids",
-];
+const deferredFields =
+  "scope old_base old_head candidate_sha256 candidate_manifest_sha256 unexecuted adjudication_ids".split(
+    " ",
+  );
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
@@ -106,13 +102,13 @@ function sameRef(r: Row, p: LP, pNum: Str, n: Str, sC: boolean): boolean {
   const eq = r.ref === p.ref || r.ref === p.legacyItem?.ref || sC || (pNum !== null && n === pNum);
   return eq || ledgerRefKey(r.ref) === ledgerRefKey(p.ref);
 }
-function checkEntry(r: Row, p: LP, pNum: Str, linked: unknown, bArg: string, hSha?: string): void {
+function checkEntry(r: Row, p: LP, pNum: Str, ap: Apart, bArg: string, hSha?: string): void {
   if (skipEntry(r, p)) return;
   const [n, sC] = [prNum(r.ref), rev.capRefKey(r.ref) === rev.capRefKey(p.ref)];
   const ok = r.ref === p.ref || n !== null || isPlainRef(r.ref);
   const same = sameRef(r, p, pNum, n, sC);
   const repo = ld.aliasRepo(r.repo, p.aliases);
-  if (!same && !ok && disjointLedgerRow(r, p, linked, bArg)) return;
+  if (!same && !ok && ap(r)) return;
   if (ownVerifiedNonReviewRow(r, p)) return;
   if (repo === null && (same || !ok)) defer("missing repo");
   if (same && repo !== p.repo) defer("repo");
@@ -136,9 +132,11 @@ export function entryCheck(
   const item = raw === undefined ? undefined : ld.parseForgeItem(raw);
   if (item && git !== undefined && f.checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0)
     defer("review-only forge ref differs from origin");
+  const sp = raw === undefined ? p : Object.assign({}, p, { ref: raw });
   const num = prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
   const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
-  const linked = issues.length ? issues : a["_linked_issues"];
+  const links = issues.length ? issues : a["_linked_issues"];
+  const apart: Apart = (row) => disjointLedgerRow(row, sp, links, base);
   const mixed = checkMixedEvidence(p);
   const checkAlternate = (r: Row): boolean => {
     mixed(r);
@@ -164,11 +162,11 @@ export function entryCheck(
         defer("cross-range review-only forge ref");
       if (r.cap_decision === "land") rev.identifiedReviewRun(r);
     }
-    if (foreignNumber(r, p, git)) return;
+    if (foreignNumber(r, sp, git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
-    const check = checkIdentity(r, p, () => {
+    const check = checkIdentity(r, sp, () => {
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
-      checkEntry(row, p, num, linked, base, head);
+      checkEntry(row, p, num, apart, base, head);
     });
     if (advice && checkAlternate(r)) later?.(check);
     else check();

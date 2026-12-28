@@ -237,8 +237,7 @@ export function nodeCompositorPorts(
       return Object.assign({}, result);
     },
     landingPolicy(a, basePre, output) {
-      const emit = output ?? o.out;
-      const pre = basePre as NodePre;
+      const [emit, pre] = [output ?? o.out, basePre as NodePre];
       const env: Env = Object.assign({}, envO, { out: emit, assets: pre.assets });
       const { replay, repoDir, assets, li, prepared, ledgerPath } = pre;
       const [policy, rawAssets] = [li.loaded.parsed, assets];
@@ -248,7 +247,8 @@ export function nodeCompositorPorts(
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
         snap.ensureLoaded();
-        const names = nr.ledgerNames(snap.entries() ?? [], ref, git, emit);
+        const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
+        const names = nr.ledgerNames(snap.entries() ?? [], claim, git, emit);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
