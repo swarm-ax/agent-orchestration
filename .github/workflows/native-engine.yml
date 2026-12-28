@@ -704,6 +704,7 @@ jobs:
         env:
           PUBLISH_ENGINE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main' }}
         run: |
+          original_path=$PATH
           export PATH="$PWD/node_modules/.bin:$PATH"
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -717,7 +718,7 @@ jobs:
           self_check=$(env -i "$scratch/orch-linux-x64-musl" --self-check)
           jq -e --arg hash "$source_hash" \
             '.schema == 2 and .source_hash == $hash' <<< "$self_check"
-          TMPDIR=/tmp node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source
+          PATH="$original_path" TMPDIR=/tmp node tooling/parity/must-native.ts "$scratch/orch-linux-x64-musl" --no-hide-source
           for target in linux-arm64-gnu linux-arm64-musl darwin-arm64; do
             node tooling/native-build.ts "$target" "$scratch/orch-$target" \
               --skip-coverage "$coverage"

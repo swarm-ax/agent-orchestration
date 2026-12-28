@@ -1,14 +1,14 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { signalGroup } from "../src/lifecycle-supervisor.ts";
 import { availableParallelism, localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
+import { TestFiles } from "./run-test-files.ts";
 import { scratchRoot } from "./scratch-root.ts";
+import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
 
 function readText(path: string): string {
   try {
@@ -128,7 +128,7 @@ function selectedProcessTests(allProcess: string[], filesFile: string | undefine
   return [...picked].sort();
 }
 
-function validateGroupArgs(values: { group?: string; shard?: string; "files-file"?: string }) {
+function validateGroupArgs(values: GroupArgs) {
   if (
     values.group !== "process" &&
     (values.shard !== undefined || values["files-file"] !== undefined)
@@ -137,120 +137,9 @@ function validateGroupArgs(values: { group?: string; shard?: string; "files-file
   }
 }
 
-const useProcessGroups = process.platform !== "win32";
-const terminationGraceMs = 2_000;
-const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";
+type GroupArgs = { group?: string; shard?: string; "files-file"?: string };
 
-function signalTest(child: ChildProcess, signal: NodeJS.Signals | 0): boolean {
-  if (child.pid === undefined) return false;
-  if (useProcessGroups) return signalGroup(child.pid, signal);
-  return child.exitCode === null && child.signalCode === null && child.kill(signal);
-}
-
-class TestFiles {
-  readonly #env: NodeJS.ProcessEnv;
-  readonly #active = new Map<string, ChildProcess>();
-  readonly #stopped = Promise.withResolvers<void>();
-  #stopping = false;
-
-  constructor(env: NodeJS.ProcessEnv) {
-    this.#env = env;
-  }
-
-  stop(code: number, reason: string): void {
-    if (this.#stopping) return;
-    this.#stopping = true;
-    process.exitCode = code;
-    console.error(`${reason}; still-running files: ${JSON.stringify([...this.#active.keys()])}`);
-    void this.#terminate().then(this.#stopped.resolve, this.#stopped.reject);
-  }
-
-  async #terminate(): Promise<void> {
-    // Retain group IDs even if their leaders exit before their descendants.
-    const children = [...this.#active.values()];
-    for (const child of children) signalTest(child, "SIGTERM");
-    const deadline = performance.now() + terminationGraceMs;
-    while (children.some((child) => signalTest(child, 0))) {
-      const remaining = deadline - performance.now();
-      if (remaining < 1) break;
-      await delay(Math.min(remaining, 25));
-    }
-    for (const child of children) {
-      if (signalTest(child, 0)) signalTest(child, "SIGKILL");
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      child.unref();
-    }
-  }
-
-  async run(paths: string[], limit: number, logDuration: boolean): Promise<void> {
-    // The burst starts 128 Node writers at once. Keep it in its selected shard and
-    // drain the other workers before running it so their subprocess deadlines stay meaningful.
-    const files = paths.filter((file) => file !== ledgerBurstTest).values();
-    const worker = async () => {
-      while (!this.#stopping) {
-        const next = files.next();
-        if (next.done === true) return;
-        await this.#runFile(next.value, logDuration);
-      }
-    };
-    const work = async () => {
-      await Promise.all(Array.from({ length: Math.min(limit, paths.length) }, worker));
-      if (!this.#stopping && paths.includes(ledgerBurstTest))
-        await this.#runFile(ledgerBurstTest, logDuration);
-    };
-    await Promise.race([work(), this.#stopped.promise]);
-    if (this.#stopping) await this.#stopped.promise;
-  }
-
-  #runFile(file: string, logDuration: boolean): Promise<void> {
-    const started = performance.now();
-    const child = spawn(
-      process.execPath,
-      [
-        ...process.execArgv,
-        "--test",
-        // Without process groups, make the test file itself the process we can terminate.
-        ...(useProcessGroups ? [] : ["--test-isolation=none"]),
-        "--test-reporter=spec",
-        "--",
-        resolve(file),
-      ],
-      { detached: useProcessGroups, env: this.#env, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    this.#active.set(file, child);
-    child.stdout.pipe(process.stdout, { end: false });
-    child.stderr.pipe(process.stderr, { end: false });
-    const timeoutMs = fileTimeoutMs(file);
-    const timer = setTimeout(
-      () => this.stop(1, `test file timed out after ${timeoutMs}ms: ${file}`),
-      timeoutMs,
-    ).unref();
-    return new Promise((complete) => {
-      child.on("error", (error) => {
-        console.error(`could not run ${file}: ${error.message}`);
-      });
-      child.once("close", (code, signal) => {
-        clearTimeout(timer);
-        this.#active.delete(file);
-        if (!this.#stopping) {
-          if (logDuration) {
-            console.log(
-              `process-file-duration ${file} ${Math.round(performance.now() - started)}ms`,
-            );
-          }
-          if (code !== 0) {
-            console.error(`test file failed: ${file} (${signal ?? code ?? "spawn error"})`);
-            process.exitCode ??= 1;
-          }
-        }
-        complete();
-      });
-    });
-  }
-}
-
-async function runTests(values: { group?: string; shard?: string; "files-file"?: string }) {
+function selectTestGroups(values: GroupArgs): [string, string[], number][] {
   const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
   const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
   warnMissingProcessWeights(processTests);
@@ -294,9 +183,25 @@ async function runTests(values: { group?: string; shard?: string; "files-file"?:
   if (selected.length === 0 || (group !== undefined && selected[0]?.[1].length === 0)) {
     throw new Error(`No tests selected for --group ${group}`);
   }
+  return selected;
+}
+
+function testPath(path: string | undefined): string | undefined {
+  // pnpm exposes the optional evidence store CLI with the engine's test dependencies.
+  const engineBin = resolve(import.meta.dirname, "../node_modules/.bin");
+  return path
+    ?.split(delimiter)
+    .filter((entry) => resolve(entry) !== engineBin)
+    .join(delimiter);
+}
+
+async function runTests(values: GroupArgs) {
+  const selected = selectTestGroups(values);
+  const { group } = values;
   const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
   const env = {
     ...process.env,
+    PATH: group === "unit" || group === "native" ? process.env.PATH : testPath(process.env.PATH),
     // A harness may export its own engine choice; a test names the engine it needs.
     AO_ENGINE: undefined,
     AO_NATIVE: undefined,
@@ -307,31 +212,42 @@ async function runTests(values: { group?: string; shard?: string; "files-file"?:
     TEMP: scratch,
     AO_TEST_TMPDIR: scratch,
   };
-  const tests = new TestFiles(env);
+  const tests = new TestFiles(env, scratch, fileTimeoutMs);
+  let sampler: ReturnType<typeof startTestRecovery> = null;
+  const failed: FileResult[] = [];
   const interrupt = (signal: NodeJS.Signals) => tests.stop(signal === "SIGINT" ? 130 : 143, signal);
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
   try {
+    sampler = startTestRecovery(group);
     for (const [label, paths, limit] of selected) {
       if (paths.length === 0) continue;
       console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
       const started = Date.now();
       const logDuration = label === "process" && group === "process";
-      await tests.run(paths, limit, logDuration);
+      const results = await tests.run(paths, limit, logDuration, sampler !== null, ledgerBurstTest);
+      failed.push(...results.filter((result) => result.failed));
       if (logDuration && Date.now() - started >= 420_000) {
         console.warn(
           "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
         );
       }
-      if (process.exitCode !== undefined) break;
+      if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
+    }
+    if (failed.length > 0 && process.exitCode === undefined) {
+      const recovered =
+        sampler !== null && (await recoverTestFiles(tests, failed, sampler.stop(), processWeight));
+      if (!recovered) process.exitCode ??= 1;
     }
   } finally {
+    sampler?.stop();
     await rm(scratch, { recursive: true, force: true });
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
   }
 }
 
+const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";
 const local = (process.env.CI ?? "") === "";
 const override = process.env.AO_ENGINE_TEST_CONCURRENCY ?? "";
 
@@ -342,19 +258,24 @@ if (import.meta.main) {
       shard: { type: "string" },
       "files-file": { type: "string" },
       lint: { type: "boolean" },
+      "print-test-path": { type: "boolean" },
     },
   });
-  if (values.lint === true || override === "") lowerPriorityLocally();
-  if (values.lint === true) {
-    const result = spawnSync(
-      "oxlint",
-      ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."],
-      {
-        stdio: "inherit",
-        shell: process.platform === "win32",
-      },
-    );
-    if (result.error) throw result.error;
-    process.exitCode = result.status ?? 1;
-  } else await runTests(values);
+  if (values["print-test-path"] === true) {
+    process.stdout.write(testPath(process.env.PATH) ?? "");
+  } else {
+    if (values.lint === true || override === "") lowerPriorityLocally();
+    if (values.lint === true) {
+      const result = spawnSync(
+        "oxlint",
+        ["--deny-warnings", ...(local ? ["--threads=4"] : []), "."],
+        {
+          stdio: "inherit",
+          shell: process.platform === "win32",
+        },
+      );
+      if (result.error) throw result.error;
+      process.exitCode = result.status ?? 1;
+    } else await runTests(values);
+  }
 }
