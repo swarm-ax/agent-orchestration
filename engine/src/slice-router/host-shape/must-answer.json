@@ -1099,7 +1099,7 @@
   },
   {
     "args": ["handback", "--ref", "item-7", "--query", "summary"],
-    "expect": "deferred: handback query may update the ledger projection",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1117,7 +1117,7 @@
   },
   {
     "args": ["handback", "--ref", "item-7", "--report", "handback.txt"],
-    "expect": "deferred: receipt intake records a ledger row",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1884,7 +1884,7 @@
       "--report",
       "handback.txt"
     ],
-    "expect": "deferred: assets present or unreadable",
+    "expect": "handled",
     "stage": 3
   },
   {

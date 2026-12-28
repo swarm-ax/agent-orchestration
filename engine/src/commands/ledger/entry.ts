@@ -31,6 +31,7 @@ export function runLedgerMutation(
     cwd: env.cwd,
     assetsPath: env.assetsPath,
     env: env.env,
+    skillVersion: env.skillVersion,
   });
   if (command !== "log" || first.status !== "defer") return first;
   return guarded(

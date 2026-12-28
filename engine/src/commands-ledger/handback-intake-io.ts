@@ -1,0 +1,137 @@
+/**
+ * Ledger read/write helpers for `handback-intake.ts`: active-receipt window scanning,
+ * deduplication lookup, row serialization, and locked append.
+ */
+import { refIdentity } from "../commands/ledger/attempt.ts";
+import { ledgerLines } from "../commands/ledger/reader.ts";
+import { appendLine, hostLine, withLedgerLock } from "../commands/ledger/store.ts";
+import type { Pointer } from "../receipt-archive.ts";
+import type { IntakeResult } from "../receipt.ts";
+
+const BLOCKED_ACTIVE = new Set(["select", "dispatch", "dispatch-check", "complete"]);
+
+type Row = Record<string, unknown>;
+
+function inWindow(ts: unknown, nowMs: number, windowMs: number): boolean {
+  if (typeof ts !== "string") return false;
+  const parsed = Date.parse(ts);
+  if (!Number.isFinite(parsed)) return false;
+  const age = nowMs - parsed;
+  return age >= 0 && age <= windowMs;
+}
+
+export function scanLedger(
+  ledger: string,
+  ref: string,
+  repo: string,
+  nowMs: number,
+  windowMs: number,
+): { hasPr: boolean; hasActive: boolean } {
+  let hasPr = false;
+  let hasActive = false;
+  for (const line of ledgerLines(ledger, { refs: [ref], stable: true })) {
+    const parsed: unknown = JSON.parse(line.text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const row = parsed as Row;
+    if (row.repo !== repo) continue;
+    const isNonForgeReceipt = row.event === "handback-receipt" && row.check !== "forge";
+    if (!isNonForgeReceipt && (typeof row.pr === "string" || typeof row.pr_url === "string"))
+      hasPr = true;
+    const event = row.event;
+    if (event === "complete") hasActive = true;
+    else if (
+      typeof event === "string" &&
+      BLOCKED_ACTIVE.has(event) &&
+      inWindow(row.ts, nowMs, windowMs)
+    )
+      hasActive = true;
+  }
+  return { hasPr, hasActive };
+}
+
+function samePointer(a: unknown, b: Pointer | null): boolean {
+  if (b === null) return a === null || a === undefined;
+  if (a === null || typeof a !== "object" || Array.isArray(a)) return false;
+  const item = a as Partial<Pointer>;
+  return item.path === b.path && item.mode === b.mode && item.sha256 === b.sha256;
+}
+
+function hasReceiptRow(
+  ledger: string,
+  repo: string,
+  ref: string,
+  pointer: Pointer,
+  sidecar: Pointer | null,
+  check: string,
+): boolean {
+  for (const line of ledgerLines(ledger, {
+    events: ["handback-receipt"],
+    refs: [ref],
+    stable: true,
+  })) {
+    const parsed: unknown = JSON.parse(line.text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const row = parsed as Row;
+    if (
+      row.event === "handback-receipt" &&
+      row.repo === repo &&
+      row.ref === ref &&
+      (row.run_id ?? null) === null &&
+      row.check === check &&
+      samePointer(row.pointer, pointer) &&
+      samePointer(row.sidecar, sidecar)
+    )
+      return true;
+  }
+  return false;
+}
+
+function buildRow(
+  result: IntakeResult,
+  ts: string,
+  repo: string,
+  ref: string,
+  seal: { key: string; version: string },
+  host: string,
+): string {
+  const row: Record<string, unknown> = {};
+  if (result.pointer !== undefined) row.pointer = result.pointer;
+  row.sidecar = result.sidecar ?? null;
+  row.check = result.check;
+  if (result.status !== undefined) row.status = result.status;
+  if (result.pr !== undefined) row.pr = result.pr;
+  if (result.head !== undefined) row.head = result.head;
+  if (result.observed !== undefined) row.observed = result.observed;
+  row.event = "handback-receipt";
+  row.ts = ts;
+  row.repo = repo;
+  row.ref = ref;
+  row.run_id = null;
+  row.ref_identity = refIdentity(repo, ref);
+  row.host_id = host;
+  row.idempotency_key = seal.key;
+  row.skill_version = seal.version;
+  return `${JSON.stringify(row)}\n`;
+}
+
+export function persistReceipt(
+  ledger: string,
+  real: string,
+  rotateAt: number,
+  check: () => void,
+  vars: Readonly<Record<string, string | undefined>>,
+  result: IntakeResult,
+  pointer: Pointer,
+  ts: string,
+  repo: string,
+  ref: string,
+  seal: { key: string; version: string },
+): void {
+  const savedSidecar = result.sidecar ?? null;
+  if (hasReceiptRow(ledger, repo, ref, pointer, savedSidecar, result.check)) {
+    withLedgerLock(real, () => undefined);
+    return;
+  }
+  const line = hostLine(vars, (host) => buildRow(result, ts, repo, ref, seal, host));
+  appendLine(real, line, true, check, undefined, rotateAt);
+}
