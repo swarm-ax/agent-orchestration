@@ -119,14 +119,14 @@ export function recordReport(input: ReportWrite): boolean {
       ledger,
       true,
       () => {
+        // Re-read host-id from disk inside the lock before the duplicate branch; never recreate via flock.
+        const currentHost =
+          (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
         seen = recordedReport(ledger, repo, event);
         if (seen) {
           if (missingLock) ensureReportsLock(lock);
           return undefined;
         }
-        // Re-read host-id from disk inside the lock; never recreate it via flock.
-        const currentHost =
-          (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
         if (missingLock) ensureReportsLock(lock);
         return formatReportRow({
           repo,

@@ -385,7 +385,9 @@ await test("R2: duplicate with AO_HOST_ID unset and host-id absent defers with z
 const HOLD_SQLITE_LOCK = `import os, sqlite3, sys, time
 db_path, ready, go = sys.argv[1], sys.argv[2], sys.argv[3]
 conn = sqlite3.connect(db_path, isolation_level=None)
-conn.execute("CREATE TABLE IF NOT EXISTS lock (id INTEGER PRIMARY KEY)")
+conn.execute("CREATE TABLE IF NOT EXISTS guard (id INTEGER PRIMARY KEY CHECK (id = 1))")
+conn.execute("INSERT OR IGNORE INTO guard (id) VALUES (1)")
+conn.execute("PRAGMA user_version = 1")
 conn.execute("BEGIN IMMEDIATE")
 open(ready, "w").close()
 deadline = time.monotonic() + 5.0
