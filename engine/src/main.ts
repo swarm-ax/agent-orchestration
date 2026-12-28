@@ -192,8 +192,6 @@ export async function main(
     run();
     return 0;
   }
-  if (process.argv[2] === "worktrees" && process.argv[3] === "ownership")
-    return (await import("./commands/worktrees/ownership.ts")).runOwnership(process.argv.slice(4));
   if (useDaemonClient()) {
     const { rpcDispatch } = await import("./daemon-rpc.ts");
     return rpcDispatch(native);

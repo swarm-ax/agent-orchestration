@@ -36,6 +36,7 @@ function fixture(t: TestContext) {
     HOME: root,
     XDG_CONFIG_HOME: join(root, "config"),
     XDG_STATE_HOME: join(root, "state"),
+    AO_ENGINE: "node",
     PATH: dirname(process.execPath) + ":" + (process.env.PATH ?? ""),
     AGENT_ORCHESTRATION_ASSETS: join(root, "assets.yaml"),
     GIT_CONFIG_NOSYSTEM: "1",

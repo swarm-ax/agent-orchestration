@@ -696,9 +696,8 @@ RELEASED='check item log snapshot'
 ENGINE_ONLY='discover review-pack'
 
 engine_only_fail() {
-  if [ "$engine_command" = worktrees ]; then
+  [ "$engine_command" != worktrees ] ||
     manual 'worktrees ownership requires the TypeScript engine; enable the engine and retry'
-  fi
   if [ "$engine_command" = review-pack ]; then
     case $1 in
       pin)

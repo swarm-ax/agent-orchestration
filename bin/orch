@@ -70,12 +70,6 @@ fi
 if ! "$checkout" || [ -f "$scripts/orch" ]; then
   . "$scripts/orch-launcher.sh"
 fi
-case ${1:-}:${2:-}:${AO_ENGINE:-}:${AO_NATIVE:-} in
-  worktrees:ownership::|worktrees:ownership::0)
-    if "$checkout" && [ -f "$root/engine/src/cli.ts" ]; then
-      case $(node --version 2>/dev/null) in v2[6-9].*|v[3-9][0-9].*) AO_ENGINE=node ;; esac
-    fi ;;
-esac
 if ! "$checkout"; then
   skill_main "$@"
 elif [ -f "$scripts/orch" ]; then

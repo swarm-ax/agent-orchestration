@@ -48,9 +48,9 @@ function prClaim(value: unknown, repo: string): PR {
 }
 function canonicalPath(path: unknown): string {
   if (!text(path) || !isAbsolute(path)) throw new Error("invalid ownership path");
-  const canonical = realpathSync(path);
-  if (!text(canonical)) throw new Error("invalid canonical path");
-  return canonical;
+  const resolved = realpathSync(path);
+  if (text(resolved)) return resolved;
+  throw new Error("invalid canonical path");
 }
 
 const branchRef = pythonRegex(

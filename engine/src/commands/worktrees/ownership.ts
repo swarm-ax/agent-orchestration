@@ -32,23 +32,21 @@ function sessionClaims(path: string, repo: string, now: number): Claim[] {
     const { id, state, settled, resumable, retry } = row;
     if (!text(id) || !text(state) || ids.has(id)) throw new Error("invalid session");
     ids.add(id);
-    const clear = terminal.has(state) && settled === true && resumable !== true && retry !== true;
+    const clear =
+      terminal.has(state) &&
+      settled === true &&
+      [resumable, retry].every((flag) => flag === false || flag === undefined);
     return locators(row, id, clear ? "clear" : "active", repo);
   });
 }
 function repository(dir: string): string {
-  const git = (...args: string[]) =>
-    runGit(spawnTextExec, args, {
-      cwd: dir,
-      env: process.env,
-      keepEnv: [],
-      timeoutMs: 5000,
-    });
+  const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
+  const git = (...args: string[]) => runGit(spawnTextExec, args, options);
   const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   if (result.code !== 0) throw new Error("repository unavailable");
   const common = realpathSync(result.stdout.trimEnd());
   const origin = git("config", "--get", "remote.origin.url");
-  if (origin.code === 1) return dirname(common);
+  if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
   if (origin.code !== 0) throw new Error("origin unavailable");
   const remote = origin.stdout.trimEnd();
   const match = pythonRegex(
@@ -101,10 +99,8 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Repository ID is origin host/path or the canonical local repository root.
-Plans and ledger live beside the configured assets file.
+Plans and ledger are read alongside assets. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, path?, admin_dir?, branch?, pr?}]}.
-Supply a complete repository export with a UTC millisecond timestamp less than 15 minutes old.
 `);
       return 0;
     }

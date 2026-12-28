@@ -76,6 +76,19 @@ export function planClaims(home: string, repo: string): Claim[] {
     .flatMap((name) => planFile(join(dir, name), repo));
 }
 
+function ledgerLocator(row: Row, ref: Row, repo: string): Row {
+  const head_sha = row.head_sha ?? row.head;
+  const pr =
+    ref.kind === "pr" && text(head_sha)
+      ? { forge: ref.authority, repo, id: ref.item_id, head_sha }
+      : undefined;
+  return {
+    path: row.path ?? row.worktree_path ?? row.cwd,
+    admin_dir: row.admin_dir,
+    branch: row.branch,
+    pr: row.pr ?? pr,
+  };
+}
 const events = new Set(["select-receipt", "dispatch-check", "review-round", "complete"]);
 export function ledgerClaims(home: string, repo: string): Claim[] {
   const file = join(home, "ledger.jsonl");
@@ -87,7 +100,7 @@ export function ledgerClaims(home: string, repo: string): Claim[] {
     if (!text(row.event)) throw new Error("bad ledger event");
     if (!events.has(row.event)) continue;
     const ref = row.ref_identity === undefined ? {} : object(row.ref_identity);
-    const { authority, repo_path, item_id } = ref;
+    const { authority, repo_path } = ref;
     const named = text(authority) && text(repo_path) ? `${authority}/${repo_path}` : row.repo;
     if (!belongs(named, repo)) continue;
     const id = text(row.run_id) ? row.run_id : undefined;
@@ -97,17 +110,7 @@ export function ledgerClaims(home: string, repo: string): Claim[] {
     }
     const key = id ?? `ledger:${pos}`;
     const rows = attempts.get(key) ?? [];
-    const head_sha = row.head_sha ?? row.head;
-    const pr =
-      ref.kind === "pr" && text(head_sha)
-        ? { forge: authority, repo, id: item_id, head_sha }
-        : undefined;
-    rows.push({
-      path: row.path ?? row.worktree_path ?? row.cwd,
-      admin_dir: row.admin_dir,
-      branch: row.branch,
-      pr: row.pr ?? pr,
-    });
+    rows.push(ledgerLocator(row, ref, repo));
     attempts.set(key, rows);
   }
   return [...attempts].flatMap(([id, rows]) => activeClaims(rows, id, repo));
