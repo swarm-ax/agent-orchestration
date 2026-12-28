@@ -127,16 +127,16 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
             for path in base.Path(directory).iterdir():
                 if path.name != "node" and not os.path.lexists(tools / path.name):
                     (tools / path.name).symlink_to(path)
-        self.assert_resolver_needs_node("none", PATH=f"{self.bin}:{tools}")
+        self.assert_resolver_needs_node("node_missing", "none", PATH=f"{self.bin}:{tools}")
 
     def test_node_too_old(self):
-        self.assert_resolver_needs_node("v16.20.2", NODE_VERSION="v16.20.2")
+        self.assert_resolver_needs_node("node_too_old", "v16.20.2", NODE_VERSION="v16.20.2")
 
-    def assert_resolver_needs_node(self, version, **env):
+    def assert_resolver_needs_node(self, reason, version, **env):
         result = self.run_orch("install", AO_ENGINE_FINGERPRINT="require", **env)
         self.assertEqual((result.returncode, result.stdout), (1, ""))
         self.assertIn(
-            f"Node 18+ is required to verify the signed engine on first install (found: {version})",
+            f"{reason}: Node 18+ is required to verify the signed engine on first install (found: {version})",
             result.stderr,
         )
         self.assertIn("AO_NODE=/path/to/node", result.stderr)
@@ -185,6 +185,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
     def test_no_answer_falls_back_to_engine_txt_unless_required(self):
         cases = {
             "no answer": {"ANSWER": "3"},
+            "old node": {"NODE_VERSION": "v16.20.2"},
             "no resolver": {},
         }
         for name, change in cases.items():
@@ -200,6 +201,15 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
                 result = self.run_orch("install", AO_ENGINE_FINGERPRINT="1", **change)
                 self.assert_engine_txt(result)
                 self.assertIn("using engine.txt", result.stderr)
+
+    def test_a_verified_engine_can_be_reinstalled_with_old_node(self):
+        env = {"AO_ENGINE_FINGERPRINT": "require"}
+        self.assertEqual(self.run_orch("install", **env).returncode, 0)
+        result = self.run_orch("install", NODE_VERSION="v16.20.2", **env)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("already installed", result.stdout)
+        self.assertEqual(len(self.lines("log")), 1)
+        self.assertEqual(len(self.lines("asked")), 1)
 
     def test_a_refused_or_malformed_answer_installs_nothing(self):
         version, target, sha, source, size = self.rows.split()
