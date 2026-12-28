@@ -221,6 +221,11 @@ const deferred: [string, string[], Setup][] = [
     { ...ledger(CLEAN), after: (home) => writeFileSync(`${lockOf(home)}-wal`, "") },
   ],
   ["due to rotate", [], ledger(CLEAN, prefs("rotate_bytes: 10"))],
+  [
+    "due to rotate without lock yet leaves no lock",
+    [],
+    { ...ledger(CLEAN, prefs("rotate_bytes: 10")), lock: false },
+  ],
   ["split layout", [], ledger(CLEAN, prefs("layout: split"))],
   ["ordered", [], ledger(CLEAN, { "ledger.jsonl.order": "M" })],
   ["usage stream", [], ledger(CLEAN, { "ledger.jsonl.usage.jsonl": "" })],

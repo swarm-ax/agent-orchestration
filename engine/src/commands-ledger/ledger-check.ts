@@ -14,7 +14,7 @@ import {
 import { historyAssets } from "../commands/ledger/history-assets.ts";
 import {
   databaseGuard,
-  holdingLockDb,
+  ensureLockBeforeRotate,
   requireFreeLock,
   requirePlainLock,
 } from "../commands/ledger/lock-probe.ts";
@@ -110,14 +110,7 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
       options,
     } = auditedFolder(env, env.env, lock, lockAbsent, repoArg);
     const lines = auditLines(dir, now, flags.has("--full"), options);
-    if (needsLock && lockAbsent) {
-      if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
-        deferNow("ledger needs rotation");
-      holdingLockDb(real + LEDGER_LOCK, () => {
-        if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
-          deferNow("ledger needs rotation");
-      });
-    }
+    if (needsLock && lockAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
     return handled(0, lines);
   });
 }

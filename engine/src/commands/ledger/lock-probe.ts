@@ -1,11 +1,22 @@
 // Whether Python could take the writers' lock of a ledger, decided without opening the lock in this
 // process: closing any descriptor of it here would drop the POSIX locks of a writer in this process.
-import { lstatSync, readdirSync, statSync, type Stats } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  statSync,
+  type Stats,
+} from "node:fs";
 import { join } from "node:path";
 
 import { spawnTextExec } from "../../core/entry.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
+import { holdingLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
+import { unlinkIfSame } from "./store.ts";
 
 const PROBE_MS = 5_000;
 /**
@@ -36,7 +47,40 @@ if (intact) console.log("intact");
 `;
 
 /** Defers unless the lock at `path` is the plain private file, without sidecars, Python accepts. */
-export { holdingLockDb } from "../shared/lock-db.ts";
+/**
+ * Creates an absent lock file atomically (`wx`), initializes it under `holdingLockDb`, and checks
+ * `real` stays below `rotateAt`. If rotation becomes due or locking fails, removes the file only
+ * when its `(dev, ino)` still matches the file this call created.
+ */
+export function ensureLockBeforeRotate(real: string, lockPath: string, rotateAt: number): void {
+  if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
+    deferNow("ledger needs rotation");
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") deferNow("ledger lock appeared");
+    throw error;
+  }
+  const created = fstatSync(fd, { bigint: true });
+  closeSync(fd);
+  let needsRotate: boolean;
+  try {
+    needsRotate = holdingLockDb(
+      lockPath,
+      () => (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt,
+    );
+  } catch (error) {
+    unlinkIfSame(lockPath, created.dev, created.ino);
+    throw error;
+  }
+  if (needsRotate) {
+    unlinkIfSame(lockPath, created.dev, created.ino);
+    deferNow("ledger needs rotation");
+  }
+  markWrite(lockPath);
+}
+
 export function requirePlainLock(path: string): void {
   const info = lstatSync(path);
   if (

@@ -396,3 +396,9 @@ export function appendBestEffort(real: string, linesOf: () => string[], rotateAt
     }
   }
 }
+
+/** Unlinks `path` only when its `(dev, ino)` still matches a file this process created. */
+export function unlinkIfSame(path: string, dev: bigint, ino: bigint): void {
+  const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (current !== undefined && current.dev === dev && current.ino === ino) unlinkSync(path);
+}
