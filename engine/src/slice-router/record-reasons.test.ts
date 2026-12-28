@@ -23,6 +23,8 @@ if (!process.argv.includes("--refresh"))
       const argv = ["dispatch-check", "--executed-model=private-model", "--ref", "private-ref"];
       const reasons = [
         "observed or resumed",
+        "catalog.yaml is not pinned",
+        "assets/assets.example.yaml is not pinned",
         "harness overlays",
         "plan implementer arguments",
         "tracked or phased selection",
@@ -47,6 +49,8 @@ if (!process.argv.includes("--refresh"))
         rows.map((row) => row.defer),
         [
           "observed or resumed",
+          "catalog.yaml is not pinned",
+          "assets/assets.example.yaml is not pinned",
           "harness overlays",
           "plan implementer arguments",
           "tracked or phased selection",
@@ -464,7 +468,11 @@ if (!process.argv.includes("--refresh")) {
 
 function inventory() {
   const parseSync = parser();
-  const fixed = new Set<string>();
+  // The pin check interpolates only these two fixed skill file names.
+  const fixed = new Set<string>([
+    "catalog.yaml is not pinned",
+    "assets/assets.example.yaml is not pinned",
+  ]);
   const interpolated = new Set<string>();
   const files = globSync("src/**/*.ts", { cwd: engine }).filter(
     (file) => !file.endsWith(".test.ts"),
