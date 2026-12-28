@@ -317,6 +317,9 @@ class BoundedWait(unittest.TestCase):
         waiter.wait(timeout=5)
         waiter.stdout.close()
         waiter.stderr.close()
+        poller = select.poll()
+        poller.register(feed, select.POLLERR | select.POLLHUP)
+        poller.poll(5000)
         with self.assertRaises(BrokenPipeError):
             os.write(feed, b"x")
         self.assertTrue(select.select([read], [], [], 2)[0], "inherited pipe stays open")
