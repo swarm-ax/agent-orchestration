@@ -27,6 +27,8 @@ export interface ReadOptions {
   /** `strict=True`: an unreadable ledger raises instead of ending the rows. */
   readonly strict: boolean;
   readonly validate?: boolean;
+  /** Defer on a marked row, for a caller that would otherwise drop what `json.loads` reads. */
+  readonly refuseMark?: boolean;
   /** Runs after the last segment is read and before the rotation check (tests rotate there). */
   readonly afterRead?: () => void;
 }
@@ -120,6 +122,9 @@ function unique(line: string): PyJson {
 function decoded(line: string, options: ReadOptions): PyObject | undefined | null {
   const asked = (event: unknown) =>
     options.events === undefined || (typeof event === "string" && options.events.includes(event));
+  // `json.loads` reads the bytes, so Python accepts the mark that `JSON.parse` refuses.
+  if (options.refuseMark === true && line.startsWith("\uFEFF"))
+    throw new Defer("a review row starts with a byte order mark");
   const quick = parsed(line);
   if (quick !== undefined && !asked(Object.hasOwn(quick, "event") ? quick["event"] : undefined))
     return undefined;

@@ -164,11 +164,10 @@ const adversarial: Spec[] = [
     defers: BACKLOG,
   },
   ...[["--json"], ["--json", "--exceptions"]].map((args): Spec => ({
-    name: `future events with ${args.join(" ")} remain deferred`,
+    name: `future events with ${args.join(" ")}`,
     args,
     plans: PLANS,
     home: { "ledger.jsonl": ledger(at("friction", {}, "2030-01-01T00:00:00Z")) },
-    defers: "board JSON ledger advisories need Python",
   })),
   {
     name: "friction rows rank an issue",
