@@ -39,6 +39,12 @@ for (const mode of ["nonGit", "otherRepo", "alternate"]) {
     };
     const merge = ["--no-replace-objects", "merge-tree", "--write-tree", base, head];
     try {
+      run(
+        root,
+        ["show", "--format=", head, "--", "--remerge-diff", "--write-tree"],
+        mode === "alternate",
+      );
+      assert.equal(directories.size, 0);
       const tree = run(cwd, ["-C", root, ...merge], mode === "alternate");
       assert.equal(run(root, ["cat-file", "-t", tree], mode === "alternate"), "tree");
       assert.equal(

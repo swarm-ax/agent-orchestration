@@ -14,6 +14,7 @@ import { updateRange } from "./cap-update.ts";
 import * as c from "./entry-l4b.ts";
 import { PyValueError } from "./forge/errors.ts";
 import type { RC } from "./node-reviews.ts";
+import { probeReplay } from "./replay-probe.ts";
 
 type Row = rev.Row;
 type Range = c.CapRange;
@@ -107,6 +108,11 @@ export function afterRebase(
   base: string,
   head: string,
 ): ReturnType<typeof updateRange> {
+  const old = { base: String(seen.final.base), head: String(seen.final.head) };
+  if ([old.base, old.head, base, head].every(rev.isCommitSha)) {
+    const probe = probeReplay(git, old, { base, head });
+    if (probe === false || probe === "conflict") throw new Defer("cap patch range");
+  }
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
   const result = observation.transition(seen.final, base, head);
   if (result.error || result.kind !== "base-update-preserving-patch" || !result.headMoved)

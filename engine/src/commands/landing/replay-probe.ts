@@ -1,0 +1,113 @@
+// Pre-lock only. A probe can send an ambiguous range to Python, never authorize landing.
+// The evidence pass still uses Git's actual merge and remerge diff.
+import * as rev from "../review/entry.ts";
+
+type Range = { base: string; head: string };
+
+function changes(git: rev.Git, from: string, to: string) {
+  const result = git([
+    "diff-tree",
+    "-r",
+    "--no-commit-id",
+    "--no-renames",
+    "--raw",
+    "--no-abbrev",
+    "--ignore-submodules=none",
+    "-z",
+    from,
+    to,
+    "--",
+  ]);
+  if (result.code !== 0 || result.stdout.includes("\uFFFD") || result.stdout.includes("\r"))
+    return undefined;
+  const fields = result.stdout.split("\0");
+  if (fields.pop() !== "" || fields.length % 2) return undefined;
+  const paths = new Map<string, string>();
+  for (let i = 0; i < fields.length; i += 2) {
+    const path = fields[i + 1] ?? "";
+    if (!path) return undefined;
+    paths.set(path, fields[i] ?? "");
+  }
+  return paths;
+}
+
+// A content conflict cannot be a patch-preserving cap update. --stdout keeps Git
+// from writing a blob even when the inputs are object IDs.
+function conflict(git: rev.Git, left: string, right: string): boolean {
+  const [, , base, ours, status] = left.split(" ");
+  const theirs = right.split(" ")[3];
+  if (base === undefined || ours === undefined || theirs === undefined || ours === theirs)
+    return false;
+  if (status === "A" && right.endsWith(" A")) return true;
+  if (status !== "M" || !right.endsWith(" M")) return false;
+  const result = git(["merge-file", "--object-id", "--stdout", ours, base, theirs]);
+  return result.code > 0 && result.code <= 127;
+}
+
+// Disjoint additions and modifications of regular files need no content merge or rename detection.
+// Compare the complete raw patch (including both object IDs and modes) on the new base.
+export function probeReplay(
+  git: rev.Git,
+  old: Range,
+  next: Range,
+): boolean | "conflict" | undefined {
+  const upstream = changes(git, old.base, next.base);
+  const patch = changes(git, old.base, old.head);
+  if (!upstream || !patch) return undefined;
+  for (const path of patch.keys()) {
+    const left = upstream.get(path);
+    if (left !== undefined)
+      return conflict(git, left, patch.get(path) ?? "") ? "conflict" : undefined;
+  }
+  for (const change of [...upstream.values(), ...patch.values()])
+    if (!change.startsWith(":000000 100644 ") && !change.startsWith(":100644 100644 "))
+      return undefined;
+  const actual = changes(git, next.base, next.head);
+  if (!actual) return undefined;
+  if (actual.size !== patch.size) return false;
+  for (const path of patch.keys()) if (actual.get(path) !== patch.get(path)) return false;
+  return true;
+}
+
+type Git = rev.Git;
+const ancestor = (git: Git, a: string, b: string) =>
+  git(["merge-base", "--is-ancestor", a, b]).code === 0;
+export function preserves(git: Git, old: Range, next: Range, probe = true): boolean {
+  if ([old.base, old.head, next.base, next.head].some((s) => rev.reviewCommit(git, s) !== s))
+    return false;
+  const a = rev.uniqueMergeBase(git, old.base, old.head);
+  const b = rev.uniqueMergeBase(git, next.base, next.head);
+  if (a === undefined || b === undefined) return false;
+  const tree = git(["rev-parse", next.head + "^{tree}"]).text.trim();
+  if (!rev.isCommitSha(tree)) return false;
+  if (a === b) return git(["rev-parse", old.head + "^{tree}"]).text.trim() === tree;
+  if (!ancestor(git, a, b)) return false;
+  if (probe) {
+    const same = probeReplay(git, { base: a, head: old.head }, { base: b, head: next.head });
+    if (typeof same === "boolean") return same;
+  }
+  const args = ["merge-tree", "--write-tree"];
+  let replay = git([...args, "--merge-base=" + a, b, old.head]);
+  if (replay.code === 129 && rev.uniqueMergeBase(git, b, old.head) === a)
+    replay = git([...args, b, old.head]);
+  return replay.code === 0 && replay.text.trim() === tree;
+}
+export function automatic(git: Git, old: Range, next: Range, probe = true): boolean {
+  const parents = git(["rev-list", "--parents", "-n", "1", next.head]).text.trim();
+  if (
+    parents !== [next.head, old.head, next.base].join(" ") ||
+    !ancestor(git, old.base, old.head) ||
+    !ancestor(git, old.base, next.base)
+  )
+    return false;
+  if (probe && rev.uniqueMergeBase(git, old.head, next.base) === old.base) {
+    const same = probeReplay(git, old, next);
+    if (same === false)
+      git(["diff", "--no-ext-diff", "--no-textconv", "--binary", next.base, next.head, "--"]);
+    if (typeof same === "boolean") return same;
+  }
+  const flags =
+    "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
+  const diff = git(["show", ...flags.split(" "), "--format=", next.head, "--"]);
+  return diff.code === 0 && !diff.text.trim();
+}

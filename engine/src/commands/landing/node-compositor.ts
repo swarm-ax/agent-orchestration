@@ -137,7 +137,7 @@ export function nodeCompositorPorts(
     monotonic: () => clock.monotonic(),
     defaultLedgerPath: ledgerOf,
     queueStatus: (a) => {
-      const cl = opts.closing ?? nr.defaultClosing(envO, ledgerOf(a), dirOf(a), true);
+      const cl = opts.closing ?? nf.receiptClosing(envO, ledgerOf(a), dirOf(a));
       const status = nf.p9a.nodeStatusPorts(envO, a, cl, apOf(a));
       return f.receiptQueueStatus(status, a);
     },
@@ -205,7 +205,7 @@ export function nodeCompositorPorts(
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);
       repoDir = dirOf(a);
       const captured: { value: f.LandingPreflight | null } = { value: null };
-      const closing = opts.closing ?? nr.defaultClosing(env, lp, repoDir, true);
+      const closing = opts.closing ?? nf.receiptClosing(env, lp, repoDir);
       const onPrepared = (pf: f.LandingPreflight) => void (captured.value = pf);
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";

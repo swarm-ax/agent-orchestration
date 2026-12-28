@@ -182,7 +182,7 @@ function checkCase(world: World, rows: Row[], label: string): { deferred: boolea
   const files = readdirSync(world.dir);
   let replayed = false;
   const exec: Exec = (request) => {
-    if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-")) replayed = true;
+    if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-") === true) replayed = true;
     return spawnUtf8Exec(request);
   };
   const actual = landCheckCmd(world.args, { exec, cwd: world.repo, env: world.env });

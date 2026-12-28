@@ -69,7 +69,7 @@ function objectPath(exec: Exec, request: ExecRequest): string {
   return path.slice(0, -1);
 }
 
-function checkoutRoot(request: ExecRequest): string {
+function checkoutCommand(request: ExecRequest) {
   let root = resolve(request.cwd);
   const args = request.args;
   for (let i = 0; i < args.length; i++) {
@@ -77,19 +77,25 @@ function checkoutRoot(request: ExecRequest): string {
     if (arg === "-C") root = resolve(root, args[++i] ?? "");
     else if (arg.startsWith("-C")) root = resolve(root, arg.slice(2));
     else if (arg === "-c" || arg === "--config-env") i++;
-    else if (!arg.startsWith("-") || arg === "--") break;
+    else if (!arg.startsWith("-") || arg === "--") {
+      const end = args.indexOf("--", i + 1);
+      const flags = args.slice(i + 1, end < 0 ? args.length : end);
+      const writes =
+        (arg === "merge-tree" && flags.includes("--write-tree")) ||
+        (arg === "show" && flags.includes("--remerge-diff"));
+      return { root, writes };
+    }
   }
-  return root;
+  return { root, writes: false };
 }
 
 export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
   const stores = new Map<string, { directory: string; alternate: string }>();
   const exec: Exec = (request) => {
     if (request.file !== "git") return base(request);
-    const root = checkoutRoot(request);
-    const args = request.args;
+    const { root, writes } = checkoutCommand(request);
     let store = stores.get(root);
-    if (!store && (args.includes("--write-tree") || args.includes("--remerge-diff"))) {
+    if (!store && writes) {
       const alternate = JSON.stringify(objectPath(base, { ...request, cwd: root }));
       try {
         const directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));

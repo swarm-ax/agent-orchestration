@@ -23,6 +23,13 @@ import {
   type TipCatalog,
 } from "./tip-policy-fields.ts";
 type Env = p9a.NodeLandingEnv;
+// Python queue and merge receipts have no lineage side effect in daemon-free runs.
+export function receiptClosing(o: Env, ledger: string, repo: string): f.ClosingPorts {
+  const closing = defaultClosing(o, ledger, repo, true);
+  if (o.env["AO_NO_DAEMON"] !== "1") return closing;
+  return { reviewRows: closing.reviewRows, recorder: { record: () => undefined } };
+}
+
 type Emit = (l: string) => void;
 const PL = "Land Implement Review PR Evidence Verification Checkpoints Conversations";
 const PLAIN = new Set(PL.split(" "));

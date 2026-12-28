@@ -75,7 +75,7 @@ function fixture(t: TestContext, options: string) {
     const beforeObjects = objectStamp();
     let replayed = false;
     const exec: Exec = (request) => {
-      if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-")) replayed = true;
+      if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-") === true) replayed = true;
       return spawnUtf8Exec(request);
     };
     const actual = landCheckCmd(args, { exec, cwd: repo, env });
