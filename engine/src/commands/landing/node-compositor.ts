@@ -198,7 +198,7 @@ export function nodeCompositorPorts(
       const read = nf.admissionReader(dirOf(a), () =>
         existsSync(ap) ? readFileSync(ap, "utf8") : "",
       );
-      const decided = { decided: as.text, read };
+      const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
       const { gate, grants } = makeGate(a, lp, as, () => repoDir, emit);
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
@@ -385,7 +385,7 @@ export function landCheckCmd(
   const co: NodeCompositorOptions = opts.closing ? { closing: opts.closing } : {};
   const env: Env = Object.assign({}, opts, { out: (l: string) => void lines.push(l) });
   const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
-  const ports = nodeCompositorPorts({ ...env, exec: replay.exec }, co);
+  const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
   try {
     rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
     const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);

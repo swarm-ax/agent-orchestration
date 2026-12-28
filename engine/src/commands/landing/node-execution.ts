@@ -1,7 +1,7 @@
 // B7a P9a: Node Admission, Queue, Status, OneCall, Finish, Advice ports & reviewFix (#617).
 import { existsSync, readFileSync, statSync } from "node:fs";
 
-import { assetsPath, parseAssets, type YamlMap } from "../../core/entry.ts";
+import { assetsPath, parseAssets, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
@@ -182,8 +182,10 @@ export const nodeStatusPorts = (
       return f.advicePlan({ ...advice, assets: () => decided }, args);
     },
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
-    forge: (args, cur) =>
-      nf.nodeForgeCall(Object.assign({}, o, { assets: assets ?? new Map() }), args, "status", cur),
+    forge: (args, cur) => {
+      const currentAssets = assets ?? new Map<string, YamlValue>();
+      return nf.nodeForgeCall(Object.assign({}, o, { assets: currentAssets }), args, "status", cur);
+    },
     hasForgeRepo: hasForgeRepo(o),
     closing,
   };

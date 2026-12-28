@@ -38,7 +38,7 @@ function checkoutRevision(root: string): string {
   return paths
     .map((path) => {
       const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-      return st ? [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(":") : "-";
+      return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : "-";
     })
     .join("/");
 }
