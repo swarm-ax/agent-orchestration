@@ -95,7 +95,7 @@ const cases: Case[] = [
     },
   ),
   board("full", ["--full"]),
-  board("models", ["--models"], { defers: true }),
+  board("models", ["--models"]),
   board("version acknowledgement without a plans folder", [
     "--mine",
     "o",

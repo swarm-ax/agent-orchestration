@@ -266,8 +266,42 @@ function refuseUnported(path: string, now: number): void {
     deferNow("capability evidence needs Python");
 }
 
+type Group = { key: (string | null)[]; measured: Measured[] };
+
+/** `_board_lines` in orch_model_views.py for a view with no model events and no ready strata. */
+function boardSummaryLines(fit: Fit, groups: readonly Group[]): string[] {
+  const movers: { label: string; delta: number }[] = [];
+  for (const { key } of groups) {
+    const [model, effort, complexity, risk, provider] = key;
+    const rung = typeof model === "string" ? model : "";
+    const level = typeof effort === "string" ? effort : "";
+    const stratum: Stratum = [complexity ?? null, risk ?? null];
+    const counts = fit.rungs
+      .get(JSON.stringify([rung, level]))
+      ?.get(JSON.stringify(stratum))?.counts;
+    if (counts === undefined || counts.n <= 0) continue;
+    const estimate = fit.estimate(rung, level, stratum);
+    const pool = typeof provider === "string" && provider !== "" ? `${name(provider)}:` : "";
+    movers.push({
+      label: `${pool}${name(model)}@${name(effort)} ${name(complexity)}/${name(risk)}`,
+      delta: estimate.score - quality(estimate.baseline),
+    });
+  }
+  const sorted = movers.toSorted((a, b) => a.delta - b.delta);
+  const lines: string[] = [];
+  const top = sorted.at(-1);
+  const bottom = sorted[0];
+  if (top !== undefined) {
+    lines.push(`models: top ${top.label} | Δ ${percent(top.delta, true)}`);
+    if (sorted.length > 1 && bottom !== undefined)
+      lines.push(`models: bottom ${bottom.label} | Δ ${percent(bottom.delta, true)}`);
+  }
+  lines.push(`models: ${groups.length} strata | 0 ready`);
+  return lines;
+}
+
 /** The lines Python prints now, or a deferral: an empty view stays Python's. */
-export function modelStrata(input: LedgerEnv, ledger: string): string[] {
+export function modelStrata(input: LedgerEnv, ledger: string, board = false): string[] {
   const now = Date.now() * 1000;
   const source = calibrationAssets(input);
   const data = calibrationInputs(input, source, "", "");
@@ -293,6 +327,7 @@ export function modelStrata(input: LedgerEnv, ledger: string): string[] {
   );
   if (groups.length === 0) deferNow("model caches need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
+  if (board) return boardSummaryLines(fit, groups);
   const lines = [
     ...groups.map(({ key, measured }) => line(fit, key, measured)),
     ...lineage(fit, models),
