@@ -22,6 +22,9 @@ const CANONICAL = pythonRegex(
 const SIMPLE_LABEL = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
 const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-[0-9]+)?\Z`);
 const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
+// `_ref_key` leaves a ref of these characters as it is, and a link or qualified ref reads as one with
+// a `/` or a leading `#`: Python matches such a ref by equality only.
+const OPAQUE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._#-]*\Z`);
 const localRef = (ref: string, number: string | undefined, wanted: string | undefined): boolean =>
   (number === undefined && wanted !== undefined) || PULL.test(ref);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -38,6 +41,7 @@ function planText(path: string): string | undefined {
   }
 }
 
+const NEWLINE = pythonRegex(String.raw`\r\n|\r|\n`);
 const spells = (value: string): RegExp => pythonRegex(String.raw`(?<![0-9])0*${value}(?![0-9])`);
 
 /** Every plan of the folder with its text. */
@@ -110,8 +114,24 @@ function mayHold(
   });
 }
 
+/** Whether the paused plan at `path` could hold an `OPAQUE` ref: a record or a row spells it, or
+ * its table has no ID column and Python derives the generated ID that the ref is. */
+function mayEqual(path: string, text: string, keys: readonly string[], ref: string): boolean {
+  if (existsSync(`${path.slice(0, -".md".length)}.threads.json`)) return true;
+  if (keys.some((key) => key.startsWith("ref ") && key.slice(4).includes(ref))) return true;
+  const lower = ref.toLowerCase();
+  const lines = text.split(NEWLINE).filter((line) => !line.startsWith(MARKER));
+  if (lines.some((line) => line.toLowerCase().includes(lower))) return true;
+  if (!GENERATED_ID.test(ref)) return false;
+  try {
+    return itemsLayout(scanPlan(realpathSync.native(path)))?.columns.has("id") !== true;
+  } catch {
+    return true;
+  }
+}
+
 /** `number` is the item's, when the ref is not a pull request's but still names one. A ref that
- * names none is looked for as a `label`; with neither, any paused plan could hold it. */
+ * names none is looked for as a `label`; with neither, only an `OPAQUE` ref can be told apart. */
 export function requireNoPause(
   folder: string,
   ref: string,
@@ -127,6 +147,8 @@ export function requireNoPause(
     wanted !== undefined &&
     SIMPLE_LABEL.test(wanted) &&
     !GENERATED_ID.test(wanted);
+  const blind = (named ?? wanted) === undefined;
+  const opaque = blind && OPAQUE.test(ref);
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
   for (const { name, path, text } of planTexts(folder, journal)) {
@@ -147,11 +169,10 @@ export function requireNoPause(
       continue;
     // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
     const own = ref === name.slice(0, -".md".length);
-    if (
-      own ||
-      (named ?? wanted) === undefined ||
-      mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled)
-    )
-      deferNow("a plan may pause this ref");
+    const held = opaque
+      ? mayEqual(path, text, keys, ref)
+      : blind ||
+        mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled);
+    if (own || held) deferNow("a plan may pause this ref");
   }
 }
