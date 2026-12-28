@@ -1,5 +1,15 @@
 # Orchestrator changelog
 
+## 0.149.1
+
+- Fix dispatch-check unnecessarily deferring bare issue and pull request references when paused plans concern unrelated references.
+- Handle clean model routing policy fields during selection without a catalog, deferring diagnostics and catalog validation to Python.
+- Answer a quiet `tick <slug>.threads.json [--managed]` of an existing snapshot and plan under `engine: ts` without requiring Python; every other shape still goes to Python.
+- Pin the verified engine 0.149.0 binaries and Node 26 bundle.
+- Refuse an implementation receipt used for a proven final-review range without invoking Python or binding the receipt.
+- Skip `usage` and `quota-sample` telemetry rows in identity shadow comparison and admission, so a repository-less `#N` row no longer adds a `ref_shadow` advisory or an engine defer.
+- Stop reporting `ambiguous_plan_transfer` when repeated `orch scope` updates of one local plan on the same base form a linear head chain.
+
 ## 0.149.0
 
 - Preserve land-check review shadow observations in the native binary and admit review-only canonical refs without an explicit target.
