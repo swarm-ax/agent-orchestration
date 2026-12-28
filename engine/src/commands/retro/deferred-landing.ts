@@ -3,15 +3,11 @@ import { resolve } from "node:path";
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
 import { spawnTextExec } from "../../core/entry.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { policyAtCommit } from "../review/policy-at-commit.ts";
 import { reviewCommit, reviewGit } from "../review/refs.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
-import { requirePlainAssets } from "./deferred-guards.ts";
+import { hasSteeringEnv, requirePlainAssets } from "./deferred-guards.ts";
 
-const STEERING = pythonRegex(
-  String.raw`^(?:AO_|ORCH_|GIT_(?!EDITOR\Z)|AGENT_ORCHESTRATION_(?!ASSETS\Z))`,
-);
 const LANDING_BAD_SHA = "action: hold landing; pass fetched commit SHAs with --base and --head";
 const LANDING_NO_POLICY =
   "action: hold landing; configure Retro lanes and Retro land in the trusted base, then rerun retro-check --landing-lane";
@@ -34,7 +30,7 @@ const LANDING_SPEC: Spec = {
 export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandResult {
   const flags = parseFlags(LANDING_SPEC, argv);
   if (!flags.has("--landing-lane")) deferNow("not a landing lane check");
-  if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  if (hasSteeringEnv(env.env)) deferNow("steering variable");
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   const assetsPath = resolve(env.cwd, env.assetsPath);

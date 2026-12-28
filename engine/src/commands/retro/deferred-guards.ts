@@ -9,9 +9,36 @@ import {
   unquoted,
   type YamlValue,
 } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { selectedPolicy } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
+
+const STEERING = pythonRegex(
+  String.raw`^(?:ORCH_|GIT_(?!EDITOR\Z)|AGENT_ORCHESTRATION_(?!ASSETS\Z))`,
+);
+// Exact AO_* variables read by Python that affect command behavior (excludes launcher/runtime
+// variables such as AO_ENGINE, AO_NATIVE, AO_PYTHON_CLI, AO_BIN_PATH, AO_BIN_CACHE_DIR,
+// AO_ENGINE_RECORD, AO_OFFLINE).
+const AO_STEERING = new Set([
+  "AO_FORGE_OBSERVER_CACHE",
+  "AO_HOST_ID",
+  "AO_IDEMPOTENCY_RETENTION_DAYS",
+  "AO_INTERNAL_STREAM",
+  "AO_LEDGER_CACHE",
+  "AO_LEDGER_INDEX",
+  "AO_NO_DAEMON",
+  "AO_PLAN_LOCK_FD",
+  "AO_PRIVATE_TERMS",
+  "AO_WAIT_CHECKS_BASE_SECONDS",
+  "AO_WAIT_CHECKS_BUDGET_SECONDS",
+  "AO_WAIT_CHECKS_MAX_SECONDS",
+]);
+
+/** True when `env` sets a variable that steers Python's retro-check behavior. */
+export function hasSteeringEnv(env?: Readonly<Record<string, string | undefined>>): boolean {
+  return Object.keys(env ?? {}).some((key) => AO_STEERING.has(key) || STEERING.test(key));
+}
 
 const BLOCKED_ASSET_KEYS = new Set(["retro", "retros", "evidence", "evidence_sink", "repos"]);
 const FLOW_OR_QUOTE_START = new Set(['"', "'", "[", "{", "]", "}"]);

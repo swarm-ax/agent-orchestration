@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const CLI = join(import.meta.dirname, "../../cli.ts");
 
 function withBox(run: (box: string) => void): void {
   const box = mkdtempSync(join(tmpdir(), "retro-deferred-"));
@@ -34,6 +35,16 @@ function makeEnv(box: string, extra: Record<string, string> = {}): Record<string
 
 function py(cwd: string, argv: string[], env: Record<string, string>) {
   const done = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
+    cwd,
+    env,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
+}
+
+function runCli(cwd: string, argv: string[], env: Record<string, string>) {
+  const done = spawnSync(process.execPath, [CLI, "retro-check", ...argv], {
     cwd,
     env,
     encoding: "utf8",
@@ -671,5 +682,129 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
     });
     assert.equal(f12.status, "defer", "F12: landing-lane must defer on invalid UTF-8 assets.yaml");
     assert.equal(py(repo, landingArgv, env).exitCode, 1);
+  });
+});
+
+void test("Control #116: runtime/launcher AO_* env vars run natively while steering vars still defer", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const ledger = join(cfg, "ledger.jsonl");
+    const { base, head } = gitRepo(work);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+
+    const routes: { name: string; argv: string[]; exitCode: number }[] = [
+      { name: "live report", argv: ["--repo", "demo"], exitCode: 0 },
+      {
+        name: "release missing",
+        argv: ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        exitCode: 1,
+      },
+      {
+        name: "landing lane",
+        argv: ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", base, "--head", head],
+        exitCode: 3,
+      },
+    ];
+
+    const stubBin = join(box, "stub-bin");
+    mkdirSync(stubBin, { recursive: true });
+    writeFileSync(join(stubBin, "python3"), "#!/bin/sh\nexit 97\n");
+    chmodSync(join(stubBin, "python3"), 0o755);
+    const stubPath = `${stubBin}:${process.env.PATH ?? "/usr/bin:/bin"}`;
+
+    const runtimeEnvs: Record<string, string>[] = [
+      { AO_ENGINE: "ts" },
+      { AO_ENGINE: "ts", AO_CMD_GUARD: "1" },
+      { AO_ENGINE: "hybrid" },
+      { AO_NATIVE: "1" },
+      { AO_PYTHON_CLI: ORACLE },
+      { AO_ENGINE_BIN: "/nonexistent/orch" },
+      {
+        AO_ENGINE: "ts",
+        AO_NATIVE: "1",
+        AO_PYTHON_CLI: ORACLE,
+        AO_BIN_CACHE_DIR: join(box, "cache"),
+        AO_ENGINE_RECORD: "0",
+        AO_OFFLINE: "1",
+      },
+    ];
+
+    for (const route of routes) {
+      const baseline = py(work, route.argv, makeEnv(box));
+      assert.equal(baseline.exitCode, route.exitCode, route.name);
+      for (const extra of runtimeEnvs) {
+        const env = makeEnv(box, extra);
+        const ts = runRetroUpstream("retro-check", route.argv, { cwd: work, assetsPath, env });
+        assert.equal(
+          ts.status,
+          "handled",
+          `${route.name} must not defer with ${JSON.stringify(extra)}`,
+        );
+        assert.deepEqual(
+          { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+          baseline,
+          `${route.name} parity with ${JSON.stringify(extra)}`,
+        );
+      }
+
+      // End-to-end through cli.ts under AO_ENGINE=ts (and with AO_CMD_GUARD=1): answers natively,
+      // never falls back to the python3 stub (exit 97).
+      for (const extra of [
+        { AO_ENGINE: "ts", PATH: stubPath },
+        { AO_ENGINE: "ts", AO_CMD_GUARD: "1", PATH: stubPath },
+      ]) {
+        const res = runCli(work, route.argv, makeEnv(box, extra));
+        assert.equal(
+          res.exitCode,
+          route.exitCode,
+          `${route.name} via cli.ts with ${JSON.stringify(extra)}`,
+        );
+        assert.deepEqual(
+          res,
+          baseline,
+          `${route.name} cli.ts parity with ${JSON.stringify(extra)}`,
+        );
+      }
+
+      // End-to-end through cli.ts under AO_ENGINE=hybrid: defers to Python (exit 97) because
+      // retro-check is not yet promoted in slice-router/stages.ts (not because of STEERING).
+      const hybrid = runCli(
+        work,
+        route.argv,
+        makeEnv(box, { AO_ENGINE: "hybrid", PATH: stubPath }),
+      );
+      assert.equal(
+        hybrid.exitCode,
+        97,
+        `${route.name} via cli.ts under AO_ENGINE=hybrid must defer to Python`,
+      );
+
+      for (const steering of [
+        { AO_PRIVATE_TERMS: join(box, "terms.txt") },
+        { AO_LEDGER_CACHE: "0" },
+        { ORCH_BIN: "/nonexistent/orch" },
+        { GIT_DIR: "/nonexistent" },
+        { AGENT_ORCHESTRATION_HARNESS: "codex" },
+      ]) {
+        const ts = runRetroUpstream("retro-check", route.argv, {
+          cwd: work,
+          assetsPath,
+          env: makeEnv(box, steering),
+        });
+        assert.equal(
+          ts.status,
+          "defer",
+          `${route.name} must defer with ${JSON.stringify(steering)}`,
+        );
+      }
+    }
   });
 });

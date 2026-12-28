@@ -121,7 +121,9 @@ function failure(row: Row, done: Done, outcome: Outcome): string | undefined {
         ? [1, 2]
         : row.args[0] === "defer"
           ? [0, 5]
-          : [0];
+          : row.args[0] === "retro-check" && row.args.includes("--landing-lane")
+            ? [0, 3]
+            : [0];
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;
   if (expected(row) === "handled: refusal" && !refusal(outcome))
