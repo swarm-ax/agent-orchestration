@@ -187,8 +187,8 @@ function surfaceGate(
     label: repo,
     root,
     now: rawNow,
-    inputs: new Map<string, boolean[] | string | null>([
-      ["rules", triggers],
+    inputs: new Map<string, Parameters<typeof writeCommandGate>[2]["inputs"]>([
+      ["rules", triggers.map((b): Parameters<typeof writeCommandGate>[2]["inputs"] => b)],
       ["preference", pref],
       ["policy", policy.fields.get("Conversations") ?? null],
     ]),
