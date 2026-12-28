@@ -23,9 +23,11 @@ type PlainObject = Record<string, unknown>;
 /** A verdict of select's history. `tentative` is a row only newly read natively: it admits the call
  * only when no review round or cap decision exists anywhere under the number. */
 export type History = "round" | "skip" | "uncertain" | "tentative" | undefined;
-/** Python's `ref_shadow`: the list of readers' differences it stamps on a row. */
-const wellFormedShadow = (shadow: unknown): boolean =>
-  Array.isArray(shadow) && shadow.every(isRecord);
+/** Python's `ref_shadow`: the list of readers' differences it stamps on a row. The reader wraps a
+ * decimal in an object of its own, which is no difference. */
+export const wellFormedShadow = (shadow: unknown): boolean =>
+  Array.isArray(shadow) &&
+  shadow.every((entry) => isRecord(entry) && !Object.hasOwn(entry, "\u0000float"));
 const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([1-9][0-9]*)\Z`, "i");
 const PICKS = new Set<unknown>([
   "select",

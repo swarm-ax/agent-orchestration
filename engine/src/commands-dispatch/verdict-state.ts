@@ -20,6 +20,7 @@ import {
   hasParentLink,
   type History,
   noteElsewhere,
+  noteOwn,
   requireSettled,
   PULL,
   PULL_URL,
@@ -360,6 +361,7 @@ export function scanItem(
     corrected ||= row.event === "identity-correction";
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
+    noteOwn(row, subject.repo, doubts);
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;

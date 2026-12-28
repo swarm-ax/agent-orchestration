@@ -17,7 +17,7 @@ export { sameIdentity, parseGithubRemote };
 export { CONTROLS, hasParentLink } from "../host/other-identity.ts";
 export { unverified } from "../commands/ledger/attempt.ts";
 export { selectHistoryRow, type History } from "../host/select-history.ts";
-export { noteElsewhere, requireSettled } from "../host/select-doubt.ts";
+export { noteElsewhere, noteOwn, requireSettled } from "../host/select-doubt.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(

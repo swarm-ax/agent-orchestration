@@ -188,3 +188,27 @@ for (const [name, row] of Object.entries({
       seed(b, [...familyB, row]);
       assert.equal(runSelect(args("#42"), b.env).kind, "defer");
     }));
+
+// Own rows under the exact canonical identity never reach the shadow rules, so they are checked apart.
+const canonical = { ...siblings[1], run_id: "canonical" };
+const guarded: Record<string, Row> = {
+  "an exact implementation": { ...canonical, event: "implementation" },
+  "an exact pinned row": { ...canonical, pin: true },
+  "an exact amendment": { ...canonical, amends: "earlier" },
+  "an exact null shadow": { ...canonical, ref_shadow: null },
+  "a shadow holding a decimal": { ...shadowed[0], ref_shadow: [1.25] },
+};
+for (const [name, row] of Object.entries(guarded))
+  await test(`${name} hands shadowed own picks to Python`, () =>
+    fixture((b) => {
+      const rows = [...familyA, row];
+      const before = seed(b, rows);
+      assert.deepEqual(runSelect(args(pull), b.env), { kind: "defer", reason });
+      assert.equal(readFileSync(b.ledger, "utf8"), before);
+      assert.equal(writeGuard(["select", ...args(pull)]), undefined);
+      const p = pythonSelect(b, args(pull));
+      assert.ok(p.status === 0 || p.status === 3, p.stdout + p.stderr);
+    }));
+
+await test("an exact pinned row also stops unclaimed foreign work", () =>
+  defers("#42", [...familyB, { ...pick, event: "select-receipt", pin: true }]));
