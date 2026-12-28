@@ -145,7 +145,6 @@ options:
   -h, --help                            show this help message and exit
   --full                                print every detail line and remove the list caps
   --assets ASSETS
-  --now NOW
   --catalog CATALOG
   --plan                                preview the next review commands without approving landing
   --repo-name NAME                      repository name or alias used in the review ledger
