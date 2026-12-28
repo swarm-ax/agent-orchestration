@@ -114,12 +114,12 @@ function rejecting(env: PlansEnv, host: Host, item: string) {
     if (isClosed(plan))
       return { result: handled(1, ["action: use an open plan to record the decision"]) };
     const layout = itemsLayout(plan);
-    const matches = layout === undefined ? [] : layout.rows.filter((r) => r.id === item);
-    if (matches.length > 1) return { result: handled(1, ["action: use a unique item ID"]) };
-    const row = matches[0];
-    if (row === undefined)
+    const found = layout === undefined ? "missing" : meta.findMatch(layout, item, undefined);
+    if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
+    if (found === "missing")
       return { result: handled(1, [meta.missingItem(item, plan.path, env.home)]) };
-    const match = OWNER.exec(row.owner);
+    const row = found.row;
+    const match = row.id === item ? OWNER.exec(row.owner) : null;
     if (match === null)
       return {
         result: handled(1, [

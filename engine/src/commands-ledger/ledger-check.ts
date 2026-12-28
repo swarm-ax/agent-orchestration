@@ -128,7 +128,10 @@ function preflightNoopMigration(
   const keyOf = repoKey ?? deferNow("repository key resolver missing");
   const usage = `${real}.usage.jsonl`;
   const usageLock = usage + LEDGER_LOCK;
-  if (!isAbsent(usageLock)) requirePlainLock(usageLock);
+  if (!isAbsent(usageLock)) {
+    requirePlainLock(usageLock);
+    requireFreeLock(usageLock);
+  }
   if (hasOddArchive(usage)) deferNow("usage segment name needs Python");
   checkNoopMigration(real, keyOf);
   if (existsUsage(dir)) checkNoopMigration(usage, keyOf);

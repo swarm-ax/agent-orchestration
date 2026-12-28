@@ -611,3 +611,33 @@ await test("R2: ledger-check --migrate with incomplete trailing line defers with
     rmSync(box, { recursive: true, force: true });
   }
 });
+
+await test("R2a: ledger-check --migrate with corrupt usage lock and no main lock defers with zero writes", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2a-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const usageLock = join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`);
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 1048576\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    const corrupt = "garbage".repeat(100);
+    writeFileSync(usageLock, corrupt);
+    chmodSync(usageLock, 0o600);
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.equal(existsSync(join(box, `ledger.jsonl${LEDGER_LOCK}`)), false);
+    assert.equal(readFileSync(usageLock, "utf8"), corrupt);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});

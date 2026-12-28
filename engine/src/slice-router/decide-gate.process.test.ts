@@ -360,3 +360,60 @@ for (const missing of ["item-999", "bad"]) {
     }
   });
 }
+
+for (const [label, rows] of [
+  ["single title", "| item-10 | Sharpen | pending | #10 | no | | | |\n"],
+  [
+    "duplicate title",
+    "| item-10 | Sharpen | pending | #10 | no | | | |\n| item-11 | Sharpen | pending | #11 | no | | | |\n",
+  ],
+] as const) {
+  await test(`R4a: decide --reject matches Python for ${label}`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r4a-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      writeFileSync(
+        join(plansDir, "harvest.md"),
+        plan.replace("| a | First | pending | | no | | | |", rows.trimEnd()),
+      );
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const argv = ["--reject", "harvest", "Sharpen"];
+      const actual = dispatchSliceC("decide", argv, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
