@@ -148,7 +148,8 @@ function checkedPool(pool: YamlValue, harness: string): YamlValue {
   const aliases = pool.get("aliases");
   if (aliases instanceof Map && harness !== "") {
     const all: string[] = [];
-    for (const [scope, names] of Array.from(aliases)) {
+    for (const scope of aliases.keys()) {
+      const names = aliases.get(scope);
       const list = typeof names === "string" ? [names] : names;
       if (!HARNESS_ID.test(scope) || !Array.isArray(list)) deferNow("provider aliases by harness");
       for (const name of list) {
