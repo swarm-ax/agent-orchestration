@@ -43,7 +43,10 @@ export type Subject = {
   identity: Record<string, unknown>;
   /** For another repository's own item under the number: whether Python's advisory is about it.
    * `undefined` when the row could stand for this pull request. */
-  elsewhere: (row: Record<string, unknown>, selecting?: boolean) => boolean | undefined;
+  elsewhere: (
+    row: Record<string, unknown>,
+    selecting?: boolean,
+  ) => boolean | "tentative" | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
 };

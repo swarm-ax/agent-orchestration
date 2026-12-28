@@ -299,6 +299,8 @@ function ledgerObject(source: Source): Record<string, unknown> {
   return row;
 }
 
+type Doubt = "uncertain" | "tentative" | "none";
+
 /** Only select scans without a binding. An uncertain identity alongside rounds can
  * trigger a correction hold even when the ordinary cap would give a different action. */
 function selectionHistory(
@@ -306,12 +308,12 @@ function selectionHistory(
   subject: Subject,
   source: Source,
   rounds: PyObject[],
-): boolean | undefined {
+): Doubt | undefined {
   if (!differs(row, subject)) return;
   const history = selectHistoryRow(row, subject);
   if (history === undefined) return;
   if (history === "round") rounds.push(parsedRow(source));
-  return history === "uncertain";
+  return history === "uncertain" || history === "tentative" ? history : "none";
 }
 
 function itemHistory(
@@ -321,11 +323,11 @@ function itemHistory(
   rounds: PyObject[],
   selecting: boolean,
   allowSameOther: boolean,
-): boolean | undefined {
+): Doubt | undefined {
   if (selecting) return selectionHistory(row, subject, source, rounds);
   if (!allowSameOther || !legacyLocal(row, subject)) return;
   if (row.event === "review-round") rounds.push(parsedRow(source));
-  return false;
+  return "none";
 }
 
 function hasReviewHistory(rounds: PyObject[], selecting: boolean, caps?: PyObject[]): boolean {
@@ -351,7 +353,7 @@ export function scanItem(
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
-  let [corrected, skipped, uncertain] = [false, false, false];
+  let [corrected, skipped, uncertain, tentative] = [false, false, false, false];
   const selecting = run === false && !allowSameOther;
   let boundSeen = 0;
   // The events of the rows passed over that Python prints an advisory about.
@@ -365,20 +367,26 @@ export function scanItem(
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;
-      if (advised) passed.add(advisoryEvent(row.event, selecting));
+      if (advised === "tentative") tentative = true;
+      else if (advised) passed.add(advisoryEvent(row.event, selecting));
       continue;
     }
     const history = itemHistory(row, subject, source, rounds, selecting, allowSameOther);
     if (history !== undefined) {
       skipped = true;
-      uncertain ||= history;
+      uncertain ||= history === "uncertain";
+      tentative ||= history === "tentative";
       continue;
     }
     const plain = keep(row, source, subject, rounds, caps, allowSameOther, acceptsCap);
     uncertain ||= plain;
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
-  if (uncertain && hasReviewHistory(rounds, selecting, caps))
+  // A tentative row also yields to another repository's round or cap.
+  if (
+    ((uncertain || tentative) && hasReviewHistory(rounds, selecting, caps)) ||
+    (tentative && passed.has("review-round"))
+  )
     deferNow("other rows name the pull request");
   if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
