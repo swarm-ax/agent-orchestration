@@ -3,7 +3,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { norm } from "../reviewer-selection/entry.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent } from "./assets-shape.ts";
-import { blankPathOption, runDeferVerdict } from "./defer-gate.ts";
+import { blankPathOption, runDeferUserHold, runDeferVerdict } from "./defer-gate.ts";
 import { badPairs, badPairsNote, offeredPairs } from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
@@ -36,7 +36,7 @@ const DEFER: Spec = {
     "--repo": null,
     "--now": null,
   },
-  switches: ["--on-recovery"],
+  switches: ["--user-hold", "--on-recovery"],
   required: ["--ref"],
 };
 
@@ -179,8 +179,38 @@ function ownerHoldFlagRefusal(flags: Flags): RoutingResult | null {
     : null;
 }
 
+function dispatchUserHold(
+  flags: Flags,
+  argv: readonly string[],
+  ledger: string | undefined,
+  present: boolean,
+  env: RoutingEnv,
+): RoutingResult {
+  const hasSelectionFlags =
+    text(flags, "--complexity") !== "" ||
+    text(flags, "--risk") !== "" ||
+    flags.has("--coordination") ||
+    text(flags, "--available") !== "" ||
+    text(flags, "--implementer") !== "" ||
+    text(flags, "--pool-busy") !== "";
+  return runDeferUserHold(
+    {
+      ref: text(flags, "--ref"),
+      needs: text(flags, "--needs"),
+      after: flags.has("--after") ? text(flags, "--after") : undefined,
+      onRecovery: flags.has("--on-recovery"),
+      hasSelectionFlags,
+      ledger,
+      nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
+      present,
+      argv,
+    },
+    env,
+  );
+}
+
 /**
- * `orch.py defer`: argument-validation refusals and plain gate verdicts. `--user-hold` (slice B),
+ * `orch.py defer`: argument-validation refusals, plain gate verdicts, and `--user-hold`.
  * `--plan` and unmodelled options/states defer to Python before any write.
  */
 export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResult {
@@ -200,6 +230,7 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const available = pairs.join(",");
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");
+    if (flags.has("--user-hold")) return dispatchUserHold(flags, argv, ledgerFlag, present, runEnv);
     const holdFlags = ownerHoldFlagRefusal(flags);
     if (holdFlags !== null) return holdFlags;
     const given: Given = {

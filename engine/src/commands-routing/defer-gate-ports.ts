@@ -2,14 +2,19 @@
 import { nodeLocks } from "../commands/landing/forge/node-locks.ts";
 import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
 import { instant } from "../commands/ledger/gate-rows.ts";
-import { recordGate, type Gate, type GatePorts } from "../commands/ledger/gate-state.ts";
+import {
+  GATE_RECORD_WARNING,
+  recordGate,
+  type Gate,
+  type GatePorts,
+} from "../commands/ledger/gate-state.ts";
 import { AppendFailed } from "../commands/ledger/store.ts";
 import { Defer, deferralReason, installedVersion } from "../commands/review/node-round-helpers.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-export { recordGate, type Gate };
+export { GATE_RECORD_WARNING, recordGate, type Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
 

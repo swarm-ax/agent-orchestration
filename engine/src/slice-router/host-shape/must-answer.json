@@ -294,7 +294,7 @@
       "--needs",
       "provider:claude/claude-opus-5-5"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1518,7 +1518,7 @@
       "2027-01-05T00:00:00+00:00",
       "--on-recovery"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

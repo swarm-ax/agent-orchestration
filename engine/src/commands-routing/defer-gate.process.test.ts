@@ -26,7 +26,7 @@ import {
 
 const FOLLOWUP_ASSETS = `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`;
 
-const cases: Case[] = [
+const cases: (Case & { pythonExits?: readonly number[] })[] = [
   ...["codex=2", "fast=2", "CODEX=3"].map((busy) => ({
     name: "implementer alias with capped pool " + busy,
     assets: ASSETS + "    aliases: [fast]\n",
@@ -293,12 +293,12 @@ const cases: Case[] = [
   },
   // Must-defer forms (Slice B, Slice C, pool caps, unmodelled)
   {
-    name: "user-hold defers (slice B)",
+    name: "user-hold records resume followup and owner-hold gate",
     args: ["--ref", "PR-60", "--user-hold", "--needs", "provider:codex/T3"],
-    defers: true,
+    exit: 0,
   },
   {
-    name: "user-hold with --after defers (slice B)",
+    name: "user-hold with --after records resume followup and owner-hold gate",
     args: [
       "--ref",
       "PR-61",
@@ -308,6 +308,39 @@ const cases: Case[] = [
       "--after",
       "2026-12-26T00:00:00+00:00",
     ],
+    exit: 0,
+  },
+  ...(
+    [
+      ["2027-01-05T24:00:00Z", [0, 1]],
+      ["2027-01-05T12:30:00+00:60", [0]],
+      ["\uFEFF2027-01-05", [1]],
+      ["2027-02-29", [1]],
+      ["2027-04-31", [1]],
+      ["20270105", [0]],
+      ["2027-01-05T1230Z", [0]],
+      ["2027-01-05T12", [0]],
+      ["2027-01-05T12:30:00,5Z", [0]],
+      ["2027-01-05T12:30Z", [0]],
+      ["2027-01-05T12:30:00", [0]],
+    ] as const
+  ).map(([after, pythonExits]) => ({
+    name: `user-hold defers --after ${JSON.stringify(after)}`,
+    args: ["--ref", "PR-63", "--user-hold", "--needs", "T3", "--after", after],
+    defers: true,
+    pythonExits,
+  })),
+  ...["0096-02-29", "2024-02-29", "2027-01-05T00:00:00+00:00"].map((after) => ({
+    name: `user-hold handles --after ${after}`,
+    args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", after],
+    compareFiles: true,
+    exit: 0,
+  })),
+  {
+    name: "user-hold defers aliased provider in --needs",
+    args: ["--ref", "PR-65", "--user-hold", "--needs", "provider:opus/T3"],
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\n    aliases:\n      claude-local: [opus]\n",
     defers: true,
   },
   {
@@ -465,9 +498,26 @@ for (const spec of cases) {
         );
         assert.equal(actual.kind, "defer", JSON.stringify(actual));
         assert.deepEqual(tree(tsBox.base), before, "deferred call must not write");
-        if (spec.pythonSays !== undefined) {
+        if (spec.pythonSays !== undefined || spec.pythonExits !== undefined) {
+          const pyBefore = tree(pyBox.base);
           const expected = runPy(pyBox, [...first.args, "--now", NOW], spec.env);
-          assert.ok(expected.stdout.includes(spec.pythonSays), expected.stdout + expected.stderr);
+          if (spec.pythonSays !== undefined)
+            assert.ok(expected.stdout.includes(spec.pythonSays), expected.stdout + expected.stderr);
+          if (spec.pythonExits !== undefined) {
+            assert.ok(
+              expected.status !== null && spec.pythonExits.includes(expected.status),
+              expected.stdout + expected.stderr,
+            );
+            if (expected.status === 1) {
+              assert.ok(
+                expected.stdout.startsWith("error: invalid --after timestamp"),
+                expected.stdout,
+              );
+              assert.deepEqual(tree(pyBox.base), pyBefore, "Python refusal must not write");
+            } else {
+              assert.ok(expected.stdout.startsWith("followup recorded:"), expected.stdout);
+            }
+          }
         }
         return;
       }
