@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -297,7 +296,7 @@ void test("F1: omitted boot on darwin defers boot_unavailable without subprocess
   }
 });
 
-void test("F2: current changing before lock acquisition opens the new generation", async (t) => {
+void test("F2: current changing before lock acquisition opens the new generation", (t) => {
   const fx = setupFixture();
   t.after(() => rmSync(fx.root, { recursive: true, force: true }));
 
@@ -324,53 +323,18 @@ void test("F2: current changing before lock acquisition opens the new generation
     "ok",
   );
   writePointer(fx.cacheDir, GEN);
-
-  const locksUrl = new URL("./locks.ts", import.meta.url).href;
-  const script = `
-    import { writeFileSync } from "node:fs";
-    import { acquireLockDb, deadline } from ${JSON.stringify(locksUrl)};
-    const [lockPath, ptrPath, payload] = process.argv.slice(1);
-    const lock = acquireLockDb(lockPath, { limit: deadline({ timeout: 500, min: 5, max: 15 }) });
-    process.stdout.write("READY\\n");
-    setTimeout(() => {
-      writeFileSync(ptrPath, payload, { mode: 0o600 });
-      process.stdout.write(\`UPDATED:\${Date.now()}\\n\`);
-      lock.release();
-    }, 250);
-  `;
-  const child = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      script,
-      `${fx.ledger}.lock.sqlite`,
-      join(fx.cacheDir, "current"),
-      JSON.stringify({ schema: 1, generation: GEN2, boot: TEST_BOOT }),
-    ],
-    { stdio: ["ignore", "pipe", "inherit"] },
-  );
-
-  await new Promise<void>((resolve, reject) => {
-    child.stdout.once("data", () => resolve());
-    child.once("error", reject);
-  });
-
-  let updatedAt = 0;
-  child.stdout.on("data", (chunk: Buffer) => {
-    for (const line of chunk.toString("utf8").split("\n")) {
-      if (line.startsWith("UPDATED:")) updatedAt = Number(line.slice("UPDATED:".length));
-    }
-  });
-
-  const beforeOpen = Date.now();
+  const events: string[] = [];
   const result = openInProcessProjection(
     {
       ledger: fx.ledger,
       cacheDir: fx.cacheDir,
       files: fx.files(),
       boot: TEST_BOOT,
-      settings: { timeout: 1500, min: 5, max: 15 },
+      settings: FAST_SETTINGS,
+      phase: (name) => {
+        events.push(name);
+        if (name === "locked") writePointer(fx.cacheDir, GEN2);
+      },
     },
     (db, session) => ({
       generation: session.generation,
@@ -378,9 +342,7 @@ void test("F2: current changing before lock acquisition opens the new generation
     }),
   );
 
-  const exitCode = await new Promise<number | null>((resolve) => child.once("close", resolve));
-  assert.equal(exitCode, 0);
-  assert.ok(updatedAt >= beforeOpen, `expected update (${updatedAt}) after open (${beforeOpen})`);
+  assert.deepEqual(events, ["locked", "setup"]);
   assert.equal(result.status, "ok");
   assert.equal(result.meta.generation, GEN2);
   assert.equal(result.value.generation, GEN2);

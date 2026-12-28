@@ -217,6 +217,7 @@ function checkFresh(db: DatabaseSync, session: Session, files: Manifest): void {
     throw new InProcessError("stale", "Projection metadata is stale");
 }
 
+/** Opens the current generation synchronously under the stream locks. Async callbacks are rejected at runtime before closing SQLite. */
 export function openInProcessProjection<T>(
   options: InProcessOptions,
   operation: (db: DatabaseSync, session: Session) => T extends PromiseLike<unknown> ? never : T,
@@ -228,6 +229,7 @@ export function openInProcessProjection<T>(
     requireSafeLockFile(`${options.ledger}.usage.lock.sqlite`);
     const limit = deadline(options.settings ?? DEFAULT_SETTINGS);
     return streams(options.ledger, limit, () => {
+      options.phase?.("locked");
       requireSafeCacheDir(options.cacheDir);
       const { session, files } = resolveExisting(options, identity, limit);
       const value = database(session, false, (db) => assertSyncResult(operation(db, session)));
