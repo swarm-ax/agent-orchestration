@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
-import process from "node:process";
 
 import {
   inputDigest,
@@ -23,9 +22,11 @@ import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
 import {
   buildCachePath,
   cacheDirectory,
+  retireCompilerState,
   scriptcCacheLimit,
   withBuildOutput,
 } from "./native-build-cache.ts";
+import { readLowering, STREAM_FLAGS_ACTION } from "./native-build-lowering.ts";
 import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 
@@ -106,6 +107,7 @@ function verifyHeader(path: string, target: Target): void {
 }
 
 const nativeEntry = "src/native.ts";
+const timingAsked = (process.env.SCRIPTC_TIMING ?? "") !== "";
 const extraEntries = ["tooling/projection-parity.ts", "src/index-store/entry.ts"];
 const coverageCommand = "cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
 
@@ -129,14 +131,15 @@ function compile(
   args: string[],
   env: NodeJS.ProcessEnv,
   entry = nativeEntry,
-): void {
+): string {
   const result = spawnSync(
     "scriptc",
     [command, entry, "--node-islands", "off", "--print", "diagnostics", ...args],
     { encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024 },
   );
   if (result.error) throw result.error;
-  if (result.stderr) process.stderr.write(result.stderr);
+  const shown = timingAsked ? result.stderr : readLowering(result.stderr).messages;
+  if (shown) process.stderr.write(shown);
   let report: {
     schema: string;
     schemaVersion: number;
@@ -170,6 +173,20 @@ function compile(
     );
   }
   console.log(`scriptc ${command} ${entry}: 0 error diagnostics`);
+  return result.stderr;
+}
+
+function guardLowering(stderr: string, compilerState: string): void {
+  const { verdict } = readLowering(stderr);
+  if (verdict === "twice") {
+    retireCompilerState(compilerState);
+    throw new Error(STREAM_FLAGS_ACTION);
+  }
+  // On stdout: daemon-client-benchmark.ts fails a build that writes to stderr.
+  if (verdict === "unknown")
+    console.log(
+      "warning: scriptc printed no SCRIPTC_TIMING records, so a second lowering (stream-flags) goes unseen; action: update tooling/native-build-lowering.ts to the new output",
+    );
 }
 
 function stampDefines({
@@ -314,11 +331,12 @@ async function main(): Promise<void> {
         }
         const stamp = resolveBuildStamp(before);
         withBuildOutput(cache, state, nativeEntry, target, (binary, compilerState) => {
-          compile(
+          const stderr = compile(
             "build",
             [...stampDefines(stamp), ...loweredArgs, "--strip", "--no-keep-llvm", "-o", binary],
-            { ...env, SCRIPTC_STATE_DIR: compilerState },
+            { ...env, SCRIPTC_STATE_DIR: compilerState, SCRIPTC_TIMING: "1" },
           );
+          guardLowering(stderr, compilerState);
           verifyHeader(binary, target);
           if (inputDigest() !== before)
             throw new Error("Native build inputs changed; rerun the build.");

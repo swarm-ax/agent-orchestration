@@ -325,7 +325,7 @@ ENGINE_STANDALONE = {
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "expect-rule-cases", "fast-gates", "forge-call-guard",
         "function-limits", "in-process-bundle-entry", "in-process-cli", "in-process-eligibility", "in-process-isolation", "js-allowlist", "ledger-bench", "line-headroom", "local-priority", "max-lines",
-        "merge-group-unit-replay", "mutate-check", "native-build", "native-build-cache",
+        "merge-group-unit-replay", "mutate-check", "native-build", "native-build-cache", "native-build-lowering",
         "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
         "policy-native-probe", "projection-benchmark", "python-oracle-server", "python-oracle-worker", "reference-readers", "regex-rule",

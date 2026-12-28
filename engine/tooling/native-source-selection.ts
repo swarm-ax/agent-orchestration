@@ -81,6 +81,7 @@ export const HOST_CLOSURE_ENTRIES = [
   "engine/tooling/parity/read-journal-native-probe.ts",
   "engine/tooling/parity/ledger-scan-native-probe.ts",
   "engine/tooling/parity/record-reason-native-probe.ts",
+  "engine/tooling/parity/stdin-flow-native-probe.ts",
   "engine/src/daemon.ts",
   RUN_TESTS_PATH,
 ] as const;

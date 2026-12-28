@@ -263,6 +263,7 @@ void test("decideNativeSelection covers every HOST_TEST_EXACT entry and HOST_TES
     "engine/tooling/parity/read-journal-native-probe.ts",
     "engine/tooling/parity/ledger-scan-native-probe.ts",
     "engine/tooling/parity/record-reason-native-probe.ts",
+    "engine/tooling/parity/stdin-flow-native-probe.ts",
     "engine/src/daemon.ts",
     "engine/tooling/run-tests.ts",
   ];

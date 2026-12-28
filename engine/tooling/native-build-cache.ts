@@ -1,7 +1,18 @@
-import { createHash } from "node:crypto";
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 
 import { tryLock } from "./scratch-dir.ts";
@@ -57,6 +68,16 @@ export function scriptcCacheLimit(): string {
   return limit;
 }
 
+const STATE_NAME = "state-name";
+
+/**
+ * Gives later builds another state path, which is part of scriptc's frontend key: scriptc has already
+ * cached the program a guard refused, and a hit prints no lowering records for the guard to read.
+ */
+export function retireCompilerState(compilerState: string): void {
+  writeFileSync(join(dirname(compilerState), STATE_NAME), `state-${randomUUID()}`);
+}
+
 export function withBuildOutput<T>(
   cache: string,
   state: string,
@@ -77,7 +98,8 @@ export function withBuildOutput<T>(
   }
 
   const binary = join(stage, "orch");
-  const compilerState = join(stage, "state");
+  const named = join(stage, STATE_NAME);
+  const compilerState = join(stage, existsSync(named) ? readFileSync(named, "utf8") : "state");
   try {
     // The compiler must produce a fresh binary, including on a cache hit.
     rmSync(binary, { force: true });

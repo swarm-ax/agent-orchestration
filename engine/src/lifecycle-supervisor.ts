@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
-import type { SpawnOptions } from "node:child_process";
+import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { constants } from "node:os";
-import type { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 // POSIX process-group supervisor for owned commands (W2-23 #11). The command runs as the
@@ -31,7 +30,8 @@ export type SuperviseOptions = {
 
 type SupervisedProcess = {
   pid: number | null;
-  stdout: Readable | null;
+  /** The child itself: a `stdout: Readable` field makes scriptc lower the whole engine twice. */
+  child: ChildProcess;
   cancel: (signal?: NodeJS.Signals) => void;
   done: Promise<SupervisedExit>;
 };
@@ -109,7 +109,7 @@ export function superviseCommand(
       );
     });
   });
-  return { pid, stdout: child.stdout, cancel, done };
+  return { pid, child, cancel, done };
 }
 
 // Shell convention: the child's code, 128 + signal number, or 127 when it never started.

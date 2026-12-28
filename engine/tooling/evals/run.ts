@@ -76,27 +76,30 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
       const file = join(dir, "request.json");
       writeFileSync(file, JSON.stringify(request));
       input = openSync(file, "r");
-      const child = superviseCommand(program, args, {
+      const supervised = superviseCommand(program, args, {
         stdio: [input, "pipe", "inherit"],
         graceMs: quiet,
       });
       let output = "";
-      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+      supervised.child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
         output += chunk;
       });
-      const drained = child.stdout === null ? Promise.resolve() : once(child.stdout, "close");
+      const drained =
+        supervised.child.stdout === null
+          ? Promise.resolve()
+          : once(supervised.child.stdout, "close");
       const state = { timedOut: false, interrupted: false };
       const timer = setTimeout(() => {
         state.timedOut = true;
-        child.cancel("SIGKILL");
+        supervised.cancel("SIGKILL");
       }, timeoutMs);
       const interrupt = () => {
         state.interrupted = true;
-        child.cancel("SIGKILL");
+        supervised.cancel("SIGKILL");
       };
       process.once("SIGINT", interrupt);
       process.once("SIGTERM", interrupt);
-      const exit = await child.done.finally(() => {
+      const exit = await supervised.done.finally(() => {
         process.off("SIGINT", interrupt);
         process.off("SIGTERM", interrupt);
       });
@@ -112,7 +115,7 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         }),
       ]);
       clearTimeout(grace);
-      child.stdout?.destroy();
+      supervised.child.stdout?.destroy();
       if (state.interrupted)
         throw new Error("action: the run was interrupted and its agent command stopped; rerun it");
       if (state.timedOut)

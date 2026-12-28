@@ -47,6 +47,7 @@ function checkout(t: TestContext, version: string) {
     "scratch-place.ts",
     "scratch-root.ts",
     "native-build-cache.ts",
+    "native-build-lowering.ts",
     "build-identity.ts",
     "engine-source-hash.ts",
     "build-node-bundle.ts",
@@ -504,6 +505,49 @@ await test("a failing scriptc#5798 IR guard stops the build before it writes the
   assert.match(result.stderr, /^1 Map entries-iterator loop\(s\)$/mu);
   assert.equal(existsSync(join(box.root, "out")), false);
   assert.equal(box.defines(), "");
+});
+
+await test("a second lowering stops the build, and missing timing records only warn", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const states = join(box.root, "states");
+  const clean = 'scriptc lowering {"phase":"reachable-emit","reachable":4690}';
+  const abort = 'scriptc lowering {"phase":"reachable-emit","aborted":"stream-flags"}';
+  const relower = 'scriptc lowering {"phase":"general-streams-relower"}';
+  const build = (records: string) => {
+    writeFileSync(
+      box.compiler,
+      `#!/bin/sh
+if [ "$1" = build ]; then
+  test "$SCRIPTC_TIMING" = 1 || exit 9
+  echo "$SCRIPTC_STATE_DIR" >> '${states}'
+  printf '%s\\n' 'note: kept' ${records} >&2
+fi
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
+`,
+    );
+    const { status, stdout, stderr } = box.build();
+    assert.equal(status, 1);
+    assert.match(stderr, /^note: kept$/mu);
+    assert.doesNotMatch(stderr, /^scriptc lowering/mu);
+    return { stdout, stderr };
+  };
+  // The fixture compiler writes no executable, so a build that passes the guard ends in ENOENT.
+  for (const records of [`'${abort}'`, `'${clean}' '${relower}'`]) {
+    const refused = build(records);
+    assert.match(refused.stderr, /action: find the new use in the code native\.ts reaches/u);
+    assert.doesNotMatch(refused.stderr, /ENOENT/u);
+  }
+  const passed = build(`'${clean}'`);
+  assert.match(passed.stderr, /ENOENT/u);
+  assert.doesNotMatch(passed.stdout + passed.stderr, /warning:/u);
+  const blind = build("");
+  assert.match(blind.stdout, /^warning: scriptc printed no SCRIPTC_TIMING records/mu);
+  assert.match(blind.stderr, /ENOENT/u);
+  assert.doesNotMatch(blind.stderr, /warning:/u);
+  // A refused program is in scriptc's cache under its state path, so the next build takes another.
+  const [first, second, third, fourth] = readFileSync(states, "utf8").trim().split("\n");
+  assert.equal(new Set([first, second, third]).size, 3);
+  assert.equal(fourth, third);
 });
 
 await test("native-build exports the four scratch variables to git, takes the native-build slot, and cleans up on SIGTERM and SIGKILL", async (t) => {

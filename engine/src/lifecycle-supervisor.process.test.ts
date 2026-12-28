@@ -64,7 +64,7 @@ void test("cancellation kills a grandchild that ignores SIGTERM", testTimeout, a
     stdio: ["ignore", "pipe", "ignore"],
     graceMs: 200,
   });
-  const grandchild = await firstLine(supervised.stdout);
+  const grandchild = await firstLine(supervised.child.stdout);
   assert.equal(alive(grandchild), true);
   supervised.cancel("SIGTERM");
   const result = await supervised.done;
@@ -82,7 +82,7 @@ void test(
       stdio: ["ignore", "pipe", "ignore"],
       graceMs: 200,
     });
-    const grandchild = await firstLine(supervised.stdout);
+    const grandchild = await firstLine(supervised.child.stdout);
     const result = await supervised.done;
     assert.equal(result.code, 0);
     assert.equal(result.cancelled, false);
@@ -151,7 +151,8 @@ void test(
       stdio: ["ignore", "pipe", "ignore"],
       graceMs: 3000,
     });
-    for await (const chunk of supervised.stdout ?? []) if (String(chunk).includes("ready")) break;
+    for await (const chunk of supervised.child.stdout ?? [])
+      if (String(chunk).includes("ready")) break;
     supervised.cancel("SIGTERM");
     const result = await supervised.done;
     assert.equal(result.cancelled, true);
