@@ -155,14 +155,14 @@ function runRow(engine: Engine, row: Row, host: Host, env: Record<string, string
 }
 
 const N_EFF_DRIFT_LIMIT = 1e-4;
-const N_EFF_FIELD = /"n_eff":\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/gu;
+const N_EFF_FIELD = /("n_eff":\s*)([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)/gu;
 
 function isClockedHistoryModelsJson(args: readonly string[]): boolean {
   return (
     args[0] === "history" &&
     args.includes("--models") &&
     args.includes("--json") &&
-    !args.includes("--now")
+    !args.some((arg) => arg === "--now" || arg.startsWith("--now="))
   );
 }
 
@@ -181,13 +181,13 @@ export function normalizeHistoryModelsDrift(
   const want = [...reference.outcome.stdout.matchAll(N_EFF_FIELD)];
   if (got.length === 0 || got.length !== want.length) return { native, reference };
   for (const [index, match] of got.entries()) {
-    const a = Number(match[1]);
-    const b = Number(want[index]?.[1]);
+    const a = Number(match[2]);
+    const b = Number(want[index]?.[2]);
     if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) > N_EFF_DRIFT_LIMIT) {
       return { native, reference };
     }
   }
-  const mask = (text: string): string => text.replaceAll(N_EFF_FIELD, '"n_eff": <n_eff>');
+  const mask = (text: string): string => text.replaceAll(N_EFF_FIELD, "$1<n_eff>");
   return {
     native: { ...native, outcome: { ...native.outcome, stdout: mask(native.outcome.stdout) } },
     reference: {

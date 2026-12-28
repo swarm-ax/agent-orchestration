@@ -441,6 +441,20 @@ void test("history --models --json masks n_eff drift within 1e-4 only without --
     [...args, "--now", "2026-12-01T03:30:00Z"],
   );
   assert.match(differs(pinned.native, pinned.reference) ?? "", /^stdout line 1:/u);
+
+  const pinnedEquals = normalizeHistoryModelsDrift(
+    run(line("0.2660672373010589")),
+    run(line("0.26606722008248357")),
+    [...args, "--now=2026-12-01T03:30:00Z"],
+  );
+  assert.match(differs(pinnedEquals.native, pinnedEquals.reference) ?? "", /^stdout line 1:/u);
+
+  const spaced = normalizeHistoryModelsDrift(
+    run('{"strata": [{"n": 0, "n_eff":  0.2660672373010589, "recorded": 0}]}\n'),
+    run(line("0.26606722008248357")),
+    args,
+  );
+  assert.match(differs(spaced.native, spaced.reference) ?? "", /^stdout line 1:/u);
 });
 
 void test("sandbox setup gives launcher fixtures a trusted parent regardless of TMPDIR", (t) => {
