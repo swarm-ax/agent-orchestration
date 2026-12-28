@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -12,85 +12,13 @@ import {
   runResolve,
   signedStatement,
   skillFingerprint,
-  TRUST,
 } from "./fingerprint.ts";
+import { der, fakeSigstore, hex, keys } from "./sigstore-fakes.test.ts";
 
 const HASH = "5".repeat(64);
 const MARKERS = ["b".repeat(16), "0a".repeat(8)];
 
-function der(tag: number, ...parts: Uint8Array[]): Buffer {
-  const body = Buffer.concat(parts);
-  const { length } = body;
-  const size =
-    length < 128 ? [length] : length < 256 ? [0x81, length] : [0x82, length >> 8, length & 255];
-  return Buffer.concat([Buffer.from([tag, ...size]), body]);
-}
-const hex = (text: string): Buffer => Buffer.from(text, "hex");
-const keys = (namedCurve: string) => generateKeyPairSync("ec", { namedCurve });
-const issuer = keys("P-384");
-const leaf = keys("P-256");
-const issuerKey = issuer.publicKey.export({ type: "spki", format: "pem" });
-const trust = { issuerKey, signer: TRUST.signer };
-
-const fulcioOid = (field: number) =>
-  hex(`060a2b0601040183bf3001${field.toString(16).padStart(2, "0")}`);
-
-type Certified = {
-  san?: string;
-  started?: string;
-  oidc?: string;
-  by?: typeof issuer;
-  /** Replaces the DER of extension 18, to forge its length octets. */
-  startedDer?: Buffer;
-};
-function certificate({
-  san = TRUST.signer,
-  started = TRUST.signer,
-  oidc = "https://token.actions.githubusercontent.com",
-  by = issuer,
-  startedDer,
-}: Certified): string {
-  const algorithm = der(0x30, hex("06082a8648ce3d040303"));
-  const name = der(0x30, der(0x31, der(0x30, hex("0603550403"), der(0x0c, Buffer.from("test")))));
-  const time = (text: string) => der(0x17, Buffer.from(text));
-  const fulcio = (field: number, text: string) =>
-    der(0x30, fulcioOid(field), der(0x04, der(0x0c, Buffer.from(text))));
-  const alternative = der(0x30, der(0x86, Buffer.from(san)));
-  const extensions = [
-    der(0x30, hex("0603551d11"), hex("0101ff"), der(0x04, alternative)),
-    fulcio(8, oidc),
-    startedDer === undefined ? fulcio(18, started) : der(0x30, fulcioOid(18), startedDer),
-  ];
-  const body = der(
-    0x30,
-    hex("a003020102020101"),
-    algorithm,
-    name,
-    der(0x30, time("261228000000Z"), time("261228001000Z")),
-    name,
-    leaf.publicKey.export({ type: "spki", format: "der" }),
-    der(0xa3, der(0x30, ...extensions)),
-  );
-  const signature = der(0x03, Buffer.from([0]), sign("sha384", body, by.privateKey));
-  return der(0x30, body, algorithm, signature).toString("base64");
-}
-
-function attest(statement: object, certified: Certified = {}) {
-  const payload = Buffer.from(JSON.stringify(statement));
-  const type = "application/vnd.in-toto+json";
-  const signed = Buffer.concat([
-    Buffer.from(`DSSEv1 ${type.length} ${type} ${payload.length} `),
-    payload,
-  ]);
-  return {
-    verificationMaterial: { certificate: { rawBytes: certificate(certified) } },
-    dsseEnvelope: {
-      payload: payload.toString("base64"),
-      payloadType: type,
-      signatures: [{ sig: sign("sha256", signed, leaf.privateKey).toString("base64") }],
-    },
-  };
-}
+const { trust, attest } = fakeSigstore();
 
 const assetOf = (target: string, hash = HASH) => ({
   url: `https://github.com/swarm-ax/agent-orchestration/releases/download/engine-src-${hash}/agent-orchestration-${target}`,
@@ -151,18 +79,6 @@ await test("the fingerprint covers the version and the marker names only", (t) =
   assert.equal(skillFingerprint(skill).fingerprint, bare);
 });
 
-await test("a real attestation of the publisher verifies with the pinned key and workflow", () => {
-  const path = new URL("./fixtures/engine-publish-bundle.json", import.meta.url);
-  const bundle = JSON.parse(readFileSync(path, "utf8")) as ReturnType<typeof attest>;
-  const statement = signedStatement(bundle) as { predicateType: string } | undefined;
-  assert.equal(statement?.predicateType, "https://slsa.dev/provenance/v1");
-  assert.equal(signedStatement(bundle, trust), undefined);
-  const branch = TRUST.signer.replace("heads/main", "heads/other");
-  assert.equal(signedStatement(bundle, { ...TRUST, signer: branch }), undefined);
-  bundle.dsseEnvelope.payload = Buffer.from("{}").toString("base64");
-  assert.equal(signedStatement(bundle), undefined);
-});
-
 await test("a signed schema-2 manifest resolves to one row per target with one request", async (t) => {
   const { skill, fingerprint, statement } = skillFolder(t);
   const answer = answering(attest(statement()));
@@ -208,7 +124,7 @@ await test("every tampered, mismatched or missing manifest field is refused", as
 });
 
 await test("only the publisher on main, signing this fingerprint for one engine, is trusted", async (t) => {
-  const { skill, statement } = skillFolder(t);
+  const { skill, fingerprint, statement } = skillFolder(t);
   const other =
     "https://github.com/swarm-ax/agent-orchestration/.github/workflows/x.yml@refs/heads/x";
   const good = attest(statement());
@@ -233,6 +149,9 @@ await test("only the publisher on main, signing this fingerprint for one engine,
       { reason: "provenance" },
       String(index),
     );
+  await assert.rejects(resolveEngine(skill, answering(forged[0], forged[1], forged[0])), {
+    message: `No answer for ${fingerprint} has a trusted signature: The certificate names another workflow; Another workflow started the signing run`,
+  });
   const rows = await resolveEngine(skill, answering(...forged, good, good));
   assert.ok(rows.includes(HASH));
   const conflicting = attest(statement(content("6".repeat(64))));
@@ -290,7 +209,7 @@ await test("Fulcio extensions match in DER short and long form, and only when we
   for (const length of [125, 126, 127, 128, 255, 256, 300]) {
     const signer = workflow.padEnd(length, "m");
     const bundle = attest(statement, { san: signer, started: signer });
-    assert.deepEqual(signedStatement(bundle, { issuerKey, signer }), statement, String(length));
+    assert.deepEqual(signedStatement(bundle, { ...trust, signer }), statement, String(length));
   }
   const signer = workflow.padEnd(200, "m");
   const value = Buffer.from(signer);
@@ -306,6 +225,10 @@ await test("Fulcio extensions match in DER short and long form, and only when we
   ];
   for (const [name, startedDer] of forged) {
     const bundle = attest(statement, { san: signer, startedDer });
-    assert.equal(signedStatement(bundle, { issuerKey, signer }), undefined, name);
+    assert.throws(
+      () => signedStatement(bundle, { ...trust, signer }),
+      { reason: "provenance" },
+      name,
+    );
   }
 });

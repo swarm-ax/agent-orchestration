@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, verify, X509Certificate } from "node:crypto";
+import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
@@ -6,6 +6,8 @@ import process from "node:process";
 import { pythonRegex } from "../parity/regex.ts";
 import { messageOf } from "./files.ts";
 import { InstallError, isVersion, parseContentManifest } from "./manifest.ts";
+import { TRUST, type Trust } from "./sigstore-anchors.ts";
+import { at, list, verifyBundle } from "./sigstore.ts";
 
 const REPOSITORY = "swarm-ax/agent-orchestration";
 const DOWNLOADS = `https://github.com/${REPOSITORY}/releases/download`;
@@ -13,37 +15,11 @@ const ATTESTATIONS = `https://api.github.com/repos/${REPOSITORY}/attestations`;
 /** The publisher attests the `manifest.json` of the content release as the predicate of this type. */
 export const PREDICATE_TYPE = `https://github.com/${REPOSITORY}/engine-identity/v1`;
 const STATEMENT_TYPE = "https://in-toto.io/Statement/v1";
-const PAYLOAD_TYPE = "application/vnd.in-toto+json";
 const MARKER = pythonRegex("\\A[0-9a-f]{12,64}\\Z");
 const VERSION_LINE = pythonRegex('\\A  version: *"([0-9.]+)" *\\Z');
 
-/** Who may sign: the issuer of the signing certificate and the workflow it must name. */
-export type Trust = { issuerKey: string; signer: string };
-export const TRUST: Trust = {
-  signer: `https://github.com/${REPOSITORY}/.github/workflows/engine-publish.yml@refs/heads/main`,
-  /** `sigstore-intermediate` of the Sigstore public-good instance, valid until 2031-10-05. */
-  issuerKey: `-----BEGIN PUBLIC KEY-----
-MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE8RVS/ysH+NOvuDZyPIZtilgUF9NlarYp
-Ad9HP1vBBH1U5CV77LSS7s0ZiH4nE7Hv7ptS6LvvR/STk798LVgMzLlJ4HeIfF3t
-HSaexLcYpSASr1kS0N/RgBJz/9jWCiXn
------END PUBLIC KEY-----
-`,
-};
-const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
-
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export type ResolveOptions = { fetch?: Fetch; trust?: Trust };
-
-function at(value: unknown, ...path: (string | number)[]): unknown {
-  let found = value;
-  for (const key of path) {
-    if (typeof found !== "object" || found === null || !Object.hasOwn(found, key)) return undefined;
-    found = (found as Record<string | number, unknown>)[key];
-  }
-  return found;
-}
-
-const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 
 function skillVersion(skill: string): string {
   const [first, ...lines] = readFileSync(join(skill, "SKILL.md"), "utf8").split("\n");
@@ -72,55 +48,13 @@ export function skillFingerprint(skill: string): { version: string; fingerprint:
   return { version, fingerprint: createHash("sha256").update(text).digest("hex") };
 }
 
-/** One DER value: its tag, its minimal definite length (long form from 128 bytes) and its content. */
-function der(tag: number, content: Buffer): Buffer {
-  const { length } = content;
-  const octets: number[] = [];
-  for (let rest = length; rest > 0; rest = Math.floor(rest / 256)) octets.unshift(rest % 256);
-  const size = length < 128 ? [length] : [0x80 | octets.length, ...octets];
-  return Buffer.concat([Buffer.from([tag, ...size]), content]);
-}
-
-/**
- * A Fulcio extension `1.3.6.1.4.1.57264.1.<field>` that holds `text`, in DER. A certificate is
- * searched for these exact bytes and its lengths are never decoded, so a truncated, padded or
- * wrong length there does not match.
- */
-function extension(field: number, text: string): Buffer {
-  const oid = [0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x83, 0xbf, 0x30, 0x01, field];
-  return Buffer.concat([Buffer.from(oid), der(0x04, der(0x0c, Buffer.from(text)))]);
-}
-
-/**
- * The in-toto statement of a Sigstore bundle, or `undefined` unless the trusted workflow signed it.
- * The transparency log is not consulted, so the 10-minute validity of the certificate is not checked.
- */
-export function signedStatement(bundle: unknown, { issuerKey, signer }: Trust = TRUST): unknown {
-  const bytes = (...path: (string | number)[]): Buffer =>
-    Buffer.from(String(at(bundle, ...path)), "base64");
+/** The in-toto statement of a Sigstore bundle. Throws `provenance` unless the trusted workflow signed it. */
+export function signedStatement(bundle: unknown, trust: Trust = TRUST): unknown {
   try {
-    const leaf = new X509Certificate(bytes("verificationMaterial", "certificate", "rawBytes"));
-    const payload = bytes("dsseEnvelope", "payload");
-    // Field 8 is the token issuer. Field 18 is the workflow that started the run: a workflow that
-    // calls the publisher as a reusable one gets the name of the publisher only in the SAN.
-    const trusted =
-      leaf.verify(createPublicKey(issuerKey)) &&
-      leaf.subjectAltName === `URI:${signer}` &&
-      leaf.raw.includes(extension(8, OIDC_ISSUER)) &&
-      leaf.raw.includes(extension(18, signer)) &&
-      at(bundle, "dsseEnvelope", "payloadType") === PAYLOAD_TYPE &&
-      verify(
-        "sha256",
-        Buffer.concat([
-          Buffer.from(`DSSEv1 ${PAYLOAD_TYPE.length} ${PAYLOAD_TYPE} ${payload.length} `),
-          payload,
-        ]),
-        leaf.publicKey,
-        bytes("dsseEnvelope", "signatures", 0, "sig"),
-      );
-    return trusted ? JSON.parse(payload.toString("utf8")) : undefined;
-  } catch {
-    return undefined;
+    return JSON.parse(verifyBundle(bundle, trust).toString("utf8"));
+  } catch (error) {
+    if (error instanceof InstallError) throw error;
+    throw new InstallError("provenance", "The bundle is malformed");
   }
 }
 
@@ -162,10 +96,16 @@ export async function resolveEngine(
   if (claims.length === 0)
     throw new InstallError("offline", `No engine is signed for the fingerprint ${fingerprint}`);
   const answers = new Set<string>();
+  const rejections = new Set<string>();
   for (const claim of claims) {
     // Other workflows can attest the same subject, so one bad signature does not hide a good one.
-    const statement = signedStatement(claim, trust);
-    if (statement === undefined) continue;
+    let statement: unknown;
+    try {
+      statement = signedStatement(claim, trust);
+    } catch (error) {
+      rejections.add(messageOf(error));
+      continue;
+    }
     if (
       at(statement, "_type") !== STATEMENT_TYPE ||
       at(statement, "predicateType") !== PREDICATE_TYPE
@@ -185,7 +125,10 @@ export async function resolveEngine(
   }
   const [rows, conflict] = answers;
   if (rows === undefined)
-    throw new InstallError("provenance", `No answer for ${fingerprint} has a trusted signature`);
+    throw new InstallError(
+      "provenance",
+      `No answer for ${fingerprint} has a trusted signature: ${[...rejections].join("; ")}`,
+    );
   if (conflict !== undefined)
     throw new InstallError("provenance", `${fingerprint} is signed for more than one engine`);
   return rows;

@@ -86,8 +86,8 @@ applies to the skill launcher and to `bin/orch install` without arguments:
 1. `install` computes the engine identity of the skill folder: SHA-256 of the version in `SKILL.md`
    and the sorted names of the empty files in `engine-changes/`, one per line.
 2. `fingerprint.ts` asks GitHub once for the attestations of that identity. An answer counts only when
-   the pinned Sigstore key certifies `engine-publish.yml` on `main`, that certificate signs the
-   statement, and the statement is for this identity. Its predicate, of type
+   its [Sigstore bundle verifies](#sigstore-verification) for `engine-publish.yml` on `main` and the
+   statement is for this identity. Its predicate, of type
    `https://github.com/swarm-ax/agent-orchestration/engine-identity/v1`, is the schema 2
    `manifest.json` of the `engine-src-<source_hash>` release.
 3. The launcher downloads that binary, or reuses the cached one, and checks the SHA-256 and that
@@ -106,8 +106,40 @@ for another engine fails the run.
 
 Limits: live publishing is off (`ENGINE_PUBLISH_LIVE`), so today every lookup ends without an answer.
 Only a full checkout has the resolver; an installed skill can use a record but not ask for one.
-The transparency log is not consulted, so the 10-minute validity of a signing certificate is not
-checked.
+
+### Sigstore verification
+
+`sigstore.ts` verifies a bundle offline and refuses it, with one text per check, unless in this order:
+
+1. The certificate is one strict DER value: definite, minimal lengths down to its list of extensions,
+   no trailing bytes and no repeated extension. The value of an extension it does not read is ignored.
+2. The pinned intermediate signed it, and the pinned root signed the intermediate.
+3. It is for code signing, and names `engine-publish.yml` on `main` and the GitHub Actions issuer.
+4. It signed the envelope, which has exactly one signature.
+5. The bundle has exactly one `tlogEntries` entry, from the pinned Rekor log, and its body holds the
+   hashes of this payload and envelope, this signature and this certificate.
+6. The pinned key signed the checkpoint, the checkpoint is for the tree of the inclusion proof, and
+   the proof leads from the body to its root.
+7. The pinned key signed the entry timestamp, and the integrated time is inside the validity of the
+   three certificates. Both ends count.
+
+Unknown fields are ignored. `sigstore-anchors.ts` holds the only trust anchors, copied from the
+`trusted_root.json` of the Sigstore public-good instance. Only tests replace them.
+
+- Source: <https://raw.githubusercontent.com/sigstore/root-signing/main/targets/trusted_root.json>, at
+  commit `c9bda74ad2221f938f7d2e0295ca3aad2da710a8`, retrieved on 2026-12-28.
+- SHA-256 of that file: `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66`
+
+| Anchor                                              | SHA-256 of its DER                                                 |
+| --------------------------------------------------- | ------------------------------------------------------------------ |
+| Fulcio root `sigstore`, until 2031-10-05            | `3ba7b6cc4e95469d4d334b49cb257ad8537076fa84b0ca87ff4ecfe6a54680c1` |
+| Fulcio `sigstore-intermediate`, until 2031-10-05    | `15d795348226b4649f750f5802592c393bee7cc53c3b86982175b7ad087efe47` |
+| Rekor key of `rekor.sigstore.dev` (also its log ID) | `c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d` |
+
+Not checked: revocation (Fulcio publishes none), the certificate transparency log of the certificate,
+and the consistency of two checkpoints. A Fulcio or Rekor rotation, a Rekor v2 entry
+(`log2025-1.rekor.sigstore.dev`, not pinned) or a signing client that serializes the envelope in
+another way is refused until this module changes.
 
 ## Engine releases
 
