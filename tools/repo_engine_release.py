@@ -288,7 +288,7 @@ def admit_pins(root, run, state, active):
         if queue == LAND_QUEUE:
             pr.update(land_fields(root, run, state, url))
         if pr["state"] != "OPEN":
-            raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr)}")
+            raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr, url.rsplit('/', 1)[1], head)}")
         if queue == LAND_QUEUE:
             status = land_queue_step(root, run, state, pr, active, requested)
             if not requested:

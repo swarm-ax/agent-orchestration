@@ -37,6 +37,11 @@ def comment(body, kind="Bot"):
     return {"body": body, "author": {"__typename": kind}}
 
 
+def failure(number, sha, batch="7"):
+    """The marker the queue's failure summary starts with: pull request, head and batch."""
+    return f"<!-- ao-land-failure: {number}:{sha}:{batch} -->"
+
+
 class FakeQueue:
     """One open PR plus the queue CLI, which writes the head marker first and the label second."""
 
@@ -53,8 +58,8 @@ class FakeQueue:
 
     def eject(self):
         self.labels = []
-        self.comments = {"nodes": [comment("<!-- ao-land-failure: functional-defect -->\nvalidate failed"),
-                                   comment("<!-- ao-land-failure: forged -->", "User")]}
+        self.comments = {"nodes": [comment(failure(42, self.tip()) + "\nvalidate failed"),
+                                   comment(failure(42, self.tip(), "forged"), "User")]}
 
     def __call__(self, argv):
         if CLI in argv:
@@ -146,11 +151,16 @@ class PinLandQueue(unittest.TestCase):
         for _ in range(2):
             with self.assertRaises(repo_land_queue.LandQueueEjected) as raised:
                 self.publish()
-        self.assertIn("ao-land-failure: functional-defect validate failed", str(raised.exception))
+        self.assertIn(f"ao-land-failure: 42:{self.queue.tip()}:7 validate failed", str(raised.exception))
         self.assertIn(f"{CLI} enqueue 42 --head {self.queue.tip()}", str(raised.exception))
         self.assertEqual(len(self.queue.enqueued), 1)
         self.queue.labels = ["land"]
         self.publish_pending()
+
+    def test_failure_of_an_earlier_head_does_not_block_a_new_one(self):
+        self.queue.comments = {"nodes": [comment(failure(42, "b" * 40) + "\nvalidate failed")]}
+        self.publish_pending()
+        self.assertEqual(self.queue.enqueued, [("42", self.queue.tip())])
 
     def test_c4_ejection_while_polling_needs_no_comment(self):
         def drop_label():
@@ -260,9 +270,32 @@ class SelectQueue(unittest.TestCase):
             repo_land_queue.select_queue(self.prepare()[0], repo.sh, "missing", False)
 
 
+    def test_fence_inside_a_container_ends_with_it(self):
+        visible = (
+            "- ~~~sh\n  echo hi\n  ~~~\n\n", "- ```sh\n  echo hi\n  ```\n\n", "1. ```sh\n   echo hi\n   ```\n",
+            "10. ~~~\n    <!--\n    ~~~\n", "* ~~~\n  ```\n  ~~~\n", "> ```sh\n> echo hi\n> ```\n",
+            "> - ~~~sh\n>   echo hi\n>   ~~~\n", "- > ~~~\n  > <!--\n  > ~~~\n", "- a\n\n  ~~~\n  <!--\n  ~~~\n",
+            "- ~~~sh\n  echo hi\n", "- a\n  ```\n", "> ~~~\n", "- a\n  <!-- open\n", "- ~~~\n  ```\n\n  ~~~~\n",
+            "    ```sh\n    echo hi\n    ```\n\n", "-     ```sh\n", "- a\n\n      ~~~\n", "text\n===\n- \n  ```\n",
+        )
+        for text in visible:
+            with self.subTest(text=text):
+                self.assertEqual(self.select(text + LAND), "ao-land-queue")
+
+    def test_land_inside_a_container_or_its_fence_stays_hidden(self):
+        hidden = (
+            f"- ~~~sh\n  {LAND}  ~~~\n", f"> ```sh\n> {LAND}> ```\n", f"> {LAND}", f"- a\n  {LAND}", f"    {LAND}",
+            f"- ~~~sh\n  echo hi\n~~~\n{LAND}", f"> ~~~\n~~~\n{LAND}~~~\n", f"- a\n\n ~~~\n{LAND}",
+            f"- ~~~\n  x\ntext\n  ~~~\n{LAND}", f"-\n\n  ~~~\n{LAND}", f"* * *\n  ~~~\n{LAND}",
+        )
+        for text in hidden:
+            with self.subTest(text=text):
+                self.assertIsNone(self.select(text))
+
+
 class QueueStep(unittest.TestCase):
-    def step(self, root, run):
-        pr = {"state": "OPEN", "labels": {"nodes": []}, "body": None, "comments": {"nodes": []}}
+    def step(self, root, run, **fields):
+        pr = {"state": "OPEN", "labels": {"nodes": []}, "body": None, "comments": {"nodes": []}, **fields}
         state = {"branch": "trunk", "repo": "acme/widgets"}
         with (patch.object(repo_land_queue, "is_ancestor", return_value=False),
               patch.object(repo.repo_release, "fetch_release_base", return_value="b" * 40)):
@@ -270,16 +303,43 @@ class QueueStep(unittest.TestCase):
 
     def test_c5_queue_detail_accepts_missing_comments(self):
         ghost = {"body": None, "author": None}
-        for comments in (None, {"nodes": None}, {"nodes": [None]}, {"nodes": [ghost, comment(None), {}]}):
+        odd = {"body": 1, "author": "ghost"}
+        for comments in (None, {}, {"nodes": None}, {"nodes": [None, 1]}, {"nodes": [ghost, odd, comment(None), {}]}):
             with self.subTest(comments=comments):
-                self.assertEqual(repo_land_queue.queue_detail({"comments": comments}), "")
-        self.assertEqual(repo_land_queue.queue_detail({}), "")
+                self.assertEqual(repo_land_queue.queue_detail({"comments": comments}, 42, SHA), "")
+        self.assertEqual(repo_land_queue.queue_detail({}, 42, SHA), "")
+
+    def test_malformed_labels_or_comments_fail_closed(self):
+        labels = (None, {}, [], {"nodes": None}, {"nodes": 1}, {"nodes": [None]}, {"nodes": [{}]}, {"nodes": [{"name": None}]})
+        cases = [{"labels": value} for value in labels]
+        cases += [{"comments": value} for value in ({"nodes": 1}, [{}], [], "x")]
+        for fields in cases:
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "malformed pull request .*; action:"):
+                self.step(".", lambda command, cwd: self.fail("enqueued"), **fields)
+        for pr in (None, []):
+            for read in (repo_land_queue.labelled_to_land, lambda pr: repo_land_queue.queue_detail(pr, 42, SHA)):
+                with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "malformed pull request"):
+                    read(pr)
+
+    def test_missing_pull_request_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "cannot find pull request"):
+            repo_land_queue.land_fields(".", lambda argv, cwd: answer({"pullRequest": None}), {"repo": "acme/widgets"}, URL)
+
+    def test_only_a_failure_of_this_pull_request_and_head_is_an_ejection(self):
+        for number, sha in ((42, "b" * 40), (41, SHA), (142, SHA), (42, SHA[:7])):
+            with self.subTest(number=number, sha=sha):
+                nodes = [comment(failure(number, sha))]
+                self.assertEqual(self.step(".", lambda command, cwd: (0, ""), comments={"nodes": nodes}),
+                                 "queued in ao-land-queue")
+        nodes = [comment(failure(42, SHA)), comment(failure(42, "b" * 40))]
+        with self.assertRaisesRegex(repo_land_queue.LandQueueEjected, f"ao-land-failure: 42:{SHA}:7"):
+            self.step(".", lambda command, cwd: self.fail("enqueued"), comments={"nodes": nodes})
 
     def test_queue_detail_is_the_latest_bot_failure(self):
-        nodes = [comment("<!-- ao-land-failure: 6 -->"), comment("<!-- ao-land-failure: 7 -->\nvalidate failed"),
-                 comment("<!-- ao-land-other -->\nnoise"), comment("<!-- ao-land-failure: 8 -->", "User"), None]
-        self.assertEqual(repo_land_queue.queue_detail({"comments": {"nodes": nodes}}),
-                         ": ao-land-failure: 7 validate failed")
+        nodes = [comment(failure(42, SHA, "6")), comment(failure(42, SHA, "7") + "\nvalidate failed"),
+                 comment("<!-- ao-land-other -->\nnoise"), comment(failure(42, SHA, "8"), "User"), None]
+        self.assertEqual(repo_land_queue.queue_detail({"comments": {"nodes": nodes}}, 42, SHA),
+                         f": ao-land-failure: 42:{SHA}:7 validate failed")
 
     def test_queue_cli_prefers_the_pinned_engine_node(self):
         root = test_repo.fixture_dir(self)
