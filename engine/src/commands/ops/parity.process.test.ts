@@ -390,7 +390,7 @@ harnesses:
     defers: true,
   }),
   usage("repo checkout", ["--from", "manual", "--repo", "."], { defers: true }),
-  usage("map-from", ["--from", "claude", "--map-from", "t3", "x"], { defers: true }),
+  usage("map-from", ["--from", "claude", "--map-from", "t3", "x"]),
   usage("idempotency key", ["--from", "manual", "--idempotency-key", "k"], { defers: true }),
   usage("blank ledger", ["--from", "manual", "--ledger", " "], { defers: true }),
   usage("bad role", ["--from", "manual", "--role", "boss"], { defers: true }),
