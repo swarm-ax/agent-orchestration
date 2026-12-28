@@ -16,7 +16,7 @@ import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { get, openRetro, parseRows, readLedger, type Row } from "./ledger.ts";
 
-const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
+export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
 const UNSAFE_REF = pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`);

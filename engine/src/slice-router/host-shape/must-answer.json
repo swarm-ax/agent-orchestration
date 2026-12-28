@@ -1163,7 +1163,7 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard", "--dispatch", "12"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

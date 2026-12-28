@@ -9,6 +9,8 @@ export type RetroEnv = {
   assetsPath: string;
   /** Process environment; variables that steer git, caches or the engine make every command defer. */
   env?: Readonly<Record<string, string | undefined>>;
+  /** `metadata.version` of the installed SKILL.md; a row cannot be written without it. */
+  skillVersion?: string | undefined;
 };
 
 export type RetroCommandResult = CommandResult;

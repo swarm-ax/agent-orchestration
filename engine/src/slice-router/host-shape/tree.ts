@@ -136,11 +136,25 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
   );
 }
 
+const RESERVATION = pythonRegex(
+  String.raw`("ts":"([^"]+)","event":"dispatch[^}]*?"expires_at":")([^"]+)`,
+  "g",
+);
+
+/** A retro reservation's expiry, masked only when it is exactly two hours after a time of the run. */
+const scrubExpiry = (text: string, { start, end }: Ran): string =>
+  text.replaceAll(RESERVATION, (whole: string, head: string, ts: string, expires: string) => {
+    const made = Date.parse(ts);
+    const own = made >= start && made <= end;
+    return own && Date.parse(expires) - made === 7_200_000 ? `${head}<ts+2h>` : whole;
+  });
+
 /**
  * Masks the values a run made itself: an id its input does not hold, and a time that is also inside
  * the run (whole seconds). A row whose command derives a later time pins `--now`.
  */
-function scrub(text: string, { start, end, input }: Ran): string {
+function scrub(text: string, ran: Ran): string {
+  const { start, end, input } = ran;
   const own = (value: string): boolean => {
     const then = Date.parse(value);
     return then >= start && then <= end;
@@ -150,7 +164,7 @@ function scrub(text: string, { start, end, input }: Ran): string {
       done.replaceAll(pythonRegex(source, "g"), (value: string) =>
         input.includes(value) || (kind === "time" && !own(value)) ? value : `<${kind}>`,
       ),
-    text,
+    scrubExpiry(text, ran),
   );
 }
 
