@@ -22,6 +22,7 @@ import { landCheckCmd } from "./entry-p9b.ts";
 import { defaultClosing } from "./entry-p9b1.ts";
 import {
   appendRow,
+  git,
   cleanRow,
   makeAdapter,
   makeRepoFixture,
@@ -154,20 +155,22 @@ void test("differential: receipt and one-call merges with global provider aliase
     assert.equal(tsRec.decision, pyRec.decision);
     assert.equal(tsRec.head, pyRec.head);
 
+    const offline = { ...fx.env, AO_NO_DAEMON: "1" };
     const pyM = runPy(
       [...base, "--receipt", pyR, "--operation", "merge", "--ledger", pyL],
       fx.repo,
-      fx.env,
+      offline,
     );
     const tsM = landCheckCmd([...base, "--receipt", tsR, "--operation", "merge", "--ledger", tsL], {
       cwd: fx.repo,
-      env: fx.env,
+      env: offline,
     });
     assert.equal(tsM.status, "handled");
     assert.equal(tsM.exitCode, pyM.exitCode);
     assert.equal(tsM.stdout, pyM.stdout);
     assert.equal(tsM.stderr, pyM.stderr);
-    verifyStore(tsL + ".lineage.db", fx.head);
+    assert.equal(existsSync(pyL + ".lineage.db"), false);
+    assert.equal(existsSync(tsL + ".lineage.db"), false);
     const lock = new DatabaseSync(tsL + ".reviews.lock.sqlite", { readOnly: true });
     try {
       assert.deepEqual(
@@ -207,6 +210,7 @@ void test("differential: receipt and one-call merges with global provider aliase
     );
     assert.equal(again.status, "handled");
     assert.equal(unlocked, true);
+    verifyStore(tsL + ".lineage.db", fx.head);
 
     const [pyO, tsO] = [join(fx.dir, "state/py-o.jsonl"), join(fx.dir, "state/ts-o.jsonl")];
     appendRow(pyO, row);
@@ -482,3 +486,76 @@ void test("landing's read-only scan still defers on noncanonical counts and inte
     });
   }
 });
+
+for (const form of ["01", "04", "07", "text-only"]) {
+  void test("daemon-free receipt consumption matches Python for live form " + form, (t) => {
+    const delta = form === "text-only";
+    const policy = delta ? '- Review-options: {"text_only_paths":["README.md"]}\n' : "";
+    const fx = makeRepoFixture(
+      "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n" + policy,
+    );
+    t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+    if (delta) {
+      writeFileSync(join(fx.repo, "README.md"), "updated\n");
+      git(fx.repo, ["commit", "-qam", "docs"]);
+    }
+    const head = git(fx.repo, ["rev-parse", "HEAD"]);
+    const target = "github.com/org/demo#17";
+    const range = JSON.stringify({
+      repo: "github.com/org/demo",
+      target,
+      base: fx.base,
+      base_ref: "main",
+      head,
+      draft: false,
+      merge_queue: false,
+    });
+    const adapter = makeAdapter(
+      join(fx.dir, "merge"),
+      `op = req["operation"]\nif op == "read": print(${JSON.stringify(range)})\nelif op == "status": print('{"status":"not admitted"}')\nelif op == "merge": print('{"status":"merged","sha":"${head}"}')\nelse: sys.exit(2)`,
+    );
+    const env = { ...fx.env, AO_NO_DAEMON: "1", AO_OFFLINE: "1", AO_LEDGER_CACHE: "0" };
+    const ledger = join(fx.dir, "state/ledger.jsonl");
+    const args = [
+      "--adapter",
+      adapter,
+      "--ref",
+      target,
+      "--repo-name",
+      "demo",
+      "--risk",
+      "low",
+      "--target",
+      target,
+      "--assets",
+      fx.assets,
+      "--ledger",
+      ledger,
+      ...(form === "07" ? [] : ["--repo", fx.repo]),
+      ...(form === "04" ? [] : ["--base", fx.base, "--head", head]),
+    ];
+    appendRow(ledger, cleanRow(target, fx.base, fx.head, "rev-17"));
+    for (const providers of delta
+      ? [""]
+      : ["providers: [{id: pool, aliases: [shortcut]}]", "providers: [{id: pool}]", ""]) {
+      writeFileSync(
+        fx.assets,
+        "preferences:\n  review:\n    cross_family_high_risk: false\n" + providers + "\n",
+      );
+      const receipt = join(fx.dir, "receipt");
+      rmSync(receipt, { force: true });
+      const written = runPy([...args, "--write-receipt", receipt], fx.repo, env);
+      assert.equal(written.exitCode, 0, JSON.stringify(written));
+      const seed = readFileSync(receipt);
+      const consume = [...args, "--operation", "merge", "--receipt", receipt];
+      const py = runPy(consume, fx.repo, env);
+      assert.equal(py.exitCode, 0, JSON.stringify(py));
+      const databases = () =>
+        readdirSync(join(fx.dir, "state")).filter((name) => name.includes("lineage.db"));
+      assert.deepEqual(databases(), []);
+      writeFileSync(receipt, seed);
+      assert.deepEqual(landCheckCmd(consume, { cwd: fx.repo, env }), { status: "handled", ...py });
+      assert.deepEqual(databases(), []);
+    }
+  });
+}

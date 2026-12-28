@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
+import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
@@ -179,8 +180,14 @@ function checkCase(world: World, rows: Row[], label: string): { deferred: boolea
   const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
   writeFileSync(world.ledger, before);
   const files = readdirSync(world.dir);
-  const actual = landCheckCmd(world.args, { cwd: world.repo, env: world.env });
+  let replayed = false;
+  const exec: Exec = (request) => {
+    if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-") === true) replayed = true;
+    return spawnUtf8Exec(request);
+  };
+  const actual = landCheckCmd(world.args, { exec, cwd: world.repo, env: world.env });
   if (actual.status === "defer") {
+    assert.equal(replayed, false, actual.reason);
     assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"], label);
     assert.ok(actual.reason.length > 0, label);
     assert.deepEqual(readdirSync(world.dir), files, label + " wrote files on defer");
