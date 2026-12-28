@@ -1,6 +1,7 @@
 // #617 RR-1: a same-ref row of another project that Python's admission provably leaves out. Python
 // judges projects by identity projection, and commits shared with the checkout make it hold; only a
 // bare local label with no such evidence is admitted here. Every other shape stays Python's.
+import { pythonRegex } from "../../parity/regex.ts";
 import { aliasRepo, repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
 
 interface Fields {
@@ -14,6 +15,8 @@ const KEYS = (
   "event repo ref ref_identity run_id role provider model effort result complexity risk ts " +
   "skill_version host_id idempotency_key"
 ).split(" ");
+
+const FORGE_LIKE = pythonRegex(String.raw`[#/]|\A(?:pr[-_ ]*)?\d+\Z`, "i");
 
 const isFields = (value: unknown): value is Fields => value instanceof Map;
 
@@ -36,7 +39,7 @@ export function isolatedProject(row: Fields, label: string): string | undefined 
   const repo = row.get("repo");
   if (typeof repo !== "string" || !validRepoName(repo)) return undefined;
   // A numbered or qualified label can name a forge item, which Python compares across projects.
-  if (/[#/]|^(?:pr[-_ ]*)?\d+$/i.test(label) || row.get("ref") !== label) return undefined;
+  if (FORGE_LIKE.test(label) || row.get("ref") !== label) return undefined;
   const event = row.get("event");
   if (typeof event !== "string" || !EVENTS.includes(event)) return undefined;
   for (const key of row.keys())
@@ -49,4 +52,28 @@ export function disjointFrom(other: string | undefined, repo: string, aliases: A
   if (other === undefined) return false;
   const name = (value: string) => repoKey(aliasRepo(value, aliases) ?? value).toLowerCase();
   return name(other) !== name(repo);
+}
+
+/** The projects with a row under the requested label, and whether all but `repo`'s can be left out. */
+export interface SameRefProjects {
+  readonly add: (row: Fields, project: string | null) => void;
+  readonly onlyDisjoint: (repo: string) => boolean;
+}
+
+export function sameRefProjects(label: string, aliases: Aliases): SameRefProjects {
+  const projects = new Set<string | null>();
+  // Projects with a row something besides its label could tie to the requested one.
+  const tied = new Set<string | null>();
+  return {
+    add(row: Fields, project: string | null): void {
+      projects.add(project);
+      if (isolatedProject(row, label) === undefined) tied.add(project);
+    },
+    onlyDisjoint(repo: string): boolean {
+      for (const other of projects)
+        if (other !== repo && (tied.has(other) || !disjointFrom(other ?? undefined, repo, aliases)))
+          return false;
+      return true;
+    },
+  };
 }

@@ -214,9 +214,7 @@ function shadowCandidate(ref: RoundRef, label: string, id: ReturnType<ad.PyObjec
 function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, aliases: ad.Aliases) {
   const plans = planIndex(aliases);
   const request = w.discoverRowKeys({}, ref.raw);
-  const projects = new Set<string | null>();
-  // Projects with a row something besides its label could tie to the requested one.
-  const tied = new Set<string | null>();
+  const projects = io.sameRefProjects(ref.raw, aliases);
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
     if (parentPointers.some((key) => row.has(key))) unported();
@@ -238,9 +236,7 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
       return h.defer("mixed review ref spellings");
     }
     if (linked.some((key) => row.has(key))) unported();
-    const project = ledgerProject(row.get("repo"), aliases);
-    projects.add(project);
-    if (io.isolatedProject(row, ref.raw) === undefined) tied.add(project);
+    projects.add(row, ledgerProject(row.get("repo"), aliases));
     if (ad.pyTruthy(row.get("cap_cycle")) || ad.pyTruthy(row.get("adjudication_ids"))) unported();
     if (
       row.get("decision") === "final-review" &&
@@ -263,12 +259,7 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
   if (plans.bases.size > 0 && (!ref.forge || overlaps)) unported();
   const admissionHold = (repo: string) => {
-    for (const other of projects)
-      if (
-        other !== repo &&
-        (tied.has(other) || !io.disjointFrom(other ?? undefined, repo, aliases))
-      )
-        h.defer("cross-project ref requires Python admission");
+    if (!projects.onlyDisjoint(repo)) h.defer("cross-project ref requires Python admission");
     return hold;
   };
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;

@@ -95,11 +95,11 @@ for (const [name, rows] of Object.entries(disjoint)) {
         cwd: repo.cwd,
         env: box.env,
       });
-      assert.equal(result.status, "handled", JSON.stringify(result));
-      assert.ok(result.status === "handled");
+      assert.ok(result.status === "handled", JSON.stringify(result));
       assert.equal(result.exitCode, python.rc);
       // The cap refusal names the ledger it read, and each side has its own.
-      const own = (text: string) => text.replaceAll(/(py|ts)\.jsonl/g, "ledger.jsonl");
+      const own = (text: string) =>
+        text.replaceAll("py.jsonl", "ledger.jsonl").replaceAll("ts.jsonl", "ledger.jsonl");
       assert.equal(own(result.stdout), own(python.stdout));
       // Cross-PR lineage is the engine's own note; the fixture turns it off.
       const note = "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
@@ -150,5 +150,7 @@ void test("ports without a prior admission apply the same cross-project rule", (
     return ports.admissionHold("widget", box.tsLedger);
   };
   assert.equal(hold(foreign), undefined);
-  assert.throws(() => hold({ ...foreign, head }), /cross-project ref requires Python admission/);
+  assert.throws(() => hold({ ...foreign, head }), {
+    message: "cross-project ref requires Python admission",
+  });
 });
