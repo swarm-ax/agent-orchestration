@@ -218,9 +218,10 @@ function sleeper(name: string, exitAfter: boolean): string {
   writeFileSync(
     script,
     `import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const helper = spawn("sleep", ["60"], { stdio: ["ignore", "inherit", "ignore"] });
-writeFileSync(${JSON.stringify(ready)}, process.cwd() + " " + process.pid + " " + helper.pid);
+writeFileSync(${JSON.stringify(ready + ".tmp")}, process.cwd() + " " + process.pid + " " + helper.pid);
+renameSync(${JSON.stringify(ready + ".tmp")}, ${JSON.stringify(ready)});
 if (${String(exitAfter)}) process.exit(0);
 setInterval(() => undefined, 1000);
 `,
@@ -306,9 +307,10 @@ await test("a helper in another session that holds stdout does not keep the adap
   writeFileSync(
     script,
     `import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const helper = spawn("sleep", ["60"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
-writeFileSync(${JSON.stringify(ready)}, String(helper.pid));
+writeFileSync(${JSON.stringify(ready + ".tmp")}, String(helper.pid));
+renameSync(${JSON.stringify(ready + ".tmp")}, ${JSON.stringify(ready)});
 helper.unref();
 process.exit(0);
 `,
