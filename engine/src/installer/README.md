@@ -112,9 +112,11 @@ Only a full checkout has the resolver; an installed skill can use a record but n
 `sigstore.ts` verifies a bundle offline and refuses it, with one text per check, unless in this order:
 
 1. The certificate is one strict DER value: definite, minimal lengths down to its list of extensions,
-   no trailing bytes and no repeated extension. The value of an extension it does not read is ignored.
-2. The pinned intermediate signed it, and the pinned root signed the intermediate.
-3. It is for code signing, and names `engine-publish.yml` on `main` and the GitHub Actions issuer.
+   no trailing bytes and no repeated extension. The value of an extension it does not read is ignored,
+   but only key usage, alternative name, basic constraints and extended key usage may be critical.
+2. The pinned intermediate signed it, and the pinned root signed the intermediate. All three
+   certificates are signed with `ecdsa-with-SHA384` and follow the rule on critical extensions.
+3. It holds a P-256 key for digital signature and code signing, is not a CA, and names `engine-publish.yml` on `main` and the GitHub Actions issuer.
 4. It signed the envelope, which has exactly one signature.
 5. The bundle has exactly one `tlogEntries` entry, from the pinned Rekor log, and its body holds the
    hashes of this payload and envelope, this signature and this certificate.

@@ -9,7 +9,13 @@ const OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 const CODE_SIGNING = "1.3.6.1.5.5.7.3.3";
 /** `1.3.6.1.4.1.57264.1`, the parent of the Fulcio extensions, in DER. */
 const FULCIO = "2b0601040183bf3001";
-const BAD_DER = "The signing certificate is not strict DER";
+/** `ecdsa-with-SHA384` without parameters, in DER. */
+const ECDSA_SHA384 = "06082a8648ce3d040303";
+const KEY_USAGE = "551d0f";
+const BASIC_CONSTRAINTS = "551d13";
+/** Critical extensions checked here or by OpenSSL: key usage, alternative name, CA and extended usage. */
+const UNDERSTOOD = new Set([KEY_USAGE, "551d11", BASIC_CONSTRAINTS, "551d25"]);
+const BAD_DER = "A certificate is not strict DER";
 
 export function at(value: unknown, ...path: (string | number)[]): unknown {
   let found = value;
@@ -76,28 +82,51 @@ function onlyValue(bytes: Buffer, tag: number): Buffer {
   return value.body;
 }
 
-/** The extension values of a certificate by the hex of their OID. */
-function extensionsOf(certificate: Buffer): ReadonlyMap<string, Buffer> {
-  const [tbs] = derValues(onlyValue(certificate, 0x30));
-  const wrapper = derValues(tbs?.body ?? Buffer.alloc(0)).find(({ tag }) => tag === 0xa3);
-  need(wrapper !== undefined, "The signing certificate has no extensions");
+/**
+ * The extension values of a certificate by the hex of their OID. The certificate must be signed with
+ * the pinned algorithm, and must not mark an extension critical that nothing here understands.
+ */
+function extensionsOf(certificate: Buffer, name: string): ReadonlyMap<string, Buffer> {
+  const [tbs, algorithm] = derValues(onlyValue(certificate, 0x30));
+  const parts = derValues(tbs?.body ?? Buffer.alloc(0));
+  const wrapper = parts.find(({ tag }) => tag === 0xa3);
+  need(wrapper !== undefined, `${name} has no extensions`);
+  // The version and the serial number come before the inner copy of the algorithm.
+  const named = [algorithm, parts[2]].map((part) => part?.body.toString("hex"));
+  need(
+    named.every((algorithmId) => algorithmId === ECDSA_SHA384),
+    `${name} is not signed with ecdsa-with-SHA384`,
+  );
   const found = new Map<string, Buffer>();
-  for (const { body } of derValues(onlyValue(wrapper.body, 0x30))) {
+  for (const { tag, body } of derValues(onlyValue(wrapper.body, 0x30))) {
     const fields = derValues(body);
-    const oid = fields[0]?.body.toString("hex") ?? "";
-    need(!found.has(oid), "The signing certificate repeats an extension");
-    found.set(oid, fields.at(-1)?.body ?? Buffer.alloc(0));
+    const [id, value] = [fields[0], fields.at(-1)];
+    need(tag === 0x30 && id?.tag === 0x06 && value?.tag === 0x04 && fields.length <= 3, BAD_DER);
+    const oid = id.body.toString("hex");
+    need(!found.has(oid), `${name} repeats an extension`);
+    found.set(oid, value.body);
+    if (fields.length < 3) continue;
+    // DER omits the default FALSE and writes TRUE as ff.
+    const [, critical] = fields;
+    need(
+      critical?.tag === 0x01 && critical.body.toString("hex") === "ff",
+      `${name} has an invalid critical flag`,
+    );
+    need(UNDERSTOOD.has(oid), `${name} has an unknown critical extension`);
   }
   return found;
 }
 
 /** The certificates from the leaf up to the pinned root, once each is signed by the next. */
 function certificateChain(raw: Buffer, trust: Trust): [X509Certificate, ...X509Certificate[]] {
-  const [root, intermediate, leaf] = [
-    new X509Certificate(Buffer.from(trust.root, "base64")),
-    new X509Certificate(Buffer.from(trust.intermediate, "base64")),
-    new X509Certificate(raw),
-  ];
+  const pinned = (text: string, name: string) => {
+    const bytes = Buffer.from(text, "base64");
+    extensionsOf(bytes, name);
+    return new X509Certificate(bytes);
+  };
+  const root = pinned(trust.root, "The pinned root");
+  const intermediate = pinned(trust.intermediate, "The pinned intermediate");
+  const leaf = new X509Certificate(raw);
   const issued = (child: X509Certificate, by: X509Certificate) =>
     by.ca && child.checkIssued(by) && child.verify(by.publicKey);
   need(issued(intermediate, root), "The Fulcio intermediate is not signed by the pinned root");
@@ -117,9 +146,20 @@ function checkSigner(
     const value = extensions.get(FULCIO + number.toString(16).padStart(2, "0"));
     return value === undefined ? "" : onlyValue(value, 0x0c).toString("utf8");
   };
+  // Fulcio gives a leaf no basic constraints. `leaf.ca` is false for a CA without keyCertSign.
   need(
-    !leaf.ca && list(leaf.keyUsage).includes(CODE_SIGNING),
+    !extensions.has(BASIC_CONSTRAINTS) && list(leaf.keyUsage).includes(CODE_SIGNING),
     "The signing certificate is not for code signing",
+  );
+  // A BIT STRING: the count of unused bits, then the bits. The first one is digitalSignature.
+  const usage = extensions.get(KEY_USAGE);
+  need(
+    usage !== undefined && ((onlyValue(usage, 0x03)[1] ?? 0) & 0x80) !== 0,
+    "The key usage of the signing certificate is not digital signature",
+  );
+  need(
+    leaf.publicKey.asymmetricKeyDetails?.namedCurve === "prime256v1",
+    "The key of the signing certificate is not P-256",
   );
   need(leaf.subjectAltName === `URI:${signer}`, "The certificate names another workflow");
   // Field 8 is the token issuer. Field 18 is the workflow that started the run: a workflow that
@@ -190,6 +230,7 @@ function merkleRoot(leaf: Buffer, index: number, size: number, path: readonly Bu
   let [hash, position, last] = [leaf, index, size - 1];
   for (const sibling of path) {
     need(last > 0, "The inclusion proof is too long");
+    need(sibling.length === 32, "An inclusion proof hash is not 32 bytes");
     if (position % 2 === 1 || position === last) {
       hash = node(sibling, hash);
       // The last node of a level without a sibling moves up unchanged.
@@ -206,9 +247,9 @@ function checkpointTree(note: unknown, key: KeyObject, logId: Buffer): string {
   const [text = "", signatures = ""] = typeof note === "string" ? note.split("\n\n") : [];
   const prefix = `— ${LOG_NAME} `;
   const signed = signatures.split("\n").some((line) => {
-    const signature = Buffer.from(line.slice(prefix.length), "base64");
+    if (!line.startsWith(prefix)) return false;
+    const signature = base64(line.slice(prefix.length), "The checkpoint signature");
     return (
-      line.startsWith(prefix) &&
       signature.subarray(0, 4).equals(logId.subarray(0, 4)) &&
       verify("sha256", Buffer.from(`${text}\n`), key, signature.subarray(4))
     );
@@ -269,7 +310,7 @@ function loggedAt(entry: unknown, envelope: Envelope, leaf: X509Certificate, tru
 export function verifyBundle(bundle: unknown, trust: Trust): Buffer {
   const material = at(bundle, "verificationMaterial");
   const raw = base64(at(material, "certificate", "rawBytes"), "The signing certificate");
-  const extensions = extensionsOf(raw);
+  const extensions = extensionsOf(raw, "The signing certificate");
   const [leaf, ...issuers] = certificateChain(raw, trust);
   checkSigner(leaf, extensions, trust.signer);
   const envelope = checkEnvelope(at(bundle, "dsseEnvelope"), leaf.publicKey);

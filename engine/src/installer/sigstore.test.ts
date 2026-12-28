@@ -7,10 +7,13 @@ import { pythonRegex } from "../parity/regex.ts";
 import { signedStatement } from "./fingerprint.ts";
 import { TRUST, type Trust } from "./sigstore-anchors.ts";
 import {
+  CA,
   certificate,
   CODE_SIGNING,
+  CRITICAL,
   der,
   digest,
+  extension,
   fakeSigstore,
   fulcio,
   hex,
@@ -51,7 +54,7 @@ const WRONG_PROOF = "The inclusion proof does not lead to the signed root";
 const WRONG_TREE = "The checkpoint is for another tree than the inclusion proof";
 const WRONG_CHECKPOINT = "The checkpoint is not signed by the pinned Rekor key";
 const WRONG_PROMISE = "The signed entry timestamp is not from the pinned Rekor key";
-const BAD_DER = "The signing certificate is not strict DER";
+const BAD_DER = "A certificate is not strict DER";
 const MALFORMED = "The bundle is malformed";
 
 await test("the trust anchors are the Sigstore public-good root, intermediate and log key", () => {
@@ -139,6 +142,89 @@ await test("the certificate must name the publisher and be for code signing", ()
   refused(attest({ usage: [] }), purpose, "no extended key usage");
   const ca = der(0x30, hex("0603551d13"), hex("0101ff"), der(0x04, hex("30030101ff")));
   refused(attest({ extra: [ca] }), purpose, "a CA certificate");
+  const signer = [extension("551d0f", hex("03020284"), CRITICAL)];
+  refused(attest({ keyUsage: signer, extra: [ca] }), purpose, "a CA that may sign certificates");
+});
+
+/** The anchors with one pinned certificate issued again by the fake root. */
+function pinning(
+  anchor: "root" | "intermediate",
+  change: Partial<Parameters<typeof certificate>[0]>,
+) {
+  const issued = { subject: anchor, issuer: "root", by: fake.keys.root, extensions: CA };
+  const pinned = certificate({ ...issued, key: fake.keys[anchor], ...change });
+  return { ...trust, [anchor]: pinned.toString("base64") };
+}
+
+await test("no certificate may hold a critical extension that is not understood", () => {
+  const unknown = "has an unknown critical extension";
+  const flag = "has an invalid critical flag";
+  const value = hex("0500");
+  const odd = extension("551d7f01", value, CRITICAL);
+  refused(attest({ extra: [odd] }), `The signing certificate ${unknown}`);
+  for (const anchor of ["root", "intermediate"] as const) {
+    assert.deepEqual(signedStatement(attest(), pinning(anchor, {})), STATEMENT, anchor);
+    const by = pinning(anchor, { extensions: [...CA, odd] });
+    refused(attest(), `The pinned ${anchor} ${unknown}`, anchor, by);
+  }
+  for (const wrong of ["010101", "010100", "0102ffff", "0100", "0201ff"])
+    for (const oid of ["551d7f01", "551d0f"]) {
+      const extensions = [extension(oid, value, wrong)];
+      refused(
+        attest({ keyUsage: [], extra: extensions }),
+        `The signing certificate ${flag}`,
+        wrong,
+      );
+    }
+  const shapes: [string, Buffer][] = [
+    ["a fourth field", der(0x30, hex("0603551d7f"), hex("0101ff"), hex("0400"), hex("0400"))],
+    ["no value", der(0x30, hex("0603551d7f"))],
+    ["a value of another type", der(0x30, hex("0603551d7f"), hex("0500"))],
+    ["an OID of another type", der(0x30, hex("0403551d7f"), hex("0400"))],
+    ["another tag", der(0x31, hex("0603551d7f"), hex("0400"))],
+  ];
+  for (const [why, shape] of shapes) refused(attest({ extra: [shape] }), BAD_DER, why);
+  assert.deepEqual(
+    signedStatement(attest({ extra: [extension("551d7f01", value)] }), trust),
+    STATEMENT,
+  );
+  const usage = [extension("551d25", hex("300a06082b06010505070303"), CRITICAL)];
+  assert.deepEqual(signedStatement(attest({ usage }), trust), STATEMENT);
+});
+
+await test("the key usage of the leaf must hold digitalSignature", () => {
+  const usage = "The key usage of the signing certificate is not digital signature";
+  const cases: [string, Buffer[]][] = [
+    ["absent", []],
+    ["keyEncipherment only", [extension("551d0f", hex("03020520"), CRITICAL)]],
+    ["keyCertSign only", [extension("551d0f", hex("03020204"), CRITICAL)]],
+  ];
+  for (const [why, keyUsage] of cases) refused(attest({ keyUsage }), usage, why);
+  const none = [extension("551d0f", hex("030100"), CRITICAL)];
+  refused(attest({ keyUsage: none }), WRONG_LEAF, "OpenSSL refuses a key usage without bits");
+  const several = [extension("551d0f", hex("030205a0"), CRITICAL)];
+  assert.deepEqual(signedStatement(attest({ keyUsage: several }), trust), STATEMENT);
+});
+
+await test("the certificates must use the algorithms of Fulcio", () => {
+  const problem = "is not signed with ecdsa-with-SHA384";
+  const sha1 = "06072a8648ce3d0401";
+  const sha256 = "06082a8648ce3d040302";
+  const cases = [
+    { hash: "sha1", inner: sha1, outer: sha1 },
+    { hash: "sha256", inner: sha256, outer: sha256 },
+    { hash: "sha384", inner: sha256 },
+    { hash: "sha384", outer: sha256 },
+    { hash: "sha384", inner: "06082a8648ce3d0403030500", outer: "06082a8648ce3d0403030500" },
+  ];
+  for (const signed of cases) {
+    const why = JSON.stringify(signed);
+    refused(attest({ signed }), `The signing certificate ${problem}`, why);
+    const by = pinning("intermediate", { signed });
+    refused(attest(), `The pinned intermediate ${problem}`, why, by);
+  }
+  for (const curve of ["P-384", "secp256k1"])
+    refused(attest({ key: keys(curve) }), "The key of the signing certificate is not P-256", curve);
 });
 
 await test("the integrated time must be inside the validity, both ends included", () => {
@@ -204,6 +290,10 @@ await test("the inclusion proof must lead from the entry to the signed root", ()
     changed((_, { inclusionProof }) => inclusionProof.hashes.push(sibling)),
     "The inclusion proof is too long",
   );
+  refused(
+    changed((_, { inclusionProof }) => (inclusionProof.hashes[0] = "AAAA")),
+    "An inclusion proof hash is not 32 bytes",
+  );
   for (const index of ["-1", "1.5", "04", "", "9007199254740993"])
     refused(
       changed((_, { inclusionProof }) => (inclusionProof.logIndex = index)),
@@ -258,6 +348,10 @@ await test("the pinned key must sign a checkpoint of the tree of the proof", () 
     changed((_, entry) => Reflect.deleteProperty(entry.inclusionProof, "checkpoint")),
     WRONG_CHECKPOINT,
     "no checkpoint",
+  );
+  refused(
+    note((text) => `${text.trimEnd()}=\n`),
+    "The checkpoint signature is not base64",
   );
   // Other witnesses may sign the note too.
   const witnessed = note((text) => text.replace("\n\n", "\n\n— witness.test AAAAAAAA\n"));

@@ -19,8 +19,12 @@ export function der(tag: number, ...parts: Uint8Array[]): Buffer {
   return Buffer.concat([Buffer.from([tag, ...size]), body]);
 }
 
-const ALGORITHM = der(0x30, hex("06082a8648ce3d040303"));
-const CA = [
+const ECDSA_SHA384 = "06082a8648ce3d040303";
+export const extension = (oid: string, value: Buffer, flag = ""): Buffer =>
+  der(0x30, der(0x06, hex(oid)), hex(flag), der(0x04, value));
+export const CRITICAL = "0101ff";
+export const KEY_USAGE: Buffer = extension("551d0f", hex("03020780"), CRITICAL);
+export const CA: readonly Buffer[] = [
   der(0x30, hex("0603551d13"), hex("0101ff"), der(0x04, hex("30030101ff"))),
   der(0x30, hex("0603551d0f"), hex("0101ff"), der(0x04, hex("03020106"))),
 ];
@@ -44,7 +48,10 @@ type Issued = {
   extensions: readonly Buffer[];
   from?: string;
   to?: string;
+  signed?: Signed;
 };
+/** The hash of the signature and the DER of the inner and outer algorithm. */
+type Signed = { hash: string; inner?: string; outer?: string };
 
 export function certificate(issued: Issued): Buffer {
   const {
@@ -55,20 +62,21 @@ export function certificate(issued: Issued): Buffer {
     extensions,
     from = "220101000000Z",
     to = "311005000000Z",
+    signed: { hash, inner = ECDSA_SHA384, outer = ECDSA_SHA384 } = { hash: "sha384" },
   } = issued;
   const time = (text: string) => der(0x17, Buffer.from(text));
   const body = der(
     0x30,
     hex("a003020102020101"),
-    ALGORITHM,
+    der(0x30, hex(inner)),
     name(issuer),
     der(0x30, time(from), time(to)),
     name(subject),
     key.publicKey.export({ type: "spki", format: "der" }),
     der(0xa3, der(0x30, ...extensions)),
   );
-  const signature = der(0x03, Buffer.from([0]), sign("sha384", body, by.privateKey));
-  return der(0x30, body, ALGORITHM, signature);
+  const signature = der(0x03, Buffer.from([0]), sign(hash, body, by.privateKey));
+  return der(0x30, body, der(0x30, hex(outer)), signature);
 }
 
 /** The hash of a Merkle tree and the audit path of a leaf, by the recursive RFC 6962 definition. */
@@ -98,6 +106,11 @@ export type Certified = {
   startedDer?: Buffer;
   /** Replaces the extended key usage. */
   usage?: readonly Buffer[];
+  /** Replaces the key usage. */
+  keyUsage?: readonly Buffer[];
+  /** Replaces the P-256 key of the leaf. */
+  key?: Key;
+  signed?: Signed;
   extra?: readonly Buffer[];
 };
 export type Logged = {
@@ -191,12 +204,14 @@ export function fakeSigstore(caValidity: { from?: string; to?: string } = {}): F
     const alternative = der(0x30, der(0x86, Buffer.from(san)));
     return certificate({
       subject: "leaf",
-      key: leafKey,
+      key: certified.key ?? leafKey,
       issuer: "intermediate",
       by,
       from: "261228000000Z",
       to: "261228001000Z",
+      ...(certified.signed && { signed: certified.signed }),
       extensions: [
+        ...(certified.keyUsage ?? [KEY_USAGE]),
         ...(certified.usage ?? [CODE_SIGNING]),
         der(0x30, hex("0603551d11"), hex("0101ff"), der(0x04, alternative)),
         fulcio(8, oidc),
@@ -277,7 +292,11 @@ export function fakeSigstore(caValidity: { from?: string; to?: string } = {}): F
   ): Bundle {
     const payload = Buffer.from(JSON.stringify(statement));
     const header = Buffer.from(`DSSEv1 ${PAYLOAD_TYPE.length} ${PAYLOAD_TYPE} ${payload.length} `);
-    const signature = sign("sha256", Buffer.concat([header, payload]), leafKey.privateKey);
+    const signature = sign(
+      "sha256",
+      Buffer.concat([header, payload]),
+      (certified.key ?? leafKey).privateKey,
+    );
     const dsseEnvelope: Envelope = {
       payload: payload.toString("base64"),
       payloadType: PAYLOAD_TYPE,
