@@ -17,10 +17,11 @@ const MODEL_EVENTS = [
   "effort-promotion",
 ];
 const EVENTS = ["friction", "failure", "complete", "select", ...MODEL_EVENTS];
+const RECONCILE_EVENTS = [...EVENTS, "filing", "retro-upstream"];
 const FAILED = new Set<unknown>(["failed", "quota", "stall", "rework"]);
 /** A line that holds none of these cannot add a line to the report. */
 const MAYBE = pythonRegex(
-  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|\\`,
+  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|\\`,
 );
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
@@ -72,11 +73,24 @@ function futureBacklog(row: Row, now: number): boolean {
   return stamp !== undefined && stamp > now;
 }
 
-function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void {
-  const { event } = row;
-  const failure = row.failure_class;
+const attributable = (row: Row): boolean =>
+  ["signature", "issue", "group", "cause"].some((k) => Boolean(row[k])) ||
+  (typeof row.ref === "string" && (row.ref.includes("#") || row.ref.includes("/issues/")));
+
+function inspect(
+  row: Row,
+  sightings: Map<string, Sighting>,
+  now: number,
+  reconcile: boolean,
+): void {
+  const { event, failure_class: failure } = row;
   if (futureBacklog(row, now)) return;
-  if (event === "friction" || event === "failure") deferNow("backlog ranking needs Python");
+  if (
+    event === "failure" ||
+    (event === "friction" && (!reconcile || attributable(row))) ||
+    (reconcile && (event === "filing" || event === "retro-upstream"))
+  )
+    deferNow("backlog ranking needs Python");
   if (
     event === "complete" &&
     (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""))
@@ -90,14 +104,14 @@ function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void 
   if (event === "select") sight(sightings, row, now);
 }
 
-export function quietLedger(assets: YamlMap, path: string, now: number): void {
+export function quietLedger(assets: YamlMap, path: string, now: number, reconcile = false): void {
   checkStorage(assets);
   if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
   const sightings = new Map<string, Sighting>();
-  for (const { text } of ledgerLines(path, { events: EVENTS })) {
+  for (const { text } of ledgerLines(path, { events: reconcile ? RECONCILE_EVENTS : EVENTS })) {
     if (!MAYBE.test(text)) continue;
     const row = parsed(text);
-    if (row !== undefined) inspect(row, sightings, now);
+    if (row !== undefined) inspect(row, sightings, now, reconcile);
   }
   if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
     deferNow("model events need Python");

@@ -4,15 +4,19 @@ import { statSync } from "node:fs";
 import { openAssets } from "../../host/assets.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { utf8Io } from "../../host/text.ts";
-import type { AssetsView } from "../../host/types.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { isThreadId, lexical, pathFlag, THREAD_ID_MAX, type Parsed } from "./args.ts";
+import { repository } from "./issue-flow-repo.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
 
 export function checkJsonArgs(parsed: Parsed, vars: NodeJS.ProcessEnv): void {
-  if (["--ack-version", "--all", "--nudge", "--publish"].some((flag) => parsed.flags.has(flag)))
+  if (
+    ["--ack-version", "--all", "--nudge", "--publish", "--reconcile", "--forge-repo"].some((flag) =>
+      parsed.flags.has(flag),
+    )
+  )
     deferNow("board JSON flag combination needs Python");
   utf8Io(vars);
   checkBoardCaller(vars, parsed);
@@ -20,7 +24,7 @@ export function checkJsonArgs(parsed: Parsed, vars: NodeJS.ProcessEnv): void {
 }
 
 /** What `board_cmd` reads before its first refusal: assets, then the repository policy. */
-export function requireRealHost(env: BoardEnv, parsed: Parsed): AssetsView {
+export function requireRealHost(env: BoardEnv, parsed: Parsed): ReturnType<typeof openAssets> {
   const vars = env.env ?? process.env;
   utf8Io(vars);
   checkBoardCaller(vars, parsed);
@@ -52,6 +56,9 @@ export function refusal(
   const mine = parsed.flags.get("--mine");
   if (typeof mine === "string" && !isThreadId(mine))
     return handled(1, [action("pass a valid owner conversation ID with --mine")]);
+  const forgeRepo = parsed.flags.get("--forge-repo");
+  if (typeof forgeRepo === "string" && forgeRepo !== "" && repository(forgeRepo) === null)
+    return handled(1, [action("pass --forge-repo HOST/REPO with a valid repository name")]);
   const version = parsed.flags.get("--ack-version");
   if (typeof version === "string" && version !== "") {
     if (lexical.test(flag ?? "")) deferNow("path form needs Python");

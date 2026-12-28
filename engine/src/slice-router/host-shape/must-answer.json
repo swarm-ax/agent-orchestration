@@ -993,7 +993,7 @@
   },
   {
     "args": ["board", "--reconcile"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1955,7 +1955,7 @@
   },
   {
     "args": ["board", "--reconcile", "--forge-repo", "maintainers/orchard"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled",
     "stage": 3
   },
   {

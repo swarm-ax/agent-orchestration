@@ -40,9 +40,9 @@ const SEARCH_QUERY = `query($owner:String!,$name:String!,$search:String!,$search
   repository(owner:$owner,name:$name) { __typename }
   ${SEARCH_FIELD}\n}`;
 
-function signatures(body: string): string[] {
+function signatures(body: string): PyJson[] {
   const found = [...body.matchAll(SIGNATURE_MARKER)].map((match) => match[1]);
-  return [...new Set(found.filter(validSignature))].sort();
+  return [...new Set(found.filter(validSignature))].sort().map((s): PyJson => s);
 }
 
 interface Issue {

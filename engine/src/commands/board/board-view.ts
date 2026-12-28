@@ -29,6 +29,14 @@ import { checkBoardCaller, clock } from "./state.ts";
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
 
+export type ReconcileResult = {
+  lagIdsByPlan: ReadonlyMap<string, ReadonlySet<string>>;
+  openDonePlans: ReadonlySet<string>;
+  notes: string[];
+  flowLines: string[];
+  flowActions: string[];
+  nudges: { lines: string[]; action: string } | undefined;
+};
 export type BoardStatus = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
 export type BoardProjection = {
   views: readonly BoardStatus[];
@@ -48,6 +56,7 @@ type Ctx = {
   full: boolean;
   folded: StatePrefixes | undefined;
   page: RenderPage | undefined;
+  rec?: ReconcileResult | undefined;
 };
 type Line = { view: BoardStatus; row: Row; held: boolean };
 
@@ -72,6 +81,7 @@ function status(ctx: Ctx, plan: Plan, path: string): BoardStatus {
 
 function closeDue(ctx: Ctx, view: BoardStatus): boolean {
   if (view.rows.length === 0 || view.plan.holds.length > 0) return false;
+  if (ctx.rec?.openDonePlans.has(view.plan.slug) === true) return false;
   const done = (row: Row) => stateKind(row.state, ctx.folded) === "done";
   if (!view.rows.every((row) => row.needs === false && done(row))) return false;
   const finished = Math.max(...view.rows.map((row) => seconds(row.updated) ?? view.plan.mtime));
@@ -113,27 +123,30 @@ function ownerLine(
   return shown(line, PLAN_LINE_MAX - width(hint)) + hint;
 }
 
+const whoText = (full: boolean, row: Row, asked: Asked | undefined, reported: boolean): string => {
+  const cell = cellOf(full);
+  if (asked?.reuse !== undefined) return "answer available, " + cell(asked.reuse);
+  if (reported) return "yes, already reported" + (full ? `: ${cell(row.decision)}` : "");
+  return row.needs === true
+    ? "yes, " + cell(row.decision)
+    : row.needs === false
+      ? "no"
+      : `? (${cell(row.problem)})`;
+};
+
 function itemLine(
   full: boolean,
   { view, row, held }: Line,
   asked: Asked | undefined,
   reported: boolean,
+  lag = false,
 ): string {
   const cell = cellOf(full);
-  const who =
-    asked?.reuse !== undefined
-      ? "answer available, " + cell(asked.reuse)
-      : reported
-        ? "yes, already reported" + (full ? `: ${cell(row.decision)}` : "")
-        : row.needs === true
-          ? "yes, " + cell(row.decision)
-          : row.needs === false
-            ? "no"
-            : `? (${cell(row.problem)})`;
   const needs = row.group === "needs-owner";
+  const grp = lag && !needs ? "done" : row.group;
   let line =
-    `${cell(view.plan.slug)}: ${cell(row.item)} | ${cell(row.state)} | ${cell(row.ref)} | needs owner: ${who}` +
-    ` | ${cell(row.id)}: ${row.group}, ${held ? "blocked" : row.readiness}` +
+    `${cell(view.plan.slug)}: ${cell(row.item)} | ${cell(row.state)} | ${cell(row.ref)} | needs owner: ${whoText(full, row, asked, reported)}` +
+    ` | ${cell(row.id)}: ${grp}, ${held ? "blocked" : row.readiness}${lag ? " (forge done)" : ""}` +
     (row.blockers.length > 0 && !needs ? ` (${cell(row.blockers[0] ?? "")})` : "");
   if (held) line += " | paused";
   else if (asked !== undefined) line = ownerLine(full, view, row, asked, line);
@@ -156,22 +169,16 @@ export function planBoard(
   children?: Children,
   page?: RenderPage,
   flow?: Flow,
+  reconcile?: (views: readonly BoardStatus[], nowIso: string) => ReconcileResult,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
   if (names.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");
   const forge = join(resolve(env.cwd, env.assetsPath, ".."), ".forge-states.json");
-  if (!absent(forge)) deferNow("forge cache needs Python");
+  if (reconcile === undefined && !absent(forge)) deferNow("forge cache needs Python");
   const nowIso = clock(parsed, vars).stamp;
   const now = seconds(nowIso) ?? deferNow("time needs Python");
-  const ctx: Ctx = {
-    now,
-    nowIso,
-    parsed,
-    full: parsed.flags.has("--full"),
-    folded,
-    page,
-  };
+  const ctx: Ctx = { now, nowIso, parsed, full: parsed.flags.has("--full"), folded, page };
   const all = read();
   const views = all
     .filter(
@@ -181,21 +188,42 @@ export function planBoard(
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
-  const flowed =
-    flow?.(
-      views.map((view) => view.plan),
-      now,
-    ) ?? [];
-  // A plan repository qualifies bare `#N` refs, which the ranking then reads.
-  const ranks = (rows: readonly Row[]) =>
-    hasQualifiedRef(rows) ||
-    (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
-  if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
-    deferNow("backlog ranking needs Python");
+  let flowed: readonly string[];
+  if (reconcile !== undefined) {
+    preflightReconcile(ctx, all, views);
+    ctx.rec = reconcile(views, nowIso);
+    flowed = ctx.rec.flowLines;
+  } else {
+    flowed =
+      flow?.(
+        views.map((view) => view.plan),
+        now,
+      ) ?? [];
+    // A plan repository qualifies bare `#N` refs, which the ranking then reads.
+    const ranks = (rows: readonly Row[]) =>
+      hasQualifiedRef(rows) ||
+      (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
+    if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
+      deferNow("backlog ranking needs Python");
+  }
   return report(ctx, pdir, vars, all, views, advisory, owner, {
     lines: [...flowed, ...health.lines],
     action: health.action,
   });
+}
+
+function preflightReconcile(ctx: Ctx, all: readonly Plan[], views: readonly BoardStatus[]): void {
+  for (const v of views) {
+    if (v.age >= 1e4) deferNow("age form needs Python");
+    closeDue(ctx, v);
+    for (const r of v.rows) if (r.group !== "needs-owner") itemDecisions(r);
+  }
+  const pend = views.flatMap((v) =>
+    v.rows.flatMap((row) =>
+      row.group === "needs-owner" && !v.plan.held.has(row.id) ? [{ view: v, row }] : [],
+    ),
+  );
+  answersOf(ctx.parsed, all, views, pend);
 }
 
 type Counts = {
@@ -239,7 +267,9 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
       ? [`review ${due} finished plan(s) and run orch.py plan close <plan> --note TEXT`]
       : []),
     ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
+    ...(ctx.rec?.nudges === undefined ? [] : [ctx.rec.nudges.action]),
     ...(counts.advice === null ? [] : [counts.advice]),
+    ...(ctx.rec?.flowActions ?? []),
   ];
   if (parts.length > 0) return "action: " + parts.join("; ");
   if (counts.acknowledged)
@@ -276,6 +306,23 @@ function ownerSection(
   const ackLine = ack === undefined ? [] : [!ctx.full && width(ack) > PLAN_LINE_MAX ? hint : ack];
   return { ver: vc, del: dc, ackLine };
 }
+
+const boardTail = (ctx: Ctx, advisory: string | undefined): string[] => [
+  ...(ctx.rec?.notes ?? []).map((n) => "note: " + n),
+  ...(advisory === undefined ? [] : ["note: " + advisory]),
+  ...(ctx.rec?.nudges?.lines ?? []),
+];
+
+const ageLinesOf = (ctx: Ctx, views: readonly BoardStatus[]): string[] => {
+  const cell = cellOf(ctx.full);
+  const lags = (v: BoardStatus) => ctx.rec?.lagIdsByPlan.get(v.plan.slug)?.size ?? 0;
+  return views
+    .filter((v) => ctx.full || v.stale || lags(v) > 0)
+    .map(
+      (v) =>
+        `${v.stale ? "stale" : "plan"}: ${cell(v.plan.slug)} | updated ${v.age < 1e4 ? v.age : deferNow("age form needs Python")}h ago | ${lags(v)} lagging | owner: ${cell(v.plan.owner)}`,
+    );
+};
 
 function report(
   ctx: Ctx,
@@ -319,13 +366,7 @@ function report(
       backlog: health.lines,
     });
   const cell = cellOf(ctx.full);
-  const ageLines = views
-    .filter((view) => ctx.full || view.stale)
-    .map(
-      (view) =>
-        `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${view.age < 1e4 ? view.age : deferNow("age form needs Python")}h ago` +
-        ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
-    );
+  const ageLines = ageLinesOf(ctx, views);
   for (const { row } of rows) if (row.group !== "needs-owner") itemDecisions(row);
   const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
   if (ov !== undefined && "exit" in ov) return ov.exit;
@@ -334,7 +375,13 @@ function report(
   const ordered = [...rows].sort((a, b) => rank(a) - rank(b));
   const lines = [
     ...ordered.map((l) =>
-      itemLine(ctx.full, l, asked.get(l.row), ov?.del.reportedRows.has(l.row) ?? false),
+      itemLine(
+        ctx.full,
+        l,
+        asked.get(l.row),
+        ov?.del.reportedRows.has(l.row) ?? false,
+        ctx.rec?.lagIdsByPlan.get(l.view.plan.slug)?.has(l.row.id) ?? false,
+      ),
     ),
     ...views.filter(lacksTable).map((v) => `${cell(v.plan.slug)}: no Items table in Current state`),
   ];
@@ -355,7 +402,7 @@ function report(
     ...capped(ctx, lines),
     ...capped(ctx, ageLines),
     ...health.lines,
-    ...(advisory === undefined ? [] : ["note: " + advisory]),
+    ...boardTail(ctx, advisory),
     decision(ctx, views, rows, {
       due: ov?.del.due ?? nOwner,
       unchanged: ov?.del.unchanged ?? 0,
