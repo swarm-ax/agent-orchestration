@@ -331,6 +331,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
                     if ch == "$" and i + 1 < n and text[i + 1] == "(":
                         if i + 2 < n and text[i + 2] == "(":
                             stack.append(("arith", True))
+                            in_double = False
                             i += 3
                         else:
                             stack.append(("cmd", True))
@@ -433,6 +434,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
             ("second-arm", "id=$(\n  case $x in\n    (a) echo 1 ;;\n    b) echo 2 ;;\n  esac\n)\n"),
             ("after-paren-case", "id=$(\n  case $x in (*[!0-9a-f]*) continue ;; esac\n  case $y in foo) echo bad ;; esac\n)\n"),
             ("after-subshell", "id=$(\n  (echo ok)\n  case $y in foo) echo bad ;; esac\n)\n"),
+            ("after-quoted-arith", 'id=$(\n  x="$((1+1))"\n  case $y in foo) echo bad ;; esac\n)\n'),
         )
         for label, sample in bad_samples:
             with self.subTest(sample=label):
