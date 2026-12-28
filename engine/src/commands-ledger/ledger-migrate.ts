@@ -256,20 +256,20 @@ function hasNonAscii(text: string): boolean {
 function rewriteRepoLine(
   line: string,
   aliases: ReadonlyMap<string, string>,
-): { line: string; changed: boolean; repo: string } {
+): { line: string; changed: boolean; repo: string | undefined } {
   const ending = line.endsWith("\r\n") ? "\r\n" : line.endsWith("\n") ? "\n" : "";
   const body = ending === "" ? line : line.slice(0, -ending.length);
-  if (pyStrip(body) === "") return { line, changed: false, repo: "" };
+  if (pyStrip(body) === "") return { line, changed: false, repo: undefined };
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return { line, changed: false, repo: "" };
+    return { line, changed: false, repo: undefined };
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
-    return { line, changed: false, repo: "" };
+    return { line, changed: false, repo: undefined };
   const raw = (parsed as Record<string, unknown>).repo;
-  if (typeof raw !== "string") return { line, changed: false, repo: "" };
+  if (typeof raw !== "string") return { line, changed: false, repo: undefined };
   const name = aliases.get(repoKey(raw));
   if (name === undefined || name === "" || name === raw) return { line, changed: false, repo: raw };
   const span = findLastRepoValueSpan(body);
@@ -341,7 +341,7 @@ function stageSegment(
     const rewritten = rewriteRepoLine(line, aliases);
     if (rotateAt > 0 && rewritten.changed && hasNonAscii(rewritten.line))
       throw new MigrationConflict();
-    if (isValidRepo !== undefined && rewritten.repo !== "" && !isValidRepo(rewritten.repo))
+    if (isValidRepo !== undefined && rewritten.repo !== undefined && !isValidRepo(rewritten.repo))
       throw new MigrationConflict();
     if (rewritten.changed) changed++;
     output.push(rewritten.line);
@@ -488,16 +488,29 @@ export function projectedActiveSize(
   aliases: ReadonlyMap<string, string>,
   rotateAt = 0,
 ): number {
-  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return 0;
-  const lines = splitValidatedLines(readRegularUtf8(path));
-  let size = 0;
-  for (const line of lines) {
-    const rewritten = rewriteRepoLine(line, aliases);
-    if (rotateAt > 0 && rewritten.changed && hasNonAscii(rewritten.line))
-      deferNow("non-ASCII rewritten row needs Python");
-    size += Buffer.byteLength(rewritten.line, "utf8");
+  if (rotateAt <= 0) {
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return 0;
+    const lines = splitValidatedLines(readRegularUtf8(path));
+    let size = 0;
+    for (const line of lines)
+      size += Buffer.byteLength(rewriteRepoLine(line, aliases).line, "utf8");
+    return size;
   }
-  return size;
+  let activeSize = 0;
+  for (const stream of [path, `${path}.usage.jsonl`]) {
+    const archives = requirePlainStreamLayout(stream);
+    for (const seg of [...archives, stream]) {
+      if (lstatSync(seg, { throwIfNoEntry: false }) === undefined) continue;
+      const lines = splitValidatedLines(readRegularUtf8(seg));
+      for (const line of lines) {
+        const rewritten = rewriteRepoLine(line, aliases);
+        if (rewritten.changed && hasNonAscii(rewritten.line))
+          deferNow("non-ASCII rewritten row needs Python");
+        if (seg === path) activeSize += Buffer.byteLength(rewritten.line, "utf8");
+      }
+    }
+  }
+  return activeSize;
 }
 
 /**

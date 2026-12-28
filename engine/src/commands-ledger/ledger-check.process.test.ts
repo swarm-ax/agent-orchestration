@@ -1187,3 +1187,75 @@ await test("ledger-check --migrate R4-3: rotate_bytes with UTF-8 note in rewritt
     });
   });
 });
+
+// --- Round 1 review regression tests on PR #2573 (F1, F2) ---
+
+await test("ledger-check --migrate F1 (archived): rotate_bytes with UTF-8 note in archived segment defers before locking", () => {
+  const archiveName = "ledger.jsonl.archive-0000000000000001";
+  const utf8Row = select("PR-1", { repo: "old-app", note: "ñ".repeat(20) });
+  const activeRow = select("PR-2", { repo: "app" });
+  assert.ok(Buffer.byteLength(utf8Row, "utf8") < 236);
+  const rotatePrefs = prefs("rotate_bytes: 236\n    repo_aliases: {old-app: app}");
+  withMigrateHome(
+    { ...ledger(activeRow, { [archiveName]: utf8Row, ...rotatePrefs }), lock: false },
+    (home, assetsPath, env) => {
+      const result = runLedgerCheck(["--migrate", ...NOW], { cwd: home, assetsPath, env });
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      assert.equal(readFileSync(join(home, archiveName), "utf8"), utf8Row);
+      assert.equal(readFileSync(join(home, "ledger.jsonl"), "utf8"), activeRow);
+      assert.equal(
+        lstatSync(join(home, `ledger.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+        undefined,
+        "must not create main lock when deferring",
+      );
+      assert.equal(
+        lstatSync(join(home, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`), { throwIfNoEntry: false }),
+        undefined,
+        "must not create usage lock when deferring",
+      );
+      assert.deepEqual(orchTemps(home), [], "must not leave .orch- temp files behind");
+      // Python migrates and exits 0.
+      withMigrateHome(
+        { ...ledger(activeRow, { [archiveName]: utf8Row, ...rotatePrefs }), lock: false },
+        (pyHome, pyAssets, pyEnv) => {
+          const py = spawnSync(
+            "python3",
+            ["-I", "-B", orch.pathname, "ledger-check", "--migrate", ...NOW],
+            {
+              cwd: pyHome,
+              env: { ...pyEnv, AGENT_ORCHESTRATION_ASSETS: pyAssets },
+              encoding: "utf8",
+            },
+          );
+          assert.equal(py.status, 0, py.stdout + py.stderr);
+        },
+      );
+    },
+  );
+});
+
+await test("ledger-check --migrate F2 (empty repo): concurrent writer appending repo: '' throws MigrationConflict before publishing", () => {
+  const initial = select("PR-1", { repo: "old-app" });
+  const grown = initial + select("PR-2", { repo: "" });
+  withMigrateHome(ledger(initial, ALIAS_PREFS), (home, assetsPath, env) => {
+    const ledgerPath = join(home, "ledger.jsonl");
+    let injected = false;
+    const result = runLedgerCheck(
+      ["--migrate", ...NOW],
+      { cwd: home, assetsPath, env },
+      {
+        beforeRename: () => {
+          if (!injected) {
+            injected = true;
+            writeFileSync(ledgerPath, grown);
+          }
+        },
+      },
+    );
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 1, JSON.stringify(result));
+    assert.ok(result.stdout.includes("ledger changed during alias migration"), result.stdout);
+    assert.equal(readFileSync(ledgerPath, "utf8"), grown, "must not rewrite PR-1 before failing");
+    assert.deepEqual(orchTemps(home), [], "must not leave .orch- temp files behind");
+  });
+});
