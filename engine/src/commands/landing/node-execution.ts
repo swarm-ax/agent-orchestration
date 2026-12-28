@@ -152,6 +152,7 @@ export const nodeStatusPorts = (
   const advice = nodeAdvicePorts(o);
   const worktrees = adv(o);
   let assets = o.assets;
+  const empty: YamlMap = new Map();
   const statusAssets = (): YamlMap | null => {
     if (assets !== undefined) return assets;
     let text: string;
@@ -183,7 +184,7 @@ export const nodeStatusPorts = (
     },
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
     forge: (args, cur) =>
-      nf.nodeForgeCall(Object.assign({}, o, { assets: assets ?? new Map() }), args, "status", cur),
+      nf.nodeForgeCall(Object.assign({}, o, { assets: assets ?? empty }), args, "status", cur),
     hasForgeRepo: hasForgeRepo(o),
     closing,
   };

@@ -360,6 +360,8 @@ await test("land-check handles a GitHub hold only in ts before stage approval", 
       "github",
       "--operation",
       "merge",
+      "--assets",
+      "absent.yaml",
     ];
     const path = process.env.PATH ?? "";
     const box = join(dir.cwd, "box");

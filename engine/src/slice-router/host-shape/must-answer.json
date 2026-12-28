@@ -1267,7 +1267,7 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: reviewer selection: provider aliases need the harness view",
+    "expect": "deferred: provider aliases by harness",
     "stage": 4
   },
   {
@@ -2188,7 +2188,9 @@
       "--adapter",
       "github",
       "--operation",
-      "merge"
+      "merge",
+      "--assets",
+      "absent.yaml"
     ],
     "expect": "handled",
     "exitCode": 3,
