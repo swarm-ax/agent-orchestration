@@ -15,6 +15,7 @@ import { after, test } from "node:test";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 import { parseReviewRound } from "../shared/namespace.ts";
+import { installImmutableGitMemo, pythonGitMemoSnippet } from "./diff-git-memo.process.test.ts";
 import { nodeRoundPorts, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
@@ -33,8 +34,9 @@ const COMMIT_ENV: Record<string, string> = {
   GIT_COMMITTER_NAME: "T",
   GIT_COMMITTER_EMAIL: "t@example.invalid",
 };
-const PY_ORACLE = `
+const pyOracle = (repoRoot: string): string => `
 import contextlib, io, json, os, sys
+${pythonGitMemoSnippet(repoRoot)}
 sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 import orch
 for line in sys.stdin:
@@ -329,7 +331,7 @@ function runShard(d: ShardData): ShardResult {
       expectDefer,
     });
   }
-  const pyProc = spawnSync("python3", ["-B", "-c", PY_ORACLE], {
+  const pyProc = spawnSync("python3", ["-B", "-c", pyOracle(d.repo.cwd)], {
     input: `${reqs.map((r) => JSON.stringify(r)).join("\n")}\n`,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -342,19 +344,26 @@ function runShard(d: ShardData): ShardResult {
   let [validTotal, validDeferred, deferredFlags] = [0, 0, 0];
   const reasons = new Map<string, number>();
   const divergences: string[] = [];
-  for (let j = 0; j < d.count; j++) {
-    const m = meta[j] as OpMeta;
-    const py = JSON.parse(pyLines[j] ?? "") as { rc: number; stdout: string };
-    const r = evalOp(m, d.repo.cwd, py);
-    if (r.div !== undefined && divergences.length < 5) divergences.push(r.div);
-    if (r.kind === "defer-flag") deferredFlags++;
-    else {
-      validTotal++;
-      if (r.kind === "valid-defer") {
-        validDeferred++;
-        reasons.set(r.why ?? "", (reasons.get(r.why ?? "") ?? 0) + 1);
+  const memo = installImmutableGitMemo(d.repo.cwd);
+  try {
+    for (let j = 0; j < d.count; j++) {
+      const m = meta[j] as OpMeta;
+      const py = JSON.parse(pyLines[j] ?? "") as { rc: number; stdout: string };
+      const r = evalOp(m, d.repo.cwd, py);
+      if (r.div !== undefined && divergences.length < 5) divergences.push(r.div);
+      if (r.kind === "defer-flag") deferredFlags++;
+      else {
+        validTotal++;
+        if (r.kind === "valid-defer") {
+          validDeferred++;
+          reasons.set(r.why ?? "", (reasons.get(r.why ?? "") ?? 0) + 1);
+        }
       }
     }
+    assert.ok(memo.stats.misses > 0 && memo.stats.hits > 0, JSON.stringify(memo.stats));
+    assert.equal(memo.stats.invalidations, 0, "fixture repo must remain read-only");
+  } finally {
+    memo.restore();
   }
   return { validTotal, validDeferred, deferredFlags, reasons: [...reasons], divergences };
 }
@@ -363,7 +372,7 @@ if (!isMainThread) {
   parentPort?.postMessage(runShard(workerData as ShardData));
 } else {
   const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-p4c-diff-")));
-  after(() => rmSync(TEMP, { recursive: true, force: true }));
+  after(() => rmSync(TEMP, { recursive: true, force: true, maxRetries: 3 }));
   void test("differential e2e against Python orch.py review-round: >=3000 ops, <5% deferred, 0 divergences", async () => {
     const cwd = join(TEMP, "repo");
     mkdirSync(cwd, { recursive: true });
