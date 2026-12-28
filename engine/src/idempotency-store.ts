@@ -4,22 +4,32 @@ import fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import { record } from "./contracts.ts";
+import { DurableError, syncReceipt, type Outputs } from "./idempotency-durable.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { withBeforeWrite } from "./slice-router/wrote.ts";
 
 type Output = { status: number; stdout: string; stderr: string };
 type Reservation = { fingerprint: string; ledger: string };
-type Receipt = { fingerprint: string; result?: Output };
-type Outcome = { result: Output } | { code: -32000 | -32603 } | undefined;
-type TrackedFile = { path: string; transient: boolean };
-type Completion = { result: Output; streams: string[]; files: TrackedFile[] };
+type Receipt = { fingerprint: string; ledger?: string; result?: Output } & Partial<Outputs>;
+/** `message` is the text Python's CLI prints after `action: `. */
+type Outcome = { result: Output } | { code: -32000 | -32603; message: string } | undefined;
+type Completion = { result: Output } & Outputs;
 type IdempotencyBackend = (
   root: string,
   key: string,
   days: number,
   reservation: Reservation,
   invoke: () => Completion | undefined,
+  durable?: { cwd: string; env: NodeJS.ProcessEnv },
 ) => Outcome;
+
+const INTERRUPTED =
+  "inspect the interrupted mutation and its receipt before retrying with a fresh key";
+const CONFLICT =
+  "reuse the original command and arguments for this key or pass a new --idempotency-key";
+const UNREAD =
+  "restore access to the idempotency receipts directory and check the mutation state before retrying";
+const refused = (message: string): Outcome => ({ code: -32000, message });
 
 const flock = "/usr/bin/flock";
 const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
@@ -83,9 +93,11 @@ function publish(path: string, text: string) {
     throw error;
   }
 }
+/** A receipt only Python reads: it follows links and accepts the NaN and Infinity constants. */
+class PythonReceipt extends Error {}
 function read(path: string): Receipt | undefined {
-  if (fs.lstatSync(path, { throwIfNoEntry: false })?.isFile() === false)
-    throw Error("invalid receipt file");
+  const info = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (info && !info.isFile() && !info.isDirectory()) throw new PythonReceipt();
   let bytes: Buffer;
   try {
     bytes = fs.readFileSync(path);
@@ -93,8 +105,10 @@ function read(path: string): Receipt | undefined {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+  const text = decoder.decode(bytes);
+  if (text.includes("NaN") || text.includes("Infinity")) throw new PythonReceipt();
   const data: unknown = JSON.parse(
-    decoder.decode(bytes),
+    text,
     (_key: string, value: unknown, ctx: { source?: string }) => {
       if (typeof value === "number" && String(value) !== ctx.source && ctx.source !== "-0")
         return null;
@@ -149,7 +163,7 @@ function sweep(root: string, now: number, expiry: number) {
 }
 // The caller supplies the canonical scope, validated retention and Python argument fingerprint.
 // Undefined alone permits fallback. Never let a cleanup error turn a commit into a retry.
-export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invoke) => {
+export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invoke, durable) => {
   const name = createHash("sha256").update(key).digest("hex");
   const path = join(root, name + ".json");
   const now = Date.now(),
@@ -170,25 +184,33 @@ export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invo
       let existing;
       try {
         existing = read(path);
-      } catch {
-        return { code: -32000 };
+      } catch (error) {
+        if (error instanceof PythonReceipt) return undefined;
+        const unparsed = error instanceof SyntaxError || error instanceof TypeError;
+        if (!unparsed && error instanceof Error && "errno" in error) return refused(UNREAD);
+        return refused(
+          `inspect the ${unparsed ? "unreadable" : "invalid"} idempotency receipt before retrying the mutation`,
+        );
       }
       if (existing && (existing.result === undefined || fs.statSync(path).mtimeMs > expiry)) {
-        if (existing.fingerprint !== reservation.fingerprint || !existing.result)
-          return { code: -32000 };
+        if (existing.fingerprint !== reservation.fingerprint) return refused(CONFLICT);
+        if (durable) syncReceipt(path, existing.ledger ?? reservation.ledger, existing, durable);
+        if (!existing.result) return refused(INTERRUPTED);
         return { result: existing.result };
       }
       const output = withBeforeWrite(() => {
         publish(path, receiptText(reservation));
         state.published = true;
       }, invoke);
-      if (!output) return state.published ? { code: -32603 } : undefined;
+      if (!output) return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
       publish(path, receiptText({ ...reservation, ...output }));
       state.published = true;
+      if (durable) syncReceipt(path, reservation.ledger, output, durable);
       return { result: output.result };
     });
-  } catch {
-    return state.published ? { code: -32603 } : undefined;
+  } catch (error) {
+    if (error instanceof DurableError) return refused(error.message);
+    return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   }
   if (outcome && "result" in outcome) {
     try {

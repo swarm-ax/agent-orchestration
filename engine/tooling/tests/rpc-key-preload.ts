@@ -3,7 +3,24 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { mock } from "node:test";
 const target = process.env.TEST_RECEIPT;
-if (target !== undefined) {
+const journal = process.env.TEST_FSYNC;
+if (journal !== undefined) {
+  // Name each synced path in order; the path in TEST_FAIL cannot be synced.
+  const open = fs.openSync;
+  const fsync = fs.fsyncSync;
+  const names = new Map<number, string>();
+  mock.method(fs, "openSync", (path: fs.PathLike, ...args: unknown[]) => {
+    const fd = Reflect.apply(open, fs, [path, ...args]) as number;
+    names.set(fd, String(path));
+    return fd;
+  });
+  mock.method(fs, "fsyncSync", (fd: number) => {
+    const name = names.get(fd) ?? "";
+    if (name === process.env.TEST_FAIL) throw Object.assign(new Error("disk"), { code: "EIO" });
+    fsync(fd);
+    fs.appendFileSync(journal, name + "\n");
+  });
+} else if (target !== undefined) {
   const rename = fs.renameSync;
   const pause = () => {
     fs.writeSync(1, "paused\n");
