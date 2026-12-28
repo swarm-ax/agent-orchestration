@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { statSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { TestContext } from "node:test";
 
+import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 export { ref, findings, setup };
@@ -72,8 +73,14 @@ function fixture(t: TestContext, options: string) {
     const files = readdirSync(dir);
     const objectStamp = () => statSync(repo + "/.git/objects", { bigint: true }).mtimeNs;
     const beforeObjects = objectStamp();
-    const actual = landCheckCmd(args, { cwd: repo, env });
+    let replayed = false;
+    const exec: Exec = (request) => {
+      if (request.env["GIT_OBJECT_DIRECTORY"]?.includes("orch-replay-")) replayed = true;
+      return spawnUtf8Exec(request);
+    };
+    const actual = landCheckCmd(args, { exec, cwd: repo, env });
     if (actual.status === "defer") {
+      assert.equal(replayed, false, actual.reason);
       assert.equal(
         objectStamp(),
         beforeObjects,

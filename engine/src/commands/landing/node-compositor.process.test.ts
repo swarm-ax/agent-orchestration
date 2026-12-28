@@ -154,20 +154,22 @@ void test("differential: receipt and one-call merges with global provider aliase
     assert.equal(tsRec.decision, pyRec.decision);
     assert.equal(tsRec.head, pyRec.head);
 
+    const offline = { ...fx.env, AO_NO_DAEMON: "1" };
     const pyM = runPy(
       [...base, "--receipt", pyR, "--operation", "merge", "--ledger", pyL],
       fx.repo,
-      fx.env,
+      offline,
     );
     const tsM = landCheckCmd([...base, "--receipt", tsR, "--operation", "merge", "--ledger", tsL], {
       cwd: fx.repo,
-      env: fx.env,
+      env: offline,
     });
     assert.equal(tsM.status, "handled");
     assert.equal(tsM.exitCode, pyM.exitCode);
     assert.equal(tsM.stdout, pyM.stdout);
     assert.equal(tsM.stderr, pyM.stderr);
-    verifyStore(tsL + ".lineage.db", fx.head);
+    assert.equal(existsSync(pyL + ".lineage.db"), false);
+    assert.equal(existsSync(tsL + ".lineage.db"), false);
     const lock = new DatabaseSync(tsL + ".reviews.lock.sqlite", { readOnly: true });
     try {
       assert.deepEqual(
@@ -207,6 +209,7 @@ void test("differential: receipt and one-call merges with global provider aliase
     );
     assert.equal(again.status, "handled");
     assert.equal(unlocked, true);
+    verifyStore(tsL + ".lineage.db", fx.head);
 
     const [pyO, tsO] = [join(fx.dir, "state/py-o.jsonl"), join(fx.dir, "state/ts-o.jsonl")];
     appendRow(pyO, row);
