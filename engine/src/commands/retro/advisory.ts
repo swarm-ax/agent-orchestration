@@ -26,8 +26,9 @@ export function retroDue(input: AdvisoryInput): string | undefined {
   const own = project.get(option);
   const set = preference(assets.assets, `retro.${option}`);
   const enabled = typeof own === "boolean" ? own : typeof set === "boolean" ? set : true;
-  if (!enabled) return undefined;
+  // First: an option only Python reads defers even while the reminder is off.
   const config = configWith(assets, () => project);
+  if (!enabled) return undefined;
   const state = input.state(routesOf(assets));
   if (liveStart(state, now) !== undefined) return undefined;
   const due = dueRows(state, now, config, new Set());
