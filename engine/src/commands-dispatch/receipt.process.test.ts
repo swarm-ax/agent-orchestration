@@ -82,6 +82,7 @@ type Case = {
   git?: boolean;
   environment?: boolean;
   defers?: boolean;
+  reason?: string;
   tz?: string;
   oracleSays?: string;
 };
@@ -100,6 +101,8 @@ providers:
 `;
 const ttl = (value: string): string =>
   `preferences:\n  selection:\n    receipt_ttl_hours: ${value}\n`;
+const flowTtl = (value: string): string =>
+  `preferences:\n  selection: {receipt_ttl_hours: ${value}}\n`;
 const stale = { ts: "2026-02-28T11:00:00+00:00" };
 const bound = { event: "select", run_id: "sel-1", worker_run: "run-1", ts: NOW };
 
@@ -184,6 +187,39 @@ const cases: Case[] = [
   {
     name: "short TTL preference",
     home: { "assets.yaml": ttl("1 # hour"), "ledger.jsonl": lines(receipt()) },
+  },
+  ...[
+    ["minimum", "  selection: {receipt_ttl_hours: 1}"],
+    ["whitespace and comment", "  selection:  {  receipt_ttl_hours: 1  }  # hour"],
+  ].map(([name, line]) => ({
+    name: `flow TTL ${name}`,
+    home: { "assets.yaml": `preferences:\n${line}\n`, "ledger.jsonl": lines(receipt()) },
+  })),
+  {
+    name: "flow TTL maximum reaches the next guard",
+    defers: true,
+    reason: "no environment",
+    home: { "assets.yaml": flowTtl("999999999"), "ledger.jsonl": lines(receipt()) },
+  },
+  ...[
+    ["zero", "0"],
+    ["negative", "-1"],
+    ["float", "1.5"],
+    ["too large", "1000000000"],
+    ["duplicate", "1, receipt_ttl_hours: 2"],
+    ["extra key", "1, other: 2"],
+    ["quoted", '"1"'],
+    ["boolean", "true"],
+  ].map(([name, value]) => ({
+    name: `flow TTL deferred: ${name}`,
+    defers: true,
+    reason: "receipt TTL form",
+    home: { "assets.yaml": flowTtl(value ?? ""), "ledger.jsonl": lines(receipt()) },
+  })),
+  {
+    name: "flow TTL deferred: multiline",
+    defers: true,
+    home: { "assets.yaml": flowTtl("\n    1\n  "), "ledger.jsonl": lines(receipt()) },
   },
   {
     name: "orchestrator receipt without context",
@@ -535,6 +571,8 @@ for (const spec of cases) {
         });
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
+        if (spec.reason !== undefined)
+          assert.ok(actual.reason.includes(spec.reason), actual.reason);
         if (spec.oracleSays !== undefined)
           assert.equal(python().stdout, `action: ${spec.oracleSays}\n`);
         return;

@@ -34,7 +34,7 @@ const STAMP = pythonRegex(
 );
 const DOT_DOT = pythonRegex(String.raw`(?:^|/)\.\.(?:/|\Z)`);
 const TTL_LINE = pythonRegex(
-  String.raw`^[ \t]*receipt_ttl_hours:[ \t]*[1-9][0-9]{0,8}[ \t]*(?:#[^\r\n]*)?$`,
+  String.raw`^[ \t]*(?:receipt_ttl_hours:[ \t]*[1-9][0-9]{0,8}|selection:[ \t]*\{[ \t]*receipt_ttl_hours:[ \t]*[1-9][0-9]{0,8}[ \t]*\})[ \t]*(?:#[^\r\n]*)?$`,
   "m",
 );
 
