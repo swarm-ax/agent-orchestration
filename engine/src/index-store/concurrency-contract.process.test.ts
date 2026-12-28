@@ -282,8 +282,8 @@ await test("mixed TS writers and readers preserve ledger, usage, plan items, and
   const reader0 = readers[0];
   const reader1 = readers[1];
   assert.ok(writer0 !== undefined && reader0 !== undefined && reader1 !== undefined);
-  const writer0Wrote = waitLine(writer0, "wrote\n", "writer-0");
   await Promise.all(children.map((child, at) => waitLine(child, "ready\n", `child-${at}`)));
+  const writer0Wrote = waitLine(writer0, "wrote\n", "writer-0");
   for (const child of [...writers, reader0]) child.stdin.end("go\n");
   // Ensure reader-1 observes at least one confirmed write (writer-0).
   await writer0Wrote;
