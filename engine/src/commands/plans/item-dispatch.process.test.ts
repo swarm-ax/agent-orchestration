@@ -265,3 +265,59 @@ for (const [name, file, value] of [
     home: { "assets.yaml": "{}\n", [file]: value },
   });
 }
+
+void test("selection dispatch rejects mismatched observed childThreadId with zero writes", () => {
+  const hostShape = new URL("../../slice-router/host-shape/", import.meta.url).pathname;
+  const box = build({ ...base, git: "https://github.com/maintainers/orchard.git" });
+  try {
+    const assetsSrc = readFileSync(
+      join(hostShape, "home/.config/agent-orchestration/assets.yaml"),
+      "utf8",
+    );
+    const ledgerSrc = readFileSync(
+      join(hostShape, "home/.config/agent-orchestration/ledger.jsonl"),
+      "utf8",
+    );
+    const obs = JSON.parse(readFileSync(join(hostShape, "work/observed.json"), "utf8")) as Record<
+      string,
+      unknown
+    >;
+    obs.childThreadId = "t-other";
+    writeFileSync(join(box.home, "assets.yaml"), assetsSrc);
+    writeFileSync(join(box.home, "ledger.jsonl"), ledgerSrc);
+    writeFileSync(join(box.work, "harvest.md"), readFileSync(join(hostShape, "work/harvest.md")));
+    writeFileSync(join(box.work, "observed.json"), JSON.stringify(obs));
+    const selArgs = [
+      "harvest.md",
+      "item-7",
+      "--dispatch",
+      "review",
+      "--thread",
+      "t-2",
+      "--thread-harness",
+      "t3",
+      "--selection",
+      "sel-fixture-1",
+      "--observed",
+      "observed.json",
+    ];
+    const c = { ...base, args: selArgs };
+    const before = snapshot(box.dir);
+    const py = oracleRun(c, box);
+    assert.equal(py.status, 1);
+    assert.deepEqual(snapshot(box.dir), before);
+    const ts = guardDefer(["item", ...selArgs], () => runPlansItem(selArgs, envOf(box, c)));
+    assert.deepEqual(
+      { ...ts, files: snapshot(box.dir) },
+      {
+        status: "handled",
+        exitCode: py.status,
+        stdout: py.stdout,
+        stderr: py.stderr,
+        files: before,
+      },
+    );
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

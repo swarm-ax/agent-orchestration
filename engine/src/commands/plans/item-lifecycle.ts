@@ -3,7 +3,14 @@ import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import { receipts, type Receipt } from "./completion-receipts.ts";
-import { LAUNCH_KEY, OWNER_RE, THREAD_HARNESS, WORK_TYPE } from "./dispatch-selection.ts";
+import {
+  LAUNCH_KEY,
+  OWNER_RE,
+  PLAIN_RUN_ID,
+  SUSPICIOUS_REPO,
+  THREAD_HARNESS,
+  WORK_TYPE,
+} from "./dispatch-selection.ts";
 import * as m from "./item-meta.ts";
 import { storedTags } from "./item-threads.ts";
 import {
@@ -24,15 +31,22 @@ const SPEC: Spec = {
   required: [],
   exclusive: [["--event-file", "--snapshot"]],
 };
-const LIFECYCLE_FIELDS = ["state", "owner", "ref", "note"] as const;
-const IDENTITY_FIELDS = ["item", "worker", "harness", "run_id", "kind"] as const;
+const LIFECYCLE_FIELDS: readonly string[] = ["state", "owner", "ref", "note"];
+const IDENTITY_FIELDS: readonly string[] = ["item", "worker", "harness", "run_id", "kind"];
 const ALLOWED_EVENT_KEYS = new Set([
-  ...IDENTITY_FIELDS,
-  ...LIFECYCLE_FIELDS,
+  "item",
+  "worker",
+  "harness",
+  "run_id",
+  "kind",
+  "state",
+  "owner",
+  "ref",
+  "note",
   "event_id",
   "request_id",
 ]);
-const ALLOWED_VERIFIED_KEYS = new Set([...LIFECYCLE_FIELDS, "event_id", "request_id"]);
+const ALLOWED_VERIFIED_KEYS = new Set(["state", "owner", "ref", "note", "event_id", "request_id"]);
 const OPEN_STATES = new Set(["queued", "running", "waiting", "idle", "held", "quota"]);
 const CLOSED_STATES = new Set([
   "closed",
@@ -99,8 +113,15 @@ function validSnapshotThread(t: unknown): t is RawObject {
 }
 
 function readSnapshotEvents(raw: unknown): RawObject[] | CommandResult {
-  if (!isPlainObject(raw) || typeof raw.repo !== "string" || !Array.isArray(raw.threads))
-    return deferNow("invalid thread snapshot");
+  if (
+    !isPlainObject(raw) ||
+    typeof raw.repo !== "string" ||
+    raw.repo === "" ||
+    raw.repo === "unknown" ||
+    SUSPICIOUS_REPO.test(raw.repo) ||
+    !Array.isArray(raw.threads)
+  )
+    return handled(1, ["action: repair invalid thread snapshot"]);
   const ids = new Set<string>();
   for (const thread of raw.threads) {
     if (!validSnapshotThread(thread) || ids.has(thread.id as string))
@@ -144,12 +165,12 @@ function validEventShape(
       changes.length === 1 &&
       changes[0] === "state" &&
       !hasKey(raw, "request_id") &&
-      (!hasKey(raw, "event_id") || runKey(eventId) !== undefined)
+      (!hasKey(raw, "event_id") || PLAIN_RUN_ID.test(eventId))
     );
   return (
     raw.kind === "milestone" &&
     kind !== "done" &&
-    runKey(eventId) !== undefined &&
+    PLAIN_RUN_ID.test(eventId) &&
     (!hasKey(raw, "request_id") || LAUNCH_KEY.test(requestId)) &&
     (changes.length > 0 || requestId !== "")
   );

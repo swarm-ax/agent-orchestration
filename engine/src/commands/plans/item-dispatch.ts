@@ -176,7 +176,7 @@ export function reserveDispatch(
         typeof observed !== "string"
       )
         return deferNow("flag needs argparse");
-      run = checkSelectionDispatch(
+      const checkedRun = checkSelectionDispatch(
         env,
         item,
         thread,
@@ -185,6 +185,8 @@ export function reserveDispatch(
         observed,
         typeof nowRaw === "string" ? nowRaw : undefined,
       );
+      if (typeof checkedRun !== "string") return checkedRun;
+      run = checkedRun;
       worker = thread;
       harness = threadHarness;
     }

@@ -125,4 +125,64 @@ await runCases([
     },
     defers: true,
   },
+  {
+    name: "lifecycle rejects suspicious snapshot repo",
+    args: ["lifecycle", "p.md", "--snapshot", "s.json", ...NOW],
+    files: {
+      ...basePlan,
+      "s.json": JSON.stringify({
+        repo: "org/repo",
+        owner_thread: "t-1",
+        threads: [{ id: "t-1", ref: "a", state: "running", role: "orchestrator" }],
+      }),
+    },
+  },
+  {
+    name: "lifecycle rejects percent-encoded event_id",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      ...basePlan,
+      "e.json": JSON.stringify({
+        item: "a",
+        worker: "t-2",
+        harness: "t3",
+        run_id: "run-1",
+        kind: "milestone",
+        event_id: "event%2D1",
+        note: "progress",
+      }),
+    },
+  },
+  {
+    name: "lifecycle rejects percent-encoded terminal event_id",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      ...basePlan,
+      "e.json": JSON.stringify({
+        item: "a",
+        worker: "t-2",
+        harness: "t3",
+        run_id: "run-1",
+        kind: "terminal",
+        event_id: "event%2D1",
+        state: "done",
+      }),
+    },
+  },
+  {
+    name: "lifecycle accepts 201-char ASCII event_id",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      ...basePlan,
+      "e.json": JSON.stringify({
+        item: "a",
+        worker: "t-2",
+        harness: "t3",
+        run_id: "run-1",
+        kind: "milestone",
+        event_id: "e".repeat(201),
+        note: "progress",
+      }),
+    },
+  },
 ]);

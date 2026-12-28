@@ -11,13 +11,18 @@ import { verified } from "../../commands-dispatch/verdict-settings.ts";
 import { stampAndHarness } from "../../commands-dispatch/verdict-stamp.ts";
 import { contextMismatch, requireAttempt } from "../../commands-dispatch/verdict-state.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isThreadId } from "./item-meta.ts";
 
 export const THREAD_HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 export const OWNER_RE = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 export const WORK_TYPE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 export const LAUNCH_KEY = pythonRegex(String.raw`^launch-[0-9a-f]{32}\Z`);
+export const PLAIN_RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
+export const SUSPICIOUS_REPO = pythonRegex(
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
+  "i",
+);
 
 /**
  * Verifies `item --dispatch --thread --thread-harness --selection --observed` against the ledger
@@ -32,7 +37,7 @@ export function checkSelectionDispatch(
   selection: string,
   observed: string,
   nowFlag: string | undefined,
-): string {
+): string | CommandResult {
   const argv = [
     "--ref",
     item,
@@ -56,6 +61,8 @@ export function checkSelectionDispatch(
     deferNow("selection check needs Python");
   if (shorthandScope(item, found, dEnv).status !== "allow")
     deferNow("selection scope needs Python");
+  if (file?.worker !== undefined && file.worker !== thread)
+    return handled(1, ["action: use an observation for the recorded worker and run"]);
   const checked = requireAttempt(args, found, dEnv);
   if (contextMismatch(args, found.row) !== undefined) deferNow("selection context mismatch");
   const { aliasHarness } = stampAndHarness(args, env.env, env.cwd, prepared.assetsPath);
