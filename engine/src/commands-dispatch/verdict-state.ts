@@ -8,12 +8,7 @@ import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.t
 import { shorthandIdentity } from "./shorthand-scope.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import {
-  buildDispatchInvalidates,
-  checkRetroEntries,
-  deferOnUnsafeLocks,
-  underRetroLock,
-} from "./verdict-retro.ts";
+import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
   localSubjectOf,
   CONTROLS,
@@ -32,7 +27,7 @@ import {
 } from "./verdict-subject.ts";
 
 export { contextMismatch } from "./expected-context.ts";
-export { buildDispatchInvalidates, checkRetroEntries, deferOnUnsafeLocks, underRetroLock };
+export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
 export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 export type BoundGuard = { workerRun: string };
@@ -204,7 +199,7 @@ type CapMatcher = (row: Record<string, unknown>) => boolean;
 
 // Legacy local rows have no identity snapshot. Only accept the exact local label and
 // events whose admission is determined here; corrections and shadow metadata need Python.
-export function legacyLocal(row: Record<string, unknown>, subject: Subject): boolean {
+function legacyLocal(row: Record<string, unknown>, subject: Subject): boolean {
   return (
     subject.identity.kind === "local" &&
     row.repo === subject.repo &&

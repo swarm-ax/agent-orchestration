@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck, type DispatchEnv } from "./entry.ts";
 import {
@@ -200,21 +201,6 @@ void test("side files and symlink repoints under lock invalidate journal and def
         ),
     },
     {
-      name: "gates.json hold added",
-      mutate: (_b, ledger) =>
-        writeFileSync(
-          `${ledger}.gates.json`,
-          JSON.stringify({
-            [`dispatch-check:r/${cleanRef(ref)}`]: {
-              gate: "dispatch-check",
-              repo: "r",
-              ref: cleanRef(ref),
-              ts: NOW,
-            },
-          }),
-        ),
-    },
-    {
       name: "paused plan added under plans/",
       mutate: (b) => {
         mkdirSync(join(b.home, "plans"), { recursive: true });
@@ -319,3 +305,41 @@ void test("final-review git ref and remote mutations under lock invalidate journ
     });
   }
 });
+
+for (const stage of ["beforeLock", "insideLock"] as const) {
+  void test(`gate index corruption at ${stage} defers without writes`, () => {
+    const initial = lines(receipt());
+    withBox(
+      { name: "corrupt gate index", files: { "ledger.jsonl.gates.json": "{}" } },
+      (box, env) => {
+        const ledger = join(box.home, "ledger.jsonl");
+        const index = `${ledger}.gates.json`;
+        const corrupt = Buffer.from("{");
+        // A writer resolving the index during a lock wait can leave the permanent lock file behind.
+        if (stage === "insideLock") underReviewsLock(ledger, undefined, () => undefined);
+        const before = box.state();
+        const res = runHooked(flags(), env, {
+          ...(stage === "beforeLock"
+            ? { insideLock: () => assert.fail("a known invalid index must defer before locking") }
+            : {
+                onReload: () => assert.fail("the invalid index must be detected within the lock"),
+              }),
+          [stage]: () => writeFileSync(index, corrupt),
+        });
+        assert.deepEqual(res, {
+          status: "defer",
+          reason: "gate index is not a readable UTF-8 JSON object",
+        });
+        assert.deepEqual(readFileSync(index), corrupt);
+        assert.deepEqual(readFileSync(ledger), Buffer.from(initial));
+        assert.deepEqual(box.state(), { ...before, "home/ledger.jsonl.gates.json": "{" });
+        if (stage === "beforeLock") {
+          const py = box.python(flags());
+          assert.equal(py.status, 0, py.stderr);
+          assert.ok(py.stdout.split("\n").includes("note: invalid gate index entries ignored"));
+          assert.equal(Object.hasOwn(box.state(), "home/ledger.jsonl.gates.json"), false);
+        }
+      },
+    );
+  });
+}
