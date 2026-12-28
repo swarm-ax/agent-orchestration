@@ -26,6 +26,9 @@ import { scratchRoot } from "./scratch-root.ts";
 // tools/test_scratch.py mirrors this module; keep the file names, variables and limits equal.
 const OWNER_LOCK = ".owner.lock.sqlite";
 const PRUNE_LOCK = ".prune.lock.sqlite";
+const SCRATCH_ROOT_ENV = ["TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR"] as const;
+const MANAGED_ENV = "AO_SCRATCH_MANAGED_DIR";
+export const SCRATCH_ENV_VARS = [...SCRATCH_ROOT_ENV, MANAGED_ENV] as const;
 const SHARED_ROOTS = ["/run/agent-test-tmp", "/var/tmp", "/tmp", "/dev/shm"];
 const PRUNE_INTERVAL_MS = 60_000;
 const UNLOCKED_AGE_MS = 6 * 60 * 60_000;
@@ -34,18 +37,20 @@ const WATCHER_MS = 10_000;
 const SQLITE_BUSY = 5;
 // Tests leave read-only folders behind. Only real folders change mode: a file may share its mode
 // with a hard link outside the scratch folder, and `find` does not follow symbolic links.
-const REMOVE = `find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \\; ; rm -rf -- "$0"`;
+const REMOVE = `PATH="\${PATH:+$PATH:}/usr/bin:/bin"; find "$0" -user "$(id -u)" -type d ! -perm -700 -exec chmod u+rwx {} \\; ; rm -rf -- "$0"`;
 
 export function refuse(path: string, kind: string): never {
   throw Object.assign(new Error(`${path} is not a ${kind} of this user`), { code: "EPERM" });
 }
 
 /** Locks without writing a page, so the kernel frees the lock whenever the holder dies. */
-export function tryLock(path: string): DatabaseSync | undefined {
-  try {
-    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+export function tryLock(path: string, create = true): DatabaseSync | undefined {
+  if (create) {
+    try {
+      writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
   const found = lstatSync(path);
   if (!found.isFile() || found.uid !== process.getuid?.()) refuse(path, "file");
@@ -215,29 +220,54 @@ export function rootFor(estimatedBytes: number): string {
   });
 }
 
+function hasLiveOwner(folder: string): boolean {
+  const owner = join(folder, OWNER_LOCK);
+  try {
+    const stat = lstatSync(owner, { throwIfNoEntry: false });
+    if (stat?.isFile() !== true) return false;
+    const lock = tryLock(owner, false);
+    if (lock === undefined) return true;
+    lock.close();
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function openScratchDir(
   prefix: string,
   estimatedBytes: number,
-): Promise<{ path: string; close(): Promise<void> }> {
-  const inherited = scratchRoot();
-  const managed = process.env["AO_SCRATCH_MANAGED_DIR"] ?? "";
-  if (managed !== "" && `${inherited}/`.startsWith(`${resolve(managed)}/`)) {
-    mkdirSync(inherited, { recursive: true });
-    const path = mkdtempSync(join(inherited, prefix));
-    return { path, close: () => Promise.resolve(remove(path)) };
+  fixedRoot?: string,
+): Promise<{ path: string; owned: boolean; close(): Promise<void> }> {
+  const hasFixedRoot = fixedRoot !== undefined && fixedRoot !== "";
+  const chosen = hasFixedRoot ? resolve(fixedRoot) : resolve(scratchRoot());
+  const managed = process.env[MANAGED_ENV] ?? "";
+  const managedDir = managed === "" ? "" : resolve(managed);
+  const managedPrefix = managedDir === "/" ? "/" : `${managedDir}/`;
+  if (managedDir !== "" && (chosen === managedDir || chosen.startsWith(managedPrefix))) {
+    if (!hasLiveOwner(managedDir))
+      throw new Error(
+        `error: ${managedDir} has no live owner; action: unset ${MANAGED_ENV}, AO_TEST_TMPDIR, TMPDIR, TMP and TEMP, then run again`,
+      );
+    mkdirSync(chosen, { recursive: true });
+    const path = resolve(mkdtempSync(join(chosen, prefix)));
+    return { path, owned: false, close: () => Promise.resolve(remove(path)) };
   }
-  const root = rootFor(estimatedBytes);
+  const root = hasFixedRoot ? chosen : rootFor(estimatedBytes);
   const folder = createUserFolder(root);
   pruneScratch(pruneRoots(root));
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    const path = mkdtempSync(join(folder, prefix));
+    const path = resolve(mkdtempSync(join(folder, prefix)));
     const endWatcher = watcher(path);
     const owner = join(path, OWNER_LOCK);
     let lock: DatabaseSync | undefined;
     const close = async () => {
       try {
-        remove(path);
-        lock?.close();
+        try {
+          lock?.close();
+        } finally {
+          remove(path);
+        }
       } finally {
         await endWatcher();
       }
@@ -251,7 +281,7 @@ async function openScratchDir(
         throw error;
       }
     }
-    if (lock !== undefined && existsSync(owner)) return { path, close };
+    if (lock !== undefined && existsSync(owner)) return { path, owned: true, close };
     await close();
   }
   throw new Error(
@@ -268,15 +298,27 @@ export async function withScratchDir<T>(
   prefix: string,
   estimatedBytes: number,
   work: (path: string) => T | Promise<T>,
+  options?: { root?: string },
 ): Promise<T> {
-  const scratch = await openScratchDir(prefix, estimatedBytes);
+  const scratch = await openScratchDir(prefix, estimatedBytes, options?.root);
+  const exported = scratch.owned ? SCRATCH_ENV_VARS : SCRATCH_ROOT_ENV;
+  const saved = exported.map((name) => [name, process.env[name]] as const);
+  for (const name of exported) process.env[name] = scratch.path;
+  const restore = () => {
+    for (const [name, value] of saved) {
+      if (value === undefined) Reflect.deleteProperty(process.env, name);
+      else process.env[name] = value;
+    }
+  };
   let result: T;
   try {
     result = await work(scratch.path);
   } catch (error) {
+    restore();
     await scratch.close().catch(() => undefined); // The first error matters more.
     throw error;
   }
+  restore();
   await scratch.close();
   return result;
 }

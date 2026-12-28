@@ -1,14 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { globSync, mkdtempSync, readFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { globSync, readFileSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { availableParallelism, localWorkerCap, lowerPriorityLocally } from "./local-priority.ts";
+import {
+  availableParallelism,
+  localWorkerCap,
+  lowerPriorityLocally,
+  withVerifySlot,
+} from "./local-priority.ts";
 import { referenceReaders } from "./reference-readers.ts";
 import { TestFiles } from "./run-test-files.ts";
-import { scratchRoot } from "./scratch-root.ts";
+import { withScratchDir } from "./scratch-dir.ts";
 import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
+
+const ENGINE_TEST_SCRATCH_BYTES = 256 * 2 ** 20;
 
 function readText(path: string): string {
   try {
@@ -198,53 +204,60 @@ function testPath(path: string | undefined): string | undefined {
 async function runTests(values: GroupArgs) {
   const selected = selectTestGroups(values);
   const { group } = values;
-  const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
-  const env = {
-    ...process.env,
-    PATH: group === "unit" || group === "native" ? process.env.PATH : testPath(process.env.PATH),
-    // A harness may export its own engine choice; a test names the engine it needs.
-    AO_ENGINE: undefined,
-    AO_NATIVE: undefined,
-    NODE_TEST_CONTEXT: undefined,
-    AO_OFFLINE: "1",
-    TMPDIR: scratch,
-    TMP: scratch,
-    TEMP: scratch,
-    AO_TEST_TMPDIR: scratch,
-  };
-  const tests = new TestFiles(env, scratch, fileTimeoutMs);
-  let sampler: ReturnType<typeof startTestRecovery> = null;
-  const failed: FileResult[] = [];
-  const interrupt = (signal: NodeJS.Signals) => tests.stop(signal === "SIGINT" ? 130 : 143, signal);
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", interrupt);
-  try {
-    sampler = startTestRecovery(group);
-    for (const [label, paths, limit] of selected) {
-      if (paths.length === 0) continue;
-      console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
-      const started = Date.now();
-      const logDuration = label === "process" && group === "process";
-      const results = await tests.run(paths, limit, logDuration, sampler !== null, ledgerBurstTest);
-      failed.push(...results.filter((result) => result.failed));
-      if (logDuration && Date.now() - started >= 420_000) {
-        console.warn(
-          "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
-        );
+  await withVerifySlot("verify", () =>
+    withScratchDir("ao-engine-", ENGINE_TEST_SCRATCH_BYTES, async (scratch) => {
+      const env = {
+        ...process.env,
+        PATH:
+          group === "unit" || group === "native" ? process.env.PATH : testPath(process.env.PATH),
+        // A harness may export its own engine choice; a test names the engine it needs.
+        AO_ENGINE: undefined,
+        AO_NATIVE: undefined,
+        NODE_TEST_CONTEXT: undefined,
+        AO_OFFLINE: "1",
+      };
+      const tests = new TestFiles(env, scratch, fileTimeoutMs);
+      let sampler: ReturnType<typeof startTestRecovery> = null;
+      const failed: FileResult[] = [];
+      const interrupt = (signal: NodeJS.Signals) =>
+        tests.stop(signal === "SIGINT" ? 130 : 143, signal);
+      process.on("SIGINT", interrupt);
+      process.on("SIGTERM", interrupt);
+      try {
+        sampler = startTestRecovery(group);
+        for (const [label, paths, limit] of selected) {
+          if (paths.length === 0) continue;
+          console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
+          const started = Date.now();
+          const logDuration = label === "process" && group === "process";
+          const results = await tests.run(
+            paths,
+            limit,
+            logDuration,
+            sampler !== null,
+            ledgerBurstTest,
+          );
+          failed.push(...results.filter((result) => result.failed));
+          if (logDuration && Date.now() - started >= 420_000) {
+            console.warn(
+              "warning: process shard exceeded 420s; refresh tooling/test-timing/process-weights.json using: gh run view <run-id> --log | rg process-file-duration",
+            );
+          }
+          if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
+        }
+        if (failed.length > 0 && process.exitCode === undefined) {
+          const recovered =
+            sampler !== null &&
+            (await recoverTestFiles(tests, failed, sampler.stop(), processWeight));
+          if (!recovered) process.exitCode ??= 1;
+        }
+      } finally {
+        sampler?.stop();
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", interrupt);
       }
-      if (process.exitCode !== undefined || (!sampler && failed.length > 0)) break;
-    }
-    if (failed.length > 0 && process.exitCode === undefined) {
-      const recovered =
-        sampler !== null && (await recoverTestFiles(tests, failed, sampler.stop(), processWeight));
-      if (!recovered) process.exitCode ??= 1;
-    }
-  } finally {
-    sampler?.stop();
-    await rm(scratch, { recursive: true, force: true });
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
-  }
+    }),
+  );
 }
 
 const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";

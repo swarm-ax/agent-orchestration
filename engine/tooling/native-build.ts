@@ -1,4 +1,3 @@
-import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   accessSync,
@@ -7,9 +6,7 @@ import {
   copyFileSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -24,8 +21,12 @@ import {
   verifySourceHash,
   type BuildStamp,
 } from "./build-identity.ts";
+import { lowerPriorityLocally, withVerifySlot } from "./local-priority.ts";
 import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
-import { scratchRoot } from "./scratch-root.ts";
+import { withScratchDir } from "./scratch-dir.ts";
+
+const BUILD_SCRATCH_BYTES = 400 * 2 ** 20;
+const CHECK_SCRATCH_BYTES = 64 * 2 ** 20;
 
 const targets = {
   "linux-x64-gnu": "x86_64-linux-gnu.2.34",
@@ -237,65 +238,63 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const coverageOnly = args.length === 1 && args[0] === "--coverage-only";
   const { target, output, coverageIn, coverageOut } = buildOptions(coverageOnly ? [] : args, host);
-  const state = mkdtempSync(join(scratchRoot(), "ao-scriptc-"));
-  try {
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      TMPDIR: state,
-      TMP: state,
-      TEMP: state,
-      SCRIPTC_CHECKER_SERVER: "0",
-      SCRIPTC_CODEGEN_SERVER: "0",
-      SCRIPTC_STATE_DIR: join(state, "state"),
-      SCRIPTC_CACHE_DIR: cacheDirectory(process.env.SCRIPTC_CACHE_DIR, join(state, "cache")),
-      SCRIPTC_CACHE_MAX_MB: "64",
-      ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
-    };
-    delete env.SCRIPTC_TARGET;
-    delete env.SCRIPTC_RUNTIME_PACK;
-    env.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
-    const before = inputDigest();
-    if (coverageIn !== undefined) {
-      if (readFileSync(coverageIn, "utf8") !== before + "\n")
-        throw new Error(
-          "Native coverage receipt does not match the current inputs; rebuild the host.",
-        );
-    } else {
-      // scriptc#5798 guard (see parity/scriptc-map-iter-guard.ts); delete with that file.
-      const guard = guardMapIterators(["src/native.ts", ...extraEntries], env, state);
-      try {
-        compile("coverage", ["--fail-on", "divergences"], env);
-        if (coverageOnly)
-          for (const entry of extraEntries)
-            compile("coverage", ["--fail-on", "divergences"], env, entry);
-      } finally {
-        await guard.catch(() => undefined);
+  lowerPriorityLocally();
+  const estimate = output !== undefined ? BUILD_SCRATCH_BYTES : CHECK_SCRATCH_BYTES;
+  await withVerifySlot("native-build", () =>
+    withScratchDir("ao-scriptc-", estimate, async (state) => {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        SCRIPTC_CHECKER_SERVER: "0",
+        SCRIPTC_CODEGEN_SERVER: "0",
+        SCRIPTC_STATE_DIR: join(state, "state"),
+        SCRIPTC_CACHE_DIR: cacheDirectory(process.env.SCRIPTC_CACHE_DIR, join(state, "cache")),
+        SCRIPTC_CACHE_MAX_MB: "64",
+        ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
+      };
+      delete env.SCRIPTC_TARGET;
+      delete env.SCRIPTC_RUNTIME_PACK;
+      env.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
+      const before = inputDigest();
+      if (coverageIn !== undefined) {
+        if (readFileSync(coverageIn, "utf8") !== before + "\n")
+          throw new Error(
+            "Native coverage receipt does not match the current inputs; rebuild the host.",
+          );
+      } else {
+        // scriptc#5798 guard (see parity/scriptc-map-iter-guard.ts); delete with that file.
+        const guard = guardMapIterators(["src/native.ts", ...extraEntries], env, state);
+        try {
+          compile("coverage", ["--fail-on", "divergences"], env);
+          if (coverageOnly)
+            for (const entry of extraEntries)
+              compile("coverage", ["--fail-on", "divergences"], env, entry);
+        } finally {
+          await guard.catch(() => undefined);
+        }
+        await guard;
       }
-      await guard;
-    }
-    if (output !== undefined) {
-      if (target !== host) {
-        const require = createRequire(new URL("./cross/package.json", import.meta.url));
-        const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
-        Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
+      if (output !== undefined) {
+        if (target !== host) {
+          const require = createRequire(new URL("./cross/package.json", import.meta.url));
+          const pack = dirname(require.resolve(`@scriptc/runtime-${target}/runtime-pack.json`));
+          Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
+        }
+        const binary = join(state, "orch");
+        const stamp = resolveBuildStamp(before);
+        compile("build", [...stampDefines(stamp), "--strip", "--no-keep-llvm", "-o", binary], env);
+        verifyHeader(binary, target);
+        if (inputDigest() !== before)
+          throw new Error("Native build inputs changed; rerun the build.");
+        if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
+        copyFileSync(binary, resolve(output));
+        chmodSync(resolve(output), 0o755);
+        if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
+        console.log(`${target}: ${statSync(binary).size} bytes`);
+      } else if (inputDigest() !== before) {
+        throw new Error("Native coverage inputs changed; rerun the check.");
       }
-      const binary = join(state, "orch");
-      const stamp = resolveBuildStamp(before);
-      compile("build", [...stampDefines(stamp), "--strip", "--no-keep-llvm", "-o", binary], env);
-      verifyHeader(binary, target);
-      if (inputDigest() !== before)
-        throw new Error("Native build inputs changed; rerun the build.");
-      if (stamp.sourceHash !== undefined) verifySourceHash(stamp.sourceHash);
-      copyFileSync(binary, resolve(output));
-      chmodSync(resolve(output), 0o755);
-      if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
-      console.log(`${target}: ${statSync(binary).size} bytes`);
-    } else if (inputDigest() !== before) {
-      throw new Error("Native coverage inputs changed; rerun the check.");
-    }
-  } finally {
-    rmSync(state, { force: true, recursive: true });
-  }
+    }),
+  );
 }
 
 await main().catch((error: unknown) => {

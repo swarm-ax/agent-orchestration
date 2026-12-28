@@ -1,0 +1,257 @@
+[
+  {
+    "name": "an explicit absolute root is kept",
+    "env": { "AO_TEST_TMPDIR": "$W/fixed", "TMPDIR": "$W/tmp" },
+    "cwd": "$W",
+    "root": "$W/fixed",
+    "folder": "new",
+    "marker": "folder",
+    "why": "AO_TEST_TMPDIR is the only explicit root",
+    "closes": ["R3", "N3"]
+  },
+  {
+    "name": "an explicit root wins over a TMPDIR that cannot be written",
+    "env": { "AO_TEST_TMPDIR": "$W/fixed", "TMPDIR": "$W/closed" },
+    "cwd": "$W",
+    "closed": ["$W/closed"],
+    "root": "$W/fixed",
+    "folder": "new",
+    "marker": "folder",
+    "why": "TMPDIR is not read when the root is explicit",
+    "closes": ["N3"]
+  },
+  {
+    "name": "a relative explicit root becomes absolute in the command that opens the folder",
+    "env": { "AO_TEST_TMPDIR": "fixed" },
+    "cwd": "$W/sub",
+    "root": "$W/sub/fixed",
+    "folder": "new",
+    "marker": "folder",
+    "why": "children run in other folders, so they must receive an absolute path",
+    "closes": ["R2-3"]
+  },
+  {
+    "name": "an explicit root that does not exist is created",
+    "env": { "AO_TEST_TMPDIR": "$W/absent" },
+    "cwd": "$W",
+    "root": "$W/absent",
+    "folder": "new",
+    "marker": "folder",
+    "why": "the caller named it; same as today",
+    "closes": []
+  },
+  {
+    "name": "an explicit root that cannot be written stops the command",
+    "env": { "AO_TEST_TMPDIR": "$W/closed", "TMPDIR": "$W/tmp" },
+    "cwd": "$W",
+    "closed": ["$W/closed"],
+    "error": "$W/closed",
+    "why": "another root would ignore what the caller asked for; same as today",
+    "closes": []
+  },
+  {
+    "name": "an inherited TMPDIR is a candidate, not an explicit root",
+    "env": { "TMPDIR": "$W/tmp" },
+    "cwd": "$W",
+    "root": "$W/tmp",
+    "folder": "new",
+    "marker": "folder",
+    "why": "placement by size still applies to it",
+    "closes": ["R2-2"]
+  },
+  {
+    "name": "a relative TMPDIR becomes absolute",
+    "env": { "TMPDIR": "tmp" },
+    "cwd": "$W/sub",
+    "root": "$W/sub/tmp",
+    "folder": "new",
+    "marker": "folder",
+    "why": "same reason as a relative explicit root",
+    "closes": ["R2-3"]
+  },
+  {
+    "name": "empty variables count as unset",
+    "env": { "AO_TEST_TMPDIR": "", "TMPDIR": "$W/tmp", "AO_SCRATCH_MANAGED_DIR": "" },
+    "cwd": "$W",
+    "root": "$W/tmp",
+    "folder": "new",
+    "marker": "folder",
+    "why": "same as today",
+    "closes": []
+  },
+  {
+    "name": "TMPDIR inside the managed folder is reused",
+    "env": { "TMPDIR": "$W/ao-scratch/live/a", "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live" },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/ao-scratch/live/a",
+    "folder": "reused",
+    "marker": "kept",
+    "why": "the parent owns the lock and the cleanup",
+    "closes": ["F1"]
+  },
+  {
+    "name": "the managed folder itself as explicit root is reused",
+    "env": {
+      "AO_TEST_TMPDIR": "$W/ao-scratch/live",
+      "TMPDIR": "$W/ao-scratch/live",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/ao-scratch/live",
+    "folder": "reused",
+    "marker": "kept",
+    "why": "this is what every child of a managed command receives",
+    "closes": ["R3"]
+  },
+  {
+    "name": "with both variables inside the managed folder the explicit one wins",
+    "env": {
+      "AO_TEST_TMPDIR": "$W/ao-scratch/live/right",
+      "TMPDIR": "$W/ao-scratch/live/left",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/ao-scratch/live/right",
+    "folder": "reused",
+    "marker": "kept",
+    "why": "one precedence everywhere, also in the profiler",
+    "closes": ["R2-4"]
+  },
+  {
+    "name": "an explicit root outside the managed folder opens a new one",
+    "env": {
+      "AO_TEST_TMPDIR": "$W/fixed",
+      "TMPDIR": "$W/ao-scratch/live",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/fixed",
+    "folder": "new",
+    "marker": "folder",
+    "why": "the caller asked for another root",
+    "closes": ["R3"]
+  },
+  {
+    "name": "TMPDIR outside the managed folder opens a new one",
+    "env": { "TMPDIR": "$W/tmp", "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live" },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/tmp",
+    "folder": "new",
+    "marker": "folder",
+    "why": "the marker covers only paths inside it",
+    "closes": ["F1"]
+  },
+  {
+    "name": "a sibling whose name starts like the managed folder is outside",
+    "env": { "TMPDIR": "$W/ao-scratch/live-evil", "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live" },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/ao-scratch/live-evil",
+    "folder": "new",
+    "marker": "folder",
+    "why": "compare whole path segments",
+    "closes": ["F1"]
+  },
+  {
+    "name": "a path that leaves the managed folder with .. is outside",
+    "env": { "TMPDIR": "$W/ao-scratch/live/../out", "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live" },
+    "cwd": "$W",
+    "owner": "live",
+    "root": "$W/ao-scratch/out",
+    "folder": "new",
+    "marker": "folder",
+    "why": "normalize before comparing",
+    "closes": ["F1"]
+  },
+  {
+    "name": "a link inside the managed folder counts as inside",
+    "env": { "TMPDIR": "$W/ao-scratch/live/link", "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live" },
+    "cwd": "$W",
+    "owner": "live",
+    "links": { "$W/ao-scratch/live/link": "$W/tmp" },
+    "root": "$W/ao-scratch/live/link",
+    "folder": "reused",
+    "marker": "kept",
+    "why": "accepted risk R2: paths are compared without following links",
+    "closes": []
+  },
+  {
+    "name": "a late child stops when the managed folder was deleted",
+    "env": {
+      "TMPDIR": "$W/ao-scratch/live",
+      "TMP": "$W/ao-scratch/live",
+      "TEMP": "$W/ao-scratch/live",
+      "AO_TEST_TMPDIR": "$W/ao-scratch/live",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "deleted",
+    "error": "$W/ao-scratch/live",
+    "absent": ["$W/ao-scratch/live"],
+    "why": "creating it again would leave a folder without owner or cleanup",
+    "closes": ["R2-1"]
+  },
+  {
+    "name": "a managed folder without a lock file is refused",
+    "env": {
+      "TMPDIR": "$W/ao-scratch/live",
+      "TMP": "$W/ao-scratch/live",
+      "TEMP": "$W/ao-scratch/live",
+      "AO_TEST_TMPDIR": "$W/ao-scratch/live",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "no-lock",
+    "error": "$W/ao-scratch/live",
+    "why": "nobody holds it, whoever wrote the marker",
+    "closes": ["R2-1"]
+  },
+  {
+    "name": "a missing subfolder of a deleted managed folder is refused too",
+    "env": {
+      "TMPDIR": "$W/ao-scratch/live/sub",
+      "TMP": "$W/ao-scratch/live",
+      "TEMP": "$W/ao-scratch/live",
+      "AO_TEST_TMPDIR": "$W/ao-scratch/live/sub",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "deleted",
+    "error": "$W/ao-scratch/live",
+    "absent": ["$W/ao-scratch/live"],
+    "why": "the check is on the marker, before anything is created",
+    "closes": ["R2-1"]
+  },
+  {
+    "name": "a dead owner's folder that still exists is refused",
+    "env": {
+      "TMPDIR": "$W/ao-scratch/live",
+      "TMP": "$W/ao-scratch/live",
+      "TEMP": "$W/ao-scratch/live",
+      "AO_TEST_TMPDIR": "$W/ao-scratch/live",
+      "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live"
+    },
+    "cwd": "$W",
+    "owner": "dead",
+    "why": "its deletion may be running, and files written now can outlive it",
+    "closes": ["R2-1"],
+    "error": "$W/ao-scratch/live"
+  },
+  {
+    "name": "a deleted managed folder does not matter when the explicit root is outside it",
+    "env": { "AO_TEST_TMPDIR": "$W/fixed", "AO_SCRATCH_MANAGED_DIR": "$W/ao-scratch/live" },
+    "cwd": "$W",
+    "owner": "deleted",
+    "absent": ["$W/ao-scratch/live"],
+    "root": "$W/fixed",
+    "folder": "new",
+    "marker": "folder",
+    "why": "the new folder has its own owner",
+    "closes": ["R2-1"]
+  }
+]

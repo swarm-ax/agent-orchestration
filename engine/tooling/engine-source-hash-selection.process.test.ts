@@ -1,16 +1,20 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+
+import esbuild from "esbuild";
 
 import {
   SOURCE_HASH_INPUTS,
   computeSourceHash,
   sourceInputSelectionPaths,
+  walkClosure,
   type RepoSnapshot,
   type SourceHashInput,
 } from "./engine-source-hash.ts";
+import { scratchRoot } from "./scratch-root.ts";
 
 function parseSelectionPaths(workflowText: string, workflowFile: string): string[] {
   const marker = 'if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \\\n';
@@ -30,10 +34,43 @@ function parseSelectionPaths(workflowText: string, workflowFile: string): string
 function parseNativeBuildPaths(workflowText: string): string[] {
   const match = /\bnative_build=\(\n([\s\S]*?)\n *\)\n/u.exec(workflowText);
   assert.ok(match, "expected native_build=(...) array in .github/workflows/native-engine.yml");
-  return (match[1] ?? "")
-    .split("\n")
-    .map((line) => /^\s*'([^']+)'\s*$/u.exec(line)?.[1] ?? "")
-    .filter((entry) => entry !== "");
+  const specs: string[] = [];
+  for (const rawLine of (match[1] ?? "").split("\n")) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const quoted = /^'([^']+)'$/u.exec(line);
+    if (quoted === null) throw new Error(`Unsupported native_build line: ${line}`);
+    const entry = quoted[1] ?? "";
+    const valid = /^:\(glob\)[\w./*-]+$/u.test(entry) || /^[\w./*-]+$/u.test(entry);
+    if (!valid) throw new Error(`Unsupported native_build pathspec: ${line}`);
+    specs.push(entry);
+  }
+  assert.ok(specs.length > 0, "native_build=(...) array must not be empty");
+  return specs;
+}
+
+function gitSelectPaths(repoRoot: string, specs: readonly string[]): Set<string> {
+  const stdout = execFileSync("git", ["ls-files", "-z", "--", ...specs], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  return new Set(stdout.split("\0").filter((p) => p !== ""));
+}
+
+function directImportsFromEsbuild(repoRoot: string, entry: string): string[] {
+  const built = esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    metafile: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    absWorkingDir: repoRoot,
+  });
+  const info = built.metafile.inputs[entry];
+  assert.ok(info !== undefined, `esbuild metafile missing entry ${entry}`);
+  return info.imports.filter((imp) => imp.external !== true).map((imp) => imp.path);
 }
 
 function matchesSelection(path: string, specs: readonly string[]): boolean {
@@ -69,6 +106,8 @@ function assertSelectionCoverage(
   tsSpecs: readonly string[],
   nativeSpecs: readonly string[],
   nativeBuildSpecs: readonly string[],
+  nativeBuildClosure: ReadonlySet<string>,
+  nativeBuildSelected: ReadonlySet<string>,
 ): void {
   const tsFile = ".github/workflows/typescript.yml";
   const nativeFile = ".github/workflows/native-engine.yml";
@@ -81,12 +120,22 @@ function assertSelectionCoverage(
       matchesSelection(path, nativeSpecs),
       `S input ${path} missing from native-selection (${nativeFile})`,
     );
-    if (!path.startsWith("engine/src/") && !path.startsWith("engine/tooling/guard/")) {
+    if (
+      !path.endsWith("/") &&
+      !path.startsWith("engine/src/") &&
+      !path.startsWith("engine/tooling/guard/")
+    ) {
       assert.ok(
-        matchesSelection(path, nativeBuildSpecs),
+        nativeBuildSelected.has(path),
         `S build-chain input ${path} missing from native_build (${nativeFile})`,
       );
     }
+  }
+  for (const path of nativeBuildClosure) {
+    assert.ok(
+      nativeBuildSelected.has(path),
+      `native-build closure input ${path} missing from native_build (${nativeFile})`,
+    );
   }
   const nonBinaryAllowlist = new Set(["scripts/worktree-setup.sh", "tools/validation_key.py"]);
   for (const path of tracked) {
@@ -115,11 +164,17 @@ function assertSelectionCoverage(
   }
 }
 
+function syntheticSelected(tracked: readonly string[], specs: readonly string[]): Set<string> {
+  return new Set(tracked.filter((p) => matchesSelection(p, specs)));
+}
+
 void test("selection coverage fails when an S input is missing from ts-selection, native-selection, or native_build", () => {
   const sInputs = [
     ".nvmrc",
     "engine/src/native.ts",
+    "engine/src/lifecycle-supervisor.ts",
     "engine/tooling/build-node-bundle.ts",
+    "engine/tooling/native-build.ts",
     "engine/tooling/scratch-root.ts",
     "engine/tooling/cross/",
     "engine/tooling/cross/package.json",
@@ -127,10 +182,16 @@ void test("selection coverage fails when an S input is missing from ts-selection
     ".github/workflows/engine-release.yml",
   ];
   const covered = new Set(sInputs);
+  const closure = new Set([
+    "engine/tooling/native-build.ts",
+    "engine/tooling/scratch-root.ts",
+    "engine/src/lifecycle-supervisor.ts",
+  ]);
   const fullSpecs = [
     ".nvmrc",
     "engine/src/",
     "engine/tooling/build-node-bundle.ts",
+    "engine/tooling/native-build*",
     "engine/tooling/scratch-root.ts",
     "engine/tooling/cross/",
     "engine/tooling/guard/",
@@ -138,77 +199,107 @@ void test("selection coverage fails when an S input is missing from ts-selection
   ];
   const buildSpecs = [
     ".nvmrc",
+    "engine/src/lifecycle-supervisor.ts",
     "engine/tooling/build-node-bundle.ts",
+    "engine/tooling/native-build*",
     "engine/tooling/scratch-root.ts",
     "engine/tooling/cross/",
     ".github/workflows/engine-release.yml",
   ];
-  assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, fullSpecs, buildSpecs);
-  for (const drop of [".nvmrc", "engine/tooling/scratch-root.ts", "engine/tooling/cross/"]) {
-    const shrunk = fullSpecs.filter((s) => s !== drop);
-    assert.throws(
-      () => assertSelectionCoverage(sInputs, covered, sInputs, shrunk, fullSpecs, buildSpecs),
-      /missing from ts-selection/u,
+  const selected = syntheticSelected(sInputs, buildSpecs);
+  const check = (
+    overrides: Partial<{
+      tracked: readonly string[];
+      ts: readonly string[];
+      native: readonly string[];
+      build: readonly string[];
+      buildSelected: ReadonlySet<string>;
+    }> = {},
+  ) =>
+    assertSelectionCoverage(
+      sInputs,
+      covered,
+      overrides.tracked ?? sInputs,
+      overrides.ts ?? fullSpecs,
+      overrides.native ?? fullSpecs,
+      overrides.build ?? buildSpecs,
+      closure,
+      overrides.buildSelected ?? selected,
     );
-    assert.throws(
-      () => assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, shrunk, buildSpecs),
-      /missing from native-selection/u,
-    );
-  }
-  const shrunkBuild = buildSpecs.filter((s) => s !== "engine/tooling/build-node-bundle.ts");
+
+  check();
+  check({ tracked: [...sInputs, "engine/tooling/native-build-notes/readme.md"] });
   assert.throws(
-    () => assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, fullSpecs, shrunkBuild),
-    /missing from native_build/u,
+    () => check({ tracked: [...sInputs, "engine/tooling/native-build-extra.ts"] }),
+    /native_build path engine\/tooling\/native-build-extra\.ts .* not covered by SOURCE_HASH_INPUTS/u,
   );
-  for (const drop of ["engine/src/", "engine/tooling/guard/"]) {
+  for (const drop of [
+    ".nvmrc",
+    "engine/tooling/scratch-root.ts",
+    "engine/tooling/cross/",
+    "engine/src/",
+    "engine/tooling/guard/",
+  ]) {
     const shrunk = fullSpecs.filter((s) => s !== drop);
+    assert.throws(() => check({ ts: shrunk }), /missing from ts-selection/u);
+    assert.throws(() => check({ native: shrunk }), /missing from native-selection/u);
+  }
+  for (const drop of [
+    "engine/tooling/build-node-bundle.ts",
+    "engine/src/lifecycle-supervisor.ts",
+  ]) {
+    const shrunk = buildSpecs.filter((s) => s !== drop);
     assert.throws(
-      () => assertSelectionCoverage(sInputs, covered, sInputs, shrunk, fullSpecs, buildSpecs),
-      /missing from ts-selection/u,
-    );
-    assert.throws(
-      () => assertSelectionCoverage(sInputs, covered, sInputs, fullSpecs, shrunk, buildSpecs),
-      /missing from native-selection/u,
+      () => check({ build: shrunk, buildSelected: syntheticSelected(sInputs, shrunk) }),
+      /missing from native_build/u,
     );
   }
   const extraBuildPath = "engine/tooling/extra-build.ts";
+  const withExtra = [...buildSpecs, extraBuildPath];
   assert.throws(
     () =>
-      assertSelectionCoverage(
-        sInputs,
-        covered,
-        [...sInputs, extraBuildPath],
-        fullSpecs,
-        fullSpecs,
-        [...buildSpecs, extraBuildPath],
-      ),
+      check({
+        tracked: [...sInputs, extraBuildPath],
+        build: withExtra,
+        buildSelected: syntheticSelected([...sInputs, extraBuildPath], withExtra),
+      }),
     /native_build path engine\/tooling\/extra-build\.ts .* not covered by SOURCE_HASH_INPUTS/u,
   );
   const extraWorkflow = ".github/workflows/other.yml";
   assert.throws(
-    () =>
-      assertSelectionCoverage(
-        sInputs,
-        covered,
-        sInputs,
-        [...fullSpecs, extraWorkflow],
-        fullSpecs,
-        buildSpecs,
-      ),
+    () => check({ ts: [...fullSpecs, extraWorkflow] }),
     /workflow path \.github\/workflows\/other\.yml .* not covered by SOURCE_HASH_INPUTS/u,
   );
   assert.throws(
-    () =>
-      assertSelectionCoverage(
-        sInputs,
-        covered,
-        sInputs,
-        fullSpecs,
-        [...fullSpecs, extraWorkflow],
-        buildSpecs,
-      ),
+    () => check({ native: [...fullSpecs, extraWorkflow] }),
     /workflow path \.github\/workflows\/other\.yml .* not covered by SOURCE_HASH_INPUTS/u,
   );
+});
+
+void test("parseNativeBuildPaths rejects double-quoted, exclude, magic, and unquoted entries", () => {
+  const wrap = (body: string) => `native_build=(\n${body}\n            )\n`;
+  assert.deepEqual(
+    parseNativeBuildPaths(
+      wrap(
+        "              # comment\n\n              'engine/package.json'\n              ':(glob)engine/**/pnpm-lock.yaml'",
+      ),
+    ),
+    ["engine/package.json", ":(glob)engine/**/pnpm-lock.yaml"],
+  );
+  for (const bad of [
+    '":(exclude)engine/src/lifecycle-supervisor.ts"',
+    "':(exclude)engine/src/lifecycle-supervisor.ts'",
+    "':!engine/tooling/scratch-root.ts'",
+    "':^engine/tooling/scratch-root.ts'",
+    "engine/tooling/scratch-root.ts",
+  ]) {
+    assert.throws(
+      () =>
+        parseNativeBuildPaths(wrap(`              'engine/package.json'\n              ${bad}`)),
+      (error: unknown) => error instanceof Error && error.message.includes(bad),
+      bad,
+    );
+  }
 });
 
 void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S inputs and native build paths", () => {
@@ -237,12 +328,26 @@ void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S
     );
   }
 
+  const nativeBuildEntry = "engine/tooling/native-build.ts";
+  const nativeBuildClosure = new Set<string>();
+  walkClosure(nativeBuildEntry, realSnapshot, nativeBuildClosure);
+  const directImports = directImportsFromEsbuild(repoRoot, nativeBuildEntry);
+  assert.ok(directImports.length > 0, "native-build.ts must have direct local imports");
+  assert.ok(nativeBuildClosure.has(nativeBuildEntry));
+  for (const imported of directImports) {
+    assert.ok(
+      nativeBuildClosure.has(imported),
+      `walkClosure missed direct import ${imported} reported by esbuild metafile`,
+    );
+  }
+
   const tsFile = ".github/workflows/typescript.yml";
   const nativeFile = ".github/workflows/native-engine.yml";
   const tsSpecs = parseSelectionPaths(readFileSync(resolve(repoRoot, tsFile), "utf8"), tsFile);
   const nativeText = readFileSync(resolve(repoRoot, nativeFile), "utf8");
   const nativeSpecs = parseSelectionPaths(nativeText, nativeFile);
   const nativeBuildSpecs = parseNativeBuildPaths(nativeText);
+  const nativeBuildSelected = gitSelectPaths(repoRoot, nativeBuildSpecs);
   assertSelectionCoverage(
     expandedSPaths,
     coveredByS,
@@ -250,5 +355,132 @@ void test("SOURCE_HASH_INPUTS, ts-selection, and native-selection agree on all S
     tsSpecs,
     nativeSpecs,
     nativeBuildSpecs,
+    nativeBuildClosure,
+    nativeBuildSelected,
   );
+
+  for (const drop of ["engine/src/lifecycle-supervisor.ts", "engine/tooling/scratch-root.ts"]) {
+    const shrunk = nativeBuildSpecs.filter((spec) => spec !== drop);
+    assert.throws(
+      () =>
+        assertSelectionCoverage(
+          expandedSPaths,
+          coveredByS,
+          tracked,
+          tsSpecs,
+          nativeSpecs,
+          shrunk,
+          nativeBuildClosure,
+          gitSelectPaths(repoRoot, shrunk),
+        ),
+      /missing from native_build/u,
+    );
+  }
+
+  const extraSrc = "engine/src/unlisted-build-helper.ts";
+  const syntheticFiles = new Map(realSnapshot.files);
+  syntheticFiles.set(extraSrc, () => "export const value = 1;\n");
+  const origNativeBuild = realSnapshot.files.get(nativeBuildEntry)?.() ?? "";
+  syntheticFiles.set(
+    nativeBuildEntry,
+    () => `import "../src/unlisted-build-helper.ts";\n${origNativeBuild}`,
+  );
+  const syntheticClosure = new Set<string>();
+  walkClosure(nativeBuildEntry, { files: syntheticFiles }, syntheticClosure);
+  assert.ok(syntheticClosure.has(extraSrc));
+  assert.throws(
+    () =>
+      assertSelectionCoverage(
+        expandedSPaths,
+        coveredByS,
+        tracked,
+        tsSpecs,
+        nativeSpecs,
+        nativeBuildSpecs,
+        syntheticClosure,
+        nativeBuildSelected,
+      ),
+    /native-build closure input engine\/src\/unlisted-build-helper\.ts missing from native_build/u,
+  );
+});
+
+void test("git mv of real native-build closure inputs is caught by walkClosure and git pathspecs", (t) => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const nativeText = readFileSync(resolve(repoRoot, ".github/workflows/native-engine.yml"), "utf8");
+  const nativeBuildSpecs = parseNativeBuildPaths(nativeText);
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" })
+    .split("\0")
+    .filter((p) => p !== "");
+  const realSnapshot: RepoSnapshot = {
+    files: new Map(tracked.map((p) => [p, () => readFileSync(resolve(repoRoot, p), "utf8")])),
+  };
+  const baseClosure = new Set<string>();
+  walkClosure("engine/tooling/native-build.ts", realSnapshot, baseClosure);
+
+  for (const [oldPath, newPath, importer, fromSpec, toSpec] of [
+    [
+      "engine/src/lifecycle-supervisor.ts",
+      "engine/src/lifecycle-supervisor-moved.ts",
+      "engine/tooling/local-priority.ts",
+      "../src/lifecycle-supervisor.ts",
+      "../src/lifecycle-supervisor-moved.ts",
+    ],
+    [
+      "engine/tooling/scratch-place.ts",
+      "engine/tooling/scratch-place-moved.ts",
+      "engine/tooling/scratch-dir.ts",
+      "./scratch-place.ts",
+      "./scratch-place-moved.ts",
+    ],
+  ] as const) {
+    const tmp = mkdtempSync(join(scratchRoot(), "native-build-mv-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: tmp,
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: tmp },
+      });
+    git("init", "-q");
+    git("config", "user.name", "test");
+    git("config", "user.email", "test@example.test");
+    for (const rel of baseClosure) {
+      const dst = join(tmp, rel);
+      mkdirSync(dirname(dst), { recursive: true });
+      copyFileSync(resolve(repoRoot, rel), dst);
+    }
+    git("add", ".");
+    git("commit", "-q", "-m", "base");
+    git("mv", oldPath, newPath);
+    const importerPath = join(tmp, importer);
+    writeFileSync(importerPath, readFileSync(importerPath, "utf8").replace(fromSpec, toSpec));
+    const movedTracked = git("ls-files", "-z")
+      .split("\0")
+      .filter((p) => p !== "");
+    const movedSnapshot: RepoSnapshot = {
+      files: new Map(movedTracked.map((p) => [p, () => readFileSync(join(tmp, p), "utf8")])),
+    };
+    const movedClosure = new Set<string>();
+    walkClosure("engine/tooling/native-build.ts", movedSnapshot, movedClosure);
+    assert.ok(movedClosure.has(newPath), `walkClosure must reach ${newPath}`);
+    const selected = gitSelectPaths(tmp, nativeBuildSpecs);
+    assert.equal(selected.has(newPath), false, `git must not select moved ${newPath}`);
+    assert.throws(
+      () =>
+        assertSelectionCoverage(
+          [],
+          new Set(movedClosure),
+          movedTracked,
+          [],
+          [],
+          nativeBuildSpecs,
+          movedClosure,
+          selected,
+        ),
+      new RegExp(
+        `native-build closure input ${newPath.replaceAll(".", "\\.")} missing from native_build`,
+        "u",
+      ),
+    );
+  }
 });
