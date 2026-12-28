@@ -85,6 +85,11 @@ function createUserFolder(root: string): string {
   return path;
 }
 
+/** Returns this user's managed `ao-scratch-<uid>` directory under `scratchRoot()`. */
+export function defaultScratchRoot(): string {
+  return createUserFolder(scratchRoot());
+}
+
 function remove(path: string): void {
   spawnSync("/bin/sh", ["-c", REMOVE, path], { stdio: "ignore" });
 }
