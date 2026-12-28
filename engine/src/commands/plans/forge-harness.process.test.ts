@@ -8,6 +8,8 @@ import type { TestContext } from "node:test";
 import type { Exec, ExecOutcome } from "../../core/git-exec.ts";
 import type { ForgeContext } from "./forge-gh.ts";
 
+export { Deferral } from "../shared/result.ts";
+
 export const NOW = { micros: Date.UTC(2026, 11, 28, 12) * 1000, iso: "2026-12-28T12:00:00+00:00" };
 export const OPTIONS = { ttlSeconds: 1800, batchSize: 100, timeoutSeconds: 20 };
 export const OLD = "2026-12-01T00:00:00+00:00";
