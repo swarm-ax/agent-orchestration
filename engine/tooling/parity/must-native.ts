@@ -102,6 +102,16 @@ function listedGaps(gaps: readonly Gap[], handled: readonly Row[], muslSmoke: bo
   return new Map(listed.map((gap) => [key(gap.args), gap]));
 }
 
+function allowedExits(row: Row): number[] {
+  if (expected(row) === "handled" && row.exitCode !== undefined) return [row.exitCode];
+  if (expected(row) === "handled: refusal") return [1, 2];
+  if (row.args[0] === "defer") return [0, 5];
+  if (row.args[0] === "retro-check" && row.args.includes("--landing-lane")) return [0, 3];
+  if (row.args[0] === "prod-check" && row.args.includes("--ledger")) return [2];
+  if (row.args[0] === "prod-check" && row.args.includes("--landed")) return [0, 3];
+  return [0];
+}
+
 /** Why the binary did not answer `row` itself, or undefined when it did. */
 function failure(row: Row, done: Done, outcome: Outcome): string | undefined {
   if (done.error !== undefined) return `binary error: ${done.error.message}`;
@@ -114,16 +124,7 @@ function failure(row: Row, done: Done, outcome: Outcome): string | undefined {
       : "Python fallback printed output";
   }
   if (done.status === 97) return "fell to Python (exit 97)";
-  const allowed =
-    expected(row) === "handled" && row.exitCode !== undefined
-      ? [row.exitCode]
-      : expected(row) === "handled: refusal"
-        ? [1, 2]
-        : row.args[0] === "defer"
-          ? [0, 5]
-          : row.args[0] === "retro-check" && row.args.includes("--landing-lane")
-            ? [0, 3]
-            : [0];
+  const allowed = allowedExits(row);
   if (!allowed.includes(done.status))
     return `binary error: exit ${done.status}, not ${allowed.join(" or ")}`;
   if (expected(row) === "handled: refusal" && !refusal(outcome))
