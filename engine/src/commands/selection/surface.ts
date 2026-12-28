@@ -117,9 +117,13 @@ function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
   return folded;
 }
 
-function otherRepository(repo: string | true | undefined, prefs: YamlMap, policy: Policy): boolean {
+function otherRepository(
+  repo: string | true | undefined,
+  assetsPath: string,
+  policy: Policy,
+): boolean {
   if (typeof repo !== "string") return false;
-  const aliases = foldedAliases(prefs);
+  const aliases = foldedAliases(readAssets(assetsPath, false));
   const current = policy.fields.get("Repo-name");
   if (current === undefined || policy.invalidFields.has("Repo-name") || !validRepo(current))
     deferNow("repository identity needs inference");
@@ -224,7 +228,7 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const [policy, project] = surfaceSettings(root);
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
-    const otherRepo = otherRepository(repo, prefs, policy);
+    const otherRepo = otherRepository(repo, assets, policy);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [
       flags.has("--owner-steers") && at("on_owner_steers") === true,

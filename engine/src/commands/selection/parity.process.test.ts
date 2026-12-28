@@ -379,6 +379,14 @@ const cases: Case[] = [
       "    empty: null",
     ),
   }),
+  surface(
+    "repo alias float target named like surface threshold stays numeric",
+    ["--repo", "orchestrator_min_hours", "--approved"],
+    {
+      files: policy("- Repo-name: 1.0"),
+      assets: prefs("ledger:", "  repo_aliases:", "    orchestrator_min_hours: 1.0"),
+    },
+  ),
   surface("repo alias non-map defers", ["--repo", "old", "--approved"], {
     files: policy("- Repo-name: demo"),
     assets: prefs("ledger:", "  repo_aliases: not-a-map"),

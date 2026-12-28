@@ -38,14 +38,17 @@ const quoteFloats = (text: string): string =>
     .join("");
 
 /** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
-export function readAssets(path: string): YamlMap {
+export function readAssets(path: string, quoteSurfaceFloats = true): YamlMap {
   const load = loadAssets(path, (file) => {
     try {
       const bytes = readFileSync(file);
       const text = bytes.toString("utf8");
-      if (oddThreshold.test(text)) deferNow("surface threshold form");
-      const quoted = quoteFloats(text);
-      return quoted === text ? bytes : Buffer.from(quoted);
+      if (quoteSurfaceFloats) {
+        if (oddThreshold.test(text)) deferNow("surface threshold form");
+        const quoted = quoteFloats(text);
+        if (quoted !== text) return Buffer.from(quoted);
+      }
+      return bytes;
     } catch (error) {
       if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
       throw error;
