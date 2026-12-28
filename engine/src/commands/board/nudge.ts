@@ -74,6 +74,7 @@ function realpathOrDefer(path: string, reason: string): string {
 }
 
 function utcIso(nowIso: string): string {
+  if (nowIso.trimStart().startsWith("0000")) deferNow("nudge timestamp needs Python");
   const instant = parseInstant(nowIso);
   if (instant === undefined || !instant.offset) deferNow("nudge timestamp needs Python");
   const iso = new Date(Math.floor(instant.micros / 1000)).toISOString();
@@ -283,7 +284,7 @@ function claimBoardNudges(
     extra: 0,
     invalid: false,
     note: undefined as string | undefined,
-    appendedKey: undefined as string | undefined,
+    appendedClaims: new Set<string>(),
   };
   const err = lock.casCommit(
     flock,
@@ -298,18 +299,21 @@ function claimBoardNudges(
       out.emitted = next.emitted;
       out.extra = next.extra;
       if (out.emitted.length === 0) return undefined;
-      if (wantQuality && namespace !== undefined) {
-        const key = out.emitted.map((c) => c.name).join("\0");
-        if (out.appendedKey !== key) {
-          const rows = buildBoardNudgeClaimRows(path, out.emitted, nowIso, day, namespace);
-          if (rows.length > 0) out.note = qualityLedger.append(rows);
-          out.appendedKey = key;
-        }
-      }
       const nextDays = Object.create(null) as Json;
       for (const [k, v] of Object.entries(validated.days)) nextDays[k] = v;
       for (const candidate of out.emitted) nextDays[candidate.name] = day;
-      return lock.pyJson({ ...validated.state, days: nextDays }) + "\n";
+      const body = lock.pyJson({ ...validated.state, days: nextDays }) + "\n";
+      if (wantQuality && namespace !== undefined) {
+        const rows = buildBoardNudgeClaimRows(path, out.emitted, nowIso, day, namespace).filter(
+          (row) => !out.appendedClaims.has(row.claim),
+        );
+        if (rows.length > 0) {
+          const nextNote = qualityLedger.append(rows);
+          if (nextNote !== undefined) out.note = nextNote;
+          for (const row of rows) out.appendedClaims.add(row.claim);
+        }
+      }
+      return body;
     },
     BOARD_NUDGE_ERROR,
   );

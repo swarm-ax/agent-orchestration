@@ -413,5 +413,93 @@ print(json.dumps(list(rows.values())))
     assert.throws(() => nudgeDay("0000-01-01T00:00:00Z"), {
       message: "nudge timestamp needs Python",
     });
+
+    // Year 0000 crossing midnight into 0001-01-01 UTC must still be rejected, matching Python.
+    const midnight = "0000-12-31T23:30:00-01:00";
+    assert.throws(() => nudgeDay(midnight), { message: "nudge timestamp needs Python" });
+    assert.throws(() => buildBoardNudgeClaimRows(path, candidates, midnight, day, "/tmp/ns"), {
+      message: "nudge timestamp needs Python",
+    });
+    const pyReject = pyEval(
+      `
+import json, sys
+from datetime import datetime
+ts = json.loads(sys.stdin.read())["ts"]
+try:
+    datetime.fromisoformat(ts)
+    print(json.dumps({"rejected": False}))
+except ValueError:
+    print(json.dumps({"rejected": True}))
+`,
+      { ts: midnight },
+    ) as { rejected: boolean };
+    assert.equal(pyReject.rejected, true);
+  });
+});
+
+void test("CAS retry deduplicates telemetry rows and serialization defers before append", () => {
+  withTmp((dir) => {
+    const path = join(dir, NUDGE_STATE);
+    const day = "2026-12-28";
+    const nowIso = "2026-12-28T12:00:00Z";
+    const candidates = [
+      { name: "alpha", key: "k1", thread: "t1", reason: "stale" as const, action: "action: a" },
+      { name: "beta", key: "k2", thread: "t2", reason: "stale" as const, action: "action: b" },
+      { name: "gamma", key: "k3", thread: "t3", reason: "stale" as const, action: "action: c" },
+    ];
+    writeFileSync(path, JSON.stringify({ days: {} }) + "\n");
+
+    const seenClaims: string[] = [];
+    let calls = 0;
+    const retried = boardNudges(candidates, day, dir, true, 2, nowIso, {
+      append: (rows) => {
+        calls++;
+        for (const row of rows) seenClaims.push(row.claim);
+        if (calls === 1) {
+          // Force CAS retry so attempt 2 switches batch from [alpha, beta] to [beta, gamma].
+          writeFileSync(path, JSON.stringify({ days: { alpha: day } }) + "\n");
+        }
+        return undefined;
+      },
+    });
+    assert.equal(retried.kind, "ok");
+    assert.deepEqual(
+      retried.nudges.map((n) => n.name),
+      ["beta", "gamma"],
+    );
+    assert.equal(calls, 2);
+    // alpha, beta, gamma each emitted at most once (beta is NOT duplicated on retry).
+    assert.equal(seenClaims.length, 3);
+    assert.equal(new Set(seenClaims).size, 3);
+
+    // Plan named "123" defers during pyJson serialization BEFORE append is called.
+    let appendCalled = false;
+    assert.throws(
+      () =>
+        boardNudges(
+          [
+            {
+              name: "123",
+              key: "k123",
+              thread: "t1",
+              reason: "stale" as const,
+              action: "action: n",
+            },
+          ],
+          day,
+          dir,
+          true,
+          undefined,
+          nowIso,
+          {
+            append: () => {
+              appendCalled = true;
+              return undefined;
+            },
+          },
+        ),
+      { message: "integer-like key order needs Python" },
+    );
+    assert.equal(appendCalled, false);
   });
 });
