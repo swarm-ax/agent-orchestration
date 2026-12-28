@@ -43,7 +43,7 @@ function strataLedger(flags: Flags, ledger: string, cache: boolean): string | un
   return real !== undefined && named(real, fail) !== undefined ? real : undefined;
 }
 
-export function modelView(flags: Flags, defaults: LedgerEnv): LedgerCommandResult {
+export function modelView(flags: Flags, defaults: LedgerEnv, board = false): LedgerCommandResult {
   const input = { ...defaults, assetsPath: text(flags, "--assets") || defaults.assetsPath };
   const { cwd, assetsPath, env } = input;
   if (
@@ -74,7 +74,7 @@ export function modelView(flags: Flags, defaults: LedgerEnv): LedgerCommandResul
     const ledger = join(dirname(path), "ledger.jsonl");
     const cache = env.AO_LEDGER_CACHE !== "0";
     const real = strataLedger(flags, ledger, cache);
-    if (real !== undefined) return handled(0, modelStrata({ ...input, env }, real));
+    if (real !== undefined) return handled(0, modelStrata({ ...input, env }, real, board));
     events = modelEvents(ledger, cache, asOf);
   }
   return handled(
