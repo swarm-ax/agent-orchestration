@@ -307,10 +307,25 @@ void test("perf tests are excluded from unit and covered by process shards and s
 
   const perfImporter = selectProcessTests({
     event: "pull_request",
-    changedPaths: ["engine/src/leases/glob-overlap.ts"],
+    changedPaths: ["engine/src/commands/ledger/store.ts"],
     repoRoot,
   });
   assert.equal(perfImporter.full, false);
-  assert.deepEqual(perfImporter.files, ["src/leases/glob-overlap.perf.test.ts"]);
-  assert.deepEqual(perfImporter.shards, ["1/1"]);
+  assert.ok(
+    perfImporter.files.includes("src/commands-ledger/ledger-check-pr2036-r1.perf.test.ts"),
+    "cross-directory perf importer must be selected via reverse-import closure",
+  );
+
+  const withoutImportGraph = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/commands/ledger/store.ts"],
+    readSource: () => "",
+    repoRoot,
+  });
+  assert.equal(withoutImportGraph.full, false);
+  assert.equal(
+    withoutImportGraph.files.includes("src/commands-ledger/ledger-check-pr2036-r1.perf.test.ts"),
+    false,
+    "cross-directory perf test must not be selected by subtree rules alone",
+  );
 });

@@ -37,6 +37,8 @@ void test("timing rules, aliases and the behaviour scenario", (t) => {
     "safe.process.test.ts",
     `import { spawn } from 'node:child_process';\nsetTimeout(() => {}, 10); server.listen(3000);\n`,
   );
+  add("safe.perf.test.ts", `import { spawnSync } from 'node:child_process';\nvoid spawnSync;\n`);
+  add("unit-child.test.ts", `import { spawnSync } from 'node:child_process';\nvoid spawnSync;\n`);
   add(
     "imports.test.ts",
     `import { setTimeout as delay } from 'node:timers/promises';\nimport { existsSync as exists } from 'node:fs';\nimport { strictEqual as eq } from 'node:assert';\ndelay(1000); while (exists('x')) {} eq(Date.now(), 0);\n`,
@@ -93,8 +95,14 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
     "no-wall-clock-assertions",
   ])
     contains("imports.test.ts", rule);
-  for (const file of ["safe.test.ts", "safe.process.test.ts", "behaviour-safe.test.ts"])
+  for (const file of [
+    "safe.test.ts",
+    "safe.process.test.ts",
+    "safe.perf.test.ts",
+    "behaviour-safe.test.ts",
+  ])
     assert.deepEqual(codes(file), [], file);
+  contains("unit-child.test.ts", "no-unit-child-processes");
   assert.equal(
     codes("variants.test.ts").filter((code) => code === "test-timing(no-skipped-node-tests)")
       .length,

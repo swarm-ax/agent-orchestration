@@ -12,7 +12,12 @@ const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const RELEASED = ["check", "item", "log"];
 const ORCH_DECL = 'const orch = "skills/agent-orchestration/scripts/orch.py";';
 
-function makeFixture(launcherLine: string, testBody: string, dirPrefix = "engine/src"): string {
+function makeFixture(
+  launcherLine: string,
+  testBody: string,
+  dirPrefix = "engine/src",
+  fileName = "sample.process.test.ts",
+): string {
   const dir = mkdtempSync(join(tmpdir(), "oracle-pin-guard-"));
   mkdirSync(join(dir, "skills/agent-orchestration/scripts"), { recursive: true });
   mkdirSync(join(dir, dirPrefix), { recursive: true });
@@ -20,7 +25,7 @@ function makeFixture(launcherLine: string, testBody: string, dirPrefix = "engine
     join(dir, "skills/agent-orchestration/scripts/orch-launcher.sh"),
     `#!/bin/sh\n${launcherLine}\n`,
   );
-  writeFileSync(join(dir, dirPrefix, "sample.process.test.ts"), testBody);
+  writeFileSync(join(dir, dirPrefix, fileName), testBody);
   return dir;
 }
 
@@ -60,15 +65,22 @@ void test("flags unpinned process tests in src and tooling without tripping git 
     'run("select");',
   ].join("\n");
   const dirSrc = makeFixture("RELEASED='check item log'", unpinned, "engine/src");
+  const dirPerf = makeFixture(
+    "RELEASED='check item log'",
+    unpinned,
+    "engine/src",
+    "sample.perf.test.ts",
+  );
   const dirTooling = makeFixture("RELEASED='check item log'", unpinned, "engine/tooling");
   const dirPinned = makeFixture("RELEASED='check item log'", pinned, "engine/src");
   const dirIndirect = makeFixture("RELEASED='check item log'", indirect, "engine/src");
   const dirEmpty = makeFixture("RELEASED=''", unpinned, "engine/src");
   t.after(() => {
-    for (const dir of [dirSrc, dirTooling, dirPinned, dirIndirect, dirEmpty])
+    for (const dir of [dirSrc, dirPerf, dirTooling, dirPinned, dirIndirect, dirEmpty])
       rmSync(dir, { recursive: true, force: true });
   });
   assert.equal(checkOraclePins(join(dirSrc, "engine"), dirSrc).length, 1);
+  assert.equal(checkOraclePins(join(dirPerf, "engine"), dirPerf).length, 1);
   assert.equal(checkOraclePins(join(dirTooling, "engine"), dirTooling).length, 1);
   assert.deepEqual(checkOraclePins(join(dirPinned, "engine"), dirPinned), []);
   assert.equal(checkOraclePins(join(dirIndirect, "engine"), dirIndirect).length, 1);
