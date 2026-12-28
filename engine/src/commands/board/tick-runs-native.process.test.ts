@@ -8,13 +8,13 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import process from "node:process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { buildNativeProbe } from "../../../tooling/parity/native-probe.ts";
+
 const engine = fileURLToPath(new URL("../../..", import.meta.url));
 const probe = join(engine, "tooling", "parity", "tick-runs-native-probe.ts");
-const scriptc = join(engine, "node_modules", ".bin", "scriptc");
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
 
 void test(
@@ -24,18 +24,7 @@ void test(
     const root = mkdtempSync(join(tmpdir(), "orch-tick-runs-native-"));
     try {
       const binary = join(root, "tick-runs");
-      const env = {
-        ...process.env,
-        SCRIPTC_CHECKER_SERVER: "0",
-        SCRIPTC_CODEGEN_SERVER: "0",
-        SCRIPTC_STATE_DIR: join(root, "scriptc-state"),
-        SCRIPTC_CACHE_DIR: join(root, "scriptc-cache"),
-      };
-      const build = spawnSync(
-        scriptc,
-        ["build", probe, "--node-islands", "off", "--strip", "--no-keep-llvm", "-o", binary],
-        { encoding: "utf8", env, cwd: engine, timeout: 300_000 },
-      );
+      const build = buildNativeProbe(engine, root, probe, binary);
       assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
       const native = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
       const deep = "JSON nests too deep to decide Python's RecursionError\n";

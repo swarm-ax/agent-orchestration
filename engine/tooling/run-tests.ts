@@ -171,7 +171,7 @@ function selectTestGroups(values: GroupArgs): [string, string[], number][] {
       processConcurrency,
     ],
     ["exclusive", exclusiveTests, 1],
-    ["native", nativeTests, 1],
+    ["native", nativeTests, processConcurrency],
     [
       "references",
       referenceReaders(files.filter((file) => !EXCLUSIVE_TESTS.has(file))),
