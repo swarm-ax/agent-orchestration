@@ -673,3 +673,88 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
     assert.equal(py(repo, landingArgv, env).exitCode, 1);
   });
 });
+
+void test("Control #116: runtime/launcher AO_* env vars run natively while steering vars still defer", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const ledger = join(cfg, "ledger.jsonl");
+    const { base, head } = gitRepo(work);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+
+    const routes: { name: string; argv: string[]; exitCode: number }[] = [
+      { name: "live report", argv: ["--repo", "demo"], exitCode: 0 },
+      {
+        name: "release missing",
+        argv: ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        exitCode: 1,
+      },
+      {
+        name: "landing lane",
+        argv: ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", base, "--head", head],
+        exitCode: 3,
+      },
+    ];
+
+    const runtimeEnvs: Record<string, string>[] = [
+      { AO_ENGINE: "ts" },
+      { AO_ENGINE: "hybrid" },
+      { AO_NATIVE: "1" },
+      { AO_PYTHON_CLI: ORACLE },
+      { AO_ENGINE_BIN: "/nonexistent/orch" },
+      {
+        AO_ENGINE: "ts",
+        AO_NATIVE: "1",
+        AO_PYTHON_CLI: ORACLE,
+        AO_BIN_CACHE_DIR: join(box, "cache"),
+        AO_ENGINE_RECORD: "0",
+        AO_OFFLINE: "1",
+      },
+    ];
+
+    for (const route of routes) {
+      const baseline = py(work, route.argv, makeEnv(box));
+      assert.equal(baseline.exitCode, route.exitCode, route.name);
+      for (const extra of runtimeEnvs) {
+        const env = makeEnv(box, extra);
+        const ts = runRetroUpstream("retro-check", route.argv, { cwd: work, assetsPath, env });
+        assert.equal(
+          ts.status,
+          "handled",
+          `${route.name} must not defer with ${JSON.stringify(extra)}`,
+        );
+        assert.deepEqual(
+          { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+          baseline,
+          `${route.name} parity with ${JSON.stringify(extra)}`,
+        );
+      }
+
+      for (const steering of [
+        { AO_PRIVATE_TERMS: join(box, "terms.txt") },
+        { AO_LEDGER_CACHE: "0" },
+        { ORCH_BIN: "/nonexistent/orch" },
+        { GIT_DIR: "/nonexistent" },
+        { AGENT_ORCHESTRATION_HARNESS: "codex" },
+      ]) {
+        const ts = runRetroUpstream("retro-check", route.argv, {
+          cwd: work,
+          assetsPath,
+          env: makeEnv(box, steering),
+        });
+        assert.equal(
+          ts.status,
+          "defer",
+          `${route.name} must defer with ${JSON.stringify(steering)}`,
+        );
+      }
+    }
+  });
+});

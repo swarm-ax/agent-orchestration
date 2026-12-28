@@ -13,14 +13,11 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp } from "../ledger/clock.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
-import { requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
+import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { get, openRetro, parseRows, readLedger, type Row } from "./ledger.ts";
 
 const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
-const STEERING = pythonRegex(
-  String.raw`^(?:AO_|ORCH_|GIT_(?!EDITOR\Z)|AGENT_ORCHESTRATION_(?!ASSETS\Z))`,
-);
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
 const UNSAFE_REF = pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`);
 const EDGE_DASH = pythonRegex(String.raw`^-+|-+\Z`);
@@ -50,7 +47,7 @@ const RELEASE_SPEC: Spec = {
 };
 
 function requireNoSteering(env: RetroEnv): void {
-  if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  if (hasSteeringEnv(env.env)) deferNow("steering variable");
 }
 
 function cleanRef(ref: string): string {

@@ -99,6 +99,37 @@ void test("defer exit 5 is a handled gate verdict", () => {
   assert.deepEqual(check(verdict, [{ args: ["defer"], expect: "handled" }], [], same(verdict)), []);
 });
 
+void test("retro-check --landing-lane exit 3 is a handled hold verdict", () => {
+  const verdict = binary(
+    "retro-landing-verdict",
+    "retro-check) echo 'action: hold landing'; exit 3 ;;",
+  );
+  assert.deepEqual(
+    check(
+      verdict,
+      [
+        {
+          args: [
+            "retro-check",
+            "--repo",
+            "orchard",
+            "--landing-lane",
+            "reviewed-pr",
+            "--base",
+            "{base}",
+            "--head",
+            "{head}",
+          ],
+          expect: "handled",
+        },
+      ],
+      [],
+      same(verdict),
+    ),
+    [],
+  );
+});
+
 void test("an unlisted row that falls to Python is named with its repeat command", () => {
   const partial = binary("partial", `policy) echo answered ;;\n*) ${fallsBack} ;;`);
   const [problem = "", ...rest] = check(partial, rows, [], same(partial));
