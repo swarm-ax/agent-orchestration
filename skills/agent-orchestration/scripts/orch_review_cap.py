@@ -500,7 +500,7 @@ def record_patch(core, root, row, earlier, args, retry, *, ordinary, options):
     key = prior.get("patch_id") or prior.get("budget_key")
     if not (key and prior.get("base") and prior.get("head")):
         return
-    result = observation.compare(prior, new, allow_rewrite=True)
+    result = observation.compare(prior, new, allow_rewrite=True, allow_union_conflict=True)
     if result.error:
         if options.get("round_counting") == "review":
             return

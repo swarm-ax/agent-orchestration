@@ -124,4 +124,3 @@ class UnionConflict(ReceiptFixture, unittest.TestCase):
         report.write_text("VERDICT: findings\nFINDINGS: regression-vs-base=1\n")
         self.assertIn("--close-and-redesign", self.cli(*review, rc=1))
         self.cli(*land, rc=3)
-
