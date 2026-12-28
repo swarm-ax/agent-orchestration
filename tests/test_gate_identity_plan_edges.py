@@ -443,6 +443,19 @@ class PlanRefSwLinearScopeCollapseTests(unittest.TestCase):
         self.assertEqual(len(plan_mod.index_plan_scopes(c, entries, lineage=lineage)), 2)
         self.assert_ambiguous(self.evaluate(entries, lineage=lineage, digest="d1"))
 
+    def test_missing_position_stays_ambiguous(self):
+        later = plan_row("EX-7", event="implementation", head=SHA_H2, digest="d2", position=1)
+        ancestor = plan_row("EX-7", event="implementation", head=SHA_H, digest="d1", position=None)
+        review = plan_row("EX-7", event="review-round", head=SHA_H2, digest="d-r", position=3)
+        entries = (later, ancestor, review)
+        self.assertEqual(len(plan_mod.index_plan_scopes(c, entries, lineage=LINEAGE_MAIN)), 2)
+        self.assert_ambiguous(self.evaluate(entries, digest="d1"))
+
+    def test_identical_heads_stay_ambiguous(self):
+        entries = self.history(("EX-7", SHA_H, "d1", "checkout"), ("EX-7", SHA_H, "d2", "checkout"))
+        self.assertEqual(len(plan_mod.index_plan_scopes(c, entries, lineage=LINEAGE_MAIN)), 2)
+        self.assert_ambiguous(self.evaluate(entries, digest="d1"))
+
     def test_different_plan_identity_stays_ambiguous(self):
         for local_id, project in (("EX-8", "checkout"), ("EX-7", "other")):
             with self.subTest(local_id=local_id, project=project):
