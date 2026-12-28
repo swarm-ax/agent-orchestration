@@ -77,6 +77,13 @@ function defers(fx: Fixture, row: Row, reason: string, flags: readonly string[] 
   }
 }
 
+function deferredOrPython(fx: Fixture, rows: readonly Row[], flags: readonly string[]) {
+  const ts = ledger(fx, "ts.jsonl", rows);
+  rmSync(join(fx.dir, "receipt.json"), { force: true });
+  const actual = landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options);
+  if (actual.status !== "defer") matchesPython(fx, rows, flags);
+}
+
 /** The review-only path, and the same call through an adapter that proves `--target`. */
 function paths(fx: Fixture): readonly (readonly string[])[] {
   const range = { repo: `github.com/${fx.path}`, target: fx.target, base: fx.base, head: fx.head };
@@ -151,6 +158,8 @@ const ELSEWHERE = [
   "https://codeberg.org/other/swarmready/pulls/17",
   "https://github.com/other/swarmready/issues/17",
   "https://github.com/other/swarmready/pull/17",
+  // Longer than the 64 characters a short ref label may have.
+  "https://github.com/other/swarmready/pull/17#issuecomment-1234567890",
 ];
 const EVENTS = ["implementation", "review-round", "complete", "review-cap", "dispatch-check"];
 
@@ -184,11 +193,9 @@ void test("another repository's PR URL with a local base defers for every event"
     for (const event of EVENTS) {
       const extra = { event, base: fx.base, head: absent };
       defers(fx, other(ref, "swarmready", extra), "foreign commit locality", flags);
-      // An abbreviated witness cannot be proved absent, so the row never passes.
+      // An abbreviated witness cannot be proved absent: delegate, or answer exactly as Python.
       const short = { event, base: fx.base.slice(0, 12), head: absent };
-      const ts = ledger(fx, "ts.jsonl", [other(ref, "swarmready", short), fx.clean]);
-      const actual = landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options);
-      assert.ok(actual.status === "defer" || actual.exitCode === 3, JSON.stringify(actual));
+      deferredOrPython(fx, [other(ref, "swarmready", short), fx.clean], flags);
     }
 });
 
