@@ -421,6 +421,7 @@
       }
     },
     {
+      "replay_engine": "ts",
       "git": true,
       "checkout_dir": "gate-repo-identity",
       "context": {"base": "99e00fa86ea84680563d412589f80af6e164feba", "head": "58ce123efc4a8f50babf18ddf8ca74ccfb9ba0b2"},
@@ -557,6 +558,7 @@
       }
     },
     {
+      "replay_engine": "ts",
       "git": true,
       "checkout_dir": "gate-telemetry",
       "checkout_remote": "https://example.invalid/repo.git",

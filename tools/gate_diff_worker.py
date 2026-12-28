@@ -218,9 +218,10 @@ def main():
     package = sys.modules["_gate_diff_tools"] = ModuleType("_gate_diff_tools")
     package.__path__ = [str(Path(__file__).resolve().parent)]
     from _gate_diff_tools.gate_diff_worker import replay_side
+    from _gate_diff_tools.behaviour import PYTHON_ENTRY
     root, tree, stories = json.load(sys.stdin)
     tree = Path(tree)
-    invoke = ReplayCLI(tree)
+    invoke = ReplayCLI(tree) if (tree / PYTHON_ENTRY).is_file() else None
     json.dump([replay_side(Path(root), tree, story, existing, invoke=invoke)
                for story, existing in stories], sys.stdout)
 

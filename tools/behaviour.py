@@ -17,6 +17,9 @@ from zipfile import ZipFile
 
 
 SKILL_PATH = "skills/agent-orchestration"
+PYTHON_ENTRY = Path(SKILL_PATH) / "scripts/orch.py"
+ENGINE_ENTRY = Path("engine/src/cli.ts")
+PINNED_NODE = Path("engine/node_modules/.bin/node")
 FIXTURES = "tests/fixtures/behaviour"
 HAPPY_PATHS = "tests/fixtures/happy-paths.json"
 BUDGETS = "tools/happy-path-budgets.json"
@@ -119,6 +122,32 @@ def section_hash(text, passage):
 
 def call_orch(script, *argv, **kwargs):
     return subprocess.run([sys.executable, "-I", str(script), *argv], **kwargs)
+
+
+@lru_cache(maxsize=8)
+def supports_typescript(node):
+    try:
+        result = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    version = re.fullmatch(r"v(\d+)\.\d+\.\d+", result.stdout.strip())
+    return result.returncode == 0 and version is not None and int(version[1]) >= 26
+
+
+def replay_node(root):
+    pinned = root / PINNED_NODE
+    if pinned.is_file():
+        return pinned
+    node = shutil.which("node")
+    return Path(node).resolve() if node and supports_typescript(node) else None
+
+
+def call_engine(root, entry, *argv, env, **kwargs):
+    node = replay_node(root)
+    if node is None:
+        raise ValueError("run scripts/worktree-setup.sh or put Node.js 26+ on PATH to replay the TypeScript CLI")
+    return subprocess.run([str(node), str(entry), *argv],
+                          env=dict(env, AO_ENGINE="ts", AO_NO_DAEMON="1"), **kwargs)
 
 
 def _scratch_env_vars():
@@ -426,8 +455,12 @@ def fixture_linked_worktree(case, checkout, env, base, head):
                     str(checkout.parent / "linked-checkout"), head)
 
 
-def replay_rows(case, skill, inputs, cli=call_orch, *, extra_inputs=None):
+def replay_rows(case, skill, inputs, cli=None, *, extra_inputs=None):
     """Run a scenario in order, sharing its disposable assets, plan and ledger."""
+    script = skill / PYTHON_ENTRY.relative_to(SKILL_PATH)
+    # Opt in after fixture parity has been verified. Existing unported
+    # scenarios still exercise the Python CLI until it is retired.
+    use_engine = cli is None and (case.get("replay_engine") == "ts" or not script.is_file())
     # A random eight-hex suffix looks like a generated worktree to repository discovery.
     with tempfile.TemporaryDirectory(prefix="ao-replay-", suffix="-fixture") as folder:
         cwd = Path(folder)
@@ -479,8 +512,13 @@ def replay_rows(case, skill, inputs, cli=call_orch, *, extra_inputs=None):
                 continue
             if tip := row.get("fetched_tip"):
                 fixture_target(checkout_dir, env, tip)
-            result = cli(skill / "scripts/orch.py", *row["orch"], cwd=cwd, env=env,
-                         capture_output=True, text=True, encoding="utf-8", timeout=ORCH_COMMAND_TIMEOUT)
+            options = dict(cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8",
+                           timeout=ORCH_COMMAND_TIMEOUT)
+            if use_engine:
+                root = skill.parents[1]
+                result = call_engine(root, root / ENGINE_ENTRY, *row["orch"], **options)
+            else:
+                result = (cli or call_orch)(script, *row["orch"], **options)
             response = normalize_skill_update(result.stdout.rstrip().replace(str(cwd), "<cwd>"))
             observed_counts = {}
             for relative in row.get("line_counts", {}):
@@ -497,7 +535,7 @@ def decision(response):
     return response.rstrip().rpartition("\n")[-1]
 
 
-def replay_case(case, skill, inputs, cli=call_orch):
+def replay_case(case, skill, inputs, cli=None):
     for filename, passage, expected in case["passages"]:
         section = section_hash((skill / filename).read_text(encoding="utf-8"), passage)
         if section is None:
@@ -523,7 +561,6 @@ def replay_case(case, skill, inputs, cli=call_orch):
 
 
 def replay(root, cli=None, *, gate_replay=None):
-    cli = cli or call_orch
     results = [(case["id"], replay_case(case, root / SKILL_PATH, root / FIXTURES / "inputs", cli))
                for case in load_cases(root)]
     if gate_replay is not None:
@@ -615,7 +652,9 @@ def _happy_decision(row, response):
 
 
 def workflow_available(root, workflow):
-    return not workflow.get("requires_pinned_engine") or (root / "engine/node_modules/.bin/node").is_file()
+    if workflow.get("replay_engine") == "ts":
+        return replay_node(root) is not None
+    return not workflow.get("requires_pinned_engine") or (root / PINNED_NODE).is_file()
 
 
 def replay_happy_paths(root, cli=None, *, skipped=None):
@@ -636,7 +675,7 @@ def replay_happy_paths(root, cli=None, *, skipped=None):
         seen = dict.fromkeys(counts, 0)
         failures = {}
         for recorded, actual in replay_rows({**workflow, "replay": tagged}, root / SKILL_PATH,
-                                            root / FIXTURES / "inputs", cli or call_orch,
+                                            root / FIXTURES / "inputs", cli,
                                             extra_inputs=root / Path(HAPPY_PATHS).parent / "happy-path-inputs"):
             name = recorded["step"]
             if "orch" not in recorded:
