@@ -160,6 +160,8 @@ function unprovedIdentity(r: Row, p: ld.LandingPolicy): boolean {
   const named = repo !== null && p.names.has(repo);
   // Python reports every identity stored under the associated label as a difference.
   if (p.legacyItem && r.ref === p.legacyItem.ref) return stored;
+  // The subject's own page names it, whichever repository recorded the row.
+  if (ld.webClaim(label, item) === "own") return true;
   if (label === canon || cleaned) {
     if (!named || (p.fixedRepo && repo !== p.repo)) return true;
     if (!stored) return !item.repo.startsWith("github.com/") || (cleaned && ranged(r));
@@ -189,8 +191,8 @@ function names(r: Row, canon: string, number: string | null, near = true): boole
 /** A local item is proved by its own local identity. A bare number never is: it can name a forge item. */
 function unprovedLocal(r: Row, p: ld.LandingPolicy): boolean {
   const id = r.ref_identity;
-  if (r.ref !== p.ref) return names(r, p.ref.toLowerCase(), prNum(p.ref));
-  if (!record(id) || prNum(p.ref) !== null) return true;
+  if (r.ref !== p.ref) return names(r, p.ref.toLowerCase(), ld.prNum(p.ref));
+  if (!record(id) || ld.prNum(p.ref) !== null) return true;
   const exact = Object.keys(id).length === 4 && id["version"] === 1 && id["kind"] === "local";
   return !exact || id["local_id"] !== p.ref || ld.aliasRepo(id["namespace"], p.aliases) !== p.repo;
 }
@@ -253,7 +255,7 @@ export function disjointLedgerRow(
     id = r.ref_identity ?? {};
   if (!target || !validLabel(ref) || !validIdentity(id)) return false;
   const block = forbidden(p.ref, target.number, linked);
-  const n = prNum(ref);
+  const n = ld.prNum(ref);
   if (
     !block ||
     rev.capRefKey(ref) === "PR-" + target.number ||
@@ -268,27 +270,6 @@ export function disjointLedgerRow(
 }
 
 type Ns = Record<string, unknown>;
-type Str = string | null;
-const FK = "-pull- -pulls- -pull-requests- -merge-requests- -issues-".split(" ");
-const badCh = (c: number) => c <= 32 || c === 35 || c === 46 || c === 47 || c === 58 || c === 95;
-export function prNum(v: unknown): Str {
-  if (typeof v !== "string" || v.length >= 64) return null;
-  const [l, s1] = [v.toLowerCase(), v.startsWith("#") ? 1 : 0];
-  const t = v.slice(l.length > 3 && l.startsWith("pr") && "-_# ".includes(l.charAt(2)) ? 3 : s1);
-  for (let i = 0; i < t.length; i += 1)
-    if (t.charCodeAt(i) < 48 || t.charCodeAt(i) > 57) return null;
-  let z = 0;
-  while (z < t.length - 1 && t.charCodeAt(z) === 48) z += 1;
-  return t.length === 0 ? null : t.slice(z);
-}
-export function isPlainRef(v: unknown): boolean {
-  if (typeof v !== "string" || v === "" || v === "item" || ledgerRefKey(v) !== v) return false;
-  for (let i = 0; i < v.length; i += 1) if (badCh(v.charCodeAt(i))) return false;
-  const lo = `-${v.toLowerCase()}`;
-  if (v.length >= 64 || lo.startsWith("-pr--")) return false;
-  for (const k of FK) if (lo.includes(k)) return false;
-  return true;
-}
 function matchesRef(value: unknown, ref: string): boolean {
   return (
     value === ref ||
@@ -312,7 +293,7 @@ export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
 
 const badRef = (a: Ns, r: string): boolean =>
   reviewOnlyForgeRef(a, r) === undefined &&
-  ((!exactTarget(a, r) && (prNum(r) !== null || !isPlainRef(r))) ||
+  ((!exactTarget(a, r) && (ld.prNum(r) !== null || !ld.isPlainRef(r))) ||
     !matchesRef(ld.optStr(a, "ref") ?? r, r));
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -365,18 +346,31 @@ export function foreignNumberCandidate(r: Row, p: ld.LandingPolicy): boolean {
     r.event === "identity-correction"
   )
     return false;
-  if (!p.ref.endsWith("#" + r.ref.slice(r.ref.lastIndexOf("#") + 1)) && !r.ref.startsWith("PR-"))
-    return false;
+  if (!mayNumber(r.ref, p.ref)) return false;
   const target = subject(p);
   if (!target || !shortRef(r.ref) || !unlinked(r) || namesSubject(r, p.ref)) return false;
   const repo = ld.aliasRepo(r.repo, p.aliases);
   if (repo === null || repo === "" || repo === p.repo || p.names.has(repo)) return false;
+  if (r.ref.includes("://")) return foreignPage(r, r.ref, target);
   if (r.ref === "PR-" + target.number || r.ref === "#" + target.number) return true;
   if (!r.ref.endsWith("#" + target.number)) return false;
   if (FLAT_ITEM.test(r.ref)) return true;
   const other = TARGET.exec(r.ref);
   return other !== null && other[1]?.toLowerCase().endsWith(".git") !== true;
 }
+
+// A label that can carry the subject's number: a URL, `PR-N`, or one ending in the same `#N`.
+const mayNumber = (ref: string, canon: string): boolean =>
+  ref.includes("://") ||
+  ref.startsWith("PR-") ||
+  canon.endsWith("#" + ref.slice(ref.lastIndexOf("#") + 1));
+
+// A URL row is skipped only if every commit it records can then be proved absent.
+function foreignPage(r: Row, ref: string, { path, number }: Target): boolean {
+  if (ld.webClaim(ref, { repo: "github.com/" + path, itemId: number }) !== "foreign") return false;
+  return COMMITS.every((key) => !rev.truthy(r[key]) || fullSha(r[key]));
+}
+const fullSha = (v: unknown): boolean => typeof v === "string" && rev.isCommitSha(v.toLowerCase());
 
 // The legacy label pass only classifies the spelling. The entry pass must prove
 // every full object ID absent before it can skip the identity checks.

@@ -85,4 +85,4 @@ export type RC = {
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 
-export { observeClaim } from "./ref-shadow.ts";
+export { nameClaim, observeClaim } from "./ref-shadow.ts";

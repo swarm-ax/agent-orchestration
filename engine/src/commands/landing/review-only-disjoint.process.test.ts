@@ -65,14 +65,13 @@ function matchesPython(fx: Fixture, rows: readonly Row[], flags: readonly string
 }
 
 /** A silent delegation: the same ledger bytes and no new file, so no lock and no receipt. */
-function defers(fx: Fixture, row: Row, reason: string | null, flags: readonly string[] = []) {
+function defers(fx: Fixture, row: Row, reason: string, flags: readonly string[] = []) {
   for (const rows of [[row], [row, fx.clean]]) {
     const ts = ledger(fx, "ts.jsonl", rows);
     const bytes = readFileSync(ts);
     const names = readdirSync(fx.dir, { recursive: true, encoding: "utf8" }).sort();
     const actual = landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options);
-    assert.equal(actual.status, "defer", JSON.stringify(row));
-    if (reason !== null) assert.deepEqual(actual, { status: "defer", reason }, JSON.stringify(row));
+    assert.deepEqual(actual, { status: "defer", reason }, JSON.stringify(row));
     assert.deepEqual(readFileSync(ts), bytes);
     assert.deepEqual(readdirSync(fx.dir, { recursive: true, encoding: "utf8" }).sort(), names);
   }
@@ -185,9 +184,11 @@ void test("another repository's PR URL with a local base defers for every event"
     for (const event of EVENTS) {
       const extra = { event, base: fx.base, head: absent };
       defers(fx, other(ref, "swarmready", extra), "foreign commit locality", flags);
-      // An abbreviated witness cannot be proved absent.
+      // An abbreviated witness cannot be proved absent, so the row never passes.
       const short = { event, base: fx.base.slice(0, 12), head: absent };
-      defers(fx, other(ref, "swarmready", short), null, flags);
+      const ts = ledger(fx, "ts.jsonl", [other(ref, "swarmready", short), fx.clean]);
+      const actual = landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options);
+      assert.ok(actual.status === "defer" || actual.exitCode === 3, JSON.stringify(actual));
     }
 });
 

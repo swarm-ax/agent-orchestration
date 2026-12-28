@@ -36,3 +36,25 @@ export function policyForgeRepo(repo: string, defaultPort: string): string {
 /** `ForgeItem.policy_key` as one comparable string (neither part contains `#`). */
 export const policyKey = (item: ForgeItem): string =>
   `${policyForgeRepo(item.repo, "443")}#${item.itemId}`;
+
+const WEB_ITEM = pythonRegex(
+  String.raw`^(https?)://([A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9_.~-]+)+?)(?:/-)?` +
+    String.raw`/(?:pull|pulls|pull-requests|merge_requests|issues)/([1-9][0-9]*)` +
+    String.raw`(?:/(?:files|commits|changes|diffs|checks|conversation|overview)(?:/[a-fA-F0-9]+)?)?` +
+    String.raw`/?(?:[?#]\S*)?\Z`,
+  "i",
+);
+
+/**
+ * What a web item URL says about `item`, read from its `OWNER/REPO/ROUTE/NUMBER` segments: this
+ * item's own page, another repository's same number, or another number. Undefined when unreadable.
+ */
+export function webClaim(label: string, item: ForgeItem): "own" | "foreign" | "other" | undefined {
+  const [, scheme, repo, number] = WEB_ITEM.exec(label) ?? [];
+  if (scheme === undefined || repo === undefined || number === undefined) return undefined;
+  if (repo.split("/").some((part) => part === "." || part === "..")) return undefined;
+  if (number !== item.itemId) return "other";
+  const port = scheme.toLowerCase() === "https" ? "443" : "80";
+  const own = policyForgeRepo(item.repo, "443").toLowerCase();
+  return policyForgeRepo(repo, port).toLowerCase() === own ? "own" : "foreign";
+}
