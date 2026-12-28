@@ -69,7 +69,8 @@ export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledger
   assets: Assets;
   grants: Map<string, f.PyJson>;
   gateInputs: Ns;
-  followups?: { plan?: p8b.FollowupPlan };
+  /** What the precheck planned before any effect: the follow-ups and the retro reminder. */
+  followups?: { plan?: p8b.FollowupPlan; retro?: string | undefined };
 };
 export type PolSlice = { ledgerPath: string; lp: ld.LandingPolicy; parsed: JO };
 export type RC = {

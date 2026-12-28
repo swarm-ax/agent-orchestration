@@ -6,7 +6,7 @@ import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { flagStamp } from "../ledger/clock.ts";
 import type { LogAssets } from "../ledger/log-assets.ts";
-import { reviewEntries } from "../review/ledger-read.ts";
+import { reviewEntries, type Entry } from "../review/ledger-read.ts";
 import { deferNow } from "../shared/result.ts";
 import { forgeRepo } from "./route.ts";
 import type { Config } from "./start-config.ts";
@@ -23,7 +23,9 @@ const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const PLAIN_ALIAS = pythonRegex(String.raw`^[!-.0-\[\]-~](?:[ -.0-\[\]-~]*[!-.0-\[\]-~])?\Z`);
 
 /** `component_routes`: the `skill:NAME` components whose friction belongs to an approved repo. */
-export function routesOf(assets: LogAssets): ReadonlyMap<string, string> {
+export function routesOf(
+  assets: Pick<LogAssets, "assets" | "repoKey">,
+): ReadonlyMap<string, string> {
   const listed = preference(assets.assets, "retro.upstream_auto");
   const given = Array.isArray(listed) ? listed : [];
   const approved = given
@@ -47,7 +49,7 @@ export function routesOf(assets: LogAssets): ReadonlyMap<string, string> {
 
 type Friction = { line: number; severity: PyJson | undefined };
 type Marker = { line: number; ts: PyJson | undefined; claim: PyJson | undefined };
-type State = {
+export type State = {
   marker: Marker | undefined;
   since: PyJson | undefined;
   rows: Friction[];
@@ -80,15 +82,16 @@ function lineNumbers(value: PyJson | undefined): number[] {
   return lines;
 }
 
-/** `_retro_state` and `_retro_events` in one pass over the ledger. */
-export function stateOf(ledger: string, repo: string, routes: ReadonlyMap<string, string>): State {
+type StateReader = { add: (entry: Entry) => void; state: () => State };
+
+/** `_retro_state` and `_retro_events` in one pass over the rows given to `add`, in ledger order. */
+function stateReader(repo: string, routes: ReadonlyMap<string, string>): StateReader {
   let marker: Marker | undefined;
   let since: PyJson | undefined;
   let rows: Friction[] = [];
   let atStart = 0;
   const filings = new Map<string, PyObject>();
-  const events = ["retro", "friction", "filing"];
-  for (const [pos, row] of reviewEntries(ledger, { events, strict: false })) {
+  const add = ([pos, row]: Entry): void => {
     const event = row.get("event");
     if (event === "retro" && row.get("repo") === repo) {
       if (row.get("phase") === "start") {
@@ -114,8 +117,27 @@ export function stateOf(ledger: string, repo: string, routes: ReadonlyMap<string
       const ref = row.get("ref");
       if (typeof ref === "string") filings.set(ref, row);
     }
-  }
-  return { marker, since, rows, filings };
+  };
+  return { add, state: () => ({ marker, since, rows, filings }) };
+}
+
+/** The retro state of the ledger at `path`, streamed. */
+export function stateOf(path: string, repo: string, routes: ReadonlyMap<string, string>): State {
+  const reader = stateReader(repo, routes);
+  const events = ["retro", "friction", "filing"];
+  for (const entry of reviewEntries(path, { events, strict: false })) reader.add(entry);
+  return reader.state();
+}
+
+/** The retro state of ledger rows already read. */
+export function stateFrom(
+  entries: readonly Entry[],
+  repo: string,
+  routes: ReadonlyMap<string, string>,
+): State {
+  const reader = stateReader(repo, routes);
+  for (const entry of entries) reader.add(entry);
+  return reader.state();
 }
 
 /** `routed_issues`: the issues filed upstream under `claim`, as Python prints them. */

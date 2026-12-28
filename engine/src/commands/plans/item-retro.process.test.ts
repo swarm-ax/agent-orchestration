@@ -233,6 +233,17 @@ const cases: Case[] = [
   defers("an invalid Retro policy value", THREE, "an invalid Retro policy value", {
     files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"min_gap_hours": -1}') },
   }),
+  defers(
+    "an invalid minimum gap while the advisory is off",
+    [],
+    "retro.min_gap_hours needs Python",
+    {
+      ...assets(
+        "preferences:\n  retro:\n    advise_on_item_done: false\n    min_gap_hours: bad\n",
+        THREE,
+      ),
+    },
+  ),
   defers("a rolled-up ledger", THREE, "rotated ledger segments", {
     home: {
       "assets.yaml": "providers: []\n",

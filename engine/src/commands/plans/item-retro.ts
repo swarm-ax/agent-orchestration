@@ -2,18 +2,17 @@
 // `retro_advisory(..., "advise_on_item_done")` in orch_item.py and orch_retro.py): whether the retro
 // rows of the ledger beside the assets, read once by the shared reader, make a retro due for the
 // plan's repository. Whatever Python may read or print otherwise defers, before the plan is written.
-import { preference } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { ledgerBeside } from "../ledger/common.ts";
 import { logAssets } from "../ledger/log-assets.ts";
 import { itemRepo, repoOf } from "../ledger/log-repo.ts";
-import { configWith, retroOptionsAt } from "../retro/start-config.ts";
-import { dueRows, gapStart, liveStart, routesOf, stateOf } from "../retro/start-state.ts";
+import { retroDue } from "../retro/advisory.ts";
+import { retroOptionsAt } from "../retro/start-config.ts";
+import { stateOf } from "../retro/start-state.ts";
 import { deferNow } from "../shared/result.ts";
 import { planRepo } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 
-const SEVERITIES = ["P0", "P1", "P2", "P3"];
 /** A repository name `shlex.join` leaves bare and `_valid_reminder` finds no path in. */
 const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 /** What `_valid_reminder` takes for a secret: Python then prints that the reminder is unavailable. */
@@ -32,23 +31,16 @@ function retroAdvisory(env: PlansEnv, named: string | undefined, now: number): s
   const given = named ?? "";
   const repo = given === "" ? itemRepo(env, assets.repoKey) : repoOf(given, env, assets.repoKey);
   if (repo === undefined) return undefined;
-  const project = retroOptionsAt(env.repoRoot);
-  const config = configWith(assets, () => project);
-  const own = project.get("advise_on_item_done");
-  const set = preference(assets.assets, "retro.advise_on_item_done");
-  const enabled = typeof own === "boolean" ? own : typeof set === "boolean" ? set : true;
-  if (!enabled) return undefined;
-  const state = stateOf(ledgerBeside(assets, false).real, repo, routesOf(assets));
-  if (liveStart(state, now) !== undefined) return undefined;
-  const due = dueRows(state, now, config, new Set());
-  if (due === undefined || gapStart(state, due, now, config.gap) !== undefined) return undefined;
-  const counts: string[] = [];
-  for (const level of SEVERITIES) {
-    const found = due.rows.filter((row) => row.severity === level).length;
-    if (found > 0) counts.push(`${found} ${level}`);
-  }
-  const tail = counts.length > 0 ? `, ${counts.join(", ")}` : "";
-  const line = `retro due for ${repo} (${due.rows.length} new friction row(s)${tail}); run orch.py retro-check --repo ${repo}`;
+  const due = retroDue({
+    repo,
+    option: "advise_on_item_done",
+    assets,
+    project: retroOptionsAt(env.repoRoot),
+    now,
+    state: (routes) => stateOf(ledgerBeside(assets, false).real, repo, routes),
+  });
+  if (due === undefined) return undefined;
+  const line = `${due}; run orch.py retro-check --repo ${repo}`;
   return PLAIN.test(repo) && !SECRET.test(line) ? line : deferNow("retro reminder needs Python");
 }
 

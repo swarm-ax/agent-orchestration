@@ -208,6 +208,7 @@ export function nodeOneCallPorts(
   a: LandArgs,
   d: f.DecidedAssets,
   rc?: f.RecheckPorts,
+  passed?: f.OneCallPorts["passed"],
 ): f.OneCallPorts {
   const clock = nf.nodeClock({ ...o });
   const {
@@ -235,6 +236,7 @@ export function nodeOneCallPorts(
     clock,
     git,
     recheck: executionRecheck(a, d, rc),
+    ...(passed === undefined ? {} : { passed }),
     advicePlan,
     landingAdvice,
     closingIssues,
@@ -248,11 +250,12 @@ export const nodeFinishPorts = (
   d: f.DecidedAssets,
   rc?: f.RecheckPorts,
   closing?: f.ClosingPorts,
+  passed?: f.OneCallPorts["passed"],
 ): f.FinishPorts => ({
   ...(closing ? { closing } : {}),
   ...adv(o),
   queue: nodeQueuePorts(o, a, d),
-  oneCall: nodeOneCallPorts(o, a, d, rc),
+  oneCall: nodeOneCallPorts(o, a, d, rc, passed),
   closingIssues: f1ClosingIssues(o),
   recheck: executionRecheck(a, d, rc),
   queueGithub: f.queueWithGithub,

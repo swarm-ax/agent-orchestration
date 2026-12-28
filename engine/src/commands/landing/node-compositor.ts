@@ -298,16 +298,8 @@ export function nodeCompositorPorts(
         const { assets, item, prepared, followups } = pre;
         const linked = ld.oneCall(a) ? (prepared?.state.linked_issues ?? []) : [];
         const policy = pol.lp;
-        if (followups)
-          followups.plan = nr.planFollowups({
-            a,
-            assets,
-            catalog: () => catalog,
-            policy: { ...policy },
-            now,
-            linked,
-            item,
-          });
+        const base = { a, assets, catalog: () => catalog, now, linked, item };
+        if (followups) followups.plan = nr.planFollowups({ ...base, policy: { ...policy } });
       }
       writer(pol.ledgerPath, pre).check();
       const git = nf.nodeCheckoutGit(envO, pre.repoDir);
@@ -341,6 +333,9 @@ export function nodeCompositorPorts(
           if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
         },
       });
+      const { followups, decidedAssets } = pre;
+      if (followups && !pre.clearing)
+        followups.retro = nr.planRetro(a, { ...pol }, decidedAssets.decided, snap.entries() ?? []);
     },
     reviewEvidence: (c, cr, em) => {
       const rc = ctxOf(c);

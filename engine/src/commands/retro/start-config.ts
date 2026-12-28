@@ -86,7 +86,10 @@ export const configOf = (env: Where, assets: LogAssets, repo: string): Config =>
   configWith(assets, () => retroPolicy(env, assets, repo));
 
 /** `_retro_options` over the `Retro` options `project` reads, for the gap and the urgent rows. */
-export function configWith(assets: LogAssets, project: () => ReadonlyMap<string, PyJson>): Config {
+export function configWith(
+  assets: Pick<LogAssets, "assets" | "text">,
+  project: () => ReadonlyMap<string, PyJson>,
+): Config {
   const overlays = assets.assets.get("harnesses");
   if (overlays instanceof Map)
     for (const scope of overlays.values()) {
