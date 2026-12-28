@@ -8,11 +8,7 @@ import { isAbsolute, join } from "node:path";
 
 import { ledgerLines, located, suffixesOf } from "../commands/ledger/reader.ts";
 import type { Manifest } from "../index-store/cursor.ts";
-import {
-  checkCacheDir,
-  isFreshGenerationReadOnly,
-  isPrivateFile,
-} from "../index-store/in-process-guards.ts";
+import { checkCacheDir, isPrivateFile } from "../index-store/in-process-guards.ts";
 import { queryInProcessProjection } from "../index-store/in-process.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
@@ -94,7 +90,6 @@ function projectedRows(
   if (cacheDir === undefined || !hasCurrentPointer(cacheDir)) return undefined;
   const files = ledgerManifest(ledger);
   if (files === undefined || files.length === 0) return undefined;
-  if (!isFreshGenerationReadOnly(cacheDir, ledger, files)) return undefined;
   const result = queryInProcessProjection(
     { ledger, cacheDir, files, refresh: false },
     { kind: "ref", key: cleanRef(ref) },

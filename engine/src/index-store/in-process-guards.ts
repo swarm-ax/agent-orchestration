@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, type Stats as FsStats } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { Boot } from "./boot.ts";
@@ -47,7 +48,8 @@ export function isFreshGenerationReadOnly(
     const dbPath = join(cacheDir, `${parsed.generation}.sqlite`);
     const stat = lstatSync(dbPath, { throwIfNoEntry: false });
     if (!stat || !isPrivateFile(stat)) return false;
-    const db = new DatabaseSync(dbPath, { readOnly: true });
+    const dbUrl = `${pathToFileURL(dbPath).href}?immutable=1`;
+    const db = new DatabaseSync(dbUrl, { readOnly: true });
     try {
       const meta = db
         .prepare("SELECT ledger, generation, revision FROM meta WHERE singleton=1")
