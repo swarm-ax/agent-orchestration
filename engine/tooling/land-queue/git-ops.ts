@@ -17,8 +17,8 @@ export function git(repo: string, args: string[], input?: string): string {
       env: { ...process.env, ...low, GIT_TERMINAL_PROMPT: "0" },
     }).trim();
   } catch (error) {
-    const { message, status } = error as Error & { status?: number };
-    throw Object.assign(new Error(redact(message)), { status });
+    const { message, stdout, status } = error as Error & { stdout?: string; status?: number };
+    throw Object.assign(new Error(redact(`${message}${stdout ?? ""}`)), { status });
   }
 }
 export const isShallow = (repo: string): boolean =>
@@ -43,11 +43,10 @@ export function pushAtomicLand(
 ): void {
   if (sha === base || !isSha(sha) || !isSha(base) || !isAncestor(repo, base, sha))
     throw new Error(`refusing to land ${sha}: it is not a new descendant of base ${base}`);
-  const tip = git(repo, ["ls-remote", "--", remote, `refs/heads/${main}`]).split(/\s+/u)[0] ?? "";
-  if (tip !== base) throw new Error(`refusing to land ${sha}: ${main} is at ${tip}, not ${base}`);
   const lease = `--force-with-lease=refs/heads/${main}:${base}`;
-  const refs = [`${sha}:refs/heads/${main}`, `:refs/heads/${temp}`];
-  git(repo, ["push", "--atomic", lease, "--", remote, ...refs]);
+  const out = git(repo, ["push", "--porcelain", lease, "--", remote, `${sha}:refs/heads/${main}`]);
+  if (!/^ \t/mu.test(out)) throw new Error(`${main} not moved by this push; keeping ${temp}`);
+  deleteRemoteBranch(repo, remote, temp);
 }
 export function isAncestor(repo: string, ancestor: string, descendant: string): boolean {
   try {

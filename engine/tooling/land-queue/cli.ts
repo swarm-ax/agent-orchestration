@@ -29,7 +29,7 @@ export function resolveToken(env: NodeJS.ProcessEnv, fallback: () => string = gh
 const SLUG = /^\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u;
 export function parseGitHubRepo(url: string): string {
   const web = URL.parse(url);
-  const ours = web?.hostname.toLowerCase() === "github.com" && web.search === "" && web.hash === "";
+  const ours = web?.hostname.toLowerCase() === "github.com" && !/[?#]/u.test(url);
   const path = ours && /^(?:https?|ssh):$/u.test(web.protocol) ? web.pathname : "";
   const scp = /^git@github\.com:([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1];
   return scp ?? SLUG.exec(path)?.[1] ?? "";
