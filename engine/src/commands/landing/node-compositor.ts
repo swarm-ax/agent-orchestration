@@ -1,7 +1,7 @@
 // B7a P9b: real Node CompositorPorts factory and top-level `landCheckCmd(argv, opts)` (#617).
 import { existsSync, readFileSync, statSync } from "node:fs";
 
-import { assetsPath, spawnUtf8Exec } from "../../core/entry.ts";
+import { spawnUtf8Exec } from "../../core/entry.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import {
   forge as f,
@@ -45,15 +45,10 @@ export function nodeCompositorPorts(
   const readJson = nf.nodeReadJson(o.env, o.cwd);
   let locks = f.nodeLocks({ ...clock });
   const ghCache: f.RollupCache = {};
-  const exp = (p: string) => f.pyJoin(o.cwd, f.expandUser(p, o.env));
-  const apOf = (a: ld.LandArgs) =>
-    exp(ld.optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? ""));
-  const ledgerOf = (a: ld.LandArgs) =>
-    exp(ld.optStr(a, "ledger") ?? f.pyJoin(f.pySplit(files.abspath(apOf(a)))[0], "ledger.jsonl"));
+  const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
-  const lockPath = (p: string) => f.reviewsLockPath(files.realpath(p));
   const recheck: f.RecheckPorts = {
     lock: (dl, work) => f.boundedLock(locks, clock, lockPath(activeLedger), dl, work),
     revision: () => snap.revision(),
@@ -195,9 +190,7 @@ export function nodeCompositorPorts(
       if (state !== undefined && state !== "") inputs.push(exp(state));
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, ld.named(a, "target"));
       const [as, lr] = [rh.readAssetsFile(ap, true), files.realpath(lp)];
-      // Validate only global pools here. Legacy association holds inspect harness overlays first.
-      const providers = as.map.get("providers");
-      if (Array.isArray(providers)) ld.checkedView(new Map([["providers", providers]]));
+      nf.checkGlobalPools(as.map);
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
       const owners = nr.validatedOwners(as.map);
       nf.p9a.minimalIdentityRouter(as.map, null);
@@ -394,6 +387,7 @@ export function landCheckCmd(
   const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
   const ports = nodeCompositorPorts({ ...env, exec: replay.exec }, co);
   try {
+    rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
     const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {

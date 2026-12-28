@@ -8,7 +8,7 @@ import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferralReason } from "../shared/result.ts";
 import type { Row } from "./projection.ts";
-import { Defer } from "./report-text.ts";
+import { Defer, isAscii } from "./report-text.ts";
 import type { RoundAssets } from "./round-inputs.ts";
 
 export { nodeTailHooks, reviewAuthorRuns, validateReviewEvidence } from "./turn-hooks.ts";
@@ -23,6 +23,11 @@ export const named = (v: unknown): string | undefined => (isStr(v) ? v : undefin
 export const defer = (why: string): never => {
   throw new Defer(why);
 };
+export function checkInlineAvailable(raw: string): void {
+  if (raw.startsWith("@")) defer("--available file expansion");
+  if (!isAscii(raw)) defer("non-ASCII --available");
+}
+
 export const isSet = (v: unknown): boolean =>
   Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== false && v !== "";
 export const wrapDefer = <T>(work: () => T): T => {

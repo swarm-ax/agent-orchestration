@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -105,4 +105,13 @@ export function cleanRow(
     evidence: ["diff-ok"],
     ts: "2026-12-25T10:00:00Z",
   };
+}
+
+export function makeAdapter(path: string, body: string): string {
+  writeFileSync(
+    path,
+    `#!/usr/bin/env python3\nimport json, os, sys\nreq = json.load(sys.stdin)\n${body}\n`,
+  );
+  chmodSync(path, 0o755);
+  return path;
 }
