@@ -17,11 +17,17 @@ const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s 
 function toMap(r: Record<string, string>) {
   const row = new Map<string, forge.PyJson>(Object.entries(r));
   const marks = refShadow();
-  if (marks.length > 0 && r["ref"] !== undefined)
-    row.set(
-      "ref_shadow",
-      marks.map((mark) => new Map(Object.entries(mark))),
+  if (marks.length > 0 && r["ref"] !== undefined) {
+    const shadow: forge.PyJson[] = marks.map(
+      (mark): forge.PyJson =>
+        new Map<string, forge.PyJson>([
+          ["reader", mark.reader],
+          ["current", mark.current],
+          ["shadow", mark.shadow],
+        ]),
     );
+    row.set("ref_shadow", shadow);
+  }
   return row as unknown as h.Row;
 }
 export const parseStamp = (iso: string): { stamp: string; micros: number } => {

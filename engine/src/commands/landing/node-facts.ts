@@ -5,6 +5,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import {
   assetsPath,
   GIT_TIMEOUT_CODE,
+  loadAssets,
   runGit,
   spawnUtf8Exec,
   type YamlMap,
@@ -363,4 +364,28 @@ export function landingPaths(
     exp(ld.optStr(a, "ledger") ?? f.pyJoin(f.pySplit(files.abspath(apOf(a)))[0], "ledger.jsonl"));
   const lockPath = (p: string) => f.reviewsLockPath(files.realpath(p));
   return { exp, apOf, ledgerOf, lockPath };
+}
+
+type OffersError = { status: "handled"; exitCode: number; stdout: string; stderr: string };
+export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefined {
+  if (ld.optStr(a, "available") === undefined) return undefined;
+  const path = ld.optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
+  const file = f.pyJoin(o.cwd, path);
+  const failure = (stdout: string): OffersError => ({
+    status: "handled",
+    exitCode: 1,
+    stdout,
+    stderr: "",
+  });
+  const loaded = loadAssets(path, () => {
+    try {
+      return readFileSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  });
+  if (loaded.ok) return undefined;
+  if (loaded.reason === "unreadable") return failure(`action: ${loaded.message}\n`);
+  return failure(`error: ${loaded.message}\nerror: 1 problem(s); action: fix ${path} and rerun\n`);
 }

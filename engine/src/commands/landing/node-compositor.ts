@@ -30,7 +30,6 @@ export type NodeCompositorOptions = Partial<{
 }>;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{ home: string; closing: f.ClosingPorts }>;
-
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
@@ -245,9 +244,10 @@ export function nodeCompositorPorts(
       const [policy, rawAssets] = [li.loaded.parsed, assets];
       const adapter = prepared ? nf.p9a.nodeLandingAdapter(env, a) : null;
       const pfO = { a, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
-      const ledgerRepos = (ref: string) => {
-        snap.ensureLoaded();
+      const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
+        nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
+        snap.ensureLoaded();
         const names = nr.ledgerNames(snap.entries() ?? [], ref, git, emit);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
@@ -287,8 +287,6 @@ export function nodeCompositorPorts(
     precheck: (ctx) => {
       const [a, pre, pol] = [ctx[0], ctx[1] as NodePre, ctx[2] as NodePol];
       nf.p9a.nodeLandingPrecheck(envO)(ctx);
-      if (ld.named(a, "clear_followup")) rh.defer("--clear-followup");
-      if (pol.lp.signal !== "none") rh.defer("live attestation");
       const catalog = nr.loadCat(pre, existsSync);
       const now = nr.nowOf(pol.lp.now);
       if (ld.given(a, "available")) ld.standingEmergencyAccess(pol.assets, catalog, now);
@@ -388,6 +386,8 @@ export function landCheckCmd(
   const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
   try {
     rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
+    const invalid = nf.offersAssetsError(p.namespace, env);
+    if (invalid !== undefined) return invalid;
     const exitCode = p8.landCheckCmd({ ...p.namespace }, ports);
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {
