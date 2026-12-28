@@ -4,7 +4,7 @@ import { opaqueArgument, pyPrintable, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { closeOptions, requireQuiet } from "./close-host.ts";
+import { closeOptions, requireQuiet, retireDispatches } from "./close-host.ts";
 import { quoted } from "./hold.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import {
@@ -76,8 +76,22 @@ function closing(
     const layout = itemsLayout(plan);
     if (layout === undefined || layout.rows.some((row) => !row.wide))
       return { result: handled(1, ["action: repair the Items table before closing this plan"]) };
-    requireQuiet(env, plan, new Set(layout.rows.map((row) => row.id)));
-    if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
+    requireQuiet(env);
+    const items = new Set(layout.rows.map((row) => row.id));
+    const retired = retireDispatches(plan.path, items);
+    const adviceText =
+      retired.pending.length === 0
+        ? []
+        : [
+            `advisory: plan close retired ${retired.pending.length} item(s) with pending dispatch receipts: ${list(retired.pending)}; ` +
+              `if work resumes, run orch.py plan reopen ${quoted(name)}, orch.py item ${quoted(name)} ${quoted(retired.pending[0] ?? "")} --state pending, ` +
+              `then orch.py item ${quoted(name)} ${quoted(retired.pending[0] ?? "")} --dispatch <new-step>`,
+          ];
+    if (isClosed(plan))
+      return {
+        result: handled(0, [...adviceText, "action: none; plan closed"]),
+        commit: retired.commit,
+      };
     const advice: string[] = [];
     const kindOf = (row: Row): string | undefined => stateKind(row.state, options.folded);
     const open = layout.rows.filter((row) => kindOf(row) !== "done");
@@ -105,15 +119,20 @@ function closing(
       changed.set(row, changes);
     }
     const lines = render(plan, layout, changed, stamp, note, options);
-    return { result: handled(0, [...advice, "action: none; plan closed"]), lines };
+    return {
+      result: handled(0, [...advice, ...adviceText, "action: none; plan closed"]),
+      lines,
+      commit: retired.commit,
+    };
   };
 }
 
 /**
  * `orch.py plan close <plan> --note N [--outcome done|dropped] [--now ISO]` on an existing plan
- * file: retires every open row, writes the closure marker and note, and records the rows that stop
- * being blocked. Defers anything the oracle would also read or run: other flags, dispatch receipts,
- * a forge cache, `swarmready` on PATH, a table that needs new columns or an unblock marker rewrite.
+ * file: retires every open row and unsettled dispatch receipt, writes the closure marker and note,
+ * and records the rows that stop being blocked. Defers anything the oracle would also read or run:
+ * other flags, a forge cache, `swarmready` on PATH, a table that needs new columns or an unblock
+ * marker rewrite, or dispatch receipts with shapes outside the plain launch/complete schema.
  */
 export function runPlansClose(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {

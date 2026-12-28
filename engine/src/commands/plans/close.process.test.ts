@@ -66,6 +66,43 @@ const cases: Case[] = [
       }),
     },
   }),
+  close("an unsettled dispatch receipt", [], {
+    files: {
+      "p.md": base,
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}":{"item":"b","step":"review","state":"pending"}}`,
+    },
+  }),
+  close("multiple unsettled dispatch receipts sorted", [], {
+    files: {
+      "p.md": base,
+      "p.md.dispatch.json": JSON.stringify({
+        [`launch-${"0".repeat(32)}`]: { item: "d", step: "review", state: "blocked" },
+        [`launch-${"1".repeat(32)}`]: {
+          item: "b",
+          step: "implement",
+          state: "pending",
+          repo: "github.com/maintainers/orchard",
+        },
+        [`launch-${"2".repeat(32)}`]: { item: "b", step: "review", state: "pending" },
+        [`launch-${"3".repeat(32)}`]: { item: "c", step: "review", state: "pending" },
+        [`launch-${"4".repeat(32)}`]: { item: "a", step: "review", state: "done" },
+        [`launch-${"5".repeat(32)}`]: {
+          item: "d",
+          step: "settled",
+          state: "done",
+          thread: "t-1",
+        },
+      }),
+    },
+  }),
+  close("an unsettled dispatch receipt on a closed plan", [], {
+    files: {
+      "p.md": plan([done], ["Owner thread: t-1", shut]),
+      "p.md.dispatch.json": JSON.stringify({
+        [`launch-${"0".repeat(32)}`]: { item: "a", step: "review", state: "done" },
+      }),
+    },
+  }),
   close("dropped", ["--outcome", "dropped"]),
   close("done outcome", ["--outcome=done"]),
   close("= form flags", [], { args: ["close", "p.md", "--note=wrap up", `--now=${NOW[1]}`] }),
@@ -361,15 +398,6 @@ const unusable: Array<[string, Partial<Case>]> = [
   ["a plans directory", { home: { "plans/other.md": "x\n" } }],
   ["a ledger", { home: { "ledger.jsonl": "" } }],
   ["a forge cache", { home: { ".forge-states.json": "{}" } }],
-  [
-    "an unsettled dispatch receipt",
-    {
-      files: {
-        "p.md": base,
-        "p.md.dispatch.json": `{"launch-${"0".repeat(32)}":{"item":"b","step":"review","state":"pending"}}`,
-      },
-    },
-  ],
   ["a repository policy", { files: { "p.md": base, "AGENTS.md": "# rules\n" } }],
   ["an orchestration policy", { files: { "p.md": base, ".agents/orchestration.md": "x\n" } }],
   ["a dangling assets.yaml", { setup: (_, home) => symlinkSync("x", join(home, "assets.yaml")) }],

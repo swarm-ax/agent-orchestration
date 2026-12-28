@@ -6,9 +6,10 @@ import { defaultStatePrefixes, fold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import { checkPolicy, type Host } from "./host.ts";
-import { requireSandbox, type Plan, type PlansEnv } from "./plan-file.ts";
-import { openRequests } from "./records.ts";
+import { requireSandbox, type PlansEnv } from "./plan-file.ts";
 import { validPrefixes } from "./state-prefixes.ts";
+
+export { retireDispatches } from "./completion-receipts.ts";
 
 export function closeOptions(env: PlansEnv): Pick<Host, "prefixes" | "folded" | "unblocks"> {
   const path = resolve(env.cwd, env.assetsPath);
@@ -26,11 +27,10 @@ export function closeOptions(env: PlansEnv): Pick<Host, "prefixes" | "folded" | 
   return board;
 }
 
-/** Python can retire receipts or consult cached forge state inside the Items lock. */
-export function requireQuiet(env: PlansEnv, plan: Plan, items: ReadonlySet<string>): void {
+/** Python can consult cached forge state inside the Items lock. */
+export function requireQuiet(env: PlansEnv): void {
   const cache = join(dirname(realPathOf(resolve(env.cwd, env.assetsPath))), ".forge-states.json");
-  if (openRequests(plan.path).some((request) => items.has(request.item)) || !isAbsent(cache))
-    deferNow("dispatch receipts or the forge cache present");
+  if (!isAbsent(cache)) deferNow("dispatch receipts or the forge cache present");
   const dirs = (env.env.PATH ?? "").split(":");
   if (dirs.some((dir) => !isAbsolute(dir) || !isAbsent(join(dir, "swarmready"))))
     deferNow("an evidence store may be on PATH");

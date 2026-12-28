@@ -1069,7 +1069,7 @@
   },
   {
     "args": ["plan", "close", "harvest", "--note", "done"],
-    "expect": "deferred: dispatch receipts or the forge cache present",
+    "expect": "handled",
     "stage": 3
   },
   {

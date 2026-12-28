@@ -90,3 +90,35 @@ export function save(
     return failed;
   }
 }
+
+const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Retire unsettled launch/complete dispatch receipts for `items`, matching `_retire_item_dispatches`. */
+export function retireDispatches(
+  path: string,
+  items: ReadonlySet<string>,
+): { pending: string[]; commit?: (write: () => CommandResult) => CommandResult } {
+  const book = receipts(path);
+  const unsettled = new Set<string>();
+  const entries: Array<[string, Receipt]> = [];
+  for (const [key, record] of Object.entries(book)) {
+    if (items.has(record.item) && record.thread === undefined && record.retired === undefined) {
+      unsettled.add(record.item);
+      entries.push([key, { ...record, retired: "item closed" }]);
+    } else {
+      entries.push([key, record]);
+    }
+  }
+  if (unsettled.size === 0) return { pending: [] };
+  const nextBook: Book = Object.fromEntries(entries);
+  return {
+    pending: [...unsettled].sort(byCodePoint),
+    commit: (write: () => CommandResult): CommandResult => {
+      const res = write();
+      if (res.status !== "handled" || res.exitCode !== 0) return res;
+      if (!writeAtomic(`${path}.dispatch.json`, dump(nextBook)))
+        return handled(1, ["action: restore read and write access to the plan and its receipts"]);
+      return res;
+    },
+  };
+}
