@@ -328,3 +328,11 @@ for (const host of ["github.com", "gitlab.com"]) {
     assert.equal(fs.readFileSync(path, "utf8"), JSON.stringify(rows[0]) + "\n");
   });
 }
+
+for (const ref of ["PR-17", "github.com/org/other-repo#17"]) {
+  void test("unrelated repository can reuse a PR number: " + ref, (t) => {
+    const { compare, row } = fixture(t, "", undefined, "github.com/org/demo", "17");
+    const other = { repo: "other-repo", ref, event: "complete", run_id: "elsewhere" };
+    assert.equal(compare([other, { ...row, ref: "github.com/org/demo#17" }], {}).exitCode, 0);
+  });
+}
