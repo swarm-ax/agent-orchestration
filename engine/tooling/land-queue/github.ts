@@ -1,5 +1,4 @@
-import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
-import type { PullSnapshot } from "./types.ts";
+import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 type Options = Record<"repo" | "token", string> &
   Partial<{
     transport: (url: string, init: RequestInit) => Promise<Response>;
@@ -24,12 +23,15 @@ const FIELDS = `number title body state isDraft isFork:isCrossRepository headSha
 headRef:headRefName baseRef:baseRefName labels(first:100){nodes{name}}
 reviewThreads(first:100){${PAGE} nodes{isResolved}}
 timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}`;
+const ACTIVE = ["queued", "in_progress", "waiting", "pending", "requested"];
 const OPEN = `pullRequests(states:OPEN,first:50,after:$after){${PAGE} nodes{${FIELDS}}}`;
 const inRepo = (vars: string, body: string) =>
   `query($owner:String!,$name:String!,${vars}){repository(owner:$owner,name:$name){${body}}}`;
 function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): PullSnapshot {
   const queue = [CONFIG.landLabel, CONFIG.urgentLabel];
-  const queued = timelineItems.nodes.findLast(({ label }) => queue.includes(label.name));
+  const queued = timelineItems.nodes.findLast(({ label }) =>
+    queue.includes(label.name.toLowerCase()),
+  );
   const open = reviewThreads.nodes.filter((thread) => !thread.isResolved).length;
   return {
     ...pull,
@@ -82,24 +84,37 @@ function build(options: Options) {
     if (result.errors === undefined && result.data) return result.data.repository;
     throw new Error(`GitHub GraphQL failed: ${JSON.stringify(result.errors).slice(0, 500)}`);
   }
-  async function findDispatchedRun(ref: string, headSha: string): Promise<number | undefined> {
-    const search = `event=workflow_dispatch&branch=${encodeURIComponent(ref)}&head_sha=${headSha}`;
-    type Runs = { workflow_runs: { id: number }[] };
-    return (await request<Runs>("GET", `${api}/actions/runs?${search}`)).workflow_runs[0]?.id;
+  const workflowPath = (file: string, leaf: string) =>
+    `${api}/actions/workflows/${encodeURIComponent(file)}/${leaf}`;
+  type Target = [workflow: string, ref: string, headSha: string, sinceMs?: number];
+  type Dispatch = [workflow: string, ref: string, headSha: string, inputs: object, since?: number];
+  async function findDispatchedRun(...[file, ref, sha, since = Date.now() - 300_000]: Target) {
+    const search = `event=workflow_dispatch&branch=${encodeURIComponent(ref)}&head_sha=${sha}`;
+    type Runs = { workflow_runs: { id: number; created_at: string; status: string }[] };
+    const found = await request<Runs>("GET", workflowPath(file, `runs?${search}&per_page=20`));
+    return found.workflow_runs.find(
+      (run) => ACTIVE.includes(run.status) || Date.parse(run.created_at) >= since,
+    )?.id;
   }
   const patch = (number: number, body: object) => request("PATCH", `${api}/pulls/${number}`, body);
-  const remove = (path: string) =>
-    request("DELETE", path).catch((error: GitHubError) => {
-      if (!error.message.includes("does not exist")) throw error;
-    });
+  const tolerate =
+    (status: number, text = `(${status})`) =>
+    (error: unknown) => {
+      if (!(error instanceof GitHubError)) throw error;
+      if (error.status !== status && !error.message.includes(text)) throw error;
+    };
+  const remove = (path: string) => request("DELETE", path).catch(tolerate(404, "does not exist"));
   return {
     findDispatchedRun,
-    async dispatchWorkflow(workflow: string, ref: string, headSha: string, inputs: object) {
-      const existing = await findDispatchedRun(ref, headSha);
+    async dispatchWorkflow(...[file, ref, sha, inputs, since]: Dispatch) {
+      const existing = await findDispatchedRun(file, ref, sha, since);
       if (existing === undefined)
-        await request("POST", `${api}/actions/workflows/${workflow}/dispatches`, { ref, inputs });
+        await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
       return existing;
     },
+    rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),
+    cancelRun: (id: number) =>
+      request("POST", `${api}/actions/runs/${id}/cancel`).catch(tolerate(409)),
     async pull(number: number): Promise<PullSnapshot> {
       const text = inRepo("$number:Int!", `pullRequest(number:$number){${FIELDS}}`);
       return snapshot((await query<{ pullRequest: Node }>(text, { number })).pullRequest);

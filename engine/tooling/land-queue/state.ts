@@ -2,34 +2,39 @@ import { git, hasCommit, isAncestor } from "./git-ops.ts";
 const REF = "refs/ao-queue/state";
 export type WalPull = Record<"headSha" | "originalBase", string> &
   Record<"retargeted", boolean> & { number: number; external?: true };
-export type QueueWal = Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", string> &
-  Record<"attempt" | "infraRetries" | "updatedAt", number> &
-  Partial<Record<"validationRunId" | "notBeforeMs", number>> & {
-    version: 1;
-    pulls: WalPull[];
-    requeueCounts: Record<string, number>;
-  };
+type Ledger = { version: 1; requeueCounts: Record<string, number>; updatedAt: number };
+export type ActiveWal = Ledger &
+  Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", string> &
+  Record<"attempt" | "infraRetries", number> &
+  Partial<Record<"validationRunId" | "notBeforeMs", number>> & { pulls: WalPull[] };
+export type IdleWal = Ledger & { batchId: null };
+export type QueueWal = ActiveWal | IdleWal;
 const isSha = (value: unknown) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
 const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 type Sha = string | null;
 type Kind = "already-landed" | "resume-batch" | "base-moved";
-type Reconciled = { kind: Kind; wal: QueueWal; retargetsToRestore?: WalPull[] };
+type Reconciled = { kind: Kind; wal: ActiveWal; retargetsToRestore?: WalPull[] };
 function parseWal(text: string): QueueWal {
   const wal = JSON.parse(text) as QueueWal;
+  const counts = [wal.updatedAt, ...Object.values(wal.requeueCounts)];
+  const ledger = (wal.version as unknown) === 1 && counts.every(isCount);
+  if (ledger && wal.batchId === null && !("pulls" in wal)) return wal;
   const valid =
-    (wal.version as unknown) === 1 &&
+    ledger &&
     typeof wal.batchId === "string" &&
     [wal.baseSha, wal.candidateSha].every(isSha) &&
     /^land\/[\w.-]+$/u.test(wal.tempBranch) &&
-    [wal.attempt, wal.infraRetries, wal.updatedAt].every(isCount) &&
+    [wal.attempt, wal.infraRetries].every(isCount) &&
     [wal.validationRunId ?? 0, wal.notBeforeMs ?? 0].every(isCount) &&
-    Object.values(wal.requeueCounts).every(isCount) &&
     wal.pulls.every(
       ({ number, headSha, originalBase, retargeted }) =>
         isCount(number) && isSha(headSha) && originalBase !== "" && typeof retargeted === "boolean",
     );
   if (!valid) throw new Error(`invalid ${REF} state.json`);
   return wal;
+}
+export function idleWal({ requeueCounts }: QueueWal): IdleWal {
+  return { version: 1, batchId: null, requeueCounts, updatedAt: Date.now() };
 }
 export function readWal(repo: string, remote: string): { wal: QueueWal | null; refSha: Sha } {
   if (git(repo, ["ls-remote", "--", remote, REF]) === "") return { wal: null, refSha: null };
@@ -53,7 +58,7 @@ export function clearWalCas(repo: string, remote: string, expected: string): voi
   if (!isSha(expected)) throw new Error(`invalid expected ${REF} sha`);
   git(repo, ["push", `--force-with-lease=${REF}:${expected}`, "--", remote, `:${REF}`]);
 }
-export function reconcileWal(repo: string, baseTipSha: string, wal: QueueWal): Reconciled {
+export function reconcileWal(repo: string, baseTipSha: string, wal: ActiveWal): Reconciled {
   if (!hasCommit(repo, baseTipSha)) throw new Error(`base tip ${baseTipSha} is not fetched`);
   if (hasCommit(repo, wal.candidateSha) && isAncestor(repo, wal.candidateSha, baseTipSha))
     return { kind: "already-landed", wal };

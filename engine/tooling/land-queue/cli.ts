@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 
 import { admit } from "./admission.ts";
@@ -15,6 +16,16 @@ const queueLabels = ({ labels }: PullSnapshot) =>
   labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
 const isUrgent = ({ labels }: PullSnapshot) => labels.some((l) => l.toLowerCase() === URGENT);
 const since = ({ queuedAt }: PullSnapshot) => (Number.isNaN(queuedAt) ? Infinity : queuedAt);
+const ghToken = () => {
+  const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
+  return run.status === 0 ? String(run.stdout) : "";
+};
+export function resolveToken(env: NodeJS.ProcessEnv, fallback: () => string = ghToken): string {
+  const set = [env["GH_TOKEN"], env["GITHUB_TOKEN"]].find((v) => v !== undefined && v !== "");
+  const token = set ?? fallback().trim();
+  if (token === "") throw new Error("set GH_TOKEN or GITHUB_TOKEN, or run gh auth login");
+  return token;
+}
 const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot => ({
   ...pull,
   requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
@@ -53,14 +64,15 @@ async function status({ github, readState, out }: CliDeps, json: boolean) {
       priority: isUrgent(pull) ? "urgent" : "normal",
       state: reasons.get(pull.number) ?? "ready",
     }));
+  const batch = wal && wal.batchId !== null ? wal : null;
   if (json) {
-    out(JSON.stringify({ active: wal === undefined ? "unknown" : wal, queued }));
+    out(JSON.stringify({ active: wal === undefined ? "unknown" : batch, queued }));
     return 0;
   }
   const active =
-    wal &&
-    `${wal.batchId} base=${wal.baseSha} candidate=${wal.candidateSha} run=${wal.validationRunId ?? "-"} pulls=${wal.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join()}`;
-  out(`active: ${active ?? (wal === null ? "none" : "unknown")}`);
+    batch &&
+    `${batch.batchId} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join()}`;
+  out(`active: ${active ?? (wal === undefined ? "unknown" : "none")}`);
   out(`queued: ${queued.length}`);
   for (const q of queued) out(`#${q.number} ${q.priority} base=${q.base} ${q.state}`);
   return 0;
@@ -90,12 +102,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
 }
 if (import.meta.main) {
   try {
-    const env = process.env;
-    const token = env["GH_TOKEN"] ?? env["GITHUB_TOKEN"] ?? "";
-    if (token === "") throw new Error("set GH_TOKEN or GITHUB_TOKEN");
+    const token = resolveToken(process.env);
     const url = git(process.cwd(), ["ls-remote", "--get-url", "origin"]);
     const slug = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1] ?? "";
-    const repo = env["GITHUB_REPOSITORY"] ?? slug;
+    const repo = process.env["GITHUB_REPOSITORY"] ?? slug;
     if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
     process.exitCode = await runCli(process.argv.slice(2), {
       github: createGitHub({ repo, token }),
