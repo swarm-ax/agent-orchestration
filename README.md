@@ -129,7 +129,7 @@ When the count exceeds the runner pool's concurrency ([20 standard runners on Gi
 
 PR selection shares the estimates and partition with the unit jobs. It follows static Python imports transitively, including relative imports. Skill scripts that load modules dynamically, policy Markdown, changelogs, fixtures, shared test infrastructure, unmapped code, and selection errors use the full matrix. README, Markdown under `docs/`, and ordinary skill reference Markdown use an empty matrix when they are the only changed files.
 
-On pull requests, `repo-rules-check` and `gate-fuzz` run in parallel and `validate` requires both jobs to succeed. Fuzz findings are advisory. On merge-group and manual runs, `validate` requires repository rules to pass and expects `gate-fuzz` to be skipped.
+On pull requests, `repo-rules-check` and `gate-fuzz` run in parallel and `validate` requires both jobs to succeed. Fuzz findings are advisory. When a merge group lands two or more pull requests as merge commits, `check --merge-group` applies the fragment, version, release and engine marker rules to each merge against its first parent. On merge-group and manual runs, `validate` requires repository rules to pass and expects `gate-fuzz` to be skipped.
 
 The CLI performance workflow runs daily at 05:17 UTC on `main`. It compares the CLI against the latest release tag on the first-parent history and fails if a latency guard trips. For a pre-merge check, run the workflow manually on the candidate branch and set its base input (default `origin/main`), or run `python3 tools/repo.py perf --base REF` locally.
 

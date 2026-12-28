@@ -224,7 +224,7 @@ BRIEF_TESTS = {"test_launch_brief", "test_behaviour", BRIEF_WORKFLOW}
 RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
 CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap",
              "test_plan_structured"}
-MARKER_TESTS = {"test_repo_local_check"}
+MARKER_TESTS = {"test_repo_batch", "test_repo_local_check"}
 NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | MARKER_TESTS | {"test_ci_recovery", "test_index_settings"}
 ENGINE_INPUTS = {
     "contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"},
@@ -296,6 +296,7 @@ ENGINE_ENTRY_READERS = {
     "tools/npm_stage.py": {"npm/": {"test_npm_stage"}},
     "tools/repo_knobs.py": {"contracts/knobs-v1.json": {"test_repo", "test_repo_pr_guards"}},
     "tools/repo.py": {"node_modules/": MARKER_TESTS, "tooling/engine-marker.ts": MARKER_TESTS},
+    "tools/repo_batch.py": {"node_modules/": {"test_repo_batch"}, "tooling/engine-marker.ts": {"test_repo_batch"}},
     "tools/repo_markdown.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/repo_self_test.py": {"contracts/": {"test_repo_cli_spec"}},
     "tools/performance.py": {"node_modules/": set(), "src/cli.ts": set()},

@@ -344,6 +344,88 @@ void test("a land-queue batch of two engine PRs is checked against origin/main",
   }
 });
 
+void test("a merge_group batch needs a marker from every engine PR; other shapes keep the single range", (t) => {
+  const root = initFixtureRepo(t);
+  const base = git(root, "rev-parse", "HEAD");
+  const branch = (name: string, from: string, file: string, marker: boolean) => {
+    git(root, "checkout", "-qb", name, from);
+    writeFiles(root, { [file]: `{"changed by":"${name}"}\n` });
+    git(root, "add", ".");
+    git(root, "commit", "-qm", name);
+    if (!marker) return;
+    assert.equal(runEngineMarker(root, { baseRef: from }).exitCode, 0);
+    git(root, "add", ".");
+    git(root, "commit", "-qm", `${name} marker`);
+  };
+  const cross = (name: string) => `engine/tooling/cross/${name}.json`;
+  branch("one", base, cross("one"), true);
+  branch("two", base, cross("two"), true);
+  branch("bare", base, cross("bare"), false);
+  branch("docs", base, "README.md", false);
+  branch("stacked", "one", cross("stacked"), true);
+  branch("stacked-bare", "one", cross("stacked-bare"), false);
+  git(root, "checkout", "-qb", "undo", "one");
+  git(root, "rm", "-q", cross("one"));
+  git(root, "commit", "-qm", "undo");
+
+  const check = (event: string, ...args: string[]) =>
+    spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root, "--base", base, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: event },
+    });
+  const cases: [string[], number][] = [
+    [["one", "two"], 0],
+    [["one", "docs"], 0],
+    [["one", "stacked"], 0],
+    [["one", "bare"], 1],
+    [["bare", "one"], 1],
+    [["one", "stacked-bare"], 1],
+    [["one", "undo"], 1],
+    [["one"], 0],
+    [["bare"], 1],
+  ];
+  for (const [names, status] of cases) {
+    const label = names.join("+");
+    git(root, "checkout", "-q", "--detach", base);
+    for (const name of names) git(root, "merge", "--no-ff", "--no-edit", "-q", name);
+    const queued = check("merge_group");
+    assert.equal(queued.status, status, `${label}: ${queued.stdout}${queued.stderr}`);
+    assert.equal(check("", "--merge-group").status, status, label);
+    if (names.length === 1) continue;
+    if (status === 1) assert.match(queued.stdout, /^merge [0-9a-f]{12} changes the engine/u);
+    assert.equal(check("pull_request").status, 0, `${label} on a pull request`);
+  }
+
+  git(root, "checkout", "-q", "--detach", base);
+  for (const name of ["one", "bare"]) git(root, "merge", "--no-ff", "--no-edit", "-q", name);
+  const events: [string, string, number][] = [
+    ["merge_group", base, 1],
+    ["workflow_dispatch", base, 1],
+    ["schedule", base, 1],
+    ["workflow_dispatch", "", 0],
+    ["workflow_dispatch", "main", 0],
+    ["schedule", base.slice(0, 12), 0],
+    ["pull_request", base, 0],
+    ["push", base, 0],
+    ["", base, 0],
+  ];
+  const wrong = events.filter(([event, candidate, status]) => {
+    const run = spawnSync(process.execPath, [MARKER_CLI, "--check", "--root", root], {
+      encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: event, CANDIDATE_BASE: candidate },
+    });
+    return run.status !== status;
+  });
+  assert.deepEqual(wrong, [], "only landing events with a full base SHA check each merge");
+
+  git(root, "checkout", "-q", "--detach", base);
+  for (const name of ["one", "bare"]) {
+    git(root, "merge", "--squash", "-q", name);
+    git(root, "commit", "-qm", `squash ${name}`);
+  }
+  assert.equal(check("merge_group").status, 0, "squash commits keep the single range");
+});
+
 void test("revert of A after B merged passes in full and shallow (--depth 1) clones; non-empty markers never count", (t) => {
   const root = initFixtureRepo(t);
   git(root, "checkout", "-qb", "main-a", "main");

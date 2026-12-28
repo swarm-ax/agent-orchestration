@@ -556,7 +556,8 @@ class ValidationReuseWiring(unittest.TestCase):
                     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
                                    check=True, capture_output=True, timeout=30)
                 git("init", "-q")
-                Path(root, "README").write_text("base")
+                Path(root, "tools").mkdir()
+                shutil.copy(ROOT / "tools/batch_merges.py", Path(root, "tools"))
                 git("add", "-A")
                 git("commit", "-qm", "base")
                 base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True, capture_output=True,

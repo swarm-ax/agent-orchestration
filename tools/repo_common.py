@@ -18,6 +18,8 @@ RULE_FIX = {  # one fix hint per rule, joined into the closing `error: N problem
     "python-floor": "correct the Python compatibility declarations or the helper syntax named above",
     "read": "restore read access and valid UTF-8 for the files named above",
     "fragment": "add one valid changes/<branch-slug>.md and restore any protected files",
+    "engine-marker": "add each missing marker in the PR that the merge above landed, then rebuild the batch",
+    "merge-group": "commit or remove the uncommitted paths",
     "version-git": "run: git fetch --unshallow (or git fetch origin), then rerun with the same --base",
     "harness": "edit the list or table to match tools/harnesses.json (alphabetical)",
     "links": "fix or remove the broken link or anchor",

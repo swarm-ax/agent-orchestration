@@ -11,6 +11,7 @@ const MARKER_DIR = "skills/agent-orchestration/engine-changes";
 const DIR_PARTS = ["skills", "skills/agent-orchestration", MARKER_DIR] as const;
 const MARKER_NAME = /^[0-9a-f]{12,64}$/u;
 const ZERO_SHA = /^0+$/u;
+const FULL_SHA = /^[0-9a-f]{40}$/u;
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, R_OK } = fs.constants;
 const CREATE_FLAGS = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
 
@@ -26,7 +27,9 @@ export type MarkerOptions = {
   baseRef?: string | undefined;
   headRef?: string | undefined;
   check?: boolean | undefined;
+  mergeGroup?: boolean | undefined;
 };
+type MarkerRange = { baseRef: string; headRef: string };
 export type MarkerRunResult = { exitCode: number; output: string };
 
 function lstatOpt(path: string): fs.Stats | undefined {
@@ -82,11 +85,36 @@ function readMarkers(root: string, rev: string | undefined): Set<string> {
   return markers;
 }
 
+function findMergeBase(root: string, base: string | undefined, headRef: string): string {
+  const rawBase = base ?? process.env.CANDIDATE_BASE ?? "";
+  const baseRef = rawBase === "" || ZERO_SHA.test(rawBase) ? "origin/main" : rawBase;
+  return hashMod.runGit(root, ["merge-base", baseRef, headRef]).trim();
+}
+
+function isLandingEvent(env: NodeJS.ProcessEnv): boolean {
+  const event = env.GITHUB_EVENT_NAME ?? "";
+  const calledByLandQueue =
+    ["workflow_dispatch", "schedule"].includes(event) && FULL_SHA.test(env.CANDIDATE_BASE ?? "");
+  return event === "merge_group" || calledByLandQueue;
+}
+
+function batchMerges(root: string, options: MarkerOptions): MarkerRange[] {
+  const headRef = options.headRef ?? "HEAD";
+  let previous = findMergeBase(root, options.baseRef, headRef);
+  const args = ["rev-list", "--first-parent", "--reverse", "--parents", `${previous}..${headRef}`];
+  const merges: MarkerRange[] = [];
+  for (const row of hashMod.runGit(root, args).split("\n").filter(Boolean)) {
+    const [merge = "", first, ...others] = row.split(" ");
+    if (first !== previous || others.length !== 1) return [];
+    merges.push({ baseRef: previous, headRef: merge });
+    previous = merge;
+  }
+  return merges.length > 1 ? merges : [];
+}
+
 export function evaluateMarker(root: string, options: MarkerOptions = {}): MarkerEvaluation {
   const headRef = options.headRef ?? "HEAD";
-  const rawBase = options.baseRef ?? process.env.CANDIDATE_BASE ?? "";
-  const baseRef = rawBase === "" || ZERO_SHA.test(rawBase) ? "origin/main" : rawBase;
-  const mergeBase = hashMod.runGit(root, ["merge-base", baseRef, headRef]).trim();
+  const mergeBase = findMergeBase(root, options.baseRef, headRef);
   const cache = new Map<string, string>();
   const selected = hashMod.sourceInputSelectionPaths();
   const specs = ["engine", ...selected.filter((p) => !p.startsWith("engine/"))];
@@ -112,6 +140,16 @@ export function evaluateMarker(root: string, options: MarkerOptions = {}): Marke
 }
 
 export function runEngineMarker(root: string, options: MarkerOptions = {}): MarkerRunResult {
+  const merges =
+    options.check === true && options.mergeGroup === true ? batchMerges(root, options) : [];
+  if (merges.length > 0) {
+    const missing = merges.filter((range) => evaluateMarker(root, range).status === "missing");
+    const lines = missing.map(
+      ({ headRef }) =>
+        `merge ${headRef.slice(0, 12)} changes the engine without its own marker: run pnpm -C engine engine:marker in that PR`,
+    );
+    return { exitCode: missing.length > 0 ? 1 : 0, output: lines.join("\n") };
+  }
   const res = evaluateMarker(root, options);
   if (res.status === "unchanged") {
     const inputs = res.headInputs ?? [];
@@ -144,6 +182,7 @@ if (import.meta.main) {
   const { values: v } = parseArgs({
     options: {
       check: { type: "boolean", default: false },
+      "merge-group": { type: "boolean", default: false },
       base: { type: "string" },
       head: { type: "string" },
       root: { type: "string" },
@@ -151,7 +190,12 @@ if (import.meta.main) {
   });
   const root = v.root !== undefined ? resolve(v.root) : resolve(import.meta.dirname, "../..");
   try {
-    const r = runEngineMarker(root, { check: v.check, baseRef: v.base, headRef: v.head });
+    const r = runEngineMarker(root, {
+      check: v.check,
+      mergeGroup: v["merge-group"] || isLandingEvent(process.env),
+      baseRef: v.base,
+      headRef: v.head,
+    });
     if (r.output !== "") (r.exitCode === 2 ? console.error : console.log)(r.output);
     process.exitCode = r.exitCode;
   } catch (e) {

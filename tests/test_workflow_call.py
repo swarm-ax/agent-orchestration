@@ -285,7 +285,7 @@ class BatchNeverReusesMarkers(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(git_fixture(self))
-        for path in (keys.workflow_path("typescript"), keys.PRODUCER):
+        for path in (keys.workflow_path("typescript"), keys.PRODUCER, "tools/batch_merges.py"):
             write(self.root, path, (ROOT / path).read_text(encoding="utf-8"))
         write(self.root, ".nvmrc", "26.15.0\n")
         write(self.root, "engine/" + "package.json", '{"devEngines":{"packageManager":{"version":"11.0.0"}}}')
@@ -328,6 +328,7 @@ class BatchNeverReusesMarkers(unittest.TestCase):
         marker = self.invoke("python3 -I tools/validation_key.py compute typescript", GITHUB_EVENT_NAME="pull_request",
                              GITHUB_SHA=merge_ref, BASE_SHA=base, GITHUB_EVENT_PATH=str(event)).removeprefix("marker=")
         self.assertRegex(marker, r"^validation-key-[0-9a-f]{64}$")
+        self.marker = marker
         now, repo_id = datetime.now(timezone.utc).isoformat(), {"id": 123}
         behind = int(batch_base != self.main)
         done = {"status": "completed", "conclusion": "success"}
@@ -356,9 +357,13 @@ class BatchNeverReusesMarkers(unittest.TestCase):
         fake.chmod(0o755)
 
     def assert_batch_runs_in_full(self, base, head):
-        """The marker would verify this candidate; no caller may probe it, so the selection runs the suite."""
-        self.assertEqual(self.invoke("python3 -I tools/validation_key.py probe typescript", BASE_SHA=base,
-                                     GITHUB_EVENT_NAME="merge_group", GITHUB_SHA=head), "verified=true")
+        """The marker matches this candidate; no caller may probe it, so the selection runs the suite."""
+        queue = {"BASE_SHA": base, "GITHUB_EVENT_NAME": "merge_group", "GITHUB_SHA": head}
+        self.assertEqual(self.invoke("python3 -I tools/validation_key.py compute typescript", **queue),
+                         f"marker={self.marker}")
+        several = git(self.root, "rev-parse", f"{head}^1").strip() != base
+        self.assertEqual(self.invoke("python3 -I tools/validation_key.py probe typescript", **queue),
+                         "" if several else "verified=true")
         for name, step, earlier in (
             ("validate", "gate-reuse", ()), ("typescript", "validation-source", ()),
             ("typescript", "prior-validation", ("validation-source",)),
@@ -391,6 +396,26 @@ class BatchNeverReusesMarkers(unittest.TestCase):
         upper = self.pull_request(f"{ENGINE_SRC}two.ts", lower)
         self.publish_marker(lower, upper, self.main)
         self.assert_batch_runs_in_full(self.main, self.merge(self.main, lower, upper))
+
+    def test_batch_that_cancels_its_engine_changes_still_runs_the_marker_gate(self):
+        steps = job("typescript", "ts-selection")[0]
+        selection = textwrap.dedent(re.split(r"\n\n  \S", script(steps["changes"]), maxsplit=1)[0])
+        git(self.root, "checkout", "-q", "--detach", self.main)
+        write(self.root, f"{MARKERS}0123456789abcdef", "")
+        adds = self.pull_request(f"{ENGINE_SRC}one.ts", self.commit("marker"))
+        git(self.root, "rm", "-q", f"{ENGINE_SRC}one.ts")
+        undoes = self.commit("undo")
+        docs = [self.pull_request(f"docs/{name}.md") for name in ("one", "two")]
+        for heads, suite in (((adds, undoes), "true"), (docs, "false")):
+            head = self.merge(self.main, *heads)
+            for event in BATCH_CALLERS:
+                with self.subTest(suite=suite, event=event):
+                    values = context("typescript", event, batch=True, **{"inputs.base_sha": self.main,
+                                                                         "inputs.head_sha": head})
+                    base = expression(step_env(steps["diff-base"])["EVENT_BASE"], values)
+                    self.assertEqual(base, self.main)
+                    selected = self.invoke(selection, PRIOR="", CANDIDATE_BASE=base, GITHUB_EVENT_NAME=event)
+                    self.assertEqual(selected.split(), [f"run_suite={suite}", "run_references=false"])
 
     def test_main_diverged_with_docs(self):
         one, moved = self.pull_request(f"{ENGINE_SRC}one.ts"), self.pull_request("docs/landed.md")
