@@ -120,25 +120,37 @@ export function receiptLine(
   openDone: readonly OpenDone[],
 ): string {
   const obs: PyJson[] = [...active.keys()].sort(byCode).flatMap((r) => {
-    const nums = [...(active.get(r) ?? [])].sort((a, b) => a - b);
+    const set = active.get(r);
+    const nums = set === undefined ? [] : [...set].sort((a, b) => a - b);
     return nums.map((n): PyJson => [r, n, states.get(`${r}#${n}`) ?? null]);
   });
   const extra = layout === undefined ? new Map<string, number>() : extraColumns(layout);
-  const items: PyJson[] = (layout?.rows ?? []).map((row) => {
-    const { id, state, owner } = row;
+  const items: PyJson[] = (layout?.rows ?? []).map((row): PyJson => {
     const threads = afterIds(cellOf(row, extra, "threads"));
     const th = new Map<string, PyJson>();
     storedTags(cellOf(row, extra, "thread_harnesses"), threads).forEach((v, k) => th.set(k, v));
     const ref = layout === undefined ? "" : cellOf(row, layout.columns, "ref");
-    const fields = { id, state, ref, owner, threads, thread_harnesses: th };
-    return new Map<string, PyJson>(Object.entries(fields));
+    const m = new Map<string, PyJson>();
+    m.set("id", row.id);
+    m.set("state", row.state);
+    m.set("ref", ref);
+    m.set("owner", row.owner);
+    m.set(
+      "threads",
+      threads.map((x): PyJson => x),
+    );
+    m.set("thread_harnesses", th);
+    return m;
   });
-  const base = { plan: basename(planPath), items, observations: obs, incomplete };
-  const doc = new Map<string, PyJson>(Object.entries(base));
+  const doc = new Map<string, PyJson>();
+  doc.set("plan", basename(planPath));
+  doc.set("items", items);
+  doc.set("observations", obs);
+  doc.set("incomplete", incomplete);
   if (openDone.length > 0)
     doc.set(
       "open_done",
-      openDone.map(({ row, refs }) => [row.id, refs]),
+      openDone.map(({ row, refs }): PyJson => [row.id, refs.map((x): PyJson => x)]),
     );
   const hash = createHash("sha256")
     .update(pyDumps([doc]))

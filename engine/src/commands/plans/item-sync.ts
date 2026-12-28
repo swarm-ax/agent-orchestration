@@ -1,5 +1,5 @@
 // `orch.py item sync <plan> [--apply] [--receipt]`: forge reconciliation for plan items.
-import { spawnExec } from "../../core/git-node.ts";
+import { spawnUtf8Exec } from "../../core/git-text.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { receipts, retireDispatches } from "./completion-receipts.ts";
@@ -68,6 +68,7 @@ const renderSync = (plan: p.Plan, layout: t.Layout, ch: ReadonlyMap<t.Row, t.Cha
   });
 
 function preflight(plan: p.Plan, layout: t.Layout | undefined, c: Ctx, hasRefs: boolean): void {
+  if ((c.apply && hasRefs) || c.receipt) p.checkLockPath(plan.path);
   if (c.receipt && layout !== undefined) r.preflightTags(layout);
   if (!c.apply || layout === undefined || !hasRefs) return;
   ownerAction(plan, c, true, "none");
@@ -81,6 +82,22 @@ function preflight(plan: p.Plan, layout: t.Layout | undefined, c: Ctx, hasRefs: 
   p.requireSyncDir(plan.path);
 }
 
+function applyLocked(cur: p.Plan, layout: t.Layout, s: State, c: Ctx): CommandResult | undefined {
+  const done = c.host.prefixes.done?.[0] ?? "done";
+  const ch = new Map(s.lagging.map((row) => [row.row, new Map([["state", done]])]));
+  const lines = renderSync(cur, layout, ch, c);
+  const retired = retireDispatches(cur.path, new Set(s.lagging.map((row) => row.row.id)));
+  const write = () => p.saveEdit(cur, { result: handled(0, []), lines });
+  const saved = retired.commit === undefined ? write() : retired.commit(write);
+  if (saved.status !== "handled" || saved.exitCode !== 0) return saved;
+  s.written = true;
+  if (c.receipt) {
+    s.plan = p.viewPlan(cur.path, c.env.env);
+    s.layout = checkedLayout(s.plan);
+  }
+  return undefined;
+}
+
 function reconcileLocked(
   s: State,
   c: Ctx,
@@ -92,9 +109,11 @@ function reconcileLocked(
   try {
     release = p.holdPlanLock(s.plan.path, c.env.env);
   } catch {
-    return deferNow("plan lock is busy, a link, a special file or not private");
+    return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
   }
   try {
+    if (c.receipt && p.planBytesChanged(s.plan))
+      return handled(0, ["action: rerun item sync for plan changes during reconciliation"]);
     const cur = p.viewPlan(s.plan.path, c.env.env);
     if (t.isClosed(cur)) return handled(0, ["action: none; plan closed"]);
     const same =
@@ -110,20 +129,18 @@ function reconcileLocked(
       s.lagging.length < observed.size,
     ];
     if (c.apply && s.lagging.length > 0 && s.layout !== undefined) {
-      const done = c.host.prefixes.done?.[0] ?? "done";
-      const ch = new Map(s.lagging.map((row) => [row.row, new Map([["state", done]])]));
-      const lines = renderSync(cur, s.layout, ch, c);
-      const retired = retireDispatches(cur.path, new Set(s.lagging.map((row) => row.row.id)));
-      const write = () => p.saveEdit(cur, { result: handled(0, []), lines });
-      const saved = retired.commit === undefined ? write() : retired.commit(write);
-      if (saved.status !== "handled" || saved.exitCode !== 0) return saved;
-      s.written = true;
-      if (c.receipt) [s.plan, s.layout] = [p.viewPlan(cur.path, c.env.env), undefined];
-      if (c.receipt) s.layout = checkedLayout(s.plan);
+      const err = applyLocked(cur, s.layout, s, c);
+      if (err !== undefined) return err;
     }
     if (c.receipt)
       s.receiptOut = r.receiptLine(s.plan.path, s.layout, active, states, s.incomplete, s.openDone);
     return undefined;
+  } catch (err) {
+    if (err instanceof Error && "code" in err)
+      return handled(1, [
+        "action: use a readable plan file and grant write access for item updates",
+      ]);
+    return handled(0, ["action: rerun item sync for plan changes during reconciliation"]);
   } finally {
     release();
   }
@@ -183,13 +200,13 @@ export function runSync(planName: string, rest: readonly string[], env: p.PlansE
     m.parseNow(flags.get("--now"), env),
     p.locateNamed(env, planName),
   ];
+  const rawOwner = flags.get("--owner-thread");
+  if (flags.has("--owner-thread") && (typeof rawOwner !== "string" || !m.isThreadId(rawOwner)))
+    return handled(1, ["action: pass a valid owning conversation ID with --owner-thread"]);
   if (path === undefined)
     return p.plainName(planName)
       ? handled(1, ["action: use a readable plan file and grant write access for item updates"])
       : deferNow("item mode");
-  const rawOwner = flags.get("--owner-thread");
-  if (flags.has("--owner-thread") && (typeof rawOwner !== "string" || !m.isThreadId(rawOwner)))
-    return handled(1, ["action: pass a valid owning conversation ID with --owner-thread"]);
   const plan = p.viewPlan(path, env.env);
   if (plan.span === undefined || t.isClosed(plan))
     return handled(1, ["action: use an open plan with a Current state section"]);
@@ -206,7 +223,7 @@ export function runSync(planName: string, rest: readonly string[], env: p.PlansE
   const c: Ctx = { env, host, apply, receipt, full, stamp: now.stamp, owner };
   const target = r.itemTarget(plan, env);
   preflight(plan, layout, c, wanted.size > 0);
-  const fctx = { cwd: env.cwd, env: env.env, assetsPath: env.assetsPath, exec: spawnExec };
+  const fctx = { cwd: env.cwd, env: env.env, assetsPath: env.assetsPath, exec: spawnUtf8Exec };
   const states = forgeStates(fctx, wanted, host.forge, instantOf(now.micro, now.local));
   const s: State = { plan, layout, ...r.analyze(rows, states), changed: false, written: false };
   if ((apply && s.lagging.length > 0) || receipt) {

@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readSync,
   realpathSync,
@@ -265,6 +266,22 @@ export function editPlan(
 }
 
 export { holdPlanLock } from "../../plan-catalog/lock.ts";
+
+export function checkLockPath(planPath: string): void {
+  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+    const info = lstatSync(`${planPath}.items.lock.sqlite${suffix}`, { throwIfNoEntry: false });
+    if (info !== undefined && (!info.isFile() || (info.mode & 0o677) !== 0o600))
+      deferNow("plan lock is a link, a special file or not private");
+  }
+}
+
+export function planBytesChanged(plan: Plan): boolean {
+  try {
+    return !readBounded(plan.path).equals(plan.base.bytes);
+  } catch {
+    return false;
+  }
+}
 
 export function requireSyncDir(path: string): void {
   if (process.platform === "win32") return;

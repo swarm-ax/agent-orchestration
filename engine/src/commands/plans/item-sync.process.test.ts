@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -347,4 +348,70 @@ void test("item sync --apply writes exact cache bytes reused on second run witho
   assert.equal(second.status, "handled");
   assert.equal(second.exitCode, 0);
   assert.ok(!second.stdout.includes("forge reconciliation incomplete"));
+});
+
+void test("F3: unsafe .items.lock.sqlite defers before forgeStates writes cache", (t) => {
+  for (const kind of ["symlink", "mode"] as const) {
+    const box = setup({
+      plan: DEFAULT_PLAN,
+      ghReply: { "org/app": { "1": "CLOSED" }, "org/other": { "2": "MERGED" } },
+    });
+    t.after(() => rmSync(box.root, { recursive: true, force: true }));
+    const lock = `${box.planPath}.items.lock.sqlite`;
+    if (kind === "symlink") symlinkSync("/tmp/nonexistent-lock-target", lock);
+    else {
+      writeFileSync(lock, "");
+      chmodSync(lock, 0o644);
+    }
+    const res = guardDefer(["item", "sync", "demo", "--apply", "--now", NOW], () =>
+      runPlansItem(["sync", "demo", "--apply", "--now", NOW], box.plansEnv),
+    );
+    assert.equal(res.status, "defer", `${kind}: expected defer`);
+    assert.equal(existsSync(join(box.cfg, ".forge-states.json")), false, `${kind}: wrote cache`);
+  }
+});
+
+void test("F3: concurrent plan edit during gh never defers after cache write", (t) => {
+  for (const extraArgs of [["--receipt"], ["--apply"]] as const) {
+    const box = setup({ plan: DEFAULT_PLAN });
+    t.after(() => rmSync(box.root, { recursive: true, force: true }));
+    // Fake gh mutates the plan into a narrow-row table during the forge call, then returns CLOSED.
+    writeFileSync(
+      join(box.root, "bin/gh"),
+      `#!/usr/bin/env python3
+import json, pathlib
+p = pathlib.Path(${JSON.stringify(box.planPath)})
+p.write_text(p.read_text().replace("| a | First |", "| a |"), encoding="utf-8")
+print(json.dumps({"data": {"repository": {"r1": {"issueState": "CLOSED", "createdAt": "2026-12-01T00:00:00Z", "body": ""}}}}))
+`,
+    );
+    chmodSync(join(box.root, "bin/gh"), 0o755);
+    const args = ["sync", "demo", ...extraArgs, "--now", NOW];
+    const res = guardDefer(["item", ...args], () => runPlansItem(args, box.plansEnv));
+    assert.equal(res.status, "handled", `${extraArgs.join(" ")}: must not defer after cache write`);
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.stdout, "action: rerun item sync for plan changes during reconciliation\n");
+    assert.equal(existsSync(join(box.cfg, ".forge-states.json")), true);
+  }
+});
+
+void test("F4: float forge_batch_size falls back to 100 matching Python int check", (t) => {
+  const plan = DEFAULT_PLAN.replace("| #1 |", "| #1-150 |");
+  assertParity(
+    ["sync", "demo", "--apply", "--now", NOW],
+    {
+      plan,
+      assets: "version: 1\npreferences:\n  board:\n    forge_batch_size: 200.0\n",
+      ghReply: { "org/app": { "1": "CLOSED", "6": "OPEN" }, "org/other": { "2": "OPEN" } },
+    },
+    t,
+  );
+});
+
+void test("F5: missing plan with invalid --owner-thread matches Python refusal", (t) => {
+  assertParity(
+    ["sync", "missing-plan", "--owner-thread", "bad id", "--now", NOW],
+    { plan: DEFAULT_PLAN },
+    t,
+  );
 });

@@ -79,7 +79,8 @@ function lookup(
     );
     const next = new Map<string, PyJson>();
     const missing: number[] = [];
-    for (const n of [...(wanted.get(repo) ?? [])].sort((a, b) => a - b)) {
+    const repoNums = wanted.get(repo);
+    for (const n of repoNums === undefined ? [] : [...repoNums].sort((a, b) => a - b)) {
       const entry = map(stored.get(String(n)));
       const stamp = cacheState(entry.get("state")) === undefined ? null : stampOf(entry);
       const age = stamp === null ? -1 : now.micros - stamp;
