@@ -21,6 +21,17 @@ const SPEC: Spec = {
   required: ["--repo"],
 };
 
+/** Python ranks under the active harness's preferences; this port reads only the shared ones. */
+function requireUnscopedRanking(assets: ReturnType<typeof failureAssets>["assets"]): void {
+  const harnesses = assets.get("harnesses");
+  if (!(harnesses instanceof Map)) return;
+  harnesses.forEach((scope) => {
+    const own = scope instanceof Map ? scope.get("preferences") : undefined;
+    if (own instanceof Map && (own.has("priority") || own.has("backlog")))
+      deferNow("harness ranking preferences need Python");
+  });
+}
+
 export function runDispatch(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
     const flags = parseFlags(SPEC, argv);
@@ -31,30 +42,32 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
     const vars = env.env ?? {};
     if (hasSteeringEnv(vars)) deferNow("steering variable");
     if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
+    // Python opens the name as given, so a `..` follows the link before it.
+    if (env.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
     const assetsPath = resolveAssets(env);
     requirePlainAssets(assetsPath, repo);
     requirePlainPolicy(resolve(env.cwd), vars);
     const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
+    requireUnscopedRanking(assets.assets);
     const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
     const writer = { ...env, env: vars, skillVersion };
     const target = ledgerAt(assets, join(dirname(assetsPath), "ledger.jsonl"));
     const seal = sealParts(writer);
     const host = { ledger: target.real, assets: assets.text, aliases: assets.aliases };
     decide(host, ask, stampOf(flags, writer));
-    try {
-      prepareLedgerDir(host.ledger);
-      return holdingLockDb(host.ledger + ".retro.lock.sqlite", () => {
-        // A waiter must see reservations written while it waited for the lock.
-        const { lines, row } = decide(host, ask, stampOf(flags, writer));
-        if (row !== undefined) {
-          const line = hostLine(vars, (id) => sealedLine(row, id, seal));
-          appendLocked(host.ledger, true, () => line, target.check, target.rotateAt);
-        }
-        return handled(0, lines);
-      });
-    } catch {
-      // Past the first write nothing may fall back to Python.
-      return handled(1, ["action: restore access to the retro ledger and rerun retro-check"]);
-    }
+    prepareLedgerDir(host.ledger);
+    return holdingLockDb(host.ledger + ".retro.lock.sqlite", () => {
+      // A waiter must see what was written while it waited; nothing is yet, so it may still defer.
+      const { lines, row } = decide(host, ask, stampOf(flags, writer));
+      if (row === undefined) return handled(0, lines);
+      try {
+        const line = hostLine(vars, (id) => sealedLine(row, id, seal));
+        appendLocked(host.ledger, true, () => line, target.check, target.rotateAt);
+      } catch {
+        // Past the first write nothing may fall back to Python.
+        return handled(1, ["action: restore access to the retro ledger and rerun retro-check"]);
+      }
+      return handled(0, lines);
+    });
   });
 }

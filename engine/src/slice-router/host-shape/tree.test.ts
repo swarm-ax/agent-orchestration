@@ -132,3 +132,17 @@ void test("override auto IDs preserve the binding between output and receipt", (
   assert.deepEqual(comparable(run(ID_A, ID_A), true), comparable(run(ID_B, ID_B), true));
   assert.notDeepEqual(comparable(run(ID_A, ID_B), true), comparable(run(ID_C, ID_C), true));
 });
+
+void test("only a dispatch's exact two-hour expiry is masked", () => {
+  const made = "2026-12-28T00:00:00+00:00";
+  const masked = (event: string, expires: string, input = ""): boolean => {
+    const body = `{"ts":"${made}","event":"${event}","expires_at":"${expires}"}\n`;
+    const run = makeRun(["retro-check"], "", body, input);
+    return Object.values(comparable(run, true).files).join("").includes("<ts+2h>");
+  };
+  const exact = "2026-12-28T02:00:00+00:00";
+  assert.ok(masked("dispatch", exact));
+  assert.ok(!masked("dispatch", "2026-12-28T02:00:00.000001+00:00"));
+  assert.ok(!masked("dispatch-hold", exact));
+  assert.ok(!masked("dispatch", exact, exact));
+});

@@ -137,16 +137,20 @@ function isSelectAutoRunId(args: readonly string[] | undefined): boolean {
 }
 
 const RESERVATION = pythonRegex(
-  String.raw`("ts":"([^"]+)","event":"dispatch[^}]*?"expires_at":")([^"]+)`,
+  String.raw`("ts":"([^"]+)","event":"dispatch",[^}]*?"expires_at":")([^"]+)`,
   "g",
 );
+const SECONDS = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d\Z`);
 
 /** A retro reservation's expiry, masked only when it is exactly two hours after a time of the run. */
-const scrubExpiry = (text: string, { start, end }: Ran): string =>
+const scrubExpiry = (text: string, { start, end, input }: Ran): string =>
   text.replaceAll(RESERVATION, (whole: string, head: string, ts: string, expires: string) => {
     const made = Date.parse(ts);
-    const own = made >= start && made <= end;
-    return own && Date.parse(expires) - made === 7_200_000 ? `${head}<ts+2h>` : whole;
+    // Whole seconds only: `Date.parse` would drop the microseconds that make two times differ.
+    const derived =
+      SECONDS.test(ts) && SECONDS.test(expires) && Date.parse(expires) - made === 7_200_000;
+    const own = made >= start && made <= end && !input.includes(expires);
+    return own && derived ? `${head}<ts+2h>` : whole;
   });
 
 /**

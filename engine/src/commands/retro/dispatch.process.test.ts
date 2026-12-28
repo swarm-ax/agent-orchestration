@@ -1,21 +1,26 @@
 // `retro-check --dispatch` against `orch.py`: the same ledger, `--now` pinned, and the answer and
 // every ledger row must agree; a deferred form may not create a lock or touch the ledger.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
@@ -46,27 +51,31 @@ const held = (ref: string, more: Row = {}): Row =>
 const counted = (ref: string, hour: string): Row =>
   row("dispatch", ref, `2026-12-20T${hour}:00:00+00:00`);
 
+function makeBox(root: string): Box {
+  const cfg = join(root, "cfg");
+  const work = join(root, "work");
+  const state = join(root, "state/agent-orchestration");
+  for (const dir of [cfg, work, state]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
+  const assetsPath = join(cfg, "assets.yaml");
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: root,
+    XDG_STATE_HOME: join(root, "state"),
+    XDG_CONFIG_HOME: join(root, ".config"),
+    AGENT_ORCHESTRATION_ASSETS: assetsPath,
+    LANG: "C.UTF-8",
+    PYTHONDONTWRITEBYTECODE: "1",
+    _AO_HANDED_OFF: "1",
+    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+  };
+  return { cfg, work, assetsPath, env, ledger: join(cfg, "ledger.jsonl") };
+}
+
 function withBox(run: (box: Box) => void): void {
   const root = mkdtempSync(join(tmpdir(), "retro-dispatch-"));
   try {
-    const cfg = join(root, "cfg");
-    const work = join(root, "work");
-    const state = join(root, "state/agent-orchestration");
-    for (const dir of [cfg, work, state]) mkdirSync(dir, { recursive: true });
-    writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
-    const assetsPath = join(cfg, "assets.yaml");
-    const env: Record<string, string> = {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      HOME: root,
-      XDG_STATE_HOME: join(root, "state"),
-      XDG_CONFIG_HOME: join(root, ".config"),
-      AGENT_ORCHESTRATION_ASSETS: assetsPath,
-      LANG: "C.UTF-8",
-      PYTHONDONTWRITEBYTECODE: "1",
-      _AO_HANDED_OFF: "1",
-      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
-    };
-    run({ cfg, work, assetsPath, env, ledger: join(cfg, "ledger.jsonl") });
+    run(makeBox(root));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -142,6 +151,8 @@ void test("an elapsed reservation is renewed and a confirmed one lasts a day", (
     check(same(box, elapsed, "--dispatch", "12"), 1, "dispatch 12 (reserved");
     const confirmed = [held("12", { reservation_state: "confirmed", claim: "c-1" })];
     check(same(box, confirmed, "--dispatch", "12"), 0, "after 2026-12-21T11:00:00-05:00");
+    const almost = held("12", { claim: "c-1", expires_at: "2026-12-20T12:00:00.000001-05:00" });
+    check(same(box, [almost], "--dispatch", "12"), 0, "owns this cause");
     check(same(box, [counted("12", "10")], "--dispatch", "12"), 0, "already counted on");
   });
 });
@@ -200,5 +211,84 @@ void test("unsupported forms and states defer before any lock or write", () => {
     rmSync(box.ledger + ".order");
     writeFileSync(box.assetsPath, "preferences:\n  retro: {max_groups_per_day: 9}\n");
     refuses(dispatch);
+    for (const ranking of ["priority: {thresholds: {P1: 5}}", "backlog: {half_life_days: 1}"]) {
+      writeFileSync(box.assetsPath, `harnesses:\n  t3:\n    preferences:\n      ${ranking}\n`);
+      refuses(dispatch);
+    }
   });
 });
+
+// Python follows `link` before `..`, so it reads other assets than the normalized name does.
+void test("an assets path that climbs out of a link defers before any write", () => {
+  withBox((box) => {
+    const other = join(box.work, "other/inside");
+    mkdirSync(other, { recursive: true });
+    symlinkSync(other, join(box.cfg, "link"));
+    writeFileSync(box.assetsPath, "version: 1\n");
+    const assetsPath = `${box.cfg}/link/../assets.yaml`;
+    seed(box, [counted("1", "08")]);
+    const before = readdirSync(box.cfg).sort();
+    const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
+    const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: assetsPath };
+    assert.equal(port({ ...box, assetsPath, env }, argv).status, "defer");
+    assert.deepEqual(readdirSync(box.cfg).sort(), before);
+  });
+});
+
+const opened = (pid: number, path: string): boolean => {
+  const dir = `/proc/${String(pid)}/fd`;
+  return readdirSync(dir).some((fd) => {
+    try {
+      return readlinkSync(join(dir, fd)) === path;
+    } catch {
+      return false; // the descriptor closed between the listing and the read
+    }
+  });
+};
+
+/** Starts the port in a child, runs `meanwhile` once it waits for the retro lock, then lets it go. */
+async function whileLocked(box: Box, argv: string[], meanwhile: () => void): Promise<string> {
+  const lock = join(realpathSync(box.cfg), "ledger.jsonl.retro.lock.sqlite");
+  const release = holdLockDb(lock).release;
+  const call = { cwd: box.work, assetsPath: box.assetsPath, env: box.env, skillVersion: VERSION };
+  const script = `const { runRetroUpstream } = await import(${JSON.stringify(join(import.meta.dirname, "entry.ts"))});
+    console.log(JSON.stringify(runRetroUpstream("retro-check", ${JSON.stringify(argv)}, ${JSON.stringify(call)})));`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], {
+    env: box.env,
+    timeout: 30_000,
+  });
+  let out = "";
+  child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+  const closed = new Promise((done) => child.on("close", done));
+  try {
+    while (!opened(child.pid ?? 0, lock)) {
+      assert.equal(child.exitCode, null, out);
+      await delay(10);
+    }
+    meanwhile();
+  } finally {
+    release();
+  }
+  await closed;
+  return out;
+}
+
+void test(
+  "a second group held while waiting for the lock defers without writing",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "retro-dispatch-wait-"));
+    try {
+      const box = makeBox(root);
+      const full = [counted("1", "08"), counted("2", "09"), counted("3", "10")];
+      const second = row("dispatch-hold", "13", "2026-12-20T11:59:00-05:00", { severity: "P3" });
+      seed(box, full);
+      const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
+      const out = await whileLocked(box, argv, () => seed(box, [...full, second]));
+      assert.equal((JSON.parse(out) as { status: string }).status, "defer", out);
+      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
