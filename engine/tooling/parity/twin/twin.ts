@@ -8,19 +8,20 @@
 // `--chain` the copies are chained. stderr gets progress by phase every 25 calls and at the end.
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { lowerPriorityLocally } from "../../local-priority.ts";
+import { scratchRoot } from "../../scratch-root.ts";
 import { REFUSAL } from "./box.ts";
 import { extract } from "./calls.ts";
 import { replay, type ReplayOptions } from "./replay.ts";
 import { exitCode, report, tally } from "./summary.ts";
 
 const USAGE =
-  "usage: node tooling/parity/twin/twin.ts [--hours N] [--scratch DIR] [--min-distinct N] [--engine-bin PATH] [--chain]";
+  "usage: node tooling/parity/twin/twin.ts [--hours N] [--scratch DIR] [--min-distinct N] [--engine-bin PATH] [--command NAME ...] [--chain]";
 const TEXT = { type: "string" } as const;
+const MULTI = { type: "string", multiple: true } as const;
 const CHAIN = { chain: { type: "boolean" } } as const;
 const NO_COMMANDS =
   "the twin replay could not list orch.py's commands; action: run it where python3 runs orch.py";
@@ -53,7 +54,14 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
   try {
     ({ values } = parseArgs({
       args: [...flags],
-      options: { hours: TEXT, scratch: TEXT, "min-distinct": TEXT, "engine-bin": TEXT, ...CHAIN },
+      options: {
+        hours: TEXT,
+        scratch: TEXT,
+        "min-distinct": TEXT,
+        "engine-bin": TEXT,
+        command: MULTI,
+        ...CHAIN,
+      },
       strict: true,
       allowPositionals: false,
     }));
@@ -64,8 +72,15 @@ function parsed(flags: readonly string[], env: NodeJS.ProcessEnv) {
   const [home, native] = [env["HOME"] ?? "", values["engine-bin"]];
   if (native !== undefined && !runnable(native)) return undefined;
   if (!(hours > 0) || !Number.isSafeInteger(min) || min < 1 || !home) return undefined;
+  const selected = values.command;
+  if (selected?.some((name) => name.trim() === "") === true) {
+    process.stderr.write(
+      "error: --command requires a non-empty command name; action: pass a valid orch.py command\n",
+    );
+    return "error";
+  }
   const chain = values.chain === true;
-  return { hours, min, home, native, chain, scratch: values.scratch ?? tmpdir() };
+  return { hours, min, home, native, chain, selected, scratch: values.scratch ?? scratchRoot() };
 }
 
 /** Writes a progress line to stderr every 25 calls, after a minute without one, and at `total`. */
@@ -84,23 +99,38 @@ function progress(total: number): NonNullable<ReplayOptions["progress"]> {
 /** The report's exit code; the report goes to stdout, its progress or one fixed line to stderr. */
 export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORCH): number {
   const given = parsed(flags, env);
+  if (given === "error") return 2;
   if (given === undefined) {
     process.stderr.write(`${USAGE}\n`);
     return 2;
   }
-  const { hours, min, home, native, chain, scratch } = given;
+  const { hours, min, home, native, chain, selected, scratch } = given;
   lowerPriorityLocally();
   const known = commands(orch);
   if (known.size === 0) {
     process.stderr.write(`${NO_COMMANDS}\n`);
     return 1;
   }
+  const filter = selected === undefined ? undefined : new Set(selected);
+  if (filter !== undefined) {
+    const unknown = [...filter].find((name) => !known.has(name));
+    if (unknown !== undefined) {
+      process.stderr.write(
+        `error: unknown --command ${JSON.stringify(unknown)}; action: pass a valid orch.py command\n`,
+      );
+      return 2;
+    }
+  }
   const since = Date.now() - hours * 3_600_000;
   const roots = [join(home, ".claude", "projects"), join(home, ".codex", "sessions")];
-  let found, rows;
+  let found, calls, rows;
   try {
     found = extract(roots, since, home);
-    rows = replay(found.calls, {
+    calls =
+      filter === undefined
+        ? found.calls
+        : found.calls.filter(({ argv }) => filter.has(argv[0] ?? ""));
+    rows = replay(calls, {
       real: {
         config: join(home, ".config", "agent-orchestration"),
         state: join(home, ".local", "state", "agent-orchestration"),
@@ -110,15 +140,19 @@ export function run(flags: readonly string[], env: NodeJS.ProcessEnv, orch = ORC
       scratch,
       orch,
       chain,
-      progress: progress(found.calls.length),
+      progress: progress(calls.length),
       ...(native !== undefined && { native }),
     });
   } catch (error) {
-    const refused = error instanceof Error && error.message === REFUSAL;
-    process.stderr.write(`${refused ? REFUSAL : "the twin replay failed; action: rerun it"}\n`);
+    const message = error instanceof Error ? error.message : "";
+    const shown =
+      message === REFUSAL || message.startsWith("error: ")
+        ? message
+        : "the twin replay failed; action: rerun it";
+    process.stderr.write(`${shown}\n`);
     return 1;
   }
-  const { calls, skipped } = found;
+  const { skipped } = found;
   const real = calls.flatMap(({ argv, count }, at) => {
     const row = rows[at];
     return row === undefined ? [] : [{ argv, count, row }];

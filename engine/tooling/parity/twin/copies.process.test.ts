@@ -23,7 +23,8 @@ import { basename, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-import { removeWorkdir, resync, workdir } from "./copies.ts";
+import { tryLock } from "../../scratch-dir.ts";
+import { ensureAgain, removeWorkdir, resync, workdir } from "./copies.ts";
 import { same, snapshot, touched } from "./tree.ts";
 
 /** `work(real, scratch)` over real folders with a plan, a lock, a link and a state file. */
@@ -133,11 +134,25 @@ void test("each copy starts as the real folders, in a private folder", () =>
     assert.notEqual(other.root, work.root, "another work folder");
     removeWorkdir(other);
     assert.equal(statSync(work.root).mode & 0o777, 0o700);
-    for (const copy of [work.python, work.engine, work.again]) {
+    assert.equal(existsSync(work.again.root), false, "again is deferred until first divergence");
+    assert.equal(existsSync(work.again.tmp), false, "again tmp is deferred until first divergence");
+    assert.equal(
+      tryLock(join(work.root, ".owner.lock.sqlite"), false),
+      undefined,
+      "owner lock is held while workdir is live",
+    );
+    for (const copy of [work.python, work.engine]) {
       const tree = both(join(copy.root, "config"), join(copy.root, "state"));
       assert.equal(same(before, tree), true, copy.root);
       assert.equal(existsSync(copy.tmp), true);
     }
+    ensureAgain(work);
+    assert.equal(
+      same(before, both(join(work.again.root, "config"), join(work.again.root, "state"))),
+      true,
+      work.again.root,
+    );
+    assert.equal(existsSync(work.again.tmp), true);
     assert.equal(new Set([work.python, work.engine, work.again].map(({ root }) => root)).size, 3);
     assert.equal(naming(work.root).length, 1, "one watcher");
     removeWorkdir(work);
@@ -294,4 +309,52 @@ void test("a copy that fails leaves no work folder behind", () =>
     }
     assert.deepEqual(readdirSync(scratch), []);
     assert.equal(await unwatched(scratch), true, "the watcher ends with the folder");
+  }));
+
+void test("immutable archive jsonl files are hardlinked and resync never mutates originals", () =>
+  folders((real, scratch) => {
+    const archiveName = "events.archive-2026-11.jsonl";
+    writeFileSync(join(real.config, archiveName), '{"id":1}\n');
+    const work = workdir(real, scratch);
+    const pyArchive = join(work.python.root, "config", archiveName);
+    const enArchive = join(work.engine.root, "config", archiveName);
+    assert.equal(statSync(pyArchive).ino, statSync(enArchive).ino, "engine hardlinks archive");
+    assert.notEqual(
+      statSync(pyArchive).ino,
+      statSync(join(real.config, archiveName)).ino,
+      "python copy is independent of real config",
+    );
+    writeFileSync(pyArchive, '{"id":1}\n{"id":2}\n');
+    // Reset engine archive back to original content via unlink+write to verify resync unlinks first
+    rmSync(enArchive);
+    writeFileSync(enArchive, '{"id":1}\n');
+    const originalIno = statSync(enArchive).ino;
+    resync(work.python.root, work.engine.root, [`config/${archiveName}`]);
+    assert.notEqual(
+      statSync(enArchive).ino,
+      originalIno,
+      "resync replaced the file instead of mutating in place",
+    );
+    assert.equal(readFileSync(enArchive, "utf8"), '{"id":1}\n{"id":2}\n');
+    // ensureAgain also hardlinks immutable archive files
+    ensureAgain(work);
+    const agArchive = join(work.again.root, "config", archiveName);
+    assert.equal(statSync(agArchive).ino, statSync(pyArchive).ino, "again hardlinks archive");
+    removeWorkdir(work);
+  }));
+
+void test("workdir refuses copies exceeding AO_SCRATCH_MAX_BYTES", () =>
+  folders((real, scratch) => {
+    const saved = process.env["AO_SCRATCH_MAX_BYTES"];
+    process.env["AO_SCRATCH_MAX_BYTES"] = "1";
+    try {
+      assert.throws(
+        () => workdir(real, scratch),
+        /error: scratch needs .* more than the limit of .* action:/u,
+      );
+      assert.deepEqual(readdirSync(scratch), [], "no work folder created when over budget");
+    } finally {
+      if (saved === undefined) Reflect.deleteProperty(process.env, "AO_SCRATCH_MAX_BYTES");
+      else process.env["AO_SCRATCH_MAX_BYTES"] = saved;
+    }
   }));

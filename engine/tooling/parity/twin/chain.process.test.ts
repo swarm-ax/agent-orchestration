@@ -345,17 +345,24 @@ void test("each call reports how many are done, the time spent so far by phase, 
     writeFileSync(orch, PYTHON);
     writeFileSync(engine, ENGINE);
     const told: [number, Record<Phase, number>, number][] = [];
-    const lines = ["add 1", "skew 2", "show", "hang", "show"];
+    const lines = ["add 1", "rand", "show", "hang", "show"];
     const calls = lines.map((line) => ({ argv: line.split(" "), cwd: work }));
     let ticks = 0;
+    const savedSlot = process.env["AO_VERIFY_SLOT"];
+    process.env["AO_VERIFY_SLOT"] = "0";
     t.mock.method(performance, "now", () => ticks++);
-    replay([...calls, { argv: ["show"], cwd: join(top, "gone") }], {
-      ...options,
-      orch,
-      engine: [process.execPath, engine],
-      timeoutMs: 3000,
-      progress: (done, spent, cut) => told.push([done, { ...spent }, cut]),
-    });
+    try {
+      replay([...calls, { argv: ["show"], cwd: join(top, "gone") }], {
+        ...options,
+        orch,
+        engine: [process.execPath, engine],
+        timeoutMs: 3000,
+        progress: (done, spent, cut) => told.push([done, { ...spent }, cut]),
+      });
+    } finally {
+      if (savedSlot === undefined) Reflect.deleteProperty(process.env, "AO_VERIFY_SLOT");
+      else process.env["AO_VERIFY_SLOT"] = savedSlot;
+    }
 
     assert.deepEqual(
       told.map(([done, , cut]) => [done, cut]),

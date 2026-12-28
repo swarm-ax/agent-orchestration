@@ -104,93 +104,121 @@ void test("the report holds no value of the calls it replayed, and writes only i
     );
     const scratch = join(top, "scratch");
     mkdirSync(scratch);
-    const before = snapshot(top);
-    const done = spawnSync(process.execPath, [TWIN, "--hours", "48", "--scratch", scratch], {
-      env: {
-        HOME: home,
-        PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
-        LANG: "C.UTF-8",
-        TMPDIR: join(top, "scratch"),
-      },
-      encoding: "utf8",
-      timeout: 100_000,
-    });
-    assert.equal(done.signal, null, "the report finished");
-    assert.equal(`${done.stdout}${done.stderr}`.includes(SENTINEL), false, "no sentinel printed");
-    assert.deepEqual(touched(before, snapshot(top)), [], "no path outside the work folder changed");
-    assert.deepEqual(readdirSync(scratch), [], "the work folder is gone");
-    assert.deepEqual(holding(top, SENTINEL), ["home/.claude/projects/p/a.jsonl"], "only the input");
-    if (!bwrapWorks()) {
-      assert.equal(done.status, 1);
-      assert.equal(done.stderr, `${REFUSAL}\n`);
-      assert.equal(done.stdout, "");
-      return;
-    }
-    assert.match(done.stderr, PROGRESS);
-    assert.equal(done.status, 0);
-    assert.deepEqual(done.stdout.split("\n").slice(1, 5), [
-      "engine: node",
-      "copies: made Python's again after each call",
-      "unreadable transcripts: 0",
-      "excluded calls: 1 of --self-check, the native binary's probe, not an orch.py call",
-    ]);
-    assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
-      "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
-      "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
-      "real: 2 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
-    ]);
-    const binary = join(top, "orch-native");
-    writeFileSync(binary, '#!/bin/sh\nexec python3 -I "$AO_PYTHON_CLI" "$@"\n', { mode: 0o755 });
-    const beforeNative = snapshot(top);
-    const native = spawnSync(
-      process.execPath,
-      [TWIN, "--scratch", scratch, "--engine-bin", binary, "--chain"],
-      {
-        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
+    const slots = mkdtempSync(join(tmpdir(), "ao-twin-slots-"));
+    try {
+      const before = snapshot(top);
+      const done = spawnSync(process.execPath, [TWIN, "--hours", "48", "--scratch", scratch], {
+        env: {
+          HOME: home,
+          PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+          LANG: "C.UTF-8",
+          TMPDIR: join(top, "scratch"),
+          AO_VERIFY_SLOT_DIR: slots,
+        },
         encoding: "utf8",
         timeout: 100_000,
-      },
-    );
-    assert.equal(
-      `${native.stdout}${native.stderr}`.includes(SENTINEL),
-      false,
-      "no sentinel printed",
-    );
-    const lines = native.stdout.split("\n");
-    assert.match(native.stderr, PROGRESS);
-    assert.deepEqual(
-      [native.status, lines[1], lines[2]?.startsWith("copies: chained, ")],
-      [1, "engine: native", true],
-      "no form passes on calls the binary all handed to Python",
-    );
-    assert.deepEqual(
-      lines.slice(6, -2).map((line) => line.includes("(0 answered equal, ")),
-      [true, true, true, true],
-      "the binary handed every call to Python",
-    );
-    const named = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).length;
-    assert.deepEqual(
-      [
-        named(/ \(0 answered equal, [1-9]\d* deferred without writing, /u),
-        named(/, [1-9]\d* equal on Python's turn\)/u),
-      ],
-      [2, 1],
-      "each form the binary handed over names its deferred calls, or the chain's turns for Python",
-    );
-    assert.deepEqual(readdirSync(scratch), [], "the native run's work folder is gone");
-    assert.deepEqual(touched(beforeNative, snapshot(top)), [], "no path changed on the native run");
-    const lost = spawnSync(process.execPath, [TWIN, "--scratch", join(top, "absent")], {
-      env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
-      encoding: "utf8",
-      timeout: 100_000,
-    });
-    assert.deepEqual(
-      [lost.status, lost.stdout, lost.stderr],
-      [1, "", "the twin replay failed; action: rerun it\n"],
-      "the work folder goes under --scratch",
-    );
+      });
+      assert.equal(done.signal, null, "the report finished");
+      assert.equal(`${done.stdout}${done.stderr}`.includes(SENTINEL), false, "no sentinel printed");
+      assert.deepEqual(
+        touched(before, snapshot(top)),
+        [],
+        "no path outside the work folder changed",
+      );
+      assert.deepEqual(readdirSync(scratch), [], "the work folder is gone");
+      assert.deepEqual(
+        holding(top, SENTINEL),
+        ["home/.claude/projects/p/a.jsonl"],
+        "only the input",
+      );
+      if (!bwrapWorks()) {
+        assert.equal(done.status, 1);
+        assert.equal(done.stderr, `${REFUSAL}\n`);
+        assert.equal(done.stdout, "");
+        return;
+      }
+      assert.match(done.stderr, PROGRESS);
+      assert.equal(done.status, 0);
+      assert.deepEqual(done.stdout.split("\n").slice(1, 5), [
+        "engine: node",
+        "copies: made Python's again after each call",
+        "unreadable transcripts: 0",
+        "excluded calls: 1 of --self-check, the native binary's probe, not an orch.py call",
+      ]);
+      assert.deepEqual(done.stdout.split("\n").slice(6, -1), [
+        "board: real 1 distinct of 1 calls (0 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 1 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 1 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+        "classify: real 1 distinct of 3 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+        "item: real 1 distinct of 1 calls (1 answered equal, 0 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real pass, generated too few calls",
+        "other: real 1 distinct of 1 calls (0 answered equal, 1 deferred without writing, 0 deferred but wrote, 0 diverged, 0 no working folder, 0 not reproducible, 0 equal on Python's turn); skipped 0 with a variable, 0 with a pattern, 0 unparsed; generated 0 distinct; real too few calls, generated too few calls",
+        "real: 2 pass, 0 fail, 2 too few calls; generated: 0 pass, 0 fail, 4 too few calls",
+      ]);
+      const binary = join(top, "orch-native");
+      writeFileSync(binary, '#!/bin/sh\nexec python3 -I "$AO_PYTHON_CLI" "$@"\n', { mode: 0o755 });
+      const beforeNative = snapshot(top);
+      const native = spawnSync(
+        process.execPath,
+        [TWIN, "--scratch", scratch, "--engine-bin", binary, "--chain"],
+        {
+          env: {
+            HOME: home,
+            PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+            TMPDIR: scratch,
+            AO_VERIFY_SLOT_DIR: slots,
+          },
+          encoding: "utf8",
+          timeout: 100_000,
+        },
+      );
+      assert.equal(
+        `${native.stdout}${native.stderr}`.includes(SENTINEL),
+        false,
+        "no sentinel printed",
+      );
+      const lines = native.stdout.split("\n");
+      assert.match(native.stderr, PROGRESS);
+      assert.deepEqual(
+        [native.status, lines[1], lines[2]?.startsWith("copies: chained, ")],
+        [1, "engine: native", true],
+        "no form passes on calls the binary all handed to Python",
+      );
+      assert.deepEqual(
+        lines.slice(6, -2).map((line) => line.includes("(0 answered equal, ")),
+        [true, true, true, true],
+        "the binary handed every call to Python",
+      );
+      const named = (pattern: RegExp) => lines.filter((line) => pattern.test(line)).length;
+      assert.deepEqual(
+        [
+          named(/ \(0 answered equal, [1-9]\d* deferred without writing, /u),
+          named(/, [1-9]\d* equal on Python's turn\)/u),
+        ],
+        [2, 1],
+        "each form the binary handed over names its deferred calls, or the chain's turns for Python",
+      );
+      assert.deepEqual(readdirSync(scratch), [], "the native run's work folder is gone");
+      assert.deepEqual(
+        touched(beforeNative, snapshot(top)),
+        [],
+        "no path changed on the native run",
+      );
+      const lost = spawnSync(process.execPath, [TWIN, "--scratch", join(top, "absent")], {
+        env: {
+          HOME: home,
+          PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
+          TMPDIR: scratch,
+          AO_VERIFY_SLOT_DIR: slots,
+        },
+        encoding: "utf8",
+        timeout: 100_000,
+      });
+      assert.deepEqual(
+        [lost.status, lost.stdout, lost.stderr],
+        [1, "", "the twin replay failed; action: rerun it\n"],
+        "the work folder goes under --scratch",
+      );
+    } finally {
+      rmSync(slots, { recursive: true, force: true });
+    }
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
@@ -327,6 +355,73 @@ void test("without bwrap on PATH the report prints only the refusal and writes n
     });
     assert.deepEqual([done.status, done.stdout, done.stderr], [1, "", `${REFUSAL}\n`]);
     assert.deepEqual(readdirSync(top), []);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+void test("repeatable --command filters replayed calls and rejects empty or unknown names", () => {
+  const top = mkdtempSync(join(tmpdir(), "ao-twin-cmd-filter-"));
+  try {
+    const empty = spawnSync(process.execPath, [TWIN, "--command", "   "], {
+      env: { HOME: top, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    assert.equal(empty.status, 2);
+    assert.match(empty.stderr, /error: --command requires a non-empty command name; action:/u);
+
+    const unknown = spawnSync(process.execPath, [TWIN, "--command", "no-such-cmd"], {
+      env: { HOME: top, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` },
+      encoding: "utf8",
+    });
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /error: unknown --command "no-such-cmd"; action:/u);
+
+    if (!bwrapWorks()) return;
+    const home = join(top, "home");
+    const config = join(home, ".config", "agent-orchestration");
+    mkdirSync(join(config, "plans"), { recursive: true });
+    mkdirSync(join(home, ".local", "state", "agent-orchestration"), { recursive: true });
+    writeFileSync(join(config, "assets.yaml"), ASSETS);
+    writeFileSync(join(config, "plans", "p.md"), PLAN);
+    const work = join(home, "work");
+    mkdirSync(work);
+    const transcripts = join(home, ".claude", "projects", "p");
+    mkdirSync(transcripts, { recursive: true });
+    const orch = "python3 ~/o/scripts/orch.py";
+    const use = (command: string) =>
+      JSON.stringify({
+        type: "assistant",
+        timestamp: new Date(Date.now() - 3_600_000).toISOString(),
+        cwd: work,
+        message: { content: [{ type: "tool_use", input: { command } }] },
+      });
+    writeFileSync(
+      join(transcripts, "a.jsonl"),
+      [
+        use(
+          `${orch} classify --size 1 --uncertainty 1 --deps 1 --consequences 1 --verification 1 --coordination 1`,
+        ),
+        use(`${orch} board --mine`),
+        use(`${orch} tick`),
+      ].join("\n"),
+    );
+    const scratch = join(top, "scratch");
+    mkdirSync(scratch);
+    const done = spawnSync(
+      process.execPath,
+      [TWIN, "--scratch", scratch, "--command", "classify", "--command", "board"],
+      {
+        env: { HOME: home, PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, TMPDIR: scratch },
+        encoding: "utf8",
+        timeout: 100_000,
+      },
+    );
+    assert.equal(done.status, 0, done.stderr);
+    assert.match(done.stderr, /^progress: 2 of 2 calls;/u);
+    assert.match(done.stdout, /^classify:/mu);
+    assert.match(done.stdout, /^board:/mu);
+    assert.doesNotMatch(done.stdout, /^tick:/mu);
   } finally {
     rmSync(top, { recursive: true, force: true });
   }
