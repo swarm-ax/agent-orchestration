@@ -113,6 +113,15 @@ void test("the 28 Slice C commands are unique, ported and disjoint from Slice A"
 const landArgs = ["--ref", "item-7", "--risk", "low"];
 const invalidAssets = { status: "defer", reason: "assets could not be parsed" };
 
+void test("land-check leaves a repeated command name for argparse", () => {
+  withSandbox((_, ctx) => {
+    assert.deepEqual(dispatchSliceC("land-check", ["land-check", ...landArgs], ctx()), {
+      status: "defer",
+      reason: "flag needs argparse",
+    });
+  });
+});
+
 void test("land-check uses the context assets path over the environment", () => {
   withSandbox((dir, ctx) => {
     const assetsPath = join(dir, "bad.yaml");
