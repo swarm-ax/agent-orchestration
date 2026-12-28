@@ -45,13 +45,13 @@ export function finishLaunchLocks(
   }
   const suffix = `/${gateLabel(`spec-${gateDigest(realSpec).slice(0, 20)}`)}`;
   try {
-    boundedLock(30).lock(gatesLockPath(gatesIndex), () => {
+    boundedLock(30).lock(gatesLockPath(gatesIndex), (): boolean => {
       const state = readGateState(gatesIndex);
-      if (state === undefined) return;
+      if (state === undefined) return false;
       const matchKey = Object.keys(state).find(
         (k) => k.startsWith("launch:") && k.endsWith(suffix),
       );
-      if (matchKey === undefined) return;
+      if (matchKey === undefined) return false;
       const entry = state[matchKey];
       const ref = typeof entry?.ref === "string" ? entry.ref : "";
       const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
@@ -75,6 +75,7 @@ export function finishLaunchLocks(
       delete state[matchKey];
       if (Object.keys(state).length === 0) removeMarkedFile(gatesIndex);
       else writeAtomic(gatesIndex, `${JSON.stringify(state)}\n`, 0o600);
+      return true;
     });
   } catch (error) {
     if (error instanceof LandingLockUnusable) return;
