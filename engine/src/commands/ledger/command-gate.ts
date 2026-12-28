@@ -9,6 +9,7 @@ import { GATE_RECORD_WARNING, recordGate, type Gate, type Hold } from "./gate-st
 
 type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   inputs: PyJson;
+  omitInputs?: boolean;
   now: string;
   root: string;
   hold?: Hold;
@@ -42,7 +43,7 @@ export function prepareCommandGate(
   gateRepoLabel(repo);
   now();
   checkDeferWriter(ledger, assets, env);
-  const inputDigest = gateDigest(decision.inputs);
+  const inputDigest = decision.omitInputs === true ? undefined : gateDigest(decision.inputs);
   return (commit) => {
     const notes: string[] = [];
     const state = { completed: false };
@@ -55,7 +56,7 @@ export function prepareCommandGate(
           repo: () => repo,
           now,
           inputs: () => null,
-          inputDigest,
+          ...(inputDigest === undefined ? {} : { inputDigest }),
           retryAfter: null,
           grants: decision.grants ?? new Map(),
           ...(decision.manual === undefined ? {} : { manual: decision.manual }),

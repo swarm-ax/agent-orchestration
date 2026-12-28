@@ -28,8 +28,11 @@ const request = "launch-" + "3".repeat(32);
 const prior = { item: "b", step: "old", state: "pending 🚀𠀀" };
 const base = { env: { AO_HOST_ID: "fixture" }, args, files, name: "dispatch" };
 await runCases([
-  ...[
-    [
+  {
+    ...base,
+    name: "defer --thread",
+    args: [
+      ...args,
       "--thread",
       "child",
       "--thread-harness",
@@ -43,13 +46,8 @@ await runCases([
       "--state",
       "in progress",
     ],
-    ["--abandon-dispatch"],
-  ].map((extra) => ({
-    ...base,
-    name: "defer " + extra[0],
-    args: [...args, ...extra],
     defers: true,
-  })),
+  },
   {
     ...base,
     name: "unknown receipt",
@@ -187,6 +185,50 @@ await compare({
   ...base,
   name: "reconcile a different pending step",
   files: { ...files, [receipt]: JSON.stringify({ [request]: { ...prior, item: "a" } }) },
+});
+await compare({
+  ...base,
+  name: "abandon missing dispatch records guard hold",
+  args: [...args, "--abandon-dispatch"],
+});
+
+void test("abandon prepared dispatch retires receipt and resolves gate", () => {
+  const box = build(base);
+  try {
+    const abandonArgs = [...args, "--abandon-dispatch"];
+    const runPair = () => {
+      for (const dir of [box.work, box.home])
+        for (const name of readdirSync(dir))
+          if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+      for (const [name, data] of Object.entries(files)) writeFileSync(join(box.work, name), data);
+      oracleRun({ ...base, args }, box);
+      return [
+        oracleRun({ ...base, args: abandonArgs }, box),
+        oracleRun({ ...base, args: abandonArgs }, box),
+      ].map((py) => ({
+        exitCode: py.status,
+        stdout: py.stdout,
+        stderr: py.stderr,
+        files: snapshot(box.dir),
+      }));
+    };
+    const [pyFirst, pySecond] = runPair();
+    for (const dir of [box.work, box.home])
+      for (const name of readdirSync(dir))
+        if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+    for (const [name, data] of Object.entries(files)) writeFileSync(join(box.work, name), data);
+    runPlansItem(args, envOf(box, base));
+    const tsFirst = guardDefer(["item", ...abandonArgs], () =>
+      runPlansItem(abandonArgs, envOf(box, base)),
+    );
+    assert.deepEqual({ ...tsFirst, files: snapshot(box.dir) }, { status: "handled", ...pyFirst });
+    const tsSecond = guardDefer(["item", ...abandonArgs], () =>
+      runPlansItem(abandonArgs, envOf(box, base)),
+    );
+    assert.deepEqual({ ...tsSecond, files: snapshot(box.dir) }, { status: "handled", ...pySecond });
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
 });
 await runCases([
   {

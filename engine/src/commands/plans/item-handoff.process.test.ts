@@ -1,4 +1,21 @@
-import { type Case, plan, row, runCases } from "./item-harness.process.test.ts";
+import assert from "node:assert/strict";
+import { readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { runPlansItem } from "./entry.ts";
+import {
+  build,
+  type Case,
+  envOf,
+  oracleRun,
+  plan,
+  row,
+  runCases,
+  tree,
+} from "./item-harness.process.test.ts";
 
 // Differential parity for `item handoff` (see item-harness.process.test.ts).
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -144,13 +161,6 @@ const cases: Case[] = [
   handoff("empty receipts", plan(rows, fields), {
     files: { "p.md": plan(rows, fields), "p.md.dispatch.json": "{}" },
   }),
-  handoff("an open request defers", plan(rows, fields), {
-    files: {
-      "p.md": plan(rows, fields),
-      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
-    },
-    defers: true,
-  }),
   handoff("receipts with non-ASCII state and target words", plan(rows, fields), {
     files: {
       "p.md": plan(rows, fields),
@@ -169,3 +179,47 @@ const cases: Case[] = [
 ];
 
 await runCases(cases);
+
+void test("handoff an open request records a gate hold", () => {
+  const c: Case = handoff("open request", plan(rows, fields), {
+    env: { AO_HOST_ID: "fixture" },
+    files: {
+      "p.md": plan(rows, fields),
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
+    },
+  });
+  const snap = (dir: string) => {
+    const out = tree(dir);
+    const ledger = out["home/ledger.jsonl"];
+    if (ledger !== undefined)
+      out["home/ledger.jsonl"] = ledger.replaceAll(
+        pythonRegex('"idempotency_key":"[a-f0-9]{32}"', "g"),
+        '"idempotency_key":"random"',
+      );
+    return out;
+  };
+  const reset = (box: ReturnType<typeof build>) => {
+    for (const dir of [box.work, box.home])
+      for (const name of readdirSync(dir))
+        if (name !== ".git") rmSync(join(dir, name), { recursive: true, force: true });
+    for (const [name, data] of Object.entries(c.files ?? {}))
+      writeFileSync(join(box.work, name), data);
+  };
+  const box = build(c);
+  try {
+    reset(box);
+    const py = oracleRun(c, box);
+    const expected = {
+      status: "handled" as const,
+      exitCode: py.status,
+      stdout: py.stdout,
+      stderr: py.stderr,
+      files: snap(box.dir),
+    };
+    reset(box);
+    const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    assert.deepEqual({ ...ts, files: snap(box.dir) }, expected);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
