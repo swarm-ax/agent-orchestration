@@ -20,14 +20,15 @@ BASH4_PATTERNS = (
 
 # These check launcher conventions. ShellCheck separately checks shell syntax.
 UTILITY_PATTERNS = (
-    (re.compile(r"\$\(\s*wc\s+-c\b[^|\n]*\)"),
+    # Arithmetic expansion already accepts the whitespace in BSD wc output.
+    (re.compile(r"(?<!\$\(\()\$\(\s*wc\s+-c\b[^|\n]*\)"),
      "raw wc -c output can contain leading spaces; normalize it in the pipeline"),
     (re.compile(r"\bsed\s+(?:-[^\s]*[irz]|--)"), "GNU sed option; use POSIX sed options"),
-    (re.compile(r"\bmktemp\s+(?:-p\b|--|-t\s+[^\s]*X{3})"),
+    (re.compile(r"\bmktemp\s+(?:-p\b|--|-t\b)"),
      "nonportable mktemp option; pass an explicit path template"),
 )
 GNU_STAT = re.compile(r"\bstat\s+(?:-c\b|--)")
-SHA256SUM = re.compile(r"(?<!command -v )\bsha256sum\b")
+BARE_HASH_COMMAND = re.compile(r"(?<!command -v )\b(?:sha256sum|shasum)\b")
 HASH_FALLBACK = re.compile(
     r"if command -v sha256sum >/dev/null; then\s+sha256sum\s*(?:;|\n)\s*"
     r"else\s+shasum -a 256\s*(?:;|\n)\s*fi"
@@ -184,7 +185,7 @@ def shell_issues(name: str, text: str) -> list[str]:
                 issues.append(f"{name}:{lineno}: {label}")
         if GNU_STAT.search(row) and comment != "# portable-shell: GNU stat branch":
             issues.append(f"{name}:{lineno}: GNU stat option; use a Darwin/BSD branch")
-        if lineno <= len(hash_calls) and SHA256SUM.search(hash_calls[lineno - 1].removesuffix(comment or "")):
+        if lineno <= len(hash_calls) and BARE_HASH_COMMAND.search(hash_calls[lineno - 1].removesuffix(comment or "")):
             issues.append(f"{name}:{lineno}: use the sha256sum command check with a shasum -a 256 fallback")
     return issues
 
@@ -212,6 +213,8 @@ BAD_SAMPLES = (
     ("stat", "stat -c %s file\n"),
     ("mktemp", "mktemp --tmpdir path.XXXXXXXX\n"),
     ("sha256sum", "sha256sum file\n"),
+    ("shasum", "shasum -a 256 file\n"),
+    ("mktemp prefix", "mktemp -t prefix\n"),
     ("wrong fallback", "if command -v sha256sum >/dev/null; then sha256sum; else sha1sum; fi\n"),
     ("unguarded extra hash", "if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi\nsha256sum <file\n"),
 )
@@ -222,6 +225,7 @@ GOOD_SAMPLES = (
     ("comment outside substitution", "# )\necho ok\n"),
     ("quoted parenthesis", """id=$(printf '%s' '# )')\n"""),
     ("wc normalized", """size=$(wc -c <file | awk '{print $1}')\n"""),
+    ("wc arithmetic", 'size=$(($(wc -c <file)))\n'),
     ("sed portable", """sed -n '1p' file\n"""),
     ("bsd stat", """stat -f '%z' file\n"""),
     ("mktemp template", 'mktemp "$dir/file.XXXXXXXX"\n'),

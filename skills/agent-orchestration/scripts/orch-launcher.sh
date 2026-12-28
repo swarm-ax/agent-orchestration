@@ -698,7 +698,7 @@ skill_identity() {
         [ -f "$file" ] && [ ! -h "$file" ] && [ ! -s "$file" ] || continue
         printf '%s\n' "$name"
       done | LC_ALL=C sort
-    } | portable_sha256
+    } | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
   ) && id=${id%% *} && [ "${#id}" = 64 ]
 }
 
