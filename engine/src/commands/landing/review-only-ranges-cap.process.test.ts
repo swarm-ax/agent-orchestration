@@ -1,5 +1,6 @@
 // A spent review cap on `--ref` without `--target` (#617 C1-B5c). Python reports the cap before it
 // reads the ranges, so a range that would defer on its own is still answered natively.
+import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { findings, ref } from "./full-range-fixture.process.test.ts";
@@ -31,8 +32,11 @@ void test("a clean delta after findings on another base holds on the spent cap",
 /** One spent round, its bound correction slot, and the slot's final verdict on `head`. */
 function corrected(fx: Fixture, verdict: Row, head = fx.head): Row[] {
   const slot = { event: "review-cap", repo: "demo", ref, base: fx.base, head, cap_v1: 1 };
-  const candidate = head === fx.head ? "ORIGINAL" : "FIX";
-  const cycle = { cycle: "c", spend_run: "run1", candidate, worker_run: "final" };
+  const origin =
+    head === fx.head
+      ? { candidate: "ORIGINAL" }
+      : { candidate: "FIX", fix_origin: [fx.base, head] };
+  const cycle = { cycle: "c", spend_run: "run1", ...origin, worker_run: "final" };
   const reviewer = { role: "reviewer", provider: "local", model: "beta", effort: "high" };
   return [
     round(fx, "run1"),
@@ -46,21 +50,29 @@ const correction = {
   cross_family_high_risk: "strict",
 };
 const close = { cap_decision: "close-and-redesign" };
+/** The hold names the closing command and is recorded, so the correction itself was accepted. */
+function closes(fx: Fixture, rows: Row[]): void {
+  const events = fx.parity(rows, 3, "--close-and-redesign");
+  assert.deepEqual(events, [
+    ["gate", "friction"],
+    ["gate", "friction"],
+  ]);
+}
 
 void test("a corrected review that closes the change on the exact range holds", (t) => {
   const fx = reviewOnly(t, correction);
-  fx.parity(corrected(fx, close), 3, "--close-and-redesign");
+  closes(fx, corrected(fx, close));
 });
 
 void test("a corrected review that closes the change and resolves findings holds", (t) => {
   const fx = reviewOnly(t, correction);
   const verdict = { ...close, ...findings, resolves: ["run1"] };
-  fx.parity(corrected(fx, verdict), 3, "--close-and-redesign");
+  closes(fx, corrected(fx, verdict));
 });
 
 void test("a corrected review that closes the change on a later head holds", (t) => {
   const fx = reviewOnly(t, correction);
-  fx.parity(corrected(fx, close, fx.commit("fix")), 3);
+  closes(fx, corrected(fx, close, fx.commit("fix")));
 });
 
 void test("a corrected review that lands defers before the lock", (t) => {
