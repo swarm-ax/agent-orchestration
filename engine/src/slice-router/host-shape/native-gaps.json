@@ -42,5 +42,30 @@
     ],
     "reason": "review-round is in NODE_SLICES (slice-b-native.ts defers it to Python on the native binary) pending scriptc cleanup (#2015/#2023) and Wave 6 P10b native activation.",
     "owner": "#617 / Lane 5"
+  },
+  {
+    "args": ["retro-check", "--repo", "orchard"],
+    "reason": "retro-check runs in the Node engine (slice-b-native.ts defers it on the native binary). Native retro-check activation is tracked separately.",
+    "owner": "#2476"
+  },
+  {
+    "args": ["retro-check", "--repo", "orchard", "--dispatch", "12", "--claim", "c-1", "--release"],
+    "reason": "retro-check runs in the Node engine (slice-b-native.ts defers it on the native binary). Native retro-check activation is tracked separately.",
+    "owner": "#2476"
+  },
+  {
+    "args": [
+      "retro-check",
+      "--repo",
+      "orchard",
+      "--landing-lane",
+      "reviewed-pr",
+      "--base",
+      "{base}",
+      "--head",
+      "{head}"
+    ],
+    "reason": "retro-check runs in the Node engine (slice-b-native.ts defers it on the native binary). Native retro-check activation is tracked separately.",
+    "owner": "#2476"
   }
 ]
