@@ -86,9 +86,10 @@ function usage(events: readonly Row[], latest: Map<string, Row>, now: number): R
     const [key, ms] = [`ref\0${String(row.ref)}`, at(row.ts) ?? 0];
     if (ms >= (recent.get(key)?.ms ?? ms)) recent.set(key, { ms, ts: row.ts });
   }
-  for (const [key, row] of latest)
+  latest.forEach((row, key) => {
     if (row.event === "dispatch" && row.reservation_state === "confirmed" && active(row, now))
       recent.set(key, { ms: at(row.ts) ?? 0, ts: row.ts });
+  });
   return recent;
 }
 
