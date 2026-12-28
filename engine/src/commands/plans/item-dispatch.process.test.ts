@@ -127,6 +127,16 @@ await runCases([
       ),
     },
   },
+  {
+    ...base,
+    name: "paused dispatch identical invalid bracketed ref URL prints placeholder",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ['<!-- orch:paused {"ref https://row-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  },
 ]);
 
 // Request and gate digests include the absolute path. Replay both writers in the same sandbox.
@@ -593,4 +603,30 @@ void compare({
       ['<!-- orch:paused {"ref org/repo#42":"wait"} -->'],
     ),
   },
+});
+
+void test("distinct invalid bracketed ref URLs defer cleanly with zero writes while Python dispatches", () => {
+  const c: Case = {
+    ...base,
+    name: "distinct invalid bracketed ref URLs",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ['<!-- orch:paused {"ref https://pause-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  };
+  const box = build(c);
+  try {
+    const before = snapshot(box.dir);
+    const native = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+    assert.equal(native.status, "defer");
+    assert.equal(native.reason, "dispatch ref needs Python");
+    assert.deepEqual(snapshot(box.dir), before);
+    const py = oracleRun(c, box);
+    assert.equal(py.status, 0, py.stderr);
+    assert.match(py.stdout, pythonRegex(String.raw`^request: launch-[0-9a-f]{32}\n`));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
 });

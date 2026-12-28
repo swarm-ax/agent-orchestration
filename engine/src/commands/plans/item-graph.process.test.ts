@@ -137,6 +137,22 @@ const cases: Case[] = [
   ready("closed state words", [], {
     files: { "p.md": plan([row("a", "A", "Done"), row("b", "B", "pending", "no", "a")]) },
   }),
+  ready("identical invalid bracketed ref URL prints placeholder", [], {
+    files: {
+      "p.md": plan(
+        [row("a", "A", "pending").replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ['<!-- orch:paused {"ref https://row-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  }),
+  ready("distinct invalid bracketed ref URLs stay unheld", [], {
+    files: {
+      "p.md": plan(
+        [row("a", "A", "pending").replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ['<!-- orch:paused {"ref https://pause-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  }),
   ready("plan missing", [], { files: {}, defers: true }),
   ready("secret-looking titles are redacted", [], {
     files: {

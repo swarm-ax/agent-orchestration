@@ -119,6 +119,14 @@ await runCases([
       ),
     },
   }),
+  complete("ref pause identical invalid bracketed URL prints placeholder", undefined, [], {
+    files: {
+      "p.md": plan(
+        [active, row("b", "Next", "pending").replace(" | #1 | ", " | https://row-user@[bad]/x | ")],
+        ["Owner thread: t-1", '<!-- orch:paused {"ref https://row-user@[bad]/x":"wait"} -->'],
+      ),
+    },
+  }),
 ]);
 
 void test("Python and TypeScript completions preserve both rows and both receipts", async () => {
