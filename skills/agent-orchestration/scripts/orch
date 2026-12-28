@@ -68,6 +68,7 @@ if [ "${here##*/}" = bin ]; then
 fi
 
 if ! "$checkout" || [ -f "$scripts/orch" ]; then
+  # shellcheck disable=SC1091 # The launcher path is resolved from the entry point.
   . "$scripts/orch-launcher.sh"
 fi
 if ! "$checkout"; then

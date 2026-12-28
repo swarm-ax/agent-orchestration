@@ -17,6 +17,7 @@ from .repo_knobs import KNOB_CONTRACT
 from .repo_lint import load_config
 from .repo_markdown import AGENTS_MAX_LINES, SKILL_WORD_BUDGET
 from .repo_pr import cmd_check_pr
+from .repo_shell import portable_shell_self_tests
 from .repo_versions import git_output, release_plan
 
 
@@ -762,7 +763,8 @@ def cmd_self_test(out=print, full=False):
             else:
                 failures += 1
                 failed.append("error: self-test: %s expected exit %d, got %d: %s" % (name, want, rc, lines[-1]))
-    extra_cases = (*headroom_self_tests(), *invalid_headroom_self_tests(), headroom_cap_self_test(), *gate_import_self_tests())
+    extra_cases = (*headroom_self_tests(), *invalid_headroom_self_tests(), headroom_cap_self_test(), *gate_import_self_tests(),
+                   *portable_shell_self_tests())
     for name, good, lines in extra_cases:
         cases += 1
         if not good:
