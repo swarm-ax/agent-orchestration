@@ -233,6 +233,7 @@ ENGINE_INPUTS = {
     "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_npm_engine_assets",
              "test_repo_output_contract"},
     "node_modules/": NODE_TESTS,
+    "src/installer/engine-resolver.sha256": {"test_skill_launcher_fingerprint"},
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
     "tooling/ci-edit-reuse.ts": {"test_workflow_reuse"},
     "tooling/engine-marker.ts": MARKER_TESTS,

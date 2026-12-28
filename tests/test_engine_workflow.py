@@ -218,7 +218,6 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_native_coverage_workflow.py", "src/config.ts"),
             ("tests/test_native_coverage_workflow.py", "tooling/native-build.ts"),
             ("tests/test_validation_key.py", "src/changed.ts"),
-            ("tests/test_skill_launcher_fingerprint.py", "src/installer/fingerprint.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
             ("tools/repo_checks.py", "src"),
             ("tools/repo.py", "npm/packages.json"),
