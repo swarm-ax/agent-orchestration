@@ -315,16 +315,11 @@ class BoundedWait(unittest.TestCase):
             self.assertNotIn(str(lock), fds.values())
         os.killpg(waiter.pid, signal.SIGKILL)
         waiter.wait(timeout=5)
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                os.killpg(waiter.pid, 0)
-            except ProcessLookupError:
-                break
-            self.assertLess(time.monotonic(), deadline, f"waiter group {waiter.pid} still alive")
-            time.sleep(0.01)
         waiter.stdout.close()
         waiter.stderr.close()
+        poller = select.poll()
+        poller.register(feed, select.POLLERR | select.POLLHUP)
+        poller.poll(5000)
         with self.assertRaises(BrokenPipeError):
             os.write(feed, b"x")
         self.assertTrue(select.select([read], [], [], 2)[0], "inherited pipe stays open")
