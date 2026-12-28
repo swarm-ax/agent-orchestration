@@ -7,6 +7,7 @@ import { extractRelativeImports } from "./engine-source-hash.ts";
 import {
   DEFAULT_PROCESS_WEIGHT,
   EXCLUSIVE_TESTS,
+  isProcessGroupTest,
   NATIVE_TESTS,
   processWeights,
 } from "./run-tests.ts";
@@ -207,9 +208,7 @@ function discoverEngineFiles(engineRoot: string): string[] {
 
 function candidateProcessTests(allFiles: readonly string[]): string[] {
   return allFiles
-    .filter(
-      (f) => f.endsWith(".process.test.ts") && !EXCLUSIVE_TESTS.has(f) && !NATIVE_TESTS.has(f),
-    )
+    .filter((f) => isProcessGroupTest(f) && !EXCLUSIVE_TESTS.has(f) && !NATIVE_TESTS.has(f))
     .sort(cmp);
 }
 
