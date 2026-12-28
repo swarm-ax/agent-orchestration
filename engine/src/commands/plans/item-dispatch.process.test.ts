@@ -67,6 +67,66 @@ await runCases([
     name: "paused dispatch",
     files: { "p.md": plan([active], ['<!-- orch:paused {"item a":"wait"} -->']) },
   },
+  {
+    ...base,
+    name: "paused dispatch by ref with qualified cell",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | org/repo#42 | ")],
+        ['<!-- orch:paused {"ref org/repo#42":"wait"} -->'],
+      ),
+    },
+  },
+  {
+    ...base,
+    name: "paused dispatch by ref with inferred repo",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | [PR](https://github.com/org/repo/pull/42) | ")],
+        ['<!-- orch:paused {"ref org/repo#42":"wait"} -->'],
+      ),
+    },
+  },
+  {
+    ...base,
+    name: "paused dispatch by ref strips URL credentials",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | https://github.com/org/repo/pull/9 | ")],
+        ['<!-- orch:paused {"ref https://user:secret@github.com/org/repo/pull/9":"wait"} -->'],
+      ),
+    },
+  },
+  {
+    ...base,
+    name: "paused dispatch item pause wins over ref pause",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | org/repo#42 | ")],
+        ['<!-- orch:paused {"ref org/repo#42":"r","item a":"i"} -->'],
+      ),
+    },
+  },
+  {
+    ...base,
+    name: "paused dispatch plan pause wins over ref pause",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | org/repo#42 | ")],
+        ['<!-- orch:paused {"ref org/repo#42":"r","plan":"p"} -->'],
+      ),
+    },
+  },
+  {
+    ...base,
+    name: "paused dispatch invalid ref URL prints placeholder",
+    files: {
+      "p.md": plan(
+        [active.replace(" | #1 | ", " | https://[bad | ")],
+        ['<!-- orch:paused {"ref https://[bad":"wait"} -->'],
+      ),
+    },
+  },
 ]);
 
 // Request and gate digests include the absolute path. Replay both writers in the same sandbox.
@@ -512,3 +572,25 @@ for (const [maxChars, threadLen] of [
     }
   });
 }
+
+void compare({
+  ...base,
+  name: "unmatched item pause with foreign ref on another row",
+  files: {
+    "p.md": plan(
+      [active, row("b", "Other", "pending").replace(" | #1 | ", " | org/repo#42 | ")],
+      ['<!-- orch:paused {"item b":"wait"} -->'],
+    ),
+  },
+});
+
+void compare({
+  ...base,
+  name: "unmatched ref pause with foreign ref on another row",
+  files: {
+    "p.md": plan(
+      [active, row("b", "Other", "pending").replace(" | #1 | ", " | org/repo#42 | ")],
+      ['<!-- orch:paused {"ref org/repo#42":"wait"} -->'],
+    ),
+  },
+});

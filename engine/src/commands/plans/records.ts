@@ -4,6 +4,13 @@ import { basename } from "node:path";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  labels,
+  pauseRepoOf,
+  refKey,
+  sameRef,
+  stripUrlCredentials,
+} from "../../plan-catalog/pauses.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
@@ -109,17 +116,63 @@ export function requireNoChildren(
   }
 }
 
-/** `_hold` without the `hold ... until` frame: `plan <slug>` or `item <slug>/<id>`. */
+function displayRefKey(key: string): string {
+  try {
+    return "ref " + stripUrlCredentials(key.slice(4));
+  } catch {
+    return "ref <invalid URL>";
+  }
+}
+
+/** `_hold` without the `hold ... until` frame: `plan <slug>`, `item <slug>/<id>`, or `ref <slug>/<ref>`. */
 export function scopeOf(path: string, key: string): string {
-  if (key.startsWith("ref ")) deferNow("ref scopes print credential-stripped URLs");
+  const shownKey = key.startsWith("ref ") ? displayRefKey(key) : key;
   const slug = basename(withoutMd(path));
-  const [kind = "", ...rest] = key.split(" ");
+  const [kind = "", ...rest] = shownKey.split(" ");
   const value = rest.join(" ");
   return `${kind} ${slug}` + (value === "" ? "" : `/${value}`);
 }
 
 export const holdOf = (path: string, key: string): string =>
   `hold ${scopeOf(path, key)} until the owner resumes it`;
+
+/** Python `orch_pause.pause_scope(plan, ref=...)` without thread or repository aliases. */
+export function pauseScope(
+  file: Plan,
+  layout: Layout | undefined,
+  records: Records,
+  target: string,
+): string | undefined {
+  if (records.size === 0) return undefined;
+  if (records.has("plan")) return "plan";
+  const repo = pauseRepoOf(file.plain, file.span);
+  const query = refKey(target, repo);
+  const refCol = layout?.columns.get("ref") ?? -1;
+  const rows = layout?.rows ?? [];
+  const rowLabels = new Map(
+    rows.map((row) => [row, labels(row.id, unescape(row.cells[refCol] ?? ""), repo)]),
+  );
+  const matched =
+    query === ""
+      ? []
+      : rows.filter((row) =>
+          [...(rowLabels.get(row) ?? [])].some((label) => sameRef(query, label)),
+        );
+  for (const row of matched) {
+    const key = `item ${row.id}`;
+    if (records.has(key)) return key;
+  }
+  const refs = new Set<string>();
+  for (const row of matched) {
+    for (const label of rowLabels.get(row) ?? []) refs.add(label);
+  }
+  for (const key of records.keys()) {
+    if (!key.startsWith("ref ")) continue;
+    const candidate = refKey(key.slice(4), repo);
+    if (refs.has(candidate) || sameRef(query, candidate)) return key;
+  }
+  return undefined;
+}
 
 /** The pause records `plan_hold` can apply by item ID alone: plan and item scopes over local refs. */
 export function itemHolds(file: Plan, layout: Layout | undefined): Records {

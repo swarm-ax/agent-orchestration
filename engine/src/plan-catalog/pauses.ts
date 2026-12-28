@@ -2,6 +2,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import type { PlanState } from "./crdt.ts";
 import { extractPlanRepo, scanFieldValues, trimNoBom } from "./queries.ts";
 import { stripUrlCredentials } from "./ref-credentials.ts";
+export { stripUrlCredentials };
 import { isSpace } from "./ref-scan.ts";
 
 const marker = "<!-- orch:paused ";
