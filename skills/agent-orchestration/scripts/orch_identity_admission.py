@@ -184,7 +184,7 @@ def decide_admission(core, *, repo, path, reader):
     label = core._opt_str(change.args, "plan_ref") if landing else None
     if label is not None and not (snap.plan_refsw and snap.plan_refsw.binding_verified):
         return (f"hold landing; --plan-ref {shlex.quote(label)} is not the one plan reviewed for this range; "
-                "find it with " + core._land_check_command(change.args, omit=("plan_ref",)))
+                "find it with " + core._land_check_command(change.args, "--plan", omit=("operation", "receipt", "write_receipt", "adapter", "forge_state", "target", "merge_method")))
     if any(it.outcome.value == "unresolved_label_conflict" for it in snap.unresolved_items):
         loc = core._sibling_module("orch_gate_identity_locality")
         spent = bundle.count_view.possible_spend >= bundle.count_view.spend_limit or "cap_decision" in bundle.count_view.controlling_reasons
