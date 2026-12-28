@@ -86,6 +86,49 @@ void test("board --models matches Python across two strata (top and bottom)", ()
   }
 });
 
+void test("board --models defers without writing on caller guards or non-UTF-8 output", () => {
+  const cases: { name: string; ledger: string; env: Record<string, string> }[] = [
+    {
+      name: "AO_LEDGER_CACHE=0 with recent model-open event",
+      ledger:
+        attempt("a", "claude-opus-5-5", "low") +
+        line({ ts: stamp(10), event: "model-open", model: "claude-opus-5-5" }),
+      env: { AO_LEDGER_CACHE: "0" },
+    },
+    {
+      name: "GIT_DIR=/nonexistent",
+      ledger: attempt("a", "claude-opus-5-5", "low"),
+      env: { GIT_DIR: "/nonexistent" },
+    },
+    {
+      name: "AO_PYTHON_CLI=orch.py",
+      ledger: attempt("a", "claude-opus-5-5", "low"),
+      env: { AO_PYTHON_CLI: "orch.py" },
+    },
+    {
+      name: "LC_ALL=C and PYTHONUTF8=0",
+      ledger: attempt("a", "claude-opus-5-5", "low") + attempt("b", "claude-sonnet-5-5", "low"),
+      env: { LC_ALL: "C", PYTHONUTF8: "0" },
+    },
+  ];
+  for (const c of cases) {
+    const fx = makeSandbox(c.ledger);
+    try {
+      const before = snapshot(fx.config);
+      const ts = runBoard(["--models"], {
+        cwd: fx.work,
+        assetsPath: fx.assetsPath,
+        home: fx.home,
+        env: { ...fx.env, ...c.env },
+      });
+      assert.equal(ts.status, "defer", c.name);
+      assert.deepEqual(snapshot(fx.config), before, c.name);
+    } finally {
+      rmSync(fx.root, { recursive: true, force: true });
+    }
+  }
+});
+
 void test("board --models defers without writing on unported events or extra flags", () => {
   const cases: { name: string; ledger: string; argv: string[] }[] = [
     {
