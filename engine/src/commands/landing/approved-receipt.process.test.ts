@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -175,7 +176,7 @@ function genChainOps(
 }
 
 void test("differential: 1,600 seeded adj + merge-chain ops match Python with 0 divergences", () => {
-  const dir = mkdtempSync("/dev/shm/ao-p8b-rcpt-");
+  const dir = mkdtempSync(join(tmpdir(), "ao-p8b-rcpt-"));
   const ledgerPath = join(dir, "ledger.jsonl");
   writeFileSync(ledgerPath, "");
   try {

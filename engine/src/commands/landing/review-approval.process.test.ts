@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -194,7 +195,7 @@ function runOracle(home: string, ops: readonly (readonly [string, unknown])[]): 
     env: {
       ...process.env,
       HOME: home,
-      TMPDIR: "/dev/shm",
+      TMPDIR: tmpdir(),
       AO_REQUIRE_ENGINE_SANDBOX: "1",
       AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
       AGENT_ORCHESTRATION_LEDGER: join(home, "ledger.jsonl"),

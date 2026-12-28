@@ -1,3 +1,5 @@
+import { appendFileSync } from "node:fs";
+
 import { definePlugin, defineRule, type Context, type ESTree, type Visitor } from "@oxlint/plugins";
 
 function threshold(key: string, fallback: number) {
@@ -304,6 +306,33 @@ export default definePlugin({
           )
             report(context, node, "Enable the test or add a reviewed exemption fragment.");
           if (testCall) checkOptions(node);
+        },
+      };
+    }),
+    "no-fixed-dev-shm": rule((context) => {
+      const devShm = /(?:^|[^A-Za-z0-9_.-])\/dev\/shm(?:\/|$|[^A-Za-z0-9_.-])/u;
+      const reportFile = process.env["AO_DEV_SHM_REPORT_FILE"];
+      const message =
+        'hardcoded "/dev/shm" literal is forbidden in *.test.ts\n' +
+        'action: replace "/dev/shm" with tmpdir() (from "node:os") or scratchRoot() (from tooling/scratch-root.ts) so tests inherit the managed scratch folder.';
+      const check = (node: ESTree.Node, text: string | null | undefined) => {
+        if (!isTest(context.filename) || typeof text !== "string" || !devShm.test(text)) return;
+        if (reportFile !== undefined && reportFile !== "") {
+          const line = node.loc.start.line;
+          appendFileSync(
+            reportFile,
+            `${JSON.stringify({ file: context.filename, line })}\n`,
+            "utf8",
+          );
+        }
+        report(context, node, message);
+      };
+      return {
+        Literal(node) {
+          if (typeof node.value === "string") check(node, node.value);
+        },
+        TemplateElement(node) {
+          check(node, node.value.cooked ?? node.value.raw);
         },
       };
     }),

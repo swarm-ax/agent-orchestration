@@ -263,7 +263,11 @@ function genApprovedOps(
 }
 
 void test("differential: 2,000 seeded approvedLanding + receipt ops match Python with 0 divergences", () => {
-  const dir = mkdtempSync("/dev/shm/ao-p8b-app-");
+  const base =
+    [process.env.TMPDIR, process.env.TMP, process.env.TEMP].find(
+      (value) => value !== undefined && value !== "",
+    ) ?? "/tmp";
+  const dir = mkdtempSync(join(base, "ao-p8b-app-"));
   const ledgerPath = join(dir, "ledger.jsonl");
   const adpPath = join(dir, "adapter.sh");
   writeFileSync(ledgerPath, "");

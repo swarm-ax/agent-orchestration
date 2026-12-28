@@ -367,7 +367,10 @@ void test("B7a P7a differential parity: _valid_attestation and review exceptions
       env: {
         ...process.env,
         HOME: home,
-        TMPDIR: "/dev/shm",
+        TMPDIR:
+          [process.env.TMPDIR, process.env.TMP, process.env.TEMP].find(
+            (value) => value !== undefined && value !== "",
+          ) ?? "/tmp",
         AO_REQUIRE_ENGINE_SANDBOX: "1",
         AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
         AGENT_ORCHESTRATION_LEDGER: join(home, "ledger.jsonl"),

@@ -146,3 +146,70 @@ void test("exemptions suppress only matching findings and warn when invalid or s
   assert.match(result.stderr, /Remove stale exemption/u);
   assert.match(result.stderr, /Fix or remove invalid exemption/u);
 });
+
+void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and allows rule tests", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "timing-dev-shm-"));
+  cpSync(join(engine, "tooling"), join(dir, "tooling"), { recursive: true });
+  cpSync(join(engine, "package.json"), join(dir, "package.json"));
+  symlinkSync(join(engine, "node_modules"), join(dir, "node_modules"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const shm = ["", "dev", "shm"].join("/");
+  const write = (rel: string, content: string) => {
+    const target = join(dir, rel);
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, content);
+  };
+  write("src/slice-router/shadow.test.ts", `const p = "${shm}/ao-none";\nvoid p;\n`);
+  write(
+    "src/commands/landing/forge/gh-path.process.test.ts",
+    `const p = "${shm}/gh-input-";\nvoid p;\n`,
+  );
+  write("src/comment-only.test.ts", `// TMPDIR=${shm}\n/* ${shm} */\nexport const ok = 1;\n`);
+  write("src/suffix-safe.test.ts", `const p = "${shm}-backup";\nvoid p;\n`);
+  const allowedRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(allowedRun.status, 0, allowedRun.stderr);
+  assert.doesNotMatch(allowedRun.stderr, /no-fixed-dev-shm/u);
+
+  write("src/bad.test.ts", `const p = "${shm}/ao-leak-";\nvoid p;\n`);
+  write("src/url-sibling.test.ts", `const arr = ["https://example.com", "${shm}"];\nvoid arr;\n`);
+  write("src/open-comment-str.test.ts", `const a = "/*";\nconst b = "${shm}";\nvoid [a, b];\n`);
+  write("src/multiline-tpl.test.ts", `const t = \`line1\n${shm}/ao-x\nline3\`;\nvoid t;\n`);
+  write("src/escaped-slash.test.ts", `const e = "\\/dev\\/shm";\nvoid e;\n`);
+  write("src/hex-slash.test.ts", `const h = "\\x2fdev\\x2fshm";\nvoid h;\n`);
+  write(
+    "src/oxlint-disable.test.ts",
+    `// oxlint-disable-next-line test-timing/no-fixed-dev-shm\nconst p = "${shm}/ao-disable-1";\nvoid p;\n`,
+  );
+  write(
+    "src/eslint-disable.test.ts",
+    `// eslint-disable-next-line test-timing/no-fixed-dev-shm\nconst p = "${shm}/ao-disable-2";\nvoid p;\n`,
+  );
+  const badRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
+    cwd: dir,
+    encoding: "utf8",
+  });
+  assert.equal(badRun.status, 1, badRun.stdout + badRun.stderr);
+  for (const [file, line] of [
+    ["src/bad.test.ts", 1],
+    ["src/url-sibling.test.ts", 1],
+    ["src/open-comment-str.test.ts", 2],
+    ["src/multiline-tpl.test.ts", 1],
+    ["src/escaped-slash.test.ts", 1],
+    ["src/hex-slash.test.ts", 1],
+    ["src/oxlint-disable.test.ts", 2],
+    ["src/eslint-disable.test.ts", 2],
+  ] as const) {
+    assert.match(
+      badRun.stderr,
+      new RegExp(`${file.replaceAll(".", "\\.")}:${String(line)}: error:.*no-fixed-dev-shm`, "u"),
+    );
+  }
+  assert.match(badRun.stderr, /action:.*tmpdir\(\).*scratchRoot\(\)/u);
+  assert.doesNotMatch(badRun.stderr, /shadow\.test\.ts/u);
+  assert.doesNotMatch(badRun.stderr, /gh-path\.process\.test\.ts/u);
+  assert.doesNotMatch(badRun.stderr, /comment-only\.test\.ts/u);
+  assert.doesNotMatch(badRun.stderr, /suffix-safe\.test\.ts/u);
+});

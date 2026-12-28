@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -47,7 +48,7 @@ function oracle(env: Env, op: string, cfg: object = {}, data?: unknown): unknown
 }
 
 function sandbox(t: TestContext) {
-  const dir = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-probe-samplers-"));
+  const dir = mkdtempSync(join(tmpdir(), "ao-probe-samplers-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return { HOME: dir, CODEX_HOME: join(dir, "custom"), PATH: dir };
 }

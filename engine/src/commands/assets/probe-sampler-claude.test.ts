@@ -10,6 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -59,7 +60,7 @@ print(json.dumps(output))
 `;
 
 function sandbox(t: TestContext) {
-  const HOME = mkdtempSync(join(process.env.TMPDIR ?? "/dev/shm", "ao-claude-"));
+  const HOME = mkdtempSync(join(tmpdir(), "ao-claude-"));
   t.after(() => rmSync(HOME, { recursive: true, force: true }));
   return { HOME, CLAUDE_CONFIG_DIR: join(HOME, "account"), AO_HOST_ID: "fixture-host" };
 }
