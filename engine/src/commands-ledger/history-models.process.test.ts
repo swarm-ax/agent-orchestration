@@ -37,8 +37,81 @@ const MODEL_EVENTS = {
   },
 } satisfies Setup;
 
+const stamp = (daysAgo: number, minute = 0): string =>
+  new Date(Date.now() - daysAgo * 86_400_000 + minute * 60_000).toISOString().slice(0, 19) +
+  "+00:00";
+/** A selected attempt and its unreviewed ok after `minutes`. */
+const attempt = (
+  ref: string,
+  model: string,
+  minutes: number,
+  extra: Record<string, unknown> = {},
+  risk = "low",
+): string => {
+  const rung = { repo: "orchard", ref, run_id: ref, provider: "claude", model, effort: "high" };
+  const tier = { role: "implementer", complexity: "standard", risk };
+  return (
+    line({ ts: stamp(20), event: "select", ...rung, ...tier }) +
+    line({ ts: stamp(20, minutes), event: "complete", ...rung, ...tier, outcome: "ok", ...extra })
+  );
+};
+const one = attempt("a", "claude-opus-5-5", 2);
+const strata = (body: string, home: Record<string, string> = {}): Setup => ({
+  pythonCaches: true,
+  home: { "assets.yaml": FOLLOWUPS, "ledger.jsonl": body, ...home },
+});
+const LINEAGE = `models:
+  - id: own-next
+    family: anthropic
+    replaces: claude-opus-5-5
+`;
+const NO_SOFT_WEIGHT = `${FOLLOWUPS}preferences:
+  selection:
+    calibration_unreviewed_ok_weight: 0
+`;
+const revert = (ref: string): string =>
+  line({ ts: stamp(19), event: "revert", repo: "orchard", ref });
+/** A `review-round` of attempt `ref`. */
+const review = (ref: string, extra: Record<string, unknown>): string =>
+  line({
+    ts: stamp(19),
+    event: "review-round",
+    repo: "orchard",
+    ref,
+    run_id: `review-${ref}`,
+    head: "abc1234",
+    implementer: "claude-opus-5-5",
+    implementer_run: ref,
+    implementer_effort: "high",
+    complexity: "standard",
+    risk: "low",
+    ...extra,
+  });
+/** An attempt nothing has finished. */
+const open = (ref: string): string => attempt(ref, "claude-opus-5-5", 2).split("\n")[0] + "\n";
+
 await testHistory(
   [
+    ["models with an unreviewed attempt", ["--models"], strata(one)],
+    [
+      "models with several strata and a local successor",
+      ["--models", "--role", "implementer"],
+      strata(
+        one +
+          attempt("b", "claude-opus-5-5", 3) +
+          attempt("c", "claude-opus-5-5", 9) +
+          attempt("d", "claude-sonnet-5-5", 1) +
+          attempt("f", "claude-sonnet-5-5", 7) +
+          attempt("g", "claude-haiku-5-5", 1, { risk: "high" }) +
+          attempt("e", "unlisted-model", 1),
+        { "catalog.local.yaml": LINEAGE },
+      ),
+    ],
+    [
+      "models beside a review that names no implementer",
+      ["--models"],
+      strata(one + review("a", { implementer: undefined, result: "clean" })),
+    ],
     ["models", ["--models"], {}],
     ["models with assets", ["--models"], { home: { "assets.yaml": FOLLOWUPS } }],
     [
@@ -54,6 +127,49 @@ await testHistory(
     ["models json zulu", ["--models", "--json", "--now=2026-01-01T00:00:00Z"], {}],
   ],
   [
+    [
+      "models with a failed attempt",
+      ["--models"],
+      strata(attempt("a", "claude-opus-5-5", 2, { outcome: "failed" })),
+    ],
+    [
+      "models with a reverted high-risk ok",
+      ["--models"],
+      strata(attempt("a", "claude-opus-5-5", 2, {}, "high") + revert("a")),
+    ],
+    [
+      "models with a reverted ok of no soft weight",
+      ["--models"],
+      strata(one + revert("a"), { "assets.yaml": NO_SOFT_WEIGHT }),
+    ],
+    [
+      "models with a range-diff review",
+      ["--models"],
+      strata(one + review("a", { result: "clean", scope: "range-diff" })),
+    ],
+    [
+      "models with findings on an open attempt",
+      ["--models"],
+      strata(open("a") + review("a", { result: "findings" })),
+    ],
+    [
+      "models with a stall of an unsupported risk",
+      ["--models"],
+      strata(attempt("a", "claude-opus-5-5", 5, { outcome: "stall" }, "critical")),
+    ],
+    [
+      "models with a model event",
+      ["--models"],
+      strata(one + line({ event: "model-open", ts: stamp(1) })),
+    ],
+    [
+      "models with usage telemetry",
+      ["--models"],
+      strata(one + line({ event: "usage", run_key: "0".repeat(64), ts: stamp(1) })),
+    ],
+    ["models strata as JSON", ["--models", "--json", "--now", stamp(0)], strata(one)],
+    ["models strata at a pinned time", ["--models", "--now", stamp(0)], strata(one)],
+    ["models strata in full", ["--models", "--full"], strata(one)],
     ["models with a ledger", ["--models"], ledger(RICH)],
     ["models with an empty ledger", ["--models"], ledger("")],
     [

@@ -16,6 +16,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { runLedgerCommand } from "../../src/commands-ledger/entry.ts";
+import { pythonRegex } from "../../src/parity/regex.ts";
 
 // Differential parity for the `history` listing: orch.py and the port read the same files. A
 // handled case matches stdout, stderr and the exit code and neither side changes the tree; a
@@ -25,6 +26,8 @@ export const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 
 export type Setup = {
   cacheOff?: true;
+  /** Python writes its derived ledger caches for this view; the port writes none. */
+  pythonCaches?: true;
   harness?: string;
   home?: Record<string, string | Buffer>;
   links?: Record<string, string>;
@@ -87,6 +90,7 @@ export async function testHistory(handled: TestCase[], deferred: TestCase[]): Pr
         const before = tree(home);
         const actual = runLedgerCommand("history", args, { cwd: work, assetsPath, env });
         assert.equal(actual.status, "handled", JSON.stringify(actual));
+        assert.deepEqual(tree(home), before);
         const expected = spawnSync("python3", ["-I", orch, "history", ...args], {
           cwd: work,
           env,
@@ -96,7 +100,11 @@ export async function testHistory(handled: TestCase[], deferred: TestCase[]): Pr
           [actual.exitCode, actual.stdout, actual.stderr],
           [expected.status, expected.stdout, expected.stderr],
         );
-        assert.deepEqual(tree(home), before);
+        const derived = pythonRegex(String.raw`^ledger\.jsonl\.[a-z-]+-cache\.json:`);
+        assert.deepEqual(
+          tree(home).filter((entry) => !(setup.pythonCaches && derived.test(entry))),
+          before,
+        );
         assert.deepEqual(tree(work), []);
       });
     });
