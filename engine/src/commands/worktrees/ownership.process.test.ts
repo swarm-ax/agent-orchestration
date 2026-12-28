@@ -176,6 +176,11 @@ for (const [label, damage, source] of [
       ),
     "plans",
   ],
+  [
+    "open ledger attempt without a checkout locator",
+    (fx) => writeFileSync(fx.ledger, '{"event":"select-receipt","repo":"repo","run_id":"open"}\n'),
+    "ledger",
+  ],
   ["partial ledger", (fx) => writeFileSync(fx.ledger, '{"event":'), "ledger"],
   ["partial sessions", (fx) => fx.exportSessions([], { complete: false }), "sessions"],
   [
@@ -212,6 +217,97 @@ for (const [label, damage, source] of [
     );
   });
 }
+
+for (const repoHeader of [
+  "swarm-ax/agent-orchestration.",
+  "`swarm-ax/agent-orchestration` (public)",
+  "git@github.com:swarm-ax/agent-orchestration",
+  "https://github.com/swarm-ax/agent-orchestration.git",
+  "other/repo, swarm-ax/agent-orchestration",
+]) {
+  void test(`ownership recognizes plan repository ${repoHeader}`, (t) => {
+    const fx = fixture(t);
+    fx.git("remote", "add", "origin", "https://github.com/swarm-ax/agent-orchestration.git");
+    writeFileSync(
+      join(fx.plans, "review.md"),
+      `## Current state\n- Repo: ${repoHeader}\n| ID | State | Branch |\n| --- | --- | --- |\n| item | pending | owned |\n`,
+    );
+    const output = JSON.parse(fx.orch()) as Snapshot;
+    assert.equal(output.complete, true);
+    assert.deepEqual(output.claims, [
+      { owner_ref: "item", state: "active", branch: "refs/heads/owned" },
+    ]);
+  });
+}
+
+void test("ownership refuses ambiguous headers and ignores malformed tables in explicit foreign plans", (t) => {
+  const fx = fixture(t);
+  fx.git("remote", "add", "origin", "https://github.com/swarm-ax/agent-orchestration.git");
+  const plan = join(fx.plans, "review.md");
+  const badTable = "| ID | State |\n| --- | --- |\n| partial |\n";
+  writeFileSync(plan, "## Current state\n- Repo: foreign/project\n" + badTable);
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).complete, true);
+  writeFileSync(
+    plan,
+    "## Current state\n- Repo: swarm-ax/agent-orchestration Issue: #1062\n" +
+      "| ID | State | Branch |\n| --- | --- | --- |\n| item | pending | owned |\n",
+  );
+  const failed = JSON.parse(fx.orch()) as Snapshot;
+  assert.deepEqual(failed.sources[0], { id: "plans", status: "failed" });
+  assert.equal(failed.complete, false);
+});
+
+void test("ownership applies configured plan states and ledger repo aliases", (t) => {
+  const fx = fixture(t);
+  writeFileSync(
+    fx.env.AGENT_ORCHESTRATION_ASSETS,
+    "preferences:\n  board:\n    state_prefixes:\n      done: [hecho]\n  ledger:\n    repo_aliases:\n      t3-alias-123: repo\n",
+  );
+  writeFileSync(
+    join(fx.plans, "review.md"),
+    "## Current state\n| ID | State |\n| --- | --- |\n| finished | hecho |\n",
+  );
+  writeFileSync(
+    fx.ledger,
+    JSON.stringify({
+      event: "dispatch-check",
+      repo: "t3-alias-123",
+      run_id: "alias",
+      path: fx.repo,
+    }) + "\n",
+  );
+  const output = JSON.parse(fx.orch()) as Snapshot;
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.claims, [{ owner_ref: "alias", state: "active", path: fx.repo }]);
+});
+
+void test("ownership keeps the export timestamp and tolerates deleted terminal worktrees", (t) => {
+  const fx = fixture(t);
+  const observed = new Date(Date.now() - 14 * 60_000).toISOString();
+  fx.exportSessions(
+    [
+      {
+        id: "closed",
+        state: "closed",
+        settled: true,
+        path: join(fx.root, "deleted"),
+        admin_dir: join(fx.root, "missing-admin"),
+      },
+    ],
+    { observed_at: observed },
+  );
+  const fresh = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
+  assert.equal(fresh.complete, true);
+  assert.deepEqual(fresh.claims, []);
+  assert.equal(fresh.observed_at, observed);
+  assert.equal(Date.parse(fresh.valid_until) - Date.parse(observed), 900_000);
+  const stale = "2020-01-01T00:00:00.000Z";
+  fx.exportSessions([], { observed_at: stale });
+  const expired = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
+  assert.equal(expired.complete, false);
+  assert.equal(expired.observed_at, stale);
+  assert.equal(Date.parse(expired.valid_until) - Date.parse(stale), 900_000);
+});
 
 const swarmready = process.env.SWARMREADY_0_13 ?? "swarmready";
 

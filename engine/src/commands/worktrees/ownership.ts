@@ -7,24 +7,14 @@ import { assetsPath } from "../../core/assets.ts";
 import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { ledgerClaims, planClaims } from "./ownership-local.ts";
-import { bytes, locators, object, text, type Claim } from "./ownership-source.ts";
+import { ledgerClaims, ownershipAssets, planClaims } from "./ownership-local.ts";
+import { bytes, locators, object, text, type Claim, type Row } from "./ownership-source.ts";
 
 const lifetime = 15 * 60_000;
 const usage = "Usage: orch worktrees ownership --repo-dir DIR [--sessions-file PATH] --json";
 const terminal = new Set(["completed", "closed", "cancelled", "failed", "rolled_back"]);
-function sessionClaims(path: string, repo: string, now: number): Claim[] {
-  const snapshot = object(
-    JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes(path))),
-  );
-  const observed = Date.parse(text(snapshot.observed_at) ? snapshot.observed_at : "");
-  if (
-    snapshot.repo !== repo ||
-    snapshot.complete !== true ||
-    !Array.isArray(snapshot.sessions) ||
-    !(observed <= now && now < observed + lifetime) ||
-    new Date(observed).toISOString() !== snapshot.observed_at
-  )
+function sessionClaims(snapshot: Row, repo: string): Claim[] {
+  if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
     throw new Error("incomplete sessions export");
   const ids = new Set<string>();
   return snapshot.sessions.flatMap((entry: unknown) => {
@@ -60,7 +50,8 @@ function repository(dir: string): string {
 function emit(dir: string, sessions: string | undefined): void {
   const repo = repository(dir);
   if (!text(repo)) throw new Error("invalid repository");
-  const observed = Date.now();
+  const now = Date.now();
+  let observed = now;
   const claims: Claim[] = [];
   const sources: { id: string; status: "ok" | "failed" }[] = [];
   const collect = (id: string, read: () => Claim[]) => {
@@ -71,10 +62,26 @@ function emit(dir: string, sessions: string | undefined): void {
       sources.push({ id, status: "failed" });
     }
   };
-  const home = dirname(resolve(assetsPath(process.env, homedir())));
-  collect("plans", () => planClaims(home, repo));
-  collect("ledger", () => ledgerClaims(home, repo));
-  if (sessions !== undefined) collect("sessions", () => sessionClaims(sessions, repo, observed));
+  const file = resolve(assetsPath(process.env, homedir()));
+  const config = ownershipAssets(file);
+  collect("plans", () => planClaims(file, repo, config));
+  collect("ledger", () => ledgerClaims(file, repo, config));
+  if (sessions !== undefined)
+    collect("sessions", () => {
+      const snapshot = object(
+        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes(sessions))),
+      );
+      const at = Date.parse(text(snapshot.observed_at) ? snapshot.observed_at : "");
+      if (
+        snapshot.repo !== repo ||
+        !(at <= now) ||
+        new Date(at).toISOString() !== snapshot.observed_at
+      )
+        throw new Error("invalid sessions observation");
+      observed = at;
+      if (now >= at + lifetime) throw new Error("stale sessions export");
+      return sessionClaims(snapshot, repo);
+    });
   process.stdout.write(
     JSON.stringify({
       repo,

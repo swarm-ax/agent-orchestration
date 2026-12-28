@@ -1,6 +1,6 @@
 {
   "path": "src/commands/worktrees/ownership.process.test.ts",
   "rule": "no-skipped-node-tests",
-  "line": 240,
+  "line": 336,
   "request": "#1062"
 }

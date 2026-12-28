@@ -1,15 +1,30 @@
 import { lstatSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
+import { loadAssets, type AssetsLoad } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { decode, parseTable } from "../../plan-catalog/boundary.ts";
+import {
+  currentHeading,
+  decode,
+  parseTable,
+  visiblePlanLines,
+} from "../../plan-catalog/boundary.ts";
 import { readReceipts } from "../../plan-catalog/receipts.ts";
-import { defaultStatePrefixes, stateKind } from "../../plan-catalog/states.ts";
+import { stateKind, type StatePrefixes } from "../../plan-catalog/states.ts";
+import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { ledgerLines } from "../ledger/reader.ts";
-import { bytes, locators, object, text, type Claim, type Row } from "./ownership-source.ts";
+import {
+  bytes,
+  locators,
+  object,
+  planPrefixes,
+  text,
+  type Claim,
+  type Row,
+} from "./ownership-source.ts";
 
 const repoHeader = pythonRegex(
-  String.raw`^\s*(?:[-*] )?(?:repo|repository|forge repo):\s*([^\r\n]+)$`,
+  String.raw`^[ \t]*(?:[-*] )?(?:repo|repository|forge repo):[ \t]*(.*)$`,
   "gimu",
 );
 const pullUrl = pythonRegex(
@@ -31,19 +46,44 @@ function activeClaims(rows: Row[], id: string, repo: string): Claim[] {
   if (located.length === 0) throw new Error("no verified ownership locator");
   return located.flatMap((row) => locators(row, id, "active", repo));
 }
-function planFile(path: string, repo: string): Claim[] {
+const repoToken = pythonRegex(
+  String.raw`^(?:(?:https?|ssh|git)://(?:[^/@\s]+@)?|[^@/\s]+@)?([a-z0-9._-]+(?:(?:/|:)[a-z0-9][a-z0-9._-]*)*)/?\Z`,
+  "i",
+);
+const headerSuffix = pythonRegex(String.raw`(?:[.;]|[ \t]+\((?:public|private)\))+\Z`, "i");
+function planRepoMatches(raw: string, repo: string): boolean {
+  const names = raw.split(",").map((value) => {
+    const token = value.trim().replace(headerSuffix, "").trim();
+    const unquoted = token.startsWith("`") && token.endsWith("`") ? token.slice(1, -1) : token;
+    const [, name] = repoToken.exec(unquoted) ?? [];
+    if (!text(name)) throw new Error("invalid plan repository");
+    return unquoted.includes("://") ? name : name.replace(":", "/");
+  });
+  return names.some((name) => !name.includes("/") || belongs(name, repo));
+}
+export function ownershipAssets(file: string): AssetsLoad {
+  return loadAssets(file, (path) =>
+    lstatSync(path, { throwIfNoEntry: false }) === undefined ? undefined : bytes(path),
+  );
+}
+function planFile(path: string, repo: string, prefixes: StatePrefixes): Claim[] {
   const input = bytes(path);
-  const table = parseTable(input);
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
+  const plan = new TextDecoder("utf-8", { fatal: true }).decode(input);
+  const visible = visiblePlanLines(plan);
+  const current = visible.some((line) => currentHeading.test(line));
+  if (current || receipt !== undefined) {
+    const items = visible.findIndex((line) => line.trimStart().startsWith("|"));
+    const header = (items < 0 ? visible : visible.slice(0, items)).join("\n");
+    const names = [...header.matchAll(repoHeader)];
+    if (names.length > 1) throw new Error("ambiguous plan repository");
+    if (names[0] !== undefined && !planRepoMatches(names[0][1] ?? "", repo)) return [];
+  }
+  const table = parseTable(input);
   if (table === undefined) {
-    if (receipt !== undefined || input.includes("## Current state"))
-      throw new Error("missing Items table");
+    if (receipt !== undefined || current) throw new Error("missing Items table");
     return [];
   }
-  const names = [...table.source.slice(0, table.start).matchAll(repoHeader)];
-  if (names.length > 1) throw new Error("ambiguous plan repository");
-  const named = names[0]?.[1]?.trim().replaceAll(pythonRegex(String.raw`^\x60|\x60$`, "g"), "");
-  if (named?.includes("/") === true && !named.startsWith("/") && !belongs(named, repo)) return [];
   if (receipt !== undefined && !receipt.isFile()) throw new Error("unreadable plan receipts");
   const receipts = [...readReceipts(path).values()].filter((row) => row.retired === undefined);
   for (const { item } of receipts)
@@ -52,7 +92,7 @@ function planFile(path: string, repo: string): Claim[] {
   return [...table.rows].flatMap(([id, cells]) => {
     const field = (key: string) => decode(cells[fields.indexOf(key)] ?? "");
     if (!text(field("state"))) throw new Error("missing item state");
-    if (stateKind(field("state"), defaultStatePrefixes) === "done") return [];
+    if (stateKind(field("state"), prefixes) === "done") return [];
     const [, forge, project, number] = pullUrl.exec(field("prIssue")) ?? [];
     const head_sha = field("head sha");
     const pr =
@@ -65,15 +105,16 @@ function planFile(path: string, repo: string): Claim[] {
     return activeClaims([...anchors, { ...row, pr }], id, repo);
   });
 }
-export function planClaims(home: string, repo: string): Claim[] {
-  const dir = join(home, "plans");
+export function planClaims(file: string, repo: string, config: AssetsLoad): Claim[] {
+  const prefixes = planPrefixes(config);
+  const dir = join(dirname(file), "plans");
   const names = new Set(readdirSync(dir).sort());
   for (const name of names)
     if (name.endsWith(receiptSuffix) && !names.has(name.slice(0, -receiptSuffix.length)))
       throw new Error("orphan plan receipt");
   return [...names]
     .filter((name) => name.endsWith(".md"))
-    .flatMap((name) => planFile(join(dir, name), repo));
+    .flatMap((name) => planFile(join(dir, name), repo, prefixes));
 }
 
 function ledgerLocator(row: Row, ref: Row, repo: string): Row {
@@ -90,8 +131,10 @@ function ledgerLocator(row: Row, ref: Row, repo: string): Row {
   };
 }
 const events = new Set(["select-receipt", "dispatch-check", "review-round", "complete"]);
-export function ledgerClaims(home: string, repo: string): Claim[] {
-  const file = join(home, "ledger.jsonl");
+export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): Claim[] {
+  if (!config.ok) throw new Error("unreadable assets");
+  const aliases = repoAliases(config.assets);
+  const file = join(dirname(assets), "ledger.jsonl");
   if (!lstatSync(file).isFile()) throw new Error("unreadable ledger");
   const attempts = new Map<string, Row[]>();
   for (const { text: line, pos } of ledgerLines(file, { stable: true })) {
@@ -102,7 +145,7 @@ export function ledgerClaims(home: string, repo: string): Claim[] {
     const ref = row.ref_identity === undefined ? {} : object(row.ref_identity);
     const { authority, repo_path } = ref;
     const named = text(authority) && text(repo_path) ? `${authority}/${repo_path}` : row.repo;
-    if (!belongs(named, repo)) continue;
+    if (!belongs(aliasRepo(named, aliases), repo)) continue;
     const id = text(row.run_id) ? row.run_id : undefined;
     if (row.event === "complete") {
       if (id !== undefined && text(named) && row.outcome === "ok") attempts.delete(id);

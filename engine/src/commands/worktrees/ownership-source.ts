@@ -1,8 +1,11 @@
 import { closeSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
+import { preference, type AssetsLoad } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { openSegment } from "../ledger/reader.ts";
+import { validPrefixes } from "../plans/state-prefixes.ts";
 
 export type Row = Record<string, unknown>;
 type PR = { forge: string; repo: string; id: string | number; head_sha: string };
@@ -46,11 +49,16 @@ function prClaim(value: unknown, repo: string): PR {
     throw new Error("invalid ownership PR");
   return { forge, repo, id, head_sha };
 }
-function canonicalPath(path: unknown): string {
+function canonicalPath(path: unknown, gone: boolean): string | undefined {
   if (!text(path) || !isAbsolute(path)) throw new Error("invalid ownership path");
-  const resolved = realpathSync(path);
-  if (text(resolved)) return resolved;
-  throw new Error("invalid canonical path");
+  try {
+    const resolved = realpathSync(path);
+    if (!text(resolved)) throw new Error("invalid canonical path");
+    return resolved;
+  } catch (error) {
+    if (gone && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 const branchRef = pythonRegex(
@@ -63,9 +71,14 @@ export function locators(
   repo: string,
 ): Claim[] {
   const claims: Claim[] = [];
-  if (row.path !== undefined) claims.push({ owner_ref, state, path: canonicalPath(row.path) });
-  if (row.admin_dir !== undefined)
-    claims.push({ owner_ref, state, admin_dir: canonicalPath(row.admin_dir) });
+  for (const key of ["path", "admin_dir"] as const) {
+    if (row[key] === undefined) continue;
+    const path = canonicalPath(row[key], state === "clear");
+    if (path !== undefined)
+      claims.push(
+        key === "path" ? { owner_ref, state, path } : { owner_ref, state, admin_dir: path },
+      );
+  }
   if (row.branch !== undefined) {
     if (!text(row.branch)) throw new Error("invalid ownership branch");
     const branch = row.branch.startsWith("refs/heads/") ? row.branch : "refs/heads/" + row.branch;
@@ -73,6 +86,15 @@ export function locators(
     claims.push({ owner_ref, state, branch });
   }
   if (row.pr !== undefined) claims.push({ owner_ref, state, pr: prClaim(row.pr, repo) });
-  if (claims.length === 0) throw new Error("no verified ownership locator");
+  if (state === "active" && claims.length === 0) throw new Error("no verified ownership locator");
   return claims;
+}
+
+export function planPrefixes(config: AssetsLoad): StatePrefixes {
+  if (!config.ok) throw new Error("unreadable assets");
+  const configured = preference(config.assets, "board.state_prefixes");
+  if (configured === undefined) return defaultStatePrefixes;
+  const prefixes = validPrefixes(configured);
+  if (prefixes === undefined) throw new Error("invalid plan state prefixes");
+  return prefixes;
 }

@@ -5,7 +5,7 @@ import type { Scalar } from "./crdt.ts";
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const cellEscape = pythonRegex(String.raw`\\([\\|])`);
 const legacyTitle = pythonRegex("^(?:what|change)$", "i");
-const currentHeading = pythonRegex(
+export const currentHeading = pythonRegex(
   String.raw`^ {0,3}##[ 	]+Current state(?:\s*\([^)]*\))?:?(?:[ 	]+#+)?[ 	]*$`,
   "i",
 );
@@ -64,6 +64,10 @@ function visibleLines(lines: Line[]): string[] {
     fence = marker[1] ?? "";
     return "";
   });
+}
+
+export function visiblePlanLines(source: string): string[] {
+  return visibleLines(linesOf(source));
 }
 
 export function cells(text: string): string[] {
