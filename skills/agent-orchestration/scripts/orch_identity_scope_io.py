@@ -368,6 +368,8 @@ def project_ledger_scope(
     plan_same_checkout: bool = True,
     plan_lineage=(),
     plan_binding=None,
+    plan_ref: str | None = None,
+    plan_binding_verified: bool | None = None,
     linked_issue_live_links: Sequence[str] | None = None,
     linked_issue_live_source: str | None = None,
     linked_issue_consumer: str = "evidence",
@@ -519,6 +521,14 @@ def project_ledger_scope(
         current_decisions=current_decisions or {},
     )
     snapshot = scope_mod.project_scope(modules, request, scope_entries, options)
+    plan = snapshot.plan_refsw.plan_scope if plan_ref and snapshot.plan_refsw else None
+    # plan_scope is unset when several plans match. A commit after the reviewed tip never transfers.
+    if (plan and plan_binding_verified is True
+            and (plan.local_id, plan.canonical_project) == (plan_ref, snapshot.resolved_project)
+            and (plan.base, plan.chain_tip) == (base, head)):
+        binding = modules.plan_edges.PlanChangeBinding(
+            plan.scope_digest, plan.canonical_project, base, head, target, plan_ref, verified_target_proof=True)
+        snapshot = scope_mod.project_scope(modules, request, scope_entries, replace(options, plan_binding=binding))
     boundary = scope_mod.ScopeBoundary(snapshot, modules)
     if legacy_scoped_hit is None:
         cap = core._sibling_module("orch_review_cap")

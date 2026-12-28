@@ -385,9 +385,11 @@ def _evaluate_scoped_edges(modules: ScopeModules, request: ScopeRequest, entries
         if plan_refsw.matched:
             scopes = (plan_refsw.plan_scope,) if plan_refsw.plan_scope is not None else modules.plan_edges.index_plan_scopes(c, plan_rows, lineage=options.plan_lineage, aliases=alias_map)
             keys = {(sc.canonical_project, sc.local_id, sc.base) for sc in scopes}
+            # Close and ask decisions are recorded without a base, so they apply to every range of the plan.
+            keys |= {(project, item, None) for project, item, _ in keys}
             for idx, e in enumerate(entries):
                 d = getattr(e.row, "derivation", None)
-                if d is not None and d.complete and isinstance(d.kind, c.Valid) and str(d.kind.value) == "local" and (modules.locality.canonical_project_label(str(d.project.value), alias_map), str(d.item.value), e.base) in keys:
+                if d is not None and d.complete and isinstance(d.kind, c.Valid) and str(d.kind.value) == "local" and (e.base or e.event == "review-cap") and (modules.locality.canonical_project_label(str(d.project.value), alias_map), str(d.item.value), e.base) in keys:
                     plan_indices.add(idx)
 
     linked_issue, issue_hits, issue_blockers = None, {}, set()

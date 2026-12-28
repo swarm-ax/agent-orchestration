@@ -217,6 +217,7 @@ def ensure_bundle(
             owner_consumer=ctx.get("owner_consumer"),
             linked_issue_live_links=ctx.get("linked_issue_live_links"),
             linked_issue_live_source=ctx.get("linked_issue_live_source"),
+            plan_ref=ctx.get("plan_ref"), plan_binding_verified=ctx.get("plan_binding_verified"),
             spend_limit=spend_limit, round_counting=round_counting,
             is_unnamed_manual_land_or_plan=is_unnamed_manual,
             require_implementation=ctx.get("require_implementation", True),
@@ -622,7 +623,8 @@ def observe_landing_preflight(core, a, repo_dir: str, item, current: Mapping, ba
             d1a=d1a if source in _LIVE_ADAPTER_SOURCES else None,
             linked_issue_live_links=linked if source in _LIVE_ADAPTER_SOURCES else None,
             linked_issue_live_source=source if source in _LIVE_ADAPTER_SOURCES else None,
-            owner_consumer="approval_ref",
+            owner_consumer="approval_ref", plan_ref=core._opt_str(a, "plan_ref"),
+            plan_binding_verified=d1a.valid and source in _LIVE_ADAPTER_SOURCES,
         )
         state.effects["d1a_valid"] = d1a.valid
         if not d1a.valid and source in _LIVE_ADAPTER_SOURCES:

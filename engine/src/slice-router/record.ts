@@ -54,22 +54,22 @@ cause change-approved check check-brief check-plan children claim clear-followup
 closed-issue codex-profile compare complete-event complexity consequences context context-model
 context-tokens context-window conversation-language coordination current cursor defer-rows
 deleted-path delta-from deps design-block diff-base digest dirty dispatch doc-review done dry-run due
-effective effort entry estimate event event-file event-id evidence exceptions exclude-provider executed-model
-exhausted-threshold expect expect-pr expected expected-hours expire fail-on-low failure-class
-failure-stage fallback fields file final-review finding-class findings fingerprint forge-adapter
-forge-repo forge-state fresh from from-report full gates group handback harness head help
-hide-amounts idempotency-key if-due implementer init input issue issue-body item json kind known
+effective effort entry estimate event event-file event-id evidence exceptions exclude-provider
+executed-model exhausted-threshold expect expect-pr expected expected-hours expire fail-on-low
+failure-class failure-stage fallback fields file final-review finding-class findings fingerprint
+forge-adapter forge-repo forge-state fresh from from-report full gates group handback harness head
+help hide-amounts idempotency-key if-due implementer init input issue issue-body item json kind known
 land landed landing-lane last ledger limit lockfile long-running low-threshold managed map-from
 max-files max-kb max-lines merge-from merge-method migrate mine model models multi-item needs
 needs-owner new new-path no-conversations no-needs-owner no-probe note now nudge observation-until
 observed on-recovery only operation out outcome override owner owner-approved owner-steers
-owner-thread pacing parent paths pay-per-use-approved phase phases plan plan-exception plans-dir
-pool-busy pool-cap pr-head prefer-family previous-discovery print-brief prompt provider provisional
-publish quality quality-events query queue-confirmation reason rebase-from receipt reconcile ref
-refresh refresh-from reject rekey release remote repair replace-thread repo repo-dir repo-name
-report requested resolves resource restore result resume resumed retire retry-removed reuse
-revert-sha review-required reviewer revision risk role rows rubric run-id run-resume schedule
-seconds select selection self service-tier session sessions severity signature since size skip
+owner-thread pacing parent paths pay-per-use-approved phase phases plan plan-exception plan-ref
+plans-dir pool-busy pool-cap pr-head prefer-family previous-discovery print-brief prompt provider
+provisional publish quality quality-events query queue-confirmation reason rebase-from receipt
+reconcile ref refresh refresh-from reject rekey release remote repair replace-thread repo repo-dir
+repo-name report requested resolves resource restore result resume resumed retire retry-removed reuse
+revert-sha review-required reviewer revision risk role rows rubric run-id run-resume schedule seconds
+select selection self service-tier session sessions severity signature since size skip
 skip-incomplete snapshot source spec stacked stale state state-db state-dir status stop surface
 surface-rule target target-repo task text-only thread thread-harness to token token-file ttl-seconds
 ui uncertainty unflagged unlinked upstream upstream-issue usage user-hold verification version

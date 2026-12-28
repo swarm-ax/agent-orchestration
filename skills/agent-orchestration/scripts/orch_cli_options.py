@@ -344,6 +344,7 @@ def _escalation_and_landing_options(core, n, p):
         source.add_argument("--adapter", metavar="EXECUTABLE", help="github (gh CLI), or a forge adapter executable (JSON over stdin)")
         source.add_argument("--forge-state", metavar="FILE", help="live forge range JSON from the repository integration")
         p.add_argument("--target", help="canonical forge item (HOST/REPO-PATH#ITEM)")
+        p.add_argument("--plan-ref", metavar="REF", help="local plan label whose reviewed range became --target (needs --adapter)")
         receipt = p.add_mutually_exclusive_group()
         receipt.add_argument("--write-receipt", metavar="FILE", help="write the approved landing decision as JSON")
         receipt.add_argument("--receipt", metavar="FILE", help="validate a previous decision before --operation")

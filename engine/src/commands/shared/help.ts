@@ -159,6 +159,7 @@ options:
   --adapter EXECUTABLE                  github (gh CLI), or a forge adapter executable (JSON over stdin)
   --forge-state FILE                    live forge range JSON from the repository integration
   --target TARGET                       canonical forge item (HOST/REPO-PATH#ITEM)
+  --plan-ref REF                        local plan label whose reviewed range became --target (needs --adapter)
   --write-receipt FILE                  write the approved landing decision as JSON
   --receipt FILE                        validate a previous decision before --operation
   --operation {queue,merge}             merge runs preflight and lands; --receipt uses a prior decision

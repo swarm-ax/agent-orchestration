@@ -250,8 +250,9 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
   }
 }
 
-/** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch (`--plan` defers silently). */
+/** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch (`--plan` and `--plan-ref` defer silently). */
 export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>): number {
+  if (ld.optStr(a, "plan_ref") !== undefined) throw new Defer("--plan-ref is not ported");
   const qc = ld.queueConfirmationStop(a);
   if (qc !== undefined) {
     if (qc.action !== null) p.out(`action: ${qc.action}`);

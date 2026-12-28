@@ -171,7 +171,20 @@ def decide_admission(core, *, repo, path, reader):
                 print(line)
             return hold.action_line.removeprefix("action: ")
     if snap.plan_refsw and snap.plan_refsw.hold_action:
-        return snap.plan_refsw.hold_action.removeprefix("action: ")
+        action = snap.plan_refsw.hold_action.removeprefix("action: ")
+        plan, request = snap.plan_refsw.plan_scope, snap.request
+        if landing and config.get("adapter") and request.target and plan and plan.canonical_project == snap.resolved_project:
+            retry = core._land_check_command(change.args, "--plan-ref", plan.local_id, omit=("plan_ref",))
+            if (plan.base, plan.chain_tip) != (request.supplied_base, request.supplied_head):
+                return f"{action}; then run {retry}"
+            # The cap command could pin another review of a range that is already reviewed.
+            change.args._landing_recovery = retry
+            return f"hold landing; local plan {shlex.quote(plan.local_id)} overlaps {shlex.quote(change.raw)}; run {retry}"
+        return action
+    label = core._opt_str(change.args, "plan_ref") if landing else None
+    if label is not None and not (snap.plan_refsw and snap.plan_refsw.binding_verified):
+        return (f"hold landing; --plan-ref {shlex.quote(label)} is not the one plan reviewed for this range; "
+                "find it with " + core._land_check_command(change.args, omit=("plan_ref",)))
     if any(it.outcome.value == "unresolved_label_conflict" for it in snap.unresolved_items):
         loc = core._sibling_module("orch_gate_identity_locality")
         spent = bundle.count_view.possible_spend >= bundle.count_view.spend_limit or "cap_decision" in bundle.count_view.controlling_reasons
