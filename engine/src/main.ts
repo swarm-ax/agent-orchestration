@@ -196,10 +196,7 @@ export async function main(
     const { rpcDispatch } = await import("./daemon-rpc.ts");
     return rpcDispatch(native);
   }
-  if (
-    process.argv[2] !== "hook" ||
-    isHookHelp(process.argv)
-  )
+  if (process.argv[2] !== "hook" || isHookHelp(process.argv))
     return runCommand(process.argv.slice(2), ported, native);
   return hook();
 }
