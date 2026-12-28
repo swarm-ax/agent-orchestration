@@ -1,5 +1,5 @@
 name: ao-land-queue
-run-name: ao-land-queue ${{ inputs.batch_id || github.event_name }}
+run-name: ao-land-queue ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
 # Shadow mode: candidates go to land/shadow-* only. Nothing here moves main or writes to a pull request.
 on:
   workflow_dispatch:
@@ -7,6 +7,7 @@ on:
       batch_id: { type: string, description: "Batch name (default: run id and attempt)" }
       pr_numbers: { type: string, description: "Open pull requests to try without a land label, such as 101,102" }
       bisect_depth: { type: string, default: "0", description: "Bisection depth of this batch, 0 to 4" }
+      base_sha: { type: string, description: "Refuse to plan unless main is still at this commit" }
   schedule: [{ cron: "*/5 * * * *" }]
 
 concurrency: { group: ao-land-queue-main, cancel-in-progress: false }
@@ -54,9 +55,10 @@ jobs:
           BATCH_ID: ${{ inputs.batch_id }}
           PR_NUMBERS: ${{ inputs.pr_numbers }}
           BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
+          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}
         run: >-
-          node engine/tooling/land-queue/coordinator.ts plan --mode shadow
-          --batch-id="$BATCH_ID" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
+          node engine/tooling/land-queue/coordinator.ts plan --mode shadow --batch-id="$BATCH_ID"
+          --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH" --expected-base-sha="$EXPECTED_BASE_SHA"
 
   validate:
     needs: [plan]

@@ -95,8 +95,15 @@ function fixture(t: TestContext) {
   };
   const deps: Deps = { repo, github, actions, now: () => clock };
   const refs = (pattern: string) => run(bare, "for-each-ref", "--format=%(refname)", pattern);
-  const plan = (runId: number, prNumbers: number[] = [], bisectDepth = 0) =>
-    planShadowCycle(deps, { runId, batchId: `s${runId}`, prNumbers, bisectDepth });
+  const plan = (
+    runId: number,
+    prNumbers: number[] = [],
+    bisectDepth = 0,
+    { runAttempt = 1, expectedBaseSha = "" } = {},
+  ) => {
+    const ids = { runId, runAttempt, batchId: `s${runId}` };
+    return planShadowCycle(deps, { ...ids, prNumbers, bisectDepth, expectedBaseSha });
+  };
   const finalize = (
     runId: number,
     results: Parameters<typeof finalizeShadowCycle>[1]["results"],
@@ -133,7 +140,14 @@ function fixture(t: TestContext) {
       assert.ok(wal !== null && wal.batchId !== null);
       writeWalCas(repo, "origin", { ...wal, ...change }, refSha);
     },
+    numbers: () => {
+      const { wal } = readWal(repo, "origin");
+      return wal?.pulls.map((pull) => pull.number);
+    },
     branches: () => refs("refs/heads/land"),
+    tipOf: (branch: string) => run(bare, "rev-parse", branch),
+    setBranch: (branch: string, sha: string) =>
+      run(bare, "update-ref", `refs/heads/${branch}`, sha),
     advance: (ms: number) => (clock += ms),
     fail: (...found: Job[]) => (jobs = found),
     rejectRerun: (error: Error) => (rerunError = error),
@@ -226,18 +240,23 @@ void test("a green batch reports PASS, then cleans the branch and the WAL", asyn
   assert.deepEqual(f.effects, []);
 });
 
-void test("a judged batch does not run again until a head changes or it is asked for", async (t) => {
+void test("a judged batch does not run again until a head or main changes or it is asked for", async (t) => {
   const f = fixture(t);
   f.open(1);
   await f.plan(10);
   await f.finalize(10, GREEN);
   const again = await f.plan(11);
   assert.equal(again.outputs["has_batch"], "false");
-  assert.match(again.lines.join(), /already judged/u);
+  assert.match(again.lines.join(), /nothing new to batch; 1 already judged/u);
   f.open(2);
   assert.equal((await f.plan(12)).outputs["has_batch"], "true");
+  assert.deepEqual(f.numbers(), [2]);
   await f.finalize(12, GREEN);
   assert.equal((await f.plan(13, [1])).outputs["has_batch"], "true");
+  await f.finalize(13, GREEN, { prNumbers: [1] });
+  f.moveMain();
+  await f.plan(14);
+  assert.deepEqual(f.numbers(), [1, 2]);
 });
 
 void test("a green batch is not certifiable when live admission or main changed", async (t) => {
@@ -251,14 +270,17 @@ void test("a green batch is not certifiable when live admission or main changed"
   f.pulls[0] = held;
   f.open(2);
   await f.plan(11);
+  assert.deepEqual(f.numbers(), [1, 2]);
   f.pulls.pop();
-  f.moveMain();
+  const newMain = f.moveMain();
   assert.deepEqual(await f.finalize(11, GREEN), [
     "GREEN but NOT certifiable",
-    "- #2: head moved or not open",
+    "- #2: closed, or head or base moved",
     "- main moved during validation",
   ]);
   assert.equal(f.branches(), "");
+  assert.equal((await f.plan(12)).outputs["base_sha"], newMain);
+  assert.deepEqual(f.numbers(), [1]);
 });
 
 void test("exit 137 is retried once by the next turn and then backs off", async (t) => {
@@ -313,18 +335,24 @@ void test("a defect records the bisection, keeps the ledger and blames one batch
   const text = (await f.finalize(10, RED, { bisectDepth: 1 })).join("\n");
   assert.match(text, /FAIL: functional-defect in batch s10 \(#1, #2, #3, #4\)/u);
   assert.ok(text.includes(`probe ${middle} with prefix #1, #2, then suffix #3, #4`), text);
-  assert.match(text, /-f pr_numbers=1,2 -f bisect_depth=2/u);
+  const oldBase = f.tipOf("main");
+  assert.ok(text.includes(`-f base_sha=${oldBase} -f pr_numbers=1,2 -f bisect_depth=2`), text);
   assert.match(text, /Job: https:\/\/github\.test\/job\/1/u);
   assert.doesNotMatch(text, /\/home\/runner/u);
   assert.equal(f.wal()?.batchId, null);
   assert.deepEqual(f.wal()?.requeueCounts, requeueCounts);
   assert.equal(f.branches(), "");
-  const probe = await f.plan(11, [1, 2], 2);
+  const probe = await f.plan(11, [1, 2], 2, { expectedBaseSha: oldBase });
   assert.equal(probe.outputs["candidate_sha"], middle);
   assert.deepEqual(f.active().requeueCounts, requeueCounts);
   assert.match((await f.finalize(11, RED, { bisectDepth: 4 })).join(), /depth-exceeded/u);
   await f.plan(12, [1], 3);
   assert.match((await f.finalize(12, RED, { bisectDepth: 3 })).join(), /eject-single #1/u);
+  f.moveMain();
+  const stale = await f.plan(13, [1, 2], 2, { expectedBaseSha: oldBase });
+  assert.deepEqual(stale.outputs, { has_batch: "false" });
+  assert.match(stale.lines.join(), /main advanced from/u);
+  assert.equal(f.branches(), "");
 });
 
 void test("recovers a crashed batch and never duplicates a running one", async (t) => {
@@ -360,7 +388,9 @@ void test("clears a batch that already reached main", async (t) => {
   f.open(1);
   await f.plan(10);
   f.pulls.pop();
-  f.store({ candidateSha: f.active().baseSha });
+  const { baseSha } = f.active();
+  f.setBranch("land/shadow-s10", baseSha);
+  f.store({ candidateSha: baseSha });
   f.runs.set(10, { status: "completed", run_attempt: 1 });
   assert.equal((await f.plan(11)).outputs["has_batch"], "false");
   assert.equal(f.wal()?.batchId, null);
@@ -384,6 +414,115 @@ void test("leaves live batches and stale finalizers alone", async (t) => {
   assert.match((await f.finalize(10, GREEN)).join(), /no longer active/u);
 });
 
+void test("never takes over or deletes a branch that the batch did not create", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  const foreign = f.tipOf("main");
+  f.setBranch("land/shadow-s10", foreign);
+  await assert.rejects(f.plan(10), /land\/shadow-s10/u);
+  const { candidate_sha: candidate = "" } = (await f.plan(11)).outputs;
+  assert.equal(f.tipOf("land/shadow-s10"), foreign);
+  await f.finalize(11, GREEN);
+  assert.equal(f.branches(), "refs/heads/land/shadow-s10");
+  f.setBranch("land/shadow-s12", candidate);
+  await assert.rejects(f.plan(12, [1]), /already exists/u);
+  assert.equal(f.tipOf("land/shadow-s12"), candidate);
+  await f.plan(13, [1]);
+  f.setBranch("land/shadow-s13", foreign);
+  await assert.rejects(f.finalize(13, GREEN), /stale info/u);
+  assert.equal(f.tipOf("land/shadow-s13"), foreign);
+  f.run(f.bare, "update-ref", "-d", "refs/heads/land/shadow-s13");
+  assert.match((await f.finalize(13, GREEN)).join(), /^PASS/u);
+  assert.equal(f.wal()?.batchId, null);
+});
+
+void test("removes its new branch when the WAL cannot be written", async (t) => {
+  const f = fixture(t);
+  f.open(1);
+  const hook = '#!/bin/sh\ncase "$1" in refs/ao-queue/*) exit 1 ;; esac\n';
+  writeFileSync(join(f.bare, "hooks/update"), hook, { mode: 0o755 });
+  await assert.rejects(f.plan(10), /hook declined/u);
+  assert.equal(f.branches(), "");
+});
+
+void test("does not certify a pull request whose base left the batch", async (t) => {
+  const f = fixture(t);
+  const first = f.open(1);
+  await f.plan(10);
+  f.open(2);
+  f.pulls[0] = { ...first, baseRef: "b2" };
+  const moved = ["GREEN but NOT certifiable", "- #1: closed, or head or base moved"];
+  assert.deepEqual(await f.finalize(10, GREEN), moved);
+  f.pulls.splice(0, 2, first);
+  const child = f.open(3, { baseRef: "b1" });
+  const childMoved = moved[1]?.replace("#1", "#3");
+  await f.plan(11);
+  assert.deepEqual(f.numbers(), [1, 3]);
+  f.pulls[1] = { ...child, baseRef: "main" };
+  assert.deepEqual(await f.finalize(11, GREEN), [moved[0], childMoved]);
+  f.pulls[1] = child;
+  await f.plan(12);
+  f.pulls[0] = { ...first, number: 4 };
+  assert.deepEqual(await f.finalize(12, GREEN), [...moved, childMoved]);
+});
+
+void test("judged pull requests free the batch cap but stay below new stacked ones", async (t) => {
+  const f = fixture(t);
+  const labels = ["land-urgent"];
+  for (const number of [1, 2, 3, 4]) f.open(number, { labels });
+  await f.plan(10);
+  assert.deepEqual(f.numbers(), [1, 2, 3]);
+  await f.finalize(10, GREEN);
+  assert.equal((await f.plan(11)).outputs["has_batch"], "true");
+  assert.deepEqual(f.numbers(), [4]);
+  await f.finalize(11, GREEN);
+  f.open(5, { labels, baseRef: "b1" });
+  await f.plan(12);
+  assert.deepEqual(f.numbers(), [1, 5]);
+});
+
+void test("pull requests that cannot merge do not hold the cap", async (t) => {
+  const f = fixture(t);
+  const labels = ["land-urgent"];
+  for (const number of [1, 2, 3]) f.open(number, { labels, file: "taken" });
+  f.open(4, { labels });
+  f.moveMain("taken");
+  const { lines } = await f.plan(10);
+  assert.deepEqual(f.numbers(), [4]);
+  for (const number of [1, 2, 3])
+    assert.ok(lines.includes(`- #${number} eject: conflicts-with-base ["taken"]`), lines.join());
+});
+
+void test("a stack deeper than the cap does not block the next pull request", async (t) => {
+  const f = fixture(t);
+  const labels = ["land-urgent"];
+  f.open(1, { labels });
+  for (const number of [2, 3, 4]) f.open(number, { labels, baseRef: `b${number - 1}` });
+  f.open(5, { labels });
+  await f.plan(10);
+  assert.deepEqual(f.numbers(), [1, 2, 3]);
+  await f.finalize(10, GREEN);
+  const { lines } = await f.plan(11);
+  assert.deepEqual(f.numbers(), [5]);
+  assert.match(lines.join(), /#4 defer: stack-over-batch-cap/u);
+});
+
+void test("a batch planned by a later run attempt still gets its one retry", async (t) => {
+  const f = fixture(t);
+  f.open(1, { labels: [] });
+  await f.plan(10, [1], 0, { runAttempt: 2 });
+  assert.equal(f.active().attempt, 2);
+  f.fail(OOM);
+  await f.finalize(10, RED, { prNumbers: [1] });
+  f.runs.set(10, { status: "completed", run_attempt: 2 });
+  await f.plan(11);
+  assert.deepEqual(f.effects, ["rerun 10"]);
+  f.runs.set(10, { status: "completed", run_attempt: 3 });
+  await f.plan(12);
+  assert.deepEqual(f.effects, ["rerun 10"]);
+  assert.equal(f.wal()?.batchId, null);
+});
+
 void test("the command writes the job outputs and never prints the token", (t) => {
   const f = fixture(t);
   const { number, title, body, headSha, headRef, baseRef } = f.open(1);
@@ -395,6 +534,7 @@ void test("the command writes the job outputs and never prints the token", (t) =
   const data = { repository: { pullRequests: { ...threads, nodes } } };
   const stub = `globalThis.fetch = async (url) => {
     if (String(url) !== "https://api.github.com/graphql") throw new Error("unexpected " + url);
+    if (process.env.LEAK) return new Response(process.env.LEAK, { status: 401 });
     return Response.json(${JSON.stringify({ data })});
   };`;
   const out = join(f.repo, "../out");
@@ -438,4 +578,13 @@ void test("the command writes the job outputs and never prints the token", (t) =
   assert.equal(readFileSync(summary, "utf8"), `${planned.slice(0, -1)}${judged.slice(0, -1)}`);
   assert.doesNotMatch(planned + judged, /app-secret|job-secret/u);
   assert.equal(f.wal()?.batchId, null);
+  const basic = Buffer.from("x-access-token:app-secret").toString("base64");
+  process.env["LEAK"] = `AUTHORIZATION: basic ${basic} job-secret`;
+  t.after(() => delete process.env["LEAK"]);
+  assert.throws(
+    () => command("plan"),
+    ({ stderr }: { stderr: string }) =>
+      /AUTHORIZATION: basic \*\*\* \*\*\*/u.test(stderr) &&
+      ![basic, "app-secret", "job-secret"].some((secret) => stderr.includes(secret)),
+  );
 });

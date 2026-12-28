@@ -36,10 +36,11 @@ class LandQueueWorkflow(unittest.TestCase):
         self.jobs = jobs(self.text)
 
     def test_triggers_run_name_and_concurrency(self):
-        self.assertIn("\nrun-name: ao-land-queue ${{ inputs.batch_id || github.event_name }}\n", self.text)
+        self.assertIn("\nrun-name: ao-land-queue ${{ inputs.batch_id || "
+                      "format('{0}-{1}', github.run_id, github.run_attempt) }}\n", self.text)
         triggers = self.text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
-        self.assertEqual(re.findall(r"(?m)^      (\w+):", triggers), ["batch_id", "pr_numbers", "bisect_depth"])
+        self.assertEqual(re.findall(r"(?m)^      (\w+):", triggers), ["batch_id", "pr_numbers", "bisect_depth", "base_sha"])
         self.assertIn('[{ cron: "*/5 * * * *" }]', triggers)
         self.assertIn("\nconcurrency: { group: ao-land-queue-main, cancel-in-progress: false }\n", self.text)
         self.assertNotIn("cancel-in-progress: true", self.text)
@@ -53,6 +54,10 @@ class LandQueueWorkflow(unittest.TestCase):
                       self.jobs["finalize"])
         for suite in SUITES:
             self.assertIn("${{ needs.%s.result }}" % suite, self.jobs["finalize"])
+
+    def test_a_bisection_probe_is_pinned_to_its_base(self):
+        self.assertIn("          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}\n", self.jobs["plan"])
+        self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', scripts(self.jobs["plan"])[0])
 
     def test_validation_jobs_get_no_environment_secret_or_token(self):
         self.assertIn("\npermissions: {}\n", self.text)

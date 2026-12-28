@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { classifyFailure } from "./classify.ts";
-import { createActions, observeJobs, parseCommand, type Job } from "./coordinator.ts";
+import { createActions, observeJobs, parseCommand, scrub, type Job } from "./coordinator.ts";
 
 const SHA = "c".repeat(40);
 const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
@@ -80,7 +80,7 @@ void test("reads runs, failed jobs and annotations with bounded retries", async 
   const actions = createActions("o/r", "secret-token", (url) => {
     urls.push(url.replace("https://api.github.com/repos/o/r/", ""));
     if (failures-- > 0) return Promise.resolve(new Response("", { status: 502 }));
-    if (url.endsWith("/annotations")) return Promise.resolve(Response.json([{ message: "note" }]));
+    if (url.includes("/annotations?")) return Promise.resolve(Response.json([{ message: "note" }]));
     if (url.includes("/jobs?"))
       return Promise.resolve(Response.json({ total_count: 2, jobs: raw }));
     if (url.endsWith("/404")) return Promise.resolve(new Response("", { status: 404 }));
@@ -91,9 +91,59 @@ void test("reads runs, failed jobs and annotations with bounded retries", async 
   assert.deepEqual([failed?.html_url, failed?.notes], ["u2", ["note"]]);
   assert.deepEqual(failed?.steps, [{ name: "Tests", conclusion: "failure" }]);
   const path = "actions/runs/7/jobs?filter=latest&per_page=100";
-  assert.deepEqual(urls, [path, path, "check-runs/2/annotations"]);
+  assert.deepEqual(urls, [path, path, "check-runs/2/annotations?per_page=100&page=1"]);
   assert.equal((await actions.run(7))?.run_attempt, 2);
   assert.equal(await actions.run(404), undefined);
+});
+
+type Annotations = (page: string | null) => Response;
+async function decideWith(annotations: Annotations, infraRetries = 0) {
+  const failed = job("typescript / ts-bridge");
+  const actions = createActions("o/r", "secret-token", (url) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.endsWith("/annotations"))
+      return Promise.resolve(annotations(searchParams.get("page")));
+    return Promise.resolve(Response.json({ total_count: 1, jobs: [{ ...failed, id: 2 }] }));
+  });
+  return decide(typescript, await actions.badJobs(7), infraRetries);
+}
+const link = {
+  link: '<https://api.github.com/repositories/1/check-runs/2/annotations?page=2>; rel="next"',
+};
+
+void test("reads every annotation page before it blames a pull request", async () => {
+  const notices = Array.from({ length: 30 }, () => ({ message: "notice" }));
+  const oom = [{ message: "Process completed with exit code 137." }];
+  const paged: Annotations = (page) =>
+    page === "2" ? Response.json(oom) : Response.json(notices, { headers: link });
+  assert.equal(await decideWith(paged), "retry-failed-jobs:environment");
+  assert.equal(await decideWith(() => Response.json(notices)), "bisect:functional-defect");
+});
+
+void test("missing, denied, broken or endless annotations never blame a pull request", async () => {
+  const cases: Annotations[] = [
+    () => new Response("", { status: 404 }),
+    () => new Response("", { status: 403 }),
+    () => new Response("{"),
+    () => Response.json([], { headers: link }),
+    (page) =>
+      page === "1" ? Response.json([], { headers: link }) : new Response("", { status: 404 }),
+  ];
+  for (const annotations of cases) {
+    assert.equal(await decideWith(annotations), "retry-failed-jobs:infrastructure");
+    assert.equal(await decideWith(annotations, 1), "backoff:infrastructure");
+  }
+  const timedOut = job("typescript / ts-bridge", { conclusion: "timed_out", notes: undefined });
+  assert.equal(decide(typescript, [timedOut], 1), "backoff:infrastructure");
+});
+
+void test("masks both tokens and the git authorization header", () => {
+  const env = { GH_TOKEN: "ghs_1_head.pay-load.sig", ACTIONS_TOKEN: "job-secret" };
+  const basic = Buffer.from(`x-access-token:${env.GH_TOKEN}`).toString("base64");
+  const text = `git failed: AUTHORIZATION: basic ${basic} ${basic} ${env.GH_TOKEN} job-secret`;
+  assert.equal(scrub(text, env), "git failed: AUTHORIZATION: basic *** *** *** ***");
+  assert.equal(scrub(`Authorization: Basic ${basic}`, {}), "Authorization: basic ***");
+  assert.equal(scrub("basic checks of #1 failed", {}), "basic checks of #1 failed");
 });
 
 void test("refuses an incomplete job list, a denied read and a dead network", async () => {
@@ -123,7 +173,14 @@ void test("parses the workflow command lines", () => {
   const empty = ["plan", "--mode", "shadow", "--batch-id=", "--pr-numbers=", "--bisect-depth=0"];
   assert.deepEqual(parseCommand(empty, 9, "2"), {
     command: "plan",
-    input: { runId: 9, batchId: "9-2", prNumbers: [], bisectDepth: 0 },
+    input: {
+      runId: 9,
+      runAttempt: 2,
+      batchId: "9-2",
+      prNumbers: [],
+      bisectDepth: 0,
+      expectedBaseSha: "",
+    },
   });
   const results = ["--validate=success", "--typescript=failure", "--native-engine=cancelled"];
   const args = ["--mode=shadow", "--batch-id=s1", "--pr-numbers=101, 102", "--bisect-depth=1"];
@@ -158,9 +215,11 @@ void test("rejects every mode but shadow and every unsafe input", () => {
     plan("--pr-numbers=0"),
     plan("--bisect-depth=5"),
     plan("--bisect-depth=-1"),
+    plan("--expected-base-sha=main"),
   ];
   for (const argv of bad) assert.throws(() => parseCommand(argv, 9, "1"), JSON.stringify(argv));
   assert.throws(() => parseCommand(plan(), Number.NaN, "1"), /GITHUB_RUN_ID/u);
+  assert.throws(() => parseCommand(plan(), 9, "0"), /GITHUB_RUN_ATTEMPT/u);
 });
 
 void test("the shadow coordinator names no operation that lands or writes to a pull request", () => {
