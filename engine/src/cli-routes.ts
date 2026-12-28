@@ -10,6 +10,10 @@ const routes: Record<string, (args: string[]) => Promise<number>> = {
 };
 
 export function runRoute(command: string | undefined, args: string[]): Promise<number> | undefined {
+  if (command === "worktrees" && args[0] === "ownership")
+    return import("./commands/worktrees/ownership.ts").then(({ runOwnership }) =>
+      runOwnership(args.slice(1)),
+    );
   return command !== undefined && Object.hasOwn(routes, command)
     ? routes[command]?.(args)
     : undefined;
