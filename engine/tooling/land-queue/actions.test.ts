@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createActions, observeJobs, scrub, type Job, type Results } from "./actions.ts";
+import { classifyFailure } from "./classify.ts";
+
+const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
+const BROKEN = { ...GREEN, typescript: "failure" } as const;
+const OOM = "Process completed with exit code 137.";
+const job = (name: string, over: Partial<Job> = {}): Job => ({
+  name,
+  html_url: "https://github.test/job",
+  conclusion: "failure",
+  steps: [{ name: "Run unit tests", conclusion: "failure" }],
+  notes: ["Process completed with exit code 1."],
+  annotationsUnavailable: false,
+  ...over,
+});
+const decide = (results: Results, jobs: Job[], infraRetries = 0) => {
+  const steps = observeJobs(results, jobs);
+  const decision = classifyFailure({ steps, batchSize: 2, infraRetries, nowMs: 0 });
+  return "failureClass" in decision
+    ? `${decision.action}:${decision.failureClass}`
+    : decision.action;
+};
+
+void test("passes green suites and treats skipped or unexplained ones as infrastructure", () => {
+  assert.equal(decide(GREEN, []), "pass");
+  for (const result of ["skipped", "cancelled", "failure"] as const)
+    assert.equal(decide({ ...GREEN, validate: result }, []), "retry-failed-jobs:infrastructure");
+  assert.deepEqual(observeJobs({ typescript: "failure" }, [job("validate / validate")]), [
+    { suite: "typescript", role: "suite", conclusion: "failure", infrastructure: true },
+  ]);
+});
+
+void test("bisects a real defect despite fail-fast cancelled siblings and the aggregate", () => {
+  const jobs = [
+    job("typescript / ts-process-queue (1/4)"),
+    job("typescript / ts-process-queue (2/4)", { conclusion: "cancelled", steps: [] }),
+    job("typescript / typescript", { annotationsUnavailable: true }),
+  ];
+  assert.equal(observeJobs({ typescript: "failure" }, jobs).length, 1);
+  assert.equal(decide(BROKEN, jobs), "bisect:functional-defect");
+  assert.equal(decide(BROKEN, [job("typescript / typescript")]), "bisect:functional-defect");
+  const native = job("native-engine / Native engine (ubuntu-22.04)");
+  const shard = job("native-engine / shard", { conclusion: "cancelled", steps: [] });
+  const [seen, ...rest] = observeJobs({ "native-engine": "failure" }, [native, shard]);
+  assert.deepEqual([seen?.conclusion, rest.length], ["cancelled", 0]);
+});
+
+void test("treats OOM, lost runners, cancellations and uploads as retryable", () => {
+  const cases: [Partial<Job>, string][] = [
+    [{ notes: [OOM] }, "environment"],
+    [{ notes: ["The hosted runner lost communication with the server."] }, "infrastructure"],
+    [{ notes: ["The runner has received a shutdown signal."] }, "infrastructure"],
+    [{ notes: ["The job was not acquired by Runner of type hosted"] }, "infrastructure"],
+    [{ notes: ["No space left on device"] }, "infrastructure"],
+    [{ steps: [] }, "infrastructure"],
+    [{ conclusion: "cancelled" }, "infrastructure"],
+    [{ steps: [{ name: "Upload validation marker", conclusion: "failure" }] }, "infrastructure"],
+    [{ annotationsUnavailable: true, notes: [] }, "infrastructure"],
+    [{ annotationsUnavailable: true, notes: [OOM] }, "infrastructure"],
+  ];
+  for (const [over, failureClass] of cases) {
+    const jobs = [job("typescript / ts-bridge", over), job("typescript / typescript")];
+    assert.equal(decide(BROKEN, jobs), `retry-failed-jobs:${failureClass}`);
+    assert.equal(decide(BROKEN, jobs, 1), `backoff:${failureClass}`);
+  }
+  const upload = job("typescript / ts-bridge", {
+    steps: [{ name: "Upload marker", conclusion: "failure" }],
+  });
+  assert.equal(observeJobs({ typescript: "failure" }, [upload])[0]?.role, "artifact-upload");
+});
+
+void test("blames a timeout by conclusion or annotation only with complete evidence", () => {
+  const notes = ["The job has exceeded the maximum execution time of 25m0s"];
+  for (const over of [
+    { conclusion: "timed_out", steps: [] },
+    { conclusion: "cancelled", steps: [], notes },
+  ]) {
+    const hung = job("validate / validate", over);
+    const results = { ...GREEN, validate: "cancelled" } as const;
+    assert.equal(decide(results, [hung]), "bisect:functional-defect");
+    const unknown = { ...hung, annotationsUnavailable: true };
+    assert.equal(decide(results, [unknown]), "retry-failed-jobs:infrastructure");
+  }
+});
+
+const raw = (id: number, name: string, conclusion: string | null) => ({
+  id,
+  name,
+  html_url: `u${id}`,
+  conclusion,
+  steps: [
+    { name: "Set up job", conclusion: "success" },
+    { name: "Tests", conclusion: "failure" },
+  ],
+});
+const jobList = (jobs: unknown[], total = jobs.length) =>
+  Response.json({ total_count: total, jobs });
+const next = (url: string, body: unknown[] = []) =>
+  Response.json(body, { headers: { link: `<${url}>; rel="next", <${url}>; rel="last"` } });
+const PAGE_2 = "https://api.github.com/repositories/1/check-runs/2/annotations?page=2";
+const notices = Array.from({ length: 30 }, () => ({ message: "notice" }));
+
+async function read(annotations: (url: string) => Response | Promise<Response>) {
+  const urls: string[] = [];
+  const actions = createActions("o/r", "secret-token", async (url) => {
+    urls.push(url);
+    if (url.includes("/annotations")) return annotations(url);
+    return jobList([raw(2, "typescript / ts-bridge", "failure")]);
+  });
+  const jobs = await actions.badJobs(7);
+  return { jobs, urls: urls.slice(1) };
+}
+
+void test("annotates only bad jobs and reads runs with authenticated requests", async () => {
+  const urls: string[] = [];
+  const all = ["success", "skipped", "neutral", null, "failure"].map((conclusion, id) =>
+    raw(id, `validate / ${id}`, conclusion),
+  );
+  const actions = createActions("o/r", "secret-token", (url, init) => {
+    urls.push(url.replace("https://api.github.com/repos/o/r/", ""));
+    assert.equal(new Headers(init.headers).get("authorization"), "Bearer secret-token");
+    assert.ok(init.signal);
+    if (url.includes("/annotations?")) return Promise.resolve(Response.json([{ message: "n" }]));
+    if (url.includes("/jobs?")) return Promise.resolve(jobList(all));
+    if (url.endsWith("/404")) return Promise.resolve(new Response("", { status: 404 }));
+    return Promise.resolve(Response.json({ status: "completed", run_attempt: 2 }));
+  });
+  assert.deepEqual(await actions.badJobs(7), [
+    {
+      name: "validate / 4",
+      html_url: "u4",
+      conclusion: "failure",
+      steps: [{ name: "Tests", conclusion: "failure" }],
+      notes: ["n"],
+      annotationsUnavailable: false,
+    },
+  ]);
+  assert.deepEqual(urls, [
+    "actions/runs/7/jobs?filter=latest&per_page=100",
+    "check-runs/4/annotations?per_page=100",
+  ]);
+  assert.equal((await actions.run(7))?.run_attempt, 2);
+  assert.equal(await actions.run(404), undefined);
+});
+
+void test("follows annotation links so exit 137 on page two is an OOM", async () => {
+  const { jobs, urls } = await read((url) =>
+    url === PAGE_2 ? Response.json([{ message: OOM }]) : next(PAGE_2, notices),
+  );
+  assert.equal(urls[1], PAGE_2);
+  assert.equal(jobs[0]?.notes.length, 31);
+  assert.equal(decide(BROKEN, jobs), "retry-failed-jobs:environment");
+  const single = await read(() => Response.json(notices));
+  assert.equal(decide(BROKEN, single.jobs), "bisect:functional-defect");
+});
+
+void test("accepts ten annotation pages and flags an eleventh as truncation", async () => {
+  let pages = 0;
+  const full = await read(() => (++pages < 10 ? next(PAGE_2) : Response.json([])));
+  assert.equal(full.jobs[0]?.annotationsUnavailable, false);
+  const endless = await read(() => next(PAGE_2));
+  assert.equal(endless.urls.length, 10);
+  assert.equal(endless.jobs[0]?.annotationsUnavailable, true);
+  assert.equal(decide(BROKEN, endless.jobs), "retry-failed-jobs:infrastructure");
+});
+
+void test("missing, denied or broken annotations never blame a pull request", async () => {
+  const cases: [(url: string) => Response | Promise<Response>, number][] = [
+    [() => new Response("", { status: 404 }), 1],
+    [() => new Response("", { status: 403 }), 1],
+    [() => new Response("", { status: 422 }), 1],
+    [() => new Response("", { status: 503 }), 4],
+    [() => Promise.reject(new Error("socket hang up")), 4],
+    [() => new Response("{"), 4],
+    [() => Response.json({ message: "not a list" }), 1],
+    [(url) => (url === PAGE_2 ? new Response("", { status: 404 }) : next(PAGE_2)), 2],
+    [() => Response.json([], { headers: { link: 'broken; rel="next"' } }), 1],
+  ];
+  for (const [annotations, requests] of cases) {
+    const { jobs, urls } = await read(annotations);
+    assert.equal(urls.length, requests);
+    assert.equal(jobs[0]?.annotationsUnavailable, true);
+    assert.equal(decide(BROKEN, jobs), "retry-failed-jobs:infrastructure");
+    assert.equal(decide(BROKEN, jobs, 1), "backoff:infrastructure");
+  }
+});
+
+void test("never sends the token to a next link outside the GitHub API", async () => {
+  for (const url of [
+    "https://evil.test/annotations?page=2",
+    "https://api.github.com.evil.test/annotations",
+    "https://api.github.com@evil.test/annotations",
+    "http://api.github.com/annotations",
+  ]) {
+    const { jobs, urls } = await read(() => next(url));
+    assert.equal(urls.length, 1, url);
+    assert.equal(jobs[0]?.annotationsUnavailable, true, url);
+  }
+});
+
+void test("retries transient failures and refuses unreadable job lists", async () => {
+  let calls = 0;
+  const flaky = createActions("o/r", "secret-token", () => {
+    calls += 1;
+    if (calls === 1) return Promise.reject(new Error("reset"));
+    if (calls < 4) return Promise.resolve(new Response("", { status: 502 }));
+    return Promise.resolve(Response.json({ status: "queued", run_attempt: 1 }));
+  });
+  assert.equal((await flaky.run(7))?.status, "queued");
+  assert.equal(calls, 4);
+  const answering = (response: () => Response) =>
+    createActions("o/r", "secret-token", () => {
+      calls += 1;
+      return Promise.resolve(response());
+    });
+  const partial = answering(() => jobList([], 101));
+  await assert.rejects(partial.badJobs(7), /incomplete job list/u);
+  const absent = answering(() => new Response("", { status: 404 }));
+  await assert.rejects(absent.badJobs(7), /incomplete job list/u);
+  calls = 0;
+  const denied = answering(() => new Response("secret-token", { status: 403 }));
+  await assert.rejects(denied.run(7), (error: Error) => {
+    assert.match(error.message, /failed \(403\)/u);
+    return !error.message.includes("secret-token");
+  });
+  assert.equal(calls, 1);
+  const dead = createActions("o/r", "secret-token", () => Promise.reject(new Error("hang up")));
+  await assert.rejects(dead.run(7), /failed \(network\)/u);
+});
+
+void test("masks passed secrets, authorization headers and token shapes", () => {
+  const basic = Buffer.from("x-access-token:job-secret").toString("base64");
+  const text = `git failed: AUTHORIZATION: basic ${basic} ${basic} job-secret`;
+  assert.equal(
+    scrub(text, ["job-secret", "", basic]),
+    "git failed: AUTHORIZATION: basic *** *** ***",
+  );
+  assert.equal(scrub(`Authorization: Basic ${basic}`), "Authorization: Basic ***");
+  assert.equal(scrub("authorization: basic eDp5"), "authorization: basic ***");
+  assert.equal(scrub(`sent basic ${basic}`), "sent basic ***");
+  assert.equal(scrub("Authorization: bearer abc.def"), "Authorization: bearer ***");
+  for (const token of ["ghs_1_head.pay-load.sig", "ghp_abc123", "gho_abc", "github_pat_11_ab"])
+    assert.equal(scrub(`token ${token}.`), "token ***.");
+  assert.equal(scrub("Bearer abc123"), "***");
+  const log = "basic checks of #1 failed: Process completed with exit code 137.";
+  assert.equal(scrub(log, [""]), log);
+});

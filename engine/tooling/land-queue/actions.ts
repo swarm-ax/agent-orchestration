@@ -1,0 +1,116 @@
+import { redact } from "./git-ops.ts";
+import type { StepObservation } from "./types.ts";
+
+const API = "https://api.github.com";
+const AGGREGATES = ["typescript / typescript", "native-engine / Native engine (ubuntu-22.04)"];
+const LOST = /lost communication|received a shutdown signal|not acquired by Runner|No space left/iu;
+const FINE = [null, "success", "skipped", "neutral"];
+
+export type Results = Record<string, "success" | "failure" | "cancelled" | "skipped">;
+type Outcome = { name: string; conclusion: string | null };
+type RawJob = Outcome & { id: number; html_url: string; steps: Outcome[] };
+export type Job = Omit<RawJob, "id"> & { notes: string[]; annotationsUnavailable: boolean };
+type Run = { status: string; run_attempt: number };
+export type Actions = {
+  run: (id: number) => Promise<Run | undefined>;
+  badJobs: (id: number) => Promise<Job[]>;
+};
+type Transport = (url: string, init: RequestInit) => Promise<Response>;
+
+export function createActions(slug: string, token: string, transport: Transport = fetch): Actions {
+  const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` };
+  async function get<T>(url: string, retries = 3): Promise<{ body: T; link: string } | undefined> {
+    let status: number | "network" = "network";
+    try {
+      const response = await transport(url, { headers, signal: AbortSignal.timeout(30_000) });
+      if (response.status === 404) return undefined;
+      if (response.ok) {
+        const link = response.headers.get("link") ?? "";
+        return { body: (await response.json()) as T, link };
+      }
+      status = response.status;
+    } catch {
+      status = "network";
+    }
+    if (retries > 0 && (status === "network" || status >= 500)) return get<T>(url, retries - 1);
+    throw new Error(`GitHub GET ${url} failed (${status})`);
+  }
+  const repo = `${API}/repos/${slug}`;
+  async function annotate(job: RawJob): Promise<Job> {
+    const steps = job.steps.filter(({ conclusion }) => conclusion === "failure");
+    const notes: string[] = [];
+    const done = (annotationsUnavailable: boolean) => {
+      const { name, conclusion, html_url } = job;
+      return { name, conclusion, html_url, steps, notes, annotationsUnavailable };
+    };
+    let url = `${repo}/check-runs/${job.id}/annotations?per_page=100`;
+    try {
+      for (let page = 1; page <= 10; page++) {
+        const found = await get<{ message: string }[]>(url);
+        if (found === undefined) break;
+        notes.push(...found.body.map(({ message }) => message));
+        if (!found.link.includes('rel="next"')) return done(false);
+        const next = /<([^<>]*)>[^,<]*rel="next"/u.exec(found.link)?.[1] ?? "";
+        if (!next.startsWith(`${API}/`)) break;
+        url = next;
+      }
+    } catch {
+      return done(true);
+    }
+    return done(true);
+  }
+  return {
+    run: async (id) => (await get<Run>(`${repo}/actions/runs/${id}`))?.body,
+    async badJobs(id) {
+      const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
+      const page = (await get<{ total_count: number; jobs: RawJob[] }>(url))?.body;
+      if (page === undefined || !(page.total_count <= page.jobs.length))
+        throw new Error(`incomplete job list for run ${id}`);
+      return Promise.all(
+        page.jobs.filter(({ conclusion }) => !FINE.includes(conclusion)).map(annotate),
+      );
+    },
+  };
+}
+
+function observeJob(suite: string, job: Job): StepObservation {
+  const noted = (pattern: RegExp) => job.notes.some((note) => pattern.test(note));
+  const unknown = job.annotationsUnavailable;
+  if (job.conclusion === "timed_out" || noted(/maximum execution time/u))
+    return { suite, role: "suite", conclusion: "timed_out", infrastructure: unknown };
+  if (job.conclusion !== "failure")
+    return { suite, role: "suite", conclusion: "cancelled", infrastructure: unknown };
+  const { steps } = job;
+  const upload = steps.length > 0 && steps.every(({ name }) => name.startsWith("Upload "));
+  return {
+    suite,
+    role: upload ? "artifact-upload" : "suite",
+    conclusion: "failure",
+    infrastructure: unknown || steps.length === 0 || noted(LOST),
+    oom: noted(/^Process completed with exit code 137\b/u),
+  };
+}
+
+export function observeJobs(results: Results, jobs: Job[]): StepObservation[] {
+  return Object.entries(results).flatMap(([suite, result]): StepObservation[] => {
+    if (result === "success" || result === "skipped")
+      return [{ suite, role: "suite", conclusion: result }];
+    const bad = jobs.filter((job) => job.name.startsWith(`${suite} / `));
+    const own = bad.filter((job) => !AGGREGATES.includes(job.name));
+    const seen = (own.length > 0 ? own : bad).map((job) => observeJob(suite, job));
+    const failed = seen.filter((step) => step.conclusion !== "cancelled");
+    if (failed.length > 0) return failed;
+    if (seen.length > 0) return seen;
+    return [{ suite, role: "suite", conclusion: result, infrastructure: true }];
+  });
+}
+
+export function scrub(text: string, secrets: readonly string[] = []): string {
+  const exact = secrets.filter((secret) => secret !== "").sort((a, b) => b.length - a.length);
+  const masked = exact
+    .reduce((rest, secret) => rest.replaceAll(secret, "***"), text)
+    .replaceAll(/\b(?:gh[pousr]|github_pat)_\w+(?:[.-]\w+)*/gu, "***")
+    .replaceAll(/(\bauthorization:\s*(?:basic|bearer)\s+)[^\s'"]+/giu, "$1***")
+    .replaceAll(/(\bbasic\s+)[A-Za-z0-9+/]{16,}={0,2}/giu, "$1***");
+  return redact(masked);
+}
