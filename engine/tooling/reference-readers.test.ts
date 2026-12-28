@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { globSync, readFileSync } from "node:fs";
+import { globSync } from "node:fs";
 import test from "node:test";
 
 import { referenceReaders } from "./reference-readers.ts";
+import { EXCLUSIVE_TESTS, NATIVE_TESTS, selectTestGroups } from "./run-tests.ts";
 
 const sources = new Map([
   ["a.test.ts", 'new URL("../skills/agent-orchestration/references/review.md", import.meta.url)'],
@@ -68,11 +69,26 @@ void test("the checkout's known readers of references and SKILL.md are selected"
 });
 
 void test("run-tests.ts offers the references group that CI runs", () => {
-  const runner = readFileSync(new URL("run-tests.ts", import.meta.url), "utf8");
-  assert.match(
-    runner,
-    /referenceReaders\(files\.filter\(\(file\) => !EXCLUSIVE_TESTS\.has\(file\)\)\)/u,
+  const byLabel = new Map(
+    selectTestGroups({ group: "references" }).map(([label, paths, limit]) => [
+      label,
+      { paths, limit },
+    ]),
   );
-  assert.match(runner, /\["references-exclusive", referenceReaders\(exclusiveTests\), 1\]/u);
-  assert.match(runner, /group === "references" && label === "references-exclusive"/u);
+  const references = byLabel.get("references");
+  const exclusive = byLabel.get("references-exclusive");
+  assert.ok(references !== undefined && references.paths.length > 0);
+  assert.ok(exclusive !== undefined && exclusive.limit === 1);
+  for (const file of references.paths) {
+    assert.equal(EXCLUSIVE_TESTS.has(file), false, `references must exclude ${file}`);
+    assert.equal(NATIVE_TESTS.has(file), false, `references must exclude ${file}`);
+  }
+  for (const file of exclusive.paths) {
+    assert.equal(
+      EXCLUSIVE_TESTS.has(file),
+      true,
+      `references-exclusive must be exclusive: ${file}`,
+    );
+    assert.equal(NATIVE_TESTS.has(file), false, `references-exclusive must exclude ${file}`);
+  }
 });

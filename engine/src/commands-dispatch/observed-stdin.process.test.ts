@@ -45,11 +45,14 @@ const feeds = {
   closed: '"$@" <&-',
   // The writer stays open, so reading to the end would outlast the timeout.
   open: '{ sleep 30 & echo $! >"$IN.pid"; wait; } | { "$@"; code=$?; kill "$(cat "$IN.pid")"; exit $code; }',
-  // Slower than the engine waits for the end, then an end. Releases once the Python handoff
-  // recorder starts (bounded by a fallback timeout) instead of sleeping a fixed 8s.
-  late: '{ head -c 20 "$IN"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; tail -c +21 "$IN"; sleep 0.05; } | "$@"',
-  // Everything at once, but the end only after the engine hands off to Python.
-  held: '{ cat "$IN"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; } | "$@"',
+  // Slower than the engine waits for the end, then an end. Writes the prefix before launching the
+  // command so the bytes are buffered before the wait timer starts, then releases the remainder
+  // once the Python handoff recorder starts (bounded by a fallback timeout).
+  late: '{ head -c 20 "$IN"; : >"$PREFIX_READY"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; tail -c +21 "$IN"; sleep 0.05; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 200 ]; do sleep 0.02; i=$((i+1)); done; "$@"; }',
+  // Everything at once, but the end only after the engine hands off to Python. Buffers an initial
+  // prefix (<=4 KiB, well below the pipe capacity) before launching the command without blocking on
+  // multi-megabyte inputs.
+  held: '{ head -c 4096 "$IN"; : >"$PREFIX_READY"; tail -c +4097 "$IN"; i=0; while [ ! -f "$HANDED_OFF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done; } | { i=0; while [ ! -f "$PREFIX_READY" ] && [ "$i" -lt 200 ]; do sleep 0.02; i=$((i+1)); done; "$@"; }',
   socket: `"${python}" -c 'import os, socket, subprocess, sys
 ours, theirs = socket.socketpair()
 child = subprocess.Popen(sys.argv[1:], stdin=theirs)
@@ -331,6 +334,7 @@ for (const spec of cases)
       const input = join(base, "input");
       const kept = join(base, "kept");
       const handedOff = join(base, "handed-off");
+      const prefixReady = join(base, "prefix-ready");
       writeFileSync(input, spec.input);
       const unread = ["null", "closed", "tty", "open"].includes(spec.feed ?? "pipe");
       const shortWait = spec.feed === "open" || spec.feed === "late" || spec.feed === "held";
@@ -338,6 +342,7 @@ for (const spec of cases)
         AO_ENGINE: "ts",
         ...(shortWait ? { AO_STDIN_WAIT_MS: "150" } : {}),
         HANDED_OFF: handedOff,
+        PREFIX_READY: prefixReady,
         KEPT: kept,
         REPLAY: unread ? "0" : "1",
         PATH: `${recorder(base)}:${process.env.PATH ?? ""}`,

@@ -26,15 +26,36 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 type Verdict = "pass" | "xfail" | "xpass" | "fail";
 type Sb = ReturnType<typeof setupSandbox>;
 
-function resolveTimeoutMs(raw = process.env.AO_SMOKE_TIMEOUT_MS): number {
-  if (raw === undefined || raw === "") return DEFAULT_TIMEOUT_MS;
-  const ms = /^[1-9]\d*$/u.test(raw) ? Number(raw) : Number.NaN;
-  if (!Number.isSafeInteger(ms) || ms < 1) {
-    throw new Error(
-      `Invalid AO_SMOKE_TIMEOUT_MS: expected positive integer, got ${JSON.stringify(raw)}`,
-    );
+const VALID_TIMEOUT_TARGETS = new Set([
+  "self-check",
+  ...COMMANDS.flatMap((entry) => [`row:${entry.command}`, `hybrid:${entry.command}`]),
+]);
+type TimeoutConfig = { ms: number; target: string | undefined };
+
+function resolveTimeouts(
+  rawMs = process.env.AO_SMOKE_TIMEOUT_MS,
+  rawTarget = process.env.AO_SMOKE_TIMEOUT_TARGET,
+): TimeoutConfig {
+  let ms = DEFAULT_TIMEOUT_MS;
+  if (rawMs !== undefined) {
+    const parsed = /^[1-9]\d*$/u.test(rawMs) ? Number(rawMs) : Number.NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      throw new Error(
+        `Invalid AO_SMOKE_TIMEOUT_MS: expected positive integer, got ${JSON.stringify(rawMs)}`,
+      );
+    }
+    ms = parsed;
   }
-  return ms;
+  if (rawTarget !== undefined && !VALID_TIMEOUT_TARGETS.has(rawTarget)) {
+    throw new Error(`Invalid AO_SMOKE_TIMEOUT_TARGET: ${JSON.stringify(rawTarget)}`);
+  }
+  return { ms, target: rawTarget };
+}
+
+function timeoutFor(timeouts: TimeoutConfig, scope: string): number {
+  return timeouts.target === undefined || timeouts.target === scope
+    ? timeouts.ms
+    : DEFAULT_TIMEOUT_MS;
 }
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
@@ -192,14 +213,14 @@ function report(
   return "xfail";
 }
 
-function runRow(sb: Sb, entry: CommandCase, ledger: string, timeoutMs: number): Verdict {
+function runRow(sb: Sb, entry: CommandCase, ledger: string, timeouts: TimeoutConfig): Verdict {
   const before = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const args = [entry.command, ...entry.args.map((a) => a.replaceAll("{ledger}", ledger))];
   const run = spawnSync("sh", [sb.staged, ...args], {
     cwd: sb.workDir,
     env: { ...sb.baseEnv, ...entry.env },
     encoding: "utf8",
-    timeout: timeoutMs,
+    timeout: timeoutFor(timeouts, `row:${entry.command}`),
     killSignal: "SIGKILL",
   });
   const c = `${run.stdout}${run.stderr}`;
@@ -211,7 +232,7 @@ function runRow(sb: Sb, entry: CommandCase, ledger: string, timeoutMs: number): 
       : run.status === xf.exit &&
           run.stdout === xf.stdout &&
           isDispatchEnoent(run.stderr, sb.skillDir)
-        ? verifyHybrid(sb, entry, args, timeoutMs)
+        ? verifyHybrid(sb, entry, args, timeoutFor(timeouts, `hybrid:${entry.command}`))
         : "xfail signature mismatch";
   const after = snapshotAll(sb.roots, sb.realHome, sb.skip);
   const leaks = diffMaps(before.map, after.map);
@@ -232,14 +253,14 @@ function main(): number {
     console.log(USAGE);
     return 0;
   }
-  const timeoutMs = resolveTimeoutMs();
+  const timeouts = resolveTimeouts();
   const checkRoot = process.env.AO_SMOKE_SELF_CHECK_ROOT ?? "/";
   const checkPath = process.env.AO_SMOKE_SELF_CHECK_PATH ?? process.env.PATH ?? "/usr/bin:/bin";
   const found = selfCheck(
     checkRoot,
     checkPath,
     process.env.AO_SMOKE_SELF_CHECK_SH ?? "/bin/sh",
-    timeoutMs,
+    timeoutFor(timeouts, "self-check"),
   );
   if (found.length > 0) {
     console.error(`FAIL self-check: python interpreter present: ${found.join(", ")}`);
@@ -258,7 +279,7 @@ function main(): number {
     }
     const ledger = join(sb.homeDir, "ledger.jsonl");
     const counts: Record<Verdict, number> = { pass: 0, xfail: 0, xpass: 0, fail: 0 };
-    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger, timeoutMs)] += 1;
+    for (const entry of COMMANDS) counts[runRow(sb, entry, ledger, timeouts)] += 1;
     console.log(
       `Summary: ${counts.pass} pass, ${counts.xfail} xfail, ${counts.xpass} xpass, ${counts.fail} fail`,
     );
