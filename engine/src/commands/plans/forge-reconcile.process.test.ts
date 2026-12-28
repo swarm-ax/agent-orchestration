@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
 import test from "node:test";
 
 import type { Exec } from "../../core/git-exec.ts";
@@ -96,7 +97,7 @@ void test("reconcile rewrites a known repo under the cache lock", (t) => {
 });
 
 void test("reconcile rejects an entry date before the forge and the lock", (t) => {
-  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28"}}}';
+  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28T13+00:00"}}}';
   const { ctx, path, read } = sandbox(t, none, cache);
   assert.throws(
     () => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]),
@@ -104,4 +105,20 @@ void test("reconcile rejects an entry date before the forge and the lock", (t) =
   );
   assert.equal(read(), cache);
   assert.equal(existsSync(path + ".lock.sqlite"), false);
+});
+
+void test("reconcile reports each repository it could not write", (t) => {
+  const exec: Exec = () => reply({ data: { repository: { issues: page([]) } } });
+  const { ctx, path } = sandbox(t, exec, '{"o/r": {}}');
+  reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]);
+  if (process.getuid?.() === 0) return;
+  chmodSync(dirname(path), 0o500);
+  try {
+    assert.deepEqual(
+      [...reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r", "o/other"])],
+      ["forge reconciliation incomplete for o/r"],
+    );
+  } finally {
+    chmodSync(dirname(path), 0o700);
+  }
 });

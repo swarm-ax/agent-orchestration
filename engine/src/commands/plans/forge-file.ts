@@ -1,6 +1,5 @@
-// Where `.forge-states.json` lives, how it is read and how it is replaced under its SQLite
-// lock. Python writers still take `flock` on `<cache>.lock`, so every writer of this file has to
-// move to the engine in one release.
+// Where `.forge-states.json` lives, how it is read and how it is replaced under the SQLite
+// lock that Python's writers take too.
 import { readFileSync, statSync } from "node:fs";
 
 import { strictUtf8 } from "../../backlog/source-json.ts";
@@ -10,7 +9,7 @@ import { pyDumps } from "../landing/forge/executable.ts";
 import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
-import { deferNow } from "../shared/result.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 import { forgeCachePath, isAbsent } from "../shared/sandbox.ts";
 import { EMPTY, type ForgeContext } from "./forge-gh.ts";
 
@@ -42,17 +41,35 @@ export function readCache(path: string): PyObject {
   return isDict(cache) ? cache : deferNow("forge cache is not a JSON object");
 }
 
-/** Change and replace the cache under its SQLite lock; `change` returns nothing to skip. `read`
- * runs before the lock too, so a cache it rejects leaves no lock file behind. */
+/** `_read_forge_cache` under the lock, which never defers: what Python reads as `{}` is empty.
+ * `undefined` means a file only Python reads faithfully, so it is left alone. */
+function latestCache(path: string): PyObject | undefined {
+  try {
+    if (!statSync(path).isFile()) return undefined;
+    const cache = pyJsonLoads(strictUtf8(readFileSync(path)), false, true);
+    return isDict(cache) ? cache : EMPTY;
+  } catch (error) {
+    if (error instanceof Deferral) return undefined;
+    // Python's `OSError` and `ValueError` (bad JSON or UTF-8).
+    if (error instanceof JsonDecodeError || (error instanceof Error && "code" in error))
+      return EMPTY;
+    throw error;
+  }
+}
+
+/** Change and replace the cache under its SQLite lock; `change` returns nothing to skip and must
+ * not defer. `check` holds every cache defer and runs before the lock, so a cache it rejects
+ * leaves no lock file behind. False means the cache could not be replaced. */
 export function updateCache(
   path: string,
-  read: () => PyObject,
+  check: () => unknown,
   change: (latest: PyObject) => PyObject | undefined,
-): void {
-  read();
-  holdingLockDb(`${path}.lock.sqlite`, () => {
-    const next = change(read());
-    if (next !== undefined && !writeAtomic(path, `${pyDumps(next)}\n`))
-      deferNow("forge cache is not writable");
+): boolean {
+  check();
+  return holdingLockDb(`${path}.lock.sqlite`, () => {
+    const latest = latestCache(path);
+    if (latest === undefined) return false;
+    const next = change(latest);
+    return next === undefined || writeAtomic(path, `${pyDumps(next)}\n`);
   });
 }
