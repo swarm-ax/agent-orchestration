@@ -11,7 +11,7 @@ import {
 } from "../../plan-catalog/boundary.ts";
 import { readReceipts } from "../../plan-catalog/receipts.ts";
 import { stateKind, type StatePrefixes } from "../../plan-catalog/states.ts";
-import { aliasRepo, repoAliases } from "../landing/identity.ts";
+import { aliasRepo, repoAliases, type Aliases } from "../landing/identity.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import {
   bytes,
@@ -39,6 +39,16 @@ function belongs(value: unknown, repo: string): boolean {
   const parts = repo.toLowerCase().split("/");
   return [repo.toLowerCase(), parts.slice(1).join("/"), parts.at(-1)].includes(name);
 }
+function repoMatcher(repo: string, aliases: Aliases): (named: unknown) => boolean {
+  const target = aliasRepo(repo, aliases) ?? repo;
+  return (named) => {
+    if (!text(named) || belongs(named, repo)) return true;
+    const resolved = aliasRepo(named, aliases);
+    return (
+      belongs(resolved, repo) || resolved === target || (target !== repo && belongs(target, named))
+    );
+  };
+}
 function activeClaims(rows: Row[], id: string, repo: string): Claim[] {
   const located = rows.filter(({ path, admin_dir, branch, pr }) =>
     [path, admin_dir, branch, pr].some((value) => value !== undefined),
@@ -51,7 +61,7 @@ const repoToken = pythonRegex(
   "i",
 );
 const headerSuffix = pythonRegex(String.raw`(?:[.;]|[ \t]+\((?:public|private)\))+\Z`, "i");
-function planRepoMatches(raw: string, repo: string): boolean {
+function planRepoMatches(raw: string, matches: (named: string) => boolean): boolean {
   const names = raw.split(",").map((value) => {
     const token = value.trim().replace(headerSuffix, "").trim();
     const unquoted = token.startsWith("`") && token.endsWith("`") ? token.slice(1, -1) : token;
@@ -59,14 +69,19 @@ function planRepoMatches(raw: string, repo: string): boolean {
     if (!text(name)) throw new Error("invalid plan repository");
     return unquoted.includes("://") ? name : name.replace(":", "/");
   });
-  return names.some((name) => !name.includes("/") || belongs(name, repo));
+  return names.some((name) => !name.includes("/") || matches(name));
 }
 export function ownershipAssets(file: string): AssetsLoad {
   return loadAssets(file, (path) =>
     lstatSync(path, { throwIfNoEntry: false }) === undefined ? undefined : bytes(path),
   );
 }
-function planFile(path: string, repo: string, prefixes: StatePrefixes): Claim[] {
+function planFile(
+  path: string,
+  repo: string,
+  prefixes: StatePrefixes,
+  matches: (named: string) => boolean,
+): Claim[] {
   const input = bytes(path);
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
   const plan = new TextDecoder("utf-8", { fatal: true }).decode(input);
@@ -77,7 +92,7 @@ function planFile(path: string, repo: string, prefixes: StatePrefixes): Claim[] 
     const header = (items < 0 ? visible : visible.slice(0, items)).join("\n");
     const names = [...header.matchAll(repoHeader)];
     if (names.length > 1) throw new Error("ambiguous plan repository");
-    if (names[0] !== undefined && !planRepoMatches(names[0][1] ?? "", repo)) return [];
+    if (names[0] !== undefined && !planRepoMatches(names[0][1] ?? "", matches)) return [];
   }
   const table = parseTable(input);
   if (table === undefined) {
@@ -97,7 +112,7 @@ function planFile(path: string, repo: string, prefixes: StatePrefixes): Claim[] 
     const head_sha = field("head sha");
     const pr =
       forge !== undefined && text(head_sha) ? { forge, repo, id: number, head_sha } : undefined;
-    if (pr !== undefined && !belongs(`${pr.forge}/${project ?? ""}`, repo))
+    if (pr !== undefined && !matches(`${pr.forge}/${project ?? ""}`))
       throw new Error("ambiguous plan PR");
     const anchors = receipts.filter((row) => row.item === id);
     const row: Row = {};
@@ -107,6 +122,8 @@ function planFile(path: string, repo: string, prefixes: StatePrefixes): Claim[] 
 }
 export function planClaims(file: string, repo: string, config: AssetsLoad): Claim[] {
   const prefixes = planPrefixes(config);
+  if (!config.ok) throw new Error("unreadable assets");
+  const matches = repoMatcher(repo, repoAliases(config.assets));
   const dir = join(dirname(file), "plans");
   const names = new Set(readdirSync(dir).sort());
   for (const name of names)
@@ -114,7 +131,7 @@ export function planClaims(file: string, repo: string, config: AssetsLoad): Clai
       throw new Error("orphan plan receipt");
   return [...names]
     .filter((name) => name.endsWith(".md"))
-    .flatMap((name) => planFile(join(dir, name), repo, prefixes));
+    .flatMap((name) => planFile(join(dir, name), repo, prefixes, matches));
 }
 
 function ledgerLocator(row: Row, ref: Row, repo: string): Row {
@@ -133,7 +150,7 @@ function ledgerLocator(row: Row, ref: Row, repo: string): Row {
 const events = new Set(["select-receipt", "dispatch-check", "review-round", "complete"]);
 export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): Claim[] {
   if (!config.ok) throw new Error("unreadable assets");
-  const aliases = repoAliases(config.assets);
+  const matches = repoMatcher(repo, repoAliases(config.assets));
   const file = join(dirname(assets), "ledger.jsonl");
   if (!lstatSync(file).isFile()) throw new Error("unreadable ledger");
   const attempts = new Map<string, Row[]>();
@@ -145,7 +162,7 @@ export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): 
     const ref = row.ref_identity === undefined ? {} : object(row.ref_identity);
     const { authority, repo_path } = ref;
     const named = text(authority) && text(repo_path) ? `${authority}/${repo_path}` : row.repo;
-    if (!belongs(aliasRepo(named, aliases), repo)) continue;
+    if (!matches(named)) continue;
     const id = text(row.run_id) ? row.run_id : undefined;
     if (row.event === "complete") {
       if (id !== undefined && text(named) && row.outcome === "ok") attempts.delete(id);

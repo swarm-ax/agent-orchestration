@@ -416,3 +416,43 @@ void test("SwarmReady 0.13.0 preview accepts fresh ownership and rejects incompl
   );
   assert.ok(existsSync(owned) && existsSync(clear));
 });
+
+void test("ownership retains ledger claims when origin still uses the aliased name", (t) => {
+  const fx = fixture(t);
+  fx.git("remote", "add", "origin", "https://github.com/swarm-ax/swarmlint.git");
+  writeFileSync(
+    fx.env.AGENT_ORCHESTRATION_ASSETS,
+    "preferences:\n  ledger:\n    repo_aliases:\n      swarmlint: swarmready\n",
+  );
+  writeFileSync(
+    fx.ledger,
+    JSON.stringify({
+      event: "dispatch-check",
+      repo: "swarmlint",
+      run_id: "legacy",
+      path: fx.repo,
+    }) + "\n",
+  );
+  const output = JSON.parse(fx.orch()) as Snapshot;
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.claims, [{ owner_ref: "legacy", state: "active", path: fx.repo }]);
+});
+
+void test("ownership retains qualified plan claims under the old repository name", (t) => {
+  const fx = fixture(t);
+  fx.git("remote", "add", "origin", "https://github.com/swarm-ax/swarmready.git");
+  writeFileSync(
+    fx.env.AGENT_ORCHESTRATION_ASSETS,
+    "preferences:\n  ledger:\n    repo_aliases:\n      swarmlint: swarmready\n",
+  );
+  writeFileSync(
+    join(fx.plans, "old.md"),
+    "## Current state\n- Repo: swarm-ax/swarmlint\n" +
+      "| ID | State | Branch |\n| --- | --- | --- |\n| old | pending | owned |\n",
+  );
+  const output = JSON.parse(fx.orch()) as Snapshot;
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.claims, [
+    { owner_ref: "old", state: "active", branch: "refs/heads/owned" },
+  ]);
+});
