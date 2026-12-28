@@ -387,9 +387,10 @@ def _land_check_command(a, *args, omit=()):
     options = (
         "ref", "risk", "repo", "repo_name", "base", "head", "available", "ledger", "assets", "catalog",
         "now", "adapter", "forge_state", "target", "write_receipt", "merge_method", "attestation",
-        "operation", "receipt",
+        "operation", "receipt", "plan_ref",
     )
-    return _orch_command(a, "land-check", *args, preserve=tuple(name for name in options if name not in omit))
+    return _orch_command(a, "land-check", *args, preserve=tuple(
+        name for name in options if name not in omit and (name != "plan_ref" or "adapter" not in omit)))
 
 
 def _parse_pme(val, allow_slash=False, allow_unknown=False):

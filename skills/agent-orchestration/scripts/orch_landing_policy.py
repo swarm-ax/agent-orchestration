@@ -62,6 +62,12 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
     gate = (gate_factory or core._Gate)(a, gate_id, core._opt_str(a, "target") or a.ref, root=repo_dir)
     if core._opt_str(a, "entry") is not None and not clearing:
         return gate.hold("followup-arguments", "hold landing; use --entry with --clear-followup")
+    plan_ref = core._opt_str(a, "plan_ref")
+    if plan_ref is not None and (
+            not a.adapter or a.forge_state or core._refs._claim(core, plan_ref)
+            or not core._sibling_module("orch_gate_identity_preflight").normalize_canonical_target(a.target)
+            or not core._sibling_module("orch_gate_identity_plan_edges")._plan_safe_str(plan_ref)):
+        return gate.hold("preflight", "hold landing; pass a local plan label with --plan-ref, --adapter and --target HOST/REPO#NUMBER")
     if core._landing_preflight._one_call(a):
         digest = core._landing_fingerprint(a.target)
         a._admission_path = os.path.realpath(gate.path) + f".landing-{digest}.json"

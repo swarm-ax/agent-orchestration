@@ -52,7 +52,7 @@ const SPECS: Readonly<Record<string, Spec>> = {
     "role ref current cause available",
   ),
   "land-check": spec(
-    `!plan !wait-checks !status repo-name ref available repo repo-dir base head attestation adapter forge-state target write-receipt receipt ledger clear-followup entry ?retry-removed risk=${RISKS} operation=queue|merge queue-confirmation=pending|not-admitted merge-method=squash|merge|rebase`,
+    `!plan !wait-checks !status repo-name ref available repo repo-dir base head attestation adapter forge-state target plan-ref write-receipt receipt ledger clear-followup entry ?retry-removed risk=${RISKS} operation=queue|merge queue-confirmation=pending|not-admitted merge-method=squash|merge|rebase`,
     "ref risk",
     "--adapter:--forge-state --write-receipt:--receipt",
     0,

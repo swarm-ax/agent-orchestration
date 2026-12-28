@@ -148,6 +148,7 @@ export const LAND_CHECK_SPEC: CommandSpec = {
     s("--adapter", "adapter"),
     s("--forge-state", "forge_state", PATH),
     s("--target", "target"),
+    s("--plan-ref", "plan_ref"),
     s("--write-receipt", "write_receipt", PATH),
     s("--receipt", "receipt", PATH),
     s("--operation", "operation", { choices: ["queue", "merge"] }),

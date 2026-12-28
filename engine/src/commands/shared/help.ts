@@ -147,7 +147,6 @@ options:
   -h, --help                            show this help message and exit
   --full                                print every detail line and remove the list caps
   --assets ASSETS
-  --now NOW
   --catalog CATALOG
   --plan                                preview the next review commands without approving landing
   --repo-name NAME                      repository name or alias used in the review ledger
@@ -161,6 +160,7 @@ options:
   --adapter EXECUTABLE                  github (gh CLI), or a forge adapter executable (JSON over stdin)
   --forge-state FILE                    live forge range JSON from the repository integration
   --target TARGET                       canonical forge item (HOST/REPO-PATH#ITEM)
+  --plan-ref REF                        local plan label whose reviewed range became --target (needs --adapter)
   --write-receipt FILE                  write the approved landing decision as JSON
   --receipt FILE                        validate a previous decision before --operation
   --operation {queue,merge}             merge runs preflight and lands; --receipt uses a prior decision

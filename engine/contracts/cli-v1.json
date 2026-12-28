@@ -360,6 +360,7 @@
       "--now",
       "--operation",
       "--plan",
+      "--plan-ref",
       "--queue-confirmation",
       "--receipt",
       "--ref",
