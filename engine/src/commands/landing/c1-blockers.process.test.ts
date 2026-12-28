@@ -322,3 +322,31 @@ for (const scenario of ["literal tilde", "invalid UTF-8", "queue confirmation"] 
     assert.deepEqual(landCheckCmd(args, fx.options), { status: "handled", ...expected });
   });
 }
+
+for (const result of ["clean", "blocking"] as const) {
+  void test(`GitLab canonical --ref without --target defers before reading ${result} reviews`, (t) => {
+    const fx = setup(t, "gitlab.com/org/demo#17");
+    git(fx.repo, ["remote", "set-url", "origin", "https://gitlab.com/org/demo.git"]);
+    const py = join(fx.dir, "state/py.jsonl");
+    const ts = join(fx.dir, "state/ts.jsonl");
+    for (const path of [py, ts]) appendRow(path, { ...fx.row, result });
+    const expected = runPy([...fx.args, "--ledger", py], fx.repo, fx.env);
+    assert.equal(expected.exitCode, 3, JSON.stringify(expected));
+
+    const before = fileNames(fx.dir);
+    const bytes = readFileSync(ts);
+    let batches = 0;
+    const actual = landCheckCmd([...fx.args, "--ledger", ts], {
+      ...fx.options,
+      exec: (req) => {
+        if (req.file === "git" && req.args.includes("--batch-check=%(objectname) %(objecttype)"))
+          batches++;
+        return spawnUtf8Exec(req);
+      },
+    });
+    assert.deepEqual(actual, { status: "defer", reason: "store-or-ref" });
+    assert.equal(batches, 0, "ledgerNames must not inspect checkout commits");
+    assert.deepEqual(readFileSync(ts), bytes);
+    assert.deepEqual(fileNames(fx.dir), before);
+  });
+}
