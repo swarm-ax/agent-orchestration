@@ -92,7 +92,7 @@ export function syncHost(env: PlansEnv): SyncHost {
   const n = (k: string, min: number, d: number) => {
     const v = preference(raw, `board.${k}`);
     if (boardMap instanceof Map && isWholeDecimal(boardMap, k)) return d;
-    return typeof v === "number" && Number.isInteger(v) && v >= min ? v : d;
+    return typeof v === "number" && Number.isInteger(v) && v >= min && v <= 2 ** 31 - 1 ? v : d;
   };
   const forge = {
     ttlSeconds: n("forge_cache_ttl_seconds", 0, 1800),

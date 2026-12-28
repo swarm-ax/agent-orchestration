@@ -275,14 +275,6 @@ export function checkLockPath(planPath: string): void {
   }
 }
 
-export function planBytesChanged(plan: Plan): boolean {
-  try {
-    return !readBounded(plan.path).equals(plan.base.bytes);
-  } catch {
-    return false;
-  }
-}
-
 export function requireSyncDir(path: string): void {
   if (process.platform === "win32") return;
   try {

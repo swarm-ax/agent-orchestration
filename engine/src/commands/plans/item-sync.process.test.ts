@@ -415,3 +415,123 @@ void test("F5: missing plan with invalid --owner-thread matches Python refusal",
     t,
   );
 });
+
+void test("R1: deleting Owner thread during gh with T3CODE_THREAD_ID never defers after write", (t) => {
+  const box = setup({ plan: DEFAULT_PLAN, extraEnv: { T3CODE_THREAD_ID: "t-env" } });
+  t.after(() => rmSync(box.root, { recursive: true, force: true }));
+  writeFileSync(
+    join(box.root, "bin/gh"),
+    `#!/usr/bin/env python3
+import json, pathlib
+p = pathlib.Path(${JSON.stringify(box.planPath)})
+p.write_text(p.read_text().replace("- Owner thread: t-owner\\n", ""), encoding="utf-8")
+print(json.dumps({"data": {"repository": {"r1": {"issueState": "CLOSED", "createdAt": "2026-12-01T00:00:00Z", "body": ""}}}}))
+`,
+  );
+  chmodSync(join(box.root, "bin/gh"), 0o755);
+  const args = ["sync", "demo", "--apply", "--now", NOW];
+  const res = guardDefer(["item", ...args], () => runPlansItem(args, box.plansEnv));
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 0);
+  assert.ok(res.stdout.includes("applied: a -> done"));
+  assert.ok(res.stdout.includes("action: add Owner thread: t-env as the first field"));
+});
+
+void test("R1: PYTHONUTF8=0 with >10 lagging rows defers before any write or lock", (t) => {
+  const rows: string[] = [];
+  for (let i = 1; i <= 12; i++)
+    rows.push(`| i-${i} | Item ${i} | pending | #${i} | no |  |  |  |  |`);
+  const plan = [
+    "# Big ASCII plan",
+    "",
+    "Repo: org/app",
+    "",
+    "## Current state",
+    "",
+    "- Owner thread: t-1",
+    "",
+    "### Items",
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+  ].join("\n");
+  const states: Record<string, string> = {};
+  for (let i = 1; i <= 12; i++) states[String(i)] = "CLOSED";
+  const box = setup({
+    plan,
+    ghReply: { "org/app": states },
+    extraEnv: { PYTHONUTF8: "0", LANG: "C" },
+  });
+  t.after(() => rmSync(box.root, { recursive: true, force: true }));
+  const before = tree(box.cfg);
+  const args = ["sync", "demo", "--apply", "--now", NOW];
+  const res = guardDefer(["item", ...args], () => runPlansItem(args, box.plansEnv));
+  assert.equal(res.status, "defer");
+  assert.deepEqual(tree(box.cfg), before);
+});
+
+void test("R2: out-of-range int32 forge_batch_size and forge_cache_ttl_seconds fall back to defaults", (t) => {
+  const rangePlan = DEFAULT_PLAN.replace("| #1 |", "| #1-150 |");
+  assertParity(
+    ["sync", "demo", "--apply", "--now", NOW],
+    {
+      plan: rangePlan,
+      assets: "version: 1\npreferences:\n  board:\n    forge_batch_size: 2147483648\n",
+      ghReply: { "org/app": { "1": "CLOSED", "6": "OPEN" }, "org/other": { "2": "OPEN" } },
+    },
+    t,
+  );
+  const hourAgo = "2026-12-28T11:00:00+00:00";
+  assertParity(
+    ["sync", "demo", "--apply", "--now", NOW],
+    {
+      plan: DEFAULT_PLAN,
+      assets: "version: 1\npreferences:\n  board:\n    forge_cache_ttl_seconds: 3000000000\n",
+      cache: JSON.stringify({ "org/app": { "1": { state: "closed", ts: hourAgo } } }) + "\n",
+      ghReply: {
+        "org/app": { "1": "OPEN", "3": "CLOSED", "6": "OPEN" },
+        "org/other": { "2": "OPEN" },
+      },
+    },
+    t,
+  );
+});
+
+void test("R3: orch:unblocked big int defers cleanly before cache or plan write instead of looping rerun", (t) => {
+  const plan = DEFAULT_PLAN.replace(
+    "### Items\n",
+    '<!-- orch:unblocked {"x":9007199254740993} -->\n\n### Items\n',
+  ).replace("| a | First | in progress |", "| a | First | needs-owner |");
+  const box = setup({
+    plan,
+    ghReply: { "org/app": { "1": "CLOSED" }, "org/other": { "2": "OPEN" } },
+  });
+  t.after(() => rmSync(box.root, { recursive: true, force: true }));
+  const before = tree(box.cfg);
+  const args = ["sync", "demo", "--apply", "--now", NOW];
+  const res = guardDefer(["item", ...args], () => runPlansItem(args, box.plansEnv));
+  assert.equal(res.status, "defer");
+  assert.deepEqual(tree(box.cfg), before);
+});
+
+void test("R4: --receipt emits none; plan closed when plan closes during gh", (t) => {
+  const box = setup({ plan: DEFAULT_PLAN });
+  t.after(() => rmSync(box.root, { recursive: true, force: true }));
+  writeFileSync(
+    join(box.root, "bin/gh"),
+    `#!/usr/bin/env python3
+import json, pathlib
+p = pathlib.Path(${JSON.stringify(box.planPath)})
+p.write_text(p.read_text().replace("## Current state\\n", "## Current state\\n\\n<!-- orch:closed 2026-12-28T12:00:00+00:00 -->\\n"), encoding="utf-8")
+print(json.dumps({"data": {"repository": {"r1": {"issueState": "CLOSED", "createdAt": "2026-12-01T00:00:00Z", "body": ""}}}}))
+`,
+  );
+  chmodSync(join(box.root, "bin/gh"), 0o755);
+  const args = ["sync", "demo", "--receipt", "--now", NOW];
+  const res = guardDefer(["item", ...args], () => runPlansItem(args, box.plansEnv));
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.stdout, "action: none; plan closed\n");
+});

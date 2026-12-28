@@ -43,12 +43,39 @@ type Ctx = {
   owner?: string | undefined;
 };
 
-function ownerAction(plan: p.Plan, c: Ctx, written: boolean, decision: string): string {
-  if (!written || m.findPlanOwner(plan) !== undefined) return decision;
-  if (c.owner === undefined && ENV_KEYS.some((k) => c.env.env[k] !== undefined))
+function harnessOwner(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const h = (env.AGENT_ORCHESTRATION_HARNESS ?? "").trim().toLowerCase();
+  const raw =
+    h === "codex"
+      ? env.CODEX_THREAD_ID
+      : h === "t3" || (h === "" && env.T3CODE_THREAD_ID !== undefined)
+        ? env.T3CODE_THREAD_ID
+        : h === ""
+          ? env.CODEX_THREAD_ID
+          : undefined;
+  const v = raw === undefined ? "" : m.pyStrip(raw);
+  return m.isThreadId(v) ? v : undefined;
+}
+
+function ownerAction(
+  plan: p.Plan,
+  c: Ctx,
+  written: boolean,
+  decision: string,
+  allowDefer = false,
+): string {
+  if (!written) return decision;
+  let existing: string | undefined;
+  try {
+    existing = m.findPlanOwner(plan);
+  } catch (err) {
+    if (allowDefer) throw err;
+  }
+  if (existing !== undefined) return decision;
+  if (allowDefer && c.owner === undefined && ENV_KEYS.some((k) => c.env.env[k] !== undefined))
     deferNow("harness thread env present");
   const name = plan.path.slice(plan.path.lastIndexOf("/") + 1);
-  const who = c.owner ?? "<owning-thread-id>";
+  const who = c.owner ?? harnessOwner(c.env.env) ?? "<owning-thread-id>";
   const act = `add Owner thread: ${who} as the first field under Current state in ${m.shown(name)}`;
   return decision === "none" || decision.startsWith("none;") ? act : `${act}; then ${decision}`;
 }
@@ -67,14 +94,26 @@ const renderSync = (plan: p.Plan, layout: t.Layout, ch: ReadonlyMap<t.Row, t.Cha
     unblocks: c.host.unblocks,
   });
 
-function preflight(plan: p.Plan, layout: t.Layout | undefined, c: Ctx, hasRefs: boolean): void {
+function preflight(
+  plan: p.Plan,
+  layout: t.Layout | undefined,
+  rows: readonly r.SyncRow[],
+  c: Ctx,
+  hasRefs: boolean,
+): void {
+  const done = c.host.prefixes.done?.[0] ?? "done";
+  const pending = c.host.prefixes.pending?.[0] ?? "pending";
+  m.show(c.env, [done, pending, ...(!c.full && rows.length > 10 ? ["\u2026"] : [])]);
   if ((c.apply && hasRefs) || c.receipt) p.checkLockPath(plan.path);
   if (c.receipt && layout !== undefined) r.preflightTags(layout);
   if (!c.apply || layout === undefined || !hasRefs) return;
-  ownerAction(plan, c, true, "none");
+  ownerAction(plan, c, true, "none", true);
   receipts(plan.path);
+  const ch = new Map(
+    rows.filter((x) => x.refs.size > 0).map((x) => [x.row, new Map([["state", done]])]),
+  );
   try {
-    renderSync(plan, layout, new Map(), c);
+    renderSync(plan, layout, ch, c);
   } catch (err) {
     if (err instanceof t.Unsupported) deferNow("unsupported Items table");
     throw err;
@@ -112,8 +151,6 @@ function reconcileLocked(
     return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
   }
   try {
-    if (c.receipt && p.planBytesChanged(s.plan))
-      return handled(0, ["action: rerun item sync for plan changes during reconciliation"]);
     const cur = p.viewPlan(s.plan.path, c.env.env);
     if (t.isClosed(cur)) return handled(0, ["action: none; plan closed"]);
     const same =
@@ -222,7 +259,7 @@ export function runSync(planName: string, rest: readonly string[], env: p.PlansE
   const owner = typeof rawOwner === "string" ? rawOwner : undefined;
   const c: Ctx = { env, host, apply, receipt, full, stamp: now.stamp, owner };
   const target = r.itemTarget(plan, env);
-  preflight(plan, layout, c, wanted.size > 0);
+  preflight(plan, layout, rows, c, wanted.size > 0);
   const fctx = { cwd: env.cwd, env: env.env, assetsPath: env.assetsPath, exec: spawnUtf8Exec };
   const states = forgeStates(fctx, wanted, host.forge, instantOf(now.micro, now.local));
   const s: State = { plan, layout, ...r.analyze(rows, states), changed: false, written: false };
