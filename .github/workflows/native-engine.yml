@@ -480,14 +480,16 @@ jobs:
             ${{ env.SCRIPTC_CACHE_DIR }}
             ${{ env.ZIG_LOCAL_CACHE_DIR }}
             ${{ env.ZIG_GLOBAL_CACHE_DIR }}
-          key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}
+          key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-${{ hashFiles('engine/src/**') }}
+          restore-keys: |
+            native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-
       - name: Prepare private compiler caches
         env:
-          COMPILER_HIT: ${{ steps.compiler-cache.outputs.cache-hit }}
+          COMPILER_MATCHED_KEY: ${{ steps.compiler-cache.outputs.cache-matched-key }}
           TOOLCHAIN_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           PNPM_STORE: ${{ steps.cache-paths.outputs.pnpm-store }}
         run: |
-          if [ "$COMPILER_HIT" != true ]; then
+          if [ -z "$COMPILER_MATCHED_KEY" ]; then
             rm -rf -- "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR"
           fi
           if [ "$TOOLCHAIN_HIT" != true ]; then

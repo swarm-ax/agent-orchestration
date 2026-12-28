@@ -24,6 +24,33 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         self.assertNotIn("run_cross:", self.jobs["native-selection"])
         self.assertNotIn("setup:cross", self.text)
 
+    def test_compiler_cache_rotates_with_source_and_falls_back_to_compatible_builds(self):
+        host = self.jobs["native-linux-host"]
+        restore = host.split("id: compiler-cache\n", 1)[1].split("\n      - ", 1)[0]
+        prefix = (
+            "native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-"
+            "${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', "
+            "'engine/tooling/native-build.ts', '.nvmrc') }}-"
+        )
+        self.assertIn("key: " + prefix + "${{ hashFiles('engine/src/**') }}\n", restore)
+        self.assertIn("restore-keys: |\n            " + prefix, restore)
+
+        save = host.split("- name: Save native compiler caches\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("env.NATIVE_CACHE_WRITE == 'true'", save)
+        self.assertIn("steps.compiler-cache.outputs.cache-hit != 'true'", save)
+        self.assertIn("key: ${{ steps.compiler-cache.outputs.cache-primary-key }}", save)
+
+    def test_prepare_compiler_cache_preserves_partial_restores(self):
+        host = self.jobs["native-linux-host"]
+        prepare = host.split("- name: Prepare private compiler caches\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("COMPILER_MATCHED_KEY: ${{ steps.compiler-cache.outputs.cache-matched-key }}", prepare)
+        self.assertIn(
+            'if [ -z "$COMPILER_MATCHED_KEY" ]; then\n'
+            '            rm -rf -- "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR"\n'
+            '          fi\n',
+            prepare,
+        )
+
     def test_launcher_paths_trigger_native_host_parity(self):
         selection = self.jobs["native-selection"]
         paths = selection.split('if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- engine/src/slice-router/host-shape/must-answer.json', 1)[1].split("; then", 1)[0]
