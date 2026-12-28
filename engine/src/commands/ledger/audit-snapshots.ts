@@ -100,6 +100,16 @@ function readNames(dir: string): string[] {
   }
 }
 
+function matchesRepoFilter(
+  data: unknown,
+  repoKey: (name: string) => string,
+  repoFilter: string,
+): boolean {
+  if (!isObj(data) || !str(data.repo)) return false;
+  if (pyStrip(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
+  return repoKey(data.repo) === repoFilter;
+}
+
 export function snapshotAttempts(
   plansDir: string,
   selections: ReadonlySet<string>,
@@ -120,11 +130,7 @@ export function snapshotAttempts(
       if (NAN_INF.test(text)) deferNow("snapshot constant");
       if (repoFilter !== undefined) continue;
     }
-    if (repoFilter !== undefined) {
-      if (!isObj(data) || !str(data.repo)) continue;
-      if (pyStrip(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
-      if (repoKey(data.repo) !== repoFilter) continue;
-    }
+    if (repoFilter !== undefined && !matchesRepoFilter(data, repoKey, repoFilter)) continue;
     const snap = parseSnapshot(data);
     if (snap === undefined) {
       if (repoFilter === undefined) note("unreadable thread snapshot(s)", plan);

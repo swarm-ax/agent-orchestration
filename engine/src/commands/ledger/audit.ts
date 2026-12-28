@@ -77,28 +77,25 @@ function gapScan(
     keep(detail.length);
     found.shown.push(detail);
   };
-  const add = (pos: number, row: Row): void => {
-    const at = `row ${pos + 1}`;
-    const repo = repoOf(row);
-    const mapped = repo === undefined ? undefined : repoKey(repo);
-    if (suspicious(repo)) {
-      const detail = `${at}: ${repo ?? "<missing or path>"}`;
-      if (filterRepo === undefined || mapped === filterRepo)
-        note("row(s) with suspicious repo", detail);
-      else if (suspicious(mapped)) note("row(s) with unaliased suspicious repo", detail);
-    }
-    if (filterRepo !== undefined && mapped !== filterRepo) return;
-    const { event, ref } = row;
-    if (event !== "select" && event !== "complete") return;
-    const role = roleOf(row);
-    const name = typeof ref === "string" ? (cleanRef(ref) ?? "item") : "unreferenced item";
-    const missing = row.select_missing === true;
-    if (missing && event === "complete")
-      note("complete(s) without a select", `${at}: ${name} (${role})`);
-    if (typeof ref !== "string" || pyStrip(ref) === "") {
-      if (event === "select") note("select(s) without item ref", at);
-      return;
-    }
+  const noteSuspicious = (
+    at: string,
+    repo: string | undefined,
+    mapped: string | undefined,
+  ): void => {
+    if (!suspicious(repo)) return;
+    const detail = `${at}: ${repo ?? "<missing or path>"}`;
+    if (filterRepo === undefined || mapped === filterRepo)
+      note("row(s) with suspicious repo", detail);
+    else if (suspicious(mapped)) note("row(s) with unaliased suspicious repo", detail);
+  };
+  const trackAttempt = (
+    pos: number,
+    event: "select" | "complete",
+    mapped: string | undefined,
+    name: string,
+    role: string,
+    missing: boolean,
+  ): void => {
     const key = JSON.stringify([mapped, name, role]);
     if (event === "select") {
       keep(key.length);
@@ -115,6 +112,25 @@ function gapScan(
       keep(8);
       open.rows.push(pos);
     } else if (!missing && open.rows.pop() !== undefined) keep(-8);
+  };
+  const add = (pos: number, row: Row): void => {
+    const at = `row ${pos + 1}`;
+    const repo = repoOf(row);
+    const mapped = repo === undefined ? undefined : repoKey(repo);
+    noteSuspicious(at, repo, mapped);
+    if (filterRepo !== undefined && mapped !== filterRepo) return;
+    const { event, ref } = row;
+    if (event !== "select" && event !== "complete") return;
+    const role = roleOf(row);
+    const name = typeof ref === "string" ? (cleanRef(ref) ?? "item") : "unreferenced item";
+    const missing = row.select_missing === true;
+    if (missing && event === "complete")
+      note("complete(s) without a select", `${at}: ${name} (${role})`);
+    if (typeof ref !== "string" || pyStrip(ref) === "") {
+      if (event === "select") note("select(s) without item ref", at);
+      return;
+    }
+    trackAttempt(pos, event, mapped, name, role, missing);
   };
   const done = (): Map<string, Finding> => {
     const active =
