@@ -2336,8 +2336,8 @@
   },
   {
     "args": ["ledger-check", "--migrate"],
-    "expect": "deferred: flag needs argparse",
-    "stage": 3
+    "expect": "retired",
+    "retired": "1a"
   },
   {
     "args": ["resume", "--plan", "harvest", "--item", "item-9"],
