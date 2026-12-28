@@ -10,6 +10,7 @@ import {
   appendRow,
   cleanRow,
   git,
+  makeAdapter,
   makeRepoFixture,
   runPy,
 } from "./node-compositor-fixture.test.ts";
@@ -61,12 +62,12 @@ function matchesPython(fx: Fixture, rows: readonly Row[], flags: readonly string
   return expected.exitCode;
 }
 
-function defers(fx: Fixture, row: Row, reason: string): void {
+function defers(fx: Fixture, row: Row, reason: string, flags: readonly string[] = []): void {
   for (const rows of [[row], [row, fx.clean]]) {
     const ts = ledger(fx, "ts.jsonl", rows);
     const bytes = readFileSync(ts);
     const names = readdirSync(fx.dir, { recursive: true, encoding: "utf8" }).sort();
-    const actual = landCheckCmd([...fx.args, "--ledger", ts], fx.options);
+    const actual = landCheckCmd([...fx.args, ...flags, "--ledger", ts], fx.options);
     assert.deepEqual(actual, { status: "defer", reason }, JSON.stringify(row));
     assert.deepEqual(readFileSync(ts), bytes);
     assert.deepEqual(readdirSync(fx.dir, { recursive: true, encoding: "utf8" }).sort(), names);
@@ -121,4 +122,49 @@ void test("a row without a repository that can name the subject defers", (t) => 
     defers(fx, other(ref), "unverified ref identity");
     defers(fx, other(ref, undefined, review), "unverified ref identity");
   }
+});
+
+/** The review-only path, and the same call through an adapter that proves `--target`. */
+function paths(fx: Fixture): readonly (readonly string[])[] {
+  const range = { repo: "github.com/org/demo", target, base: fx.base, head: fx.head };
+  const forge = { ...range, base_ref: "main", draft: false, merge_queue: true };
+  const adapter = makeAdapter(
+    join(fx.dir, "adapter"),
+    `print(${JSON.stringify(JSON.stringify(forge))})`,
+  );
+  return [[], ["--target", target, "--adapter", adapter]];
+}
+
+const ELSEWHERE = [
+  "https://gitlab.com/other/swarmready/-/merge_requests/17",
+  "https://codeberg.org/other/swarmready/pulls/17",
+  "https://github.com/other/swarmready/issues/17",
+];
+for (const ref of ELSEWHERE) {
+  void test(`another repository's ${ref} stays native`, (t) => {
+    const fx = setup(t);
+    const ranged = { base: absent, head: absent };
+    for (const flags of paths(fx))
+      for (const extra of [
+        { ...review, ...ranged },
+        { event: "implementation", ...ranged },
+      ]) {
+        const row = other(ref, "swarmready", extra);
+        const merge = [...flags, "--operation", "merge"];
+        assert.equal(matchesPython(fx, [row, fx.clean], flags), 0);
+        assert.equal(matchesPython(fx, [row, fx.clean], merge), 3);
+      }
+  });
+}
+
+void test("another repository's row carrying the subject's own URL defers", (t) => {
+  const fx = setup(t);
+  for (const flags of paths(fx))
+    for (const route of ["pull/17", "pull/17/files", "issues/17"])
+      for (const event of ["implementation", "dispatch-check"]) {
+        const row = other(`https://github.com/org/demo/${route}`, "swarmready", { event });
+        const py = ledger(fx, "py.jsonl", [row, fx.clean]);
+        assert.equal(runPy([...fx.args, ...flags, "--ledger", py], fx.repo, fx.env).exitCode, 3);
+        defers(fx, row, "unverified ref identity", flags);
+      }
 });
