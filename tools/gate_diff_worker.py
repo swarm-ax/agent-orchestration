@@ -177,7 +177,7 @@ def replay_batch(root, job):
     if not os.environ.get("CI"):
         command.append("--nice")
     request = json.dumps([str(root), str(tree), stories])
-    env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "TEMP", "TMP") if name in os.environ}
+    env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "TEMP", "TMP", "AO_TEST_TMPDIR", "AO_SCRATCH_MANAGED_DIR") if name in os.environ}
     events = sum(len(story["events"]) for story, _ in stories)
     batch_timeout = max(60, events * ORCH_COMMAND_TIMEOUT + 30)
     try:

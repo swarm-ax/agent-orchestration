@@ -161,7 +161,8 @@ except SystemExit:
                         self.assertEqual(Path(os.environ["TMPDIR"]).parent, sibling / self.user)
 
     def test_a_managed_folder_replaces_a_cached_temporary_folder(self):
-        with tempfile.TemporaryDirectory() as managed, tempfile.TemporaryDirectory() as cached, \
+        with tempfile.TemporaryDirectory() as root, test_scratch.scratch_dir("m-", root) as managed, \
+                tempfile.TemporaryDirectory() as cached, \
                 patch.dict(os.environ, TMPDIR=managed, AO_SCRATCH_MANAGED_DIR=managed), \
                 patch.object(tempfile, "tempdir", cached):
             with self.assertRaisesRegex(RuntimeError, "fixture failed"), test_scratch.test_scratch():
@@ -409,17 +410,58 @@ except SystemExit:
                 self.assertEqual(os.environ.get(name), value)
             self.assertNotIn("AO_SCRATCH_MANAGED_DIR", os.environ)
 
-            managed = Path(root) / "managed"
-            managed.mkdir()
-            os.environ.update(TMPDIR=str(managed), AO_SCRATCH_MANAGED_DIR=str(managed))
-            os.environ.pop("TMP", None)
-            os.environ.pop("TEMP", None)
-            os.environ.pop("AO_TEST_TMPDIR", None)
-            with test_scratch.test_scratch():
-                for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR"):
-                    self.assertEqual(os.environ[name], str(managed))
-                self.assertEqual(os.environ["AO_SCRATCH_MANAGED_DIR"], str(managed))
-                self.assertEqual(os.listdir(managed), [])
-            self.assertEqual(os.environ["TMPDIR"], str(managed))
-            for name in ("TMP", "TEMP", "AO_TEST_TMPDIR"):
-                self.assertNotIn(name, os.environ)
+            with test_scratch.scratch_dir("m-", root) as managed:
+                before = sorted(os.listdir(managed))
+                os.environ.update(TMPDIR=managed, AO_SCRATCH_MANAGED_DIR=managed)
+                os.environ.pop("TMP", None)
+                os.environ.pop("TEMP", None)
+                os.environ.pop("AO_TEST_TMPDIR", None)
+                with test_scratch.test_scratch():
+                    for name in ("TMPDIR", "TMP", "TEMP", "AO_TEST_TMPDIR"):
+                        self.assertEqual(os.environ[name], managed)
+                    self.assertEqual(os.environ["AO_SCRATCH_MANAGED_DIR"], managed)
+                    self.assertEqual(sorted(os.listdir(managed)), before)
+                self.assertEqual(os.environ["TMPDIR"], managed)
+                for name in ("TMP", "TEMP", "AO_TEST_TMPDIR"):
+                    self.assertNotIn(name, os.environ)
+
+    def test_deleted_or_unowned_managed_folder_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            missing = Path(root) / "deleted"
+            unlocked = Path(root) / "unlocked"
+            unlocked.mkdir()
+            (unlocked / test_scratch.OWNER_LOCK).touch()
+            for candidate in (missing, unlocked):
+                with self.subTest(candidate=candidate.name), patch.dict(
+                    os.environ, TMPDIR=str(candidate), AO_SCRATCH_MANAGED_DIR=str(candidate),
+                ):
+                    with self.assertRaisesRegex(SystemExit, "has no live owner"):
+                        with test_scratch.test_scratch():
+                            self.fail("unowned managed dir must not be entered")
+            self.assertFalse(missing.exists())
+
+    def test_fixture_env_and_gate_diff_worker_propagate_all_scratch_vars(self):
+        from tools import gate_diff_worker
+
+        scratch_vars = {
+            "TMPDIR": "/tmp/ao-s-tmpdir",
+            "TMP": "/tmp/ao-s-tmp",
+            "TEMP": "/tmp/ao-s-temp",
+            "AO_TEST_TMPDIR": "/tmp/ao-s-root",
+            "AO_SCRATCH_MANAGED_DIR": "/tmp/ao-s-managed",
+        }
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, scratch_vars):
+            env = behaviour.fixture_env(Path(root))
+            for name, value in scratch_vars.items():
+                self.assertEqual(env[name], value)
+            if os.name == "posix":
+                captured = {}
+
+                def fake_run(_cmd, *, env, **_kwargs):
+                    captured.update(env)
+                    return subprocess.CompletedProcess([], 0, stdout="[]")
+
+                with patch.object(gate_diff_worker.subprocess, "run", side_effect=fake_run):
+                    self.assertEqual(gate_diff_worker.replay_batch(Path(root), (Path(root), [])), [])
+                for name, value in scratch_vars.items():
+                    self.assertEqual(captured[name], value)

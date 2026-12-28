@@ -33,10 +33,11 @@ def is_own(path, is_kind):
     return is_kind(info.st_mode) and info.st_uid == os.getuid()
 
 
-def try_lock(path):
+def try_lock(path, *, create=True):
     """Lock as the engine's `tryLock` does; match the text of a busy error because `sqlite_errorcode` needs Python 3.11."""
-    with suppress(FileExistsError):
-        os.close(os.open(path, os.O_CREAT | os.O_EXCL, 0o600))
+    if create:
+        with suppress(FileExistsError):
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL, 0o600))
     if not is_own(path, stat.S_ISREG):
         raise PermissionError(f"{path} is not a file of this user")
     # SQLite does not lock a file that it can only read. A hard link shares its mode with another file.
@@ -248,10 +249,30 @@ def _exported(path, *names):
         tempfile.tempdir = previous
 
 
+def _has_live_owner(folder):
+    owner = Path(folder) / OWNER_LOCK
+    try:
+        if not (os.path.lexists(owner) and stat.S_ISREG(owner.lstat().st_mode)):
+            return False
+        lock = try_lock(owner, create=False)
+        if lock is None:
+            return True
+        lock.close()
+        return False
+    except (OSError, sqlite3.Error):
+        return False
+
+
 @contextmanager
 def test_scratch(estimated_bytes=0):
     """Point TMPDIR, TMP, TEMP, AO_TEST_TMPDIR and tempfile at a private folder; reuse the parent's."""
     if managed := _managed_root():
+        managed_dir = os.path.abspath(os.environ[MANAGED_ENV])
+        if not _has_live_owner(managed_dir):
+            raise SystemExit(
+                f"error: {managed_dir} has no live owner; "
+                f"action: unset {MANAGED_ENV}, AO_TEST_TMPDIR, TMPDIR, TMP and TEMP, then run again"
+            )
         os.makedirs(managed, exist_ok=True)
         with _exported(managed, *SCRATCH_ROOT_ENV):
             yield

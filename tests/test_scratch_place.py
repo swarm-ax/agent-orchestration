@@ -154,7 +154,7 @@ class ScratchPlaceTests(unittest.TestCase):
                  "gate-fuzz --base HEAD", "conformance", "perf --suite", "unit-shards --all --run")
         light = ("check", "lint", "lint --base HEAD", "check-pr --body-file x", "load", "golden-diff --base HEAD",
                  "unit-shards --all", "unit-shards --base HEAD --with-count", "perf", "perf --launcher", "release")
-        with patch.object(repo, "needs_scratch", return_value=False):
+        with patch.object(test_scratch, "test_scratch", contextlib.nullcontext):
             for command in heavy:
                 events = []
                 with self.subTest(heavy=command):
@@ -168,15 +168,15 @@ class ScratchPlaceTests(unittest.TestCase):
 
     def test_only_commands_that_write_scratch_need_room_for_it(self):
         self.host({})
-        for command in ("load", "golden-diff", "golden-diff --base HEAD", "lint", "check", "unit-shards --all",
-                        "unit-shards --base HEAD --with-count"):
+        for command in ("load", "golden-diff", "golden-diff --base HEAD", "lint", "check", "check-pr --body-file x",
+                        "unit-shards --all", "unit-shards --base HEAD --with-count", "perf --launcher"):
             with self.subTest(command=command):
                 self.assertEqual(self.run_repo(*command.split()), (True, None))
         for command, code in (("--help", 0), ("behaviour --help", 0), ("missing", 2), ("check-pr", 2),
                               ("check --merge-group", 2)):
             with self.subTest(command=command):
                 self.assertEqual(self.run_repo(*command.split()), (False, code))
-        for command in ("lint --base HEAD", "check --base HEAD", "check --self-test", "check-pr --body-file x",
+        for command in ("lint --base HEAD", "check --base HEAD", "check --self-test",
                         "unit-shards --all --run", "perf", "gate-diff --base HEAD", "gate-diff --base HEAD --combine",
                         "gate-fuzz --base HEAD", "behaviour", "conformance", "release"):
             with self.subTest(command=command):
@@ -194,12 +194,13 @@ class ScratchPlaceTests(unittest.TestCase):
                     self.assertEqual(repo.main(command.split()), 0)
 
     def test_a_managed_folder_is_reused_whatever_the_room(self):
-        with tempfile.TemporaryDirectory() as managed:
+        with tempfile.TemporaryDirectory() as root, test_scratch.scratch_dir("m-", root) as managed:
+            before = sorted(os.listdir(managed))
             self.host({})
             os.environ.update(TMPDIR=managed, AO_SCRATCH_MANAGED_DIR=managed)
             with test_scratch.test_scratch(2**50):
                 self.assertEqual(os.environ["TMPDIR"], managed)
-                self.assertEqual(os.listdir(managed), [])
+                self.assertEqual(sorted(os.listdir(managed)), before)
 
 
 if __name__ == "__main__":

@@ -514,7 +514,9 @@ def needs_scratch(a):
     """Tell whether the command writes temporary files. A full disk must not stop one that only reads."""
     if a.cmd in {"check", "lint"}:
         return bool(a.base or getattr(a, "self_test", False))
-    return a.run if a.cmd == "unit-shards" else a.cmd not in {"load", "golden-diff"}
+    if a.cmd == "perf":
+        return not getattr(a, "launcher", False)
+    return a.run if a.cmd == "unit-shards" else a.cmd not in {"load", "golden-diff", "check-pr"}
 
 
 def needs_slot(a):

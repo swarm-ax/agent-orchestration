@@ -178,3 +178,16 @@ class SuiteWeights(unittest.TestCase):
                 os.environ.pop("AO_SUITE_WORKER_ROOT", None)
                 result = performance_workers.run_profile_workers([["test_a"]])
                 self.assertEqual(result, {"count": 1, "timings": [], "fixtures": []})
+
+            deleted = root / "deleted-tmpdir"
+            with patch.dict(os.environ, TMPDIR=str(deleted), AO_TEST_TMPDIR=str(caller)), \
+                    patch.object(tempfile, "tempdir", str(stale)), \
+                    patch.object(performance_workers.subprocess, "run", side_effect=check_suite):
+                self.assertEqual(performance_workers.run_suite(root, 1, 1), {"count": 1})
+
+            with patch.dict(os.environ, TMPDIR=str(deleted), AO_TEST_TMPDIR=str(caller)), \
+                    patch.object(tempfile, "tempdir", str(stale)), \
+                    patch.object(performance_workers.subprocess, "run", side_effect=check_worker):
+                os.environ.pop("AO_SUITE_WORKER_ROOT", None)
+                result = performance_workers.run_profile_workers([["test_a"]])
+                self.assertEqual(result, {"count": 1, "timings": [], "fixtures": []})

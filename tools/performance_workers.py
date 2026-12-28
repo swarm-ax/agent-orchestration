@@ -28,7 +28,11 @@ def worker_python_args(*args):
 
 
 def _caller_scratch_root(env):
-    return env.get("TMPDIR") or env.get("AO_TEST_TMPDIR") or None
+    for name in ("TMPDIR", "AO_TEST_TMPDIR"):
+        value = env.get(name)
+        if value and os.path.isdir(value):
+            return value
+    return None
 
 
 def run_suite(root, index, count, *, full=False):
