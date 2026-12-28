@@ -837,7 +837,7 @@
   },
   {
     "args": ["history", "--models", "--json"],
-    "expect": "deferred: wall clock stamp",
+    "expect": "handled",
     "stage": 2
   },
   {

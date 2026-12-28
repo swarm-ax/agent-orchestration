@@ -4,6 +4,7 @@
 // feed a detector, an event, a capability advisory or usage telemetry defers before any output, and
 // so do implementer reviews, reverts of a qualified attempt and censored wall times.
 // Python's model caches are neither read nor written: a live query recomputes their result.
+import { floatRepr } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import {
@@ -300,9 +301,50 @@ function boardSummaryLines(fit: Fit, groups: readonly Group[]): string[] {
   return lines;
 }
 
+/** Python's `_summary` JSON for a stratum whose sequential cells are empty. */
+function stratumJson(
+  fit: Fit,
+  [model, effort, complexity, risk, provider]: (string | null)[],
+  measured: readonly Measured[],
+): string {
+  const rung = name(model);
+  const level = name(effort);
+  const stratum: Stratum = [complexity ?? null, risk ?? null];
+  const counts = fit.rungs.get(JSON.stringify([rung, level]))?.get(JSON.stringify(stratum))?.counts;
+  const estimate = fit.estimate(rung, level, stratum);
+  const known = counts !== undefined && counts.n > 0;
+  const baseline = quality(estimate.baseline);
+  const wall = median(measured);
+  const recorded = measured.filter((one) => one.recorded).length;
+  const derived = measured.length - recorded;
+  const pool =
+    typeof provider === "string" && provider !== "" ? JSON.stringify(name(provider)) : "null";
+  const q = known ? floatRepr(estimate.score) : "null";
+  const b = known ? floatRepr(baseline) : "null";
+  const d = known ? floatRepr(estimate.score - baseline) : "null";
+  const w = wall === null ? "null" : floatRepr(wall);
+  return (
+    `{"provider": ${pool}, "model": ${JSON.stringify(rung)}, "effort": ${JSON.stringify(level)}, ` +
+    `"complexity": ${JSON.stringify(name(complexity))}, "risk": ${JSON.stringify(name(risk))}, ` +
+    `"n": 0, "n_eff": ${counts === undefined ? "0" : floatRepr(counts.weight)}, "recorded": ${recorded}, "derived": ${derived}, ` +
+    `"quality": ${q}, "baseline": ${b}, "delta": ${d}, "raw_mean": null, "raw_cs": [0.0, 1.0], ` +
+    `"residual_cs": [0.0, 1.0], "clean": 0, "fixed": 0, "severe": 0, "wall_seconds_median": ${w}, ` +
+    `"wall_censored": false, "active_seconds_median": null, "active_known": 0, "tokens_median": null, ` +
+    `"usd_median": null, "gate": {"status": "advisory", "e_value": 1.0, "rollback_stat": 0.0, ` +
+    `"cycles": 0, "n_since_rollback": 0, "min_n": 15, "open_e": 10}, "trend": "steady", "change_point": null}`
+  );
+}
+
 /** The lines Python prints now, or a deferral: an empty view stays Python's. */
-export function modelStrata(input: LedgerEnv, ledger: string, board = false): string[] {
-  const now = Date.now() * 1000;
+export function modelStrata(
+  input: LedgerEnv,
+  ledger: string,
+  board = false,
+  json = false,
+  asOf?: string,
+  nowUs?: number,
+): string[] {
+  const now = nowUs ?? Date.now() * 1000;
   const source = calibrationAssets(input);
   const data = calibrationInputs(input, source, "", "");
   refuseUnported(ledger, now);
@@ -327,6 +369,17 @@ export function modelStrata(input: LedgerEnv, ledger: string, board = false): st
   );
   if (groups.length === 0) deferNow("model caches need Python");
   const fit = calibrationFit(dataset, catalog, settings, now);
+  if (json) {
+    const strata = groups.map(({ key, measured }) => stratumJson(fit, key, measured));
+    const iso = new Date(now / 1000).toISOString();
+    const fallback = iso.endsWith(".000Z")
+      ? `${iso.slice(0, 19)}+00:00`
+      : `${iso.slice(0, 23)}000+00:00`;
+    return [
+      `{"schema": 1, "as_of": ${JSON.stringify(asOf ?? fallback)}, ` +
+        `"global_e_value": 1.0, "strata": [${strata.join(", ")}], "empty_strata": [], "events": []}`,
+    ];
+  }
   if (board) return boardSummaryLines(fit, groups);
   const lines = [
     ...groups.map(({ key, measured }) => line(fit, key, measured)),

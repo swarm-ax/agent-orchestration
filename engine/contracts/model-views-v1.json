@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "description": "Frozen schema-1 contract for `history --models` and `board --models` outputs (orch_model_views.py / engine/src/commands-ledger/history-models.ts).",
+  "tolerance": 1e-9,
+  "top_level_keys": ["schema", "as_of", "global_e_value", "strata", "empty_strata", "events"],
+  "optional_top_level_keys": ["capabilities"],
+  "stratum_keys": [
+    "provider",
+    "model",
+    "effort",
+    "complexity",
+    "risk",
+    "n",
+    "n_eff",
+    "recorded",
+    "derived",
+    "quality",
+    "baseline",
+    "delta",
+    "raw_mean",
+    "raw_cs",
+    "residual_cs",
+    "clean",
+    "fixed",
+    "severe",
+    "wall_seconds_median",
+    "wall_censored",
+    "active_seconds_median",
+    "active_known",
+    "tokens_median",
+    "usd_median",
+    "gate",
+    "trend",
+    "change_point"
+  ],
+  "gate_keys": [
+    "status",
+    "e_value",
+    "rollback_stat",
+    "cycles",
+    "n_since_rollback",
+    "min_n",
+    "open_e"
+  ],
+  "event_keys": ["ts", "kind", "model"],
+  "examples": [
+    {
+      "id": "empty_json_with_now",
+      "argv": ["--models", "--json", "--now", "2026-01-01T00:00:00Z"],
+      "cache_off": false,
+      "ledger_rows": [],
+      "expected_stdout": "{\"schema\": 1, \"as_of\": \"2026-01-01T00:00:00+00:00\", \"global_e_value\": 1.0, \"strata\": [], \"empty_strata\": [], \"events\": []}\n"
+    },
+    {
+      "id": "event_history_json_with_now",
+      "argv": ["--models", "--json", "--now", "2026-02-01T00:00:00Z"],
+      "cache_off": true,
+      "ledger_rows": [
+        { "event": "model-drift", "model": "quartz", "ts": "2026-01-02T01:00:00Z" },
+        { "event": "model-open", "ts": "2026-01-01T00:00:00Z" },
+        { "event": "effort-promotion", "model": "future", "ts": "2026-02-01T00:00:01Z" }
+      ],
+      "expected_stdout": "{\"schema\": 1, \"as_of\": \"2026-02-01T00:00:00+00:00\", \"global_e_value\": 1.0, \"strata\": [], \"empty_strata\": [], \"events\": [{\"ts\": \"2026-01-02T01:00:00+00:00\", \"kind\": \"model-drift\", \"model\": \"quartz\"}, {\"ts\": \"2026-01-01T00:00:00+00:00\", \"kind\": \"model-open\", \"model\": \"\"}]}\n"
+    }
+  ],
+  "stratum_example": {
+    "description": "Single unreviewed-ok stratum emitted by `history --models --json` (clock-dependent `as_of` and `n_eff` validated by type and range).",
+    "schema": 1,
+    "global_e_value": 1.0,
+    "empty_strata": [],
+    "events": [],
+    "stratum": {
+      "provider": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "complexity": "standard",
+      "risk": "low",
+      "n": 0,
+      "recorded": 1,
+      "derived": 0,
+      "quality": 0.75,
+      "baseline": 0.75,
+      "delta": 0.0,
+      "raw_mean": null,
+      "raw_cs": [0.0, 1.0],
+      "residual_cs": [0.0, 1.0],
+      "clean": 0,
+      "fixed": 0,
+      "severe": 0,
+      "wall_seconds_median": 120.0,
+      "wall_censored": false,
+      "active_seconds_median": null,
+      "active_known": 0,
+      "tokens_median": null,
+      "usd_median": null,
+      "gate": {
+        "status": "advisory",
+        "e_value": 1.0,
+        "rollback_stat": 0.0,
+        "cycles": 0,
+        "n_since_rollback": 0,
+        "min_n": 15,
+        "open_e": 10
+      },
+      "trend": "steady",
+      "change_point": null
+    }
+  },
+  "board_models_summary": {
+    "description": "Summary lines printed by `board --models` when there are no model events and no ready strata.",
+    "line_patterns": [
+      "^models: top [^|]+ \\| Δ [+-]?\\d+\\.\\d%$",
+      "^models: bottom [^|]+ \\| Δ [+-]?\\d+\\.\\d%$",
+      "^models: \\d+ strata \\| \\d+ ready$"
+    ]
+  }
+}
