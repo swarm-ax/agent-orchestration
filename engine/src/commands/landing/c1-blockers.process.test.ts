@@ -9,6 +9,7 @@ import { landCheckCmd } from "./entry-p9b.ts";
 import {
   appendRow,
   cleanRow,
+  git,
   makeAdapter,
   makeRepoFixture,
   runPy,
@@ -62,7 +63,7 @@ for (const outcome of ["clean", "missing", "unapproved", "operation"] as const) 
   });
 }
 
-void test("status with offers validates assets before calling the queue adapter", (t) => {
+function statusFixture(t: TestContext) {
   const fx = setup(t);
   const ledger = join(fx.dir, "state/ledger.jsonl");
   const receipt = join(fx.dir, "receipt.json");
@@ -105,6 +106,12 @@ void test("status with offers validates assets before calling the queue adapter"
     adapter,
     `open(${JSON.stringify(called)}, "w").close()\nprint('{"status":"pending"}')`,
   );
+  return { ...fx, args, ledger, receipt, called };
+}
+
+void test("status with offers validates assets before calling the queue adapter", (t) => {
+  const fx = statusFixture(t);
+  const { ledger, receipt, called, args } = fx;
   writeFileSync(fx.assets, "- invalid\n");
   for (const ledgerArgs of [[], ["--ledger", ledger]]) {
     const status = [...args, ...ledgerArgs, "--status", "--receipt", receipt];
@@ -257,3 +264,61 @@ void test("mapped legacy hold records ref_shadow", (t) => {
   assert.deepEqual(shadow(ts), expectedShadow);
   assert.equal(existsSync(receipt), false);
 });
+
+for (const scenario of ["cross-range", "different origin", "flattened ledger ref"] as const) {
+  void test(`canonical --ref delegates before writing for ${scenario}`, (t) => {
+    const fx = setup(t, scenario === "different origin" ? "github.com/other/repo#17" : target);
+    const py = join(fx.dir, "state/py.jsonl");
+    const ts = join(fx.dir, "state/ts.jsonl");
+    const oldBase = git(fx.repo, ["commit-tree", fx.base + "^{tree}", "-m", "prior reviewed base"]);
+    const row = {
+      ...fx.row,
+      ...(scenario === "cross-range"
+        ? { base: oldBase }
+        : {
+            result: "blocking",
+            ...(scenario === "flattened ledger ref" ? { ref: "github.com-org-demo#17" } : {}),
+          }),
+    };
+    for (const ledger of [py, ts]) appendRow(ledger, row);
+    const expected = runPy([...fx.args, "--ledger", py], fx.repo, fx.env);
+    assert.equal(expected.exitCode, 3, JSON.stringify(expected));
+    if (scenario !== "cross-range") {
+      assert.match(expected.stdout, /\(checkout\) current=same shadow=unresolved/);
+      assert.match(readFileSync(py, "utf8"), /"ref_shadow"/);
+    }
+    const before = fileNames(fx.dir);
+    const bytes = readFileSync(ts);
+    const actual = landCheckCmd([...fx.args, "--ledger", ts], fx.options);
+    assert.deepEqual(fileNames(fx.dir), before);
+    assert.deepEqual(readFileSync(ts), bytes);
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+  });
+}
+
+for (const scenario of ["literal tilde", "invalid UTF-8", "queue confirmation"] as const) {
+  void test(`read offers assets before landing dispatch: ${scenario}`, (t) => {
+    const fx = statusFixture(t);
+    const tilde = scenario === "literal tilde";
+    const queue = scenario === "queue confirmation";
+    const path = tilde ? "~/bad-assets.yaml" : fx.assets;
+    writeFileSync(
+      tilde ? join(fx.env["HOME"] ?? "", "bad-assets.yaml") : fx.assets,
+      scenario === "invalid UTF-8" ? Buffer.from([0xff, 0x0a]) : "- invalid\n",
+    );
+    const args = [
+      ...fx.args,
+      "--receipt",
+      fx.receipt,
+      "--available",
+      "pool:reviewer",
+      ...(queue ? ["--queue-confirmation", "pending", "--operation", "merge"] : ["--status"]),
+    ];
+    args[args.indexOf("--assets") + 1] = path;
+    const expected = runPy(args, fx.repo, fx.env);
+    assert.equal(expected.exitCode, tilde ? 0 : 1, JSON.stringify(expected));
+    if (scenario === "invalid UTF-8")
+      assert.equal(expected.stdout, "action: restore read access to assets.yaml and rerun\n");
+    assert.deepEqual(landCheckCmd(args, fx.options), { status: "handled", ...expected });
+  });
+}
