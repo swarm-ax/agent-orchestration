@@ -86,19 +86,23 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
   return { assets: new Map(assets).set("providers", bare), shared, poolId, rows: rows.map(pooled) };
 }
 
+type HarnessEnv = Readonly<Record<string, string | undefined>>;
+
+/** `HarnessAssets.harness`: `named` (`--harness`), else what the environment shows. */
+export function effectiveHarness(env: HarnessEnv, named?: unknown): string | undefined {
+  const explicit = typeof named === "string" ? strip(named) : "";
+  return explicit === "" ? detectHarness(env) : explicit;
+}
+
 /** `HarnessAssets` over per-harness `aliases`: the lists the caller's harness sees, which `viewed`
- * reads as global ones. `named` is `--harness`. Assets without a per-harness map are returned as
- * they are; a shape Python may reject defers. */
-export function harnessAliases(
-  assets: YamlMap,
-  env: Readonly<Record<string, string | undefined>>,
-  named?: unknown,
-): YamlMap {
+ * reads as global ones. Assets without a per-harness map are returned as they are; an overlay
+ * beside one, or a shape Python may reject, defers here, before the caller writes anything. */
+export function harnessAliases(assets: YamlMap, env: HarnessEnv, named?: unknown): YamlMap {
   const pools = assets.get("providers");
   const mapped = (pool: YamlValue) => pool instanceof Map && pool.get("aliases") instanceof Map;
   if (!Array.isArray(pools) || !pools.some(mapped)) return assets;
-  const explicit = typeof named === "string" ? strip(named) : "";
-  return scopedProviders(assets, explicit === "" ? detectHarness(env) : explicit);
+  if (assets.has("harnesses")) throw new Defer("per-harness settings");
+  return scopedProviders(assets, effectiveHarness(env, named));
 }
 
 /** Only readers that use the canonical pool may consume this view. */

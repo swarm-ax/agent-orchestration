@@ -68,7 +68,7 @@ export const nodeAdvicePorts = (o: nf.NodeLandingEnv): f.AdvicePorts => ({
     const p = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
     const res = parseAssets(existsSync(p) ? readFileSync(p, "utf8") : "", p);
     if (!res.ok) throw new Defer("assets could not be parsed");
-    return harnessAliases(res.assets, o.env);
+    return harnessAliases(res.assets, o.env, a["current_harness"]);
   },
   policy: (dir) => wrapDefer(() => readPolicy(dir, () => [], false)),
   repoDir: (dir) => defaultRepoDir(dir, o.env, o.cwd),
@@ -164,7 +164,7 @@ export const nodeStatusPorts = (
     }
     const parsed = parseAssets(text, assetsFile);
     if (!parsed.ok) return null;
-    assets = harnessAliases(parsed.assets, o.env);
+    assets = harnessAliases(parsed.assets, o.env, a["current_harness"]);
     return assets;
   };
   return {

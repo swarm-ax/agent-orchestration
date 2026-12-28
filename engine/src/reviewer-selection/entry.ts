@@ -5,6 +5,7 @@ export type { Catalog, CatalogModel } from "./catalog.ts";
 export { truthy } from "./catalog.ts";
 export {
   checkedView,
+  effectiveHarness,
   exposedModels,
   harnessAliases,
   reviewOffers,

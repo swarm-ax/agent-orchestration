@@ -328,7 +328,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
   const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock, out: em };
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
-  const p0 = { ...p, parsed, assets, harness: ld.optStr(a, "current_harness") ?? null };
+  const harness = ld.effectiveHarness(o.env, a["current_harness"]);
+  const p0 = { ...p, parsed, assets, harness };
   const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
   const { rows, ready, available, disclosureRows } = ev;
   const evidence = {
