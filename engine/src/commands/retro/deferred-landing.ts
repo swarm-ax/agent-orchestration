@@ -7,6 +7,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { policyAtCommit } from "../review/policy-at-commit.ts";
 import { reviewCommit, reviewGit } from "../review/refs.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
+import { requirePlainAssets } from "./deferred-guards.ts";
 
 const STEERING = pythonRegex(
   String.raw`^(?:AO_|ORCH_|GIT_(?!EDITOR\Z)|AGENT_ORCHESTRATION_(?!ASSETS\Z))`,
@@ -36,7 +37,9 @@ export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandR
   if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
-  resolve(env.cwd, env.assetsPath);
+  const assetsPath = resolve(env.cwd, env.assetsPath);
+  const repo = flagText(flags, "--repo") ?? "";
+  requirePlainAssets(assetsPath, repo);
   const rawRoot = flagText(flags, "--repo-dir");
   if (rawRoot !== undefined && rawRoot.startsWith("~")) deferNow("repo-dir needs tilde expansion");
   const root = rawRoot ?? env.cwd;

@@ -596,3 +596,76 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
     );
   });
 });
+
+void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-lane invalid assets", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    const ledger = join(cfg, "ledger.jsonl");
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+    const liveTs = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger,
+      JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
+        "\n",
+    );
+
+    const deferAssets: { name: string; content: string | Buffer }[] = [
+      { name: "F10: preferences: false", content: "preferences: false\n" },
+      { name: "F10: preferences.ledger non-mapping", content: "preferences:\n  ledger: []\n" },
+      { name: "F10: retros: {}", content: "retros: {}\n" },
+      {
+        name: "F11: repo_aliases key with whitespace",
+        content: "repo_aliases:\n  ' repo ': other\n",
+      },
+      {
+        name: "F11: repo_aliases key with backslash",
+        content: "repo_aliases:\n  'owner\\repo': other\n",
+      },
+    ];
+    for (const c of deferAssets) {
+      writeFileSync(assetsPath, c.content);
+      const before = readdirSync(cfg).sort();
+      const row1 = runRetroUpstream("retro-check", ["--repo", "demo"], {
+        cwd: work,
+        assetsPath,
+        env,
+      });
+      assert.equal(row1.status, "defer", `row 1 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 1 must not write for ${c.name}`);
+
+      const row4 = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath, env },
+      );
+      assert.equal(row4.status, "defer", `row 4 must defer for ${c.name}`);
+      assert.deepEqual(readdirSync(cfg).sort(), before, `row 4 must not write for ${c.name}`);
+    }
+
+    // F12: --landing-lane with invalid UTF-8 assets.yaml and --base HEAD --head HEAD defers to Python (exit 1)
+    const repo = join(box, "f12-repo");
+    gitRepo(repo);
+    writeFileSync(assetsPath, Buffer.from([0x76, 0x3a, 0x20, 0xff, 0x0a]));
+    const landingArgv = [
+      "--repo",
+      "demo",
+      "--landing-lane",
+      "reviewed-pr",
+      "--base",
+      "HEAD",
+      "--head",
+      "HEAD",
+    ];
+    const f12 = runRetroUpstream("retro-check", landingArgv, {
+      cwd: repo,
+      assetsPath,
+      env,
+    });
+    assert.equal(f12.status, "defer", "F12: landing-lane must defer on invalid UTF-8 assets.yaml");
+    assert.equal(py(repo, landingArgv, env).exitCode, 1);
+  });
+});

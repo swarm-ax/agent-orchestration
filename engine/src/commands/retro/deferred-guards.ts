@@ -13,7 +13,7 @@ import { selectedPolicy } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 
-const BLOCKED_ASSET_KEYS = new Set(["retro", "evidence", "evidence_sink", "repos"]);
+const BLOCKED_ASSET_KEYS = new Set(["retro", "retros", "evidence", "evidence_sink", "repos"]);
 const FLOW_OR_QUOTE_START = new Set(['"', "'", "[", "{", "]", "}"]);
 const POLICY_KEYS = [
   "Retro",
@@ -41,10 +41,20 @@ function rejectBlockedAssetKeys(value: YamlValue, repo: string): void {
   if (value instanceof Map) {
     for (const [key, child] of Array.from(value)) {
       rejectBlockedKey(key);
+      if (key === "preferences") {
+        if (!(child instanceof Map)) deferNow("assets preferences is not a mapping");
+        if (child.has("ledger") && !(child.get("ledger") instanceof Map))
+          deferNow("assets preferences.ledger is not a mapping");
+      }
       if (key === "repo_aliases") {
         if (!(child instanceof Map)) deferNow("assets repo_aliases is not a mapping");
         for (const [aliasKey, aliasValue] of Array.from(child)) {
-          if (aliasKey.toLowerCase() === lowerRepo || aliasKey.includes("/"))
+          if (
+            aliasKey.trim() !== aliasKey ||
+            aliasKey.trim().toLowerCase() === lowerRepo ||
+            aliasKey.includes("/") ||
+            aliasKey.includes("\\")
+          )
             deferNow("assets may alias this repo");
           rejectBlockedKey(aliasKey);
           rejectBlockedAssetKeys(aliasValue, repo);
