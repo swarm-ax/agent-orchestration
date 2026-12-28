@@ -78,7 +78,12 @@ async function startHangingFiles(t: TestContext, files: string[], timeout: boole
     : [];
   const child = spawn(process.execPath, [...args, runner, "--group", "process", "--shard", "1/1"], {
     cwd,
-    env: { ...process.env, NODE_TEST_CONTEXT: undefined, AO_ENGINE_TEST_CONCURRENCY: "2" },
+    env: {
+      ...process.env,
+      NODE_TEST_CONTEXT: undefined,
+      AO_ENGINE_TEST_CONCURRENCY: "2",
+      AO_VERIFY_SLOT: "0",
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let closed = false;
@@ -220,6 +225,7 @@ async function inject(t: TestContext, fixtures: readonly string[], pressure = "h
         ...process.env,
         NODE_TEST_CONTEXT: undefined,
         AO_ENGINE_TEST_CONCURRENCY: "4",
+        AO_VERIFY_SLOT: "0",
         TEST_PRESSURE: pressure,
         GITHUB_STEP_SUMMARY: summary,
       },

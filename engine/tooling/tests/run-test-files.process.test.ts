@@ -3,9 +3,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 
-import { TestFiles } from "../run-test-files.ts";
 import { scratchRoot } from "../scratch-root.ts";
+
+const runnerModuleUrl = pathToFileURL(join(import.meta.dirname, "../run-test-files.ts")).href;
 
 function stillAlive(pid: number): boolean {
   const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
@@ -13,7 +15,28 @@ function stillAlive(pid: number): boolean {
   return result.status === 0 && !result.stdout.trim().startsWith("Z");
 }
 
-await test("TestFiles direct mode runs a single Node process, shares NODE_COMPILE_CACHE, and reports failures", async (t) => {
+function runIsolatedProbe(
+  dir: string,
+  script: string,
+  extraEnv: NodeJS.ProcessEnv = {},
+): { status: number | null; stdout: string; stderr: string } {
+  const probePath = join(dir, "probe.ts");
+  writeFileSync(probePath, script);
+  const env = { ...process.env };
+  Reflect.deleteProperty(env, "NODE_TEST_CONTEXT");
+  Reflect.deleteProperty(env, "NODE_COMPILE_CACHE");
+  Reflect.deleteProperty(env, "NODE_DISABLE_COMPILE_CACHE");
+  const result = spawnSync(process.execPath, [probePath], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: 15_000,
+    env: { ...env, ...extraEnv },
+  });
+  assert.ifError(result.error);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+await test("TestFiles direct mode runs a single Node process, shares NODE_COMPILE_CACHE, and reports failures", (t) => {
   const dir = mkdtempSync(join(scratchRoot(), "ao-direct-runner-"));
   const scratch = join(dir, "scratch");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -21,6 +44,7 @@ await test("TestFiles direct mode runs a single Node process, shares NODE_COMPIL
   const passFile = join(dir, "pass.test.ts");
   const failFile = join(dir, "fail.test.ts");
   const record = join(dir, "observed.json");
+  const summaryPath = join(dir, "summary.json");
   writeFileSync(
     passFile,
     `
@@ -45,11 +69,22 @@ test("deliberate failure", () => {
 });
 `,
   );
-  const env = { ...process.env };
-  Reflect.deleteProperty(env, "NODE_COMPILE_CACHE");
-  Reflect.deleteProperty(env, "NODE_TEST_CONTEXT");
-  const runner = new TestFiles(env, scratch, () => 30_000);
-  const results = await runner.run([passFile, failFile], 2, false, false);
+  const probe = runIsolatedProbe(
+    dir,
+    `
+import { writeFileSync } from "node:fs";
+import { TestFiles } from ${JSON.stringify(runnerModuleUrl)};
+const runner = new TestFiles({ ...process.env }, ${JSON.stringify(scratch)}, () => 30_000);
+const results = await runner.run(${JSON.stringify([passFile, failFile])}, 2, false, false);
+writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify(results));
+`,
+  );
+  assert.equal(probe.status, 0, probe.stderr + probe.stdout);
+  const results = JSON.parse(readFileSync(summaryPath, "utf8")) as {
+    file: string;
+    failed: boolean;
+    failures: unknown;
+  }[];
   const byFile = new Map(results.map((item) => [item.file, item]));
   assert.equal(byFile.get(passFile)?.failed, false);
   assert.equal(byFile.get(failFile)?.failed, true);
@@ -66,7 +101,7 @@ test("deliberate failure", () => {
   assert.equal(existsSync(join(scratch, "node-compile-cache")), true);
 });
 
-await test("TestFiles preserves an explicit NODE_COMPILE_CACHE setting", async (t) => {
+await test("TestFiles preserves an explicit NODE_COMPILE_CACHE setting", (t) => {
   const dir = mkdtempSync(join(scratchRoot(), "ao-cache-override-"));
   const scratch = join(dir, "scratch");
   const custom = join(dir, "custom-cache");
@@ -74,18 +109,25 @@ await test("TestFiles preserves an explicit NODE_COMPILE_CACHE setting", async (
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
   const file = join(dir, "check.test.ts");
   const record = join(dir, "cache.txt");
+  const summaryPath = join(dir, "summary.json");
   writeFileSync(
     file,
     `import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(record)}, process.env.NODE_COMPILE_CACHE ?? "");
 `,
   );
-  const runner = new TestFiles(
-    { ...process.env, NODE_COMPILE_CACHE: custom },
-    scratch,
-    () => 30_000,
+  const probe = runIsolatedProbe(
+    dir,
+    `
+import { writeFileSync } from "node:fs";
+import { TestFiles } from ${JSON.stringify(runnerModuleUrl)};
+const runner = new TestFiles({ ...process.env, NODE_COMPILE_CACHE: ${JSON.stringify(custom)} }, ${JSON.stringify(scratch)}, () => 30_000);
+const results = await runner.run([${JSON.stringify(file)}], 1, false, false);
+writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify(results));
+`,
   );
-  const results = await runner.run([file], 1, false, false);
+  assert.equal(probe.status, 0, probe.stderr + probe.stdout);
+  const results = JSON.parse(readFileSync(summaryPath, "utf8")) as { failed: boolean }[];
   assert.equal(results[0]?.failed, false);
   assert.equal(readFileSync(record, "utf8"), custom);
 });
@@ -93,13 +135,12 @@ writeFileSync(${JSON.stringify(record)}, process.env.NODE_COMPILE_CACHE ?? "");
 await test(
   "TestFiles direct mode terminates timed-out process groups including SIGTERM-ignoring grandchildren",
   { skip: process.platform === "win32", timeout: 15_000 },
-  async (t) => {
+  (t) => {
     const dir = mkdtempSync(join(scratchRoot(), "ao-direct-timeout-"));
     const scratch = join(dir, "scratch");
     const marker = join(dir, "pids.json");
-    const savedExitCode = process.exitCode;
+    const summaryPath = join(dir, "summary.json");
     t.after(() => {
-      process.exitCode = savedExitCode;
       if (existsSync(marker)) {
         const pids = JSON.parse(readFileSync(marker, "utf8")) as number[];
         for (const pid of pids) {
@@ -128,10 +169,23 @@ test("hangs with stubborn grandchild", async () => {
 });
 `,
     );
-    const runner = new TestFiles({ ...process.env }, scratch, () => 600);
-    const results = await runner.run([file], 1, false, false);
-    assert.equal(results[0]?.failed, true);
-    assert.equal(process.exitCode, 1);
+    const probe = runIsolatedProbe(
+      dir,
+      `
+import { writeFileSync } from "node:fs";
+import { TestFiles } from ${JSON.stringify(runnerModuleUrl)};
+const runner = new TestFiles({ ...process.env }, ${JSON.stringify(scratch)}, () => 600);
+const results = await runner.run([${JSON.stringify(file)}], 1, false, false);
+writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify({ results, exitCode: process.exitCode ?? null }));
+`,
+    );
+    assert.equal(probe.status, 1, probe.stderr + probe.stdout);
+    const summary = JSON.parse(readFileSync(summaryPath, "utf8")) as {
+      results: { failed: boolean }[];
+      exitCode: number | null;
+    };
+    assert.equal(summary.results[0]?.failed, true);
+    assert.equal(summary.exitCode, 1);
     const pids = JSON.parse(readFileSync(marker, "utf8")) as number[];
     assert.equal(pids.length, 2);
     for (const pid of pids) assert.equal(stillAlive(pid), false, `pid ${pid} survived timeout`);
