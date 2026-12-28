@@ -1,7 +1,10 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { briefStream } from "../brief.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { loadCatalog } from "../reviewer-selection/entry.ts";
+import { skillFile } from "../skill-dir.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
 import {
   action,
@@ -16,11 +19,53 @@ import {
 
 // `launch` resolves a model, reads the catalog and assets, and writes gates, ledger rows and payload
 // files. The port answers only what Python answers before any of that: the usage refusals and
-// `--check-brief`, which is the same `briefStream` check Python already calls. Compiling a brief
-// (`--print-brief SPEC`) and every real launch defer.
+// `--check-brief`, which is the same `briefStream` check Python already calls, and missing
+// simple spec files; every real launch defers.
 const roles = ["implementer", "reviewer", "orchestrator"];
 const missingSpec = "pass SPEC to launch or use launch --check-brief FILE";
 const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
+const simpleFile = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
+const extension = pythonRegex(String.raw`(?:\.launch)?\.ya?ml\Z`);
+const pairs = pythonRegex(
+  String.raw`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)*\Z`,
+);
+const missingOptions = ["--available", "--harness", "--phase"];
+
+function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+function missingFile(spec: string, env: DispatchEnv): boolean {
+  if (!simpleFile.test(spec)) return false;
+  const base = spec.replace(extension, "");
+  if (
+    ![spec, `${base}.payload.json`, `${base}.payload.txt`].every((p) => absent(resolve(env.cwd, p)))
+  )
+    return false;
+  try {
+    loadCatalog(skillFile("catalog.yaml"), env.assetsPath);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function validateMissingOptions(args: ReturnType<typeof readArgs>): void {
+  const harness = flagValue(args, "--harness");
+  const phase = flagValue(args, "--phase");
+  const available = flagValue(args, "--available");
+  if (harness !== undefined && !["t3", "codex"].includes(harness)) deferNow("flag needs argparse");
+  if (phase !== undefined && !["prepare", "implement"].includes(phase))
+    deferNow("flag needs argparse");
+  if (available !== undefined && !pairs.test(available)) deferNow("flag needs argparse");
+  if (args.flags.has("--check-brief") && missingOptions.some((flag) => args.flags.has(flag)))
+    deferNow("flag needs argparse");
+}
 
 function checkBriefFile(
   file: string,
@@ -70,10 +115,15 @@ function checkBriefFile(
 
 export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchResult {
   return guarded(() => {
-    const args = readArgs(argv, ["--check-brief", "--brief-role", ...execution], ["--print-brief"]);
+    const args = readArgs(
+      argv,
+      ["--check-brief", "--brief-role", ...execution, ...missingOptions],
+      ["--print-brief"],
+    );
     const check = flagValue(args, "--check-brief");
     const role = flagValue(args, "--brief-role");
     const printing = args.flags.has("--print-brief");
+    validateMissingOptions(args);
     const first = args.positionals[0];
     const spec = first === undefined || first === "" ? undefined : first;
     if (args.positionals.length > 1 || (printing && check !== undefined))
@@ -92,6 +142,18 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
     if (spec === undefined) return say(missingSpec);
     if (printing && used.length > 0) {
       return say("use --print-brief without --out, --run-id, or Codex execution options");
+    }
+    if (
+      missingOptions.some((flag) => args.flags.has(flag)) &&
+      used.length === 0 &&
+      role === undefined &&
+      missingFile(spec, env)
+    ) {
+      const lines = [
+        `error: spec file not found: ${spec}`,
+        `error: 1 problem(s); action: fix ${spec} and rerun launch`,
+      ];
+      return printing ? handled(1, [], lines) : handled(1, lines);
     }
     return deferNow("a launch resolves models and writes state");
   });

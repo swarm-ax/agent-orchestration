@@ -727,7 +727,7 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol"
     ],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -1708,7 +1708,7 @@
   },
   {
     "args": ["launch", "task.launch.yaml", "--harness", "codex"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
@@ -1718,12 +1718,12 @@
   },
   {
     "args": ["launch", "task.launch.yaml", "--print-brief", "--harness", "t3"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {
     "args": ["launch", "task.launch.yaml", "--phase", "prepare"],
-    "expect": "deferred: flag needs argparse",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

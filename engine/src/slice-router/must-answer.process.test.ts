@@ -139,8 +139,19 @@ function port(command: string, argv: string[]): SliceCResult {
   return guardDefer([command, ...argv], () => dispatch(command, argv, { cwd: work, route }));
 }
 
+function removeMissingLaunchSpec(command: string, argv: string[]): void {
+  if (
+    command === "launch" &&
+    argv[0] === "task.launch.yaml" &&
+    ["--available", "--harness", "--print-brief", "--phase"].includes(argv[1] ?? "")
+  ) {
+    rmSync(join(work, "task.launch.yaml"));
+  }
+}
+
 function python(command: string, argv: string[], freshHost: boolean): Run {
   build(freshHost);
+  removeMissingLaunchSpec(command, argv);
   return observe(box, work, env.PATH ?? "", [command, ...argv], () => {
     const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
       cwd: work,
@@ -197,6 +208,7 @@ for (const { args, expect, exitCode, stage, freshHost = false } of forms) {
     const [command = "", ...argv] = args.map((arg) =>
       arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
     );
+    removeMissingLaunchSpec(command, argv);
     const initial = tree(box);
     let result: SliceCResult | undefined;
     const engine = observe(box, work, env.PATH ?? "", [command, ...argv], () => {
