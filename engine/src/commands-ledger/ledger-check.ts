@@ -1,6 +1,6 @@
 // `ledger-check` without `--repair` or `--migrate`: the read-only audit of a single ledger and its
 // archives (`ledger_check_cmd` in orch_ledger_reports.py).
-import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { accessSync, constants, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import {
@@ -96,8 +96,38 @@ function existsUsage(dir: string): boolean {
 
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
-function checkNoopMigration(real: string, repoKey: (name: string) => string): void {
-  if (rolledUp(real)) deferNow("ledger rollup present");
+const isShellSafe = (part: string): boolean => {
+  if (part === "") return false;
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i] ?? "";
+    const ok =
+      (ch >= "A" && ch <= "Z") ||
+      (ch >= "a" && ch <= "z") ||
+      (ch >= "0" && ch <= "9") ||
+      "_@%+=:,./-".includes(ch);
+    if (!ok) return false;
+  }
+  return true;
+};
+const shlexQuote = (part: string): string =>
+  part === "" ? "''" : isShellSafe(part) ? part : `'${part.replaceAll("'", "'\"'\"'")}'`;
+
+function migrationRetry(repoArg: string, nowArg: string): string {
+  const parts = ["orch.py", "ledger-check", "--migrate"];
+  if (repoArg !== "") parts.push("--repo", repoArg);
+  if (nowArg !== "") parts.push("--now", nowArg);
+  return parts.map(shlexQuote).join(" ");
+}
+
+function migrationConflictResult(repoArg: string, nowArg: string): LedgerCommandResult {
+  return handled(1, [
+    "ledger: ledger changed during alias migration",
+    `error: 1 problem(s); action: stop external ledger edits and rerun ${migrationRetry(repoArg, nowArg)}`,
+  ]);
+}
+
+function noopMigrationReason(real: string, repoKey: (name: string) => string): string | undefined {
+  if (rolledUp(real)) return "ledger rollup present";
   const dir = dirname(real);
   const name = basename(real);
   const files = readdirSync(dir)
@@ -108,24 +138,25 @@ function checkNoopMigration(real: string, repoKey: (name: string) => string): vo
     try {
       raw = UTF8_DECODER.decode(readFileSync(join(dir, entry)));
     } catch {
-      deferNow("invalid UTF-8 in ledger segment");
+      return "invalid UTF-8 in ledger segment";
     }
-    if (raw.includes("\r")) deferNow("CR line terminator needs Python");
-    if (raw !== "" && !raw.endsWith("\n")) deferNow("incomplete trailing line");
+    if (raw.includes("\r")) return "CR line terminator needs Python";
+    if (raw !== "" && !raw.endsWith("\n")) return "incomplete trailing line";
     for (const line of raw.split("\n")) {
       if (line === "" || line === "\r") continue;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
-        deferNow("unparseable JSON line needs Python");
+        return "unparseable JSON line needs Python";
       }
       if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
       const repo = (parsed as Record<string, unknown>).repo;
       if (typeof repo === "string" && repoKey(repo) !== repo)
-        deferNow("ledger alias rewrite needs Python");
+        return "ledger alias rewrite needs Python";
     }
   }
+  return undefined;
 }
 
 function preflightNoopMigration(
@@ -134,6 +165,14 @@ function preflightNoopMigration(
   repoKey: ((name: string) => string) | undefined,
 ): void {
   const keyOf = repoKey ?? deferNow("repository key resolver missing");
+  try {
+    accessSync(dirname(real), constants.W_OK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS")
+      deferNow("ledger directory is not writable");
+    throw error;
+  }
   const mainLock = real + LEDGER_LOCK;
   if (!isAbsent(mainLock)) requireFreeLock(mainLock);
   const usage = `${real}.usage.jsonl`;
@@ -144,8 +183,12 @@ function preflightNoopMigration(
   }
   if (hasOddArchive(usage)) deferNow("usage segment name needs Python");
   if (rolledUp(usage)) deferNow("usage rollup present");
-  checkNoopMigration(real, keyOf);
-  if (existsUsage(dir)) checkNoopMigration(usage, keyOf);
+  const reason = noopMigrationReason(real, keyOf);
+  if (reason !== undefined) deferNow(reason);
+  if (existsUsage(dir)) {
+    const usageReason = noopMigrationReason(usage, keyOf);
+    if (usageReason !== undefined) deferNow(usageReason);
+  }
 }
 
 /**
@@ -158,7 +201,8 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
   return guarded(() => {
     const flags = parseFlags(LEDGER_CHECK, argv);
     const migrate = flags.has("--migrate");
-    const now = auditTime(text(flags, "--now"));
+    const nowArg = text(flags, "--now");
+    const now = auditTime(nowArg);
     const repoArg = text(flags, "--repo");
     const folder = dirname(resolve(env.cwd, env.assetsPath));
     const lock = join(folder, `ledger.jsonl${LEDGER_LOCK}`);
@@ -185,8 +229,18 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
     const lines = auditLines(dir, now, flags.has("--full"), options);
     if (needsLock && lockAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
     if (migrate && hasRepoAliases) {
-      if (lockAbsent && !needsLock) withLedgerLock(real, () => undefined);
-      withLedgerLock(`${real}.usage.jsonl`, () => undefined);
+      const keyOf = options.repoKey ?? deferNow("repository key resolver missing");
+      const usage = `${real}.usage.jsonl`;
+      const conflict = withLedgerLock(real, () =>
+        withLedgerLock(usage, () => {
+          if (hasOddArchive(real) || hasOddArchive(usage)) return "segment name needs Python";
+          return (
+            noopMigrationReason(real, keyOf) ??
+            (existsUsage(dir) ? noopMigrationReason(usage, keyOf) : undefined)
+          );
+        }),
+      );
+      if (conflict !== undefined) return migrationConflictResult(repoArg, nowArg);
     }
     return handled(0, migrate ? ["migrated: 0 row(s)", ...lines] : lines);
   });

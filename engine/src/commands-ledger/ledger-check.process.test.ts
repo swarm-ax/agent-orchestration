@@ -843,3 +843,102 @@ await test("F5: ledger-check --migrate with NaN in archived usage row defers wit
     rmSync(box, { recursive: true, force: true });
   }
 });
+
+await test("R1 (round 1): ledger-check --migrate in read-only directory defers with zero writes", () => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r1-ro-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const mainLock = join(box, `ledger.jsonl${LEDGER_LOCK}`);
+    const usageLock = join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`);
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("app"));
+    holdLockDb(mainLock).release();
+    holdLockDb(usageLock).release();
+    chmodSync(box, 0o555);
+    const before = tree(box);
+    const stamps = times(box);
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assert.deepEqual(tree(box), before, "the port must not write in a read-only directory");
+    assert.deepEqual(times(box), stamps, "the port must not touch files in a read-only directory");
+    const py = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", "--migrate"], {
+      cwd: box,
+      env,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(py.error);
+    assert.equal(py.status, 1, py.stdout);
+    assert.equal(py.stdout.includes("Permission denied"), true, py.stdout);
+  } finally {
+    chmodSync(box, 0o700);
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+await test("R2 (round 1): ledger-check --migrate catches alias row appended between preflight and lock", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "ledger-migrate-r2-race-"));
+  try {
+    const assetsPath = join(box, "assets.yaml");
+    const ledgerPath = join(box, "ledger.jsonl");
+    const mainLock = join(box, `ledger.jsonl${LEDGER_LOCK}`);
+    const usageLock = join(box, `ledger.jsonl.usage.jsonl${LEDGER_LOCK}`);
+    writeFileSync(
+      assetsPath,
+      "version: 1\npreferences:\n  ledger:\n    rotate_bytes: 0\n    repo_aliases: {old-app: app}\n",
+    );
+    writeFileSync(ledgerPath, select("PR-1"));
+    holdLockDb(mainLock).release();
+    holdLockDb(usageLock).release();
+    const env: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: box,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+    };
+    const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
+      ?.value as DatabaseSync["exec"];
+    let injected = false;
+    const hook = t.mock.method(
+      DatabaseSync.prototype,
+      "exec",
+      function (this: DatabaseSync, statement: string) {
+        exec.call(this, statement);
+        if (!injected && statement === "BEGIN IMMEDIATE") {
+          injected = true;
+          writeFileSync(ledgerPath, select("PR-1") + select("PR-2", { repo: "old-app" }));
+        }
+      },
+    );
+    let actual: ReturnType<typeof runLedgerCommand>;
+    try {
+      actual = runLedgerCommand("ledger-check", ["--migrate"], { cwd: box, assetsPath, env });
+    } finally {
+      hook.mock.restore();
+    }
+    assert.equal(injected, true, "lock acquisition hook must have fired");
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 1, JSON.stringify(actual));
+    assert.equal(actual.stdout.includes("migrated: 0 row(s)"), false, actual.stdout);
+    assert.equal(
+      actual.stdout,
+      "ledger: ledger changed during alias migration\n" +
+        "error: 1 problem(s); action: stop external ledger edits and rerun orch.py ledger-check --migrate\n",
+    );
+    assert.equal(actual.stderr, "");
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
