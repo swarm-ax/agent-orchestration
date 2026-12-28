@@ -2,10 +2,10 @@ import { dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { logCheckoutRepo, toplevel, type Where } from "../commands/ledger/log-repo.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { preference } from "../core/assets.ts";
 import { queryReceipt, type Query } from "../receipt.ts";
+import { handbackReceiptLines } from "./handback-projection.ts";
 import { plainRef } from "./history.ts";
 import { climbs, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
@@ -18,20 +18,16 @@ const RESTORE =
 
 type Row = Record<string, unknown>;
 
-function latestReceipt(
-  path: string,
+function selectReceiptRow(
+  rows: Iterable<string>,
   ref: string,
   run: string | undefined,
   repo: () => string | undefined,
 ): Row | undefined {
   let last: Row | undefined;
   let repository: string | null | undefined;
-  for (const line of ledgerLines(path, {
-    events: ["handback-receipt"],
-    refs: [ref],
-    stable: true,
-  })) {
-    const parsed: unknown = JSON.parse(line.text);
+  for (const text of rows) {
+    const parsed: unknown = JSON.parse(text);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
     const row = parsed as Row;
     if (row.event !== "handback-receipt" || row.ref !== ref) continue;
@@ -40,6 +36,17 @@ function latestReceipt(
     if ((row.repo ?? null) === repository) last = row;
   }
   return last;
+}
+
+function latestReceipt(
+  path: string,
+  ref: string,
+  run: string | undefined,
+  repo: () => string | undefined,
+  useIndex: boolean,
+  vars: Readonly<Record<string, string | undefined>>,
+): Row | undefined {
+  return selectReceiptRow(handbackReceiptLines(path, ref, useIndex, vars), ref, run, repo);
 }
 
 function pointer(value: unknown): Query["pointer"] | undefined {
@@ -108,17 +115,21 @@ export function handbackQuery(
       if (preferences instanceof Map && preferences.has("handback"))
         deferNow("handback harness preferences need Python");
     }
-  if (vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false) {
-    if (!assets.present) {
-      requireEmptySandbox(env);
-      return refuse(MISSING);
-    }
-    deferNow("handback query may update the ledger projection");
+  const useIndex =
+    vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false;
+  if (useIndex && !assets.present) {
+    requireEmptySandbox(env);
+    return refuse(MISSING);
   }
   const ledger = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
   const where: Where = { cwd: env.cwd, env: vars };
-  const row = latestReceipt(ledger, ref, run, () =>
-    logCheckoutRepo({ ...where, cwd: toplevel(where) ?? where.cwd }, assets.repoKey),
+  const row = latestReceipt(
+    ledger,
+    ref,
+    run,
+    () => logCheckoutRepo({ ...where, cwd: toplevel(where) ?? where.cwd }, assets.repoKey),
+    useIndex,
+    vars,
   );
   if (row === undefined) return refuse(MISSING);
   return summary(

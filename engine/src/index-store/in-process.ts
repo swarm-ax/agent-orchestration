@@ -17,6 +17,7 @@ import {
 import {
   checkCacheDir,
   checkLockFile,
+  isFreshGenerationReadOnly,
   isPrivateFile,
   isThenable,
   resolveBootId,
@@ -221,6 +222,7 @@ function checkFresh(db: DatabaseSync, session: Session, files: Manifest): void {
 export function openInProcessProjection<T>(
   options: InProcessOptions,
   operation: (db: DatabaseSync, session: Session) => T extends PromiseLike<unknown> ? never : T,
+  requireFresh = false,
 ): InProcessResult<T> {
   try {
     const identity = resolveBoot(options.boot);
@@ -232,6 +234,8 @@ export function openInProcessProjection<T>(
       options.phase?.("locked");
       requireSafeCacheDir(options.cacheDir);
       const { session, files } = resolveExisting(options, identity, limit);
+      if (requireFresh && !isFreshGenerationReadOnly(options.cacheDir, options.ledger, files))
+        throw new InProcessError("stale", "Projection metadata is stale");
       const value = database(session, false, (db) => assertSyncResult(operation(db, session)));
       return { status: "ok", meta: sessionMeta(session, files), value };
     });
@@ -255,25 +259,29 @@ export function queryInProcessProjection(
     unknown
   >
 > {
-  return openInProcessProjection(options, (db, session) => {
-    const files = canonical(options.files);
-    const rev = revision(files);
-    let stats: Stats = { rows: 0, bytes: 0, total: 0 };
-    if (options.refresh === false) {
-      checkFresh(db, session, files);
-    } else {
-      stats = update(db, session, files, "prepare");
-    }
-    const result = candidates(db, session.ledger, files, query);
-    return {
-      generation: session.generation,
-      revision: rev,
-      scanned: stats.rows,
-      bytes: stats.bytes,
-      total: stats.total,
-      ...result,
-    };
-  });
+  return openInProcessProjection(
+    options,
+    (db, session) => {
+      const files = canonical(options.files);
+      const rev = revision(files);
+      let stats: Stats = { rows: 0, bytes: 0, total: 0 };
+      if (options.refresh === false) {
+        checkFresh(db, session, files);
+      } else {
+        stats = update(db, session, files, "prepare");
+      }
+      const result = candidates(db, session.ledger, files, query);
+      return {
+        generation: session.generation,
+        revision: rev,
+        scanned: stats.rows,
+        bytes: stats.bytes,
+        total: stats.total,
+        ...result,
+      };
+    },
+    options.refresh === false,
+  );
 }
 
 export function buildInProcessGeneration(
