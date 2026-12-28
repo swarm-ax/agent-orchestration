@@ -58,10 +58,30 @@ function rerun(flags: Flags, designBlock = true): string {
   return parts.map(shlexQuote).join(" ");
 }
 
+/** The repository aliases a report reads, after the guards a `--receipt` sidecar needs. */
+function reportRepoKey(
+  env: LedgerEnv,
+  sidecar: string | undefined,
+): ((name: string) => string) | undefined {
+  if (sidecar !== undefined) {
+    // Python opens `""` as a directory and expands `~`; neither is the file this engine would read.
+    if (sidecar === "" || sidecar.startsWith("~"))
+      deferNow("an empty or home sidecar path needs Python");
+    // A missing sidecar's refusal reads the ledger first; every other report reads only the assets.
+    if (isAbsent(resolve(env.cwd, sidecar))) {
+      requireEmptySandbox(env);
+      return undefined;
+    }
+  }
+  if (env.assetsPath.startsWith("~")) deferNow("assets present or unreadable");
+  if (isAbsent(resolve(env.cwd, env.assetsPath))) return undefined;
+  return logAssets(env.cwd, env.assetsPath, env.env ?? {}, true).repoKey;
+}
+
 /**
- * `orch.py handback`: flag refusals, archived receipt queries, a missing report file, and
- * non-logging reports without a receipt (including on real hosts with `assets.yaml`). Anything that
- * records a row defers.
+ * `orch.py handback`: flag refusals, archived receipt queries, a missing report file, non-logging
+ * reports and the local receipt intake (including on real hosts with `assets.yaml`). Anything that
+ * needs a forge, a PR binding or a `complete` row defers.
  */
 export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
@@ -82,27 +102,22 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
         query,
         flags.has("--run-id") ? text(flags, "--run-id") : undefined,
       );
-    if ([report, text(flags, "--receipt"), env.assetsPath].some(climbs))
-      deferNow("a path with .. needs Python");
+    const receipt = text(flags, "--receipt");
+    if ([report, receipt, env.assetsPath].some(climbs)) deferNow("a path with .. needs Python");
     if (isMissingPath(env, report)) {
       requireEmptySandbox(env);
       return handled(1, [
         `action: make ${pyRepr(report)} a readable report and rerun ${rerun(flags)}`,
       ]);
     }
-    // A sidecar refusal reads the ledger first; every other report reads only the assets.
-    let repoKey: ((name: string) => string) | undefined;
-    if (flags.has("--receipt")) requireEmptySandbox(env);
-    else if (env.assetsPath.startsWith("~")) deferNow("assets present or unreadable");
-    else if (!isAbsent(resolve(env.cwd, env.assetsPath)))
-      repoKey = logAssets(env.cwd, env.assetsPath, env.env ?? {}, true).repoKey;
+    const repoKey = reportRepoKey(env, flags.has("--receipt") ? receipt : undefined);
     return handbackReport(env, {
       ref,
       report,
       expectPr: flags.has("--expect-pr"),
       designBlock: flags.has("--design-block"),
       runId: text(flags, "--run-id"),
-      receipt: text(flags, "--receipt"),
+      receipt,
       rerun: () => rerun(flags, false),
       fallbackRepo: (root) => repoOf("", { cwd: root, env: env.env ?? {} }, repoKey).toLowerCase(),
     });
