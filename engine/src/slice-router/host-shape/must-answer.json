@@ -666,7 +666,7 @@
       "--worker-run",
       "run-1"
     ],
-    "expect": "deferred: the receipt names another range",
+    "expect": "handled: refusal",
     "stage": 3
   },
   {

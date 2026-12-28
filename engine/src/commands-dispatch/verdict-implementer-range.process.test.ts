@@ -98,3 +98,38 @@ const cases: Case[] = [
 ];
 
 void test("implementer final-review range against orch.py", () => runCases(cases));
+
+const knownArgs = args();
+const boundArgs = args();
+const correctedArgs = args();
+const setupRange =
+  (values: string[]) => (repo: import("./verdict-harness.process.test.ts").Checkout) => {
+    repo.commit("base", "base");
+    const knownBase = repo.git("rev-parse", "HEAD");
+    repo.commit("head", "head");
+    values[values.indexOf("--base") + 1] = knownBase;
+    values[values.indexOf("--head") + 1] = repo.git("rev-parse", "HEAD");
+  };
+void test("known implementer range against orch.py", () =>
+  runCases([
+    {
+      name: "known ancestor range refuses before binding",
+      ledger: lines(imp()),
+      args: knownArgs,
+      prepare: setupRange(knownArgs),
+    },
+    {
+      name: "known range with bound receipt defers",
+      ledger: lines(imp(), { ...imp(), event: "select", worker_run: "run-1", exact_run: true }),
+      args: boundArgs,
+      prepare: setupRange(boundArgs),
+      defers: true,
+    },
+    {
+      name: "known range with correction defers",
+      ledger: lines(imp(), { event: "identity-correction", repo: "r", ref }),
+      args: correctedArgs,
+      prepare: setupRange(correctedArgs),
+      defers: true,
+    },
+  ]));
