@@ -156,7 +156,41 @@ const observed = (withRunFlag: boolean): Case => {
   });
 };
 
+const urlRef = "https://github.com/o/r/pull/12";
+const urlIdentity = { ...identity, proof: { fetch: "github.com/o/r", route: "pull" } };
+const urlRows = () =>
+  lines(
+    receipt({
+      ...range,
+      ref: cleanRef(urlRef),
+      ref_identity: urlIdentity,
+      review_families: ["claude"],
+    }),
+    ...rounds(3).map((row) => ({ ...row, ref: cleanRef(urlRef), ref_identity: urlIdentity })),
+    cap({ ref: cleanRef(urlRef), ref_identity: urlIdentity }),
+  );
+
+const rejectedUrls = [
+  "https://GitHub.com/o/r/pull/12",
+  "https://github.com/O/r/pull/12",
+  `${urlRef}?x=1`,
+  `${urlRef}#x`,
+  `${urlRef}/`,
+  `${urlRef} `,
+  "https://github.com/o/r/issues/12",
+  "https://github.com/o/r/pull/012",
+  "https://github.com/o/r.git/pull/12",
+  "https://github.com/o/../pull/12",
+];
+
 const cases: Case[] = [
+  made({ name: "canonical PR URL", args: final({ "--ref": urlRef }), ledger: urlRows() }),
+  ...rejectedUrls.map((value) =>
+    held(`unmodeled URL ${value}`, {
+      args: final({ "--ref": value }),
+      ledger: lines(receipt({ ...range, ref: cleanRef(value), ref_identity: urlIdentity })),
+    }),
+  ),
   ...safeTargets.map(([name, line]) => {
     const prepare = targetPolicy(line);
     const pinned = shasOf(prepare);
@@ -356,3 +390,81 @@ for (const target of ["refs/heads/master", "refs/remotes/origin/\u0085"])
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+await test("canonical PR URL matches Python through the CLI process", () => {
+  const dir = mkdtempSync("/tmp/dispatch-url-process-");
+  try {
+    const spec = made({ name: "URL process", args: final({ "--ref": urlRef }), ledger: urlRows() });
+    const boxes = ["engine", "python"].map((name) => {
+      const root = join(dir, name);
+      mkdirSync(root);
+      return sandbox(spec, root);
+    });
+    const [engine, oracle] = boxes;
+    assert.ok(engine && oracle);
+    const args = spec.args ?? [];
+    const actual = spawnSync(
+      process.execPath,
+      [new URL("../cli.ts", import.meta.url).pathname, "dispatch-check", ...args],
+      {
+        cwd: engine.cwd,
+        env: { ...engine.env, AO_ENGINE: "ts" },
+        encoding: "utf8",
+        timeout: 60_000,
+      },
+    );
+    const expected = oracle.python(args);
+    assert.equal(actual.status, expected.status);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stderr, expected.stderr);
+    assert.deepEqual(engine.state(), oracle.state());
+    const rows = readFileSync(join(engine.home, "ledger.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Fields);
+    const last = rows.findLast((row) => row.event === "dispatch-check");
+    assert.ok(last);
+    assert.equal(last.ref, cleanRef(urlRef));
+    assert.deepEqual(last.ref_identity, urlIdentity);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("unmodeled URL processes match Python after deferring", () => {
+  for (const value of rejectedUrls) {
+    const dir = mkdtempSync("/tmp/dispatch-url-defer-");
+    try {
+      const spec = made({
+        name: "URL fallback",
+        args: final({ "--ref": value }),
+        ledger: lines(receipt({ ...range, ref: cleanRef(value), ref_identity: urlIdentity })),
+      });
+      const boxes = ["engine", "python"].map((name) => {
+        const root = join(dir, name);
+        mkdirSync(root);
+        return sandbox(spec, root);
+      });
+      const [engine, oracle] = boxes;
+      assert.ok(engine && oracle);
+      const args = spec.args ?? [];
+      const actual = spawnSync(
+        process.execPath,
+        [new URL("../cli.ts", import.meta.url).pathname, "dispatch-check", ...args],
+        {
+          cwd: engine.cwd,
+          env: { ...engine.env, AO_ENGINE: "ts" },
+          encoding: "utf8",
+          timeout: 60_000,
+        },
+      );
+      const expected = oracle.python(args);
+      assert.equal(actual.status, expected.status, value);
+      assert.equal(actual.stdout, expected.stdout, value);
+      assert.equal(actual.stderr, expected.stderr, value);
+      assert.deepEqual(engine.state(), oracle.state(), value);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

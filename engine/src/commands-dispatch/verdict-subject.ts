@@ -29,6 +29,10 @@ export const PULL = pythonRegex(
   String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`,
 );
 
+export const PULL_URL = pythonRegex(
+  String.raw`^https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]{0,8})\Z`,
+);
+
 export type Subject = {
   trackedImplementer?: true;
   ref: string;
@@ -57,7 +61,14 @@ export function subjectOf(
   env: DispatchEnv,
   evidence?: OtherItemEvidence,
 ): Subject {
-  const [, path = "", number = ""] = PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
+  const urlMatch = PULL_URL.exec(ref);
+  const [, path = "", number = ""] =
+    urlMatch ?? PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
+  if (
+    urlMatch !== null &&
+    (path.endsWith(".git") || path.split("/").some((part) => part === "." || part === ".."))
+  )
+    deferNow("ref form needs the claim rules");
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
@@ -75,7 +86,7 @@ export function subjectOf(
     repo_path: path,
     kind: "pr",
     item_id: number,
-    proof: { fetch: `github.com/${path}` },
+    proof: { fetch: `github.com/${path}`, ...(urlMatch === null ? {} : { route: "pull" }) },
   };
   const parsedRemotes = fetched.map(parseGithubRemote);
   const remotes = parsedRemotes.every((item): item is string => item !== undefined)
