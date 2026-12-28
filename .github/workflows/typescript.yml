@@ -1,10 +1,9 @@
 name: TypeScript
 on:
-  push:
-    branches: [main]
   merge_group:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
 
 concurrency:
   group: typescript-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -25,7 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
-        if: runner.os == 'Linux' && (github.event_name == 'merge_group' || github.event_name == 'push')
+        if: runner.os == 'Linux' && github.event_name == 'merge_group'
         continue-on-error: true
         with:
           fetch-depth: 0
@@ -44,7 +43,7 @@ jobs:
         working-directory: .validation-source
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/validation_key.py probe typescript
       - name: Check out full suite source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,7 +53,7 @@ jobs:
         id: diff-base
         if: steps.prior-validation.outputs.verified != 'true'
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
       - name: Check whether the candidate changes suite paths
         id: changes
@@ -353,7 +352,7 @@ jobs:
       - &install
         run: bash ../scripts/worktree-setup.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        if: steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
         with: *pnpm-cache
       - name: Check vendored CI recovery
         id: ci-recovery
@@ -366,7 +365,7 @@ jobs:
         id: diff-base
         working-directory: .
         env:
-          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/ci_diff_base.py
       - name: Ratchet Oxlint configuration
         id: oxlint
@@ -493,7 +492,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Overlap full 4-shard process tests with unit/gates in merge_group and push (Part of #840, C1).
+  # Overlap full 4-shard process tests with unit/gates in merge_group and workflow_dispatch (Part of #840, C1).
   ts-process-queue:
     needs: [ts-selection]
     if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}
@@ -648,7 +647,7 @@ jobs:
         if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && needs.ts-unit-and-gates.outputs.process_full == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         continue-on-error: true
         env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
         run: python3 -I tools/validation_key.py compute typescript
       - name: Upload validation marker
         if: steps.validation-key.outputs.marker != '' && steps.tests.outcome == 'success'

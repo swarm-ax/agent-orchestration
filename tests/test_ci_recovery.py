@@ -37,11 +37,24 @@ class CIRecoveryTests(unittest.TestCase):
         self.assertIn("github.js .github/swarmready/ci-recovery/signatures.json", workflow)
         recover = workflow.split("  recover:\n", 1)[1].split("  find-flaky-evidence:\n", 1)[0]
         probe = workflow.split("  find-flaky-evidence:\n", 1)[1].split("  record-flaky:\n", 1)[0]
+        probe_guard = probe.split("    permissions:\n", 1)[0]
         record = workflow.split("  record-flaky:\n", 1)[1]
         self.assertIn("pull-requests: read", recover)
         self.assertIn("github.event.workflow_run.event == 'pull_request'", recover)
+        self.assertIn(
+            "(github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out')",
+            recover,
+        )
+        self.assertNotIn("conclusion == 'cancelled'", recover)
+        self.assertNotIn("conclusion == 'skipped'", recover)
+        self.assertNotIn("conclusion == 'success'", recover)
         self.assertNotIn("merge_group", recover)
-        self.assertIn("github.event.workflow_run.event == 'merge_group'", probe)
+        self.assertIn("github.event.workflow_run.event == 'merge_group'", probe_guard)
+        self.assertIn("github.event.workflow_run.conclusion == 'success'", probe_guard)
+        self.assertIn("github.event.workflow_run.name == 'TypeScript'", probe_guard)
+        self.assertIn("github.event.workflow_run.path == '.github/workflows/typescript.yml'", probe_guard)
+        self.assertNotIn("run_attempt > 1", probe_guard)
+        self.assertIn("    permissions:\n      actions: read\n", probe)
         self.assertNotIn("issues: write", recover)
         self.assertNotIn("issues: write", probe)
         self.assertNotIn("actions: write", probe + record)
