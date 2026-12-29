@@ -31,7 +31,6 @@ export type NodeCompositorOptions = Partial<{
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
-
 export function nodeCompositorPorts(
   o: Env,
   opts: NodeCompositorOptions = {},
@@ -289,6 +288,7 @@ export function nodeCompositorPorts(
       }
       return { ...result };
     },
+    planPolicy: (pol) => (pol as NodePol).lp,
     precheck: (ctx) => {
       const [a, pre, pol] = [ctx[0], ctx[1] as NodePre, ctx[2] as NodePol];
       nf.p9a.nodeLandingPrecheck(envO)(ctx);

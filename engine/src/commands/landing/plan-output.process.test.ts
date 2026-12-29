@@ -150,25 +150,42 @@ void test("land-check --plan plans an unreviewed range with and without --base/-
     0,
     "review plan:\n1. orch.py review-round",
   );
-  assertPlanParity(fx, "unreviewed implicit", fx.baseArgs("item-7"), 0, "follow the numbered review plan");
+  assertPlanParity(
+    fx,
+    "unreviewed implicit",
+    fx.baseArgs("item-7"),
+    0,
+    "follow the numbered review plan",
+  );
 });
 
-void test("land-check --plan matches row [230] when canonical project is missing", (t) => {
+void test("land-check --plan holds cleanly when target tip cannot be determined", (t) => {
   const fx = fixture(t, undefined);
+  git(fx.repo, ["remote", "remove", "origin"]);
   fx.resetWork();
   assertPlanParity(
     fx,
-    "row-230",
-    fx.baseArgs("item-7"),
+    "missing-origin",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
     1,
-    "name the canonical project",
+    "add an origin remote",
   );
 });
 
 for (const [label, extra, code, needle] of [
-  ["--operation merge", ["--operation", "merge"], 1, "rerun land-check --plan with preflight arguments"],
+  [
+    "--operation merge",
+    ["--operation", "merge"],
+    1,
+    "rerun land-check --plan with preflight arguments",
+  ],
   ["--receipt", ["--receipt", "r.json"], 1, "rerun land-check --plan with preflight arguments"],
-  ["--clear-followup", ["--clear-followup", "fu-1"], 1, "rerun land-check --plan with preflight arguments"],
+  [
+    "--clear-followup",
+    ["--clear-followup", "fu-1"],
+    1,
+    "rerun land-check --plan with preflight arguments",
+  ],
   ["--entry", ["--entry", "e-1"], 1, "rerun land-check --plan with preflight arguments"],
   [
     "--write-receipt alone",
@@ -290,15 +307,42 @@ void test("land-check --plan handles delta chain and defers unported range-diff 
   );
 });
 
-void test("land-check --plan emits alternate-ref advisory when matching range is under another label", (t) => {
+void test("land-check --plan emits canonical preflight and defers split-ref edges cleanly", (t) => {
   const fx = fixture(t);
   fx.resetWork();
-  appendRow(fx.ledger, cleanRow("github.com/org/demo#7", fx.base, fx.head, "r-canon"));
   assertPlanParity(
     fx,
-    "alternate-ref",
-    fx.baseArgs("PR-7", ["--base", fx.base, "--head", fx.head]),
+    "canonical-preflight",
+    fx.baseArgs("github.com/org/demo#7", ["--base", fx.base, "--head", fx.head]),
     0,
-    "matching range recorded under github.com/org/demo#7",
+    '--write-receipt "$LANDING_RECEIPT"',
   );
+
+  for (const [label, rowRef, cliRef, reason] of [
+    ["alt-row", "PR-7", "github.com/org/demo#7", "alt-unbound-dirty"],
+    ["short-ref", "github.com/org/demo#7", "PR-7", "store-or-ref"],
+  ] as const) {
+    fx.resetWork();
+    appendRow(fx.ledger, cleanRow(rowRef, fx.base, fx.head, "r-split"));
+    const argv = fx.baseArgs(cliRef, ["--base", fx.base, "--head", fx.head]);
+    const before = snapshot(fx.work);
+    const d = fx.direct(argv);
+    assert.deepEqual(d, { status: "defer", reason }, label);
+    assert.deepEqual(snapshot(fx.work), before, label);
+    assertNoLocks(fx.work, `${label} direct`);
+    const ts = fx.run("ts", argv);
+    assert.equal(ts.handedOff, true, label);
+    assert.equal(
+      readFileSync(fx.ledger, "utf8"),
+      before.find(([n]) => n === "ledger.jsonl")?.[1],
+      label,
+    );
+    assertNoLocks(fx.work, `${label} ts`);
+    const py = fx.run("python", argv);
+    assert.deepEqual(
+      { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+      { exitCode: py.exitCode, stdout: py.stdout, stderr: py.stderr },
+      label,
+    );
+  }
 });
