@@ -259,3 +259,136 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
     assert.equal(res.tsLockExists, false, `${c.name}: lock file must not be created`);
   }
 });
+
+const ALPHA = { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) };
+const openStates = (created: string): string => `
+  console.log(JSON.stringify({ data: { repository: {
+    r1: { issueState: "OPEN", createdAt: "${created}", body: "" },
+  }}}));`;
+const flowReply = (created: string): string => `
+  console.log(JSON.stringify({ data: {
+    repository: { openIssues: { totalCount: 1 } },
+    search: { issueCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+      { __typename: "Issue", number: 1, state: "OPEN", createdAt: "${created}", closedAt: null, body: "", labels: { nodes: [] } },
+    ] },
+  }}));`;
+const forge = (states: string, flow = "process.exit(1);"): string =>
+  ghStub(`if (q.includes("issueOrPullRequest")) {${states}}
+else if (q.includes("ISSUE_ADVANCED")) {${flow}}
+else process.exit(1);`);
+
+/** A defer leaves the fixture as it was, so the router can hand the run to Python. */
+function assertCleanDefer(args: string[], fixture: Fixture, name: string): void {
+  const res = runPair(args, fixture);
+  assert.equal(res.tsRes.status, "defer", name);
+  assert.equal(res.pyRes.status, 0, `${name}: Python answers`);
+  assert.equal(res.tsCache, fixture.cache, `${name}: cache must not be written`);
+  assert.equal(res.tsLockExists, false, `${name}: lock file must not be created`);
+}
+
+function assertParity(args: string[], fixture: Fixture, name: string) {
+  const res = runPair(args, fixture);
+  assert.equal(res.tsRes.status, "handled", name);
+  assert.equal(res.tsRes.exitCode, res.pyRes.status, name);
+  assert.equal(
+    res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+    res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+    name,
+  );
+  assert.equal(res.tsRes.stderr, res.pyRes.stderr, name);
+  assert.equal(res.tsCache, res.pyCache, name);
+  return res.pyRes.stdout;
+}
+
+void test("an admitted flow summary Python alone renders defers before any write", () => {
+  const seeded = (repo: string) =>
+    JSON.stringify({
+      _board_issue_flow: {
+        [`github.com/${repo}`]: {
+          days: 7,
+          ts: "2026-03-20T11:55:00+00:00",
+          summary: { totals: { opened: 1 }, priorities: { PÉ: { opened: 1 } }, streak: 0 },
+        },
+      },
+    });
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", cache: seeded("acme/widgets"), plans: ALPHA },
+    "after forge states",
+  );
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      cache: seeded("zeta/widgets"),
+      plans: { "a.md": plan("acme/widgets", []), "z.md": plan("zeta/widgets", []) },
+    },
+    "after another repository's backoff",
+  );
+});
+
+void test("board --reconcile --nudge defers without assets, before any write", () => {
+  assertCleanDefer(
+    ["--reconcile", "--nudge", "--now", NOW],
+    {
+      plans: {
+        "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: owner-1"),
+      },
+      gh: forge(`console.log(JSON.stringify({ data: { repository: {
+        r1: { issueState: "CLOSED", createdAt: "2026-03-01T00:00:00Z", body: "" } } } }));`),
+    },
+    "no assets",
+  );
+});
+
+void test("ledger rows the reconciliation reads defer", () => {
+  for (const [name, extra] of [
+    ["gate issue", '"event":"gate","issue":"acme/widgets#3"'],
+    ["dispatch issue", '"event":"dispatch","issue":"acme/widgets#3"'],
+    ["select signature", '"event":"select","signature":"sig-1"'],
+  ] as const)
+    assertCleanDefer(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        ledger: `{"ts":"2026-03-19T00:00:00+00:00",${extra}}\n`,
+        plans: ALPHA,
+      },
+      name,
+    );
+});
+
+void test("quiet follows the ranking: offsets Python reads, no pull request URLs", () => {
+  const offset = assertParity(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", plans: ALPHA, gh: forge(openStates("2026-03-01T00:00:00+0000")) },
+    "+0000 offset",
+  );
+  assert.ok(offset.includes("quiet: acme/widgets#1"));
+  const pull = assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      plans: {
+        "a.md": plan("acme/widgets", [
+          row("a1", "pending", "https://github.com/acme/widgets/pull/1"),
+        ]),
+      },
+      gh: forge(openStates("2026-03-01T00:00:00Z")),
+    },
+    "pull URL",
+  );
+  assert.ok(!pull.includes("quiet:"));
+});
+
+void test("a flow reply only Python reads defers instead of caching a failure", () => {
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      plans: ALPHA,
+      gh: forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-19T11:00:00+0000")),
+    },
+    "+0000 in the flow reply",
+  );
+});

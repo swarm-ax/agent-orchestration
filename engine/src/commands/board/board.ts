@@ -88,6 +88,9 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   if (parsed.flags.has("--publish")) deferNow("board publish writes a file");
   if (parsed.flags.has("--forge-repo") && !parsed.flags.has("--reconcile"))
     deferNow("--forge-repo without --reconcile needs Python");
+  // A host without assets has no other guard, and the claim writes the nudge state.
+  if (parsed.flags.has("--reconcile") && parsed.flags.has("--nudge"))
+    deferNow("nudge claims need Python");
   if (parsed.flags.has("--reconcile") && parsed.flags.has("--mine"))
     deferNow("board reconcile with --mine needs Python");
   return showBoard(env, parsed, flag, pdir, assets, extras);

@@ -33,6 +33,23 @@ const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
 
 const OFFSET = pythonRegex("[Z+-]");
 
+const COMPACT_OFFSET = pythonRegex(String.raw`(T.*[+-][0-9]{2})([0-9]{2})?\Z`);
+
+/** `created_at` as `_ts` reads it, `+0000` and `+00` included; `null` for a form only Python reads. */
+export function createdMicros(value: unknown): number | null | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const full = value.replace(
+      COMPACT_OFFSET,
+      (_, head: string, minutes) => `${head}:${minutes ?? "00"}`,
+    );
+    return backlogMicros(full, true) ?? undefined;
+  } catch (error) {
+    if (error instanceof UnsupportedBacklog) return null;
+    throw error;
+  }
+}
+
 /** `_ts(entry, require_offset=True)` in microseconds; `undefined` for a stamp only Python reads. */
 function readStamp(entry: PyJson | undefined): number | null | undefined {
   const value = map(entry).get("ts");

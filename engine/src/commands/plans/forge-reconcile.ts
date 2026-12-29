@@ -5,7 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { isList } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
-import { admitCache, lockedStamp, type Instant } from "./forge-cache.ts";
+import { lockedStamp, type Instant } from "./forge-cache.ts";
 import { cachePath, updateCache } from "./forge-file.ts";
 import {
   graphql,
@@ -199,7 +199,7 @@ function reconciled(
 }
 
 /** `reconcile_issue_signatures`: every repository is read before one locked write. Returns the
- * notes for what could not be reconciled. */
+ * notes for what could not be reconciled. The caller has admitted the cache (`admitCache`). */
 export function reconcileIssueSignatures(
   ctx: ForgeContext,
   options: ForgeOptions,
@@ -211,7 +211,6 @@ export function reconcileIssueSignatures(
   const sorted = [...new Set(repos)].sort();
   if (sorted.length === 0) return incomplete;
   const path = cachePath(ctx);
-  admitCache(path, sorted);
   const seen: [string, Map<string, PyObject>, boolean][] = [];
   for (const repo of sorted) {
     const found = openIssues(ctx, options, repo, oldest);
@@ -229,7 +228,7 @@ export function reconcileIssueSignatures(
   let unwritten = seen.map(([repo]) => repo);
   const stored = updateCache(
     path,
-    () => admitCache(path, sorted),
+    () => undefined,
     (latest) => {
       const cache = merged(latest);
       const changed: string[] = [];

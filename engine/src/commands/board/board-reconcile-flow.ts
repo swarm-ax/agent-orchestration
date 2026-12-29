@@ -1,6 +1,4 @@
 // Live GitHub issue-flow fetch, cache write, and preflight for `board --reconcile`.
-import { resolve } from "node:path";
-
 import { isWholeDecimal, preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { probeGh } from "../landing/forge/gh-node.ts";
@@ -9,10 +7,11 @@ import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { lockedStamp } from "../plans/forge-cache.ts";
 import { updateCache } from "../plans/forge-file.ts";
 import { map, merged, type ForgeContext } from "../plans/forge-gh.ts";
+import { Deferral } from "../shared/result.ts";
 import * as flow from "./issue-flow.ts";
 
 export { map, type ForgeContext };
-export { DAY_MICROS, deferNow, stampMicros } from "./issue-flow.ts";
+export { DAY_MICROS, deferNow } from "./issue-flow.ts";
 
 const KEY = "_board_issue_flow";
 const WIDE = pythonRegex(String.raw`[\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`);
@@ -45,27 +44,6 @@ export type ForgeOpts = ReturnType<typeof forgeOpts>;
 const utcIso = (us: number): string =>
   `${new Date(Math.floor(us / 1000)).toISOString().slice(0, 19)}${us % 1e6 ? `.${String(((us % 1e6) + 1e6) % 1e6).padStart(6, "0")}` : ""}+00:00`;
 
-export function preflightFlow(
-  records: readonly Rec[],
-  pre: PyObject,
-  forgeRepo: string | undefined,
-  now: number,
-  growthDays: number,
-): void {
-  if (records.some((r) => r.plain.some((l) => WIDE.test(l))))
-    flow.deferNow("non-ASCII space in a plan header");
-  const ord = Math.max(
-    1,
-    Math.floor(now / flow.DAY_MICROS) + flow.EPOCH_ORDINAL - Math.max(7, growthDays),
-  );
-  const since = new Date((ord - flow.EPOCH_ORDINAL) * 86_400_000).toISOString().slice(0, 10);
-  const flows = map(pre.get(KEY));
-  for (const r of flow.issueFlowRepositories({ forgeRepo, records })) {
-    flow.stampMicros(map(flows.get(r)).get("ts"));
-    flow.manualLine(r, since);
-  }
-}
-
 function fetchFlow(ctx: ForgeContext, ms: number, repo: string, since: string, now: number) {
   const cmd = flow.githubCommand(repo, since);
   if (cmd === null) return undefined;
@@ -78,22 +56,30 @@ function fetchFlow(ctx: ForgeContext, ms: number, repo: string, since: string, n
   try {
     const stdout = new TextDecoder("utf-8", { fatal: true }).decode(out.stdout);
     return flow.summarizeIssueFlow(flow.githubIssuePages(stdout), now);
-  } catch {
+  } catch (error) {
+    // A response only Python reads is not a failed fetch.
+    if (error instanceof Deferral) throw error;
     return undefined;
   }
 }
 
-export function runLiveFlow(
+/** The flow section over the admitted snapshot `pre`, live fetches included. It writes nothing, so
+ * every defer it can raise comes before the first write; `writeFlow` stores what it fetched. */
+export function planFlow(
   ctx: ForgeContext,
-  cachePath: string,
+  pre: PyObject,
   records: readonly Rec[],
   forgeRepo: string | undefined,
   now: number,
   opts: { ttlSeconds: number; timeoutSeconds: number; issueGrowthDays: number },
-): flow.BoardFlow {
+): { rendered: flow.BoardFlow; entries: Map<string, PyObject> } {
+  if (records.some((r) => r.plain.some((l) => WIDE.test(l))))
+    flow.deferNow("non-ASCII space in a plan header");
   const ts = utcIso(now);
-  return flow.boardLines({
-    assetsPath: resolve(ctx.cwd, ctx.assetsPath),
+  const entries = new Map<string, PyObject>();
+  const rendered = flow.boardLines({
+    assetsPath: ctx.assetsPath,
+    cached: map(pre.get(KEY)),
     records,
     forgeRepo,
     now,
@@ -106,20 +92,30 @@ export function runLiveFlow(
         const entry = new Map<string, PyJson>();
         if (s === undefined) entry.set("failed", true).set("adapter", null);
         else entry.set("days", days).set("summary", s);
-        entry.set("ts", ts);
-        updateCache(
-          cachePath,
-          () => undefined,
-          (latest) => {
-            const flows = merged(map(latest.get(KEY)));
-            const at = lockedStamp(flows.get(repo));
-            if (at !== null && at > now) return undefined;
-            flows.set(repo, entry);
-            return merged(latest, new Map<string, PyJson>([[KEY, flows]]));
-          },
-        );
+        entries.set(repo, entry.set("ts", ts));
       }
       return s;
     },
+  });
+  return { rendered, entries };
+}
+
+export function writeFlow(
+  cachePath: string,
+  entries: ReadonlyMap<string, PyObject>,
+  now: number,
+): void {
+  entries.forEach((entry, repo) => {
+    updateCache(
+      cachePath,
+      () => undefined,
+      (latest) => {
+        const flows = merged(map(latest.get(KEY)));
+        const at = lockedStamp(flows.get(repo));
+        if (at !== null && at > now) return undefined;
+        flows.set(repo, entry);
+        return merged(latest, new Map<string, PyJson>([[KEY, flows]]));
+      },
+    );
   });
 }

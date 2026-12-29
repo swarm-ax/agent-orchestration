@@ -53,7 +53,7 @@ function summaryLines(repo: string, summary: PyObject): string[] {
 }
 
 export type BoardFlowInput = RepositoryInput &
-  Observation & { assetsPath: string; issueGrowthDays: number };
+  Observation & { assetsPath: string; issueGrowthDays: number; cached?: PyObject };
 export type BoardFlow = { lines: string[]; actions: string[] };
 
 export function boardLines(input: BoardFlowInput): BoardFlow {
@@ -64,7 +64,7 @@ export function boardLines(input: BoardFlowInput): BoardFlow {
   const ordinal = Math.max(1, Math.floor(input.now / DAY_MICROS) + EPOCH_ORDINAL - days);
   const since = new Date((ordinal - EPOCH_ORDINAL) * (DAY_MICROS / 1000)).toISOString();
   const sinceDay = since.slice(0, 10);
-  const cache = cachedFlows(input.assetsPath);
+  const cache = input.cached ?? cachedFlows(input.assetsPath);
   for (const repo of repos) {
     const summary = observation(asDict(cache.get(repo)), input, days, repo, sinceDay);
     if (summary === undefined) {
