@@ -4,7 +4,7 @@
 // suggests (orch_assets_models.suggest_review_model). Text outside ASCII defers, since Python's Unicode
 // tables lowercase, casefold and strip it; where Python's loose reads raise, the port raises alike.
 import { pyStrip } from "../../commands-dispatch/pycompat.ts";
-import { strip } from "../../core/yaml.ts";
+import { strip, type YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { family, modelNames, norm } from "../../reviewer-selection/entry.ts";
 import type { Catalog, CatalogModel } from "../../reviewer-selection/entry.ts";
@@ -317,7 +317,7 @@ export function suggestReviewModel(catalog: Catalog, value: string): string | un
 }
 
 /** `_configured_pools(assets_path)`: the assets' provider ids, lowercased; none if unreadable. */
-export function configuredPools(read: () => ReadonlyMap<string, unknown>): ReadonlySet<string> {
+export function configuredPools(read: () => YamlMap): ReadonlySet<string> {
   let providers: unknown;
   try {
     providers = read().get("providers");
