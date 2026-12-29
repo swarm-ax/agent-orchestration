@@ -1,0 +1,7 @@
+{
+  "change": [
+    "protected",
+    "test-timing/no-wall-clock-assertions"
+  ],
+  "reason": "FT-1 wall-clock promotion: replaced by blocking swarmready/no-wall-clock-assertions protected under swarmready/no-policy-suppression."
+}
