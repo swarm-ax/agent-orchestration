@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const HOST_PATH_RE =
-  /(?:^|[^A-Za-z0-9_.~-])(?:file:\/\/(?:localhost|127\.0\.0\.1)?(?=\/))?(?:\/(?:home|var|tmp|Users|root|etc|opt|usr|mnt|run|private)(?:\/|$|[^A-Za-z0-9_.-])|[A-Za-z]:[\\/])/u;
+  /(?:^|[^A-Za-z0-9_.~-])(?:file:\/\/(?:localhost|127\.0\.0\.1)?(?=\/))?(?:\/(?:dev|proc|sys|srv|boot|lib|lib64|bin|sbin|snap|media|run|root|etc|opt|usr|mnt|private|Volumes|Users|home|var|tmp)(?:\/|$|[^A-Za-z0-9_.-])|[A-Za-z]:[\\/])/u;
 const DATE_RE =
   /(?:^|[^0-9])\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?=[^0-9]|$)/u;
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -30,10 +30,14 @@ export function runPythonOracle(args: string[], opts: OracleOptions = {}): Buffe
       killSignal: "SIGKILL",
     });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      throw new Error(
+    const orig = error as NodeJS.ErrnoException;
+    if (orig.code === "ENOENT") {
+      const wrapped = new Error(
         "python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly",
-      );
+        { cause: error },
+      ) as NodeJS.ErrnoException;
+      wrapped.code = orig.code;
+      throw wrapped;
     }
     throw error;
   }
