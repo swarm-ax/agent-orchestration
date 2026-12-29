@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { test, afterEach } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { classifySender, project, quoteSnippet, render, writePrivate } from "./entry.ts";
+import { classifySender, project, projectT3, quoteSnippet, render, writePrivate } from "./entry.ts";
 import type { OwnerEntry, RecordValue } from "./entry.ts";
 
 const roots: string[] = [];
@@ -29,109 +29,9 @@ function root(): string {
 function jsonl(path: string, records: RecordValue[]): void {
   writeFileSync(path, records.map((r) => JSON.stringify(r)).join("\n") + "\n");
 }
-function msg(role: string, ts: number, content: unknown): RecordValue {
-  return { timestamp: ts, message: { role, content } };
-}
 function owner(ts: number, text: string): OwnerEntry {
   return { ts, text, sender: "owner", anchor: "Question?", anchorResolved: true };
 }
-
-void test("classifies transcript and structured sources without authorizing unknown wrappers", () => {
-  const classify = (content: unknown, extra: RecordValue = {}) =>
-    classifySender({ ...extra, message: { content } });
-  for (const text of ["hello", "[Response: short; ref=x] trailing", "[assistant-quote-1]\n> short"])
-    assert.equal(classify(text), "owner");
-  for (const text of ["[T3 Code: peer sent this message, not the user]", 'Delegated task "x"'])
-    assert.equal(classify(text), "peer_agent");
-  for (const text of ["[T3 Code: scheduled timer]", "[T3 Code: cron]"])
-    assert.equal(classify(text), "scheduled");
-  for (const text of [
-    "",
-    "<task-notification>x",
-    "<system-reminder>x",
-    "<local-command-x>",
-    "<command-name>x",
-    "<command-message>x",
-  ])
-    assert.equal(classify(text), "harness_system");
-  assert.equal(classify("hello", { isMeta: true }), "harness_system");
-  assert.equal(classify("hello", { isCompactSummary: true }), "harness_system");
-  assert.equal(classify([{ type: "tool_result", content: "x" }]), "harness_system");
-  assert.equal(classify("[other] x"), "unknown");
-  assert.equal(
-    classify("x", { senderThreadId: "peer", createdBy: "user", creationSource: "web" }),
-    "peer_agent",
-  );
-  for (const source of ["schedule", "cron", "watch"])
-    assert.equal(classify("x", { creationSource: source }), "scheduled");
-  assert.equal(classify("x", { creationSource: "system" }), "harness_system");
-  assert.equal(classify("x", { createdBy: "user", creationSource: "web" }), "owner");
-  assert.equal(classify("x", { createdBy: "user", creationSource: "alien" }), "unknown");
-});
-
-void test("resolves normalized cross-session quote to most recent earlier tail with trailing header text", () => {
-  const dir = root();
-  const a = join(dir, "a.jsonl");
-  const b = join(dir, "b.jsonl");
-  const prefix = "Synthetic **opening** with `markup`";
-  jsonl(a, [
-    msg("assistant", 1, `${prefix} ${"filler ".repeat(100)} Old question?`),
-    msg("assistant", 3, `${prefix} ${"filler ".repeat(100)} Final question?`),
-    msg("assistant", 5, `${prefix} Future question?`),
-  ]);
-  jsonl(b, [
-    msg("user", 4, "[Response: Synthetic opening with markup; ref=opaque] trailing text\nYes"),
-  ]);
-  const result = project([b, a]);
-  assert.equal(result.entries.length, 1);
-  const entry = result.entries[0];
-  assert.ok(entry);
-  assert.equal(entry.anchorResolved, true);
-  assert.match(entry.anchor, pythonRegex("Final question\\?"));
-  assert.doesNotMatch(entry.anchor, pythonRegex("Old question|Future question"));
-});
-
-void test("unresolved quotes preserve the literal snippet", () => {
-  const dir = root();
-  const file = join(dir, "session");
-  jsonl(file, [
-    msg("assistant", 1, "unrelated"),
-    msg("user", 2, "[Response: absent words; ref=opaque] yes"),
-  ]);
-  const entry = project([file]).entries[0];
-  assert.ok(entry);
-  assert.equal(entry.anchorResolved, false);
-  assert.match(entry.anchor, pythonRegex("UNRESOLVED_QUOTE absent words"));
-  assert.equal(quoteSnippet("[assistant-quote-abc]\n> example text\n> more"), "example text\nmore");
-});
-
-void test("anchors long replies to preceding interactive tool question", () => {
-  const dir = root();
-  const file = join(dir, "session");
-  jsonl(file, [
-    msg("assistant", 1, [
-      { type: "text", text: "Please choose." },
-      { type: "tool_use", name: "AskUserQuestion", input: { question: "Which synthetic option?" } },
-    ]),
-    msg("user", 2, "x".repeat(370)),
-  ]);
-  assert.match(project([file]).entries[0]?.anchor ?? "", pythonRegex("Which synthetic option\\?"));
-});
-
-void test("incremental byte offsets read only complete appended records and retain unknown messages", () => {
-  const dir = root();
-  const file = join(dir, "session");
-  jsonl(file, [msg("assistant", 1, "Question?"), msg("user", 2, "first")]);
-  const first = project([file]);
-  appendFileSync(file, JSON.stringify(msg("user", 3, "[unknown] second")));
-  const partial = project([file], first);
-  assert.equal(partial.offsets[file], first.offsets[file]);
-  appendFileSync(file, "\n");
-  const next = project([file], partial);
-  assert.equal(next.entries.length, 2);
-  assert.equal(next.entries[1]?.sender, "unknown");
-  assert.equal(project([file], next).entries.length, 2);
-});
 
 void test("standing file watermark keeps older messages until the file is saved", () => {
   const dir = root();
@@ -212,72 +112,6 @@ void test("private writes reject repositories and use mode 0600", () => {
   assert.equal(readFileSync(file, "utf8"), "synthetic");
 });
 
-void test("excludes non-owner records and keeps unresolved malformed quote headers", () => {
-  const dir = root();
-  const file = join(dir, "session");
-  jsonl(file, [
-    msg("assistant", 1, "A synthetic previous message"),
-    msg("user", 2, "[T3 Code: peer sent this message, not the user]"),
-    msg("user", 3, 'Delegated task "sample"'),
-    msg("user", 4, "[T3 Code: scheduled]"),
-    msg("user", 5, "<system-reminder>sample"),
-    { ...msg("user", 6, "meta"), isMeta: true },
-    msg("user", 7, [{ type: "tool_result", content: "synthetic" }]),
-    msg("user", 8, "[assistant-quote-missing]"),
-  ]);
-  const entries = project([file]).entries;
-  assert.equal(entries.length, 1);
-  const entry = entries[0];
-  assert.ok(entry);
-  assert.equal(entry.anchorResolved, false);
-  assert.match(entry.anchor, pythonRegex("UNRESOLVED_QUOTE"));
-});
-
-void test("resolves a middle sentence across sessions", () => {
-  const dir = root();
-  const a = join(dir, "a");
-  const b = join(dir, "b");
-  jsonl(a, [
-    msg("assistant", 1, "Synthetic opening. The middle sentence is unique. Final question?"),
-  ]);
-  jsonl(b, [msg("user", 2, "[Response: The middle sentence is unique.; ref=opaque] reply")]);
-  const entry = project([a, b]).entries[0];
-  assert.ok(entry);
-  assert.equal(entry.anchorResolved, true);
-  assert.match(entry.anchor, pythonRegex("Final question\\?"));
-  assert.equal(quoteSnippet("[Assistant-Quote-missing]"), "[Assistant-Quote-missing]");
-});
-
-void test("skips and counts unknown untimestamped records between question and reply; retains untimestamped owner turns with warning", () => {
-  const dir = root();
-  const path = join(dir, "unknown.jsonl");
-  jsonl(path, [
-    msg("assistant", 1, "Synthetic context before reply. Proceed with option B?"),
-    { type: "api-request-blob", message: { role: "user", content: "ignored blob" } },
-    { type: "future-harness-meta", message: { role: "assistant", content: "ignored meta" } },
-    { type: "custom-event", data: { count: 1 } },
-    { type: "user", message: { role: "user", content: "Yes, go ahead" } },
-    msg("user", 2, "[Response: Proceed with option B?; ref=opaque] confirmed"),
-  ]);
-  const res = project([path]);
-  assert.equal(res.skippedRecords, 3);
-  const [first, second] = res.entries;
-  assert.ok(first && second);
-  assert.equal(res.entries.length, 2);
-  assert.equal(first.ts, 1);
-  assert.equal(first.text, "Yes, go ahead");
-  assert.equal(first.sender, "owner");
-  assert.equal(first.untimestamped, true);
-  assert.equal(first.anchorResolved, true);
-  assert.match(first.anchor, pythonRegex("Proceed with option B\\?"));
-  assert.equal(second.anchorResolved, true);
-  assert.match(second.anchor, pythonRegex("Proceed with option B\\?"));
-  const [warning] = res.warnings;
-  assert.notEqual(warning, undefined);
-  assert.equal(res.warnings.length, 1);
-  assert.match(warning ?? "", pythonRegex("action:"));
-});
-
 void test("retains untimestamped entries after standing file cutoff", () => {
   const dir = root();
   const file = join(dir, "standing");
@@ -294,30 +128,292 @@ void test("retains untimestamped entries after standing file cutoff", () => {
   assert.match(result.text, pythonRegex("retained"));
 });
 
-void test("uses same session for untimestamped replies and accumulates incremental diagnostics", () => {
-  const dir = root();
-  const late = join(dir, "late");
-  const early = join(dir, "early");
-  jsonl(late, [msg("assistant", 20, "LATE other session?")]);
-  jsonl(early, [
-    msg("assistant", 10, "EARLY question?"),
-    { type: "message", message: { role: "user", content: "yes" } },
-    { type: "api-request-blob" },
-  ]);
-  const first = project([late, early]);
-  const entry = first.entries[0];
-  assert.ok(entry);
-  assert.match(entry.anchor, pythonRegex("EARLY question\\?"));
-  assert.doesNotMatch(entry.anchor, pythonRegex("LATE"));
-  appendFileSync(
-    early,
-    JSON.stringify({ type: "user", message: { role: "user", content: "again" } }) +
-      "\n" +
-      JSON.stringify({ type: "future" }) +
-      "\n",
+function claude(role: string, content: unknown, timestamp = 1, sessionId = "session"): RecordValue {
+  return { type: role, timestamp, sessionId, message: { role, content } };
+}
+
+function packet(dir: string, result: ReturnType<typeof project>): string {
+  return render({
+    entries: result.entries,
+    standingFiles: [],
+    handoff: "",
+    nowMs: 42,
+    stateRoot: dir,
+    key: "test",
+  }).text;
+}
+
+void test("structured T3 retains all four intents, quoted context and direct answers", () => {
+  const intents = ["turn_start", "steer", "queued_turn", "promoted_queued_to_steer"];
+  const rows = [
+    ...intents.map((inputIntent, i) => ({
+      type: "user_message",
+      createdBy: "user",
+      creationSource: i % 2 ? "web" : "mobile",
+      inputIntent,
+      text: `Synthetic order ${i}`,
+      context: [{ type: "quote", text: "Prior question?" }],
+    })),
+    ...["mcp", "server", "provider"].map((creationSource) => ({
+      type: "user_message",
+      createdBy: "agent",
+      creationSource,
+      text: "Synthetic peer",
+    })),
+    {
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      senderThreadId: "other",
+      text: "Peer",
+    },
+    {
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "web",
+      scheduledTaskId: "timer",
+      text: "Timer",
+    },
+    {
+      type: "user_input_request",
+      status: "completed",
+      answeredBy: null,
+      questionAnswer: { answers: { choose: "Blue" }, questionTextById: { choose: "Which color?" } },
+    },
+    {
+      type: "user_input_request",
+      status: "completed",
+      answeredBy: { threadId: "other" },
+      questionAnswer: { answers: { choose: "Green" } },
+    },
+  ];
+  const feed = {
+    thread: { threadId: "synthetic-thread" },
+    hasMore: false,
+    items: rows
+      .map((row, position) => ({
+        ...row,
+        position,
+        itemId: `fixture-${position}`,
+        updatedAt: "2026-01-01T00:00:00Z",
+      }))
+      .reverse(),
+  };
+  const result = projectT3(feed);
+  const text = packet(root(), result);
+  assert.match(text, pythonRegex("completeness: complete\\nauthorship: verified"));
+  assert.match(text, pythonRegex("unknown: 0\\nskipped: 0\\ncorrupt: 0\\ntruncated: 0"));
+  assert.deepEqual(result.entries.map((entry) => entry.inputIntent).slice(0, 4), intents);
+  assert.equal(result.entries.length, 5);
+  assert.ok(result.entries.every((entry) => entry.sender === "owner"));
+  assert.match(text, pythonRegex("Prior question\\?"));
+  assert.match(text, pythonRegex("Which color\\?.*|Blue"));
+  assert.doesNotMatch(text, pythonRegex("Green|Synthetic peer|Timer"));
+  assert.match(
+    packet(root(), projectT3({ ...feed, hasMore: true })),
+    pythonRegex("WARNING: INCOMPLETE_OWNER_STREAM"),
   );
-  const second = project([late, early], first);
-  assert.equal(second.skippedRecords, 2);
-  assert.equal(second.warnings.length, 2);
-  assert.equal(second.entries[1]?.anchor, entry.anchor);
+  const flagged = projectT3({
+    ...feed,
+    items: [
+      ...feed.items,
+      {
+        type: "user_input_request",
+        position: 42,
+        text: "Unattributed answer",
+      },
+      {
+        type: "user_message",
+        position: 43,
+        creationSource: "web",
+        text: "No author",
+        textTruncated: true,
+      },
+      {
+        type: "user_message",
+        position: 44,
+        createdBy: "user",
+        creationSource: "mobile",
+        text: "owner",
+      },
+      { type: "future_event", position: 45 },
+      null,
+    ],
+  });
+  assert.deepEqual(
+    flagged.entries.slice(-3).map((entry) => entry.sender),
+    ["unknown", "unverified_owner", "owner"],
+  );
+  assert.match(
+    packet(root(), flagged),
+    pythonRegex(
+      "completeness: incomplete\\nauthorship: unverified\\nunknown: 1\\nskipped: 1\\ncorrupt: 1\\ntruncated: 1",
+    ),
+  );
+});
+
+void test("Claude retains supported user formats and quarantines unknown wrappers", () => {
+  const dir = root();
+  const file = join(dir, "claude.jsonl");
+  const queued = (prompt: string, extra = {}) => ({
+    type: "attachment",
+    sessionId: "session",
+    attachment: { type: "queued_command", commandMode: "prompt", prompt, ...extra },
+  });
+  jsonl(file, [
+    claude("assistant", [
+      { type: "text", text: "Use the **blue** option?" },
+      { type: "tool_use", name: "AskUserQuestion", input: { question: "Continue the test?" } },
+    ]),
+    queued("Queue a synthetic order"),
+    queued("[Response: Use the blue option?; ref=fixture] quoted order"),
+    queued("[assistant-quote-1]\n> Continue the test?\n\nFollow the order"),
+    queued("Synthetic origin", { origin: { kind: "system", producer: "test" } }),
+    claude("user", "<system-reminder>synthetic metadata</system-reminder>\n/cmd arg"),
+    claude("user", [{ type: "image", source: { type: "base64", data: "AA==" } }]),
+    { ...claude("user", "Synthetic sidechain"), isSidechain: true },
+    claude("user", '<teammate-message teammate_id="synthetic">Synthetic peer</teammate-message>'),
+    claude("user", "<cross-session-message>Synthetic cross-session</cross-session-message>"),
+    claude("user", "[T3 Code: Synthetic agent]"),
+    claude("user", "<future-tag>Synthetic quarantine</future-tag>"),
+  ]);
+  appendFileSync(file, "{CANARY_SECRET\n" + JSON.stringify(claude("user", "EOF command", 2)));
+  const result = project([file]);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.sender),
+    [
+      "unverified_owner",
+      "unverified_owner",
+      "unverified_owner",
+      "unverified_owner",
+      "unverified_owner",
+      "unknown",
+      "unverified_owner",
+    ],
+  );
+  assert.ok(result.entries.slice(0, 3).every((entry) => entry.anchorResolved));
+  assert.equal(result.entries[3]?.text, "/cmd arg");
+  assert.equal(result.entries[4]?.text, "[image-only]");
+  assert.equal(result.entries.at(-1)?.text, "EOF command");
+  assert.equal(result.entries.quality.warnings.length, 1);
+  const diagnostic = result.entries.quality.warnings[0] ?? "";
+  assert.deepEqual(Object.keys(JSON.parse(diagnostic) as RecordValue), [
+    "path",
+    "line",
+    "offset",
+    "code",
+  ]);
+  const text = packet(dir, result);
+  assert.match(
+    text,
+    pythonRegex(
+      "completeness: incomplete\\nauthorship: unverified\\nunknown: 1\\nskipped: 0\\ncorrupt: 1\\ntruncated: 0",
+    ),
+  );
+  assert.match(text, pythonRegex("# Unknown authorship quarantine.*Synthetic quarantine", "s"));
+  assert.doesNotMatch(
+    text + diagnostic,
+    pythonRegex("CANARY_SECRET|all owner messages are retained"),
+  );
+  assert.equal(quoteSnippet("[assistant-quote-abc]\n> example text\n> more"), "example text\nmore");
+  assert.equal(classifySender({ message: { content: "Unknown envelope" } }), "unknown");
+});
+
+void test("Codex record shapes keep only heuristic user candidates", () => {
+  const dir = root();
+  const file = join(dir, "codex.jsonl");
+  const message = (role: string, text: string) => ({
+    timestamp: "2026-01-01T00:00:00Z",
+    type: "response_item",
+    payload: { type: "message", role, content: [{ type: "input_text", text }] },
+  });
+  jsonl(file, [
+    message("developer", "Synthetic developer"),
+    message("assistant", "Synthetic question?"),
+    message("user", "[T3 Code: synthetic injection]"),
+    message("user", "Example reply"),
+  ]);
+  const result = project([file]);
+  assert.deepEqual(
+    result.entries.map(({ sender, text, anchor }) => [sender, text, anchor]),
+    [["unverified_owner", "Example reply", "Synthetic question?"]],
+  );
+  assert.match(packet(dir, result), pythonRegex("completeness: partial\\nauthorship: heuristic"));
+});
+
+void test("Antigravity requires full transcript and reports truncated fields", () => {
+  const dir = root();
+  const full = join(dir, "transcript_full.jsonl");
+  const truncated = join(dir, "transcript.jsonl");
+  const user = {
+    type: "USER_INPUT",
+    source: "USER_EXPLICIT",
+    step_index: 0,
+    created_at: "2026-01-01T00:00:00Z",
+    status: "DONE",
+    content: "Synthetic request",
+  };
+  jsonl(full, [user, { ...user, content: "[T3 Code: synthetic peer]" }]);
+  jsonl(truncated, [{ ...user, truncated_fields: ["content"] }]);
+  const trusted = project([full]);
+  assert.deepEqual(
+    trusted.entries.map((entry) => entry.sender),
+    ["unverified_owner"],
+  );
+  assert.match(packet(dir, trusted), pythonRegex("completeness: partial\\nauthorship: heuristic"));
+  const rejected = project([truncated]);
+  assert.equal(rejected.entries.length, 0);
+  assert.ok(packet(dir, rejected).includes(`action: Use ${full}.`));
+  assert.match(packet(dir, rejected), pythonRegex("completeness: incomplete"));
+  appendFileSync(full, JSON.stringify({ ...user, truncated_fields: ["content"] }));
+  const partial = project([full], trusted);
+  assert.equal(partial.entries.quality.truncated, 1);
+  assert.equal(partial.entries.length, 1);
+});
+
+void test("isolates anchors by both transcript path and session id", () => {
+  const dir = root();
+  const a = join(dir, "a.jsonl");
+  const b = join(dir, "b.jsonl");
+  jsonl(a, [
+    claude("assistant", "Question A?", 1),
+    claude("assistant", "Question C?", 2, "other-session"),
+    claude("user", "Yes", 4),
+    claude("user", "[Response: Question B?] No", 5),
+  ]);
+  jsonl(b, [claude("assistant", "Question B?", 3)]);
+  const result = project([b, a]);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.anchor),
+    ["Question A?", "UNRESOLVED_QUOTE Question B?"],
+  );
+});
+
+void test("streams 150,000 rows and retains a final JSON record without a newline", () => {
+  const dir = root();
+  const file = join(dir, "large.jsonl");
+  const row = JSON.stringify(claude("user", "Synthetic command"));
+  writeFileSync(
+    file,
+    `${row}\n`.repeat(149_999) + JSON.stringify(claude("user", "Final synthetic command")),
+  );
+  const result = project([file]);
+  assert.equal(result.entries.length, 150_000);
+  assert.equal(result.entries.at(-1)?.text, "Final synthetic command");
+  appendFileSync(file, "\n" + row);
+  const appended = project([file], result);
+  assert.equal(appended.entries.length, 150_001);
+  assert.equal(appended.entries.quality.corrupt, 0);
+});
+
+void test("rebuilds after a partially written final record is completed", () => {
+  const file = join(root(), "appending.jsonl");
+  const row = JSON.stringify(claude("user", "Synthetic"));
+  writeFileSync(file, row.slice(0, -3));
+  const partial = project([file]);
+  assert.equal(partial.entries.quality.corrupt, 1);
+  appendFileSync(file, row.slice(-3));
+  const complete = project([file], partial);
+  assert.equal(complete.entries.quality.corrupt, 0);
+  assert.equal(complete.entries[0]?.text, "Synthetic");
 });

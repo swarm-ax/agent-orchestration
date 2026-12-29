@@ -14,11 +14,12 @@ import {
   writeFileSync,
   fchmodSync,
 } from "node:fs";
-import { dirname, resolve, join } from "node:path";
+import { basename, dirname, resolve, join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { classifySender, contentText, quoteSnippet } from "./sender.ts";
-import type { RecordValue, Sender } from "./sender.ts";
+import { quoteSnippet, rawItem, recordValue } from "./sender.ts";
+import type { Sender, StreamItem } from "./sender.ts";
+import { t3Item, t3NonMessages } from "./t3-adapter.ts";
 
 export type OwnerEntry = {
   ts: number;
@@ -27,24 +28,38 @@ export type OwnerEntry = {
   anchor: string;
   anchorResolved: boolean;
   untimestamped?: boolean;
+  inputIntent?: string;
 };
-type Assistant = { ts: number; text: string; path: string };
-export type Projection = {
-  offsets: Record<string, number>;
-  lastTsByPath: Record<string, number>;
-  assistants: Assistant[];
-  entries: OwnerEntry[];
-  skippedRecords: number;
+type Counts = { unknown: number; skipped: number; corrupt: number; truncated: number };
+export type Quality = Counts & {
+  completeness: "complete" | "partial" | "incomplete";
+  authorship: "verified" | "heuristic" | "unverified";
   warnings: string[];
 };
+type Cursor = { offset: number; line: number; terminated: boolean };
+export type Projection = {
+  warnings: string[];
+  cursors: Map<string, Cursor>;
+  assistants: Map<string, string[]>;
+  lastTs: Map<string, number>;
+  entries: OwnerEntry[] & { quality: Quality };
+};
 export function emptyProjection(): Projection {
-  return {
-    offsets: {},
-    lastTsByPath: {},
-    assistants: [],
-    entries: [],
-    skippedRecords: 0,
+  const quality: Quality = {
+    completeness: "incomplete",
+    authorship: "unverified",
+    unknown: 0,
+    skipped: 0,
+    corrupt: 0,
+    truncated: 0,
     warnings: [],
+  };
+  return {
+    warnings: quality.warnings,
+    cursors: new Map(),
+    assistants: new Map(),
+    lastTs: new Map(),
+    entries: Object.assign([] as OwnerEntry[], { quality }),
   };
 }
 
@@ -89,47 +104,6 @@ export function writePrivate(path: string, text: string): void {
   }
 }
 
-function readDelta(path: string, offset: number): { records: RecordValue[]; offset: number } {
-  const fd = openSync(path, "r");
-  try {
-    const size = fstatSync(fd).size;
-    if (offset > size || offset < 0)
-      throw new Error(
-        `Transcript changed: ${path}\naction: Rebuild the projection from byte offset 0.`,
-      );
-    const buffer = Buffer.alloc(size - offset);
-    let bytes = 0;
-    while (bytes < buffer.length) {
-      const n = readSync(fd, buffer, bytes, buffer.length - bytes, offset + bytes);
-      if (!n) break;
-      bytes += n;
-    }
-    if (bytes === 0) return { records: [], offset };
-    const end = buffer.lastIndexOf(10, bytes - 1);
-    if (end < 0) return { records: [], offset };
-    const records = buffer
-      .subarray(0, end)
-      .toString("utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as RecordValue);
-    return { records, offset: offset + end + 1 };
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function interactive(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter(
-      (b: RecordValue) =>
-        b.type === "tool_use" &&
-        pythonRegex("^(?:ask_question|AskUserQuestion)$", "i").test(String(b.name)),
-    )
-    .map((b: RecordValue) => JSON.stringify(b.input ?? ""))
-    .join("\n");
-}
 function normal(text: string): string {
   return text
     .replaceAll(pythonRegex("[`*]", "g"), "")
@@ -148,59 +122,145 @@ function tail(text: string, max: number): string {
   const rest = max - questions.length - 1;
   return rest > 0 ? `${questions}\n${text.slice(-rest)}` : end;
 }
-function optionalTimestamp(record: RecordValue): number | undefined {
-  const raw = record.timestamp ?? record.ts;
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : undefined;
-  if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
-  const ts = Date.parse(raw);
-  return Number.isFinite(ts) ? ts : undefined;
+function timestamp(raw: unknown): number | undefined {
+  const value = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN;
+  return Math.abs(value) <= 8.64e15 ? value : undefined;
 }
 
-type PendingUser = {
-  ts: number;
-  untimestamped: boolean;
-  text: string;
-  sender: Sender;
-  path: string;
-};
+function collect(state: Projection, item: StreamItem, path: string, max: number): void {
+  const key = JSON.stringify([path, item.session]);
+  const ts = timestamp(item.timestamp);
+  if (ts !== undefined) state.lastTs.set(key, ts);
+  const assistants = state.assistants.get(key) ?? [];
+  if (item.sender === "assistant" && item.text) {
+    assistants.push(item.text);
+    state.assistants.set(key, assistants);
+  }
+  if (item.sender !== "owner" && item.sender !== "unverified_owner" && item.sender !== "unknown")
+    return;
+  if (item.sender === "unknown") state.entries.quality.unknown++;
+  const snippet = item.text.trimStart().startsWith("[") ? quoteSnippet(item.text) : undefined;
+  const normalized = snippet === undefined ? "" : normal(snippet);
+  const match =
+    snippet === undefined
+      ? assistants.at(-1)
+      : assistants.findLast(
+          (assistant) => normalized !== "" && normal(assistant).includes(normalized),
+        );
+  const anchor =
+    item.quote ??
+    (match !== undefined
+      ? tail(match, max)
+      : snippet === undefined
+        ? ""
+        : `UNRESOLVED_QUOTE ${snippet}`);
+  state.entries.push({
+    ts: ts ?? state.lastTs.get(key) ?? 0,
+    text: item.text,
+    sender: item.sender,
+    anchor,
+    anchorResolved: item.quote !== undefined || match !== undefined,
+    ...(ts === undefined ? { untimestamped: true } : {}),
+    ...(item.inputIntent === undefined ? {} : { inputIntent: item.inputIntent }),
+  });
+}
 
-function collectRecord(
-  record: RecordValue,
-  path: string,
-  assistants: Assistant[],
-  users: PendingUser[],
-  warnings: string[],
-  lastTs: number,
-): { skipped: boolean; lastTs: number } {
-  if (
-    record.type !== undefined &&
-    record.type !== "assistant" &&
-    record.type !== "user" &&
-    record.type !== "message"
-  )
-    return { skipped: true, lastTs };
-  const message = (record.message ?? record) as RecordValue;
-  const role = message.role ?? record.type;
-  if (role !== "assistant" && role !== "user") return { skipped: true, lastTs };
-  const parsedTs = optionalTimestamp(record);
-  const text = contentText(message.content);
-  if (role === "assistant") {
-    if (parsedTs === undefined) return { skipped: true, lastTs };
-    const combined = [text, interactive(message.content)].filter(Boolean).join("\n");
-    if (combined) assistants.push({ ts: parsedTs, text: combined, path });
-    return { skipped: false, lastTs: Math.max(lastTs, parsedTs) };
+function readLines(
+  fd: number,
+  cursor: Cursor,
+  visit: (bytes: Buffer, cursor: Cursor) => void,
+): void {
+  const buffer = Buffer.alloc(64 * 1024);
+  let pending: Buffer[] = [];
+  let position = cursor.offset;
+  let read = readSync(fd, buffer, 0, buffer.length, position);
+  while (read > 0) {
+    let start = 0;
+    for (
+      let end = buffer.indexOf(10, start);
+      end >= 0 && end < read;
+      end = buffer.indexOf(10, start)
+    ) {
+      const bytes = buffer.subarray(start, end);
+      visit(pending.length ? Buffer.concat([...pending, bytes]) : bytes, cursor);
+      pending = [];
+      start = end + 1;
+      cursor.offset = position + start;
+      cursor.line++;
+      cursor.terminated = true;
+    }
+    if (start < read) pending.push(Buffer.from(buffer.subarray(start, read)));
+    position += read;
+    read = readSync(fd, buffer, 0, buffer.length, position);
   }
-  const sender = classifySender(record);
-  if (sender !== "owner" && sender !== "unknown") return { skipped: false, lastTs };
-  if (parsedTs !== undefined) {
-    users.push({ ts: parsedTs, untimestamped: false, text, sender, path });
-    return { skipped: false, lastTs: Math.max(lastTs, parsedTs) };
+  if (pending.length) {
+    visit(Buffer.concat(pending), cursor);
+    cursor.offset = position;
+    cursor.line++;
+    cursor.terminated = false;
   }
-  warnings.push(
-    "warning: retained owner message without timestamp at stream position.\naction: ensure the harness emits timestamps for user turns.",
-  );
-  users.push({ ts: lastTs, untimestamped: true, text, sender, path });
-  return { skipped: false, lastTs };
+}
+
+function diagnostic(path: string, { line, offset }: Cursor, code: string): string {
+  return JSON.stringify({ path, line, offset, code });
+}
+
+function readSource(state: Projection, path: string, max: number): boolean {
+  const quality = state.entries.quality;
+  const name = basename(path);
+  const full = name === "transcript_full.jsonl";
+  const action = `action: Use ${join(dirname(path), "transcript_full.jsonl")}.`;
+  if (name === "transcript.jsonl") {
+    if (!quality.warnings.includes(action)) quality.warnings.push(action);
+    return true;
+  }
+  const prior = state.cursors.get(path);
+  const cursor = prior ? { ...prior } : { offset: 0, line: 1, terminated: true };
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const size = fstatSync(fd).size;
+      if (size < cursor.offset) return false;
+      if (!cursor.terminated && size > cursor.offset) {
+        const boundary = Buffer.alloc(1);
+        readSync(fd, boundary, 0, 1, cursor.offset);
+        if (boundary[0] !== 10) return false;
+        cursor.line--;
+      }
+      readLines(fd, cursor, (bytes, location) => {
+        if (!bytes.length || (bytes.length === 1 && bytes[0] === 13)) return;
+        let record;
+        try {
+          record = recordValue(JSON.parse(decoder.decode(bytes)));
+          if (!record) throw new Error("Expected object");
+        } catch {
+          quality.corrupt++;
+          quality.warnings.push(diagnostic(path, location, "INVALID_JSON"));
+          return;
+        }
+        if (
+          (record.truncated_fields ?? null) !== null ||
+          (!full && typeof record.step_index === "number")
+        ) {
+          quality.truncated++;
+          if (!quality.warnings.includes(action)) quality.warnings.push(action);
+          return;
+        }
+        const item = rawItem(record, full);
+        if (item) collect(state, item, path, max);
+        else quality.skipped++;
+      });
+      state.cursors.set(path, cursor);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    quality.warnings.push(
+      diagnostic(path, cursor, (error as NodeJS.ErrnoException).code ?? "READ_ERROR"),
+    );
+  }
+  return true;
 }
 
 export function project(
@@ -208,54 +268,87 @@ export function project(
   previous: Projection = emptyProjection(),
   maxAnchorChars = 400,
 ): Projection {
-  const offsets = { ...previous.offsets };
-  const records: { record: RecordValue; path: string }[] = [];
-  for (const path of paths) {
-    const delta = readDelta(path, offsets[path] ?? 0);
-    offsets[path] = delta.offset;
-    records.push(...delta.records.map((record) => ({ record, path })));
-  }
-  const assistants = [...previous.assistants];
-  const users: PendingUser[] = [];
-  let skippedRecords = previous.skippedRecords;
-  const warnings = [...previous.warnings];
-  const lastTsByPath = { ...previous.lastTsByPath };
-  for (const { record, path } of records) {
-    const step = collectRecord(record, path, assistants, users, warnings, lastTsByPath[path] ?? 0);
-    lastTsByPath[path] = step.lastTs;
-    if (step.skipped) skippedRecords += 1;
-  }
-  assistants.sort((a, b) => a.ts - b.ts);
-  const entries = users.map((user): OwnerEntry => {
-    const snippet = quoteSnippet(user.text);
-    const matches = assistants.filter(
-      (a) =>
-        (user.untimestamped ? a.ts <= user.ts : a.ts < user.ts) &&
-        (!user.untimestamped || snippet !== undefined || a.path === user.path) &&
-        (snippet === undefined ||
-          (normal(snippet) !== "" && normal(a.text).includes(normal(snippet)))),
-    );
-    const original = matches.at(-1);
-    const anchor = original
-      ? tail(original.text, maxAnchorChars)
-      : snippet !== undefined
-        ? `UNRESOLVED_QUOTE ${snippet}`
-        : "";
-    return {
-      ts: user.ts,
-      text: user.text,
-      sender: user.sender,
-      anchor,
-      anchorResolved: Boolean(original),
-      ...(user.untimestamped ? { untimestamped: true } : {}),
-    };
-  });
-  return {
-    offsets,
-    lastTsByPath,
-    assistants,
-    entries: [...previous.entries, ...entries].sort((a, b) => a.ts - b.ts),
-    skippedRecords,
-    warnings,
+  const quality = { ...previous.entries.quality, warnings: [...previous.entries.quality.warnings] };
+  const result: Projection = {
+    warnings: quality.warnings,
+    cursors: new Map(previous.cursors),
+    lastTs: new Map(previous.lastTs),
+    assistants: new Map([...previous.assistants].map(([key, items]) => [key, items.slice()])),
+    entries: Object.assign(previous.entries.slice(), { quality }),
   };
+  for (const path of new Set(paths)) {
+    if (!readSource(result, path, maxAnchorChars))
+      return project(
+        [...new Set([...previous.cursors.keys(), ...paths])],
+        emptyProjection(),
+        maxAnchorChars,
+      );
+  }
+  if (paths.length) {
+    quality.completeness =
+      quality.corrupt || quality.truncated || quality.warnings.length ? "incomplete" : "partial";
+    quality.authorship = quality.completeness === "incomplete" ? "unverified" : "heuristic";
+  }
+  result.entries.sort((a, b) => a.ts - b.ts);
+  return result;
+}
+
+function indexT3Items(rows: unknown[], quality: Quality): Map<number, Record<string, unknown>> {
+  const items = new Map<number, Record<string, unknown>>();
+  for (const row of rows) {
+    const item = recordValue(row);
+    const position = item?.position;
+    if (item && typeof position === "number" && Number.isSafeInteger(position) && position >= 0) {
+      if (items.has(position)) quality.skipped++;
+      else items.set(position, item);
+    } else quality.corrupt++;
+  }
+  return items;
+}
+
+function collectT3Items(
+  result: Projection,
+  items: Map<number, Record<string, unknown>>,
+  session: string,
+  maxAnchorChars: number,
+): { identified: boolean; unattributed: boolean } {
+  const quality = result.entries.quality;
+  let identified = false;
+  let unattributed = false;
+  for (const [, item] of [...items].sort(([a], [b]) => a - b)) {
+    if (item.textTruncated === true || (item.nextTextOffset ?? null) !== null) quality.truncated++;
+    if (
+      item.type === "user_message" &&
+      ["user", "agent", "system"].includes(String(item.createdBy))
+    )
+      identified = true;
+    const adapted = t3Item(item);
+    if (adapted?.sender === "unverified_owner") unattributed = true;
+    if (adapted) collect(result, adapted, session, maxAnchorChars);
+    else if (!t3NonMessages.has(item.type)) quality.skipped++;
+  }
+  return { identified, unattributed };
+}
+
+export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
+  const result = emptyProjection();
+  const quality = result.entries.quality;
+  const page = recordValue(feed);
+  const session = recordValue(page?.thread)?.threadId;
+  if (!Array.isArray(page?.items) || typeof session !== "string") {
+    quality.corrupt++;
+    return result;
+  }
+  const items = indexT3Items(page.items, quality);
+  const { identified, unattributed } = collectT3Items(result, items, session, maxAnchorChars);
+  if (page.hasMore !== false || (page.earlierPosition ?? null) !== null || !items.has(0))
+    quality.warnings.push(
+      "action: Read all T3 items from the beginning and fetch any truncated item text.",
+    );
+  const dropped = quality.skipped + quality.unknown + quality.corrupt + quality.truncated;
+  if (identified && !unattributed && dropped === 0 && !quality.warnings.length) {
+    quality.completeness = "complete";
+    quality.authorship = "verified";
+  }
+  return result;
 }
