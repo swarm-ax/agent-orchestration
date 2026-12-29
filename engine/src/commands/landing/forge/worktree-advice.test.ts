@@ -102,14 +102,15 @@ function git(refs: Uint8Array | string | null, list: Uint8Array | string | null 
     if (out === null) return { kind: "exit", status: 128, stdout: bytes(""), stderr: bytes("x") };
     return { kind: "exit", status: 0, stdout: bytes(out), stderr: bytes("") };
   };
-  const run: LocalGitPorts = { exec, env: { PATH: "/bin" }, clock: () => 0, gitDeadline: null };
+  const env = { PATH: "/bin" };
+  const run: LocalGitPorts = { exec, env, clock: () => 0, gitDeadline: null, platform: "linux" };
   return { run, requests };
 }
 
 const MAIN = "worktree /repo\0HEAD 1a\0branch refs/heads/main\0\0";
 const linked = (branch: string) => `${MAIN}worktree /wt\0HEAD 2b\0branch refs/heads/${branch}\0\0`;
 const advise = (branch: string, github = "") =>
-  `; from another checkout of the repository run orch.py worktrees --retire --branch ${branch}${github}`;
+  `; from another checkout of the repository run orch worktrees --retire --branch ${branch}${github}`;
 
 void test("after the merge the advice only reads git, and every failure is the inspect text", () => {
   const where = { repoDir: "/repo" };

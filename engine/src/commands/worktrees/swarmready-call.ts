@@ -17,7 +17,10 @@ export type RetireRequest = {
   githubRepo?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /** One time limit that every call of this request shares, counted from the first one. */
+  budgetMs?: number;
   /** Only a test passes these. */
+  clock?: () => number;
   platform?: NodeJS.Platform;
   locate?: (mode: RetireRequest["mode"], env: NodeJS.ProcessEnv) => Promise<Located>;
   exec?: Exec;
@@ -42,11 +45,13 @@ export type Run = {
   userConfig: string;
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
+  /** When the shared `budgetMs` ends; the first call sets it. */
+  deadline?: number;
 };
 export type Answer = {
   rows: SwarmreadyRow[];
   failure?: string | undefined;
-  /** A retire call did not answer, so some rows are `indeterminate`. */
+  /** A call did not answer in the contract's shape, so what it did is unknown. */
   unanswered?: boolean;
 };
 
@@ -78,7 +83,22 @@ function answerOf(
   return { rows: Array.isArray(data) && data.every(isRow) ? data : undefined, failure };
 }
 
-/** One `swarmready worktree` call. Exit 1 still answers with rows; anything else throws. */
+/** The limit of the next call: its own, cut to what is left of the shared budget. */
+function limitOf(run: Run, command: string): number {
+  const { request } = run;
+  const own = request.timeoutMs ?? (request.mode === "auto" ? 120_000 : 600_000);
+  if (request.budgetMs === undefined) return own;
+  const now = request.clock === undefined ? Date.now() : request.clock();
+  run.deadline ??= now + request.budgetMs;
+  const left = run.deadline - now;
+  if (left <= 0) throw new Error(`no time is left for swarmready ${command}`);
+  return Math.min(own, left);
+}
+
+/**
+ * One `swarmready worktree` call. Exit 1 still answers with rows; rows with another exit status
+ * are `unanswered`, and an answer without rows throws.
+ */
 export function call(run: Run, command: "retire" | "inventory", args: string[]): Answer {
   const exec = run.request.exec ?? spawnTextExec;
   const env: Record<string, string> = {};
@@ -89,7 +109,7 @@ export function call(run: Run, command: "retire" | "inventory", args: string[]):
     args: ["worktree", command, "--repo-dir", run.root, ...run.common, ...user, ...args, "--json"],
     cwd: run.root,
     env,
-    timeoutMs: run.request.timeoutMs ?? (run.request.mode === "auto" ? 120_000 : 600_000),
+    timeoutMs: limitOf(run, command),
     input: new Uint8Array(0),
   });
   if (outcome.kind === "timeout") throw new Error(`swarmready ${command} timed out`);
@@ -99,7 +119,7 @@ export function call(run: Run, command: "retire" | "inventory", args: string[]):
     throw new Error(`swarmready ${command} exited ${outcome.status} without JSON`);
   const { rows, failure } = found;
   const answered = outcome.status === 0 || (outcome.status === 1 && failure !== undefined);
-  if (rows === undefined || !answered)
-    throw new Error(failure ?? `swarmready ${command} exited ${outcome.status}`);
-  return { rows, failure };
+  const exited = `swarmready ${command} exited ${outcome.status}`;
+  if (rows === undefined) throw new Error(failure ?? exited);
+  return answered ? { rows, failure } : { rows, failure: failure ?? exited, unanswered: true };
 }

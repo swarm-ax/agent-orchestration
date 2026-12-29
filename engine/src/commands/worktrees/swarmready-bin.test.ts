@@ -8,7 +8,12 @@ import pinned from "../../../contracts/swarmready-tools.json" with { type: "json
 import { TARGETS } from "../../installer/fields.ts";
 import { sha256 } from "../../installer/files.ts";
 import { fakeSigstore } from "../../installer/sigstore-fakes.test.ts";
-import { locateSwarmready, type LocateOptions, type SwarmreadyPin } from "./swarmready-bin.ts";
+import {
+  locateSwarmready,
+  swarmreadyHost,
+  type LocateOptions,
+  type SwarmreadyPin,
+} from "./swarmready-bin.ts";
 
 const BYTES = Buffer.from("#!/bin/sh\nexit 0\n");
 const DIGEST = sha256(BYTES);
@@ -233,4 +238,41 @@ void test("a host without a pinned binary is unsupported", async (t) => {
   const PATH = join(env.HOME ?? "", "unknown");
   const found = locate({ ...env, PATH }, { host: UNPINNED });
   assert.equal(await reasonOf(found), "unsupported");
+});
+
+/** A host described by the interpreter of its programs and the files that exist. */
+function libcOf(heads: Record<string, string>, files: string[] = [], arch = "x64") {
+  const probe = {
+    head: (path: string) => heads[path],
+    exists: (path: string) => files.includes(path),
+  };
+  return swarmreadyHost("linux", arch, probe).glibc === undefined ? "musl" : "gnu";
+}
+
+void test("the libc is the one the system's programs ask for", () => {
+  const fhs = "/lib64/ld-linux-x86-64.so.2";
+  // Non-FHS glibc: no loader at the usual path.
+  assert.equal(libcOf({ "/bin/sh": "\x7fELF /nix/store/x-glibc/lib/ld-linux-x86-64.so.2" }), "gnu");
+  // musl beside a compatibility glibc loader, without the Alpine marker.
+  assert.equal(libcOf({ "/bin/sh": "\x7fELF /lib/ld-musl-x86_64.so.1" }, [fhs]), "musl");
+  // A static shell names none: the next program does.
+  assert.equal(libcOf({ "/usr/bin/env": "/lib/ld-musl-aarch64.so.1" }, [], "arm64"), "musl");
+  assert.equal(libcOf({}, [fhs]), "gnu");
+  assert.equal(libcOf({}, [fhs, "/etc/alpine-release"]), "musl");
+  assert.equal(libcOf({}), "musl");
+});
+
+void test("AO_SWARMREADY_TARGET picks a pinned target of this platform", async (t) => {
+  const { env } = scratch(t);
+  const asset = PIN.assets["linux-x64-gnu"];
+  assert.ok(asset !== undefined);
+  const pin = { ...PIN, assets: { "linux-x64-gnu": asset, "linux-x64-musl": asset } };
+  const chosen = { ...env, AO_SWARMREADY_TARGET: "linux-x64-musl" };
+  const found = await locate(chosen, { pin, fetch: server().get });
+  assert.ok(found.ok && found.path.includes("/linux-x64-musl/"), JSON.stringify(found));
+  for (const AO_SWARMREADY_TARGET of ["linux-arm64-gnu", "darwin-arm64", "linux-x64"]) {
+    const wrong = await locate({ ...env, AO_SWARMREADY_TARGET }, { pin });
+    assert.ok(!wrong.ok && wrong.reason === "unsupported", AO_SWARMREADY_TARGET);
+    assert.ok(wrong.message.includes("linux-x64-gnu, linux-x64-musl"), wrong.message);
+  }
 });

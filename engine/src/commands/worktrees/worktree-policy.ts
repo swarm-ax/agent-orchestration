@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 
 import { loadAssets, preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { overrideWarning } from "../../slice-router/resolve.ts";
 import { readPolicy } from "../selection/io.ts";
 
 export type WorktreePolicy = {
@@ -46,6 +47,21 @@ function userSettings(assets: YamlMap): Map<string, YamlValue> | undefined {
   if (found === null || found === undefined) return new Map();
   if (!(found instanceof Map)) return undefined;
   return Array.from(found).every(([key, value]) => valid(key, value)) ? found : undefined;
+}
+
+/** The warning for an override of this command, which has no runtime to choose any more. */
+export function staleOverride(assetsFile: string): string | undefined {
+  const load = loadAssets(assetsFile, (path) => {
+    try {
+      return readFileSync(path);
+    } catch {
+      return undefined;
+    }
+  });
+  if (!load.ok) return undefined;
+  const found = preference(load.assets, "runtime.slice_overrides");
+  if (!(found instanceof Map) || !found.has("worktrees")) return undefined;
+  return `warning: ${overrideWarning("worktrees")}`;
 }
 
 /** Merges the parsed assets and the repository's raw `Worktrees` value. */

@@ -18,7 +18,7 @@ import { INHERITED } from "./local-git.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 
 /** What `landing_advice` returns for any OSError, SubprocessError, ValueError or TypeError. */
-export const INSPECT = "; inspect worktrees with orch.py worktrees";
+export const INSPECT = "; inspect worktrees with orch worktrees";
 
 /** What the advice reads before the merge. */
 export interface AdvicePorts {
@@ -119,6 +119,9 @@ function escaped(bytes: Uint8Array): string {
   return parts.join("");
 }
 
+const undecodable = (text: string): boolean =>
+  Array.from(text).some((char) => char >= "\udc80" && char <= "\udcff");
+
 /** `_worktree_git(repo, *args)`: its stripped stdout, or null for a failed or timed-out git. */
 function worktreeGit(git: LocalGitPorts, repo: string, args: readonly string[]): string | null {
   const env = { ...git.env, GIT_OPTIONAL_LOCKS: "0" };
@@ -143,18 +146,22 @@ export function landingAdvice(
   const [branch] = branches;
   if (branches.length !== 1 || branch === undefined) return "";
   // `branch.encode("utf-8")` raises on a byte git gave that is not UTF-8.
-  if (Array.from(branch).some((char) => char >= "\udc80" && char <= "\udcff")) return INSPECT;
+  if (undecodable(branch)) return INSPECT;
   const listed = worktreeGit(git, plan.repoDir, ["worktree", "list", "--porcelain", "-z"]);
   if (listed === null) return INSPECT;
   const line = "branch refs/heads/" + branch;
-  if (
-    !listed
-      .split("\0\0")
-      .slice(1)
-      .some((record) => record.split("\0").includes(line))
-  )
-    return "";
-  const words = ["orch.py", "worktrees", "--retire", "--branch", branch];
+  const linked = listed
+    .split("\0\0")
+    .slice(1)
+    .map((record) => record.split("\0"))
+    .find((fields) => fields.includes(line));
+  if (linked === undefined) return "";
+  // macOS retires by checkout; a path that is not UTF-8 cannot be printed back.
+  const tree = linked.find((field) => field.startsWith("worktree "))?.slice("worktree ".length);
+  const byPath =
+    (git.platform ?? process.platform) === "darwin" && tree !== undefined && !undecodable(tree);
+  const selector = byPath ? ["--path", tree] : ["--branch", branch];
+  const words = ["orch", "worktrees", "--retire", ...selector];
   if (a["adapter"] === "github") words.push("--adapter", "github");
   const command = "from another checkout of the repository run " + words.map(shellQuote).join(" ");
   const { assetsFile } = plan;
@@ -163,7 +170,11 @@ export function landingAdvice(
   const report = retireBranch(git.env, where, branch, retire);
   if (report.disabled === true) return "";
   const note = report.line === undefined ? "" : "; " + report.line;
-  if (!report.ok || report.failed === true) return `${note}; ${command}`;
+  if (!report.ok || report.failed === true) {
+    // Checkouts swarmready confirmed stay counted, whatever else went wrong.
+    const count = report.retired > 0 ? `; retired ${report.retired} worktree(s)` : "";
+    return `${count}${note}; ${command}`;
+  }
   return `; retired ${report.retired} worktree(s); ${command} to retry kept worktrees${note}`;
 }
 

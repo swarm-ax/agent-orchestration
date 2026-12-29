@@ -354,7 +354,7 @@ void test("land-check: advice that throws after the landing is the inspect hint,
       },
     );
     assert.deepEqual(run.got, PASSED);
-    assert.deepEqual(run.lines, ["advisory: inspect worktrees with orch.py worktrees", "merged"]);
+    assert.deepEqual(run.lines, ["advisory: inspect worktrees with orch worktrees", "merged"]);
   }
 });
 
