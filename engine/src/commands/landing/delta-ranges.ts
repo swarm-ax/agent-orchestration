@@ -233,6 +233,16 @@ function checkContained(c: Context, r: Row, heads: ReadonlySet<unknown>) {
     if (i > first && !ready(r, c.options)) defer("contained recovery target");
   }
 }
+// Without an earlier review of the source, _delta_predecessors adds no ranges.
+// Containment still considers findings recorded after this destination.
+function evidenceWindow(c: Context, n: number, row: Row): Context {
+  if (
+    ready(row, c.options) ||
+    c.rows.some(([i, p]) => i < n && p.base === row.base && p.head === row.delta_from)
+  )
+    return c;
+  return { ...c, rows: c.rows.filter(([i]) => i >= n) };
+}
 function evaluate(c: Context, matching: readonly Pair[]) {
   const eligible: Pair[] = [];
   let pending: { pair: Pair; required: readonly Pair[] | null } | undefined;
@@ -254,12 +264,13 @@ function evaluate(c: Context, matching: readonly Pair[]) {
       pending = { pair, required: null };
       continue;
     }
-    const { required, heads } = history(c, n, r);
+    const window = evidenceWindow(c, n, r);
+    const { required, heads } = history(window, n, r);
     if (ready(r, c.options) && required.some(([, x]) => !listed(r).includes(String(x.run_id)))) {
       pending = { pair, required };
       continue;
     }
-    checkContained(c, r, heads);
+    checkContained(window, r, heads);
     if (!ready(r, c.options)) for (const [, x] of required) inherited.add(x);
     eligible.push(pair);
   }
@@ -339,7 +350,12 @@ function cleanDestination(
     )
   )
     return false;
-  for (const r of rows) if (rev.truthy(r.delta_from)) span(c.rc.git, r);
+  const needsChain =
+    c.rc.pol.lp.options["chain_automatic_merges"] !== false &&
+    !matching.some(([, r]) => !rev.truthy(r._implementer_run));
+  for (const r of rows) {
+    if (rev.truthy(r.delta_from) && span(c.rc.git, r) !== null && needsChain) return false;
+  }
   return true;
 }
 export function landing(

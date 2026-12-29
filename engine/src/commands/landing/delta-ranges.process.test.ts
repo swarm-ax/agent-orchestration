@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 
@@ -267,4 +268,46 @@ for (const result of ["clean", "findings"]) {
 void test("a clean delta cannot borrow coverage from a later round", (t) => {
   const { first, delta, parity, base } = pair(t);
   parity([{ ...delta, resolves: [] }, first], 3, base, "restore the review");
+});
+
+for (const later of [false, true]) {
+  void test(
+    (later ? "later" : "earlier") + " intermediate finding without a reviewed source",
+    (t) => {
+      const { prior, delta, commit, tip, run } = pair(t);
+      const intermediate = { ...prior, head: tip };
+      const blocking = { ...delta, head: commit("last"), ...findings, resolves: [] };
+      const { actual, py } = run(later ? [blocking, intermediate] : [intermediate, blocking]);
+      assert.equal(py.exitCode, 3, py.stdout);
+      assert.equal(py.stdout.includes("review findings: run1"), later, py.stdout);
+      assert.deepEqual(actual, { status: "handled", ...py });
+    },
+  );
+}
+
+void test("an implementer cannot certify an unchainable merge", (t) => {
+  const { first, delta, run, args, repo, env, ledger } = pair(
+    t,
+    { chain_automatic_merges: true },
+    true,
+  );
+  const rows = [
+    { event: "select", ref, repo: "demo", role: "implementer", run_id: "run2" },
+    { ...first, run_id: "run1" },
+    { ...delta, resolves: [] },
+  ];
+  const { actual, py, saved, written } = run(rows);
+  assert.equal(py.exitCode, 3, py.stdout);
+  assert.ok(py.stdout.includes("cannot chain merge"), py.stdout);
+  assert.deepEqual(actual, { status: "defer", reason: "nonblocking merge history" });
+  assert.equal(saved, null);
+  assert.equal(written, "");
+  writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
+  const cli = new URL("../../cli.ts", import.meta.url).pathname;
+  const { status, stdout, stderr } = spawnSync(process.execPath, [cli, "land-check", ...args], {
+    cwd: repo,
+    env: { ...env, AO_ENGINE: "ts", AO_NO_DAEMON: "1", AO_ENGINE_SHADOW: "0" },
+    encoding: "utf8",
+  });
+  assert.deepEqual({ exitCode: status, stdout, stderr }, py);
 });
