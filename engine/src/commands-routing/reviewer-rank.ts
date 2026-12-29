@@ -16,6 +16,7 @@ import {
   precedence,
   quota,
   type Context,
+  type RankServiceTier,
   type Row,
   type Scan,
 } from "./rank.ts";
@@ -37,6 +38,8 @@ export type RankCall = {
   coordination?: string;
   taskFloor?: number;
   untracked?: boolean;
+  serviceTier?: RankServiceTier;
+  unreadableOffer?: Context["unreadableOffer"];
   /** Only ranking-context notes survive replacement of the baseline pick. */
   overrideBaseline?: boolean;
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
@@ -56,7 +59,7 @@ export type Pick = {
   catalogId: string;
   effort: string;
   rung: string;
-  serviceTier: "default";
+  serviceTier: NonNullable<Row["serviceTier"]>["name"];
   candidates: string[];
   scoreBreakdown: ReturnType<typeof scores>;
   provisional: boolean;
@@ -86,6 +89,7 @@ type Ranking = {
   previewGrants?: PreviewGrant[] | undefined;
   untracked?: boolean;
   grants: ReturnType<typeof requireDefaults>;
+  serviceTier?: RankServiceTier | undefined;
   shared: View["shared"];
   poolId: View["poolId"];
 };
@@ -183,7 +187,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
-  const spare = spendsSpare(context.assets, pool);
+  const legacySpare = ranking.serviceTier === undefined && spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
   const blocked = models.instanceBlocked(pool, offer.emergency, mid, found, context.resolve);
@@ -192,6 +196,8 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
     scan.notes.push([pair, best]);
     return;
   }
+  const serviceTier = ranking.serviceTier?.(pool, found, provider, ranking.poolId, scan.granted);
+  const spare = serviceTier === undefined ? legacySpare : serviceTier.name === "default";
   const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
   const nearFloor = best.top < context.floor + 3;
   const spends = spare && found.get("cost") !== "emergency" && !context.emergency.has(best.effort);
@@ -206,7 +212,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   };
   attach(
     scan,
-    { pair, provider, model: found, id, ...calibration, effort, rated, key },
+    { pair, provider, model: found, id, ...calibration, effort, rated, key, serviceTier },
     read,
     state,
     policy,
@@ -225,7 +231,8 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   models.checkView(given);
   const worker = implementing && call.coordination === undefined;
   const task = { complexity: call.complexity, risk: call.risk, now };
-  const grants = requireDefaults(given, catalog, task, call.untracked, worker);
+  const nativeFastTiers = call.serviceTier !== undefined;
+  const grants = requireDefaults(given, catalog, task, call.untracked, worker, nativeFastTiers);
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
   const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
@@ -241,6 +248,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const context: Context = {
     ...(call.coordination !== undefined ? { ladderCap: "high" } : {}),
     assets,
+    unreadableOffer: call.unreadableOffer,
     floor,
     taskFloor: call.taskFloor ?? floor,
     paced: floor >= Number(floors.get("T3")),
@@ -265,6 +273,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     previewGrants: implementing && call.risk === "high" ? previewGrants : undefined,
     untracked: call.untracked === true,
     grants,
+    serviceTier: call.serviceTier,
     shared,
     poolId,
   };
@@ -345,7 +354,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
       catalogId: row.id,
       effort: row.effort,
       rung: rungOf(row),
-      serviceTier: "default",
+      serviceTier: row.serviceTier?.name ?? "default",
       candidates: [...scoreBreakdown.keys()],
       scoreBreakdown,
       provisional: false,
@@ -358,6 +367,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
               ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
               ...sameFamily(stage, native, rt),
               ...scan.granted,
+              ...(row.serviceTier?.advisory === undefined ? [] : [row.serviceTier.advisory]),
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),

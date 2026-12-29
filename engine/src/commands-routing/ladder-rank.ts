@@ -6,6 +6,7 @@ import {
   bands,
   implementerOffers,
   orderOffers,
+  type RankCall,
   paceAdvice,
   rungOf,
   spareAdvisory,
@@ -21,6 +22,7 @@ export function rankLadder(
   env: RoutingEnv,
   harness: string,
   host: SelectHost,
+  select?: Pick<RankCall, "serviceTier" | "unreadableOffer">,
 ): ReturnType<typeof buildLadder> & { excluded: ReadonlyMap<string, Set<string>> } {
   if (preference(host.assets, "orchestrator") !== undefined) deferNow("orchestrator preferences");
   // Python suppresses the ignored-flags note for any conditional approval, even
@@ -36,13 +38,14 @@ export function rankLadder(
       available: given.pairs,
       implementer: "",
       complexity: "",
+      ...select,
       risk: given.risk,
       untracked: true,
       coordination: given.coordination,
     },
     host,
   );
-  if (scan.granted.size) deferNow("a pending grant");
+  if (scan.granted.size && select === undefined) deferNow("a pending grant");
   const order = (rows: typeof scan.rows) => {
     orderOffers(host.catalog, rows);
     bands(rows, assets);
@@ -63,6 +66,9 @@ export function rankLadder(
     undefined,
     { host, harness, current: given.current },
   );
+  const tierNote = ladder.rungs[0]?.row.serviceTier?.advisory;
+  ladder.lines.push(...scan.granted);
+  if (tierNote !== undefined) ladder.lines.push(tierNote);
   return { ...ladder, excluded: scan.excluded };
 }
 

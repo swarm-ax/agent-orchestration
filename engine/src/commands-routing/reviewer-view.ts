@@ -57,6 +57,7 @@ export function requireDefaults(
   call: Parameters<typeof emergencyGrants>[2],
   untracked = false,
   handbacks = false,
+  selectFastTiers = false,
 ): ReturnType<typeof emergencyGrants> {
   requireRankingPreferences(assets, handbacks);
   if (!untracked) {
@@ -74,10 +75,12 @@ export function requireDefaults(
   const pools = assets.get("providers");
   for (const pool of Array.isArray(pools) ? pools : [])
     if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
-  const fast = preference(assets, "approved_fast") ?? [];
-  if (!Array.isArray(fast)) deferNow("unreadable approvals");
-  if (fast.some((entry) => entry instanceof Map && (entry.has("until") || entry.has("when"))))
-    deferNow("a pending grant");
+  if (!selectFastTiers) {
+    const fast = preference(assets, "approved_fast") ?? [];
+    if (!Array.isArray(fast)) deferNow("unreadable approvals");
+    if (fast.some((entry) => entry instanceof Map && (entry.has("until") || entry.has("when"))))
+      deferNow("a pending grant");
+  }
   return emergencyGrants(assets, catalog, call);
 }
 

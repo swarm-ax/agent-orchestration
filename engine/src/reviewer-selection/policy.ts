@@ -40,7 +40,7 @@ export function modelGroup(
 }
 
 /** `unreadable_groups(p)`: groups or model lists Python cannot read as lists of text. */
-function unreadableGroups(pool: YamlMap | undefined): boolean {
+export function unreadableGroups(pool: YamlMap | undefined): boolean {
   const raw = pool?.get("groups");
   if (raw === undefined || raw === null) return false;
   if (!Array.isArray(raw)) return true;

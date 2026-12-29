@@ -2,8 +2,6 @@
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { textOf } from "../commands/ops/files.ts";
-import { createReadJournal } from "../commands/review/entry-e1.ts";
 import {
   parseYaml,
   splitLines,
@@ -17,6 +15,8 @@ import { openPolicy } from "../host/policy.ts";
 import { HARNESS_ID, PROVIDER_ID, pythonOutputIsUtf8 } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
+import { unreadableGroups } from "../reviewer-selection/policy.ts";
+import { selectJournal } from "./select-journal.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
@@ -57,7 +57,7 @@ const status = oneOf("ok", "low", "exhausted");
 const policy = oneOf("ending", "spend-first", "normal", "preserve", "avoid");
 const floor: Check = (v) => typeof v === "number" && v >= 0 && v <= 2147483647;
 
-const group = shaped(
+const closedGroup = shaped(
   new Map([
     ["name", text],
     ["models", listOf(text)],
@@ -81,7 +81,7 @@ const provider = shaped(
     ["efforts", effortList],
     ["model_efforts", modelEfforts],
     ["exhausted_until", stamp],
-    ["groups", listOf(group)],
+    ["groups", listOf(closedGroup)],
   ]),
   ["id", "status"],
 );
@@ -170,13 +170,52 @@ export function projectScopedAliases(assets: YamlMap, harness: string): YamlMap 
   );
 }
 
+/** Why Python's candidate scan excludes a pool whose policy cannot be read. */
+export function unreadableOffer(pool: YamlMap): "groups" | "policy" | undefined {
+  if (unreadableGroups(pool)) return "groups";
+  if (pool.has("policy") && typeof pool.get("policy") !== "string") return "policy";
+  return undefined;
+}
+
+// Check expects cleaner groups than select. Preserve the readable fields for check, then
+// give ranking the original map so it can skip offers with Python's diagnostic.
+function checkableGroups(projected: YamlMap, groups: YamlValue | undefined): void {
+  if (!Array.isArray(groups)) {
+    projected.delete("groups");
+    return;
+  }
+  const checkable: YamlValue[] = [];
+  for (const group of groups) {
+    if (!(group instanceof Map)) continue;
+    const models = group.get("models");
+    if (
+      models === undefined ||
+      (Array.isArray(models) && models.every((model) => typeof model === "string"))
+    ) {
+      checkable.push(group);
+      continue;
+    }
+    const copy: YamlMap = new Map();
+    group.forEach((value, key) => {
+      if (key !== "models") copy.set(key, value);
+    });
+    checkable.push(copy);
+  }
+  projected.set("groups", checkable);
+}
+
 // Project only for check: ranking still sees the unmodified pool and its metered policy.
-function checkedPool(pool: YamlValue, harness: string): YamlValue {
+function checkedPool(pool: YamlValue, harness: string, selectParity: boolean): YamlValue {
   if (!(pool instanceof Map)) return pool;
   if (pool.get("manual_reset") === true) deferNow("assets shape");
   const projected = new Map(projectPoolAliases(pool, harness));
   if (typeof pool.get("unprobed") === "boolean") projected.delete("unprobed");
-  if (pool.get("pay_per_use") === true && !pool.has("policy")) projected.set("policy", "avoid");
+  if (selectParity) {
+    if (unreadableGroups(pool)) checkableGroups(projected, pool.get("groups"));
+    if (pool.has("policy") && typeof pool.get("policy") !== "string") projected.delete("policy");
+  }
+  if (pool.get("pay_per_use") === true && !projected.has("policy"))
+    projected.set("policy", "avoid");
   return projected;
 }
 
@@ -194,10 +233,19 @@ function requireGroup(item: YamlValue, utf8: boolean): void {
   if (item.has("models") && !listOf(text)(item.get("models") ?? null)) deferNow("assets shape");
 }
 
+function withoutFastApprovals(preferences: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  preferences.forEach((value, key) => {
+    if (key !== "approved_fast") copy.set(key, value);
+  });
+  return copy;
+}
+
 export function requireRankScalars(
   assets: YamlMap,
   harness: string,
   env: RoutingEnv["env"],
+  selectParity = false,
 ): YamlMap {
   const prefs = assets.get("preferences");
   const floors = prefs instanceof Map ? prefs.get("tier_floors") : undefined;
@@ -208,19 +256,24 @@ export function requireRankScalars(
     }
   const pools = assets.get("providers");
   const utf8 = pythonOutputIsUtf8(env);
-  for (const pool of Array.isArray(pools) ? pools : []) {
-    if (!(pool instanceof Map)) continue;
-    const groups = pool.get("groups");
-    for (const item of [pool, ...(Array.isArray(groups) ? groups : [])]) {
-      requireGroup(item, utf8);
+  const checked = new Map(assets);
+  if (Array.isArray(pools)) {
+    const projected = selectParity ? pools.map((pool) => checkedPool(pool, harness, true)) : pools;
+    for (const item of projected) {
+      if (!(item instanceof Map)) continue;
+      const groups = item.get("groups");
+      for (const group of [item, ...(Array.isArray(groups) ? groups : [])])
+        requireGroup(group, utf8);
     }
+    checked.set(
+      "providers",
+      selectParity ? projected : pools.map((pool) => checkedPool(pool, harness, false)),
+    );
   }
-  return Array.isArray(pools)
-    ? new Map(assets).set(
-        "providers",
-        pools.map((pool) => checkedPool(pool, harness)),
-      )
-    : assets;
+  // The untracked select ranker evaluates these grants against the actual call.
+  if (selectParity && prefs instanceof Map && prefs.has("approved_fast"))
+    checked.set("preferences", withoutFastApprovals(prefs));
+  return checked;
 }
 
 /** Ranking reads the aliases of the selected harness. The check projection validates all scopes. */
@@ -288,11 +341,10 @@ export const hasLedger = (dir: string): boolean =>
   readdirSync(dir).some((name) => name.startsWith("ledger"));
 
 function readAssets(path: string): YamlMap {
-  const journal = createReadJournal();
+  const { journal, read } = selectJournal();
   let source: string | undefined;
   try {
-    const entry = journal.readFile(path);
-    if (entry.kind === "file") source = textOf(entry.bytes, entry.bytes.length);
+    source = read(path, Number.MAX_SAFE_INTEGER);
   } catch {
     return deferNow("assets cannot be read");
   }
