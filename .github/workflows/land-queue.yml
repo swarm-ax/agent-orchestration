@@ -37,6 +37,7 @@ jobs:
       candidate_sha: ${{ steps.plan.outputs.candidate_sha }}
       source_hash: ${{ steps.engine.outputs.source_hash }}
       engine_build: ${{ steps.engine.outputs.engine_build }}
+      engine_upload: ${{ steps.engine.outputs.engine_upload }}
       hash_defect: ${{ steps.engine.outputs.hash_defect }}
     steps:
       - &checkout
@@ -151,7 +152,10 @@ jobs:
     with:
       sha: ${{ needs.plan.outputs.candidate_sha }}
       source_hash: ${{ needs.plan.outputs.source_hash }}
-      upload: true
+      # A batch that changes how the engine is built or hashed is only verified; main publishes it.
+      manifest: ${{ needs.plan.outputs.engine_upload == 'true' }}
+      upload: ${{ needs.plan.outputs.engine_upload == 'true' }}
+      verify_only: ${{ needs.plan.outputs.engine_upload != 'true' }}
 
   # Classify and record the red verdict before normal cancellation. The always() judges below
   # remain the fallback when a hook cannot finish, and stay off the hooks' green critical path.

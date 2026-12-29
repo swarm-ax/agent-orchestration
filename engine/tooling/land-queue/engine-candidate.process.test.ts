@@ -47,8 +47,8 @@ void test("the candidate hash comes from Git objects without running the candida
     git(...who, "commit", "-qm", message);
     return git("rev-parse", "HEAD");
   };
-  // The plan step, run as the workflow runs it. Neither case reaches the network.
-  const plan = (workflowSha: string, base = "HEAD") => {
+  // The plan step, run as the workflow runs it. Without `release`, a request fails the step.
+  const plan = (workflowSha: string, base = "HEAD", release?: 200 | 404) => {
     const output = join(root, "..", `${root.split("/").at(-1)}-output`);
     t.after(() => rmSync(output, { force: true }));
     writeFileSync(output, "");
@@ -62,7 +62,14 @@ void test("the candidate hash comes from Git objects without running the candida
       GITHUB_OUTPUT: output,
     };
     const script = join(import.meta.dirname, "engine-publication.ts");
-    const { status } = spawnSync(process.execPath, [script], { cwd: root, env, encoding: "utf8" });
+    const body = JSON.stringify({ draft: false, assets: Array.from({ length: 7 }, () => ({})) });
+    const reply =
+      release === undefined
+        ? `process.exit(70)`
+        : `Promise.resolve(new Response(${JSON.stringify(body)}, { status: ${release} }))`;
+    const stub = `data:text/javascript,${encodeURIComponent(`globalThis.fetch = () => ${reply};`)}`;
+    const args = ["--import", stub, script];
+    const { status } = spawnSync(process.execPath, args, { cwd: root, env, encoding: "utf8" });
     return { status, output: readFileSync(output, "utf8") };
   };
   const old = commit("native");
@@ -70,13 +77,48 @@ void test("the candidate hash comes from Git objects without running the candida
   commit("newer builder");
   const stale = plan(old);
   assert.equal(stale.status, 0);
-  assert.match(stale.output, /^source_hash=[0-9a-f]{64}\nengine_build=false\n$/u);
+  assert.match(
+    stale.output,
+    /^source_hash=[0-9a-f]{64}\nengine_build=false\nengine_upload=false\n$/u,
+  );
+
+  // An ordinary batch is built for the publication unless its engine is already released.
+  const head = git("rev-parse", "HEAD");
+  const flags = (result: ReturnType<typeof plan>) => {
+    assert.equal(result.status, 0);
+    return result.output.replace(/^source_hash=[0-9a-f]{64}\n/u, "");
+  };
+  assert.equal(flags(plan(head, "HEAD", 404)), "engine_build=true\nengine_upload=true\n");
+  assert.equal(flags(plan(head, "HEAD", 200)), "engine_build=false\nengine_upload=false\n");
+  // One that changes the producer is only verified, whatever main's rules make of its hash.
+  const verified = "engine_build=true\nengine_upload=false\n";
+  for (const path of [
+    "engine/tooling/build-identity.ts",
+    "engine/tooling/engine-source-hash.ts",
+    ".github/workflows/engine-build.yml",
+    ".github/workflows/engine-publish.yml",
+  ]) {
+    const base = git("rev-parse", "HEAD");
+    write(path, "name: changed\n");
+    commit(path);
+    assert.equal(flags(plan(base, base)), verified, path);
+    // A run with older build workflows than its base builds nothing.
+    assert.equal(flags(plan(old, base)), "engine_build=false\nengine_upload=false\n", path);
+  }
+  const sound = git("rev-parse", "HEAD");
+  write("engine/tooling/build-identity.ts", "export {};\n");
+  write("engine/src/native.ts", "const = ;\n");
+  commit("producer and syntax error");
+  assert.deepEqual(plan(sound, sound), { status: 0, output: `source_hash=\n${verified}` });
 
   rmSync(join(root, "engine/src/native.ts"));
   commit("no native");
   assert.throws(() => candidateSourceHash(root, "HEAD"), /Missing required engine source/u);
   // A defect of the content passes the plan step without a hash or a build, so the suites run.
-  const defect = { status: 0, output: "source_hash=\nengine_build=\nhash_defect=true\n" };
+  const defect = {
+    status: 0,
+    output: "source_hash=\nengine_build=false\nengine_upload=false\nhash_defect=true\n",
+  };
   assert.deepEqual(plan(old), defect);
   write("engine/src/native.ts", "const = ;\n");
   commit("syntax error");

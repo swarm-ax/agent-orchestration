@@ -128,7 +128,10 @@ between can end without an answer. To publish any commit of `main` without waiti
 only verifies. A commit whose engine is already released is attested without a build; otherwise the
 run refuses a commit whose build commands differ from those of the workflow on `main`.
 
-`engine-build.yml` holds the build that `engine-publish.yml` and `engine-release.yml` share. With
+`engine-build.yml` holds the build that `engine-publish.yml` and `engine-release.yml` share. The land
+queue also builds a batch with it. A batch that changes that workflow, `engine-publish.yml`,
+`build-identity.ts` or `engine-source-hash.ts` is built with `verify_only`: the legs compile and
+smoke-test it by its own source hash and keep no file, and the push to `main` publishes it. With
 `land_run_id`, `prebuilt_artifact` and `prebuilt_digest`, a dispatch of `engine-publish.yml` publishes
 a land queue candidate before `main` moves to it, without building; the guards are in the workflow.
 The newest `ao-land-certified` status of the candidate must record that dispatch:
