@@ -35,8 +35,8 @@ import {
   finalFlags,
   mismatchedImplementerRange,
   rangeRetry,
+  unprovenForeignPull,
 } from "./verdict-final.ts";
-import { unprovenForeignPull } from "./verdict-foreign.ts";
 import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [

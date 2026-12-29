@@ -141,8 +141,8 @@ export function localSubjectOf(
   assets: YamlMap,
   env: DispatchEnv,
 ): Subject {
+  if (env.env === undefined) deferNow("no environment");
   if (!safeRef(ref) || ODD.test(ref)) deferNow("ref form needs the claim rules");
-  const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   requireCanonicalRepo(repo, alias);
