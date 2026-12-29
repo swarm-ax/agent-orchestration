@@ -17,7 +17,13 @@ import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
-import { prepareDelivery, skillVersionNotes, type OwnerOpts } from "./owner-delivery.ts";
+import {
+  prepareDelivery,
+  prepareNudgeQualityLedger,
+  skillVersionNotes,
+  type NudgeQualityLedger,
+  type OwnerOpts,
+} from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
 
@@ -84,6 +90,7 @@ export type NudgeOpts = {
     claim: boolean,
     lineLimit: number | undefined,
     nowIso?: string,
+    qualityLedger?: NudgeQualityLedger,
   ) =>
     | {
         kind: "ok";
@@ -246,15 +253,15 @@ function resolveNudges(
   env: BoardEnv,
   pdir: string,
   views: readonly BoardStatus[],
-  owner: OwnerOpts | undefined,
   opts: NudgeOpts | undefined,
 ): NudgeState | SelectionResult {
   const staleOwned = views.filter((view) => view.stale && view.plan.owner !== null);
   if (staleOwned.length === 0) return { lines: [], note: undefined, action: undefined };
-  if (ctx.page !== undefined || owner !== undefined) deferNow("nudge offers need Python");
+  if (ctx.page !== undefined) deferNow("nudge offers need Python");
   const claim = ctx.parsed.flags.has("--nudge");
-  if (claim && opts?.usageLedgerEnabled === true) deferNow("nudge quality ledger needs Python");
   if (opts === undefined) return { lines: [], note: undefined, action: undefined };
+  const qualityLedger =
+    claim && opts.usageLedgerEnabled ? prepareNudgeQualityLedger(env, pdir) : undefined;
   const day = opts.nudgeDay(ctx.nowIso, opts.timezone);
   const flagStr = (name: string): string | undefined => {
     const value = ctx.parsed.flags.get(name);
@@ -277,6 +284,7 @@ function resolveNudges(
     claim,
     ctx.full ? undefined : CAP,
     ctx.nowIso,
+    qualityLedger,
   );
   if (res.kind === "error") return handled(1, [`error: 1 problem(s); action: ${res.action}`]);
   return {
@@ -291,18 +299,9 @@ function resolveNudges(
   };
 }
 
-function guardNudges(
-  ctx: Ctx,
-  views: readonly BoardStatus[],
-  owner: OwnerOpts | undefined,
-  nudgeOpts: NudgeOpts | undefined,
-  publishing: boolean,
-): void {
+function guardNudges(ctx: Ctx, views: readonly BoardStatus[], publishing: boolean): void {
   if (!views.some((view) => view.stale && view.plan.owner !== null)) return;
-  if (ctx.page !== undefined || owner !== undefined || publishing)
-    deferNow("nudge offers need Python");
-  if (ctx.parsed.flags.has("--nudge") && nudgeOpts?.usageLedgerEnabled === true)
-    deferNow("nudge quality ledger needs Python");
+  if (ctx.page !== undefined || publishing) deferNow("nudge offers need Python");
 }
 
 function runPlainSections(
@@ -325,7 +324,7 @@ function runPlainSections(
   const ranked = rank?.(owner === undefined ? all : views.map((view) => view.plan), ctx.nowIso);
   if (ctx.parsed.flags.has("--nudge") && views.some((v) => v.stale && v.plan.owner !== null))
     preflightReconcile(ctx, all, views);
-  const nudged = resolveNudges(ctx, env, pdir, views, owner, nudgeOpts);
+  const nudged = resolveNudges(ctx, env, pdir, views, nudgeOpts);
   if ("kind" in nudged) return { flowed, ranked, early: nudged };
   ctx.nudge = nudged;
   return { flowed, ranked };
@@ -370,7 +369,7 @@ export function planBoard(
     if (views.some((view) => view.stale && view.plan.owner !== null))
       deferNow("nudge offers need Python");
   } else {
-    guardNudges(ctx, views, owner, nudgeOpts, publish !== undefined);
+    guardNudges(ctx, views, publish !== undefined);
   }
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   if (reconcile !== undefined) {
