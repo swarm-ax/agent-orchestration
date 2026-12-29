@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
+  symlinkSync,
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -231,6 +232,16 @@ void test("landing-lane holds when the trusted base tree is missing", () => {
     ];
     const early = runRetroUpstream("retro-check", unknown, { cwd: padded, assetsPath, env });
     assert.equal(early.status, "defer");
+
+    const other = join(box, "other");
+    cpSync(padded, other, { recursive: true });
+    const plain = join(box, "plain", "sub");
+    mkdirSync(plain, { recursive: true });
+    symlinkSync(plain, join(other, "link"));
+    const linked = [...argv, "--repo-dir", join(other, "link", "..")];
+    const through = runRetroUpstream("retro-check", linked, { cwd: box, assetsPath, env });
+    assert.deepEqual(through, { status: "handled", ...expected });
+    assert.deepEqual(py(box, linked, env), expected);
 
     execFileSync("git", ["config", "remote.origin.promisor", "true"], { cwd: work, env });
     assert.equal(run(work).status, "defer");

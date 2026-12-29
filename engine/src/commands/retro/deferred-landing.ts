@@ -64,7 +64,7 @@ export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandR
   requirePlainAssets(assetsPath, repo);
   const rawRoot = flagText(flags, "--repo-dir");
   if (rawRoot !== undefined && rawRoot.startsWith("~")) deferNow("repo-dir needs tilde expansion");
-  const root = rawRoot ?? env.cwd;
+  const root = resolve(env.cwd, rawRoot ?? env.cwd);
   const gitEnv = {
     ...env.env,
     GIT_NO_LAZY_FETCH: "1",
