@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,14 +14,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
+import { writeGoldenAtomically } from "./golden-write.ts";
 import {
   decodeUtf8Strict,
   pythonOracleMode,
   readGolden,
   runPythonOracle,
 } from "./python-oracle.ts";
-import { writeGoldenAtomically } from "./regen-golden.ts";
 
 const MISSING_ENV: NodeJS.ProcessEnv = { PATH: "/nonexistent" };
 
@@ -153,6 +155,61 @@ void test("writeGoldenAtomically preserves previous golden and cleans temp on wr
     assert.equal(readFileSync(target, "utf8"), '["previous"]\n');
     assert.deepStrictEqual(readdirSync(fixtures), ["sample.golden.json"]);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("no engine test imports regen-golden", () => {
+  const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+  const grep = spawnSync(
+    "git",
+    ["grep", "-n", "-E", `from ['"][^'"]*regen-golden`, "--", "engine/**/*.test.ts"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(grep.stdout.trim(), "");
+});
+
+void test("writeGoldenAtomically normalizes dotdot paths and rejects non-regular targets", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-edge-"));
+  try {
+    const root = join(dir, "repo");
+    const outside = join(dir, "outside");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(join(outside, "deep"), { recursive: true });
+    writeFileSync(join(outside, "fixture.json"), '["outside-old"]\n', "utf8");
+    symlinkSync(join(outside, "deep"), join(root, "hop"));
+    writeGoldenAtomically(join(root, "hop", "..", "fixture.json"), '["repo-new"]\n', root);
+    assert.equal(readFileSync(join(outside, "fixture.json"), "utf8"), '["outside-old"]\n');
+    assert.equal(readFileSync(join(root, "fixture.json"), "utf8"), '["repo-new"]\n');
+
+    const fifo = join(root, "pipe.json");
+    if (spawnSync("mkfifo", [fifo]).status === 0) {
+      assert.throws(() => writeGoldenAtomically(fifo, '["bad"]\n', root), /non-regular/u);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("writeGoldenAtomically reports both write and cleanup errors", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-clean-"));
+  const fixtures = join(dir, "fixtures");
+  const target = join(fixtures, "sample.golden.json");
+  try {
+    mkdirSync(fixtures, { recursive: true });
+    writeFileSync(target, '["previous"]\n', "utf8");
+    assert.throws(
+      () =>
+        writeGoldenAtomically(target, '["new"]\n', dir, () => {
+          chmodSync(fixtures, 0o555);
+          throw new Error("write-boom");
+        }),
+      (error: unknown) => error instanceof AggregateError && error.errors.length === 2,
+    );
+    chmodSync(fixtures, 0o755);
+    assert.equal(readFileSync(target, "utf8"), '["previous"]\n');
+  } finally {
+    chmodSync(fixtures, 0o755);
     rmSync(dir, { recursive: true, force: true });
   }
 });
