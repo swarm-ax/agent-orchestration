@@ -2153,7 +2153,7 @@
   },
   {
     "args": ["review-round", "--ref", "item-7", "--selection", "sel-fixture-1"],
-    "expect": "deferred: a set receipt TTL may be a float",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {
