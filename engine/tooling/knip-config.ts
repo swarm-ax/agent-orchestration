@@ -1,10 +1,8 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 
-const ALLOWED_KEYS = ["entry", "project", "ignoreBinaries"] as const;
-type FragmentKey = (typeof ALLOWED_KEYS)[number];
-const ALLOWED_KEY_SET = new Set<string>(ALLOWED_KEYS);
-const GLOB_META = /[*?[{]/u;
+const BASE_ARRAY_KEYS = ["entry", "project", "ignoreBinaries"] as const;
+const GLOB_META = /[*?[\]{}()+@,|]/u;
 
 export type KnipConfig = Record<string, unknown> & {
   entry?: string[];
@@ -40,43 +38,13 @@ function readJsonFile(filePath: string, label: string): Record<string, unknown> 
   return parsed;
 }
 
-function stripPatternAffixes(value: string): string {
-  const withoutLead = value.startsWith("!") ? value.slice(1) : value;
-  return withoutLead.endsWith("!") ? withoutLead.slice(0, -1) : withoutLead;
-}
-
-function validatePatternString(value: unknown, key: FragmentKey, label: string): string {
-  if (typeof value !== "string") {
-    throw new Error(`${label} field "${key}" must contain only strings`);
-  }
-  if (value.length === 0 || value !== value.trim()) {
-    throw new Error(`Invalid empty or untrimmed pattern "${value}" for "${key}" in ${label}`);
-  }
-  if (value.includes("\\")) {
-    throw new Error(`Backslash is not allowed in "${key}" pattern "${value}" in ${label}`);
-  }
-  const core = stripPatternAffixes(value);
-  if (core.length === 0) {
-    throw new Error(`Invalid empty pattern "${value}" for "${key}" in ${label}`);
-  }
-  if (value.startsWith("/") || core.startsWith("/")) {
-    throw new Error(`Leading slash is not allowed in "${key}" pattern "${value}" in ${label}`);
-  }
-  if (core.split("/").includes("..")) {
-    throw new Error(
-      `Path traversal ".." is not allowed in "${key}" pattern "${value}" in ${label}`,
-    );
-  }
-  return value;
-}
-
 function assertExistingEntryFile(
   engineRoot: string,
   engineRootReal: string,
   pattern: string,
+  target: string,
   label: string,
 ): void {
-  const target = pattern.endsWith("!") ? pattern.slice(0, -1) : pattern;
   const fullPath = join(engineRoot, target);
   let stat: ReturnType<typeof lstatSync>;
   try {
@@ -89,29 +57,54 @@ function assertExistingEntryFile(
   }
   const realTarget = realpathSync(fullPath);
   const rel = relative(engineRootReal, realTarget);
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw new Error(`Entry "${pattern}" in ${label} escapes engine root`);
   }
 }
 
 function validateEntryPattern(
-  pattern: string,
+  value: unknown,
   engineRoot: string,
   engineRootReal: string,
   label: string,
-): void {
-  if (pattern.includes("**")) {
-    throw new Error(`Globstar "**" is not allowed in "entry" pattern "${pattern}" in ${label}`);
+): string {
+  if (typeof value !== "string") {
+    throw new Error(`${label} field "entry" must contain only strings`);
   }
-  if (!pattern.startsWith("!") && !GLOB_META.test(pattern)) {
-    assertExistingEntryFile(engineRoot, engineRootReal, pattern, label);
+  if (value.length === 0 || value !== value.trim()) {
+    throw new Error(`Invalid empty or untrimmed entry "${value}" in ${label}`);
   }
+  if (value.startsWith("!")) {
+    throw new Error(`Negated entry "${value}" is not allowed in ${label}`);
+  }
+  if (value.includes("\\")) {
+    throw new Error(`Backslash is not allowed in entry "${value}" in ${label}`);
+  }
+  const target = value.endsWith("!") ? value.slice(0, -1) : value;
+  if (target.length === 0) {
+    throw new Error(`Invalid empty entry "${value}" in ${label}`);
+  }
+  if (target.includes("!")) {
+    throw new Error(`Internal "!" is not allowed in entry "${value}" in ${label}`);
+  }
+  if (GLOB_META.test(target)) {
+    throw new Error(`Glob/pattern characters are not allowed in entry "${value}" in ${label}`);
+  }
+  if (target.startsWith("/")) {
+    throw new Error(`Leading slash is not allowed in entry "${value}" in ${label}`);
+  }
+  const segments = target.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new Error(`Invalid path segment in entry "${value}" in ${label}`);
+  }
+  assertExistingEntryFile(engineRoot, engineRootReal, value, target, label);
+  return value;
 }
 
 function parseBaseConfig(basePath: string): KnipConfig {
   const raw = readJsonFile(basePath, "knip.json");
   const config: KnipConfig = { ...raw };
-  for (const key of ALLOWED_KEYS) {
+  for (const key of BASE_ARRAY_KEYS) {
     const value = raw[key];
     if (value === undefined) continue;
     if (!Array.isArray(value)) {
@@ -134,40 +127,34 @@ function parseFragment(
   label: string,
   engineRoot: string,
   engineRootReal: string,
-): Partial<Record<FragmentKey, string[]>> {
+): string[] {
   const raw = readJsonFile(filePath, label);
   const keys = Object.keys(raw);
   if (keys.length === 0) {
-    throw new Error(`${label} must declare at least one non-empty string array`);
+    throw new Error(`${label} must declare a non-empty "entry" string array`);
   }
   for (const key of keys) {
-    if (!ALLOWED_KEY_SET.has(key)) {
-      throw new Error(`Unknown key "${key}" in ${label}`);
+    if (key !== "entry") {
+      throw new Error(
+        `Key "${key}" is not allowed in ${label}: fragments support "entry" only; edit engine/knip.json directly`,
+      );
     }
   }
-  const result: Partial<Record<FragmentKey, string[]>> = {};
-  for (const key of ALLOWED_KEYS) {
-    const value = raw[key];
-    if (value === undefined) continue;
-    if (!Array.isArray(value) || value.length === 0) {
-      throw new Error(`${label} field "${key}" must be a non-empty string array`);
-    }
-    const localSeen = new Set<string>();
-    const patterns: string[] = [];
-    for (const item of value) {
-      const pattern = validatePatternString(item, key, label);
-      if (localSeen.has(pattern)) {
-        throw new Error(`Duplicate "${key}" entry "${pattern}" in ${label}`);
-      }
-      localSeen.add(pattern);
-      if (key === "entry") {
-        validateEntryPattern(pattern, engineRoot, engineRootReal, label);
-      }
-      patterns.push(pattern);
-    }
-    result[key] = patterns;
+  const value = raw["entry"];
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`${label} field "entry" must be a non-empty string array`);
   }
-  return result;
+  const localSeen = new Set<string>();
+  const patterns: string[] = [];
+  for (const item of value) {
+    const pattern = validateEntryPattern(item, engineRoot, engineRootReal, label);
+    if (localSeen.has(pattern)) {
+      throw new Error(`Duplicate "entry" item "${pattern}" in ${label}`);
+    }
+    localSeen.add(pattern);
+    patterns.push(pattern);
+  }
+  return patterns;
 }
 
 function readFragmentDir(fragmentsDir: string): string[] | undefined {
@@ -205,44 +192,31 @@ export function loadKnipConfig(engineRoot: string): KnipConfig {
   const entries = readFragmentDir(fragmentsDir);
   if (entries === undefined) return config;
   const engineRootReal = realpathSync(engineRoot);
-  const seenAcross: Record<FragmentKey, Map<string, string>> = {
-    entry: new Map(),
-    project: new Map(),
-    ignoreBinaries: new Map(),
-  };
-  const additions: Record<FragmentKey, string[]> = {
-    entry: [],
-    project: [],
-    ignoreBinaries: [],
-  };
+  const seenAcross = new Map<string, string>();
+  const additions: string[] = [];
   for (const name of entries) {
     if (validateFragmentFilename(fragmentsDir, name) === "ignore") continue;
     const label = `knip.d/${name}`;
-    const parsed = parseFragment(join(fragmentsDir, name), label, engineRoot, engineRootReal);
-    for (const key of ALLOWED_KEYS) {
-      const items = parsed[key];
-      if (items === undefined) continue;
-      for (const item of items) {
-        const prev = seenAcross[key].get(item);
-        if (prev !== undefined) {
-          throw new Error(`Duplicate "${key}" entry "${item}" in ${prev} and ${label}`);
-        }
-        seenAcross[key].set(item, label);
-        additions[key].push(item);
+    const items = parseFragment(join(fragmentsDir, name), label, engineRoot, engineRootReal);
+    for (const item of items) {
+      const prev = seenAcross.get(item);
+      if (prev !== undefined) {
+        throw new Error(`Duplicate "entry" item "${item}" in ${prev} and ${label}`);
       }
+      seenAcross.set(item, label);
+      additions.push(item);
     }
   }
-  for (const key of ALLOWED_KEYS) {
-    if (additions[key].length === 0) continue;
-    const merged = [...(config[key] ?? [])];
+  if (additions.length > 0) {
+    const merged = [...(config.entry ?? [])];
     const existing = new Set(merged);
-    for (const item of additions[key]) {
+    for (const item of additions) {
       if (!existing.has(item)) {
         existing.add(item);
         merged.push(item);
       }
     }
-    config[key] = merged;
+    config.entry = merged;
   }
   return config;
 }

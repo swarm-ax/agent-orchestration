@@ -34,35 +34,33 @@ void test("returns base config when knip.d is absent", (t) => {
   });
 });
 
-void test("merges sorted fragments, ignores README.md, deduplicates against base, accepts narrow globs", (t) => {
+void test("merges sorted entry fragments, ignores README.md, deduplicates against base", (t) => {
   const dir = makeWorkspace(t);
   writeFileSync(join(dir, "src/alpha.ts"), "export const a = 1;\n");
   writeFileSync(join(dir, "src/zeta.ts"), "export const z = 1;\n");
+  writeFileSync(join(dir, "src/dev.ts"), "export const d = 1;\n");
   mkdirSync(join(dir, "knip.d"), { recursive: true });
   writeFileSync(join(dir, "knip.d/README.md"), "# fragments\n");
   writeFileSync(
     join(dir, "knip.d/z-last.json"),
     JSON.stringify({
-      entry: ["src/zeta.ts!", "src/alpha*.ts!"],
-      ignoreBinaries: ["flock"],
+      entry: ["src/zeta.ts!", "src/dev.ts"],
     }),
   );
   writeFileSync(
     join(dir, "knip.d/a-first.json"),
     JSON.stringify({
       entry: ["src/base.ts!", "src/alpha.ts!"],
-      project: ["src/**/*.ts!", "tooling/*.ts"],
-      ignoreBinaries: ["bwrap", "git"],
     }),
   );
   assert.deepEqual(loadKnipConfig(dir), {
-    ignoreBinaries: ["bwrap", "git", "flock"],
-    entry: ["src/base.ts!", "src/alpha.ts!", "src/zeta.ts!", "src/alpha*.ts!"],
-    project: ["src/**/*.ts!", "tooling/*.ts"],
+    ignoreBinaries: ["bwrap"],
+    entry: ["src/base.ts!", "src/alpha.ts!", "src/zeta.ts!", "src/dev.ts"],
+    project: ["src/**/*.ts!"],
   });
 });
 
-void test("rejects malformed, non-object, unknown-key, and empty fragments", (t) => {
+void test("rejects malformed, non-object, non-entry, and empty fragments (F1, F3)", (t) => {
   const dir = makeWorkspace(t);
   const knipDir = join(dir, "knip.d");
   mkdirSync(knipDir, { recursive: true });
@@ -74,7 +72,11 @@ void test("rejects malformed, non-object, unknown-key, and empty fragments", (t)
     JSON.stringify({ entry: [] }),
     JSON.stringify({ ignore: ["src/base.ts"] }),
     JSON.stringify({ entry: [42] }),
-    JSON.stringify({ entry: ["src/base.ts!"], project: [] }),
+    JSON.stringify({ project: ["!src/**/*.ts!"] }),
+    JSON.stringify({ project: ["!src/**/*.ts"] }),
+    JSON.stringify({ ignoreBinaries: ["^(.*)$"] }),
+    JSON.stringify({ entry: ["src/base.ts!"], project: ["tooling/*.ts"] }),
+    JSON.stringify({ entry: ["src/base.ts!"], ignoreBinaries: ["git"] }),
   ];
   for (const [idx, body] of badCases.entries()) {
     const file = join(knipDir, `bad-${idx}.json`);
@@ -82,6 +84,13 @@ void test("rejects malformed, non-object, unknown-key, and empty fragments", (t)
     assert.throws(() => loadKnipConfig(dir), /knip\.d\/bad-/u, body);
     rmSync(file);
   }
+  writeFileSync(join(knipDir, "proj.json"), JSON.stringify({ project: ["!src/**/*.ts!"] }));
+  assert.throws(() => loadKnipConfig(dir), /engine\/knip\.json/u);
+  rmSync(join(knipDir, "proj.json"));
+
+  writeFileSync(join(knipDir, "bin.json"), JSON.stringify({ ignoreBinaries: ["^(.*)$"] }));
+  assert.throws(() => loadKnipConfig(dir), /engine\/knip\.json/u);
+  rmSync(join(knipDir, "bin.json"));
 });
 
 void test("rejects invalid filenames, dotfiles, subdirs, and symlinks in knip.d", (t) => {
@@ -95,7 +104,7 @@ void test("rejects invalid filenames, dotfiles, subdirs, and symlinks in knip.d"
   rmSync(nonJson);
 
   const dotfile = join(knipDir, ".hidden.json");
-  writeFileSync(dotfile, JSON.stringify({ ignoreBinaries: ["git"] }));
+  writeFileSync(dotfile, JSON.stringify({ entry: ["src/base.ts!"] }));
   assert.throws(() => loadKnipConfig(dir), /\.hidden\.json/u);
   rmSync(dotfile);
 
@@ -105,7 +114,7 @@ void test("rejects invalid filenames, dotfiles, subdirs, and symlinks in knip.d"
   rmSync(subdir, { recursive: true });
 
   const target = join(dir, "outside.json");
-  writeFileSync(target, JSON.stringify({ ignoreBinaries: ["git"] }));
+  writeFileSync(target, JSON.stringify({ entry: ["src/base.ts!"] }));
   const link = join(knipDir, "link.json");
   symlinkSync(target, link);
   assert.throws(() => loadKnipConfig(dir), /link\.json/u);
@@ -123,28 +132,44 @@ void test("rejects invalid filenames, dotfiles, subdirs, and symlinks in knip.d"
   assert.throws(() => loadKnipConfig(dir), /knip\.d/u);
 });
 
-void test("rejects traversal, absolute, backslash, untrimmed, empty, and globstar patterns", (t) => {
+void test("rejects globs, negations, internal bangs, traversal, and malformed entry paths (F2)", (t) => {
   const dir = makeWorkspace(t);
   const knipDir = join(dir, "knip.d");
   mkdirSync(knipDir, { recursive: true });
+  writeFileSync(join(dir, "src/foo.ts"), "export const foo = 1;\n");
+  writeFileSync(join(dir, "src/a!b.ts"), "export const bang = 1;\n");
   const cases = [
-    ["entry", ["../outside.ts!"]],
-    ["entry", ["src/../src/base.ts!"]],
-    ["entry", ["/etc/passwd"]],
-    ["entry", ["!/etc/passwd"]],
-    ["entry", ["src\\base.ts!"]],
-    ["entry", [" src/base.ts!"]],
-    ["entry", ["src/base.ts! "]],
-    ["entry", [""]],
-    ["entry", ["!"]],
-    ["entry", ["src/**/*.ts!"]],
-    ["project", ["../**/*.ts"]],
-    ["ignoreBinaries", ["bad\\bin"]],
-  ] as const;
-  for (const [key, values] of cases) {
+    "src/{*,*/*,*/*/*}.ts!",
+    "src/foo*.ts!",
+    "!src/foo.ts",
+    "src/a!b.ts!",
+    "src/a!b.ts",
+    "src/foo.ts!!",
+    "src/foo?.ts!",
+    "src/[ab].ts!",
+    "src/(foo).ts!",
+    "src/foo+.ts!",
+    "src/@foo.ts!",
+    "src/a,b.ts!",
+    "src/a|b.ts!",
+    "src/**/*.ts!",
+    "../outside.ts!",
+    "src/../src/base.ts!",
+    "src/./base.ts!",
+    "src//base.ts!",
+    "src/",
+    "/etc/passwd",
+    "!/etc/passwd",
+    "src\\base.ts!",
+    " src/base.ts!",
+    "src/base.ts! ",
+    "",
+    "!",
+  ];
+  for (const value of cases) {
     const file = join(knipDir, "bad.json");
-    writeFileSync(file, JSON.stringify({ [key]: values }));
-    assert.throws(() => loadKnipConfig(dir), /knip\.d\/bad\.json/u, `${key}: ${values.join(",")}`);
+    writeFileSync(file, JSON.stringify({ entry: [value] }));
+    assert.throws(() => loadKnipConfig(dir), /knip\.d\/bad\.json/u, value);
     rmSync(file);
   }
 });
@@ -155,7 +180,7 @@ void test("rejects duplicate entries within and across fragments", (t) => {
   mkdirSync(knipDir, { recursive: true });
 
   const within = join(knipDir, "dup.json");
-  writeFileSync(within, JSON.stringify({ ignoreBinaries: ["git", "git"] }));
+  writeFileSync(within, JSON.stringify({ entry: ["src/base.ts!", "src/base.ts!"] }));
   assert.throws(() => loadKnipConfig(dir), /Duplicate/u);
   rmSync(within);
 
@@ -164,10 +189,15 @@ void test("rejects duplicate entries within and across fragments", (t) => {
   assert.throws(() => loadKnipConfig(dir), /a\.json.*b\.json|Duplicate/u);
 });
 
-void test("rejects missing literal entry files and escaping symlinks", (t) => {
+void test("allows ..ok.ts inside engine root while rejecting escaping symlinks and sibling prefix dirs (F4)", (t) => {
   const dir = makeWorkspace(t);
   const knipDir = join(dir, "knip.d");
   mkdirSync(knipDir, { recursive: true });
+
+  writeFileSync(join(dir, "..ok.ts"), "export const ok = 1;\n");
+  writeFileSync(join(knipDir, "dotdot-name.json"), JSON.stringify({ entry: ["..ok.ts!"] }));
+  assert.deepEqual(loadKnipConfig(dir).entry, ["src/base.ts!", "..ok.ts!"]);
+  rmSync(join(knipDir, "dotdot-name.json"));
 
   const missing = join(knipDir, "missing.json");
   writeFileSync(missing, JSON.stringify({ entry: ["src/does-not-exist.ts!"] }));
@@ -178,6 +208,11 @@ void test("rejects missing literal entry files and escaping symlinks", (t) => {
   t.after(() => rmSync(outsideDir, { recursive: true, force: true }));
   const outsideFile = join(outsideDir, "escape.ts");
   writeFileSync(outsideFile, "export const x = 1;\n");
+
+  const siblingEvilDir = `${dir}-evil`;
+  mkdirSync(siblingEvilDir, { recursive: true });
+  t.after(() => rmSync(siblingEvilDir, { recursive: true, force: true }));
+  writeFileSync(join(siblingEvilDir, "x.ts"), "export const evil = 1;\n");
 
   symlinkSync(outsideFile, join(dir, "src/file-link.ts"));
   writeFileSync(join(knipDir, "link.json"), JSON.stringify({ entry: ["src/file-link.ts!"] }));
@@ -190,6 +225,18 @@ void test("rejects missing literal entry files and escaping symlinks", (t) => {
     JSON.stringify({ entry: ["src/dir-link/escape.ts!"] }),
   );
   assert.throws(() => loadKnipConfig(dir), /escapes engine root/u);
+  rmSync(join(knipDir, "dir-link.json"));
+
+  symlinkSync(siblingEvilDir, join(dir, "src/evil-link"));
+  writeFileSync(
+    join(knipDir, "evil-link.json"),
+    JSON.stringify({ entry: ["src/evil-link/x.ts!"] }),
+  );
+  assert.throws(() => loadKnipConfig(dir), /escapes engine root/u);
+  rmSync(join(knipDir, "evil-link.json"));
+
+  writeFileSync(join(knipDir, "escape.json"), JSON.stringify({ entry: ["../escape.ts"] }));
+  assert.throws(() => loadKnipConfig(dir), /Invalid path segment/u);
 });
 
 void test("loads real engine knip.json and knip.d cleanly", () => {
