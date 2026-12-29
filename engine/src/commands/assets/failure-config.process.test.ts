@@ -1,7 +1,15 @@
 // Differential red-first tests for Row A5 failure-1 real-host config/policy blockers (#618).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -47,7 +55,13 @@ function makeBox(t: TestContext, opts?: BoxOpts): Box {
   if (opts?.localCatalog !== undefined) {
     writeFileSync(join(home, "catalog.local.yaml"), opts.localCatalog);
   }
-  if (opts?.catalog !== undefined) writeFileSync(join(repo, "café.yaml"), opts.catalog);
+  if (opts?.catalog !== undefined) {
+    writeFileSync(join(repo, "café.yaml"), opts.catalog);
+    const nested = join(home, "catalogs", "nested");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(home, "catalogs", "catalog.yaml"), opts.catalog);
+    symlinkSync(nested, join(repo, "linked"));
+  }
   const policyText = opts?.policy ?? "# Orchestration\n\n- Repo-name: sample-repo\n";
   writeFileSync(join(repo, ".agents/orchestration.md"), policyText);
   execFileSync("git", ["init", "-q", repo], {
@@ -140,7 +154,10 @@ await test("custom catalog and its local overlay classify refusals ahead of --kn
     catalog: "models: []\nrefusal_patterns:\n  '*': [custom_block]\n",
     localCatalog: "models: []\nrefusal_patterns:\n  '*': [local_block]\n",
   };
-  for (const code of ["custom_block", "local_block"]) {
+  for (const [code, catalog] of [
+    ["custom_block", "café.yaml"],
+    ["local_block", "linked/../catalog.yaml"],
+  ]) {
     const { tsBox } = assertMatchesPy(
       t,
       [
@@ -153,7 +170,7 @@ await test("custom catalog and its local overlay classify refusals ahead of --kn
         "claude",
         "--now",
         NOW,
-        "--catalog=café.yaml",
+        "--catalog=" + catalog,
         "--known",
         "block=>rerun",
       ],
