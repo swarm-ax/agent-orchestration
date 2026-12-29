@@ -20,6 +20,7 @@ export type NodeCompositorOptions = Partial<{
   reportReason: (reason: string | null) => void;
   locked: () => void;
   lockMeter: f.LockMeter | undefined;
+  onLockTimeout: () => void;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
 export function nodeCompositorPorts(
@@ -33,6 +34,7 @@ export function nodeCompositorPorts(
   const ghCache: f.RollupCache = {};
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
+  let plan: nr.PlanSession | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
@@ -51,8 +53,11 @@ export function nodeCompositorPorts(
       }),
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
-    advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
-    reloadUnlocked: () => snap.reloadUnlocked(),
+    advanceIfUnaffected: (cur) => plan?.invalidated() !== true && snap.advanceIfUnaffected(cur),
+    reloadUnlocked: () => {
+      plan?.reloading();
+      return snap.reloadUnlocked();
+    },
   };
   const writer = (lp: string, pre: NodePre) => {
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
@@ -77,6 +82,7 @@ export function nodeCompositorPorts(
       exec,
       recheck,
       planRef: pol.binding?.label,
+      plan,
       appendMC: opts.mergeChainAppend ?? defMC,
       ...(entries ? { entries } : {}),
     };
@@ -103,6 +109,22 @@ export function nodeCompositorPorts(
         return stable;
       },
     },
+    settle: (c, decide) => {
+      const [a, pre] = [c[0], c[1] as NodePre];
+      if (plan === undefined) return decide();
+      const hold = (reason: string, action: string) => {
+        a["_last_hold_reason"] = reason;
+        return pre.gate.hold(reason, action);
+      };
+      // Inline, because a compiled build would pass a copy of the gate.
+      const reset = () => {
+        pre.grants.clear();
+        pre.gate.landingDecision = null;
+        pre.gate.setInputs?.(undefined);
+      };
+      const retry = () => ld.landCheckCommand(pre.replay);
+      return plan.settle({ hold, reset, retry, onTimeout: opts.onLockTimeout }, decide);
+    },
     withGitDeadline: (dl, work) => {
       const prev = gitDl;
       gitDl = dl ?? null;
@@ -116,6 +138,7 @@ export function nodeCompositorPorts(
       locks.reset();
       precheckChanges = undefined;
       activeLedger = path;
+      plan = undefined;
       snap = nr.governanceSnapshot(path, o.env);
       const result = work(snap);
       snap.persist();
@@ -129,7 +152,10 @@ export function nodeCompositorPorts(
     },
     prepareReviewsLockDir: (p) => files.makedirs(f.pySplit(lockPath(p))[0]),
     refreshLockedScope: () => false,
-    admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
+    admissionHold: (r) => {
+      const router = nf.p9a.minimalIdentityRouter(new Map(), r);
+      return (plan?.route(router) ?? router).admissionHold(r);
+    },
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
     protocolReminder: (a, pol, entries) => nr.protocolReminder(a, { ...(pol as NodePol) }, entries),
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
@@ -179,7 +205,15 @@ export function nodeCompositorPorts(
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
       const catalog = { assetsPath: ap, catalogPath };
-      const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared };
+      plan = nr.planSession(a, {
+        locks,
+        stage: files.stageText,
+        realpath: () => files.realpath(activeLedger),
+        current: () => snap.advanceIfUnaffected(snap.revision()),
+        inputs: () => verifyInputs(),
+        deadline: () => gitDl ?? undefined,
+      });
+      const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared, plan };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
@@ -255,7 +289,8 @@ export function nodeCompositorPorts(
         return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       }
       Object.assign(pre.gate, { repo: res.repo });
-      const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router: facts.router };
+      const router = plan?.route(facts.router) ?? facts.router;
+      const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router };
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };
       if (ld.optStr(a, "plan_ref") !== undefined) {
         if (prepared && ld.given(prepared.state, "linked_issues"))
@@ -303,6 +338,8 @@ export function nodeCompositorPorts(
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       const checkLegacy = pre.item === null ? undefined : nr.legacyCheck(pol.lp);
       verifyInputs();
+      const facts = () => nf.planContext(envO, { ...pre, a });
+      nr.bindPlan(plan, (entries) => ({ ...ctxOf(ctx), entries }), facts, catalog);
       if (pol.lp.legacyItem) precheckChanges = snap.precheckChanges;
       snap.configure({
         a,
@@ -315,8 +352,12 @@ export function nodeCompositorPorts(
         },
         checkNames,
         checkRanges: (rows, entries) => {
-          if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
-            rh.defer("plan transfer ledger changed");
+          const again = plan?.started() === true;
+          const bound = again || !pol.binding || ld.planBinding(a, pol.lp, entries, pre.replay);
+          const read =
+            typeof bound === "string" || bound === undefined ? null : plan?.refresh(entries);
+          if (again && read !== true) return;
+          if (read === null || read === false) rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
           if (!p8.checkCap(rc, alternate))
             nr.checkRanges(() => ({ ...rc, git: nf.rangeSnapshot(rc.git), catalog }), rows, a);

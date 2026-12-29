@@ -1,0 +1,397 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs, { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { tryLockDb } from "../shared/lock-db.ts";
+import {
+  ARCHIVE,
+  changeBeforeReceipt,
+  fixture,
+  SCRIPTS,
+  STALE,
+  type Fixture,
+  type Row,
+} from "./plan-publication-fixture.test.ts";
+
+const HOLD_REASON = pythonRegex(String.raw`"reason": ?"review-ledger"`);
+function pythonAtLock(fx: Fixture) {
+  const code = `import os, sys
+scripts, lock, arriving, ledger, done = sys.argv[1:6]
+sys.path.insert(0, scripts)
+import orch
+base = orch._sibling_module("orch_landing_base")
+take = base.bounded_file_lock
+def changed(core, path, *args, **kwargs):
+    if path == lock and os.path.exists(arriving):
+        with open(arriving, "rb") as source, open(ledger, "wb") as out:
+            out.write(source.read())
+        os.rename(arriving, done)
+    return take(core, path, *args, **kwargs)
+base.bounded_file_lock = changed
+sys.argv = [os.path.join(scripts, "orch.py"), "land-check", *sys.argv[6:]]
+sys.exit(orch.main())
+`;
+  const argv = ["-c", code, SCRIPTS, fx.lock, fx.next, fx.ledger, fx.done, ...fx.args];
+  const options = { cwd: fx.repo, encoding: "utf8", timeout: 40_000 } as const;
+  const res = spawnSync("python3", argv, { ...options, env: { ...fx.env, AO_ENGINE: "python" } });
+  return { exitCode: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
+function nativeAtLock(t: TestContext, fx: Fixture) {
+  const held = tryLockDb(fx.lock);
+  assert.ok(held, "the test could not take the reviews lock");
+  const wait = t.mock.method(Atomics, "wait", () => {
+    if (existsSync(fx.next)) {
+      writeFileSync(fx.ledger, readFileSync(fx.next));
+      renameSync(fx.next, fx.done);
+      held.release();
+    }
+    return "timed-out";
+  });
+  try {
+    return fx.native();
+  } finally {
+    wait.mock.restore();
+    if (existsSync(fx.next)) held.release();
+  }
+}
+
+type Arriving = (rows: Fixture["rows"]) => readonly Row[];
+const cap: Arriving = ({ common }) => [{ ...common, event: "review-cap", decision: "ask" }];
+const author: Arriving = ({ common }) => [
+  { ...common, event: "complete", role: "implementer", worker_run: "r" },
+];
+const report = (extra: Row = {}): Row => ({
+  event: "report",
+  repo: "demo",
+  ref: "7",
+  ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "7", claim: "" },
+  ...extra,
+});
+const RETRY = "the review ledger changed during verification; rerun orch.py land-check --ref ";
+
+/** Python approves these on the spot. The projection does not model them, so the plan holds; the
+ * CLI suite runs the printed rerun, which lands. */
+const RERUN = new Set(["an older dirty round", "an unverified report"]);
+const AT_LOCK = [
+  ["nothing new", ({ start }) => start, 0],
+  [
+    "a replaced implementation",
+    ({ implementation, review }) => [{ ...implementation, model: "other" }, review],
+    0,
+  ],
+  ["a blocking cap", (rows) => [...rows.start, ...cap(rows)], 3],
+  ["a disqualifying author", (rows) => [...rows.start, ...author(rows)], 3],
+  [
+    "an older dirty round",
+    ({ review, start }) => [{ ...review, run_id: "old", dirty: true }, ...start],
+    0,
+  ],
+  [
+    "a later unbound round",
+    ({ review, start }) => [...start, { ...review, run_id: "old", base: null }],
+    3,
+  ],
+  ["an unverified report", ({ start }) => [...start, report()], 0],
+  ["the removal of the plan", () => [], 3],
+] as const satisfies readonly (readonly [string, Arriving, number])[];
+
+for (const [adapter, gated] of [
+  ["github", false],
+  ["github", true],
+  ["an external adapter", false],
+] as const)
+  for (const [name, arriving, code] of AT_LOCK)
+    void test(`${adapter} from ${gated ? "a recorded hold" : "no gate"} decides on ${name}`, (t) => {
+      const fx = fixture(t, "plan-x", adapter !== "github");
+      if (gated) fx.seedGate();
+      const rows = arriving(fx.rows);
+      fx.reset(rows);
+      const oracle = pythonAtLock(fx);
+      assert.ok(existsSync(fx.done), "the rows did not reach Python at the lock");
+      assert.equal(oracle.exitCode, code, oracle.stdout + oracle.stderr);
+      assert.equal(fx.receiptText() !== STALE, code === 0);
+      const expected = { calls: fx.forgeCalls().repeat(code === 0 ? 2 : 1), files: fx.files() };
+
+      fx.reset(rows);
+      const direct = nativeAtLock(t, fx);
+      assert.ok(existsSync(fx.done), "the rows did not reach the engine at the lock");
+      if (!RERUN.has(name)) {
+        assert.deepEqual(direct, { status: "handled", ...oracle });
+        assert.deepEqual({ calls: fx.forgeCalls(), files: fx.files() }, expected);
+        return;
+      }
+      assert.ok(direct.status === "handled" && direct.exitCode === 3, JSON.stringify(direct));
+      assert.ok(direct.stdout.startsWith("action: hold landing; " + RETRY), direct.stdout);
+      assert.equal(fx.receiptText(), STALE);
+    });
+
+void test("a Unicode label defers before any effect", (t) => {
+  const fx = fixture(t, "t\u00e2che");
+  fx.reset([]);
+  rmSync(fx.lock);
+  const before = fx.files();
+  assert.deepEqual(fx.native(), { status: "defer", reason: "plan transfer argument shape" });
+  assert.deepEqual(fx.files(), before);
+  assert.ok(!existsSync(fx.lock));
+});
+
+for (const [name, arriving] of [
+  [
+    "a report at the cap",
+    ({ review, start }) => [
+      ...start,
+      { ...review, run_id: "r2" },
+      { ...review, run_id: "r3" },
+      report(),
+    ],
+  ],
+  ["a report with a finding", ({ start }) => [...start, report({ blocking: true })]],
+  [
+    "a latest dirty round",
+    ({ review, start }) => [...start, { ...review, run_id: "n", dirty: true }],
+  ],
+  [
+    "a dirty round with findings",
+    ({ review, start }) => [
+      { ...review, run_id: "old", dirty: true, result: "findings" },
+      ...start,
+    ],
+  ],
+  [
+    "only an unbound round",
+    ({ implementation, review }) => [implementation, { ...review, base: null }],
+  ],
+  [
+    "an identity correction",
+    ({ start }) => [...start, { event: "identity-correction", repo: "demo" }],
+  ],
+] as const satisfies readonly (readonly [string, Arriving])[]) {
+  void test(`unsupported evidence at the lock holds natively: ${name}`, (t) => {
+    const fx = fixture(t);
+    fx.reset(arriving(fx.rows));
+    const direct = nativeAtLock(t, fx);
+    assert.ok(existsSync(fx.done));
+    assert.ok(direct.status === "handled" && direct.exitCode === 3, JSON.stringify(direct));
+    assert.ok(direct.stdout.startsWith("action: hold landing; " + RETRY), direct.stdout);
+    assert.equal(fx.receiptText(), STALE);
+  });
+}
+
+for (const [name, arriving, change, code, text] of [
+  ["nothing new", () => [], "append", 0, "pass the receipt"],
+  ["the same review again", ({ review }) => [review], "append", 0, "pass the receipt"],
+  ["a rewrite with the same rows", ({ start }) => start, "replace", 0, "pass the receipt"],
+  ["a blocking cap", cap, "append", 3, "review-round --cap"],
+  ["two blocking caps", (rows) => [...cap(rows), ...cap(rows)], "append", 3, "review-round --cap"],
+  ["a disqualifying author", author, "append", 3, "obtain an independent review"],
+  ["the removal of the plan", () => [], "replace", 3, "is not the one plan reviewed"],
+  ["a rotation", ({ review }) => [review], "rotate", 0, "pass the receipt"],
+  ["a cap after a rotation", cap, "rotate", 3, "review-round --cap"],
+  [
+    "a second change that changes nothing",
+    ({ review }) => [review, review],
+    "twice",
+    0,
+    "pass the receipt",
+  ],
+  [
+    "a cap in a second change",
+    (rows) => [rows.review, ...cap(rows)],
+    "twice",
+    3,
+    "review-round --cap",
+  ],
+] as const satisfies readonly (readonly [
+  string,
+  Arriving,
+  "append" | "replace" | "rotate" | "twice",
+  number,
+  string,
+])[]) {
+  void test(`a plan decides again after the approval: ${name}`, (t) => {
+    const fx = fixture(t);
+    const rows = arriving(fx.rows);
+    fx.reset(rows);
+    changeBeforeReceipt(fx, change);
+    const late = fx.python();
+    assert.ok(existsSync(fx.done), "the rows did not arrive before Python's receipt");
+    assert.equal(late.exitCode, 0, late.stdout + late.stderr);
+    assert.notEqual(fx.receiptText(), STALE);
+    fx.reset(rows);
+    rmSync(fx.lock);
+    const direct = fx.native();
+    assert.ok(direct.status === "handled" && direct.exitCode === code, JSON.stringify(direct));
+    assert.equal(fx.receiptText() === STALE, code === 3);
+    const first = { calls: fx.forgeCalls(), files: fx.files() };
+    assert.ok(existsSync(fx.done), "the rows did not arrive before the receipt");
+    rmSync(join(fx.bin, "git"));
+    assert.ok(!existsSync(fx.next), "a change did not arrive");
+    fx.reset([], change === "replace" ? rows : [...fx.rows.start, ...rows]);
+    if (change === "rotate") {
+      fx.reset(rows);
+      renameSync(fx.ledger, fx.ledger + ARCHIVE);
+      renameSync(fx.next, fx.ledger);
+    }
+    const oracle = fx.python();
+    assert.equal(oracle.exitCode, code, oracle.stdout + oracle.stderr);
+    assert.ok(oracle.stdout.includes(text), oracle.stdout);
+    assert.equal(oracle.stderr, "");
+    assert.deepEqual(direct, { status: "handled", ...oracle });
+    assert.deepEqual(first, {
+      calls: fx.forgeCalls().repeat(code === 0 ? 2 : 1),
+      files: fx.files(),
+    });
+  });
+}
+
+void test("a ledger rewritten with the same bytes before every receipt also stops", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  rmSync(fx.lock);
+  fx.onSecondRead(`echo x >> '${fx.done}'; cp '${fx.ledger}' '${fx.ledger}.new'
+[ $(wc -l < '${fx.done}') -gt 12 ] || mv '${fx.ledger}.new' '${fx.ledger}'`);
+  const result = fx.native();
+  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+  assert.ok(result.stdout.includes("review ledger changed continuously"), result.stdout);
+  assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
+  assert.equal(fx.receiptText(), STALE);
+});
+
+void test("a ledger that never settles holds after eight decisions", (t) => {
+  const fx = fixture(t);
+  fx.reset([fx.rows.review]);
+  changeBeforeReceipt(fx, "churn");
+  const result = fx.native();
+  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+  assert.match(
+    result.stdout,
+    pythonRegex("review ledger changed continuously; rerun orch.py land-check .*--write-receipt"),
+  );
+  assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
+  assert.equal(fx.receiptText(), STALE);
+});
+
+for (const external of [false, true])
+  void test(`a busy reviews lock holds as Python does${external ? " for an external adapter" : ""}`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    const env = { AO_REVIEWS_LOCK_TIMEOUT_MS: "50" };
+    const busy = <T>(run: () => T): T => {
+      fx.reset([]);
+      const held = tryLockDb(fx.lock);
+      assert.ok(held);
+      try {
+        return run();
+      } finally {
+        held.release();
+      }
+    };
+    const oracle = busy(() => fx.python(env));
+    const wait = `wait for the orch process holding ${fx.lock}, then rerun; the lock stayed busy`;
+    assert.deepEqual(oracle, {
+      exitCode: 3,
+      stdout: `action: hold landing; ${wait}\n`,
+      stderr: "",
+    });
+    const expected = fx.files();
+    const direct = busy(() => fx.native({ env }));
+    assert.deepEqual(direct, { status: "handled", ...oracle });
+    assert.deepEqual(fx.files(), expected);
+    assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
+    assert.equal(fx.receiptText(), STALE);
+  });
+
+void test("a spent wait-checks deadline holds on the pending checks", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  const held = tryLockDb(fx.lock);
+  assert.ok(held);
+  t.after(() => held.release());
+  let now = 100_000;
+  t.mock.method(globalThis.performance, "now", () => now);
+  t.mock.method(Atomics, "wait", (...wait: Parameters<typeof Atomics.wait>) => {
+    now += wait[3] ?? 0;
+    return "timed-out";
+  });
+  const direct = fx.native({ private: { _wait_checks_deadline: 102 } });
+  const stdout = "action: hold landing; wait-checks budget expired\n";
+  assert.deepEqual(direct, { status: "handled", exitCode: 3, stdout, stderr: "" });
+  assert.match(
+    readFileSync(fx.ledger + ".gates.json", "utf8"),
+    pythonRegex(String.raw`"reason": ?"checks-pending"`),
+  );
+  assert.equal(fx.receiptText(), STALE);
+});
+
+for (const external of [false, true])
+  void test(`a live tip that moved before the receipt holds${external ? " for an external adapter" : ""}`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    fx.reset([]);
+    rmSync(fx.lock);
+    const { base, head } = fx.rows.implementation as Readonly<Record<"base" | "head", string>>;
+    const file = external ? fx.answer : join(fx.bin, "gh");
+    fx.onSecondRead(`sed -i 's/${head}/${base}/' '${file}' && mv '${fx.next}' '${fx.done}'`);
+    const result = fx.native();
+    assert.ok(existsSync(fx.done));
+    assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    assert.ok(
+      result.stdout.startsWith(
+        "action: hold landing; the target, range, checkout or landing policy changed during verification; rerun orch.py land-check ",
+      ),
+      result.stdout,
+    );
+    assert.equal(fx.receiptText(), STALE);
+    assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
+  });
+
+void test("the receipt replaces the old one once, under both locks, with no command or wait between", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  // Every git and forge command reports whether the ledger writer lock was free when it ran.
+  const log = join(fx.work, "../commands");
+  const probe = `import sqlite3, sys
+try:
+    db = sqlite3.connect(sys.argv[1], timeout=0)
+    db.execute("BEGIN EXCLUSIVE")
+    db.rollback()
+    print("free")
+except sqlite3.Error:
+    print("held")`;
+  const write = fx.ledger + ".write.lock.sqlite";
+  const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' >> '${log}'`;
+  writeFileSync(write, "", { mode: 0o600 });
+  writeFileSync(join(fx.bin, "git"), `#!/bin/sh\n${check}\nPATH="\${PATH#*:}" exec git "$@"\n`, {
+    mode: 0o755,
+  });
+  const gh = join(fx.bin, "gh");
+  writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\n${check}\n`));
+  const { renameSync: rename } = fs;
+  const held = (path: string): boolean => {
+    const lock = tryLockDb(path);
+    lock?.release();
+    return !lock;
+  };
+  const locks: boolean[][] = [];
+  const renamed = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    if (args[1] === fx.receipt) locks.push([held(fx.lock), held(write)]);
+    rename(...args);
+  });
+  const wait = t.mock.method(Atomics, "wait", () => "timed-out");
+  syncBuiltinESMExports();
+  try {
+    const result = fx.native();
+    assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
+  } finally {
+    renamed.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(locks, [[true, true]]);
+  assert.equal(wait.mock.callCount(), 0);
+  const commands = readFileSync(log, "utf8").trim().split("\n");
+  assert.ok(commands.length > 10);
+  assert.ok(commands.every((state) => state === "free"));
+});

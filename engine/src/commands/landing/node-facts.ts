@@ -8,7 +8,13 @@ import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { defaultClosing, readLedger, planRefusal } from "./node-reviews.ts";
+import {
+  defaultClosing,
+  readLedger,
+  planRefusal,
+  watchRef,
+  type PlanSession,
+} from "./node-reviews.ts";
 import {
   checkoutDiagnostics,
   nodeCheckoutGit,
@@ -47,6 +53,7 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
   decidedAssets?: f.DecidedAssets;
   closing?: f.ClosingPorts;
   onPrepared?: (pf: f.LandingPreflight) => void;
+  plan?: PlanSession | undefined;
 };
 
 export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.PreflightFacts {
@@ -105,6 +112,23 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
         },
       };
       const r = f.preparedLanding({ range: range(a), git: local, repoDir: d }, a, once, saved);
+      if (opts.plan) {
+        const original = { ...a };
+        // `requirePlanProof` has checked the branch name and that `origin` is the only remote.
+        const branch = r.preflight.current.get("base_ref");
+        if (typeof branch !== "string") return defer("plan transfer live branch");
+        const unchanged = watchRef(git, d, "refs/remotes/origin/" + branch);
+        opts.plan.watch(files.realpath(lp), () => {
+          let same = false;
+          try {
+            const live = f.readLandingRange(range(original), { ...original }, d, false);
+            same = f.sameItem(live.current, r.preflight.current);
+          } catch {
+            // An unreadable live range cannot confirm the decision.
+          }
+          return same ? unchanged : defer(ld.INPUTS_CHANGED);
+        });
+      }
       opts.onPrepared?.(r.preflight);
       return { a: r.a, prepared: r.prepared };
     },
@@ -128,6 +152,23 @@ export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
 export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string | null =>
   repoOf("", { cwd, env: o.env }, aliases) ?? null;
 
+type PlanFacts = Pick<NodePolicyFactsOptions, "a" | "repoDir" | "assets" | "ledgerPath">;
+/** What `planRefusal` reads besides the ledger. */
+export function planContext(
+  o: Env,
+  { a, repoDir, assets, ledgerPath: ledger }: PlanFacts,
+): Parameters<typeof planRefusal>[3] {
+  const catalog =
+    ld.optStr(a, "catalog") ??
+    f.pyJoin(f.pySplit(rev.catalogFile(undefined, o.env))[0], "scripts/../catalog.yaml");
+  const observed = a["_observed_range"];
+  const found: unknown = observed instanceof Map ? observed.get("linked_issues") : null;
+  // `requirePlanProof` has already refused an executable adapter that names linked issues.
+  const links = a["adapter"] === "github" ? found : (found ?? []);
+  const git = nodeCheckoutGit(o, repoDir);
+  return { git, aliases: ld.repoAliases(assets), repoDir, ledger, catalog, links };
+}
+
 export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.PolicyFacts {
   const { a, repoDir: d, assets: as, targetPolicy: tp, ledgerPath: lp } = opts;
   const git = nodeCheckoutGit(o, d);
@@ -148,12 +189,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     ),
   );
   if (ld.named(a, "plan_ref") && a["adapter"] === "github") {
-    const catalog =
-      ld.optStr(a, "catalog") ??
-      f.pyJoin(f.pySplit(rev.catalogFile(undefined, o.env))[0], "scripts/../catalog.yaml");
-    const observed = a["_observed_range"];
-    const links: unknown = observed instanceof Map ? observed.get("linked_issues") : null;
-    const ctx = { git, aliases: ld.repoAliases(as), repoDir: d, ledger: lp, catalog, links };
+    const ctx = planContext(o, { a, repoDir: d, assets: as, ledgerPath: lp });
     const original = router;
     router = {
       admissionHold: (repo) => {

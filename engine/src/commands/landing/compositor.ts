@@ -74,6 +74,7 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly refreshLockedScope: () => boolean;
   readonly admissionHold: (repo: Str, path: string) => Str;
   readonly readReviewEntries: (path: string) => Entries;
+  readonly settle?: (ctx: Ctx, decide: () => number) => number;
   readonly protocolReminder: (a: ld.LandArgs, pol: Pol, entries: Entries) => cr.AdvisoryProducer;
   readonly linkedRecovery?: (ctx: Ctx, entries: Entries) => EvidenceWithCapResult<E> | null;
   readonly capLandingRecovery: (ctx: Ctx, entries: Entries, emit: Emit) => CapRes;
@@ -248,16 +249,19 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
         pre.prepared !== null && work["adapter"] === "github" && !ld.given(work, "forge_state");
       if (gh && preference(pol.assets, "landing.github_check_evidence") === true)
         p.reportGithubCi?.(pre.replay, pre.prepared, dl, p.out);
-      if (!pre.clearing) {
-        const hold = lockSnap(ctx, snap, p, dl);
-        if (hold !== null) return hold;
-      }
-      const rc = cr.checkedReviews(pre.gate, p.out, (emit) => {
-        if (!pre.clearing)
-          work["_revalidate_ledger_decision"] = () => revalidateLedgerDecision(ctx, p, emit);
-        return decideReviews(ctx, p, emit);
-      });
-      return noteHold(work, pre.gate.lastReason, rc);
+      const decide = (): number => {
+        if (!pre.clearing) {
+          const hold = lockSnap(ctx, snap, p, dl);
+          if (hold !== null) return hold;
+        }
+        const rc = cr.checkedReviews(pre.gate, p.out, (emit) => {
+          if (!pre.clearing)
+            work["_revalidate_ledger_decision"] = () => revalidateLedgerDecision(ctx, p, emit);
+          return decideReviews(ctx, p, emit);
+        });
+        return noteHold(work, pre.gate.lastReason, rc);
+      };
+      return p.settle ? p.settle(ctx, decide) : decide();
     });
   try {
     const rc = cr.withRefShadow(() =>

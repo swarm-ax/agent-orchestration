@@ -6,6 +6,7 @@ import type * as p8b from "./entry-p8b.ts";
 import type * as p9a from "./entry-p9a.ts";
 import type * as ld from "./entry.ts";
 import type * as f from "./forge/entry.ts";
+import type { PlanSession } from "./plan-session.ts";
 export type { Catalog };
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -82,6 +83,7 @@ export type RC = {
   appendMC: (lp: string, entry: Row, keys: readonly string[]) => void;
   entries?: readonly rev.Entry[];
   planRef?: string | undefined;
+  plan?: PlanSession | undefined;
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 
@@ -89,5 +91,6 @@ export { nameClaim, observeClaim, shortRefGuard } from "./ref-shadow.ts";
 export { foreignRows } from "./foreign-row.ts";
 export { localPlan, withoutPython } from "../shared/standalone.ts";
 export { benignOwn, localScopeClaim } from "./standalone-rows.ts";
-export { contributingScope, type ScopeContext } from "./contributing-scope.ts";
 export { deferredFields } from "./review-fields.ts";
+export { planSession, type PlanSession } from "./plan-session.ts";
+export { watchRef } from "./plan-target-ref.ts";

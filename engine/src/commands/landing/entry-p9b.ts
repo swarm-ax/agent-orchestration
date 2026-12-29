@@ -209,7 +209,12 @@ export function landCheckCmd(
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
   const lines: string[] = [];
-  const co: NodeCompositorOptions = { lockMeter: observation?.meter };
+  const co: NodeCompositorOptions = {
+    lockMeter: observation?.meter,
+    onLockTimeout: () => {
+      if (observation !== undefined) observation.timedOut = true;
+    },
+  };
   if (opts.closing) co.closing = opts.closing;
   try {
     return withReplay<Exclude<ReturnType<typeof parseLandCheck>, { status: "ok" }>>(

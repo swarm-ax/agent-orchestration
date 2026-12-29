@@ -6,7 +6,7 @@ import * as guard from "../review/entry-e1.ts";
 import * as rev from "../review/entry.ts";
 import { Defer, defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewOnlyForgeRef } from "./complex-ref.ts";
-import { aliasRepo, type LandingPolicy } from "./entry.ts";
+import { aliasRepo, INPUTS_CHANGED, type LandingPolicy } from "./entry.ts";
 import { foreignRows } from "./foreign-row.ts";
 import * as f from "./forge/entry.ts";
 
@@ -297,6 +297,6 @@ export function watchInputs(
     return () => defer("unsupported Git checkout");
   }
   return () => {
-    if (!journal.verify()) defer("landing inputs changed");
+    if (!journal.verify()) defer(INPUTS_CHANGED);
   };
 }

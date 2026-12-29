@@ -257,7 +257,7 @@ for (const change of ["report", "blocking", "head", "writer"]) {
     if (change === "head") assert.ok(oracle.stdout.includes("current=distinct shadow=same"));
     reset();
     const direct = landCheckCmd(["land-check", ...args], { cwd: repo, env });
-    assert.equal(readFileSync(calls, "utf8"), trace);
+    assert.equal(readFileSync(calls, "utf8"), trace.repeat(change === "writer" ? 2 : 1));
     if (change === "writer") {
       assert.deepEqual(direct, { status: "handled", ...oracle });
       assert.equal(readFileSync(receipt, "utf8"), saved);
