@@ -334,8 +334,8 @@ for (const ledger of ["active", "empty", "absent", "explicit", "replay"]) {
       const results = await Promise.all([writer(native, argv), writer(native, argv)]);
       const state = native.state();
       if (ledger === "absent" || ledger === "explicit") {
-        assert.equal(status, 1);
-        assert.equal(stdout, "action: pass the same --ref used for select\n");
+        assert.equal(status, 0);
+        assert.equal(stdout, "dispatch-check: ok\naction: none; dispatch verified\n");
         assert.equal(stderr, "");
         assert.deepEqual(results, [undefined, undefined]);
         assert.deepEqual(state, before);

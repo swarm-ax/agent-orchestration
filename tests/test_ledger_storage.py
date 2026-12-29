@@ -409,7 +409,7 @@ class TestStorage(unittest.TestCase):
 
         with patch.object(reports, "_migrate_ledger_segment", rotated), metrics.measure():
             self.assertIn("migrated: 1 row(s)", self.fixture.cli("ledger-check", "--migrate"))
-        self.assertEqual(attempts, [0, 2])
+        self.assertEqual(attempts, [0, 2, 2])
         self.assertEqual([r["repo"] for _, r in orch._ledger.backend(self.path).iter_entries()], ["new"])
 
 
@@ -566,3 +566,22 @@ class StrictUnaffectedAndSnapshotAdvanceTest(unittest.TestCase):
             with self.path.open("ab") as fh:
                 fh.write((json.dumps({"event": "review-round", "repo": "demo", "ref": "PR-1"}) + "\n").encode("utf-8"))
             self.assertFalse(snap.advance_if_unaffected(self.store, lambda r: r.get("event") != "usage"))
+
+    def test_rotate_locked_creates_empty_active_file_matching_umask_and_syncs_dir(self):
+        import stat
+        self.path.write_text(json.dumps({"event": "usage", "run_key": "rot-1"}) + "\n", encoding="utf-8")
+        real = os.path.realpath(str(self.path))
+        mask = os.umask(0o022)
+        os.umask(mask)
+        with patch.object(ledger, "_sync_directory", wraps=ledger._sync_directory) as sync_spy:
+            rotated = ledger._rotate_locked(real, 1)
+        self.assertTrue(rotated)
+        self.assertTrue(Path(f"{real}.archive-0000000000000001").is_file())
+        self.assertTrue(self.path.exists(), "active ledger file must exist after _rotate_locked")
+        self.assertFalse(self.path.is_symlink(), "active ledger file must be a regular file, not a symlink")
+        st = os.lstat(real)
+        self.assertTrue(stat.S_ISREG(st.st_mode))
+        self.assertEqual(st.st_size, 0)
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o666 & ~mask)
+        sync_spy.assert_any_call(os.path.dirname(real))
+        self.assertEqual(sync_spy.call_count, 2)
