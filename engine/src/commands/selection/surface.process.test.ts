@@ -168,6 +168,27 @@ await test("surface accepts repeated switches and ignores malformed alias contai
   }
 });
 
+await test("surface records and resolves gates with malformed alias containers", () => {
+  for (const aliases of ["null", "[one]", "[]", "42", "1.5", "true", "wrong", "''"]) {
+    const box = fixture();
+    try {
+      box.policy("- Repo-name: orchard\n");
+      box.assets(`preferences:\n  ledger:\n    repo_aliases: ${aliases}\n`);
+      const hold = box.run("--owner-steers");
+      assert.equal(hold.actual.exitCode, 3, aliases);
+      assert.equal(hold.ledger?.length, 1, aliases);
+      assert.ok((hold.index ?? "").includes("surface:orchard/unreferenced"), aliases);
+
+      const indexed = box.run("--no-conversations");
+      assert.equal(indexed.actual.exitCode, 0, aliases);
+      assert.equal(indexed.index, null, aliases);
+      assert.equal(indexed.ledger?.at(-1)?.reason, "resolved-changed", aliases);
+    } finally {
+      box.cleanup();
+    }
+  }
+});
+
 await test("surface reads literal tilde assets and honors kept Git overrides", () => {
   const box = fixture();
   try {
