@@ -478,9 +478,19 @@ void test("G1: record prepared dispatch with --selection and 0555 plan dir retur
       "in progress",
     ];
     const recCase: Case = { ...setup.base, args: recArgs };
+    const ledgerBefore = readFileSync(join(setup.box.home, "ledger.jsonl"), "utf8");
     chmodSync(setup.box.work, 0o555);
     const ts = runPlansItem(recArgs, envOf(setup.box, recCase));
     chmodSync(setup.box.work, 0o755);
+    const ledgerAfter = readFileSync(join(setup.box.home, "ledger.jsonl"), "utf8");
+    const added = ledgerAfter.slice(ledgerBefore.length).trim().split("\n").filter(Boolean);
+    assert.ok(
+      added.some((line) => {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        return parsed.event === "select" && parsed.run_id === "sel-fixture-1";
+      }),
+      "expected select ledger row to be written before plan write failure",
+    );
     // When running as root (or container with CAP_DAC_OVERRIDE), chmod 0555 still allows writes.
     if (ts.status === "handled" && ts.exitCode === 1) {
       assert.equal(
@@ -570,3 +580,53 @@ void test("record prepared dispatch closes prior dispatch-reconcile hold in gate
     rmSync(tsBox.dir, { recursive: true, force: true });
   }
 });
+
+for (const ownerCell of ["", "yes"]) {
+  void test(`record prepared dispatch with owner=${JSON.stringify(ownerCell)} leaves state unchanged`, () => {
+    const prepArgs = ["p.md", "a", "--dispatch", "review:1", ...NOW];
+    const base: Case = {
+      name: `owner-${ownerCell || "empty"}`,
+      env: { AO_HOST_ID: "fixture" },
+      args: prepArgs,
+      files: {
+        "p.md": plan([row("a", "First", "pending", "no")], ["Owner thread: t-owner"]),
+      },
+    };
+    const pyBox = build(base);
+    const tsBox = build(base);
+    try {
+      assert.equal(oracleRun(base, pyBox).status, 0);
+      assert.equal(oracleRun(base, tsBox).status, 0);
+      const updated = plan([row("a", "First", "pending", ownerCell)], ["Owner thread: t-owner"]);
+      writeFileSync(join(pyBox.work, "p.md"), updated);
+      writeFileSync(join(tsBox.work, "p.md"), updated);
+      const recArgs = [
+        ...prepArgs,
+        "--thread",
+        "child-1",
+        "--thread-harness",
+        "t3",
+        "--worker-run",
+        "run-1",
+        "--state",
+        "in progress",
+      ];
+      const recCase: Case = { ...base, args: recArgs };
+      const py = oracleRun(recCase, pyBox);
+      const ts = guardDefer(["item", ...recArgs], () =>
+        runPlansItem(recArgs, envOf(tsBox, recCase)),
+      );
+      assert.equal(ts.status, "handled");
+      assert.equal(ts.exitCode, py.status);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      const tsPlan = readFileSync(join(tsBox.work, "p.md"), "utf8");
+      const pyPlan = readFileSync(join(pyBox.work, "p.md"), "utf8");
+      assert.equal(tsPlan, pyPlan);
+      assert.ok(tsPlan.includes("| a | First | pending |"));
+    } finally {
+      rmSync(pyBox.dir, { recursive: true, force: true });
+      rmSync(tsBox.dir, { recursive: true, force: true });
+    }
+  });
+}

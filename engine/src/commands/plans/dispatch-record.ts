@@ -77,7 +77,7 @@ function buildUpdate(
   if (!willWritePlan) return { lines: undefined, willWritePlan: false };
   const needs =
     ["blocked", "needs-owner"].includes(stateKind(row.state, host.folded) ?? "") ||
-    OWNER_RE.exec(row.owner)?.[2] !== undefined;
+    OWNER_RE.exec(row.owner)?.[1] === undefined;
   if (
     row.state === saved.state &&
     !needs &&

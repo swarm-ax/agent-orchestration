@@ -68,7 +68,7 @@ export function bindSelection(
       state.notes = bound;
     });
   } catch (error) {
-    if (error instanceof Deferral) throw error;
+    if (error instanceof Deferral && !state.wrote) throw error;
     return { ok: false, error: handled(1, [LEDGER_WRITE_ERROR]) };
   }
   const writeCheck = (): boolean => {
