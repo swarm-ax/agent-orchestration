@@ -1,9 +1,11 @@
 import process from "node:process";
 
 import type { SelectCapture } from "../commands/ops/discover.ts";
+import { followRound } from "../commands/review/follow-round.ts";
+import { dispatchAndWait } from "../dispatcher.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { NODE_SLICES } from "./router.ts";
-import { runPorted, type Dispatch } from "./wire.ts";
+import { runPorted, type Dispatch, type Follow } from "./wire.ts";
 
 /**
  * Native binary: Slice A, native Slice B via `slice-b-native.ts`, and all of Slice C
@@ -22,6 +24,11 @@ async function load(_command?: string): Promise<Dispatch> {
   };
 }
 
+/** Fallback lineage bridge when `review-round` defers to Python (#617). */
+const round: Follow = (argv, ctx, py) =>
+  followRound(argv, ctx, (all) => dispatchAndWait([...(py ?? []), ...all], true));
+const follow = new Map([["review-round", round]]);
+
 export const runNativePorted = (
   argv: readonly string[],
   selectCapture?: SelectCapture,
@@ -31,6 +38,7 @@ export const runNativePorted = (
     node: false,
     nodeSlices: NODE_SLICES,
     load,
+    follow,
     beforeRun: applyDiscoveryBridge,
     selectCapture,
     ...(process.env.AO_ALLOW_PYTHON === "0"

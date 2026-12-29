@@ -96,18 +96,14 @@ const readRows = (ledger: string): Record<string, unknown>[] =>
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-void test("review-round remains on Node by default and outside hybrid activation", () => {
+void test("review-round routes natively by default and remains outside hybrid activation", () => {
   assert.ok(PORTED_COMMANDS.includes("review-round"), "PORTED_COMMANDS must include review-round");
   assert.ok(
     (SLICE_B_COMMANDS as readonly string[]).includes("review-round"),
     "SLICE_B_COMMANDS must include review-round",
   );
   assert.equal(isSliceB("review-round"), true);
-  assert.ok(
-    NODE_SLICES.includes("review-round"),
-    "NODE_SLICES must include review-round for forms that need the Node port",
-  );
-  assert.equal(NODE_SLICES.includes("scope"), false, "scope stays native");
+  assert.deepEqual([...NODE_SLICES], [], "NODE_SLICES must be empty once review-round is native");
   const tsAssets = { preferences: { runtime: { engine: "ts" } } };
   const both = routeCommand("review-round", {
     assets: tsAssets,
@@ -115,8 +111,7 @@ void test("review-round remains on Node by default and outside hybrid activation
     nativeAvailable: true,
     nodeAvailable: true,
   });
-  assert.equal(both.runtime, "node");
-  assert.ok(both.reason.includes("node_slices"), both.reason);
+  assert.equal(both.runtime, "native");
   const forcedNative = routeCommand("review-round", {
     assets: {
       preferences: { runtime: { engine: "ts", slice_overrides: { "review-round": "native" } } },
@@ -125,16 +120,14 @@ void test("review-round remains on Node by default and outside hybrid activation
     nativeAvailable: true,
     nodeAvailable: true,
   });
-  assert.equal(forcedNative.runtime, "node");
-  assert.ok(forcedNative.reason.includes("node_slices"), forcedNative.reason);
+  assert.equal(forcedNative.runtime, "native");
   const nativeOnly = routeCommand("review-round", {
     assets: tsAssets,
     env: {},
     nativeAvailable: true,
     nodeAvailable: false,
   });
-  assert.equal(nativeOnly.runtime, "python-bridge");
-  assert.ok(nativeOnly.reason.includes("node_slices"), nativeOnly.reason);
+  assert.equal(nativeOnly.runtime, "native");
   assert.equal(
     routeCommand("scope", {
       assets: tsAssets,
