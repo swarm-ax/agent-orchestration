@@ -65,8 +65,13 @@ const LOG: Spec = {
 };
 function checkEventFlags(flags: Flags, env: LedgerMutationEnv, event: string): void {
   let action: string | undefined;
-  if (event !== "revert" && (flags.has("--pr-head") || flags.has("--revert-sha")))
+  const revertFlag = flags.has("--pr-head") || flags.has("--revert-sha");
+  if (event === "friction") {
+    if (flags.has("--failure-stage")) action = "use --failure-stage with log --outcome failed";
+    else if (revertFlag) action = "use --pr-head and --revert-sha with log --event revert";
+  } else if (event !== "revert" && revertFlag) {
     deferNow("revert flag on an attempt");
+  }
   if (event !== "friction") {
     if (flags.has("--issue") || flags.has("--unlinked"))
       action = "use --issue or --unlinked with log --event friction";
@@ -95,7 +100,11 @@ export function runLogMutation(argv: readonly string[], input: LedgerMutationEnv
     const env = withAssets(flags, input);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
-    if (flags.has("--failure-stage") && (event !== "complete" || outcome !== "failed"))
+    if (
+      event !== "friction" &&
+      flags.has("--failure-stage") &&
+      (event !== "complete" || outcome !== "failed")
+    )
       deferNow("flag needs argparse");
     checkEventFlags(flags, env, event);
     const checked = logCheckout(text(flags, "--repo-dir"), env);

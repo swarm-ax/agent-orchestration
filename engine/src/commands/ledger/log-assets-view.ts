@@ -113,6 +113,11 @@ export function hasConfiguredCaps(assets: YamlMap): boolean {
   );
 }
 
+/** The configured pool for an already canonical provider ID. */
+export function providerConfig(assets: YamlMap, id: string): YamlMap | undefined {
+  return pools(assets).find(([each]) => each === id)?.[1];
+}
+
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */
 export function providerInstance(
   { assets, pool }: Names & { assets: YamlMap },
@@ -120,7 +125,7 @@ export function providerInstance(
 ): string | undefined {
   const id = pool(provider);
   if (id !== provider) return id;
-  const found = pools(assets).find(([each]) => each === id)?.[1];
+  const found = providerConfig(assets, id);
   return found !== undefined && hasProviderCap(found) ? id : undefined;
 }
 

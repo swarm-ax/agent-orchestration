@@ -1,32 +1,16 @@
 // `--requested`, `--effective` and `--surface-rule`: the rungs a `log` attempt records, what a
 // mismatch between them says, and the surface a rule decides.
-import { resolve } from "node:path";
-
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { loadCatalog, norm, resolver, type Catalog } from "../../reviewer-selection/entry.ts";
-import { skillFile } from "../../skill-dir.ts";
+import { norm, resolver, type Catalog } from "../../reviewer-selection/entry.ts";
 import { parsePme } from "../review/ledger-fields.ts";
-import { resolveRewrites } from "../shared/blank-path.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { logStamp, type LedgerMutationEnv } from "./common.ts";
 
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+export { logCatalog } from "./log-catalog.ts";
 
-/** `_canon_pme`: the rung with the catalog's model id, or the spelling where it names a route. */
-function canonical(
-  value: string,
-  env: LedgerMutationEnv,
-  unknown: boolean,
-  catalog: string,
-): string | undefined {
-  // Python loads the catalogs before it reads the rung.
-  const assets = resolve(env.cwd, env.assetsPath);
-  if (resolveRewrites(catalog)) deferNow("catalog path needs Python");
-  const catalogPath = catalog === "" ? skillFile("catalog.yaml") : resolve(env.cwd, catalog);
-  return canonicalLogRung(value, loadCatalog(catalogPath, assets), unknown);
-}
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
 export function canonicalLogRung(
   value: string,
@@ -66,13 +50,13 @@ export type Rungs = {
 /** One rung flag, canonical; a value Python cannot read is refused with its flag. */
 function rungOf(
   flags: Flags,
-  env: LedgerMutationEnv,
+  catalog: () => Catalog,
   flag: "--requested" | "--effective",
   unknown: boolean,
 ): { value?: string; refusal?: CommandResult } {
   const given = text(flags, flag);
   if (given === "") return {};
-  const value = canonical(given, env, unknown, text(flags, "--catalog"));
+  const value = canonicalLogRung(given, catalog(), unknown);
   if (value !== undefined) return { value };
   const expected = "provider:model@effort or provider/model @ effort";
   const invalid = `error: invalid ${flag}: ${given} (expected ${expected})`;
@@ -89,13 +73,15 @@ const model = (rung: string): string => rung.slice(0, rung.lastIndexOf("@"));
  */
 export function rungsOf(
   flags: Flags,
-  env: LedgerMutationEnv,
+  catalog: () => Catalog,
   role: string,
   inherited: string,
 ): Rungs {
-  const asked = rungOf(flags, env, "--requested", false);
+  const asked = rungOf(flags, catalog, "--requested", false);
   const seen =
-    asked.refusal === undefined ? rungOf(flags, env, "--effective", role === "orchestrator") : {};
+    asked.refusal === undefined
+      ? rungOf(flags, catalog, "--effective", role === "orchestrator")
+      : {};
   const requested = asked.value;
   const effective = seen.value ?? (inherited === "" ? undefined : inherited);
   const mismatch =
