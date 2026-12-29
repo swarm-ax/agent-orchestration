@@ -201,9 +201,6 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
-
-  if (ranking.untracked !== true && ranking.author === undefined && state !== "ok")
-    deferNow("implementer quota status");
   const spare = spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");

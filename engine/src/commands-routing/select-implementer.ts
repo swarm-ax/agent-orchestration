@@ -102,9 +102,11 @@ function preferenceNote(row: Row): string {
   if (score === undefined || Number.isInteger(score) || Math.abs(score) < 1e-4)
     deferNow("score spelling needs Python");
   const policy = POLICIES[row.key[4] ?? -1];
+  const state = row.pace?.status;
+  const status = state !== undefined && state !== "ok" ? `, status ${state}` : "";
   return (
     "[note] preferred option unavailable in this harness; using best available model " +
-    `(${row.provider} / ${row.id} @ ${row.effort} (score ${score}, policy ${policy}))`
+    `(${row.provider} / ${row.id} @ ${row.effort} (score ${score}, policy ${policy}${status}))`
   );
 }
 
