@@ -412,6 +412,7 @@ ENGINE_STANDALONE = {
         "lifecycle-supervisor",
         "rpc-executor",
         "rpc-idempotency",
+        "rpc-key-validation",
         "rpc-worker",
         "tools-cli",
         "tools-cli-diff",

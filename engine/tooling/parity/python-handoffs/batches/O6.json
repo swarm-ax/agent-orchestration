@@ -1,5 +1,6 @@
 {
   "batch": "O6",
   "owner": "lane-8",
-  "paths": ["commands/assets/failure*"]
+  "paths": ["commands/assets/failure*"],
+  "done": true
 }

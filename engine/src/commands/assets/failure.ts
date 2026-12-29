@@ -15,12 +15,6 @@ const skipOf = (p: fa.Parsed, e: fa.FailureEnv): string | undefined =>
   `${p.ledger ?? ""}${p.assets ?? ""}${e.env.AGENT_ORCHESTRATION_ASSETS ?? ""}` === ""
     ? fp.SKIP_NOW_NOTE
     : undefined;
-const checkPaths = (argv: readonly string[]): fa.Parsed => {
-  const p = fa.parseArgs(argv);
-  if ((p.ledger ?? "x").trim() === "" || (p.repo ?? "x").trim() === "")
-    res.deferNow("empty path is an argparse error");
-  return p;
-};
 const resolveId = (
   env: fa.FailureEnv,
   repoDir: string,
@@ -78,8 +72,8 @@ const prependSkip = (out: res.CommandResult, s: string | undefined): res.Command
     : out;
 
 export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): res.CommandResult {
-  return res.guarded(() => {
-    const p = checkPaths(argv);
+  return fa.withFailureRefs(argv, (safeArgv) => {
+    const p = fa.parseArgs(safeArgv);
     const [now, text, ref] = [
       fa.nowOf(p.now, env),
       p.message.split(fp.WS_RE).filter(Boolean).join(" "),
@@ -141,7 +135,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           ledgerReal: target.real,
           ledgerLimit: target.rotateAt,
           env,
-          argv: ["failure", ...argv],
+          argv: ["failure", ...safeArgv],
           nowIso: now.ts,
           repo: id.repo,
           ref,
@@ -184,7 +178,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           fp.frictionRow(ctx, id.repo, clsRes.cls, evidence, repoLedger),
           lines,
           skipNote,
-          ["failure", ...argv],
+          ["failure", ...safeArgv],
           text,
         )
       : res.handled(0, lines);

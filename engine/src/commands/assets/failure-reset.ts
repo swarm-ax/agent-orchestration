@@ -1,6 +1,5 @@
 import { parseAbsoluteReset, parseRelativeReset } from "../../circuit/quota-status.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow } from "../shared/result.ts";
 import { resetZone, type Zone } from "./reset-zone.ts";
 
 export type ResetStamp = { readonly ms: number; readonly off: number };
@@ -64,9 +63,8 @@ function parseTimeOnly(msg: string, nowMs: number, tz: Zone, explicit: boolean):
   return null;
 }
 
-// Python's fold=0 is the first instant; a wall time in a gap has none.
-const instantOf = (w: Wall, tz: Zone): number =>
-  validInstants(w, tz)[0] ?? deferNow("reset wall time falls in a DST gap");
+// A wall time in a daylight-saving gap cannot supply a reliable reset instant.
+const instantOf = (w: Wall, tz: Zone): number | null => validInstants(w, tz)[0] ?? null;
 
 /** A wall time in an explicit zone. Python infers a missing year from `now`, not from the zone. */
 function zonedReset(msg: string, nowMs: number, nowOff: number, tz: Zone): number | null {
@@ -76,6 +74,7 @@ function zonedReset(msg: string, nowMs: number, nowOff: number, tz: Zone): numbe
   const inferred = parseAbsoluteReset(msg, Date.UTC(year + 4, 0, 1)) !== abs;
   const [y, mo, d, h, mi, s] = wallOf(abs);
   const ms = instantOf([inferred ? year : y, mo, d, h, mi, s], tz);
+  if (ms === null) return null;
   return inferred && ms <= nowMs ? instantOf([year + 1, mo, d, h, mi, s], tz) : ms;
 }
 

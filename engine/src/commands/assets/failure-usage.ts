@@ -1,11 +1,13 @@
 // Argparse-compatible flag parsing and usage errors for `failure`.
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { skillFile } from "../../skill-dir.ts";
+import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
+import { requirePythonKey } from "../../rpc-key-validation.ts";
 import { closestMatch } from "../ledger/log-refusals.ts";
 import { usageError } from "../shared/argv.ts";
-import { deferNow, finish, handled } from "../shared/result.ts";
-import { isAscii, originalSelect, pyStrip } from "./failure-select.ts";
+import { helpText } from "../shared/help.ts";
+import { finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { originalSelect, pyStrip } from "./failure-select.ts";
 
 export type Parsed = {
   message: string;
@@ -27,7 +29,7 @@ export type Parsed = {
 };
 
 const ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
-const VFLAGS = new Set([
+const VALUE_FLAGS = [
   "--ref",
   "--role",
   "--repo",
@@ -40,40 +42,64 @@ const VFLAGS = new Set([
   "--known",
   "--catalog",
   "--select",
-]);
+];
+const KEY_FLAG = "--idempotency-key";
+const VFLAGS = new Set([...VALUE_FLAGS, KEY_FLAG]);
 const BFLAGS = new Set(["--dry-run", "--long-running", "--full"]);
-const VISIBLE_FLAGS: readonly string[] = [...VFLAGS, ...BFLAGS, "--help"];
-const OPTIONS: readonly string[] = [...VISIBLE_FLAGS, "--repo-dir", "--idempotency-key"];
+const VISIBLE_FLAGS: readonly string[] = [...VALUE_FLAGS, ...BFLAGS, "--help"];
+const OPTIONS: readonly string[] = [...VISIBLE_FLAGS, "--repo-dir", KEY_FLAG];
 const FAILURE_USAGE = " (scale: --full --help)";
 const ROLE_CHOICES = "implementer|reviewer|orchestrator";
 
-const NEGATIVE_OR_DOT = pythonRegex("^-(?:[0-9]|\\.)");
-const WHITESPACE = pythonRegex("\\s");
+const NEGATIVE = pythonRegex("^-(?:[0-9]+|[0-9]*\\.[0-9]+)\\Z");
 
-function guardSpecial(tok: string): void {
-  if (tok === "--help" || tok.startsWith("-h")) deferNow("help needs Python");
+function guardHelp(token: string, flag: string, attached: boolean): void {
+  if (flag !== "--help" && !token.startsWith("-h")) return;
+  if ((flag === "--help" && attached) || token.startsWith("-h="))
+    failureUsageError("argument -h/--help: ignored explicit argument");
+  const text = helpText("failure", ["--help"], process.env, false) ?? "";
+  finish({ status: "handled", exitCode: 0, stdout: text, stderr: "" });
 }
 
-function guardPreflight(argv: readonly string[]): void {
+function safeFailureArgs(input: readonly string[]): string[] {
+  const argv = [...input];
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i] ?? "";
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
     if (tok.startsWith("--ref") || flag === "--r" || flag === "--re") {
       const val = eq >= 0 ? tok.slice(eq + 1) : (argv[i + 1] ?? "");
-      if (val.includes("://")) deferNow("--ref URL needs Python");
+      if (val.includes("://")) {
+        let safe: string;
+        try {
+          safe = stripUrlCredentials(val);
+        } catch {
+          return failureUsageError("invalid reference URL");
+        }
+        if (eq >= 0) argv[i] = `${flag}=${safe}`;
+        else if (i + 1 < argv.length) argv[i + 1] = safe;
+      }
     }
-    const isAttachedVflag = eq >= 0 && VFLAGS.has(flag === "--repo-dir" ? "--repo" : flag);
-    const isSelectVal = i > 0 && argv[i - 1] === "--select";
-    if (
-      !isAttachedVflag &&
-      tok.startsWith("-") &&
-      (tok.startsWith("-=") ||
-        NEGATIVE_OR_DOT.test(tok) ||
-        (!isSelectVal && (WHITESPACE.test(tok) || !isAscii(tok))))
-    )
-      deferNow("ambiguous dash token needs Python");
   }
+  return argv;
+}
+
+export function withFailureRefs(
+  input: readonly string[],
+  run: (safe: readonly string[]) => CommandResult,
+): CommandResult {
+  return guarded(() => {
+    const safe = safeFailureArgs(input);
+    const result = guarded(() => run(safe));
+    if (result.status !== "handled" || !safe.some((arg, i) => arg !== input[i])) return result;
+    const advisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+    return {
+      status: "handled",
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: advisory + result.stderr,
+    };
+  });
 }
 
 function selectValueIsPositional(value: string): boolean {
@@ -99,7 +125,7 @@ function flagHints(tokens: readonly string[]): string[] {
     const hint =
       match !== undefined
         ? `unknown flag ${pyRepr(flag)}; did you mean ${pyRepr(match)}?`
-        : `see python3 ${skillFile("scripts/orch.py")} failure --help for supported flags`;
+        : "see orch failure --help for supported flags";
     if (!seen.has(hint)) {
       seen.add(hint);
       hints.push(hint);
@@ -119,14 +145,18 @@ function unrecognizedError(extras: readonly string[]): never {
 
 function checkRoleOrPath(name: string, val: string): void {
   if (name === "--role" && !ROLES.has(val)) {
-    if (closestMatch(val, [...ROLES]) !== undefined) deferNow(`invalid --role ${val}`);
     failureUsageError(
       `argument --role: invalid choice: ${pyRepr(val)}; valid values: ${ROLE_CHOICES}`,
     );
   }
   if (name === "--repo" || name === "--ledger" || name === "--assets" || name === "--catalog") {
-    if (pyStrip(val) === "") deferNow("empty path needs Python");
-    if (name !== "--catalog" && !isAscii(val)) deferNow("non-ASCII path needs Python");
+    if (pyStrip(val) === "")
+      finish(
+        handled(1, [
+          `error: ${name} requires a non-empty path`,
+          `action: pass a valid ${name} path and rerun failure`,
+        ]),
+      );
   }
 }
 
@@ -146,12 +176,9 @@ function storeValue(
     !catalogPath &&
     !(name === "--select" && (attached || selectValueIsPositional(val)))
   ) {
-    if (val === "-") deferNow(`flag ${name} needs Python`);
-    if (!attached) failureUsageError(`argument ${label}: expected one argument`);
-    if (name !== "--role") deferNow(`flag ${name} needs Python`);
+    if (!attached && val !== "-" && !NEGATIVE.test(val) && !selectValueIsPositional(val))
+      failureUsageError(`argument ${label}: expected one argument`);
   }
-  if (val.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
-  if (name === "--ref" && val.includes("://")) deferNow("--ref URL needs Python");
   checkRoleOrPath(name, val);
   if (name === "--known") known.push(val);
   else vals.set(name, val);
@@ -184,22 +211,50 @@ function checkParsedArgs(
   if (extras.length > 0) unrecognizedError(extras);
 }
 
-export function parseArgs(argv: readonly string[]): Parsed {
-  guardPreflight(argv);
+function resolveFlag(flag: string): string {
+  const candidates =
+    flag.startsWith("--") && !OPTIONS.includes(flag)
+      ? OPTIONS.filter((opt) => opt.startsWith(flag))
+      : [];
+  if (candidates.length > 1) failureUsageError(`ambiguous option: ${flag}`);
+  return candidates.length === 1 ? (candidates[0] ?? flag) : flag;
+}
+
+function isUnknownOption(token: string): boolean {
+  return token.startsWith("-") && token !== "-" && !NEGATIVE.test(token) && !token.includes(" ");
+}
+
+export function parseArgs(input: readonly string[]): Parsed {
+  const argv = safeFailureArgs(input);
   const vals = new Map<string, string>();
   const [known, flags, pos]: [string[], Set<string>, string[]] = [[], new Set(), []];
   const [extras, unknownLongs]: [string[], string[]] = [[], []];
+  let positionalOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i] ?? "";
-    if (tok.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
-    guardSpecial(tok);
+    if (positionalOnly) {
+      pos.push(tok);
+      if (pos.length > 1) extras.push(tok);
+      continue;
+    }
+    if (tok === "--") {
+      positionalOnly = true;
+      continue;
+    }
     if (BFLAGS.has(tok)) {
       flags.add(tok);
       continue;
     }
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
-    const name = flag === "--repo-dir" ? "--repo" : flag;
+    const resolved = resolveFlag(flag);
+    guardHelp(tok, resolved, eq >= 0);
+    const name = resolved === "--repo-dir" ? "--repo" : resolved;
+    if (BFLAGS.has(name)) {
+      if (eq >= 0) failureUsageError(`argument ${resolved}: does not take a value`);
+      flags.add(name);
+      continue;
+    }
     if (VFLAGS.has(name)) {
       const attached = eq >= 0;
       const val = attached ? tok.slice(eq + 1) : argv[++i];
@@ -207,10 +262,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
       if (isUnattachedLongSelect(attached, name, val)) unknownLongs.push(val ?? "");
       continue;
     }
-    if (tok.startsWith("-")) {
-      if (tok === "--" || tok === "-") deferNow(`unsupported flag ${tok}`);
-      if (flag.startsWith("--") && OPTIONS.some((opt) => opt.startsWith(flag)))
-        deferNow(`unsupported flag ${tok}`);
+    if (isUnknownOption(tok)) {
       extras.push(tok);
       if (flag.startsWith("--")) unknownLongs.push(tok);
       continue;
@@ -219,6 +271,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     if (pos.length > 1) extras.push(tok);
   }
   checkParsedArgs(pos, vals, extras, unknownLongs);
+  requirePythonKey(vals.get(KEY_FLAG));
   const select = vals.get("--select");
   return {
     message: pos[0] ?? "",

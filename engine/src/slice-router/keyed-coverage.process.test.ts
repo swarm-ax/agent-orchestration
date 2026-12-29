@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
@@ -17,6 +15,7 @@ import {
 import manifest from "./host-shape/must-answer.json" with { type: "json" };
 import { buildHost, tree } from "./host-shape/tree.ts";
 import { runKeyed } from "./keyed-cli.ts";
+import { createKeyedHost } from "./keyed-coverage-fixture.test.ts";
 
 // Which mutators have the `vars(args)` fingerprint of `orch_idempotency._fingerprint` in TypeScript
 // (#618 B2c). Every other keyed form must defer before its first effect, for this fixed reason: a
@@ -49,7 +48,7 @@ const DEFERS: Record<string, readonly string[]> = {
   "dispatch-check": [ARGPARSE],
   escalate: [ARGPARSE],
   exhaust: ["flag --idempotency-key=k"],
-  failure: ["unsupported flag --idempotency-key=k"],
+  failure: ["--idempotency-key"],
   followups: ["unsupported flag --idempotency-key"],
   handback: [ARGPARSE],
   item: [ARGPARSE],
@@ -89,21 +88,8 @@ void test("every command is a pinned mutator, read-only, retired or never routed
     assert.ok(PORTED_COMMANDS.includes(command), command);
 });
 
-const base = mkdtempSync(join(tmpdir(), "keyed-coverage-"));
-after(() => rmSync(base, { recursive: true, force: true }));
-const box = join(base, "box");
-const home = join(box, "home");
-const bin = join(base, "bin");
-mkdirSync(bin);
-writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-const env: Record<string, string> = {
-  PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`,
-  HOME: home,
-  XDG_STATE_HOME: join(home, ".local/state"),
-  XDG_CONFIG_HOME: join(home, ".config"),
-  LANG: "C.UTF-8",
-  T3CODE_THREAD_ID: "t-1",
-};
+const { base, box, env, cleanup, runPython } = createKeyedHost();
+after(cleanup);
 // The handlers run in this process and some read its environment.
 for (const name of Object.keys(process.env)) delete process.env[name];
 Object.assign(process.env, env);
@@ -126,6 +112,19 @@ const dispatch: Dispatch = (command, argv, ctx) =>
       : dispatchSliceC(command, argv, ctx);
 
 type EngineChoice = Pick<RouteContext, "assets" | "defaultEngine" | "allowPython">;
+
+function checkEmptyFailureKey(argv: string[], context: Parameters<Dispatch>[2], label: string) {
+  const before = tree(box);
+  const oracle = runPython(["failure", ...argv], context.cwd);
+  assert.equal(oracle.code, 1, oracle.stderr);
+  assert.deepEqual(tree(box), before, `${label}: Python`);
+  assert.deepEqual(
+    dispatch("failure", argv, context),
+    { status: "handled", exitCode: oracle.code, stdout: oracle.stdout, stderr: oracle.stderr },
+    label,
+  );
+  assert.deepEqual(tree(box), before, `${label}: TypeScript`);
+}
 
 function checkKeyedForms(choice: EngineChoice) {
   const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
@@ -154,10 +153,13 @@ function checkKeyedForms(choice: EngineChoice) {
     );
     const argv = [...rest, "--idempotency-key=k"];
     const context = { cwd: join(box, "orchard"), route };
-    // An empty key is still a key: whatever handler it falls into leaves it to Python.
-    const empty = dispatch(command, [...rest, "--idempotency-key="], context);
-    assert.equal(empty.status, "defer", `${label} with an empty key`);
-    assert.deepEqual(unlocked(), before, `${label} with an empty key`);
+    const emptyArgv = [...rest, "--idempotency-key="];
+    const emptyLabel = `${label} with an empty key`;
+    if (command === "failure") checkEmptyFailureKey(emptyArgv, context, emptyLabel);
+    else {
+      assert.equal(dispatch(command, emptyArgv, context).status, "defer", emptyLabel);
+      assert.deepEqual(unlocked(), before, emptyLabel);
+    }
     // Without Python a gate's own defer comes back from the keyed flow: still unanswered.
     const keyed = runKeyed(command, argv, dispatch, context);
     if (keyed !== undefined && keyed.status !== "defer") {

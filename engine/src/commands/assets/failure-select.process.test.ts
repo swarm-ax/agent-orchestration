@@ -77,7 +77,7 @@ type Case = {
   message?: string;
   repoFlag?: string;
   code?: number;
-  defer?: boolean;
+  nativeError?: boolean;
   dryRun?: boolean;
   replay?: boolean;
   blankPath?: string;
@@ -136,8 +136,11 @@ function compare(t: TestContext, c: Case): void {
     const result = runFailureCommand(args(ts, message), ts.env);
     assert.equal(readFileSync(ts.env.assetsPath, "utf8"), assets);
     assert.equal(readFileSync(py.env.assetsPath, "utf8"), assets);
-    if (c.defer === true) {
-      assert.equal(result.status, "defer", JSON.stringify(result));
+    if (c.nativeError === true) {
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 1);
+      assert.ok(result.stdout.includes("--known regex"));
+      assert.equal(result.stderr, "");
       return;
     }
     assert.equal(result.status, "handled", JSON.stringify(result));
@@ -165,7 +168,7 @@ function compare(t: TestContext, c: Case): void {
     check("different failure text");
     assert.deepEqual([readFileSync(ts.ledger), readFileSync(py.ledger)], before);
   }
-  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true || c.defer === true;
+  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true || c.nativeError === true;
   assert.equal(snapshot(ts.ledger).length, noWrite ? 0 : 1);
   if (noWrite)
     assert.deepEqual(
@@ -444,12 +447,12 @@ await test("nested unclosed groups report the innermost group", (t) =>
   }));
 
 for (const pattern of ["(?x)( ?:a)", "((?#)?:a)"]) {
-  await test(`trivia inside the group prefix defers ${pattern}`, (t) =>
+  await test(`trivia inside the group prefix returns a native error ${pattern}`, (t) =>
     compare(t, {
       args: ["--select=" + SELECT, "--known", `${pattern}=>rerun`],
       result: pythonRegex("nothing to repeat"),
       code: 1,
-      defer: true,
+      nativeError: true,
     }));
 }
 

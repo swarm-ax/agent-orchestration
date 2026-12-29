@@ -120,6 +120,61 @@ const readRows = (path: string): Record<string, unknown>[] =>
         .map((l) => JSON.parse(l) as Record<string, unknown>)
     : [];
 
+await test("failure records a Unicode provider natively", (t) => {
+  const box = makeBox(t);
+  const result = runFailureCommand(
+    [
+      "boom",
+      "--ref",
+      "unicode-provider",
+      "--role",
+      "implementer",
+      "--provider",
+      "proveedor-é",
+      "--ledger",
+      box.ledger,
+      "--repo",
+      box.repo,
+      "--now",
+      NOW,
+    ],
+    box.env,
+  );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+  assert.equal(readRows(box.ledger).at(-1)?.provider, "proveedor-é");
+});
+
+await test("failure strips reference credentials before logging", (t) => {
+  const box = makeBox(t);
+  const result = runFailureCommand(
+    [
+      "boom",
+      "--ref",
+      "https://user:secret@example.com/acme/repo/issues/12?access_token=secret",
+      "--role",
+      "implementer",
+      "--ledger",
+      box.ledger,
+      "--repo",
+      box.repo,
+      "--now",
+      NOW,
+    ],
+    box.env,
+  );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.equal(
+    result.stderr,
+    "advisory: removed URL credentials or forge query/fragment from --ref\n",
+  );
+  assert.ok(!result.stdout.includes("secret"));
+  assert.ok(!readFileSync(box.ledger, "utf8").includes("secret"));
+  assert.equal(readRows(box.ledger).length, 1);
+});
+
 const stripMeta = (row: Record<string, unknown>): Record<string, unknown> => {
   const { idempotency_key: _i, skill_version: _s, ...rest } = row;
   return rest;
@@ -521,19 +576,82 @@ await test("failure distinguishes a self-aliased worktree from an unmapped one",
   }
 });
 
+await test("failure classifies terminal error text and records Python evidence", (t) => {
+  for (const [message, cls] of [
+    ["Error:\tconnection reset by peer", "infra"],
+    ["\x1b[31mError: tool crashed\x1b[0m", "unknown"],
+    ["Erreur\u00a0: tool crashed", "unknown"],
+  ] as const) {
+    const box = assertMatchesPy(t, [
+      message,
+      "--ref",
+      "terminal",
+      "--role",
+      "implementer",
+      "--now",
+      NOW,
+    ]);
+    assert.equal(readRows(box.ledger).at(-1)?.failure_class, cls);
+  }
+});
+
+await test("refusal skips a non-object row and a torn final row like Python", (t) => {
+  const opts = { assets: REFUSAL_ASSETS };
+  const native = makeBox(t, opts);
+  const python = makeBox(t, opts);
+  const prior = JSON.stringify({
+    event: "friction",
+    category: "refusal",
+    repo: "sample-repo",
+    ref: "d9",
+    role: "implementer",
+    provider: "claude",
+    run_id: "run-before",
+  });
+  const initial = `[1]\n[NaN]\n${prior}\n{"event":"x", truncated`;
+  for (const box of [native, python]) writeFileSync(box.ledger, initial);
+  const argv = [
+    "finish_reason=policy_block",
+    "--ref",
+    "d9",
+    "--role",
+    "implementer",
+    "--provider",
+    "claude",
+    "--run-id",
+    "run-c",
+    "--now",
+    NOW,
+    "--full",
+  ];
+  const result = runFailureCommand(
+    [...argv, "--ledger", native.ledger, "--repo", native.repo],
+    native.env,
+  );
+  const expected = runPy(python, [...argv, "--ledger", python.ledger, "--repo", python.repo]);
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.equal(expected.code, 0);
+  assert.equal(
+    normPaths(result.stdout, native, python),
+    normPaths(expected.stdout, native, python),
+  );
+  assert.equal(result.stderr, expected.stderr);
+  const appended = (box: Box) => {
+    const raw = readFileSync(box.ledger, "utf8");
+    assert.ok(raw.startsWith(initial + "\n"));
+    return stripMeta(JSON.parse(raw.slice(initial.length).trim()) as Record<string, unknown>);
+  };
+  assert.deepEqual(appended(native), appended(python));
+});
+
 await test("defer-before-write emits zero output, no lockfile, unmutated ledger, clean writeGuard", (t) => {
   const cases: {
     name: string;
     argv: string[];
     assets?: string;
     policy?: string;
-    ledgerBody?: string;
   }[] = [
-    {
-      name: "URL reference",
-      argv: ["boom", "--ref=https://user:credential@example.org/project", "--role", "implementer"],
-      assets: aliasAssets,
-    },
     {
       name: "unsupported alias",
       argv: ["boom", "--ref", "d1", "--role", "implementer"],
@@ -547,30 +665,14 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
       name: "bad-now",
       argv: ["boom", "--ref", "d3", "--role", "implementer", "--now", "yesterday"],
     },
-    {
-      name: "corrupt-refusal-ledger",
-      argv: [
-        "finish_reason=policy_block",
-        "--ref",
-        "d9",
-        "--role",
-        "implementer",
-        "--provider",
-        "claude",
-        "--run-id",
-        "run-c",
-      ],
-      assets: REFUSAL_ASSETS,
-      ledgerBody: "{bad json\n",
-    },
   ];
   for (const c of cases) {
     const box = makeBox(t, { assets: c.assets, policy: c.policy });
-    const initial = c.ledgerBody ?? '{"event":"note","ref":"seed"}\n';
+    const initial = '{"event":"note","ref":"seed"}\n';
     writeFileSync(box.ledger, initial);
     resetWrite();
     const res = runFailureCommand([...c.argv, "--ledger", box.ledger, "--repo", box.repo], box.env);
-    assert.equal(res.status, "defer", `${c.name}: expected defer, got ${JSON.stringify(res)}`);
+    assert.equal(res.status, "defer", `${c.name}: ${JSON.stringify(res)}`);
     assert.equal(JSON.stringify(res).includes("credential"), false);
     assert.equal(readFileSync(box.ledger, "utf8"), initial, `${c.name}: ledger mutated`);
     assert.deepEqual(

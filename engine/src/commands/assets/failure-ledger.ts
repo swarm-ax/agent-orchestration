@@ -5,7 +5,6 @@ import { rowLine } from "../ledger/note.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { appendLine, appendPreflight, hostLine, prepareHostId } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
-import { deferNow } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 
 const ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
@@ -30,13 +29,12 @@ const rowProvider = (row: Record<string, unknown>): string | undefined => {
     : undefined;
 };
 
-function* rowsOfFile(real: string, strict: boolean): Generator<Record<string, unknown>> {
+function* rowsOfFile(real: string): Generator<Record<string, unknown>> {
   for (const { text } of ledgerLines(real)) {
-    if (text.trim() === "") continue;
+    if (!text.trimStart().startsWith("{")) continue;
     const value = parseJson(text);
     if (value !== null && typeof value === "object" && !Array.isArray(value))
       yield value as Record<string, unknown>;
-    else if (strict) deferNow("ledger row needs Python");
   }
 }
 
@@ -48,7 +46,7 @@ export function refusalRecorded(
   run: string | undefined,
 ): boolean {
   if (run === undefined || run === "" || repo === "") return false;
-  for (const row of rowsOfFile(real, false)) {
+  for (const row of rowsOfFile(real)) {
     if (
       row.event === "friction" &&
       row.category === "refusal" &&
@@ -88,7 +86,7 @@ export function scanRefusals(
   const attemptsBy = new Map<string | undefined, number>();
   let [refused, families, unattributed] = [new Set<string>(), new Set<string>(), 0];
   let replay: RefusalScan["replay"];
-  for (const row of rowsOfFile(real, true)) {
+  for (const row of rowsOfFile(real)) {
     if (row.repo !== repo || ledgerRefKey(row.ref) !== ref || entryRole(row) !== role) continue;
     if (row.event === "friction" && row.category === "refusal") {
       const other = rowProvider(row);
@@ -127,7 +125,7 @@ export function priorFailures(
   repoKey: (name: string) => string = (name) => name,
 ): string[] {
   const seen: string[] = [];
-  for (const row of rowsOfFile(real, false)) {
+  for (const row of rowsOfFile(real)) {
     if (ledgerRefKey(row.ref) !== ref || row.event === "friction") continue;
     if (
       capped &&
@@ -157,7 +155,7 @@ export function priorRateLimits(
   repoKey: (name: string) => string = (name) => name,
 ): number {
   let n = 0;
-  for (const row of rowsOfFile(real, false)) {
+  for (const row of rowsOfFile(real)) {
     if (
       row.event !== "complete" ||
       typeof row.repo !== "string" ||
@@ -173,7 +171,7 @@ export function priorRateLimits(
 }
 
 const hasDup = (real: string, repo: string, ref: string, hash: string): boolean => {
-  for (const row of rowsOfFile(real, false))
+  for (const row of rowsOfFile(real))
     if (row.event === "friction" && row.repo === repo && row.ref === ref && row.error_hash === hash)
       return true;
   return false;

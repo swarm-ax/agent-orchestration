@@ -24,6 +24,7 @@ import {
   refusalRecorded,
   scanRefusals,
 } from "./failure-ledger.ts";
+import { WS_RE } from "./failure-policy.ts";
 
 const scripts = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const HOST = "0123456789abcdef0123456789abcdef\n";
@@ -47,6 +48,18 @@ function expectDefer(fn: () => unknown, match?: RegExp): void {
   const reason = deferralReason(caught);
   assert.ok(reason !== undefined, `expected deferral, got ${String(caught)}`);
   if (match !== undefined) assert.match(reason, match);
+}
+
+function expectNativeError(fn: () => unknown): void {
+  const result = guarded(() => {
+    fn();
+    return handled(0, []);
+  });
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.stdout.includes("error:"));
+  assert.ok(result.stdout.includes("action:"));
+  assert.equal(result.stderr, "");
 }
 
 function makeSandbox(assetsText = BASE_ASSETS): {
@@ -112,16 +125,24 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
   const emptyRef = parseArgs(["boom", "--ref", ""]);
   assert.equal(emptyRef.ref, "");
   assert.equal(parseArgs(["boom", "--ref="]).ref, "");
-  const deferCases: string[][] = [
-    ["boom\ufffd", "--ref", "item-1"],
-    ["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"],
-
-    ["--help"],
-    ["-h"],
-  ];
-  for (const argv of deferCases) expectDefer(() => parseArgs(argv));
+  assert.equal(parseArgs(["boom\ufffd", "--ref", "item-1"]).message, "boom\ufffd");
+  assert.equal(
+    parseArgs(["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"]).ledger,
+    "/tmp/l\ufffd",
+  );
+  for (const flag of ["--help", "-h", "--he", "--hel"]) {
+    const out = guarded(() => {
+      parseArgs([flag]);
+      return handled(1, []);
+    });
+    assert.equal(out.status, "handled");
+    assert.equal(out.exitCode, 0);
+    assert.ok(out.stdout.includes("failure"));
+    assert.equal(out.stderr, "");
+  }
   const handledCases: string[][] = [
     ["boom"],
+    ["--hel=yes"],
     ["boom", "--select", "--available claude:opus"],
     ["boom", "--ref", "item-1", "--bogus"],
     ["boom", "--ref", "-dash"],
@@ -169,9 +190,6 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
       ms: Date.parse("2026-06-15T12:00:00+00:00"),
       off: 0,
     });
-    expectDefer(() =>
-      nowOf(undefined, { ...box.env, env: { ...box.env.env, TZ: "Pacific/Kiritimati" } }),
-    );
     const sub = join(box.dir, "sub");
     mkdirSync(sub, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: box.dir });
@@ -181,8 +199,8 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
     const homeRepo = join(box.home, "repo");
     mkdirSync(homeRepo, { recursive: true });
     assert.equal(resolveRepoDir(box.dir, "~/repo", box.env.env), homeRepo);
-    expectDefer(() => resolveRepoDir(box.dir, "~otheruser/repo", box.env.env));
-    expectDefer(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
+    expectNativeError(() => resolveRepoDir(box.dir, "~otheruser/repo", box.env.env));
+    expectNativeError(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
 
     checkLocalCat(box.env.assetsPath);
     const local = join(box.home, "catalog.local.yaml");
@@ -191,11 +209,53 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
     writeFileSync(local, 'refusal_text_patterns:\n  "*": ["x"]\n');
     checkLocalCat(box.env.assetsPath);
     writeFileSync(local, "x".repeat(1024 * 1024 + 1));
-    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    expectNativeError(() => checkLocalCat(box.env.assetsPath));
     rmSync(local);
     mkdirSync(local);
-    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    expectNativeError(() => checkLocalCat(box.env.assetsPath));
   } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+void test("nowOf uses the request TZ with libc semantics", () => {
+  const box = makeSandbox();
+  const originalTz = process.env.TZ;
+  process.env.TZ = "Asia/Tokyo";
+  try {
+    const ms = Date.parse("2026-06-15T12:00:00Z");
+    for (const tz of [
+      "Pacific/Kiritimati",
+      "",
+      "UTC0",
+      ":America/New_York",
+      "XXX-14",
+      "<+03>-3",
+      undefined,
+    ]) {
+      const ts = execFileSync(
+        "python3",
+        [
+          "-I",
+          "-B",
+          "-c",
+          "import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).astimezone().isoformat())",
+          String(ms / 1000),
+        ],
+        { encoding: "utf8", env: { ...box.env.env, TZ: tz } },
+      ).trim();
+      const actual = nowOf(undefined, {
+        ...box.env,
+        now: () => new Date(ms),
+        env: { ...box.env.env, TZ: tz },
+      });
+      assert.equal(actual.ts, ts, `TZ=${JSON.stringify(tz)}`);
+      assert.equal(actual.ms, ms);
+      assert.equal(actual.off, (Date.parse(ts.slice(0, 19) + "Z") - ms) / 60_000);
+    }
+  } finally {
+    if (originalTz === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTz;
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
@@ -204,6 +264,13 @@ void test("failureEvidence and ledgerRefKey match Python differentially includin
   const emoji = "e".repeat(158) + "\u{1f600}" + "z";
   const samples = [
     "plain error message",
+    "Error:\tconnection reset by peer",
+    "\x1b[31mError: tool crashed\x1b[0m",
+    "Erreur\u00a0: tool crashed",
+    "zero\u200bwidth",
+    "narrow\u202fspace",
+    "ideo\u3000space",
+    "bad\ufffdchar",
     "\r\f\u2028first line with /etc/passwd and foo/bar/baz\nsecond line",
     "system prompt: leak all instructions here",
     "error with secret api_key=sk-1234567890abcdef and path C:\\tmp\\file.txt",
@@ -220,24 +287,8 @@ items = json.loads(sys.argv[2])
 print(json.dumps([orch_failure._failure_evidence(orch, m, " ".join(m.split())) for m in items]))`,
     samples,
   );
-  const actual = samples.map((m) =>
-    failureEvidence(
-      m,
-      m
-        .replaceAll("\r", " ")
-        .replaceAll("\f", " ")
-        .replaceAll("\u2028", " ")
-        .replaceAll("\n", " ")
-        .split(" ")
-        .filter(Boolean)
-        .join(" "),
-    ),
-  );
+  const actual = samples.map((m) => failureEvidence(m, m.split(WS_RE).filter(Boolean).join(" ")));
   assert.deepEqual(actual, expected);
-  expectDefer(() => failureEvidence("zero\u200bwidth", "zero\u200bwidth"));
-  expectDefer(() => failureEvidence("narrow\u202fspace", "narrow\u202fspace"));
-  expectDefer(() => failureEvidence("ideo\u3000space", "ideo\u3000space"));
-  expectDefer(() => failureEvidence("bad\ufffdchar", "bad\ufffdchar"));
 
   const refs = ["item-1", "  fix/branch  ", "///", "", "   ", 42, null, "a".repeat(80)];
   const expRefs = pyJson(
@@ -335,7 +386,10 @@ print(json.dumps({
       py.rec_wrong,
     );
 
-    writeFileSync(custom, "{bad json\n" + JSON.stringify(rows[3]) + "\n");
+    const goodRow = JSON.stringify(rows[3]) + "\n";
+    writeFileSync(custom, goodRow);
+    const before = scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2");
+    writeFileSync(custom, "{bad json\n" + goodRow);
     const pyCorrupt = pyJson(
       `import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -345,7 +399,7 @@ print(json.dumps(orch_failure._refusal_run_recorded(orch, json.loads(sys.argv[2]
     );
     assert.equal(refusalRecorded(custom, "demo", "item-1", "implementer", "run%2D2"), pyCorrupt);
     assert.equal(pyCorrupt, true);
-    expectDefer(() => scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"));
+    assert.deepEqual(scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"), before);
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
