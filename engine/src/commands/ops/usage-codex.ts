@@ -19,6 +19,7 @@ export type Observation = {
   started?: unknown;
   window?: number | undefined;
   sidechain?: boolean;
+  orchestrator?: boolean;
   metrics: Record<string, number | undefined>;
 };
 
@@ -198,12 +199,14 @@ export function codexTurns(rows: Obj[], record?: RecordEvidence): Observation[] 
   let cwd: unknown;
   let tier: unknown;
   let subagent = false;
+  let orchestrator = false;
   for (const row of rows) {
     const payload = map(row.payload);
     if (row.type === "session_meta") {
       thread = payload.id;
       cwd = payload.cwd;
       subagent = Object.hasOwn(map(payload.source), "subagent");
+      orchestrator = !subagent && payload.role === "orchestrator";
     }
     if (row.type === "turn_context" && turn !== undefined && turnId(payload.turn_id) === turn.id) {
       turn.model = payload.model;
@@ -223,7 +226,10 @@ export function codexTurns(rows: Obj[], record?: RecordEvidence): Observation[] 
       turn !== undefined &&
       turnId(payload.turn_id) === turn.id
     ) {
-      out.push(observe(turn, row, payload, thread, subagent));
+      out.push({
+        ...observe(turn, row, payload, thread, subagent),
+        ...(orchestrator ? { orchestrator: true } : {}),
+      });
       turn = undefined;
     }
   }

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -19,6 +19,7 @@ import {
 } from "./usage-config.ts";
 import {
   floatRepr,
+  importAntigravity,
   mappedSessionRows,
   sessionRows,
   sessionsRoot,
@@ -46,7 +47,7 @@ const SPEC: Spec = {
   required: ["--from"],
   paths: words("--input --sessions --plans-dir --ledger --assets --catalog"),
   choices: {
-    "--from": words("claude codex manual t3"),
+    "--from": words("claude codex manual t3 antigravity"),
     "--role": words("implementer reviewer orchestrator"),
   },
   lastWins: words(
@@ -558,6 +559,7 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
     const bulk =
       from === "claude" ||
+      from === "antigravity" ||
       flags.has("--sessions") ||
       flags.has("--since") ||
       mapFrom !== undefined ||
@@ -570,6 +572,42 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
     ) {
       if (flags.get("--now") !== undefined) flagStamp(flags.get("--now") ?? "");
       return handled(1, ["action: use --skip-incomplete with bulk Claude or Codex --map-from"]);
+    }
+    if (from === "antigravity") {
+      if (
+        mapFrom !== undefined ||
+        [...flags.keys(), ...on].some(
+          (name) => !words("--from --sessions --ledger --assets --now").includes(name),
+        )
+      )
+        return handled(1, [
+          "action: use --from antigravity with optional --sessions, --ledger, --assets and --now",
+        ]);
+      const home = ctx.env.HOME;
+      if (home === undefined || home === "")
+        return handled(1, [
+          "action: set HOME to the directory containing .t3 and retry usage --from antigravity",
+        ]);
+      requirePlainPaths(flags, ctx);
+      const space = workspace(flags, ctx, assetsArg, false);
+      const root = resolve(
+        ctx.cwd,
+        flags.get("--sessions") ?? join(home, ".t3/userdata/providers/antigravity"),
+      );
+      const state = join(
+        ctx.env.XDG_STATE_HOME ?? join(home, ".local/state"),
+        "agent-orchestration",
+        "usage",
+      );
+      return importAntigravity(
+        root,
+        state,
+        space.ledger,
+        ctx,
+        space.ts,
+        space.version,
+        boundOf(assets, "usage_max_rows", MAX_ROWS),
+      );
     }
     if (!bulk) return recordManual(parsed, ctx, assetsArg);
     if (from !== "claude" && from !== "codex" && from !== "manual" && from !== "t3")
