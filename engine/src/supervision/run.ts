@@ -14,7 +14,7 @@ import { envelopes, type SupervisionEnvelope } from "./envelope.ts";
 import { supervise, type Supervision } from "./evaluate.ts";
 import type { Evaluation, PlanInput } from "./model.ts";
 import { readPlans } from "./plans.ts";
-import { claimDay, tickSettings } from "./settings.ts";
+import { claimDay, hasAvailableProvider, pendingResumeRefs, tickSettings } from "./settings.ts";
 import { readSnapshot, type Snapshot } from "./snapshot.ts";
 import {
   SNAPSHOT,
@@ -78,6 +78,8 @@ export function evaluateDir(
   read: Inputs,
   settings: Settings,
   now: Instant,
+  assets?: Parameters<typeof hasAvailableProvider>[0],
+  fleetOwnedThreads?: ReadonlySet<string>,
 ): Supervision | undefined {
   return supervise(
     {
@@ -90,6 +92,10 @@ export function evaluateDir(
       stall: settings.stall,
       statePrefixes: settings.statePrefixes,
       unparsed: read.unparsed,
+      hasAvailableProvider:
+        assets === undefined ? false : hasAvailableProvider(assets, now.micros / 1000),
+      resumeRefs: assets === undefined ? new Set() : pendingResumeRefs(assets),
+      ...(fleetOwnedThreads === undefined ? {} : { fleetOwnedThreads }),
     },
     settings.sources,
   );
@@ -145,13 +151,14 @@ function tick(
   settings: Settings,
   plansDir: string,
   now: Instant,
+  assets?: Parameters<typeof hasAvailableProvider>[0],
 ): TickResult {
   const notes = [...settings.notes];
   const read = readInputs(plansDir, options.snapshot, settings.maxChars, () =>
     readPlans(plansDir, settings.maxChars, options.home),
   );
   if ("status" in read) return read;
-  const result = evaluateDir(read, settings, now);
+  const result = evaluateDir(read, settings, now, assets);
   if (result === undefined) return { status: "skipped", notes };
   const done = record(plansDir, read, result, settings, now, () => true);
   if ("status" in done) return done;
@@ -190,7 +197,7 @@ export function localTick(options: TickOptions, ready: Ready): TickResult {
   if (!settings.local) return { status: "skipped", notes: [...notes, LLM_ONLY] };
   if (now === undefined) return { status: "error", action: "pass --now as an ISO timestamp" };
   const plansDir = options.plansDir ?? join(dirname(path), "plans");
-  const result = underLock(plansDir, () => tick(options, settings, plansDir, now));
+  const result = underLock(plansDir, () => tick(options, settings, plansDir, now, ready.assets));
   if (result === "busy") return { status: "skipped", notes: [] };
   if (result === "unwritable") {
     const action = `make ${plansDir} a writable directory; the tick keeps its lock and state there`;

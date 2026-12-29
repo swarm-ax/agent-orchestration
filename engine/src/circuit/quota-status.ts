@@ -164,9 +164,8 @@ export function scopeState(scope: Scope, nowMs: number, off = 0): ScopeState {
   const times = lock === null ? resets : [...resets, lock];
   if (resets.includes(null) || times.length === 0) return { status, expired: false };
   if (times.some((time) => time !== null && time > nowMs)) return { status, expired: false };
-  const open = (w: { resets_at?: string | null }) =>
-    (parseTime(w.resets_at, off) ?? Infinity) > nowMs;
-  const low = (scope.windows ?? []).some((w) => w.status === "low" && open(w));
+  const open = (resetsAt?: string | null) => (parseTime(resetsAt, off) ?? Infinity) > nowMs;
+  const low = (scope.windows ?? []).some((w) => w.status === "low" && open(w.resets_at));
   return { status: low ? "low" : "ok", expired: true };
 }
 

@@ -17,6 +17,229 @@ import { append, filled, own, parseInstant, type Instant } from "./text.ts";
 
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const MINUTE_MICROS = 60_000_000;
+const EXTERNAL_WAIT_MINUTES = 15;
+const SINGLE_ROW_EXTERNAL_WAIT_MINUTES = 20;
+const DEFAULT_FORGE_HOST = "github.com";
+
+const PR_ISSUE_URL = pythonRegex(
+  String.raw`^[a-z][a-z0-9+.-]*://([^/\s?#]+)/([^/\s?#]+)/([^/\s?#]+?)/(pull|issues)/([0-9]+)\Z`,
+  "i",
+);
+const MD_LINK_URL = pythonRegex(String.raw`\[[^\]]*\]\(([^)\s]+)\)`);
+const QUALIFIED_REF = pythonRegex(String.raw`^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)#([0-9]+)\Z`, "i");
+const BARE_NUM_REF = pythonRegex(String.raw`^(pr|pull|issue)?\s*#?([0-9]+)\Z`, "i");
+const REF_SPLIT = pythonRegex(String.raw`[\s,]+`);
+
+type RefKind = "pull" | "issues" | undefined;
+type ParsedRef =
+  | { tag: "linked"; host: string; repo: string; kind: RefKind; num: string }
+  | { tag: "label"; kind: RefKind; num: string }
+  | { tag: "text"; value: string };
+
+function normalizeKind(raw: string | undefined): RefKind {
+  if (raw === undefined) return undefined;
+  const lower = raw.toLowerCase();
+  if (lower === "pr" || lower === "pull") return "pull";
+  if (lower === "issue" || lower === "issues") return "issues";
+  return undefined;
+}
+
+function stripUrlTail(value: string): string {
+  const end = [value.indexOf("?"), value.indexOf("#")].reduce(
+    (min, at) => (at !== -1 && at < min ? at : min),
+    value.length,
+  );
+  let clean = value.slice(0, end).trim();
+  while (clean.endsWith("/")) clean = clean.slice(0, -1);
+  return clean;
+}
+
+function stripGitSuffix(name: string): string {
+  return name.toLowerCase().endsWith(".git") ? name.slice(0, -4) : name;
+}
+
+function unwrapBackticks(value: string): string {
+  let token = value.trim();
+  while (token.startsWith("`") && token.endsWith("`") && token.length >= 2)
+    token = token.slice(1, -1).trim();
+  return token;
+}
+
+function parseRef(raw: string): ParsedRef {
+  let token = unwrapBackticks(raw);
+  const md = MD_LINK_URL.exec(token);
+  if (md !== null && md[1] !== undefined) token = md[1];
+  const url = PR_ISSUE_URL.exec(stripUrlTail(token));
+  if (url !== null) {
+    const repo = `${url[2] ?? ""}/${stripGitSuffix(url[3] ?? "")}`.toLowerCase();
+    return {
+      tag: "linked",
+      host: (url[1] ?? "").toLowerCase(),
+      repo,
+      kind: normalizeKind(url[4]),
+      num: url[5] ?? "",
+    };
+  }
+  const qual = QUALIFIED_REF.exec(token);
+  if (qual !== null) {
+    return {
+      tag: "linked",
+      host: DEFAULT_FORGE_HOST,
+      repo: (qual[1] ?? "").toLowerCase(),
+      kind: undefined,
+      num: qual[2] ?? "",
+    };
+  }
+  const bare = BARE_NUM_REF.exec(token);
+  if (bare !== null && bare[2] !== undefined && (bare[1] !== undefined || token.startsWith("#"))) {
+    return { tag: "label", kind: normalizeKind(bare[1]), num: bare[2] };
+  }
+  return { tag: "text", value: token };
+}
+
+function kindsMatch(a: RefKind, b: RefKind): boolean {
+  return a === undefined || b === undefined || a === b;
+}
+
+function refsMatch(followup: ParsedRef, candidate: ParsedRef): boolean {
+  if (followup.tag === "linked" && candidate.tag === "linked") {
+    return (
+      followup.host === candidate.host &&
+      followup.repo === candidate.repo &&
+      followup.num === candidate.num &&
+      kindsMatch(followup.kind, candidate.kind)
+    );
+  }
+  if (followup.tag === "label" && candidate.tag === "linked") {
+    return followup.num === candidate.num && kindsMatch(followup.kind, candidate.kind);
+  }
+  return followup.tag === "text" && candidate.tag === "text" && followup.value === candidate.value;
+}
+
+function hasResumeFollowup(
+  refs: ReadonlySet<string> | undefined,
+  candidates: readonly (string | undefined)[],
+): boolean {
+  if (refs === undefined || refs.size === 0) return false;
+  const parsedRefs = [...refs].map(parseRef).filter((r) => r.tag !== "text" || r.value !== "");
+  for (const raw of candidates) {
+    if (raw === undefined || raw === "") continue;
+    const tokens: string[] = raw.split(REF_SPLIT);
+    let rest = raw;
+    for (let match = MD_LINK_URL.exec(rest); match !== null; match = MD_LINK_URL.exec(rest)) {
+      if (match[1] !== undefined) tokens.push(match[1]);
+      rest = rest.slice(match.index + Math.max(1, match[0].length));
+    }
+    for (const part of tokens) {
+      const candidate = parseRef(part);
+      if (candidate.tag === "text" && candidate.value === "") continue;
+      if (parsedRefs.some((ref) => refsMatch(ref, candidate))) return true;
+    }
+  }
+  return false;
+}
+
+function isWaitingExternal(row: ConversationRow | undefined, now: Instant, minutes: number) {
+  if (row === undefined || row.status !== "waiting" || row.waiting_on !== "external") return false;
+  const activity = parseInstant(row.last_activity_at);
+  return (
+    activity !== undefined &&
+    now.micros >= activity.micros &&
+    now.micros - activity.micros >= minutes * MINUTE_MICROS
+  );
+}
+
+function ownPlanExternalWaits(
+  context: Context,
+  plans: readonly PlanInput[],
+  seen: Set<string>,
+  owned: Set<string>,
+): Observation[] {
+  const observations: Observation[] = [];
+  const resumeRefs = context.input.resumeRefs;
+  for (const plan of plans) {
+    if (!filled(plan.owner)) continue;
+    owned.add(plan.owner);
+    if (plan.planHeld === true || seen.has(plan.owner)) continue;
+    if (hasResumeFollowup(resumeRefs, [plan.owner, plan.slug])) continue;
+    const row = context.threads.get(plan.owner);
+    if (row === undefined || !isWaitingExternal(row, context.now, EXTERNAL_WAIT_MINUTES)) continue;
+    const byId = new Map(plan.items.map((item) => [item.id, item]));
+    const firstReady = readyItemIds(plan, context.prefixes).find(
+      (id) => !hasResumeFollowup(resumeRefs, [id, `${plan.slug}/${id}`, byId.get(id)?.prIssue]),
+    );
+    if (firstReady === undefined) continue;
+    seen.add(plan.owner);
+    observations.push({
+      plan: plan.slug,
+      item: firstReady,
+      thread: plan.owner,
+      owning_thread: plan.owner,
+      classification: "waiting-external",
+      last_activity_at: row.last_activity_at,
+      stall_minutes: EXTERNAL_WAIT_MINUTES,
+    });
+  }
+  return observations;
+}
+
+function linkedExternalWaits(
+  context: Context,
+  plans: readonly PlanInput[],
+  seen: Set<string>,
+  owned: ReadonlySet<string>,
+): Observation[] {
+  const linked = new Map<string, { plan: PlanInput; item: PlanItemInput }[]>();
+  for (const plan of plans) {
+    if (plan.planHeld === true) continue;
+    for (const item of activeItems(plan, context.prefixes)) {
+      if (item.held === true) continue;
+      for (const tid of new Set(item.threads)) {
+        if (!owned.has(tid)) append(linked, tid, [{ plan, item }]);
+      }
+    }
+  }
+  const observations: Observation[] = [];
+  const resumeRefs = context.input.resumeRefs;
+  for (const [tid, rows] of Array.from(linked)) {
+    const first = rows.find((r) => filled(r.plan.owner));
+    if (seen.has(tid) || first === undefined) continue;
+    const resumed = rows.some((r) =>
+      hasResumeFollowup(resumeRefs, [
+        tid,
+        r.plan.slug,
+        r.item.id,
+        `${r.plan.slug}/${r.item.id}`,
+        r.item.prIssue,
+      ]),
+    );
+    if (resumed) continue;
+    const threshold = rows.length === 1 ? SINGLE_ROW_EXTERNAL_WAIT_MINUTES : EXTERNAL_WAIT_MINUTES;
+    const row = context.threads.get(tid);
+    if (row === undefined || !isWaitingExternal(row, context.now, threshold)) continue;
+    seen.add(tid);
+    observations.push({
+      plan: first.plan.slug,
+      item: first.item.id,
+      thread: tid,
+      owning_thread: first.plan.owner,
+      classification: "waiting-external",
+      last_activity_at: row.last_activity_at,
+      stall_minutes: threshold,
+    });
+  }
+  return observations;
+}
+
+function waitingExternalObservations(context: Context, plans: readonly PlanInput[]): Observation[] {
+  if (context.input.hasAvailableProvider !== true) return [];
+  const seen = new Set<string>();
+  const owned = new Set<string>(context.input.fleetOwnedThreads);
+  return [
+    ...ownPlanExternalWaits(context, plans, seen, owned),
+    ...linkedExternalWaits(context, plans, seen, owned),
+  ];
+}
 
 export function stallLimit(stall: StallLimits, workType: string | undefined): number {
   return own(stall.byWorkType, workType ?? "implementer") ?? stall.minutes;
@@ -204,6 +427,7 @@ export function observe(context: Context): {
       for (const tid of tids) observations.push(assignment(context, plan, item, tid));
     }
   }
+  observations.push(...waitingExternalObservations(context, plans));
   return { observations, holds };
 }
 

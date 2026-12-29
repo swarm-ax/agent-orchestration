@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
+import { scopeState, type Scope } from "../circuit/quota-status.ts";
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -59,6 +60,77 @@ function prefixes(assets: YamlMap): StatePrefixes {
 }
 
 const OUTBOX_BYTES = 1024 * 1024;
+
+function toScope(entry: YamlMap): Scope {
+  const str = (key: string) => {
+    const val = entry.get(key);
+    return typeof val === "string" ? val : undefined;
+  };
+  const status = str("status");
+  const exhaustedUntil = str("exhausted_until");
+  const resetsAt = str("resets_at");
+  const rawWindows = entry.get("windows");
+  const windows: NonNullable<Scope["windows"]> | undefined = Array.isArray(rawWindows)
+    ? rawWindows
+        .filter((w): w is YamlMap => w instanceof Map)
+        .map((w): NonNullable<Scope["windows"]>[number] => {
+          const wStatus = w.get("status");
+          const wResetsAt = w.get("resets_at");
+          return {
+            ...(typeof wStatus === "string" ? { status: wStatus } : {}),
+            ...(typeof wResetsAt === "string" ? { resets_at: wResetsAt } : {}),
+          };
+        })
+    : undefined;
+  return {
+    ...(status === undefined ? {} : { status }),
+    ...(exhaustedUntil === undefined ? {} : { exhausted_until: exhaustedUntil }),
+    ...(resetsAt === undefined ? {} : { resets_at: resetsAt }),
+    ...(windows === undefined ? {} : { windows }),
+  };
+}
+
+/** Pending `followups[].ref` strings where `kind === "resume"` in `assets.yaml`. */
+export function pendingResumeRefs(assets: YamlMap): Set<string> {
+  const followups = assets.get("followups");
+  const refs = new Set<string>();
+  if (!Array.isArray(followups)) return refs;
+  for (const raw of followups) {
+    if (!(raw instanceof Map) || raw.get("kind") !== "resume") continue;
+    const ref = raw.get("ref");
+    if (typeof ref === "string" && ref.trim() !== "") refs.add(ref.trim());
+  }
+  return refs;
+}
+
+/** True when at least one usable configured provider (not avoid, not blocked pay_per_use) is not exhausted. */
+export function hasAvailableProvider(assets: YamlMap, nowMs: number): boolean {
+  const providers = assets.get("providers");
+  if (!Array.isArray(providers) || providers.length === 0) return false;
+  const ppu = preference(assets, "pay_per_use") ?? "never";
+  const ppuBlocked = ppu === "never" || ppu === "ask";
+  for (const raw of providers) {
+    if (!(raw instanceof Map)) continue;
+    if (raw.get("policy") === "avoid") continue;
+    if (raw.get("pay_per_use") === true && ppuBlocked) continue;
+    if (scopeState(toScope(raw), nowMs).status === "exhausted") continue;
+    const groups = raw.get("groups");
+    if (Array.isArray(groups) && groups.length > 0) {
+      if (
+        groups.some(
+          (g) =>
+            g instanceof Map &&
+            g.get("policy") !== "avoid" &&
+            scopeState(toScope(g), nowMs).status !== "exhausted",
+        )
+      )
+        return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 function commandSetting(assets: YamlMap, kind: "snapshot" | "delivery"): CommandSettings {
   const value = preference(assets, `supervision.${kind}_command`);
