@@ -68,6 +68,15 @@ function failAvailableFile(bad: string, env: RoutingEnv, command: string): never
   );
 }
 
+function refuseUnsafeAvailable(path: string): never {
+  finish(
+    handled(1, [
+      `error: --available file ${path} cannot be read safely`,
+      "action: provide a readable regular --available file of at most 1 MiB and rerun the command",
+    ]),
+  );
+}
+
 const regularBounded = (s: fs.Stats): boolean => s.isFile() && s.size <= MAX_AVAILABLE_BYTES;
 
 function openRegularAvailable(filePath: string, env: RoutingEnv, command: string): number {
@@ -75,14 +84,14 @@ function openRegularAvailable(filePath: string, env: RoutingEnv, command: string
   try {
     const info = fs.statSync(fullPath);
     if (info.isDirectory()) failAvailableFile(filePath, env, command);
-    if (!regularBounded(info)) deferNow("discovery file is special or oversized");
+    if (!regularBounded(info)) refuseUnsafeAvailable(filePath);
     return fs.openSync(fullPath, O_RDONLY | O_NONBLOCK);
   } catch (error) {
     const c = (error as NodeJS.ErrnoException).code;
     if (c === "ENOENT" || c === "EACCES" || c === "EISDIR" || c === "ENOTDIR")
       failAvailableFile(filePath, env, command);
     if (error instanceof Error && (error.message === "finished" || c === undefined)) throw error;
-    deferNow("discovery file cannot be opened safely");
+    refuseUnsafeAvailable(filePath);
   }
 }
 
@@ -104,7 +113,7 @@ function readAvailableFile(
     let bytes: Buffer | undefined;
     if (read === undefined) {
       fd = openRegularAvailable(filePath, env, command);
-      if (!regularBounded(fs.fstatSync(fd))) deferNow("discovery file is special or oversized");
+      if (!regularBounded(fs.fstatSync(fd))) refuseUnsafeAvailable(filePath);
       bytes = fs.readFileSync(fd);
     } else {
       bytes = read(resolve(env.cwd, filePath));
@@ -116,7 +125,7 @@ function readAvailableFile(
     try {
       text = utf8.decode(bytes);
     } catch {
-      deferNow("discovery file is not valid UTF-8");
+      failAvailableFile(filePath, env, command);
     }
     if (escapedSurrogate.test(text)) deferNow("discovery file contains escaped surrogates");
     if (fileNonAscii.test(text) && !unicodeCapabilities(text))
