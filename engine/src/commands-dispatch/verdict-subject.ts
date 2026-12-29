@@ -29,6 +29,11 @@ const ODD = pythonRegex(
   "i",
 );
 
+const PLAN = pythonRegex(String.raw`^plan:[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,57}[A-Za-z0-9_.])?\Z`);
+
+/** A plan label that both the claim rules and the ledger keep as typed. */
+export const localPlanRef = (ref: string): boolean => PLAN.test(ref);
+
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
 export const PULL = pythonRegex(
   String.raw`^github\.com/([a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]{0,8})\Z`,
@@ -239,7 +244,8 @@ export function localSubjectOf(
   env: DispatchEnv,
 ): Subject {
   if (env.env === undefined) deferNow("no environment");
-  if (!safeRef(ref) || ODD.test(ref)) deferNow("ref form needs the claim rules");
+  if (!(safeRef(ref) || localPlanRef(ref)) || ODD.test(ref))
+    deferNow("ref form needs the claim rules");
   const aliases = repoAliases(assets);
   requireCanonicalRepo(repo, aliases);
   const identity = { version: 1, kind: "local", namespace: repo, local_id: ref };

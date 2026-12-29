@@ -98,20 +98,7 @@ const labels: Case[] = [
   },
 ];
 
-export const ownerAnswers: Case[] = [
-  {
-    name: "a canonical pull label absent from unsupported plans",
-    args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
-    plan: "\u{33479}\n" + head + row("#7"),
-  },
-  ...labels.map((spec): Case => ({ ...spec, args })),
-  {
-    name: "a bare number without a default repository",
-    plan: head + row("#7"),
-    args: [...args.slice(0, -1), "#7"],
-  },
-];
-const misses: Deferred[] = [
+const misses: Case[] = [
   { name: "a different repository", plan: head + row("other/orchard#7") },
   {
     name: "a Markdown label hidden by its target",
@@ -120,12 +107,39 @@ const misses: Deferred[] = [
   { name: "a range over the batch limit", plan: head + row("#1-101") },
   { name: "a reversed range", plan: head + row("#8-7") },
   { name: "an overlong number", plan: head + row("#00000000007") },
-].map((spec): Deferred => ({
-  ...spec,
-  args: numbered,
-  expected: "silent",
-  reason: "ref form needs the claim rules",
-}));
+].map((spec): Case => ({ ...spec, args: numbered }));
+
+const unicodeMisses = unicode.flatMap((ch): Case[] => {
+  const label = `U+${ch.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}`;
+  return [
+    {
+      name: `${label} in prose around a forge decision`,
+      args: numbered,
+      plan: `# Example ${ch}\n` + marked(`Excerpt: ${ch}`) + row("#7", "") + `\n${ch}\n`,
+    },
+    {
+      name: `${label} in an opaque cell of a forge decision row`,
+      args: numbered,
+      plan: head.replace("| Threads |", "| Note |") + row("#7", "").replace("unrelated", ch),
+    },
+  ];
+});
+
+export const ownerAnswers: Case[] = [
+  {
+    name: "a canonical pull label absent from unsupported plans",
+    args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
+    plan: "\u{33479}\n" + head + row("#7"),
+  },
+  ...labels.map((spec): Case => ({ ...spec, args })),
+  ...misses,
+  ...unicodeMisses,
+  {
+    name: "a bare number without a default repository",
+    plan: head + row("#7"),
+    args: [...args.slice(0, -1), "#7"],
+  },
+];
 const hold = "owner answer:";
 const note = "note: earlier decision";
 const silent = "silent";
@@ -243,34 +257,11 @@ const matches: Case[] = [
 ];
 
 type Deferred = Case & { reason: string };
-// An issue URL goes through the forge owner-answer check, then hands off to
-// the claim rules when there is no reusable answer.
-const unicodeMisses = unicode.flatMap((ch): Deferred[] => {
-  const label = `U+${ch.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}`;
-  return [
-    {
-      name: `${label} in prose around a forge decision`,
-      args: numbered,
-      plan: `# Example ${ch}\n` + marked(`Excerpt: ${ch}`) + row("#7", "") + `\n${ch}\n`,
-      expected: silent,
-      reason: "ref form needs the claim rules",
-    },
-    {
-      name: `${label} in an opaque cell of a forge decision row`,
-      args: numbered,
-      plan: head.replace("| Threads |", "| Note |") + row("#7", "").replace("unrelated", ch),
-      expected: silent,
-      reason: "ref form needs the claim rules",
-    },
-  ];
-});
 export const ownerDefers: Deferred[] = [
   ...matches.map((spec): Deferred => ({
     ...spec,
     reason: "an owner decision may be open for this ref",
   })),
-  ...misses,
-  ...unicodeMisses,
   {
     name: "the exact canonical pull label despite unrelated prose",
     args: [...args.slice(0, -1), "github.com/acme/orchard#7"],

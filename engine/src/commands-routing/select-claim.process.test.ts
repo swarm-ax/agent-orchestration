@@ -31,6 +31,8 @@ const args = (ref: string) => [
   "claude:claude-sonnet-5-5,codex:gpt-6-2-sol",
   "--ref",
   ref,
+  "--repo",
+  "orchard",
 ];
 
 const unverified = (claim: string, item_id: string) => ({
@@ -102,6 +104,26 @@ await test("select leaves the unproved claim empty with an uppercase GitHub host
 await test("select preserves pr-foo as a local label", () =>
   answers("pr-foo", { version: 1, kind: "local", namespace: "orchard", local_id: "pr-foo" }));
 
+await test("select preserves a plan ref as a local identity", () => {
+  const ref = "plan:need-match-parity";
+  answers(ref, { version: 1, kind: "local", namespace: "orchard", local_id: ref });
+});
+
+for (const [route, kind] of [
+  ["pull", "pr"],
+  ["issues", "issue"],
+] as const) {
+  const ref = `https://${repo}/${route}/2632`;
+  await test(`select proves a GitHub ${route} URL and records its route`, () =>
+    answers(
+      ref,
+      { ...fetched(repo, "2632"), kind, proof: { fetch: repo, route } },
+      "git@github.com:Swarm-AX/Agent-Orchestration.git",
+    ));
+  await test(`select records an unproved GitHub ${route} URL as a claim`, () =>
+    answers(ref, { ...unverified(repo, "2632"), item_kind: kind }));
+}
+
 function snapshot(root: string) {
   return readdirSync(root, { recursive: true, encoding: "utf8" })
     .sort()
@@ -136,7 +158,8 @@ const expectSuccess = (result: Oracle) =>
 
 for (const ref of [
   "github.com-swarm-ax-agent-orchestration#2632",
-  "https://github.com/swarm-ax/agent-orchestration/pull/2632",
+  "https://gitlab.com/acme/orchard/merge_requests/2632",
+  "https://github.com/swarm-ax/agent-orchestration.git/pull/2632",
   "https:-github.com-swarm-ax-agent-orchestration-pull-2632",
   "#",
   "#foo/bar",
@@ -178,6 +201,14 @@ function legacyRounds(label: string, count: number): string {
     jsonLine(provenRound(i, 7, `prior-${i}`, { ref: label, ref_identity: undefined })),
   ).join("");
 }
+
+await test("a pull URL with ambiguous legacy rounds still hands off without writes", () =>
+  defers(
+    "https://github.com/acme/orchard/pull/7",
+    "other rows name the pull request",
+    legacyRounds("#7", 3),
+    (result) => assert.equal(result.status, 3, result.stdout + result.stderr),
+  ));
 
 const trailingHyphenCases = [
   { ref: "#fc-2-", ledger: legacyRounds("#fc-2", 3), status: 3, label: "three rounds" },
