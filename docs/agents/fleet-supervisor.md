@@ -339,23 +339,51 @@ wrapper script to `~/.local/bin/ao-hook-stop` (`chmod 755 ~/.local/bin/ao-hook-s
 #!/bin/sh
 set -u
 target="${AO_HOOK_STOP_BIN:-$HOME/.cache/agent-orchestration/bin/current/orch}"
+limit="${AO_HOOK_STOP_TIMEOUT_S:-10}"
+case "$limit" in ''|*[!0-9]*) limit=10 ;; esac
+[ "$limit" -gt 0 ] || limit=10
 [ "${AO_HOOK_STOP:-on}" != off ] || { printf '{}\n'; exit 0; }
 b=$(readlink -f -- "$target" 2>/dev/null) || b=$target
 [ -n "$b" ] && [ -f "$b" ] && [ -x "$b" ] || { printf '{}\n'; exit 0; }
-"$b" hook stop --status </dev/null >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
-out=$("$b" hook stop "$@") || { printf '{}\n'; exit 0; }
-[ -n "$out" ] || { printf '{}\n'; exit 0; }
+if command -v timeout >/dev/null 2>&1; then tbin=timeout
+elif command -v gtimeout >/dev/null 2>&1; then tbin=gtimeout
+else printf '{}\n'; exit 0; fi
+end=$(( $(date +%s) + limit ))
+rem=$(( end - $(date +%s) ))
+[ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
+"$tbin" -k 1 "$rem" "$b" hook stop --status </dev/null >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+rem=$(( end - $(date +%s) ))
+[ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
+out=$("$tbin" -k 1 "$rem" "$b" hook stop "$@" 2>/dev/null) || { printf '{}\n'; exit 0; }
+case "$out" in
+  '{}') printf '{}\n'; exit 0 ;;
+  '{'*'}') ;;
+  *) printf '{}\n'; exit 0 ;;
+esac
+rem=$(( end - $(date +%s) ))
+[ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
+if command -v python3 >/dev/null 2>&1; then
+  printf '%s' "$out" | "$tbin" -k 1 "$rem" python3 -S -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d, dict)' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+elif command -v node >/dev/null 2>&1; then
+  printf '%s' "$out" | "$tbin" -k 1 "$rem" node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d||typeof d!=="object"||Array.isArray(d)) process.exit(1);' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+else
+  printf '{}\n'; exit 0
+fi
 printf '%s\n' "$out"
 exit 0
 ```
 
 It resolves the target once (so rotating `current` between `--status` and
 `hook stop` cannot swap binaries), never interpolates the binary path into
-JSON or `sh -c` (safe for spaces and `"`), and prints `{}` with exit `0` if
-`AO_HOOK_STOP=off`, the binary is missing, `--status` fails, or `hook stop`
-exits non-zero or prints nothing. To pin a specific versioned binary (instead
-of `current`), edit `target='/abs/path/to/orch'` in the script using single
-quotes (escape `'` inside a path as `'\''`), or set `AO_HOOK_STOP_BIN`.
+JSON or `sh -c` (safe for spaces and `"`), enforces a joint timeout across
+`--status`, `hook stop`, and output validation (`AO_HOOK_STOP_TIMEOUT_S`,
+default `10` s, requiring `timeout` or `gtimeout`—GNU coreutils on macOS),
+validates that stdout is a single JSON object (via `python3` or `node`), and
+prints `{}` with exit `0` if `AO_HOOK_STOP=off`, the binary or timeout tool is
+missing, `--status` fails, the deadline expires, `hook stop` exits non-zero, or
+output is empty or non-JSON. To pin a specific versioned binary (instead of
+`current`), edit `target='/abs/path/to/orch'` in the script using single quotes
+(escape `'` inside a path as `'\''`), or set `AO_HOOK_STOP_BIN`.
 
 Before installing, run the support check:
 
@@ -369,8 +397,16 @@ means `hook stop` is **not supported—do not install**.
 
 ### Install snippets
 
-Register the plain wrapper script path (replace `<wrapper>` with the absolute
-path to `~/.local/bin/ao-hook-stop`; nothing needs JSON or shell escaping):
+Generate the shell-escaped and JSON-encoded `command` value for your absolute
+wrapper path (safe for spaces, single quotes, and double quotes):
+
+```sh
+python3 -c 'import json,shlex,sys; w,h=sys.argv[1:3]; print(json.dumps(shlex.quote(w)+" --harness "+h))' "$HOME/.local/bin/ao-hook-stop" claude
+```
+
+Replace `claude` with `codex` or `antigravity`, and replace the wrapper path
+if installed elsewhere. Paste the full JSON string printed (including its outer
+quotes) as the `"command"` value below:
 
 - **Claude Code** (`~/.claude/settings.json` under `hooks.Stop`):
 
@@ -380,7 +416,7 @@ path to `~/.local/bin/ao-hook-stop`; nothing needs JSON or shell escaping):
       "Stop": [
         {
           "hooks": [
-            { "type": "command", "command": "<wrapper> --harness claude" }
+            { "type": "command", "command": "<json-encoded-command>" }
           ]
         }
       ]
@@ -396,7 +432,7 @@ path to `~/.local/bin/ao-hook-stop`; nothing needs JSON or shell escaping):
       "Stop": [
         {
           "hooks": [
-            { "type": "command", "command": "<wrapper> --harness codex" }
+            { "type": "command", "command": "<json-encoded-command>" }
           ]
         }
       ]
@@ -410,7 +446,7 @@ path to `~/.local/bin/ao-hook-stop`; nothing needs JSON or shell escaping):
   {
     "orch-stop": {
       "Stop": [
-        { "command": "<wrapper> --harness antigravity" }
+        { "command": "<json-encoded-command>" }
       ]
     }
   }
@@ -421,8 +457,10 @@ path to `~/.local/bin/ao-hook-stop`; nothing needs JSON or shell escaping):
 - **Verify it ran:** `<orch-native> hook stop --status` prints integer counts
   (`invocations`, `fast_exits`, `snapshot_failures`, `continuations_emitted`)
   and `last_invocation_at` (ISO timestamp or `none`) without calling the
-  snapshot command. Updates are serialized with a lock file (1 s retry, 5 s stale
-  expiry), so counts are exact unless a lock timeout occurs.
+  snapshot command. Updates are best-effort and serialized with a lock file
+  (1 s retry, 5 s stale expiry); counts may miss invocations when a lock timeout
+  occurs, the state directory is read-only/unwritable, or the lock path is
+  non-regular (for example a directory, symlink, or FIFO).
 - **Disable:** remove the hook entry from the harness config, or export
   `AO_HOOK_STOP=off`.
 

@@ -206,6 +206,94 @@ void test("verbatim docs wrapper fails open on rc-2, missing, spaces+double-quot
   });
   assert.equal(rOff.status, 0);
   assert.equal(rOff.stdout, "{}\n");
+
+  // 6) non-JSON stdout falls back to {} rc 0
+  const nonJson = join(tmp, "non-json-orch");
+  for (const body of ["not-json", "{not-json}", "[]", '{"a":1}\n{"b":2}']) {
+    writeFileSync(
+      nonJson,
+      `#!/bin/sh\nif [ "\${2:-}" = stop ] && [ "\${3:-}" = --status ]; then echo invocations: 0; exit 0; fi\nprintf '%s\\n' ${JSON.stringify(body)}\n`,
+      { mode: 0o755 },
+    );
+    const rBad = spawnSync(wrapper, ["--harness", "claude"], {
+      input: '{"stop_hook_active":false}',
+      encoding: "utf8",
+      env: { ...process.env, AO_HOOK_STOP_BIN: nonJson },
+    });
+    assert.equal(rBad.status, 0, body);
+    assert.equal(rBad.stdout, "{}\n", body);
+  }
+});
+
+void test("verbatim docs wrapper bounds joint timeout on 12 s sleepers", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-wrap-to-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const wrapper = join(tmp, "ao-hook-stop");
+  writeFileSync(wrapper, extractWrapper(readFileSync(DOCS_PATH, "utf8")), { mode: 0o755 });
+
+  // Sleep 12 s on hook stop with default 10 s joint limit
+  const slowHook = join(tmp, "slow-hook");
+  writeFileSync(
+    slowHook,
+    '#!/bin/sh\nif [ "${2:-}" = stop ] && [ "${3:-}" = --status ]; then echo invocations: 0; exit 0; fi\nexec sleep 12\n',
+    { mode: 0o755 },
+  );
+  const r1 = spawnSync(wrapper, ["--harness", "claude"], {
+    input: '{"stop_hook_active":false}',
+    encoding: "utf8",
+    env: { ...process.env, AO_HOOK_STOP_BIN: slowHook },
+    timeout: 15_000,
+  });
+  assert.equal(r1.status, 0, String(r1.error ?? r1.stderr));
+  assert.equal(r1.stdout, "{}\n");
+
+  // Joint budget: 12 s in --status and hook stop under AO_HOOK_STOP_TIMEOUT_S=2
+  const slowBoth = join(tmp, "slow-both");
+  writeFileSync(slowBoth, "#!/bin/sh\nexec sleep 12\n", { mode: 0o755 });
+  const r2 = spawnSync(wrapper, ["--harness", "claude"], {
+    input: '{"stop_hook_active":false}',
+    encoding: "utf8",
+    env: { ...process.env, AO_HOOK_STOP_BIN: slowBoth, AO_HOOK_STOP_TIMEOUT_S: "2" },
+    timeout: 8_000,
+  });
+  assert.equal(r2.status, 0, String(r2.error ?? r2.stderr));
+  assert.equal(r2.stdout, "{}\n");
+});
+
+void test("docs registration generator handles wrapper path with space and quotes for all 3 harnesses", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-reg-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const doc = readFileSync(DOCS_PATH, "utf8");
+  const genStart = doc.indexOf("python3 -c 'import json,shlex,sys;");
+  assert.ok(genStart !== -1, "generator command missing in docs");
+  const genLine = doc.slice(genStart, doc.indexOf("\n```", genStart)).trim();
+  const cmdTpl = genLine.slice(0, genLine.indexOf(' "$HOME/.local/bin/ao-hook-stop"'));
+
+  const oddDir = join(tmp, 'dir with space and "quote"');
+  mkdirSync(oddDir, { recursive: true });
+  const wrapper = join(oddDir, "ao-hook-stop");
+  writeFileSync(wrapper, extractWrapper(doc), { mode: 0o755 });
+  const okBin = join(tmp, "ok-orch");
+  writeFileSync(
+    okBin,
+    '#!/bin/sh\nif [ "${2:-}" = stop ] && [ "${3:-}" = --status ]; then echo invocations: 0; exit 0; fi\nprintf \'{"decision":"block","reason":"ok"}\\n\'\n',
+    { mode: 0o755 },
+  );
+
+  for (const harness of ["claude", "codex", "antigravity"]) {
+    const gen = spawnSync("sh", ["-c", `${cmdTpl} "$1" "$2"`, "_", wrapper, harness], {
+      encoding: "utf8",
+    });
+    assert.equal(gen.status, 0, gen.stderr);
+    const command = JSON.parse(gen.stdout) as string;
+    const run = spawnSync("sh", ["-c", command], {
+      input: '{"stop_hook_active":false}',
+      encoding: "utf8",
+      env: { ...process.env, AO_HOOK_STOP_BIN: okBin },
+    });
+    assert.equal(run.status, 0, `${harness}: ${run.stderr}`);
+    assert.deepEqual(JSON.parse(run.stdout), { decision: "block", reason: "ok" });
+  }
 });
 
 void test("same-slug plans in two dirs never leak unrelated ready item", (t) => {
