@@ -4,10 +4,11 @@ import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
 import { createReadJournal } from "../commands/review/entry-e1.ts";
 import type { ReviewsLock } from "../commands/review/reviews-lock.ts";
+import type { TailInvalidates } from "../commands/review/tail-guard.ts";
 import { ledgerOf, requireNoPendingGate } from "./record-state.ts";
 import type { SelectHost } from "./select-host.ts";
 export type { SelectHost };
-import { deferNow } from "./types.ts";
+import { conflictDefer, deferNow } from "./types.ts";
 
 /** `_GATE_RECORD_WARNING` in `orch_gate_state.py`. */
 export const GATE_RECORD_WARNING =
@@ -41,13 +42,15 @@ export function planGate(
   ref: string,
   repo: string,
   locks: ReviewsLock,
-  wholeSnapshot = false,
+  invalidates?: TailInvalidates,
 ): () => boolean {
   const ledger = ledgerOf(host);
   const index = ledger + ".gates.json";
-  const journal = wholeSnapshot ? host.journal : createReadJournal();
+  const journal = invalidates === undefined ? createReadJournal() : host.journal;
   const verify = () => {
-    if (!journal.verify()) deferNow("the plan gate index changed");
+    if (invalidates === undefined ? journal.verify() : journal.verify({ invalidates })) return;
+    if (invalidates !== undefined) conflictDefer("the host changed meanwhile");
+    deferNow("the plan gate index changed");
   };
   if (requireNoPendingGate(journal, ledger, ref, () => repo, index) === undefined)
     return () => (verify(), false);

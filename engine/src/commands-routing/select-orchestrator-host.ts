@@ -5,6 +5,7 @@ import type { SelectInputs } from "./inputs.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { ledgerOf } from "./record-state.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
+export { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
 import { requireSafeReceiptLocks, watchSelectCheckouts } from "./select-journal.ts";
 import { requireNoPlanTransfer } from "./select-subject.ts";
 import { deferNow, type RoutingEnv, transfersSet, withoutPython } from "./types.ts";
@@ -15,7 +16,7 @@ export function loadSelfHost(
   env: RoutingEnv,
   harness: string,
   receipt: boolean,
-): SelectHost {
+): SelectHost & { tip: string | undefined } {
   const host = loadSelectHost(
     env,
     "",
@@ -47,8 +48,8 @@ export function loadSelfHost(
     )
   )
     deferNow("self-selection identity needs Python");
-  requireNoPlanTransfer(rows, env);
+  const tip = requireNoPlanTransfer(rows, env);
   if (receipt) requireSafeReceiptLocks(ledger);
 
-  return host;
+  return { ...host, tip };
 }

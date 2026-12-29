@@ -42,6 +42,7 @@ import {
 import {
   action,
   deferNow,
+  finish,
   guarded,
   handled,
   withLockBudget,
@@ -345,15 +346,19 @@ function evaluateSelection(
   resolved: Offers,
   env: RoutingEnv,
 ): RoutingResult {
-  const { pairs } = resolved;
-  if (text(flags, "--role") === "orchestrator" && SELF_REF.test(text(flags, "--ref")))
-    return selectOrchestratorRef(
-      flags,
-      pairs,
-      resolved.inputs ?? deferNow("missing select inputs"),
-      env,
-      resolved.context.harness,
-    );
+  if (text(flags, "--role") === "orchestrator" && SELF_REF.test(text(flags, "--ref"))) {
+    const selfOffers = (offers: Offers) => ({
+      pairs: offers.pairs,
+      inputs: offers.inputs ?? deferNow("missing select inputs"),
+      harness: offers.context.harness,
+    });
+    return selectOrchestratorRef(flags, selfOffers(resolved), env, () => {
+      const next = resolveSelectOffers(flags, request, env);
+      if ("held" in next) finish(next.held);
+      resolved.context = next.context;
+      return selfOffers(next);
+    });
+  }
   if (!flags.has("--override") && specialImplementer(flags))
     return implementerForm(flags, resolved, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");

@@ -87,13 +87,14 @@ const verifyJournal = (cur: ReadyAttempt): boolean =>
   cur.accepted.journal.verify({ invalidates: cur.invalidates });
 
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
-  cur.plan.bound !== undefined ||
-  w(
-    cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
-    () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
-    undefined,
-    cur.plan.receipt === null ? undefined : cur.plan.claim,
-  ) !== RETRY_HOLD;
+  cur.plan.bound !== undefined
+    ? verifyJournal(cur)
+    : w(
+        cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
+        () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
+        undefined,
+        cur.plan.receipt === null ? undefined : cur.plan.claim,
+      ) !== RETRY_HOLD;
 
 function bind(
   cur: ReadyAttempt,
@@ -112,7 +113,7 @@ function bind(
     env,
     () => {
       beforeVerify?.();
-      return verifyJournal(cur) && appendBound(write, cur);
+      return appendBound(write, cur);
     },
     hooks?.beforeGateLock,
   );

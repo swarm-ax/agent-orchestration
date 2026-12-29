@@ -9,6 +9,7 @@ import {
 } from "../commands/review/tail-guard.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
 import type { Item } from "./select-subject.ts";
 
 const SHORTHAND: readonly string[] = ["select", "select-receipt", "select-floor"];
@@ -62,6 +63,26 @@ function selectOutcomeInvalidates(row: TailRow, hasCooldown?: boolean): boolean 
   return ev === "dispatch-check" && (nonEmpty(row.mismatches) || nonEmpty(row.missing));
 }
 
+/** A receipt may store the forge ref as a ledger slug. Require its identity to witness the slug. */
+function receiptRef(row: TailRow): TailRow {
+  if (row.event !== "select-receipt" && row.event !== "select-floor" && row.event !== "select")
+    return row;
+  const raw = row.ref_identity;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return row;
+  const id = raw as TailRow;
+  if (
+    id.version !== 1 ||
+    (id.kind !== "pr" && id.kind !== "issue") ||
+    typeof id.authority !== "string" ||
+    typeof id.repo_path !== "string" ||
+    typeof id.item_id !== "string" ||
+    !POS_INT.test(id.item_id)
+  )
+    return row;
+  const ref = `${id.authority}/${id.repo_path}#${id.item_id}`;
+  return cleanRef(ref) === row.ref ? { ...row, ref } : row;
+}
+
 export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
   // The readers cannot classify an appended row against a non-numeric claim yet.
   if (t.item?.claimItem !== undefined) return () => true;
@@ -85,7 +106,7 @@ export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
       SHORTHAND.includes(row.event) &&
       isPureShorthand(row.ref, row.ref_identity);
     return (
-      base(clean ? { ...row, ref_identity: undefined } : row) ||
+      base(clean ? { ...row, ref_identity: undefined } : receiptRef(row)) ||
       selectOutcomeInvalidates(row, t.hasCooldown) ||
       (t.tip !== undefined &&
         (row.event === "implementation" || row.event === "review-round") &&

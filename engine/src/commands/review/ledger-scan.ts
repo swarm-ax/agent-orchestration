@@ -7,10 +7,10 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { suffixesOf } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import {
+  anchorArchive,
   anchorsFor,
   BIG,
   CHUNK,
-  hashArchive,
   hashFd,
   keepAnchors,
   prefixIntact,
@@ -52,7 +52,7 @@ export type LedgerRecorderOptions = {
   readonly maxRacyArchiveHashBytes?: number;
 };
 export type LedgerScanOptions = {
-  /** Called when a racy archive exceeds `maxRacyArchiveHashBytes`; hashes it instead of throwing. */
+  /** Called when a racy archive exceeds `maxRacyArchiveHashBytes`. */
   readonly onRacyLargeArchive?: () => void;
 };
 export type LedgerVerifyOptions = {
@@ -62,6 +62,8 @@ export type LedgerVerifyOptions = {
   readonly beforeLedgerOpen?: () => void;
 };
 
+type ArchiveAnchor = string | Buffer;
+
 type ActiveSnap = {
   readonly kind: "ledger";
   readonly loc: readonly [abs: string, dir: string, real: string];
@@ -69,7 +71,7 @@ type ActiveSnap = {
   readonly open: Stamp | null;
   readonly read: PrefixRead;
   readonly racy: boolean;
-  readonly racyArch: ReadonlyMap<string, string>;
+  readonly racyArch: ReadonlyMap<string, ArchiveAnchor>;
 };
 type LedgerSnap =
   | {
@@ -77,8 +79,6 @@ type LedgerSnap =
       readonly loc: readonly [real: string, at: string, p: string, pReal: string];
     }
   | ActiveSnap;
-type VOpts = LedgerVerifyOptions;
-
 const nowNs = (): bigint => BigInt(Date.now()) * 1_000_000n;
 const isRacy = (st: Stamp, now: bigint): boolean =>
   now - (BigInt(st[3]) > BigInt(st[4]) ? BigInt(st[3]) : BigInt(st[4])) <= RACY_NS;
@@ -111,21 +111,26 @@ function validPath(abs: string, dir: string, real: string): boolean {
     return false;
   }
 }
-function sameSegs(a: Rev, b: Rev, end: number, racy?: ReadonlyMap<string, string>): boolean {
+function sameSegs(a: Rev, b: Rev, end: number, racy?: ReadonlyMap<string, ArchiveAnchor>): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < end; i++) {
     const [l, r] = [a[i], b[i]];
     if (l === undefined || r === undefined || l[0] !== r[0] || !sameStamp(l[1], r[1])) return false;
-    const rh = racy?.get(r[0]);
-    const rSt = r[1];
-    if (rh !== undefined && (rSt === null || hashArchive(r[0], rSt) !== rh)) return false;
+    const expected = racy?.get(r[0]);
+    if (expected === undefined) continue;
+    const current = r[1] === null ? undefined : anchorArchive(r[0], r[1]);
+    if (
+      typeof expected === "string"
+        ? current !== expected
+        : !Buffer.isBuffer(current) || !current.equals(expected)
+    )
+      return false;
   }
   return true;
 }
 function verifyOpenFd(fd: number, e: ActiveSnap, nowSt: Stamp, delta: bigint, inv: Inv): boolean {
   const st = fs.fstatSync(fd, BIG);
-  if (!st.isFile() || st.dev !== BigInt(nowSt[0]) || st.ino !== BigInt(nowSt[1])) return false;
-  if (delta === 0n ? !sameStamp(stampOf(st), nowSt) : st.size !== BigInt(nowSt[2])) return false;
+  if (!st.isFile() || !sameStamp(stampOf(st), nowSt)) return false;
   if (delta > 0n && st.nlink !== 1n) return false;
   // This runs under the reviews lock, so a long prefix is sampled, never hashed again.
   if (!prefixIntact(fd, e.read)) return false;
@@ -137,13 +142,13 @@ function verifyDelta(
   nowSt: Stamp,
   delta: bigint,
   maxH: bigint,
-  opts?: VOpts,
+  opts?: LedgerVerifyOptions,
 ): boolean {
   if (delta === 0n) {
     if (!sameStamp(e.open, nowSt)) return false;
     if (!e.racy && !isRacy(nowSt, nowNs()) && e.read.len > BigInt(DEFAULT_TAIL_MAX_BYTES))
       return true;
-  } else if (e.read.len > maxH) return false;
+  } else if (e.read.anchors === undefined && e.read.len > maxH) return false;
   opts?.beforeLedgerOpen?.();
   let fd: number | undefined;
   try {
@@ -159,7 +164,7 @@ function deltaBounds(
   e: ActiveSnap,
   nowSt: Stamp | null,
   defMaxH: number,
-  opts?: VOpts,
+  opts?: LedgerVerifyOptions,
 ): [bigint, bigint] | undefined {
   if (e.open === null || nowSt === null) return undefined;
   if (!sameInode(e.open, nowSt)) return undefined;
@@ -172,7 +177,7 @@ function deltaBounds(
   const delta = BigInt(nowSt[2]) - e.read.len;
   return delta >= 0n && delta <= BigInt(tailMax) ? [delta, BigInt(maxH)] : undefined;
 }
-function verifyLedger(e: LedgerSnap, defMaxH: number, opts?: VOpts): boolean {
+function verifyLedger(e: LedgerSnap, defMaxH: number, opts?: LedgerVerifyOptions): boolean {
   if (e.kind === "missing")
     return statOpt(e.loc[1], false) === null && realpathOpt(e.loc[2]) === e.loc[3];
   const [abs, dir, real] = e.loc;
@@ -190,8 +195,8 @@ function collectArchives(
   rev: Rev,
   maxRacy: number,
   onRacyLarge?: () => void,
-): [string[], Map<string, string>] {
-  const [now, archives, racyArch] = [nowNs(), [] as string[], new Map<string, string>()];
+): [string[], Map<string, ArchiveAnchor>] {
+  const [now, archives, racyArch] = [nowNs(), [] as string[], new Map<string, ArchiveAnchor>()];
   for (let i = 0; i < rev.length - 1; i++) {
     const seg = rev[i];
     const st = seg?.[1];
@@ -199,11 +204,8 @@ function collectArchives(
       deferNow("invalid archive segment");
     archives.push(seg[0]);
     if (isRacy(st, now)) {
-      if (BigInt(st[2]) > BigInt(maxRacy)) {
-        if (onRacyLarge === undefined) deferNow("racy large archive needs Python");
-        onRacyLarge();
-      }
-      const h = hashArchive(seg[0], st);
+      if (BigInt(st[2]) > BigInt(maxRacy)) onRacyLarge?.();
+      const h = anchorArchive(seg[0], st);
       if (h === undefined) deferNow("archive changed during scan");
       racyArch.set(seg[0], h);
     }
@@ -234,7 +236,9 @@ function settledStamp(fd: number, open: Stamp, read: PrefixRead, limits: ScanLim
   if (!st.isFile() || st.size < len) deferNow("ledger changed");
   const grew = st.size > len;
   const settled = grew
-    ? read.endsRow && len <= BigInt(limits.maxHash) && wholeRowsFollow(fd, len, hash, st)
+    ? read.endsRow &&
+      (read.anchors !== undefined || len <= BigInt(limits.maxHash)) &&
+      wholeRowsFollow(fd, len, hash, st)
     : sameStamp(open, end);
   if (!settled) deferNow("ledger changed");
   const racySmall = !grew && len > 0n && len <= BigInt(limits.maxRacy) && isRacy(end, nowNs());
@@ -385,7 +389,7 @@ export class LedgerRecorder {
     }
     return out;
   }
-  verify(verifyOpts?: VOpts): boolean {
+  verify(verifyOpts?: LedgerVerifyOptions): boolean {
     this.#closed = true;
     if (this.#poisoned || this.#scanning) return false;
     return [...this.#ledgers.values()].every((e) => verifyLedger(e, this.#maxH, verifyOpts));

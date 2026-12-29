@@ -35,12 +35,15 @@ export function hashFd(fd: number, len: bigint): string | undefined {
   }
   return h.digest("hex");
 }
-export function hashArchive(path: string, exp: Stamp): string | undefined {
+/** A bounded content witness for a recent archive, guarded by its descriptor stamp. */
+export function anchorArchive(path: string, exp: Stamp): string | Buffer | undefined {
   let fd: number | undefined;
   try {
     fd = fs.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const st = fs.fstatSync(fd, BIG);
-    const res = st.isFile() && sameStamp(stampOf(st), exp) ? hashFd(fd, st.size) : undefined;
+    if (!st.isFile() || !sameStamp(stampOf(st), exp)) return undefined;
+    const anchors = anchorsFor(st.size);
+    const res = anchors === undefined ? hashFd(fd, st.size) : readAnchors(fd, st.size, anchors);
     return res !== undefined && sameStamp(stampOf(fs.fstatSync(fd, BIG)), exp) ? res : undefined;
   } catch {
     return undefined;
@@ -104,14 +107,17 @@ export function keepAnchors(anchors: Buffer, len: number, pos: number, chunk: Bu
     if (from < to) chunk.copy(anchors, i * ANCHOR + from - start, from - pos, to - pos);
   }
 }
-export function prefixIntact(fd: number, { len, hash, anchors }: PrefixRead): boolean {
-  if (anchors === undefined) return hashFd(fd, len) === hash;
-  const now = Buffer.alloc(anchors.length);
+function readAnchors(fd: number, len: bigint, now: Buffer): Buffer | undefined {
   for (const [i, start] of anchorStarts(Number(len)).entries())
     for (let done = 0; done < ANCHOR;) {
       const n = fs.readSync(fd, now, i * ANCHOR + done, ANCHOR - done, start + done);
-      if (n <= 0) return false;
+      if (n <= 0) return undefined;
       done += n;
     }
-  return now.equals(anchors);
+  return now;
+}
+
+export function prefixIntact(fd: number, { len, hash, anchors }: PrefixRead): boolean {
+  if (anchors === undefined) return hashFd(fd, len) === hash;
+  return readAnchors(fd, len, Buffer.alloc(anchors.length))?.equals(anchors) ?? false;
 }

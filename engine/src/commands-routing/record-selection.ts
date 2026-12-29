@@ -50,20 +50,24 @@ function write(
   const ledger = ledgerOf(host);
   const locks = lockBudget(env);
   const repo = named(call.repo ?? "");
-  const invalidates = call.orchestrator
-    ? undefined
-    : selectInvalidates({
-        ...c,
-        repo,
-        rawRepo: call.repo,
-        ref: call.ref,
-        assets: host.assets,
-        runIds: observed(c, runId),
-      });
+  const invalidates = selectInvalidates({
+    ...c,
+    repo,
+    rawRepo: call.repo,
+    ref: call.ref,
+    assets: host.assets,
+    runIds: observed(c, runId),
+  });
   // record_floor only applies to reviewers. Other roles still pass their gate.
   if ((call.trackedImplementer || call.orchestrator) && runId === undefined) {
-    const pass = planGate(host, call.ref, named(""), locks, call.orchestrator);
-    if (!host.journal.verify(invalidates === undefined ? {} : { invalidates }))
+    const pass = planGate(
+      host,
+      call.ref,
+      named(""),
+      locks,
+      call.orchestrator ? invalidates : undefined,
+    );
+    if (!call.orchestrator && !host.journal.verify({ invalidates }))
       conflictDefer("implementer selection inputs changed");
     return recordedOutcome(pick.action, pass());
   }
@@ -103,7 +107,6 @@ function write(
     invalidates,
     hooks: env.selectHooks,
     attempt: c?.attempt,
-    wholeSnapshot: call.orchestrator,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
   const written = append(target, row, runId);

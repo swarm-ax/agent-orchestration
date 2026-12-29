@@ -6,6 +6,7 @@ import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
+import { saveArchiveCache } from "./select-ledger.ts";
 import { deferNow, lockBudget, type RoutingEnv, withoutPython } from "./types.ts";
 
 // Only direct pool names are admitted, so no harness has to be
@@ -118,7 +119,7 @@ export function implementerHost(
   env: RoutingEnv,
   plan: string,
   ref: string,
-): SelectHost & { passed?: () => void } {
+): SelectHost & { passed: () => void } {
   const host = loadSelectHost(env, "", undefined, { project: projectSelectionAssets });
   requireQuietFollowups(host);
   if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");
@@ -126,9 +127,16 @@ export function implementerHost(
   if (Array.isArray(grants) && grants.length > 0) deferNow("implementer emergency grants");
   if (preference(host.assets, "implementer_family") !== undefined)
     deferNow("configured implementer family");
+  let gate: (() => void) | undefined;
   if (plan || ref) {
     if (!plan || !ref || !env.repoRoot) deferNow("plan, ref and checkout required");
-    return { ...host, passed: checkPlan(host, env, plan, ref) };
+    gate = checkPlan(host, env, plan, ref);
   }
-  return host;
+  return {
+    ...host,
+    passed: () => {
+      gate?.();
+      saveArchiveCache(host.pending, env.env);
+    },
+  };
 }

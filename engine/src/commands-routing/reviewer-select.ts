@@ -193,8 +193,8 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     hasCooldown: pick.hasCooldown,
     attempt,
   });
-  saveArchiveCache(host.pending, env.env);
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
+  saveArchiveCache(host.pending, env.env);
   const contract = call.explicit && !call.trackedImplementer ? REPORT_CONTRACT : [];
   const gateNote = recorded.gateWarning === true ? [GATE_RECORD_WARNING] : [];
   return handled(0, [

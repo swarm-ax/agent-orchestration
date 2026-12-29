@@ -139,22 +139,18 @@ export function loadSelectLedger(
     pendingDefer ??= reason;
     journal.deferWrites();
   };
-  const loaded = journal.scanLedger(
-    ledger,
-    (scan) => {
-      const result = readRows(
-        scan.archives,
-        streamLedgerLines(scan.readActiveChunks(), failDefer, () =>
-          defer("the ledger lacks a final newline"),
-        ),
-        direct,
-        env,
-      );
-      afterRead?.();
-      return result;
-    },
-    { onRacyLargeArchive: () => defer("racy large archive needs Python") },
-  );
+  const loaded = journal.scanLedger(ledger, (scan) => {
+    const result = readRows(
+      scan.archives,
+      streamLedgerLines(scan.readActiveChunks(), failDefer, () =>
+        defer("the ledger lacks a final newline"),
+      ),
+      direct,
+      env,
+    );
+    afterRead?.();
+    return result;
+  });
   return pendingDefer === undefined ? loaded : { ...loaded, pendingDefer };
 }
 

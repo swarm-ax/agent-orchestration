@@ -58,30 +58,15 @@ void test("racy-stat guard refuses to save entries within 2 s of now", () => {
 
     const fresh = loadArchiveSummary(archive, SPEC, env, { nowNs: () => newest });
     assert.equal(fresh.hit, false);
-    assert.equal(fresh.pending, undefined);
-
-    const withinWindow = loadArchiveSummary(archive, SPEC, env, {
-      nowNs: () => newest + TWO_SECONDS_NS - 1n,
-    });
-    assert.equal(withinWindow.pending, undefined);
-
-    const exactBoundary = loadArchiveSummary(archive, SPEC, env, {
-      nowNs: () => newest + TWO_SECONDS_NS,
-    });
-    assert.equal(exactBoundary.pending, undefined);
-
-    const futureStat = loadArchiveSummary(archive, SPEC, env, {
-      nowNs: () => newest - 500_000_000n,
-    });
-    assert.equal(futureStat.pending, undefined);
-
-    const settled = loadArchiveSummary(archive, SPEC, env, {
-      nowNs: () => newest + TWO_SECONDS_NS + 1n,
-    });
-    assert.ok(settled.pending !== undefined);
-    assert.equal(persistArchiveSummaries([settled.pending], env, { nowNs: () => newest }), 0);
+    assert.ok(fresh.pending !== undefined);
+    const pending = [fresh.pending];
+    for (const offset of [-500_000_000n, 0n, TWO_SECONDS_NS - 1n, TWO_SECONDS_NS]) {
+      assert.equal(persistArchiveSummaries(pending, env, { nowNs: () => newest + offset }), 0);
+    }
+    const cacheFile = cachePathForArchive(archive, env);
+    assert.ok(cacheFile !== undefined && !existsSync(cacheFile));
     assert.equal(
-      persistArchiveSummaries([settled.pending], env, {
+      persistArchiveSummaries(pending, env, {
         nowNs: () => newest + TWO_SECONDS_NS + 1n,
       }),
       1,
@@ -113,14 +98,12 @@ void test("racy-stat guard refuses to trust cached entry within 2 s of now", () 
       nowNs: () => newest + TWO_SECONDS_NS,
     });
     assert.equal(racyRead.hit, false);
-    assert.equal(racyRead.pending, undefined);
 
     writeFileSync(archive, head + mid2 + tail);
     const racyAfterEdit = loadArchiveSummary(archive, SPEC, env, {
       nowNs: () => newestNs(archive) + 1_000_000n,
     });
     assert.equal(racyAfterEdit.hit, false);
-    assert.equal(racyAfterEdit.pending, undefined);
     assert.equal(racyAfterEdit.summary.rows[0]?.provider, "new");
   });
 });
@@ -162,8 +145,8 @@ void test("default clock refuses to save a just-written archive", () => {
     writeFileSync(archive, '{"event":"select","provider":"p1"}\n');
     const loaded = loadArchiveSummary(archive, SPEC, env);
     assert.equal(loaded.hit, false);
-    assert.equal(loaded.pending, undefined);
-    assert.equal(persistArchiveSummaries([], env), 0);
+    assert.ok(loaded.pending !== undefined);
+    assert.equal(persistArchiveSummaries([loaded.pending], env), 0);
   });
 });
 
@@ -184,7 +167,13 @@ void test("racy-stat guard uses mtimeNs when mtimeNs is newer than ctimeNs", () 
       nowNs: () => st.ctimeNs + TWO_SECONDS_NS + 1n,
     });
     assert.equal(basedOnOlderCtimeOnly.hit, false);
-    assert.equal(basedOnOlderCtimeOnly.pending, undefined);
+    assert.ok(basedOnOlderCtimeOnly.pending !== undefined);
+    assert.equal(
+      persistArchiveSummaries([basedOnOlderCtimeOnly.pending], env, {
+        nowNs: () => st.ctimeNs + TWO_SECONDS_NS + 1n,
+      }),
+      0,
+    );
     assert.equal(loadArchiveSummary(archive, SPEC, env, { nowNs: settledMtime }).hit, true);
   });
 });
