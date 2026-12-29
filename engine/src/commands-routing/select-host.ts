@@ -15,7 +15,12 @@ import {
   requireRankScalars,
 } from "./assets-shape.ts";
 export { unreadableOffer } from "./assets-shape.ts";
-import { datedFollowups, projectFollowups } from "./select-followups.ts";
+import {
+  datedFollowups,
+  projectFollowups,
+  projectSelectQuotaMetadata,
+  withoutOrchestrator,
+} from "./select-asset-validation.ts";
 import {
   checkSelectPolicies,
   selectJournal,
@@ -72,21 +77,12 @@ export type Early = (
 type UntrackedView = {
   harness: string;
   selectParity?: boolean;
+  selectQuotaMetadata?: boolean;
   ownOrchestratorPrefs?: boolean;
   /** No item: the call locks nothing, so it may answer what an item call leaves to Python. */
   lockFree?: boolean;
   query?: boolean;
 };
-
-function withoutOrchestrator(assets: YamlMap): YamlMap {
-  const preferences = assets.get("preferences");
-  if (!(preferences instanceof Map) || !preferences.has("orchestrator")) return assets;
-  const rest: YamlMap = new Map();
-  preferences.forEach((value, key) => {
-    if (key !== "orchestrator") rest.set(key, value);
-  });
-  return new Map(assets).set("preferences", rest);
-}
 
 /** Python's view without an assets.yaml: every provider ok at policy normal. */
 function firstRunHost(path: string, inputs: SelectInputs) {
@@ -132,11 +128,22 @@ function orSelectReader<T>(
 function untrackedAssets(
   path: string,
   inputs: SelectInputs,
-  { harness, selectParity, ownOrchestratorPrefs, lockFree }: UntrackedView,
+  {
+    harness,
+    selectParity,
+    selectQuotaMetadata,
+    ownOrchestratorPrefs,
+    lockFree,
+    query,
+  }: UntrackedView,
   env: RoutingEnv["env"],
 ) {
   const view = (assets: YamlMap) => {
-    const checked = projectFollowups(requireRankScalars(assets, harness, env, selectParity));
+    const projected = projectFollowups(requireRankScalars(assets, harness, env, selectParity));
+    const checked =
+      selectParity === true || selectQuotaMetadata === true || query === true
+        ? projectSelectQuotaMetadata(projected)
+        : projected;
     return ownOrchestratorPrefs === true ? withoutOrchestrator(checked) : checked;
   };
   const closed =
@@ -176,7 +183,8 @@ function loadCheckedAssets(
       path,
       0,
       false,
-      (assets) => projectFollowups(projectScopedAliases(assets, harness)),
+      (assets) =>
+        projectSelectQuotaMetadata(projectFollowups(projectScopedAliases(assets, harness))),
       inputs.read,
     );
     return { ...checked, assets: rankAliases(checked.assets, harness) };

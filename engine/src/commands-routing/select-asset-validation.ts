@@ -43,6 +43,46 @@ export function projectFollowups(assets: YamlMap): YamlMap {
   return checked;
 }
 
+function withoutUnparsed(scope: YamlMap): YamlMap {
+  if (typeof scope.get("unparsed") !== "boolean") return scope;
+  const checked = new Map(scope);
+  checked.delete("unparsed");
+  return checked;
+}
+
+function checkedProvider(provider: YamlValue): YamlValue {
+  if (!(provider instanceof Map)) return provider;
+  const checked = withoutUnparsed(provider);
+  const groups = provider.get("groups");
+  if (!Array.isArray(groups)) return checked;
+  const projected = groups.map((group) => (group instanceof Map ? withoutUnparsed(group) : group));
+  if (projected.every((group, index) => group === groups[index])) return checked;
+  return new Map(checked).set("groups", projected);
+}
+
+/**
+ * Python accepts this diagnostic marker without validating it. Ranking uses the original quota
+ * readings, and reserveNotes still defers when Python may queue a short reset.
+ */
+export function projectSelectQuotaMetadata(assets: YamlMap): YamlMap {
+  const providers = assets.get("providers");
+  if (!Array.isArray(providers)) return assets;
+  const projected = providers.map(checkedProvider);
+  return projected.every((provider, index) => provider === providers[index])
+    ? assets
+    : new Map(assets).set("providers", projected);
+}
+
+export function withoutOrchestrator(assets: YamlMap): YamlMap {
+  const preferences = assets.get("preferences");
+  if (!(preferences instanceof Map) || !preferences.has("orchestrator")) return assets;
+  const rest: YamlMap = new Map();
+  preferences.forEach((value, key) => {
+    if (key !== "orchestrator") rest.set(key, value);
+  });
+  return new Map(assets).set("preferences", rest);
+}
+
 /** Refuses or defers, so call it only once an offer is picked. */
 export function requireQuietFollowups(host: Pick<SelectHost, "assets" | "now">): void {
   for (const entry of followupEntries(host.assets)) {
