@@ -1,9 +1,11 @@
 import { preference } from "../../core/assets.ts";
+import { pyRepr } from "../../core/policy-text.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 import { deferNow } from "../shared/result.ts";
 import { failureRegex, parseResetZoned, type KnownEntry } from "./failure-config.ts";
+import { InvalidFailureRegex } from "./failure-regex.ts";
 
 export * as cfg from "./failure-config.ts";
 export type { KnownEntry };
@@ -100,7 +102,9 @@ export function parseKnown(items: readonly string[]): KnownEntry[] {
     const action = collapsed === "rerun" ? RERUN_ACTION_TEXT : collapsed;
     try {
       return { pattern: failureRegex(rx, "i"), regexText: rx, action };
-    } catch {
+    } catch (error) {
+      if (error instanceof InvalidFailureRegex)
+        throw new Error(`--known regex ${pyRepr(rx)}: ${error.message}`);
       return deferNow(`--known regex needs Python: ${rx}`);
     }
   });
@@ -202,8 +206,9 @@ export function compileRefusalPatterns(
         if (typeof p === "string")
           try {
             out.push(failureRegex(p, freeText ? "i" : "", !freeText));
-          } catch {
-            deferNow(`refusal pattern needs Python: ${p}`);
+          } catch (error) {
+            if (!(error instanceof InvalidFailureRegex))
+              deferNow(`refusal pattern needs Python: ${p}`);
           }
     }
   }

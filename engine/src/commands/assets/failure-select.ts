@@ -3,8 +3,10 @@ import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 export { isAscii, pyStrip };
 import { pythonRegex } from "../../parity/regex.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
-import { deferNow } from "../shared/result.ts";
+import { helpText } from "../shared/help.ts";
+import { deferNow, finish, handled } from "../shared/result.ts";
 import { shellWords } from "../shared/shell-words.ts";
+import type { FailureEnv } from "./failure-args.ts";
 
 const INVALID_SELECT = "--select must hold the original select arguments, including --available";
 
@@ -63,15 +65,18 @@ const OPTIONS = [
   "--idempotency-key",
 ];
 
-function optionName(name: string): string {
+function optionName(name: string): string | undefined {
   if (name.startsWith("-h")) return "--help";
   if (OPTIONS.includes(name)) return name;
   if (!name.startsWith("--") || name === "--") return "";
   const matches = OPTIONS.filter((flag) => flag.startsWith(name));
-  return matches.length === 1 ? (matches[0] ?? "") : "";
+  return matches.length > 1 ? undefined : (matches[0] ?? "");
 }
 
 const URL_AUTHORITY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)`);
+const URL_DELIMITERS = pythonRegex("[/?#@:]");
+const NETLOC_IGNORED = pythonRegex("[@:#?]", "g");
+const URL_REMOVED = pythonRegex("[\t\r\n]", "g");
 const NEGATIVE = pythonRegex("^-(?:\\d+|\\d*\\.\\d+)\\Z");
 const INTEGER = pythonRegex("^[+-]?\\d(?:_?\\d)*\\Z");
 const DECIMAL = pythonRegex("\\d", "g");
@@ -98,22 +103,54 @@ function decimalDigit(digit: string): string {
   return String((code - start) % 10);
 }
 
-function validRefUrl(value: string): boolean {
-  const authority = URL_AUTHORITY.exec(pyStrip(value))?.[1] ?? "";
-  if (!isAscii(authority)) deferNow("--select --ref URL authority needs Python");
-  let cleaned: string;
-  try {
-    cleaned = stripUrlCredentials(value);
-  } catch {
-    return false;
+function sanitizeRef(value: string): string {
+  const authority = (URL_AUTHORITY.exec(pyStrip(value))?.[1] ?? "").replace(URL_REMOVED, "");
+  if (!isAscii(authority)) {
+    const netloc = authority.replace(NETLOC_IGNORED, "");
+    const normalized = netloc.normalize("NFKC");
+    if (normalized !== netloc && URL_DELIMITERS.test(normalized)) throw new RangeError();
   }
-  if (cleaned !== value) deferNow("--select --ref URL sanitization needs Python");
-  return true;
+  return stripUrlCredentials(value);
+}
+
+function validateRefs(words: readonly string[]): string[] | undefined {
+  const safe = [...words];
+  for (let at = 0; at < words.length; at += 1) {
+    const word = safe[at] ?? "";
+    if (word === "--") break;
+    if (!word.startsWith("--r")) continue;
+    const cut = word.indexOf("=");
+    const flag = cut < 0 ? word : word.slice(0, cut);
+    if (flag !== "--ref") {
+      if (OPTIONS.includes(flag)) continue;
+      if (!"--ref".startsWith(flag) && !flag.startsWith("--ref")) continue;
+    }
+    const value = cut < 0 ? safe[at + 1] : word.slice(cut + 1);
+    if (value === undefined || (cut < 0 && value.startsWith("-"))) continue;
+    try {
+      const cleaned = sanitizeRef(value);
+      if (cut < 0) safe[at + 1] = cleaned;
+      else safe[at] = flag + "=" + cleaned;
+    } catch {
+      return undefined;
+    }
+  }
+  return safe;
+}
+
+function checkPath(name: string, value: string): void {
+  if (PATHS.includes(name) && pyStrip(value) === "") {
+    finish(
+      handled(1, [
+        `error: ${name} requires a non-empty path`,
+        "action: rerun failure with --select set to the arguments of the original select call",
+      ]),
+    );
+  }
 }
 
 function validValue(name: string, value: string): boolean {
-  if (name === "--ref" && value.includes("://")) return validRefUrl(value);
-  if (PATHS.includes(name) && pyStrip(value) === "") deferNow("blank --select path needs Python");
+  checkPath(name, value);
   const choices = CHOICES.get(name);
   if (choices !== undefined) return choices.includes(value);
   if (name !== "--coordination") return true;
@@ -129,27 +166,45 @@ function lastPathIndex(words: readonly string[], at: number): number {
   let end = at + 1;
   let path = words[end];
   while (canTakeValue(path)) {
-    validValue("--paths", path);
+    checkPath("--paths", path);
     end += 1;
     path = words[end];
   }
   return end - 1;
 }
 
-function validSwitch(name: string, word: string, attached: boolean): boolean {
+function validSwitch(
+  name: string,
+  word: string,
+  attached: boolean,
+  env: FailureEnv["env"],
+): boolean {
   // Argparse treats a short help cluster (like -hx) as help, even if its tail contains '='.
   if (attached && (!word.startsWith("-h") || word.startsWith("-h="))) return false;
-  if (name === "--help") deferNow("--select help needs Python");
+  if (name === "--help") {
+    const text = helpText("select", ["--help"], env);
+    if (text === undefined) deferNow("--select help output needs Python for this environment");
+    finish({
+      status: "handled",
+      exitCode: 1,
+      stdout:
+        text +
+        `error: ${INVALID_SELECT}\naction: rerun failure with --select set to the arguments of the original select call\n`,
+      stderr: "",
+    });
+  }
   return true;
 }
 
-function validSelection(words: readonly string[]): boolean {
+function validSelection(words: readonly string[], env: FailureEnv["env"]): boolean {
   let available = false;
   let extras = false;
   for (let at = 0; at < words.length; at += 1) {
     const word = words[at] ?? "";
     const cut = word.indexOf("=");
-    const name = optionName(cut < 0 ? word : word.slice(0, cut));
+    const flag = cut < 0 ? word : word.slice(0, cut);
+    const name = optionName(flag);
+    if (name === undefined) return false;
     if (name === "") {
       // Argparse validates later options before reporting unrecognized arguments.
       if (word === "--") return false;
@@ -157,7 +212,7 @@ function validSelection(words: readonly string[]): boolean {
       continue;
     }
     if (SWITCHES.includes(name)) {
-      if (!validSwitch(name, word, cut >= 0)) return false;
+      if (!validSwitch(name, word, cut >= 0, env)) return false;
       continue;
     }
     const next = words[at + 1];
@@ -171,11 +226,13 @@ function validSelection(words: readonly string[]): boolean {
 }
 
 /** Returns the preserved arguments or the error Python prints before taking the refusal lock. */
-export function originalSelect(raw: string): string[] | string {
+export function originalSelect(raw: string, env: FailureEnv["env"]): string[] | string {
   const words = shellWords(raw);
   if (typeof words === "string") return "--select: " + words;
   const head = words.findIndex((word) => word.startsWith("-"));
   const select = words.indexOf("select");
   const args = select >= 0 && (head < 0 || select < head) ? words.slice(select + 1) : words;
-  return validSelection(args) ? args : INVALID_SELECT;
+  // Argparse sanitizes its own copy. The retry prints the original arguments.
+  const safe = validateRefs(args);
+  return safe !== undefined && validSelection(safe, env) ? args : INVALID_SELECT;
 }

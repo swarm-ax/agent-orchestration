@@ -569,9 +569,9 @@ function assertDefers(t: TestContext, argv: string[], opts?: BoxOpts, ledger?: s
   assert.equal(res.status, "defer", res.status === "handled" ? res.stdout : "");
 }
 
-await test("a Known failures regex the engine cannot compile, or a wall time in a DST gap, defers", (t) => {
+await test("a Known failures atomic group or a wall time in a DST gap defers", (t) => {
   assertDefers(t, resetArgv("foo", NOW), {
-    policy: "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?x)f o o/ => rerun\n",
+    policy: "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?>foo)/ => rerun\n",
   });
   for (const when of [
     "2026-03-08 02:30 (America/New_York)",
