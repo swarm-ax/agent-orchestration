@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { runDispatchCheck } from "./entry.ts";
+import { requireNoPause } from "./pause-check.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const oracle = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -71,13 +72,15 @@ const cases: {
     record: "ref owner/repo#618",
   },
   {
-    name: "bare matching row",
+    name: "bare ref matches a row with no scoped pause",
+    handled: true,
     ref: "#618",
     record: "ref #1209",
     extra: "| 618 | Other | pending | #618 | |",
   },
   {
-    name: "bare noncanonical pause key",
+    name: "unrelated bare ref beside a URL pause key",
+    handled: true,
     ref: "#618",
     record: "ref https://github.com/o/r/pull/1209",
   },
@@ -218,3 +221,91 @@ for (const spec of cases) {
     }
   });
 }
+
+await test("ref-only pause matches Python work_hold for repository-scoped refs and row aliases", (t) => {
+  const home = mkdtempSync("/tmp/host-pause-ref-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const plans = join(home, "plans");
+  const assets = join(home, "assets.yaml");
+  mkdirSync(plans);
+  writeFileSync(
+    join(plans, "queue.md"),
+    [
+      "## Current state",
+      '<!-- orch:paused {"ref #203":"wait","ref #211":"wait","item B":"wait"} -->',
+      "- Repo: acme/pears",
+      "| ID | Work | Status | PR / issue | Notes | Needs owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| A | Water | pending | #203 | related to #7 | no |",
+      "| B | Prune | pending | [PR](https://github.com/acme/pears/pull/9) | | no |",
+      "| C | Harvest | pending | #18, #211 | | no |",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(plans, "review.md"),
+    [
+      "## Current state",
+      'Use `<!-- orch:paused {"plan":"example"} -->` to record a pause.',
+      "```md",
+      '<!-- orch:paused {"plan":"example"} -->',
+      "```",
+    ].join("\r"),
+  );
+  const refs = [
+    ["github.com/acme/pears#7", false],
+    ["https://github.com/acme/pears/pull/7", false],
+    ["github.com/acme/plums#203", false],
+    ["https://github.com/acme/plums/pull/203", false],
+    ["github.com/acme/pears#203", true],
+    ["https://github.com/acme/pears/pull/203", true],
+    ["#203", true],
+    ["github.com/acme/pears#9", true],
+    ["github.com/acme/pears#18", true],
+    ["queue", false],
+    ["review", false],
+  ] as const;
+  const env = {
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    HOME: home,
+    PYTHONPATH: join(root, "skills/agent-orchestration/scripts"),
+    PYTHONDONTWRITEBYTECODE: "1",
+    _AO_HANDED_OFF: "1",
+  };
+  const python = spawnSync(
+    "python3",
+    [
+      "-c",
+      [
+        "import argparse, json, sys, orch, orch_pause",
+        "a = argparse.Namespace(plans_dir=sys.argv[1])",
+        "print(json.dumps([bool(orch_pause.work_hold(orch, a, sys.argv[2], ref=ref))",
+        "                  for ref in json.loads(sys.argv[3])]))",
+      ].join("\n"),
+      plans,
+      assets,
+      JSON.stringify(refs.map(([ref]) => ref)),
+    ],
+    { cwd: home, env, encoding: "utf8", timeout: 60_000 },
+  );
+  assert.equal(python.status, 0, python.stderr);
+  assert.deepEqual(
+    JSON.parse(python.stdout),
+    refs.map(([, held]) => held),
+  );
+  for (const [ref, held] of refs) {
+    const check = () =>
+      requireNoPause(plans, ref, undefined, undefined, undefined, undefined, true);
+    const actual = runDispatchCheck(["--ref", ref, "--selection", "sel-1"], {
+      cwd: home,
+      repoRoot: home,
+      assetsPath: assets,
+    });
+    if (held) {
+      assert.throws(check, { message: "a plan may pause this ref" }, ref);
+      assert.deepEqual(actual, { status: "defer", reason: "a plan may pause this ref" }, ref);
+    } else {
+      assert.doesNotThrow(check, ref);
+      assert.equal(actual.status, "handled", ref);
+    }
+  }
+});
