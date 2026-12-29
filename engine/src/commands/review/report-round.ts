@@ -14,7 +14,14 @@ import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { reportRecordedCap } from "./report-cap.ts";
 import type { CapBundle, CapSnapshot } from "./report-cap.ts";
-import { ACTION, capAction, followupDisposition, projectedTotals } from "./report-lines.ts";
+import {
+  ACTION,
+  capAction,
+  capCommand,
+  followupDisposition,
+  projectedTotals,
+} from "./report-lines.ts";
+export { capCommand };
 import type { Print } from "./report-lines.ts";
 import * as text from "./report-lines.ts";
 import { direct, held } from "./report-text.ts";
@@ -135,7 +142,8 @@ export function reportReviewRound(input: RoundReport, port: RoundPort): number {
   port.observe(outcome === "clean");
   const escalation = (action: string) =>
     outcome !== "clean" && (outcome === "redesign" || total >= threshold)
-      ? action + text.escalateStep(commandRef(a, ref), input.rung, total, threshold)
+      ? action +
+        text.escalateStep(commandRef(a, ref), input.rung, total, threshold, [a.repo_dir, a.repo])
       : action;
   const withCiFixes = (action: string) =>
     (outcome === "redesign" ? [action, ...ci.fixes] : [...ci.fixes, action]).join("; ");

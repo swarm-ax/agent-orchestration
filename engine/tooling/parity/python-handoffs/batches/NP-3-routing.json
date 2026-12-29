@@ -1,0 +1,5 @@
+{
+  "batch": "NP-3",
+  "owner": "waves",
+  "paths": ["commands-routing/", "reviewer-selection/", "outcomes/"]
+}

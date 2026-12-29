@@ -312,3 +312,37 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
                             self.run_aggregate(event, "", "", bad, run_suite="false", run_references=run_references).returncode,
                             0,
                         )
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "requires bash and git from the workflow runner")
+    def test_knip_fragment_only_change_runs_the_suite(self):
+        step = self.jobs["ts-selection"].split("- name: Check whether the candidate changes suite paths\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+        with tempfile.TemporaryDirectory() as scratch:
+            repo, output = Path(scratch, "repo"), Path(scratch, "github-output")
+            repo.mkdir()
+            env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True,
+                                      text=True, timeout=10).stdout.strip()
+
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            for changed, expected in (("docs/note.md", "false"), ("engine/knip.d/sample.json", "true")):
+                with self.subTest(changed=changed):
+                    base = git("rev-parse", "HEAD")
+                    path = repo / changed
+                    path.parent.mkdir(parents=True)
+                    path.write_text("{}\n")
+                    git("add", "-A")
+                    git("commit", "-qm", changed)
+                    output.unlink(missing_ok=True)
+                    checked = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=repo, capture_output=True, text=True, timeout=10,
+                        env={**env, "PRIOR": "", "CANDIDATE_BASE": base, "GITHUB_OUTPUT": str(output),
+                             "GITHUB_EVENT_NAME": "pull_request"},
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+                    self.assertIn(f"run_suite={expected}\n", output.read_text())

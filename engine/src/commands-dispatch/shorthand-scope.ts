@@ -6,7 +6,13 @@ import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { type DispatchLedgerView, type ReadJournal, watchDispatchGit } from "./dispatch-ledger.ts";
+import {
+  type DispatchLedgerView,
+  type ReadJournal,
+  transfersSet,
+  watchDispatchGit,
+  withoutPython,
+} from "./dispatch-ledger.ts";
 import { foreignShorthand, sameCheckoutPath } from "./shorthand-locality.ts";
 import {
   CONTROLS,
@@ -166,7 +172,10 @@ function scanScopeLedger(
   const matches = refMatcher(ref);
   const implementations: Record<string, unknown>[] = [];
   for (const { row: entry } of view.entries) {
-    if (entry.event === "identity-correction") defer("identity corrections need Python");
+    if (entry.event === "identity-correction") {
+      if (!withoutPython()) defer("identity corrections need Python");
+      continue;
+    }
     // No Python reader decides by a well-formed mark, so the row passes the checks any row does.
     if (entry.ref_shadow !== undefined && !wellFormedShadow(entry.ref_shadow))
       defer("ledger shadow needs Python");
@@ -233,7 +242,7 @@ function checkShorthandScope(
   requirePlainShorthand(row, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
-  if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))

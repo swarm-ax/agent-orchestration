@@ -166,8 +166,10 @@ function decided(row: Row, seen: CapHistory, options: Row, hooks: CapHooks): Cap
       if (held !== undefined) return invalid(held);
     } else if (truthy(decision.cap_v1)) return invalid(CORRECTION_DISABLED);
   }
+  const closeRound = seen.rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  if (closeRound !== undefined) final = closeRound;
   let next = row;
-  if (final.cap_decision === "land") {
+  if (decision.decision !== "close-and-redesign" && final.cap_decision === "land") {
     const rebased = hooks.checkCapRebase(next, final, seen.rounds);
     if (typeof rebased === "string") return invalid(rebased);
     next = { ...next, ...rebased };

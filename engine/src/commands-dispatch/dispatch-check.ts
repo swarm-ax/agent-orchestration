@@ -8,13 +8,14 @@ import {
   plainExpected,
   pristine,
 } from "./expected-refusal.ts";
-import { exclusiveObservation, normalizeObserved, requireFirstObservedBind } from "./observed.ts";
+import { exclusiveObservation, normalizeObserved, requireBinding } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
   prepareReceiptInput,
   readReceipt,
   receiptAssets,
+  rereadOnce,
   withArchiveMemo,
 } from "./receipt-lookup.ts";
 import {
@@ -37,7 +38,7 @@ import {
   rangeRetry,
   unprovenForeignPull,
 } from "./verdict-final.ts";
-import { runVerdict, type LoadedAttempt } from "./verdict.ts";
+import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
   "--worker-run",
@@ -141,9 +142,12 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
-    if (inferred) requireFirstObservedBind(found);
+    requireBinding(found, file, inferred);
     const unranged = rangeRetry(attemptArgs, found);
-    if (unranged !== undefined) return unranged;
+    if (unranged !== undefined) {
+      if (inferred && found.selectCount !== 0) deferNow("observed binding needs Python");
+      return unranged;
+    }
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
@@ -160,7 +164,7 @@ function selectionRefusal(
     }
     return { args: attemptArgs, accepted: found, file };
   };
-  const first = loadAttempt();
+  const first = rereadOnce(loadAttempt);
   if ("status" in first) return first;
   return runVerdict(first, checkout, loadAttempt, hooks);
 }
@@ -192,6 +196,16 @@ export function runDispatchCheck(
     );
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
+    if (
+      args.flags.has("--observed") &&
+      args.flags.has("--expected") &&
+      !args.flags.has("--worker-run")
+    ) {
+      checkContextChoices(args);
+      earlyArgDefers(args, flagValue(args, "--ref") ?? "");
+      exclusiveObservation(args);
+      return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
+    }
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
     const plain = [...args.flags.keys()].every(

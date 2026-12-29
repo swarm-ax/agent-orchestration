@@ -27,9 +27,19 @@ type Groups = Map<string | null, Map<string, Observation[]>>;
 export function claimKey(alert: Observation): string {
   const recipient = filled(alert.owning_thread) ? alert.owning_thread : [alert.plan];
   if (alert.classification === "not open") return pyDumps(["not open", alert.plan, alert.item]);
+  if (alert.classification === "waiting-external")
+    return pyDumps([null, "waiting-external", alert.thread, alert.last_activity_at ?? null]);
   return pyDumps(
     filled(alert.thread) ? [recipient, alert.thread] : [recipient, alert.plan, alert.item],
   );
+}
+
+const isExternalWaitKey = (key: string): boolean => key.startsWith('[null, "waiting-external",');
+
+function externalWaitThread(key: string): string | undefined {
+  if (!isExternalWaitKey(key)) return undefined;
+  const parsed = JSON.parse(key) as unknown;
+  return Array.isArray(parsed) && typeof parsed[2] === "string" ? parsed[2] : undefined;
 }
 
 /** `_conversation_groups`: unclaimed alerts by owner, then by claim key. */
@@ -42,7 +52,8 @@ function groupAlerts(
   for (const alert of alerts) {
     const owner = alert.owning_thread;
     const key = claimKey(alert);
-    if (own(claimed, key) === day) continue;
+    const seen = own(claimed, key);
+    if (isExternalWaitKey(key) ? seen !== undefined : seen === day) continue;
     const records = groups.get(owner) ?? new Map<string, Observation[]>();
     groups.set(owner, records);
     append(records, key, [alert]);
@@ -64,11 +75,19 @@ function claim(input: EvaluatorInput, alerts: readonly Observation[]) {
     const chosen = [...records].slice(0, limit);
     remaining ||= records.size > chosen.length;
     for (const [key, assignments] of chosen) {
+      const thread = externalWaitThread(key);
+      if (thread !== undefined) {
+        for (const prev of Object.keys(claimed)) {
+          if (prev !== key && externalWaitThread(prev) === thread) delete claimed[prev];
+        }
+      }
       claimed[key] = input.day;
       selected.push({ owner, key, assignments });
     }
   }
-  const days = Object.fromEntries(Object.entries(claimed).filter(([, day]) => day >= input.day));
+  const days = Object.fromEntries(
+    Object.entries(claimed).filter(([key, day]) => isExternalWaitKey(key) || day >= input.day),
+  );
   return { selected, days, remaining };
 }
 
@@ -103,6 +122,11 @@ export function reconcileAction(alert: Observation): string {
   return `reconcile ${shown(alert.plan, 60)}/${alert.item} with its next milestone; no child result to collect`;
 }
 
+/** Advisory action when a lane waits only on external events with independent work available. */
+export function waitingExternalAction(alert: Observation): string {
+  return `check ready work in ${shown(alert.plan, 60)}/${alert.item}; thread ${shown(alert.thread ?? "", 40)} waits only on external events`;
+}
+
 export function blockDecisions(
   selected: readonly SelectedBlock[],
   mine: string | null | undefined,
@@ -111,10 +135,15 @@ export function blockDecisions(
   const selfAssigned = selected.flatMap((block) =>
     block.assignments.filter((alert) => alert.classification === "self-assigned"),
   );
-  if (selected.some((block) => block.assignments[0]?.classification !== "self-assigned")) {
+  const waitingExternal = selected.flatMap((block) =>
+    block.assignments.filter((alert) => alert.classification === "waiting-external"),
+  );
+  const advisoryOnly = new Set(["self-assigned", "waiting-external"]);
+  if (selected.some((block) => !advisoryOnly.has(block.assignments[0]?.classification ?? ""))) {
     decisions.push(filled(mine) ? "follow the listed recovery steps" : "route the listed blocks");
   }
   decisions.push(...selfAssigned.map(reconcileAction));
+  decisions.push(...waitingExternal.map(waitingExternalAction));
   return decisions;
 }
 

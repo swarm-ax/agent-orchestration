@@ -16,8 +16,17 @@ export type Spec = {
   verbs?: readonly string[];
   /** Flags that may be given again, the last one winning as argparse's default store does. */
   lastWins?: readonly string[];
+  /** Flags that append each value (`action="append"`), preserving order. */
+  repeat?: readonly string[];
+  /** Mutually exclusive flag groups; a clash reports argparse's error in encounter order. */
+  exclusive?: readonly (readonly string[])[];
 };
-export type Parsed = { verb: string | undefined; flags: Map<string, string>; on: Set<string> };
+export type Parsed = {
+  verb: string | undefined;
+  flags: Map<string, string>;
+  on: Set<string>;
+  repeated: Map<string, string[]>;
+};
 
 function usageError(spec: Spec, message: string): never {
   return finish(2, [], usageText(spec.command, "", message));
@@ -55,13 +64,29 @@ function settle(spec: Spec, verb: string | undefined, flags: Map<string, string>
 }
 
 function rejectRepeat(spec: Spec, name: string, seen: boolean): void {
-  if (seen && !(spec.lastWins?.includes(name) ?? false)) deferNow("repeated flag");
+  if (seen && !(spec.lastWins?.includes(name) ?? false) && !(spec.repeat?.includes(name) ?? false))
+    deferNow("repeated flag");
+}
+
+function checkExclusive(
+  spec: Spec,
+  name: string,
+  flags: ReadonlyMap<string, string>,
+  on: ReadonlySet<string>,
+): void {
+  for (const group of spec.exclusive ?? []) {
+    if (!group.includes(name)) continue;
+    const other = group.find((flag) => flag !== name && (flags.has(flag) || on.has(flag)));
+    if (other !== undefined)
+      usageError(spec, `argument ${name}: not allowed with argument ${other}`);
+  }
 }
 
 export function parseArgs(spec: Spec, argv: readonly string[]): Parsed {
   if (argv.some((token) => !plain.test(token))) deferNow("non-ASCII argument");
   const flags = new Map<string, string>();
   const on = new Set<string>();
+  const repeated = new Map<string, string[]>();
   const verbs: string[] = [];
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";
@@ -74,6 +99,7 @@ export function parseArgs(spec: Spec, argv: readonly string[]): Parsed {
     const name = cut < 0 ? token : token.slice(0, cut);
     rejectRepeat(spec, name, flags.has(name) || on.has(name));
     if (spec.switches.includes(name) && cut < 0) {
+      checkExclusive(spec, name, flags, on);
       on.add(name);
       continue;
     }
@@ -82,11 +108,17 @@ export function parseArgs(spec: Spec, argv: readonly string[]): Parsed {
     if (value === undefined || value.startsWith("-") || (cut >= 0 && value === ""))
       deferNow("flag value needs argparse");
     checkValue(spec, name, value);
+    checkExclusive(spec, name, flags, on);
     flags.set(name, value);
+    if (spec.repeat?.includes(name) === true) {
+      const list = repeated.get(name) ?? [];
+      list.push(value);
+      repeated.set(name, list);
+    }
   }
   const verb = verbs[0];
   settle(spec, verb, flags);
-  return { verb, flags, on };
+  return { verb, flags, on, repeated };
 }
 
 // Shared characters bound difflib's matching-block ratio from above. A possible hint or an

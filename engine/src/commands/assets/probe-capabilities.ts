@@ -8,7 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, openSegment, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { capabilityAssets, lockMissingAccounts } from "./probe-accounts.ts";
+import { capabilityAssets, hasFastTierDefault, lockMissingAccounts } from "./probe-accounts.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;
@@ -88,10 +88,11 @@ function checkFastTierConfig(
   cwd: string,
   home: string | undefined,
   env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+  assets: string,
 ): void {
-  for (const [override, defaultDir, file] of [
-    [env.CODEX_HOME, ".codex", "config.toml"],
-    [env.CLAUDE_CONFIG_DIR, ".claude", "settings.json"],
+  for (const [override, defaultDir, file, backend] of [
+    [env.CODEX_HOME, ".codex", "config.toml", "codex"],
+    [env.CLAUDE_CONFIG_DIR, ".claude", "settings.json", "claude"],
   ] as const) {
     const configured = nonempty(override);
     if (configured === undefined && home === undefined) deferNow("fast-tier config needs HOME");
@@ -105,7 +106,8 @@ function checkFastTierConfig(
     } catch {
       deferNow("fast-tier config access needs Python");
     }
-    if (present) deferNow("fast-tier config needs Python");
+    if (present && hasFastTierDefault(path, backend, assets))
+      deferNow("fast-tier config needs Python");
   }
 }
 
@@ -215,8 +217,8 @@ export function runProbeCapabilities(
     const home = nonempty(options?.home ?? env.HOME);
     const givenAssets = flags.get("--assets") ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
     if (givenAssets === undefined && home === undefined) deferNow("default assets need HOME");
-    checkFastTierConfig(cwd, home, env);
     const assets = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
+    checkFastTierConfig(cwd, home, env, assets);
     const beside = dirname(resolve(assets));
     const notices = checkAssets(assets, env, home);
     const givenLedger = flags.get("--ledger");

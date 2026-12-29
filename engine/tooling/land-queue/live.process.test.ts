@@ -214,8 +214,10 @@ void test("the next turn completes a batch that landed before a crash", async (t
   f.store({ requeueCounts });
   f.before.set("retarget 2", () => {
     f.before.clear();
+    let reads = 0;
+    // The first read is the check before the push; the crash comes after the push.
     f.before.set("openPulls", () => {
-      throw new Error("crash");
+      if (++reads > 1) throw new Error("crash");
     });
   });
   await assert.rejects(f.finalize(10), /crash/u);

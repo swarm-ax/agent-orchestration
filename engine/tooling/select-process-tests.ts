@@ -45,12 +45,16 @@ const TEST_CLI_ENTRY_FILE = "tooling/test-cli-entry.ts";
 const UNBUNDLED_SMOKE_TEST = "tooling/tests/unbundled-cli-smoke.process.test.ts";
 const BUILD_ENTRIES = ["tooling/native-build.ts", "tooling/build-node-bundle.ts"];
 const BUILD_LIST_TEST = "tooling/engine-source-hash-selection.process.test.ts";
+const SELECTOR_TEST = "tooling/select-process-tests.process.test.ts";
+
+const KNIP_FRAGMENT_PREFIX = "engine/knip.d/";
+const KNIP_LOADER = "tooling/knip-config.ts";
 
 const IGNORED_FILES = new Set(
   (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
-    "engine/README.md engine/.oxfmtrc.json engine/knip.json " +
-    ".github/pull_request_template.md .github/CODEOWNERS"
+    "engine/README.md engine/.oxfmtrc.json engine/knip.json engine/knip.config.ts " +
+    ".github/pull_request_template.md .github/CODEOWNERS engine/knip.d/README.md"
   ).split(" "),
 );
 
@@ -244,11 +248,13 @@ function resolveChangedPaths(
   }
 }
 
-function isWeightFragmentPath(repoPath: string): boolean {
+function isJsonFragmentPath(repoPath: string, prefix: string): boolean {
   const path = normalizeRepoPath(repoPath);
-  if (!path.startsWith(WEIGHTS_FRAGMENT_PREFIX)) return false;
-  const name = path.slice(WEIGHTS_FRAGMENT_PREFIX.length);
-  return name !== ".json" && name.endsWith(".json") && !name.includes("/") && !name.includes("..");
+  if (!path.startsWith(prefix)) return false;
+  const name = path.slice(prefix.length);
+  return (
+    !name.startsWith(".") && name.endsWith(".json") && !name.includes("/") && !name.includes("..")
+  );
 }
 
 function isErrnoCode(error: unknown, code: string): boolean {
@@ -300,6 +306,7 @@ function readFragmentTests(
   candidateSet: ReadonlySet<string>,
 ): { ok: true; files: string[] } | { ok: false; reason: string } {
   const selected = new Set<string>();
+  if (fragmentPaths.length > 0 && candidateSet.has(SELECTOR_TEST)) selected.add(SELECTOR_TEST);
   for (const repoPath of fragmentPaths) {
     const read = readFragmentText(repoPath, engineRoot, customReader);
     if (!read.ok) return read;
@@ -326,16 +333,21 @@ function readFragmentTests(
 function classifyChangedPaths(
   rawChanged: readonly string[],
 ):
-  | { ok: true; engineChanged: string[]; weightFragments: string[] }
+  | { ok: true; engineChanged: string[]; weightFragments: string[]; loaderInputs: string[] }
   | { ok: false; reason: string } {
   const engineChanged: string[] = [];
   const weightFragments: string[] = [];
+  const loaderInputs = new Set<string>();
   for (const entry of rawChanged) {
     const path = normalizeRepoPath(entry);
     if (path === "") continue;
     if (isGlobalInput(path)) return { ok: false, reason: `global input: ${path}` };
-    if (isWeightFragmentPath(path)) {
+    if (isJsonFragmentPath(path, WEIGHTS_FRAGMENT_PREFIX)) {
       weightFragments.push(path);
+      continue;
+    }
+    if (isJsonFragmentPath(path, KNIP_FRAGMENT_PREFIX)) {
+      loaderInputs.add(KNIP_LOADER);
       continue;
     }
     if (isNonScriptToolingPath(path))
@@ -347,7 +359,7 @@ function classifyChangedPaths(
     }
     return { ok: false, reason: `unknown path: ${path}` };
   }
-  return { ok: true, engineChanged, weightFragments };
+  return { ok: true, engineChanged, weightFragments, loaderInputs: [...loaderInputs] };
 }
 
 function reverseClosure(
@@ -371,11 +383,12 @@ function reverseClosure(
 
 function collectSelectedTests(
   engineChanged: readonly string[],
+  loaderInputs: readonly string[],
   candidates: readonly string[],
   reverse: ReadonlyMap<string, ReadonlySet<string>>,
 ): string[] | undefined {
   const candidateSet = new Set(candidates);
-  const visited = reverseClosure(engineChanged, reverse);
+  const visited = reverseClosure([...engineChanged, ...loaderInputs], reverse);
   const selected = new Set<string>();
   for (const node of visited) {
     if (candidateSet.has(node)) selected.add(node);
@@ -456,7 +469,8 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   if (!diff.ok) return failClosed(diff.reason);
   const classified = classifyChangedPaths(diff.paths);
   if (!classified.ok) return failClosed(classified.reason);
-  if (classified.engineChanged.length === 0 && classified.weightFragments.length === 0) {
+  const hasCodeInputs = classified.engineChanged.length > 0 || classified.loaderInputs.length > 0;
+  if (!hasCodeInputs && classified.weightFragments.length === 0) {
     return buildResult([], false, "no engine paths changed", weights);
   }
   const fragmentSelection = readFragmentTests(
@@ -466,7 +480,7 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
     candidateSet,
   );
   if (!fragmentSelection.ok) return failClosed(fragmentSelection.reason);
-  if (classified.engineChanged.length === 0) {
+  if (!hasCodeInputs) {
     const files = fragmentSelection.files;
     const full = candidates.length > 0 && files.length === candidates.length;
     return buildResult(
@@ -485,7 +499,12 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   } catch (error) {
     return failClosed(`import graph failed: ${String(error)}`);
   }
-  const codeFiles = collectSelectedTests(classified.engineChanged, candidates, reverse);
+  const codeFiles = collectSelectedTests(
+    classified.engineChanged,
+    classified.loaderInputs,
+    candidates,
+    reverse,
+  );
   if (codeFiles === undefined) return failClosed(`input of ${TEST_RUNNER}`);
   const files = [...new Set([...codeFiles, ...fragmentSelection.files])].sort(cmp);
   const full = candidates.length > 0 && files.length === candidates.length;

@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { runCli } from "./cli.ts";
 import { createGitHub } from "./github.ts";
+import { DEFAULT_REQUIRED_PR_CHECKS } from "./pr-checks.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -55,6 +56,7 @@ function forge(setup: Setup = {}) {
     const cut = (rows: unknown[]) => rows.slice((page - 1) * size, page * size);
     const [, kind, id, leaf] = /^\/repos\/o\/r\/(\w+)(?:\/(\d+))?(?:\/(\w+))?/u.exec(path) ?? [];
     if (kind === "actions") return { workflow_runs: [{ status: "queued" }] };
+    if (kind === "commits") return PASSING;
     if (leaf === "comments") return comments[Number(id)] ?? [];
     if (leaf === "events") return cut(events[Number(id)] ?? []);
     if (id !== undefined) return pulls.find((item) => item["number"] === Number(id));
@@ -104,11 +106,25 @@ function forge(setup: Setup = {}) {
 }
 
 const enqueue = ["enqueue", "5", "--head", HEAD];
+const PASSING = {
+  total_count: DEFAULT_REQUIRED_PR_CHECKS.length,
+  check_runs: DEFAULT_REQUIRED_PR_CHECKS.map((name, index) => ({
+    id: index + 1,
+    name,
+    status: "completed",
+    conclusion: "success",
+    completed_at: null,
+    html_url: null,
+  })),
+};
 
 void test("enqueue lands a clean pull while GraphQL is exhausted", async () => {
   const f = forge();
   assert.equal(await f.run(...enqueue), 0);
-  assert.deepEqual(f.lines, [`enqueued: #5 head=${HEAD} label=land`]);
+  assert.deepEqual(f.lines, [
+    `enqueued: #5 head=${HEAD} label=land`,
+    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+  ]);
   assert.deepEqual(f.reads.slice(0, 2), ["GET pulls/5", "GET pulls/5/comments?per_page=1"]);
   assert.deepEqual(f.writes, ["PATCH pulls/5", "POST issues/5/labels"]);
   assert.equal(f.graphql(), 0);

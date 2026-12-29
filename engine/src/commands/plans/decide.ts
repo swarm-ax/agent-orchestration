@@ -1,29 +1,29 @@
 import { basename } from "node:path";
 
 import { runDecide } from "../../commands-plans/entry.ts";
-import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { parseArgsWith, type Args, type ArgsSpec, type Rules } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { decisionGate, plansHaveDecisions } from "./decide-gate.ts";
+import { locateDecidePlan } from "./decide-path.ts";
 import { quoted } from "./hold.ts";
 import * as meta from "./item-meta.ts";
-import {
-  editPlan,
-  locateNamed,
-  plainName,
-  type Edit,
-  type Plan,
-  type PlansEnv,
-} from "./plan-file.ts";
-import { itemHost, type Host } from "./read-host.ts";
+import { editPlan, plainName, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import { isClosed, itemsLayout, OWNER, render, stateKind, Unsupported } from "./table.ts";
 
-const SPEC: Spec = {
+const SPEC: ArgsSpec = {
   command: "decide",
-  valued: { "--source": null, "--now": null },
-  switches: [],
+  valued: { "--source": null, "--now": null, "--plans-dir": null },
+  switches: ["--full", "--reject"],
   required: [],
-  lastWins: ["--source", "--now"],
+  lastWins: ["--source", "--now", "--plans-dir", "--full", "--reject"],
+  positionals: ["plan", "item", "decision"],
 };
+
+const decideRules = (rules: Rules): Rules => ({
+  token: rules.token,
+  value: (value, name) =>
+    name === "--plans-dir" ? value.trim() !== "" && plainName(value) : rules.value(value, name),
+});
 
 function routeLines(
   file: string,
@@ -31,9 +31,10 @@ function routeLines(
   text: string,
   source: string | undefined,
   owner: string,
+  full: boolean,
 ): string[] {
   const message = `message: Owner decision for ${file}/${item}${source === undefined ? "" : ` (received in ${source})`}: ${text}`;
-  const fit = message.length <= meta.PLAN_LINE_MAX;
+  const fit = full || message.length <= meta.PLAN_LINE_MAX;
   const detail = fit
     ? "send the message above to"
     : "rerun with --full to get the message, then send it to";
@@ -43,12 +44,13 @@ function routeLines(
 }
 
 function deciding(
-  host: Host,
+  host: meta.Host,
   item: string,
   text: string,
   source: string | undefined,
   stamp: string,
   micro: string,
+  full: boolean,
   gate: ReturnType<typeof decisionGate>,
 ) {
   return (plan: Plan): Edit => {
@@ -92,7 +94,7 @@ function deciding(
       });
     }
     return {
-      result: handled(0, routeLines(file, item, text, source, owner)),
+      result: handled(0, routeLines(file, item, text, source, owner, full)),
       lines,
       commit: gate?.(plan, owner),
     };
@@ -117,7 +119,7 @@ function isValidRejectedDecisions(raw: string): boolean {
   return Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string");
 }
 
-function rejecting(env: PlansEnv, host: Host, item: string) {
+function rejecting(env: PlansEnv, host: meta.Host, item: string, plansDir: string | undefined) {
   return (plan: Plan): Edit => {
     const file = basename(plan.path);
     if (plan.span === undefined) {
@@ -154,7 +156,8 @@ function rejecting(env: PlansEnv, host: Host, item: string) {
       layout === undefined ? "" : meta.cellOf(row, meta.extraColumns(layout), "rejected_decisions");
     if (rejected !== "" && !isValidRejectedDecisions(rejected))
       return { result: handled(1, ["action: repair the item's Rejected decisions cell"]) };
-    if (plansHaveDecisions(env, plan, hasDecisions)) deferNow("decision candidates need Python");
+    if (plansHaveDecisions(env, plan, hasDecisions, plansDir))
+      deferNow("decision candidates need Python");
     return { result: handled(0, ["action: continue with the open owner question"]) };
   };
 }
@@ -167,30 +170,25 @@ function isPathLikePlan(name: string): boolean {
   return isExplicitPathPlan(name) || name.endsWith(".md");
 }
 
-function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
-  const pos: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (token === undefined || token === "--reject") continue;
-    if (token.startsWith("-")) deferNow("flag with decide --reject needs Python");
-    pos.push(token);
-  }
-  if (pos.length > 2) deferNow("extra positional arguments for decide --reject need Python");
-  const [name, item] = pos;
+function runReject(parsed: Args, env: PlansEnv, plansDir: string | undefined): CommandResult {
+  if (parsed.flags.has("--source")) deferNow("flag with decide --reject needs Python");
+  if (parsed.positionals.length > 2)
+    deferNow("extra positional arguments for decide --reject need Python");
+  const [name, item] = parsed.positionals;
   if (name === undefined || item === undefined)
     deferNow("missing plan or item for decide --reject");
   if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
   if (!plainName(name) || isExplicitPathPlan(name))
     deferNow("path-like or non-plain plan argument for decide --reject needs Python");
-  const host = itemHost(env);
-  const path = locateNamed(env, name);
+  const host = meta.itemHost(env);
+  const path = locateDecidePlan(env, name, plansDir);
   if (path === undefined) {
     if (isPathLikePlan(name))
       deferNow("path-like or non-plain plan argument for decide --reject needs Python");
     return handled(1, ["action: plan not found"]);
   }
   try {
-    return editPlan(env, path, rejecting(env, host, item));
+    return editPlan(env, path, rejecting(env, host, item, plansDir));
   } catch (error) {
     if (error instanceof Unsupported) return deferNow("unsupported plan for decide --reject");
     throw error;
@@ -198,30 +196,27 @@ function runReject(argv: readonly string[], env: PlansEnv): CommandResult {
 }
 
 /**
- * `orch.py decide <plan> <id> <decision> [--source THREAD] [--now ISO]` on an existing open plan
- * with an `Owner thread:`, plus `decide --reject <plan> <id>` when no candidate decisions exist.
- * Defers `--reuse`, missing/invalid targets, closed plans, missing owner threads (all of which
- * record gate holds), and malformed `Decisions` cells.
+ * `orch.py decide <plan> <id> <decision> [--source THREAD] [--now ISO] [--full] [--plans-dir DIR]`
+ * on an existing open plan with an `Owner thread:`, plus `decide --reject <plan> <id>` (with
+ * optional `--full`, `--plans-dir`, `--now`) when no candidate decisions exist.
+ * Defers `--reuse`, `--repo`/`--repo-dir`, `--assets`, missing/invalid targets, closed plans,
+ * missing owner threads (all of which record gate holds), and malformed `Decisions` cells.
  */
 export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandResult {
   return guarded(() => {
-    const rules = meta.argumentRules(env);
+    const rules = decideRules(meta.argumentRules(env));
     for (const token of argv) rules.token(token);
-    if (argv.includes("--reject")) return runReject(argv, env);
-    const [name, item, dec, ...rest] = argv;
-    if (
-      name === undefined ||
-      item === undefined ||
-      dec === undefined ||
-      [name, item, dec].some((s) => s.startsWith("-"))
-    )
-      return runDecide(argv, env);
-    const flags = parseFlagsWith(rules, SPEC, rest);
-    const sourceRaw = flags.get("--source");
+    const parsed = parseArgsWith(rules, SPEC, argv);
+    const plansDirRaw = parsed.flags.get("--plans-dir");
+    const plansDir = typeof plansDirRaw === "string" ? plansDirRaw : undefined;
+    if (parsed.flags.has("--reject")) return runReject(parsed, env, plansDir);
+    const [name, item, dec] = parsed.positionals;
+    if (name === undefined || item === undefined || dec === undefined) return runDecide(argv, env);
+    const sourceRaw = parsed.flags.get("--source");
     const source = typeof sourceRaw === "string" ? sourceRaw : undefined;
-    const { stamp, micro, local } = meta.parseNow(flags.get("--now"), env);
-    const host = itemHost(env);
-    const path = locateNamed(env, name);
+    const { stamp, micro, local } = meta.parseNow(parsed.flags.get("--now"), env);
+    const host = meta.itemHost(env);
+    const path = locateDecidePlan(env, name, plansDir);
     if (path === undefined) {
       if (host.gateLedger !== undefined) deferNow("missing plan records a gate hold");
       return runDecide(argv, env);
@@ -237,8 +232,12 @@ export function runPlansDecide(argv: readonly string[], env: PlansEnv): CommandR
         "action: pass a nonempty single-line decision and a valid source thread ID",
       ]);
     try {
-      const gate = decisionGate(env, host, item, flags.has("--now") ? local : undefined);
-      return editPlan(env, path, deciding(host, item, text, source, stamp, micro, gate));
+      const gate = decisionGate(env, host, item, parsed.flags.has("--now") ? local : undefined);
+      return editPlan(
+        env,
+        path,
+        deciding(host, item, text, source, stamp, micro, parsed.flags.has("--full"), gate),
+      );
     } catch (error) {
       if (error instanceof Unsupported) return runDecide(argv, env);
       throw error;

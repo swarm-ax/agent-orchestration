@@ -101,22 +101,26 @@ void test("nodePatchId defers binary and non-UTF-8 diffs to Python", () => {
   );
 });
 
-void test("nodeCapHooks observe key order and compare Defer", () => {
+void test("nodeCapHooks observe key order and VersionObservation compare", () => {
   const hooks = makeHooks(repo.dir, repo.base, repo.textHead);
-  const observed = hooks.patch.observe({ head: repo.textHead }, {});
+  const prior = { base: repo.base, head: repo.textHead, run_id: "r0" };
+  const observed = hooks.patch.observe(
+    { ref: "PR-1", run_id: "r1", base: repo.base, head: repo.textHead },
+    prior,
+  );
   assert.deepEqual(observed, {
     target: ["main", repo.base, "origin"],
-    source: "checkout",
+    source: "manual",
     supplied: repo.base,
   });
   assert.deepEqual(Object.keys(observed), ["target", "source", "supplied"]);
-  const other = hooks.patch.observe({ head: repo.base }, {});
-  assert.deepEqual(other, { source: "checkout", supplied: repo.base });
-  assert.deepEqual(Object.keys(other), ["source", "supplied"]);
   assert.ok(!("missing" in observed));
-  assert.throws(
-    () => hooks.patch.compare({}, observed),
-    (error: unknown) =>
-      error instanceof Defer && error.message === "patch version comparison is not ported",
+  assert.deepEqual(hooks.patch.compare(prior, observed), { kind: "identical" });
+  const other = hooks.patch.observe(
+    { ref: "PR-1", run_id: "r2", base: repo.base, head: repo.base },
+    prior,
   );
+  assert.deepEqual(other, { source: "manual", supplied: repo.base });
+  assert.deepEqual(Object.keys(other), ["source", "supplied"]);
+  assert.deepEqual(hooks.patch.compare(prior, other), { kind: "patch-changed" });
 });

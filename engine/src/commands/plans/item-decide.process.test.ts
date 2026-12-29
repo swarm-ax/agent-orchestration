@@ -33,7 +33,8 @@ const orch =
     : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
 const python = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
 const PATH = `${python}:/bin`;
-const NOW = ["--now", "2026-02-03T04:05:06.123456+02:00"];
+const NOW_VALUE = "2026-02-03T04:05:06.123456+02:00";
+const NOW = ["--now", NOW_VALUE];
 const HEAD9 = "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |";
 const SEP9 = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
 const HEAD10 = `${HEAD9} Decisions |`;
@@ -334,7 +335,7 @@ const cases: Case[] = [
     defers: true,
     files: { "p.md": plan([openRow], { extra: ["Owner thread:", "  - t-1"] }) },
   }),
-  decide("--reject defers", ["p.md", "b", "--reject", ...NOW], { defers: true }),
+  decide("--reject with --now matches Python", ["p.md", "b", "--reject", ...NOW]),
   decide("closed plan defers", ["p.md", "b", "go", ...NOW], {
     defers: true,
     files: { "p.md": plan([askRow], { extra: ["Owner thread: t-1", closedMark] }) },
@@ -386,6 +387,116 @@ const cases: Case[] = [
     ...NOW,
   ]),
   decide("duplicate --now uses the last value", ["p.md", "b", "go", "--now", "garbage", ...NOW]),
+  // --- new flag parity: --full, --plans-dir, flag ordering, --reject flags ---
+  decide("message over 350 chars printed with --full", [
+    "p.md",
+    "b",
+    "x".repeat(360),
+    "--source",
+    "t-9",
+    "--full",
+    ...NOW,
+  ]),
+  decide("--full before positionals prints long message", [
+    "--full",
+    "p.md",
+    "b",
+    "x".repeat(360),
+    "--source",
+    "t-9",
+    ...NOW,
+  ]),
+  decide("repeated --full prints long message", [
+    "--full",
+    "--full",
+    "p.md",
+    "b",
+    "x".repeat(360),
+    "--source",
+    "t-1",
+    ...NOW,
+  ]),
+  decide("--source before positionals", ["--source", "t-9", "p.md", "b", "go", ...NOW]),
+  decide("--plans-dir resolves bare slug", ["slug", "b", "go", "--plans-dir", "alt", ...NOW], {
+    files: {},
+    setup: (w) => {
+      mkdirSync(join(w, "alt"));
+      writeFileSync(join(w, "alt", "slug.md"), base);
+    },
+  }),
+  decide(
+    "repeated --plans-dir uses last value",
+    ["--plans-dir", "first", "--plans-dir", "second", "slug", "b", "go", ...NOW],
+    {
+      files: {},
+      setup: (w) => {
+        mkdirSync(join(w, "first"));
+        mkdirSync(join(w, "second"));
+        writeFileSync(join(w, "second", "slug.md"), base);
+      },
+    },
+  ),
+  decide(
+    "repeated --plans-dir with blank first value defers",
+    ["--plans-dir", "", "--plans-dir", "alt", "slug", "b", "go", ...NOW],
+    { defers: true, files: {} },
+  ),
+  decide("--plans-dir blank value defers", ["slug", "b", "go", "--plans-dir", "   ", ...NOW], {
+    defers: true,
+    files: {},
+  }),
+  decide("--plans-dir traversal defers", ["slug", "b", "go", "--plans-dir", "../alt", ...NOW], {
+    defers: true,
+    files: {},
+  }),
+  decide("--plans-dir non-ASCII defers", ["slug", "b", "go", "--plans-dir", "pláns", ...NOW], {
+    defers: true,
+    files: {},
+  }),
+  decide(
+    "repeated --source with leading dash first defers",
+    ["p.md", "b", "go", "--source", "-bad", "--source", "t-1", ...NOW],
+    { defers: true },
+  ),
+  decide("--full with value defers", ["p.md", "b", "go", "--full=yes", ...NOW], { defers: true }),
+  decide("interleaved --full between positionals defers", ["p.md", "--full", "b", "go", ...NOW], {
+    defers: true,
+  }),
+  decide("--repo defers", ["p.md", "b", "go", "--repo", ".", ...NOW], { defers: true }),
+  decide("--repo-dir defers", ["p.md", "b", "go", "--repo-dir", ".", ...NOW], { defers: true }),
+  decide("--reuse defers", ["p.md", "b", "go", "--reuse", "k", ...NOW], { defers: true }),
+  decide("--reject with --full matches Python", ["--reject", "--full", "slug", "b"], {
+    files: {},
+    home: { "assets.yaml": "version: 1\n" },
+    setup: (_, h) => {
+      mkdirSync(join(h, "plans"), { recursive: true });
+      writeFileSync(join(h, "plans", "slug.md"), base);
+    },
+  }),
+  decide(
+    "--reject with --plans-dir and --now matches Python",
+    ["--reject", "--plans-dir", "alt", "--now", NOW_VALUE, "slug", "b"],
+    {
+      files: {},
+      setup: (w) => {
+        mkdirSync(join(w, "alt"));
+        writeFileSync(join(w, "alt", "slug.md"), base);
+      },
+    },
+  ),
+  decide(
+    "--reject with --plans-dir scans that dir for Decisions candidates",
+    ["--reject", "--plans-dir", "alt", "slug", "b"],
+    {
+      defers: true,
+      files: {},
+      setup: (w) => {
+        mkdirSync(join(w, "alt"));
+        writeFileSync(join(w, "alt", "slug.md"), base);
+        writeFileSync(join(w, "alt", "other.md"), base10);
+      },
+    },
+  ),
   // F2: nested bullet under single-line Owner thread defers (records decision-owner hold in Python)
   decide("nested bullet under Owner thread defers", ["p.md", "b", "go", ...NOW], {
     defers: true,

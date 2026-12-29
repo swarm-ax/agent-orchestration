@@ -1,0 +1,5 @@
+{
+  "batch": "O3",
+  "owner": "waves",
+  "paths": ["commands/assets/probe-*"]
+}

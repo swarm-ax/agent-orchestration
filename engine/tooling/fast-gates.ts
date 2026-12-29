@@ -9,11 +9,17 @@ const defaultGates = new Map([
   ["typecheck", "pnpm run typecheck"],
   ["knip", "pnpm run knip"],
   ["forge-call-guard", "node tooling/forge-call-guard.ts"],
+  ["python-handoffs", "node tooling/parity/python-handoffs/check.ts"],
   ["clone-guard", "node tooling/clone-guard.ts"],
   ["node-pin-check", "node tooling/parity/node-pin-check.ts"],
   ["resolver-bundle", "node tooling/build-resolver-bundle.ts --check"],
   ["engine:marker", "node tooling/engine-marker.ts --check"],
 ]);
+
+/** A passing gate's output is dropped, except its `warning:` lines. */
+function relayWarnings(output: string, logger: Logger): void {
+  for (const line of output.split("\n")) if (line.startsWith("warning: ")) logger.warn(line);
+}
 
 export async function runGates(
   gates: ReadonlyMap<string, string> = defaultGates,
@@ -56,6 +62,8 @@ export async function runGates(
     if (failed) {
       logger.error(output);
       exitCode = 1;
+    } else {
+      relayWarnings(output, logger);
     }
   }
   return exitCode;

@@ -4,6 +4,7 @@ import { mkdirSync } from "node:fs";
 import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
 import * as land from "../landing/entry.ts";
+import { identifiedReviewRun } from "./final-review.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
@@ -76,13 +77,16 @@ export function projectCapHistory(
     }
   }
   const [rounds, v1] = [[...byRun.values()], caps.some((c) => Object.hasOwn(c, "cap_v1"))];
+  const closeCap = caps.find((c) => c.decision === "close-and-redesign");
   const lv1 = [...caps].reverse().find((c) => Object.hasOwn(c, "cap_v1"));
-  const dec =
-    (v1 ? (caps.find((c) => c.decision === "close-and-redesign") ?? lv1) : caps.at(-1)) ?? {};
-  const fin = rev.truthy(dec.cap_v1)
-    ? {}
-    : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
-      {});
+  const dec = closeCap ?? (v1 ? lv1 : caps.at(-1)) ?? {};
+  const closeRound = rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  const fin =
+    closeRound ??
+    (rev.truthy(dec.cap_v1)
+      ? {}
+      : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
+        {}));
   return { rounds, decision: dec, final: fin, snapshots: caps };
 }
 
@@ -105,12 +109,27 @@ export function evaluateNodeCapReplacement(
   return { projection, dispatch: rep.planReplacementDispatch(projection, c, gated) };
 }
 
+function changedPaths(
+  res: rec.CapRecoveryResult,
+  sameBase: boolean,
+  allowMovedChange: boolean,
+): readonly string[] {
+  const out = res.outsidePaths ?? [];
+  const conf = res.conflictedPaths ?? [];
+  if (!sameBase && (!allowMovedChange || conf.length > 0 || out.length === 0))
+    return h.defer("changed-base post-cap patch hold needs Python");
+  const chg = out.length > 0 ? out : conf;
+  if (chg.some((k) => !plainPath(k))) return h.defer("non-ASCII diff path needs Python");
+  return chg;
+}
+
 export function patchHold(
   c: HoldCtx,
   ref: string,
   fin: rev.Row,
   b: unknown,
   hd: unknown,
+  allowMovedChange = false,
 ): string | undefined {
   const close = capCmd(c.a, ref, c.repo, c.root, "--close-and-redesign");
   if (!h.isStr(b) || !h.isStr(hd)) return `run ${close}`;
@@ -128,13 +147,67 @@ export function patchHold(
   if (res.kind === "b" && c.conf === true) return res.action;
   if (res.kind === "f") return c.conf === true ? res.action : undefined;
   if (res.kind === "e") return `run ${close}`;
-  if (b !== fin.base) return h.defer("changed-base post-cap patch hold needs Python");
-  const out = res.outsidePaths ?? [];
-  const chg = out.length > 0 ? out : (res.conflictedPaths ?? []);
-  if (chg.some((k) => !plainPath(k))) return h.defer("non-ASCII diff path needs Python");
+  const chg = changedPaths(res, b === fin.base, allowMovedChange);
   return chg.length > 0
     ? `the PR patch changed after the cap (${chg.join(", ")}), so run ${close}`
     : `run ${close}`;
+}
+
+const RANGE_KEYS = ["scope", "old_base", "old_head"] as const;
+const FINAL_BLOCKING = [
+  "regression-vs-base",
+  "security",
+  "data-loss",
+  "false-pass",
+  "hang",
+  "ci-fail",
+] as const;
+
+function rebaseFindingsBlocked(row: rev.Row): boolean {
+  if (rev.truthy(row.unexecuted)) return true;
+  if (row.result === "clean") return false;
+  if (row.result === "regression" || row.result === "design-gap") return true;
+  const counts = rev.isMap(row.finding_classes) ? row.finding_classes : undefined;
+  return (
+    !counts ||
+    Object.keys(counts).length === 0 ||
+    FINAL_BLOCKING.some((kind) => Object.hasOwn(counts, kind))
+  );
+}
+
+/** `check_cap_rebase` (orch_review_cap.py:633): runs `patchHold` first, then validates a fresh
+ *  identified review of the updated range and derives `{ full_rebase: true, cap_decision: "land" }`. */
+export function checkCapRebase(
+  hc: HoldCtx,
+  row: rev.Row,
+  fin: rev.Row,
+  rounds: readonly rev.Row[],
+): rev.Row | string {
+  const hold = patchHold(hc, String(row.ref), fin, row.base, row.head, true);
+  if (hold !== undefined) return hold;
+  const base = h.isStr(row.base) ? row.base : "";
+  const head = h.isStr(row.head) ? row.head : "";
+  const git = hc.git ?? io.checkoutGit({ cwd: hc.root, env: hc.env });
+  const validRange =
+    base !== "" &&
+    head !== "" &&
+    base !== fin.base &&
+    head !== fin.head &&
+    base !== head &&
+    !RANGE_KEYS.some((key) => Object.hasOwn(row, key)) &&
+    !rev.truthy(row.delta_from) &&
+    row.dirty === false &&
+    identifiedReviewRun(row) &&
+    rounds.every((prior) => !rev.sameRun(prior.run_id, row.run_id)) &&
+    rev.uniqueMergeBase(git, base, head) === base;
+  const close = capCmd(hc.a, row.ref, row.repo, hc.root, "--close-and-redesign");
+  if (validRange) {
+    return {
+      full_rebase: true,
+      cap_decision: rebaseFindingsBlocked(row) ? "close-and-redesign" : "land",
+    };
+  }
+  return `run ${close}`;
 }
 
 export function pinRange(
@@ -197,7 +270,11 @@ export function runCapLock<T>(
 
 export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
-  const w = io.reviewWriter(t.path, t.assets, { env, skillVersion: h.installedVersion() });
+  const w = io.reviewWriter(
+    t.path,
+    { map: t.assets.map, text: t.assets.text },
+    { env, skillVersion: h.installedVersion() },
+  );
   const append = (row: rev.Row, ready: () => void): void => {
     const held = w(
       io.decorateLocal(row, t.a.ref, admission?.identity),

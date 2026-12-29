@@ -35,6 +35,7 @@ export type KeyedGate = {
   ns: Record<string, unknown>;
   run: (ledger: string) => Completion | undefined;
   revalidate: Revalidate;
+  admit?: (() => boolean) | undefined;
 };
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
@@ -185,7 +186,7 @@ export function keyedMutation(
         gate
           ? gate.run(ledger)
           : capture(command, parsed, { ...caller, env }, ledger, cli ?? runSliceC),
-      { durable: durable ? caller : undefined, revalidate: gate?.revalidate },
+      { durable: durable ? caller : undefined, revalidate: gate?.revalidate, admit: gate?.admit },
     );
   } catch {
     return undefined;

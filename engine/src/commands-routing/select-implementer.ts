@@ -4,7 +4,7 @@ import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
 import { implementerHost } from "./implementer-host.ts";
 import { penalize, paceAdvice, bands } from "./pace-order.ts";
-import { dispatchRef, pickable, POLICIES, type Row } from "./rank.ts";
+import { dispatchRef, noteLines, pickable, POLICIES, type Row } from "./rank.ts";
 import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
 import {
@@ -16,10 +16,33 @@ import {
   type RoutingResult,
 } from "./types.ts";
 
+const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
+const RISKS = ["low", "medium", "high"];
+
+function applyFamilyKeys(rows: readonly Row[], family: string): void {
+  for (const row of rows) {
+    const strengths = row.model.get("strengths");
+    if (
+      strengths !== undefined &&
+      (!Array.isArray(strengths) || strengths.some((tag) => typeof tag !== "string"))
+    )
+      deferNow("model strengths need Python");
+    const tags = strengths ?? [];
+    row.key[0] = Number(!tags.includes("ui-ux-review"));
+    row.key[1] = Number(
+      models.norm(row.id) !== models.norm(family) &&
+        models.family(row.model) !== family &&
+        !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
+    );
+  }
+}
+
 function ranked(
   host: ReturnType<typeof implementerHost>,
   pairs: readonly string[],
+  call: { complexity: string; risk: string },
   family: string,
+  ui: boolean,
   surface: string,
   harness: string,
 ): RoutingResult {
@@ -29,11 +52,13 @@ function ranked(
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
-  const call = { complexity: "standard", risk: "low" };
   const grants = requireDefaults(given, catalog, { ...call, now }, false, true);
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
-  const floor = Number(floors.get("T2"));
+  const bump = call.risk === "high" ? 1 : 0;
+  const tier = `T${Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump)}`;
+  const floor = Number(floors.get(tier));
+  const highRisk = call.risk === "high" || tier === "T4";
   const context = {
     assets,
     resolve,
@@ -49,27 +74,11 @@ function ranked(
     granted: new Set(),
     excluded: new Map(),
   };
-  for (const pair of pairs)
-    consider({ context, grants, shared, poolId, highRisk: false }, scan, pair);
-  if (scan.notes.length || scan.granted.size) deferNow("skipped implementer offers");
+  for (const pair of pairs) consider({ context, grants, shared, poolId, highRisk }, scan, pair);
+  if (scan.granted.size) deferNow("skipped implementer offers");
   if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
     deferNow("two routes to one model");
-  if (family)
-    for (const row of scan.rows) {
-      const strengths = row.model.get("strengths");
-      if (
-        strengths !== undefined &&
-        (!Array.isArray(strengths) || strengths.some((tag) => typeof tag !== "string"))
-      )
-        deferNow("model strengths need Python");
-      const tags = strengths ?? [];
-      row.key[0] = Number(!tags.includes("ui-ux-review"));
-      row.key[1] = Number(
-        models.norm(row.id) !== models.norm(family) &&
-          models.family(row.model) !== family &&
-          !tags.some((tag) => typeof tag === "string" && tag.toLowerCase() === family),
-      );
-    }
+  if (family) applyFamilyKeys(scan.rows, family);
   penalize(scan.rows);
   const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };
   const lines = markHandbacks(scan.rows, evidence);
@@ -82,6 +91,8 @@ function ranked(
   sort(scan.rows);
   const order = calibrated(scan.rows, evidence, undefined, true);
   const pick = pickable({ ...scan, rows: [...order.rows] });
+  if (scan.notes.length > 0 && (family !== "" || ui) && (pick.key[0] === 1 || pick.key[1] === 1))
+    deferNow("skipped implementer offers");
   lines.push(...order.lines);
   const providers = scan.rows.map((row) => row.provider);
   const advisory = capabilityLine(evidence, providers, pick.provider, harness);
@@ -89,6 +100,7 @@ function ranked(
   if (surface) lines.unshift("surface: conversation (stacked)");
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
   lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
+  if (scan.notes.length > 0) lines.push(...noteLines(scan.notes));
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
   );
@@ -122,8 +134,11 @@ function requireForm(flags: Flags, family: string, surface: string): void {
       text(flags, "--role") !== "implementer"
     )
       deferNow("plan implementer arguments");
-  } else if (flags.has("--role")) deferNow("explicit role needs Python");
-  else if (flags.has("--prefer-family")) {
+    return;
+  }
+  if (flags.has("--role") && text(flags, "--role") !== "implementer")
+    deferNow("explicit role needs Python");
+  if (flags.has("--prefer-family")) {
     if (
       !flags.has("--ui") ||
       flags.has("--surface-rule") ||
@@ -143,9 +158,11 @@ export function selectImplementer(
 ): RoutingResult {
   const family = text(flags, "--prefer-family").toLowerCase();
   const surface = text(flags, "--surface-rule");
+  const complexity = text(flags, "--complexity");
+  const risk = text(flags, "--risk");
   if (
-    text(flags, "--complexity") !== "standard" ||
-    text(flags, "--risk") !== "low" ||
+    !COMPLEXITY.includes(complexity) ||
+    !RISKS.includes(risk) ||
     !flags.has("--available") ||
     pairs.length === 0 ||
     flags.has("--implementer") ||
@@ -155,7 +172,7 @@ export function selectImplementer(
   requireForm(flags, family, surface);
   try {
     const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
-    return ranked(host, pairs, family, surface, harness);
+    return ranked(host, pairs, { complexity, risk }, family, flags.has("--ui"), surface, harness);
   } catch (error) {
     if (mustSurface(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");

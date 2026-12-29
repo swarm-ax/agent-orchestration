@@ -1,13 +1,22 @@
-import { basename } from "node:path";
-
 import type { YamlMap } from "../../core/yaml.ts";
-import { labels, pauseRepoOf, refKey, sameRef } from "../../plan-catalog/pauses.ts";
 import { truthy } from "../../reviewer-selection/catalog.ts";
 import { shown } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
-import { findMatch, findPlanOwner, missingItem } from "./item-meta.ts";
-import { requireNoChildren, holdOf, threadsOf } from "./records.ts";
-import { itemsLayout, unescape, type Layout } from "./table.ts";
+import { findMatch, findPlanOwner, isThreadIdWithin, missingItem } from "./item-meta.ts";
+import {
+  CLOSED_STATES,
+  holdOf,
+  matchingPauseScope,
+  pauseLayout,
+  pauseScope,
+  readPauseSnapshot,
+  threadsOf,
+  type PauseSnapshot,
+  type Records,
+  type SnapshotThread,
+} from "./records.ts";
+import { unescape, type Layout } from "./table.ts";
+import { storedTags } from "./thread-tags.ts";
 
 export { pauseHost, type PauseInput } from "./pause-host.ts";
 
@@ -23,13 +32,6 @@ export function pauseItem(plan: Plan, selector: string, home: string): string {
   return `item ${match.row.id}`;
 }
 
-function pauseLayout(plan: Plan): Layout | undefined {
-  const layout = itemsLayout(plan);
-  if (layout !== undefined && !layout.columns.has("id"))
-    deferNow("a paused plan has legacy item rows");
-  return layout;
-}
-
 const CANCEL =
   "cancel the listed active children and due wakeups through their harness or scheduler adapter; confirm they stopped (references/harnesses.md)";
 
@@ -40,32 +42,92 @@ function followupField(entry: YamlMap, field: string): string {
   return "";
 }
 
-function followupTargets(plan: Plan, key: string, due: readonly YamlMap[]): string[] {
-  const layout = pauseLayout(plan);
-  const whole = key === "plan";
-  const file = basename(plan.path);
-  const slug = file.endsWith(".md") ? file.slice(0, -3) : file;
-  const rows = layout?.rows.filter((row) => whole || key === `item ${row.id}`) ?? [];
-  const repo = pauseRepoOf(plan.plain, plan.span);
-  const refCol = layout?.columns.get("ref") ?? -1;
-  const rowLabels = rows.flatMap((row) => [
-    ...labels(row.id, unescape(row.cells[refCol] ?? ""), repo),
-  ]);
-  const rowThreads = new Set(rows.flatMap(threadsOf(layout)));
+function collectChildren(
+  plan: Plan,
+  layout: Layout | undefined,
+  only: Records,
+  snapshot: ReadonlyMap<string, SnapshotThread>,
+): Map<string, string | undefined> {
+  const children = new Map<string, string | undefined>();
+  const rowThreads = threadsOf(layout);
+  const used = new Set(layout?.columns.values());
+  const harnessCol =
+    layout?.head.findIndex(
+      (cell, at) => !used.has(at) && cell.toLowerCase() === "thread harnesses",
+    ) ?? -1;
+  for (const row of layout?.rows ?? []) {
+    if (pauseScope(plan, layout, only, row.id) === undefined) continue;
+    const assigned = rowThreads(row);
+    const tags =
+      harnessCol < 0
+        ? new Map<string, string>()
+        : storedTags(unescape(row.cells[harnessCol] ?? ""), assigned);
+    for (const thread of assigned) children.set(thread, tags.get(thread));
+  }
+  snapshot.forEach((detail, thread) => {
+    if (pauseScope(plan, layout, only, detail.ref, thread) !== undefined && !children.has(thread)) {
+      children.set(thread, detail.harness);
+    }
+  });
+  return children;
+}
+
+function owningThread(plan: Plan, snapshot: PauseSnapshot, maxLen: number): string | undefined {
+  const fromPlan = findPlanOwner(plan, maxLen);
+  if (fromPlan !== undefined) return fromPlan;
+  const open: SnapshotThread[] = [];
+  snapshot.threads.forEach((t) => {
+    if (!CLOSED_STATES.has(t.state) && isThreadIdWithin(t.id, maxLen)) open.push(t);
+  });
+  const explicit = snapshot.ownerThread;
+  if (explicit !== undefined && explicit !== "")
+    return open.some((t) => t.id === explicit) ? explicit : undefined;
+  const owners = open.filter((t) => t.role === "orchestrator").map((t) => t.id);
+  return owners.length === 1 ? owners[0] : undefined;
+}
+
+function childTargets(
+  plan: Plan,
+  layout: Layout | undefined,
+  only: Records,
+  snapshot: PauseSnapshot,
+): string[] {
+  let maxLen = 0;
+  snapshot.threads.forEach((_detail, id) => {
+    const len = Array.from(id).length;
+    if (len > maxLen) maxLen = len;
+  });
+  if (snapshot.threads.size === 0) maxLen = 200;
+  const owner = owningThread(plan, snapshot, maxLen);
+  const children = collectChildren(plan, layout, only, snapshot.threads);
+  const targets: string[] = [];
+  children.forEach((harness, thread) => {
+    const detail = snapshot.threads.get(thread);
+    if (thread === owner || CLOSED_STATES.has(detail?.state ?? "")) return;
+    const tag =
+      harness !== undefined && harness !== ""
+        ? harness
+        : detail?.harness !== undefined && detail.harness !== ""
+          ? detail.harness
+          : "harness unknown";
+    const status = detail?.state ?? "verify status";
+    targets.push(`child: ${shown(thread, 100)} (${tag}; ${status})`);
+  });
+  return targets;
+}
+
+function followupTargets(
+  plan: Plan,
+  layout: Layout | undefined,
+  only: Records,
+  snapshot: ReadonlyMap<string, SnapshotThread>,
+  due: readonly YamlMap[],
+): string[] {
   const targets: string[] = [];
   for (const entry of due) {
     const text = followupField(entry, "ref");
     const id = followupField(entry, "thread");
-    const canonical = refKey(text, repo);
-    if (
-      !(whole && text === slug) &&
-      !(canonical !== "" && rowLabels.some((label) => sameRef(canonical, label))) &&
-      !(
-        id !== "" &&
-        (rowThreads.has(id) || (whole && findPlanOwner(plan, Array.from(id).length) === id))
-      )
-    )
-      continue;
+    if (matchingPauseScope(plan, layout, only, text, id, snapshot) === undefined) continue;
     const kind = entry.has("kind") ? followupField(entry, "kind") : "review";
     targets.push(
       `followup due: [${kind}] ${shown(text, 100)}` +
@@ -75,9 +137,18 @@ function followupTargets(plan: Plan, key: string, due: readonly YamlMap[]): stri
   return targets;
 }
 
+export function formatScopeList(scopes: readonly string[]): string {
+  return shown(scopes.join(", "), 100);
+}
+
 export function pauseOutput(plan: Plan, key: string, due: readonly YamlMap[]): string[] {
-  requireNoChildren(plan, itemsLayout(plan), () => findPlanOwner(plan));
-  const targets = due.length === 0 ? [] : followupTargets(plan, key, due);
+  const layout = pauseLayout(plan);
+  const only: Records = new Map([[key, ""]]);
+  const snapshot = readPauseSnapshot(plan.path);
+  const targets = [
+    ...childTargets(plan, layout, only, snapshot),
+    ...(due.length === 0 ? [] : followupTargets(plan, layout, only, snapshot.threads, due)),
+  ];
   if (targets.length === 0) return [`action: ${holdOf(plan.path, key)}`];
   if (targets.length <= 10) return [...targets, `action: ${CANCEL}`];
   return [

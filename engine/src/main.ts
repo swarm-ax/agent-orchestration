@@ -3,10 +3,9 @@ import { readSync } from "node:fs";
 import process from "node:process";
 
 import type { SelectCapture } from "./commands/ops/discover.ts";
-import { standaloneHelpText } from "./commands/shared/standalone-help.ts";
+import { earlyAnswer } from "./commands/shared/early-answer.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
-import { pythonOutputIsUtf8 } from "./host/text.ts";
 import { reviewStream } from "./reviews.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
 
@@ -123,11 +122,8 @@ async function runCommand(
     | undefined,
   native: boolean | undefined,
 ): Promise<number | undefined> {
-  const help = standaloneHelpText(argv);
-  if (help !== undefined && pythonOutputIsUtf8(process.env)) {
-    process.stdout.write(help);
-    return 0;
-  }
+  const early = earlyAnswer(argv);
+  if (early !== undefined) return early;
   const selectCapture = argv[0] === "select" ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
