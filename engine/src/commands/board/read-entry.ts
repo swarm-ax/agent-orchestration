@@ -3,6 +3,7 @@
  * `spawnSync`, which the native build cannot compile, so the native binary imports these two only.
  */
 import { guarded, type SelectionResult } from "../selection/types.ts";
+import { noteHandlerError } from "../shared/handler-error.ts";
 import { boardModels, isBoardModelsArgv } from "./board-models.ts";
 import { runBoardCommand } from "./board.ts";
 import type { BoardEnv } from "./sandbox.ts";
@@ -26,11 +27,11 @@ export function settle(
     if (raw.kind === "defer") return { status: "defer", reason: raw.reason };
     return { status: "handled", exitCode: raw.exitCode, stdout: raw.stdout, stderr: raw.stderr };
   } catch (error) {
+    const mapped = hosted(error);
+    if (mapped === undefined) noteHandlerError(error);
     return {
       status: "defer",
-      reason:
-        hosted(error) ??
-        `handler failed: ${error instanceof Error ? error.message : String(error)}`,
+      reason: mapped ?? `handler failed: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }

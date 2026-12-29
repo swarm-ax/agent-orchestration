@@ -1,3 +1,5 @@
+import { noteHandlerError } from "./handler-error.ts";
+
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type CommandResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
@@ -33,6 +35,7 @@ export function guarded(run: () => CommandResult, failureReason?: string): Comma
     if (error instanceof Deferral) return { status: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
     const cause = error instanceof Error ? error.message : String(error);
+    if (failureReason === undefined) noteHandlerError(error);
     // The shadow record buckets on the colon.
     return { status: "defer", reason: failureReason ?? `handler failed: ${cause}` };
   }

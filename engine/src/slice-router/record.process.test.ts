@@ -21,6 +21,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { mock } from "node:test";
 
+import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { readRecords, recordCall } from "./record.ts";
 import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
 
@@ -476,6 +477,63 @@ await test("the real CLI answers the same bytes with recording on, off and in Py
     }
     assert.equal(at.lines().length, forms.length);
     assert.equal(at.text().includes(SECRET), false);
+  } finally {
+    at.done();
+  }
+});
+
+await test("handler failed records err_class and safe err_code without leaking error details", async () => {
+  const at = box();
+  try {
+    const runWith = (error: unknown, mode: "defer" | "throw") => {
+      const dispatch: Dispatch = () => {
+        if (mode === "throw") throw error;
+        noteHandlerError(error);
+        return {
+          status: "defer",
+          reason: `handler failed: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      };
+      return runPorted(["classify"], {
+        native: true,
+        node: false,
+        env: mode === "throw" ? { ...at.env, AO_ENGINE_SHADOW: "1" } : at.env,
+        cwd: "/work",
+        read: () => undefined,
+        load: () => Promise.resolve(dispatch),
+        proven: mode === "throw" ? new Set() : new Set(["classify"]),
+        random: () => 0,
+        stdout: () => {},
+        stderr: () => {},
+      });
+    };
+
+    await runWith(new TypeError(`boom /secret/path ${SECRET}`), "defer");
+    await runWith(
+      Object.assign(new Error(`/secret/db ${SECRET}`), { code: "SQLITE_BUSY" }),
+      "defer",
+    );
+    await runWith(`raw-secret-string-${SECRET}`, "defer");
+    await runWith(Object.assign(new Error("bad code"), { code: "/etc/passwd" }), "throw");
+    await call(["policy"], at.env, "repeated flag");
+
+    assert.equal(at.text().includes("S3cret"), false);
+    assert.equal(at.text().includes("/secret/"), false);
+    assert.equal(at.text().includes("/etc/passwd"), false);
+    assert.equal(at.text().includes("raw-secret-string"), false);
+
+    const rows = at.lines().map(({ defer, err_class, err_code }) => ({
+      defer,
+      err_class,
+      err_code,
+    }));
+    assert.deepEqual(rows, [
+      { defer: "handler failed", err_class: "TypeError", err_code: undefined },
+      { defer: "handler failed", err_class: "Error", err_code: "SQLITE_BUSY" },
+      { defer: "handler failed", err_class: "NonError", err_code: undefined },
+      { defer: "handler failed", err_class: "Error", err_code: undefined },
+      { defer: "repeated flag", err_class: undefined, err_code: undefined },
+    ]);
   } finally {
     at.done();
   }

@@ -1,3 +1,4 @@
+import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { routeCommand, type Env } from "./router.ts";
 /**
  * What every Slice C dispatcher shares: the result and context types, the resolved scope, and the
@@ -58,6 +59,7 @@ export function dispatchWith(
     if (typeof scope === "string") return defer(scope);
     return handler(argv, scope, ctx);
   } catch (error) {
+    noteHandlerError(error);
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
