@@ -270,36 +270,11 @@ void test("a clean delta cannot borrow coverage from a later round", (t) => {
   parity([{ ...delta, resolves: [] }, first], 3, base, "restore the review");
 });
 
-for (const later of [false, true]) {
-  void test(
-    (later ? "later" : "earlier") + " intermediate finding without a reviewed source",
-    (t) => {
-      const { prior, delta, commit, tip, run } = pair(t);
-      const intermediate = { ...prior, head: tip };
-      const blocking = { ...delta, head: commit("last"), ...findings, resolves: [] };
-      const { actual, py } = run(later ? [blocking, intermediate] : [intermediate, blocking]);
-      assert.equal(py.exitCode, 3, py.stdout);
-      assert.equal(py.stdout.includes("review findings: run1"), later, py.stdout);
-      assert.deepEqual(actual, { status: "handled", ...py });
-    },
-  );
-}
-
-void test("an implementer cannot certify an unchainable merge", (t) => {
-  const { first, delta, run, args, repo, env, ledger } = pair(
-    t,
-    { chain_automatic_merges: true },
-    true,
-  );
-  const rows = [
-    { event: "select", ref, repo: "demo", role: "implementer", run_id: "run2" },
-    { ...first, run_id: "run1" },
-    { ...delta, resolves: [] },
-  ];
-  const { actual, py, saved, written } = run(rows);
+function assertFallback(fx: ReturnType<typeof pair>, rows: Row[], reason: string) {
+  const { args, repo, env, ledger } = fx;
+  const { actual, py, saved, written } = fx.run(rows);
   assert.equal(py.exitCode, 3, py.stdout);
-  assert.ok(py.stdout.includes("cannot chain merge"), py.stdout);
-  assert.deepEqual(actual, { status: "defer", reason: "nonblocking merge history" });
+  assert.deepEqual(actual, { status: "defer", reason });
   assert.equal(saved, null);
   assert.equal(written, "");
   writeFileSync(ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
@@ -310,4 +285,58 @@ void test("an implementer cannot certify an unchainable merge", (t) => {
     encoding: "utf8",
   });
   assert.deepEqual({ exitCode: status, stdout, stderr }, py);
+  return py;
+}
+
+for (const later of [false, true]) {
+  void test(
+    (later ? "later" : "earlier") + " intermediate finding without a reviewed source",
+    (t) => {
+      const fx = pair(t);
+      const { prior, delta, commit, tip } = fx;
+      const intermediate = { ...prior, head: tip };
+      const blocking = { ...delta, head: commit("last"), ...findings, resolves: [] };
+      if (later) {
+        const py = assertFallback(fx, [blocking, intermediate], "contained recovery target");
+        assert.ok(py.stdout.includes("review findings: run1"), py.stdout);
+        return;
+      }
+      const { actual, py } = fx.run([intermediate, blocking]);
+      assert.equal(py.exitCode, 3, py.stdout);
+      assert.equal(py.stdout.includes("review findings: run1"), false, py.stdout);
+      assert.deepEqual(actual, { status: "handled", ...py });
+    },
+  );
+}
+
+void test("an implementer cannot certify an unchainable merge", (t) => {
+  const fx = pair(t, { chain_automatic_merges: true }, true);
+  const { first, delta } = fx;
+  const rows = [
+    { event: "select", ref, repo: "demo", role: "implementer", run_id: "run2" },
+    { ...first, run_id: "run1" },
+    { ...delta, resolves: [] },
+  ];
+  const py = assertFallback(fx, rows, "nonblocking merge history");
+  assert.ok(py.stdout.includes("cannot chain merge"), py.stdout);
 });
+
+for (const source of [false, true]) {
+  void test(
+    "a later full review clears the " + (source ? "source" : "intermediate") + " finding",
+    (t) => {
+      const fx = pair(t);
+      const head = source ? fx.head : fx.tip;
+      const rows = [
+        { ...fx.delta, head: fx.commit("last"), ...findings, resolves: [] },
+        { ...fx.prior, head },
+        { ...fx.first, head, run_id: "run3" },
+      ];
+      const py = assertFallback(fx, rows, "contained recovery target");
+      assert.deepEqual(
+        py.stdout.split("\n").filter((line) => line.startsWith("review findings:")),
+        ["review findings: run2"],
+      );
+    },
+  );
+}

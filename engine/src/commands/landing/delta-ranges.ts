@@ -224,8 +224,8 @@ function unresolved(pairs: readonly Pair[]) {
   const resolved = new Set(pairs.flatMap(([, r]) => listed(r)));
   return pairs.filter(([, r]) => !resolved.has(String(r.run_id)));
 }
-function checkContained(c: Context, r: Row, heads: ReadonlySet<unknown>) {
-  const first = c.rows.find(([, x]) => heads.has(x.head))?.[0] ?? 0;
+function checkContained(c: Context, n: number, r: Row, heads: ReadonlySet<unknown>) {
+  const first = Math.min(n, c.rows.find(([, x]) => heads.has(x.head))?.[0] ?? n);
   for (const [i, x] of c.rows) {
     if (x.head === r.head || ready(x, c.options)) continue;
     if (!heads.has(x.head)) defer("finding outside delta history");
@@ -270,7 +270,7 @@ function evaluate(c: Context, matching: readonly Pair[]) {
       pending = { pair, required };
       continue;
     }
-    checkContained(window, r, heads);
+    checkContained(window, n, r, heads);
     if (!ready(r, c.options)) for (const [, x] of required) inherited.add(x);
     eligible.push(pair);
   }
