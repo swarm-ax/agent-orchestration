@@ -7,6 +7,7 @@ import { landingRemoteRepo } from "../landing/forge/remotes.ts";
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { repository } from "../ledger/forge-ref.ts";
 import type { Entry } from "./ledger-read.ts";
+import { brokenFlatUrl, flatUrl, spelledItems, spells } from "./scope-spelling.ts";
 
 type Row = Entry[1];
 /** `_claim`: `name` is empty when the spelling states no repository. */
@@ -39,11 +40,6 @@ const PULL_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
 const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const MANGLED = pythonRegex(String.raw`^https?:-`, "i");
-
-const FLAT = pythonRegex(
-  String.raw`-(?:pull-requests|pulls?|merge_requests|issues)-([0-9]+)(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview))?\Z`,
-  "i",
-);
 
 const github = (repo: string): boolean => repo.startsWith("github.com/");
 
@@ -230,6 +226,7 @@ export function sharesItem(row: Row, subject: Subject): boolean {
       value,
       cleanRef(value) ?? value,
       claimOf(value)?.item ?? value,
+      ...spelledItems(value),
     ]);
     return wanted.has(candidateNumber(row) ?? "") || stated.some((value) => wanted.has(value));
   }
@@ -237,6 +234,27 @@ export function sharesItem(row: Row, subject: Subject): boolean {
   let first = 0;
   while (claim.item[first] === "0" && first < claim.item.length - 1) first += 1;
   return mentions(row, `0*${claim.item.slice(first)}`);
+}
+
+/**
+ * A row of this project whose flattened URL label Python reads against it: it ends in no number,
+ * or states another number or route than the stored identity.
+ */
+export function contradicted(row: Row, subject: Subject): boolean {
+  const item = subject.claim?.item;
+  if (item === undefined || !mentions(row, item)) return false;
+  const label = text(row, "ref");
+  if (brokenFlatUrl(label)) return true;
+  const flat = flatUrl(label);
+  const fact = row.get("ref_identity");
+  if (flat === undefined || !label.startsWith("http") || !(fact instanceof Map)) return false;
+  const stated: unknown = fact.get("item_id");
+  const proof: unknown = fact.get("proof");
+  const route: unknown = proof instanceof Map ? proof.get("route") : undefined;
+  return (
+    (typeof stated === "string" && stated !== flat.item) ||
+    (typeof route === "string" && route !== flat.route.toLowerCase())
+  );
 }
 
 /**
@@ -291,43 +309,18 @@ function shadowDiff(
 const otherRepo = (a: Key | undefined, b: Key | undefined): boolean =>
   a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.repo !== b.repo;
 
-/** `_FLAT` and `_FLAT_NAV`: the number of a URL flattened into a label, on any of its pages. */
-function flatItem(label: string): string | undefined {
-  return label.length === 64 || label.includes("#") ? undefined : FLAT.exec(label)?.[1];
-}
-
 /** An exact label of this subject, which the projection admits without proof of identity. */
 function exactLabel(row: Row, subject: Subject): boolean {
   const label = row.get("ref");
-  if (label === subject.raw) return true;
   if (otherRepo(decodeRow(row), subject.key)) return false;
+  if (label === subject.raw) return true;
   const { name = "", item = "" } = subject.claim ?? {};
   if (name === "" || item === "" || label !== cleanRef(subject.raw)) return false;
   // A label states its number whatever the row's identity says, even one cleaning mangled.
   const own = text(row, "ref");
-  return candidateNumber(row) === item || claimOf(own)?.item === item || flatItem(own) === item;
-}
-
-/**
- * `_matches_shorthand_spellings`: the stored label and the input both spell the proved repository,
- * with its lower-case host and its path in the proof's case.
- */
-function spells(row: Row, raw: string, key: Key): boolean {
-  const path = key.repo.slice(key.repo.indexOf("/") + 1);
-  const forms = [key.repo, `${key.repo}.git`, path].map((repo) => `${repo}#${key.item}`);
-  const cleaned = forms
-    .map((form) => cleanRef(form) ?? "")
-    .filter((form) => form !== "" && form.length < 64);
-  // For an input the ledger cuts at 64 characters, every spelling is read with its host folded.
-  const fold = cleanRef(raw)?.length === 64 ? foldHost : (spelling: string) => spelling;
-  const accepted = new Set([...forms, ...cleaned].map((form) => fold(form)));
-  return [text(row, "ref"), raw].every((label) => accepted.has(fold(label)));
-}
-
-/** `_normalize_spelling_host`: what precedes the first slash, in lower case. */
-function foldHost(spelling: string): string {
-  const slash = spelling.indexOf("/");
-  return slash < 0 ? spelling : spelling.slice(0, slash).toLowerCase() + spelling.slice(slash);
+  return (
+    candidateNumber(row) === item || claimOf(own)?.item === item || flatUrl(own)?.item === item
+  );
 }
 
 const equal = (a: Key | undefined, b: Key | undefined): boolean =>
@@ -345,7 +338,11 @@ export function scopeMatch(
   const diff = shadowDiff(row, subject, named && row.get("ref") === subject.ref, answer);
   // The projection reads two fetch proofs of one item as the same, though neither states a kind.
   const same = equal(prior, subject.key);
-  const proven = same && prior !== undefined && forgeKind(prior) && spells(row, subject.raw, prior);
+  const proven =
+    same &&
+    prior !== undefined &&
+    forgeKind(prior) &&
+    spells(text(row, "ref"), subject.raw, prior.repo, prior.item);
   const eligible = answer === "same" || proven || (named && exactLabel(row, subject));
   return { eligible, diff, repeated: same && prior?.kind === "claim" };
 }
@@ -357,7 +354,7 @@ export function advisoryLine(subject: Subject, diff: Diff): string {
 }
 
 /** Whether any stored label of a row states the number `item`. */
-export function mentions(row: Row, item: string): boolean {
+function mentions(row: Row, item: string): boolean {
   const number = pythonRegex(String.raw`(?<![0-9])` + item + String.raw`(?![0-9])`);
   return statedLabels(row).some((value) => number.test(value));
 }

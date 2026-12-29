@@ -66,9 +66,12 @@ const ITEM_URL = pythonRegex(
   String.raw`^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.~/-]+/(?:pulls?|pull-requests|issues|merge_requests)/[1-9][0-9]*(/.*)?\Z`,
   "i",
 );
-/** `_NAV`: the only pages of an item whose URL Python reads as the item, in lower case. */
+/**
+ * The pages of an item, in lower case, whose URL Python files and reads back as the item: `_NAV`,
+ * with a hash only after `commits`, the one `_FLAT_NAV` reads in the stored label.
+ */
 const ITEM_PAGE = pythonRegex(
-  String.raw`^(?:/(?:files|commits|changes|diffs|checks|overview)(?:/[a-fA-F0-9]+)?)?/?\Z`,
+  String.raw`^(?:/(?:files|commits(?:/[a-fA-F0-9]+)?|changes|diffs|checks|overview))?/?\Z`,
 );
 
 function itemUrl(value: string): boolean {

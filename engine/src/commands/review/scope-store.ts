@@ -28,15 +28,15 @@ export type Call = {
 
 /** A local label whose stored identity is not the plain one this port writes. */
 function unplain(entry: Entry, row: Receipt): boolean {
+  const repo = entry.get("repo");
   const id = entry.get("ref_identity");
   if (entry.get("ref") !== row.ref) return id instanceof Map && id.get("local_id") === row.ref;
   return !(
-    entry.get("repo") === row.repo &&
     id instanceof Map &&
     id.size === 4 &&
     id.get("version") === 1 &&
     id.get("kind") === "local" &&
-    id.get("namespace") === row.repo &&
+    id.get("namespace") === repo &&
     id.get("local_id") === row.ref &&
     !entry.has("ref_shadow")
   );
@@ -46,8 +46,12 @@ function unplain(entry: Entry, row: Receipt): boolean {
 function otherEvent(entry: Entry, row: Receipt, subject: r.Subject): boolean {
   const event = entry.get("event");
   if (typeof event === "string" && event.includes("correction")) return true;
-  if (subject.claim === undefined) return unplain(entry, row);
-  return r.mentions(entry, subject.claim.item);
+  if (subject.claim === undefined) {
+    if (unplain(entry, row)) return true;
+    // This port's own plain row for the label, in this project.
+    if (entry.get("ref") === row.ref && entry.get("repo") === row.repo) return false;
+  }
+  return r.sharesItem(entry, subject);
 }
 
 type Seen = {
@@ -67,11 +71,8 @@ function evidence(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
   }
   seen.unknown ||= r.projectedOnly(entry, call.subject, seen.routes);
   seen.unknown ||= r.maybeMoved(entry, call.subject);
-  if (
-    call.subject.claim === undefined &&
-    entry.has("ref_identity") &&
-    entry.get("repo") === row.repo
-  )
+  seen.unknown ||= r.contradicted(entry, call.subject);
+  if (call.subject.claim === undefined && entry.has("ref_identity"))
     seen.unknown ||= unplain(entry, row);
 }
 
