@@ -4,6 +4,9 @@ import type { Scalar } from "./crdt.ts";
 import { trimNoBom } from "./queries.ts";
 
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
+const pyFenceLine = pythonRegex("^\\s{0,3}(`{3,}|~{3,})(.*)$", "u");
+const pyPlanHeading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`, "u");
+const pyCurrentTitle = pythonRegex(String.raw`^current state(?:\s*\(.*\))?:?\Z`, "i");
 const cellEscape = pythonRegex(String.raw`\\([\\|])`);
 const legacyTitle = pythonRegex("^(?:what|change)$", "i");
 export const currentHeading = pythonRegex(
@@ -77,16 +80,23 @@ const decodeWith = (raw: string, py: boolean): string =>
   stripText(raw, py).split(cellEscape).join("");
 
 function visibleLines(lines: Line[], py = false): string[] {
+  const re = py ? pyFenceLine : fenceLine;
   let fence = "";
   return lines.map(({ text }) => {
-    const marker = fenceLine.exec(text);
+    const marker = re.exec(text);
+    const token = marker?.[1] ?? "";
     if (fence) {
-      if (marker?.[1]?.startsWith(fence) === true && stripText(marker[2] ?? "", py) === "")
-        fence = "";
+      const closes = py
+        ? token !== "" &&
+          token[0] === fence[0] &&
+          token.length >= fence.length &&
+          trimNoBom(trimNoBom(text).slice(token.length)) === ""
+        : token.startsWith(fence) && (marker?.[2]?.trim() ?? "") === "";
+      if (closes) fence = "";
       return "";
     }
     if (!marker) return text;
-    fence = marker[1] ?? "";
+    fence = token;
     return "";
   });
 }
@@ -148,6 +158,25 @@ function header(text: string, py: boolean): Column[] {
     if (legacy && legacyTitle.test(name)) key = "item";
     return key === undefined ? { raw, name } : { raw, name, key };
   });
+}
+
+function pySection(visible: string[]): [number, number] | undefined {
+  for (let i = 0; i < visible.length; i += 1) {
+    const match = pyPlanHeading.exec(visible[i] ?? "");
+    if (match === null) continue;
+    if (!pyCurrentTitle.test((match[2] ?? "").toLowerCase())) continue;
+    const level = (match[1] ?? "").length;
+    let end = visible.length;
+    for (let j = i + 1; j < visible.length; j += 1) {
+      const next = pyPlanHeading.exec(visible[j] ?? "");
+      if (next !== null && (next[1] ?? "").length <= level) {
+        end = j;
+        break;
+      }
+    }
+    return [i, end];
+  }
+  return undefined;
 }
 
 function section(visible: string[]): [number, number] | undefined {
@@ -270,7 +299,7 @@ function parseTableWith(bytes: Buffer, lenient: boolean, py: boolean): Table | u
   const lines = py ? pyLinesOf(source) : linesOf(source);
   const visible = visibleLines(lines, py);
   const { starts, ends } = markers(visible, py);
-  const span = section(visible);
+  const span = py ? pySection(visible) : section(visible);
   const found = span ? candidates(visible, span[0], span[1], py) : [];
   if (found.length > 1) fail("multiple Items tables");
   const top = found[0];

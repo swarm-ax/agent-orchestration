@@ -126,16 +126,30 @@ void test("SECTION_SPAN: Current state start and end match Python _PLAN_HEADING 
   const cases: [string, string, string[]][] = [
     [
       "h2-nbsp-archive-before-table",
-      ["## Current state", "", "- Owner thread: owner-a", "", "##\u00A0Archive", "", ...TABLE, ""].join(
-        "\n",
-      ),
+      [
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "##\u00A0Archive",
+        "",
+        ...TABLE,
+        "",
+      ].join("\n"),
       [],
     ],
     [
       "h1-nbsp-archive-before-table",
-      ["## Current state", "", "- Owner thread: owner-a", "", "#\u00A0Archive", "", ...TABLE, ""].join(
-        "\n",
-      ),
+      [
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "#\u00A0Archive",
+        "",
+        ...TABLE,
+        "",
+      ].join("\n"),
       [],
     ],
     [
