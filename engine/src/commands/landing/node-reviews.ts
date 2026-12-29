@@ -172,13 +172,7 @@ export function entryCheck(
 }
 export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
   const check = entryCheck(a, p, git, env, cl);
-  let entries: readonly rev.Entry[];
-  try {
-    entries = rev.ledgerEntries(l, { strict: false, validate: true });
-  } catch (e) {
-    if (e instanceof rev.MalformedRowError) return defer("malformed ledger row");
-    throw e;
-  }
+  const entries = rev.ledgerEntries(l, { strict: false, validate: true });
   for (const [, raw] of entries) check(rev.reviewRow(raw, { allowFloat: true }));
 }
 
@@ -210,33 +204,8 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
   const i1 = { ...h, clearing, localTip: li.localTip, capRecovery: cr, prepared };
-  const {
-    ref,
-    names,
-    trustedNames,
-    aliases,
-    approvalAssets,
-    repo,
-    required,
-    signal,
-    attestation,
-    legacyItem,
-  } = p;
-  const policy = {
-    ref,
-    names,
-    trustedNames,
-    aliases,
-    options: opts,
-    approvalAssets,
-    assets,
-    repo,
-    required,
-    signal,
-    attestation,
-    legacyItem,
-    planRef,
-  };
+  const { legacyItem } = p;
+  const policy = { ...p, options: opts, assets, planRef };
   const i2 = { ...i1, full: a["full"] === true, policy };
   const res = p6b.landingReviewEvidence({
     ...i2,
@@ -325,14 +294,26 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   return pre.gate.hold(out.reason, out.action, true, em);
 }
 
+function invalidChain(chain: ReturnType<typeof chainOf>): boolean {
+  if (chain === null) return false;
+  const merges = chain["merges"];
+  return (
+    Object.hasOwn(chain, "__proto__") ||
+    (merges !== undefined && !(Array.isArray(merges) && merges.every((x) => typeof x === "string")))
+  );
+}
+
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
   const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock({ ...o }).monotonic()];
   const { replay, repoDir, clearing, prepared, assets, li, gate } = pre;
   const [chain, fu] = [chainOf(ev), pre.followups?.plan];
-  if (clearing || (chain !== null && Object.hasOwn(chain, "__proto__"))) defer("clr-proto");
-  const [m, tr] = [chain?.["merges"], rc.chainTracker ?? p9a.createRevalidatedChainState(a)];
-  if (m !== undefined && !(Array.isArray(m) && m.every((x) => typeof x === "string"))) defer("m");
+  const tr = rc.chainTracker ?? p9a.createRevalidatedChainState(a);
+  if (clearing) defer("--clear-followup");
+  if (invalidChain(chain))
+    return gate.hold("review", ld.HOLD + "verify the review chain and retry", false, em);
+  const pf = pre.landingPreflight;
+  if (prepared && !pf) return gate.hold("preflight", ld.HOLD + "rerun land-check", false, em);
   if (a["_revalidate_only"] !== true) delete a["_revalidated_chain_state"];
   const readRev = (v = a["_revalidated_chain_state"]): CS | null =>
     tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
@@ -383,7 +364,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       return ld.checkLandingTarget({ ...t3 });
     },
     finishLanding: (c) => {
-      const pf = pre.landingPreflight ?? defer("missing landingPreflight");
+      if (!pf) return ld.hold("preflight", ld.HOLD + "rerun land-check", false);
       const admission = { raw: replay, ledgerRealpath: files.realpath(lp) };
       const fp = p9a.nodeFinishPorts(
         Object.assign({}, o, { out: em }),

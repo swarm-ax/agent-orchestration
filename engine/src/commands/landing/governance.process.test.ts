@@ -132,22 +132,8 @@ function repo(t: TestContext) {
     evidence: ["diff-ok"],
     ts: "2026-12-25T10:00:00Z",
   };
-  const args = [
-    "--ref",
-    row.ref,
-    "--risk",
-    "low",
-    "--repo-dir",
-    cwd,
-    "--base",
-    base,
-    "--head",
-    head,
-    "--assets",
-    assets,
-    "--ledger",
-    path,
-  ];
+  const args = ["--ref", row.ref, "--risk", "low", "--repo-dir", cwd];
+  args.push("--base", base, "--head", head, "--assets", assets, "--ledger", path);
   const cache = new Map<string, ExecOutcome>();
   const exec: Exec = (req) => {
     const key = JSON.stringify(req.args);
@@ -335,7 +321,7 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
 });
 
 for (const reason of ["review-cap label", "non-full --base"]) {
-  void test(`preflight deferral writes no archive summary: ${reason}`, (t) => {
+  void test(`preflight rejection writes no archive summary: ${reason}`, (t) => {
     const { dir, cwd, path, args, env, row } = repo(t);
     fs.writeFileSync(archive(path), usage);
     const now = Date.now();
@@ -357,10 +343,8 @@ for (const reason of ["review-cap label", "non-full --base"]) {
       args[args.indexOf("--base") + 1] = "HEAD~1";
     }
     assert.deepEqual(landCheckCmd(args, { cwd, env }), { status: "defer", reason });
-    assert.equal(
-      fs.existsSync(join(dir, ".cache", "agent-orchestration", "ledger-summary")),
-      false,
-    );
+    const cache = join(dir, ".cache", "agent-orchestration", "ledger-summary");
+    assert.equal(fs.existsSync(cache), false);
   });
 }
 

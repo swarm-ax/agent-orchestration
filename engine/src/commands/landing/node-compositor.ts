@@ -188,14 +188,18 @@ export function nodeCompositorPorts(
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a, output) {
       const emit = output ?? o.out;
-      if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
+      const named = ld.optStr(a, "current_harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
       const target = ld.optStr(a, "target")?.toLowerCase() ?? "";
       if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
       const inputs: string[] = [];
       if (state !== undefined && state !== "") inputs.push(exp(state));
-      const as = nf.seen(rh.readAssetsFile(ap, true), o.env);
+      const file = rh.readAssetsFile(ap, true);
+      const as: rh.RoundAssets =
+        named === undefined
+          ? nf.seen(file, o.env)
+          : { text: file.text, map: ld.harnessAliases(file.map, o.env, named) };
       const sameAssets = assetsUnchanged(ap, as.text);
       const forgeTarget = ld.named(a, "target");
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, forgeTarget, sameAssets);
@@ -219,10 +223,7 @@ export function nodeCompositorPorts(
       const onPrepared = (pf: f.LandingPreflight) => void (captured.value = pf);
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
-      const catalog: NonNullable<nf.NodePreflightFactsOptions["catalog"]> = {
-        assetsPath: ap,
-        catalogPath,
-      };
+      const catalog = { assetsPath: ap, catalogPath };
       const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
@@ -234,11 +235,8 @@ export function nodeCompositorPorts(
       const prepared: NodePre["prepared"] = res.prepared
         ? { item: res.prepared.item, state: res.prepared.state, saved: res.saved }
         : null;
-      const [clearing, item, assets] = [
-        ld.named(a, "clear_followup"),
-        res.prepared?.item ?? null,
-        as.map,
-      ];
+      const clearing = ld.named(a, "clear_followup");
+      const [item, assets] = [res.prepared?.item ?? null, as.map];
       const m1 = { owners, gate, replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       const m3 = { closing, landingPreflight: captured.value, grants };
@@ -366,13 +364,17 @@ export function nodeCompositorPorts(
       try {
         return nr.nodeReviewEvidence(rc, cr, em);
       } finally {
-        (c[1] as NodePre).gateInputs = rc.pre.gateInputs;
+        Object.assign(c[1], { gateInputs: rc.pre.gateInputs });
       }
     },
     reviewApproval: (c, ev, cr, em) => nr.nodeReviewApproval(ctxOf(c), ev, cr, em),
     confirmObservedStatus: (c, app, em) => {
       const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
-      const pf = pre.landingPreflight ?? rh.defer("missing landingPreflight");
+      const pf = pre.landingPreflight;
+      if (!pf) {
+        const missing = ld.stop(ld.HOLD + "rerun land-check");
+        return nr.stopHold<NodeGate>(a, pre.gate, missing, "preflight", em);
+      }
       const env: Env = Object.assign({}, envO, { out: em, assets: pre.assets });
       const adm = nf.p9a.nodeAdmissionPorts(env, a, pre.decidedAssets);
       const ad = { raw: pre.replay, ledgerRealpath: files.realpath(pol.ledgerPath) };

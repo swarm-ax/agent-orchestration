@@ -270,3 +270,24 @@ for (const [name, env, assets] of VALID) {
     assert.deepEqual(rows(fx.ledger), expected);
   });
 }
+
+void test("an explicit harness selects its aliases over the detected harness during review", (t) => {
+  const fx = fixture(t);
+  writeFileSync(fx.assets, pools("{t3: [route], codex: [spare]}"));
+  const args = [
+    ...fx.gate,
+    "--available",
+    "first:alpha,route:beta",
+    "--write-receipt",
+    join(fx.dir, "state", "receipt"),
+  ];
+  const expected = runPy(args, fx.repo, { ...fx.env, ...T3, AO_NO_DAEMON: "1" });
+  assert.equal(expected.exitCode, 3);
+  assert.ok(expected.stdout.includes("family"));
+  writeFileSync(fx.ledger, fx.seed);
+  const actual = landCheckCmd(["--harness", "t3", "land-check", ...args], {
+    cwd: fx.repo,
+    env: { ...fx.env, ...CODEX },
+  });
+  assert.deepEqual(actual, { ...expected, status: "handled" });
+});

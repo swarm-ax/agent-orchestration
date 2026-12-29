@@ -7,8 +7,7 @@ import { resolve } from "node:path";
 import type { Exec, ExecRequest } from "../../core/git-exec.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import { gitConfigSemantic } from "../review/git-config-watch.ts";
-import { defer } from "../review/node-round-helpers.ts";
-import { nodeTempTree } from "./forge/entry.ts";
+import { nodeTempTree, PyValueError, IDENTITY_CHANGED } from "./forge/entry.ts";
 
 function checkoutRevision(root: string): string {
   const paths = [resolve(root, "AGENTS.md"), resolve(root, ".agents/orchestration.md")];
@@ -46,24 +45,31 @@ export function admissionReader(root: string, read: () => string): () => string 
   try {
     before = checkoutRevision(root);
   } catch {
-    return () => defer("unsupported Git checkout");
+    return () => {
+      throw new PyValueError(IDENTITY_CHANGED);
+    };
   }
   return () => {
     const assets = read();
-    if (checkoutRevision(root) !== before) defer("landing inputs changed");
+    if (checkoutRevision(root) !== before) throw new PyValueError(IDENTITY_CHANGED);
     return assets;
   };
 }
 
 // A replay may read a generated tree or blob in a later cat-file call. Keep it reachable
 // until the command exits, including on a deferred range, without writing to the checkout.
-function objectPath(exec: Exec, request: ExecRequest): string {
+function objectPath(exec: Exec, request: ExecRequest): string | undefined {
   const args = ["rev-parse", "--path-format=absolute", "--git-path", "objects"];
   const result = exec({ ...request, args, input: new Uint8Array() });
-  if (result.kind !== "exit" || result.status !== 0) return defer("unsupported Git checkout");
+  if (result.kind !== "exit" || result.status !== 0) return undefined;
   const path = new TextDecoder().decode(result.stdout);
-  if (!path.startsWith("/") || !path.endsWith("\n") || path.includes("\uFFFD"))
-    return defer("unsupported Git checkout");
+  if (
+    !path.startsWith("/") ||
+    path.indexOf("\n") !== path.length - 1 ||
+    path.includes("\0") ||
+    path.includes("\uFFFD")
+  )
+    return undefined;
   return path.slice(0, -1);
 }
 
@@ -94,13 +100,19 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
     const { root, writes } = checkoutCommand(request);
     let store = stores.get(root);
     if (!store && writes) {
-      const alternate = JSON.stringify(objectPath(base, { ...request, cwd: root }));
+      const path = objectPath(base, { ...request, cwd: root });
+      if (path === undefined)
+        return { kind: "error", message: "cannot locate Git objects for replay" };
+      const alternate = JSON.stringify(path);
       try {
         const directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));
         store = { directory, alternate };
         stores.set(root, store);
       } catch {
-        return defer("unsupported Git checkout");
+        return {
+          kind: "error",
+          message: "cannot create a temporary Git object directory for replay",
+        };
       }
     }
     if (!store) return base(request);

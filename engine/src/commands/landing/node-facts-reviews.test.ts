@@ -1,8 +1,3 @@
-// Inventory (<= 10 lines):
-// - engine/src/commands/landing/node-facts.ts (170 SLOC): nodeReadJson, nodeCheckoutGit, missingTarget, nodeTargetReader, nodePreflightFacts, nodePolicyFacts.
-// - engine/src/commands/landing/node-reviews.ts (277 SLOC): precheckEntries (Check #62/#65), defaultClosing, nodeReviewEvidence, nodeReviewApproval, nodeApprovedLanding (P8b F1/F2).
-// - engine/src/commands/landing/entry-p9b1.ts (2 SLOC): dedicated P9b1 barrel exporting node-facts and node-reviews.
-// - Total: 449 prod SLOC (<= 450 STRICT), 0 .py edits, 0 edits to shared entry/knip/wire files.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -427,7 +422,7 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
     assert.equal(holds.length, 0);
     assert.equal(passed.count, 1);
 
-    // P8b F2: malformed chain (__proto__ and non-string merges) MUST Defer BEFORE any lock or append
+    // P8b F2: malformed chain (__proto__ and non-string merges) must hold before any lock or append
     const lockCalled = { count: 0 };
     let appended = 0;
     const { rc: rcF2 } = makeRC(
@@ -439,29 +434,44 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
         appendMC: () => void (appended += 1),
       },
     );
+    rcF2.pre.clearing = true;
+    assert.throws(
+      () =>
+        nodeApprovedLanding(
+          rcF2,
+          ev as RevEv,
+          app as Exclude<typeof app, number>,
+          [null, null],
+          () => undefined,
+        ),
+      (e: unknown) => e instanceof Defer && e.message === "--clear-followup",
+    );
+    rcF2.pre.clearing = false;
     const protoChain = Object.defineProperty({}, "__proto__", { value: {}, enumerable: true });
-    assert.throws(
-      () =>
-        nodeApprovedLanding(
-          rcF2,
-          { ...(ev as RevEv), chain: protoChain },
-          app as Exclude<typeof app, number>,
-          [null, null],
-          () => undefined,
-        ),
-      Defer,
+    for (const chain of [protoChain, { merges: [123] }]) {
+      const lines: string[] = [];
+      const result = nodeApprovedLanding(
+        rcF2,
+        { ...(ev as RevEv), chain },
+        app as Exclude<typeof app, number>,
+        [null, null],
+        (line) => lines.push(line),
+      );
+      assert.equal(result, 3);
+      assert.ok(lines.join("").includes("verify the review chain"));
+    }
+    rcF2.pre.prepared = {
+      item: { repo: "github.com/org/demo", itemId: "7" },
+    } as PreSlice["prepared"];
+    const missing = nodeApprovedLanding(
+      rcF2,
+      ev as RevEv,
+      app as Exclude<typeof app, number>,
+      [null, null],
+      (line) => out.push(line),
     );
-    assert.throws(
-      () =>
-        nodeApprovedLanding(
-          rcF2,
-          { ...(ev as RevEv), chain: { merges: [123] } },
-          app as Exclude<typeof app, number>,
-          [null, null],
-          () => undefined,
-        ),
-      Defer,
-    );
+    assert.equal(missing, 3);
+    assert.equal(out.at(-1)?.includes("rerun land-check"), true);
     assert.equal(lockCalled.count, 0);
     assert.equal(appended, 0);
 
