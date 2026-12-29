@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 import { ASCII, pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -34,6 +35,7 @@ export function guarded(run: () => PlanCommandResult): PlanCommandResult {
     return run();
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
+    if (!(error instanceof CommandDeferral)) noteHandlerError(error);
     return {
       status: "defer",
       reason: error instanceof CommandDeferral ? reason : `handler failed: ${reason}`,

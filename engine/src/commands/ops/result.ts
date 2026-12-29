@@ -1,4 +1,5 @@
 import { guarded, handled, type SelectionResult } from "../selection/types.ts";
+import { noteHandlerError } from "../shared/handler-error.ts";
 import type { CommandResult } from "../shared/result.ts";
 
 export type OpsCommandResult = CommandResult;
@@ -30,10 +31,12 @@ export function opsResult(run: () => SelectionResult): OpsCommandResult {
   try {
     raw = guarded(run);
   } catch (error) {
-    raw =
-      error instanceof Stop
-        ? error.result
-        : { kind: "defer", reason: `handler failed: ${String(error)}` };
+    if (error instanceof Stop) {
+      raw = error.result;
+    } else {
+      noteHandlerError(error);
+      raw = { kind: "defer", reason: `handler failed: ${String(error)}` };
+    }
   }
   return raw.kind === "defer"
     ? { status: "defer", reason: raw.reason }

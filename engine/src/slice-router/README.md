@@ -158,18 +158,20 @@ Out of scope:
 - An exact byte limit.
 - A torn line taking the next row with it: one lost count, reported as a skipped line.
 
-| Field     | Value                                                                                  |
-| --------- | -------------------------------------------------------------------------------------- |
-| `v`       | `1`                                                                                    |
-| `at`      | UTC time, ISO 8601                                                                     |
-| `command` | the command                                                                            |
-| `sub`     | subcommand, only one of the closed list in `record.ts`; absent otherwise               |
-| `flags`   | flag names in order, before `--`; a word that is not an `orch.py` flag is `--?`        |
-| `stage`   | `1` for a form of an approved stage, else `null`                                       |
-| `exit`    | exit code, when the engine answered or the call was compared                           |
-| `defer`   | when Python answered: a fixed reason, `handler failed`, `Node 26 unavailable`, `other` |
-| `ms`      | milliseconds in the engine; a deferred or compared call excludes Python                |
-| `shadow`  | `same`, `different`, `unstable`; on a listed call not compared, `paused`/`sampled-out` |
+| Field       | Value                                                                                  |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `v`         | `1`                                                                                    |
+| `at`        | UTC time, ISO 8601                                                                     |
+| `command`   | the command                                                                            |
+| `sub`       | subcommand, only one of the closed list in `record.ts`; absent otherwise               |
+| `flags`     | flag names in order, before `--`; a word that is not an `orch.py` flag is `--?`        |
+| `stage`     | `1` for a form of an approved stage, else `null`                                       |
+| `exit`      | exit code, when the engine answered or the call was compared                           |
+| `defer`     | when Python answered: a fixed reason, `handler failed`, `Node 26 unavailable`, `other` |
+| `err_class` | on `handler failed`: bounded error constructor name, or `NonError`; absent otherwise   |
+| `err_code`  | on `handler failed`: errno-style `error.code` (`[A-Z0-9_]{1,32}`); absent otherwise    |
+| `ms`        | milliseconds in the engine; a deferred or compared call excludes Python                |
+| `shadow`    | `same`, `different`, `unstable`; on a listed call not compared, `paused`/`sampled-out` |
 
 No argument value is ever written: no positional, no `=value`, no path, ref or id. Keep it so when
 a stage is approved: add its fixed defer reasons to `record.ts`.

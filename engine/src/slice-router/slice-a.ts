@@ -16,6 +16,7 @@ import {
   type SelectionEnv,
   type SelectionResult,
 } from "../commands/selection/entry.ts";
+import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { routeCommand, type RouteContext } from "./router.ts";
 import { SLICE_A_COMMANDS, type SliceACommand } from "./slice-commands.ts";
 import { checkoutRoot, resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-env.ts";
@@ -90,6 +91,7 @@ export function dispatchSliceA(
     if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
     return normalize(HANDLERS[command as SliceACommand](argv, env, ctx.route.env));
   } catch (error) {
+    noteHandlerError(error);
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

@@ -18,6 +18,11 @@ import {
 import { isAbsolute, join } from "node:path";
 
 import { LockMeter } from "../commands/review/reviews-lock.ts";
+export {
+  noteHandlerError,
+  resetHandlerError,
+  takeHandlerError,
+} from "../commands/shared/handler-error.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { STATIC_REASON_JSON } from "./record-reason-catalog.ts";
 import type { Env } from "./router.ts";
@@ -253,7 +258,7 @@ export function appendDay(dir: string, at: string, suffix: string, line: string)
  */
 export type Outcome =
   | { exit: number; ms?: number; shadow?: Verdict | undefined }
-  | { defer: string };
+  | { defer: string; errClass?: string | undefined; errCode?: string | undefined };
 
 interface Row {
   v: 1;
@@ -264,12 +269,24 @@ interface Row {
   stage: 1 | null;
   exit: number | undefined;
   defer: string | undefined;
+  /** Constructor name of a thrown error on `handler failed` (`NonError` otherwise). */
+  err_class?: string | undefined;
+  /** Safe errno-style `error.code` on `handler failed`, when present. */
+  err_code?: string | undefined;
   ms: number;
   shadow: Verdict | undefined;
   /** Time waiting for the reviews lock, part of `ms`; absent when 0. */
   lock_wait_ms?: number | undefined;
   /** Tries of the write, when more than one. */
   attempts?: number | undefined;
+}
+
+function errorFields(
+  outcome: Outcome,
+  defer: string | undefined,
+): Pick<Row, "err_class" | "err_code"> {
+  if (defer !== "handler failed" || !("defer" in outcome)) return {};
+  return { err_class: outcome.errClass, err_code: outcome.errCode };
 }
 
 export function recordCall(
@@ -286,6 +303,7 @@ export function recordCall(
     const [command = "", ...args] = argv;
     const waited = Math.round(meter?.waitMs ?? 0);
     const attempts = meter?.attempts ?? 0;
+    const defer = "defer" in outcome ? bucket(outcome.defer) : undefined;
     const row: Row = {
       v: 1,
       at: new Date().toISOString(),
@@ -294,7 +312,8 @@ export function recordCall(
       flags: flagsOf(args),
       stage: approved(argv) ? 1 : null,
       exit: "exit" in outcome ? outcome.exit : undefined,
-      defer: "defer" in outcome ? bucket(outcome.defer) : undefined,
+      defer,
+      ...errorFields(outcome, defer),
       ms: Math.max(0, ("ms" in outcome ? outcome.ms : undefined) ?? Date.now() - started),
       shadow: "shadow" in outcome ? outcome.shadow : undefined,
       lock_wait_ms: waited > 0 ? waited : undefined,

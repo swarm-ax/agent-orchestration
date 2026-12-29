@@ -6,6 +6,7 @@
 import { runReviewRoundCommand } from "../commands/review/review-round-cli.ts";
 import { isReviewRoundText, runReviewRoundText } from "../commands/review/review-round-text.ts";
 import { runScopeCommand } from "../commands/review/scope-cli.ts";
+import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { routeCommand } from "./router.ts";
 import type { SliceAContext } from "./slice-a.ts";
 import { SLICE_B_COMMANDS, type SliceBCommand } from "./slice-commands.ts";
@@ -43,6 +44,7 @@ export function dispatchSliceB(
     }
     return runScopeCommand(argv, { ...base, exec: ctx.exec });
   } catch (error) {
+    noteHandlerError(error);
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 }

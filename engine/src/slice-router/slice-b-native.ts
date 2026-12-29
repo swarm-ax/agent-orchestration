@@ -4,6 +4,7 @@ import {
 } from "../commands/review/review-round-forge-state.ts";
 import { isReviewRoundText, runReviewRoundText } from "../commands/review/review-round-text.ts";
 import { runScopeCommand } from "../commands/review/scope-cli.ts";
+import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { helpText } from "../commands/shared/help.ts";
 import { NODE_SLICES, routeCommand } from "./router.ts";
 import type { SliceBContext, SliceBResult } from "./slice-b.ts";
@@ -55,6 +56,7 @@ export function dispatchSliceBNative(
       exec: ctx.exec,
     });
   } catch (error) {
+    noteHandlerError(error);
     return {
       status: "defer",
       reason: `handler failed: ${error instanceof Error ? error.message : String(error)}`,

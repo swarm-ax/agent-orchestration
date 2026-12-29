@@ -13,7 +13,15 @@ import { writeSync } from "node:fs";
 import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
 import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
-import { LockMeter, recordCall, recordStateExists, type Outcome } from "./record.ts";
+import {
+  LockMeter,
+  noteHandlerError,
+  recordCall,
+  recordStateExists,
+  resetHandlerError,
+  takeHandlerError,
+  type Outcome,
+} from "./record.ts";
 import {
   PORTED_COMMANDS,
   pythonRefusal,
@@ -148,12 +156,14 @@ async function timed(
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
+    resetHandlerError();
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
     const result = dispatch(command, argv, context);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
     if (answers) throw error;
+    noteHandlerError(error);
     return undefined;
   }
 }
@@ -239,18 +249,27 @@ async function answer(
     }
     const blocked = writeGuard(argv);
     if (run === undefined) {
+      const info = takeHandlerError();
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       noteFailure(options, env, command);
-      record({ defer: "handler failed:" });
+      record({
+        defer: "handler failed:",
+        ...(info === undefined ? {} : { errClass: info.errClass, errCode: info.errCode }),
+      });
       return undefined;
     }
     const { result, ms } = run;
     if (result.status === "defer") {
+      const handlerFailed = result.reason.startsWith("handler failed:");
+      const info = handlerFailed ? takeHandlerError() : undefined;
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       if (options.allowPython === false) return refuse(options, result.reason);
-      if (result.reason.startsWith("handler failed:")) noteFailure(options, env, command);
+      if (handlerFailed) noteFailure(options, env, command);
       if (call.shadow) countRun(env, command, ms, 0);
-      record({ defer: result.reason });
+      record({
+        defer: result.reason,
+        ...(info === undefined ? {} : { errClass: info.errClass, errCode: info.errCode }),
+      });
       return undefined;
     }
     if (call.shadow) {
@@ -276,6 +295,7 @@ async function answer(
     record({ exit: result.exitCode });
     return result.exitCode;
   } finally {
+    resetHandlerError();
     resetWrite();
   }
 }
