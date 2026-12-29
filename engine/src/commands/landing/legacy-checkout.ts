@@ -8,7 +8,7 @@ import { aliasRepo, parseForgeItem, repoKey, type LandingPolicy } from "./entry.
 import { policyKey, webClaim, type ForgeItem } from "./forge-item.ts";
 import { legacyPrUrlKey } from "./forge/ref-key.ts";
 import { legacyLabel } from "./legacy-item-refs.ts";
-import { observe } from "./ref-shadow.ts";
+import { isShortRef, observe, repeatedShortClaim } from "./ref-shadow.ts";
 import { validLegacy } from "./review-rows-gate.ts";
 
 const short = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
@@ -63,6 +63,23 @@ function checkoutClaim(raw: rev.Entry[1], item: ForgeItem) {
   return candidate === "external" && item.repo.startsWith("github.com/") ? "same" : "unresolved";
 }
 
+function addRowCommits(
+  row: rev.Entry[1],
+  repo: string,
+  candidates: Map<string, string[]>,
+): boolean {
+  let ranged = false;
+  for (const key of commits) {
+    const sha = row.get(key);
+    if (typeof sha !== "string" || !rev.isCommitSha(sha)) continue;
+    ranged = true;
+    const names = candidates.get(sha) ?? [];
+    names.push(repoKey(repo));
+    candidates.set(sha, names);
+  }
+  return ranged;
+}
+
 // refRows' checkout-name projection, using the exact entries the decision will see.
 export function ledgerNames(
   entries: readonly rev.Entry[],
@@ -72,6 +89,7 @@ export function ledgerNames(
 ): string[] {
   const rk = ledgerRefKey(ref);
   const item = emit && parseForgeItem(ref);
+  const shortRef = emit !== undefined && !item && isShortRef(ref);
 
   const candidates = new Map<string, string[]>();
   for (const [, row] of entries) {
@@ -79,18 +97,12 @@ export function ledgerNames(
     if (typeof repo !== "string" || row.get("component") === TELEMETRY) continue;
     if (ledgerRefKey(row.get("ref")) !== rk) {
       const shadow = item ? checkoutClaim(row, item) : null;
-      if (emit && shadow !== null) {
-        observe(emit, ref, "checkout", "distinct", shadow);
-      }
+      if (emit && shadow !== null) observe(emit, ref, "checkout", "distinct", shadow);
       continue;
     }
-    for (const key of commits) {
-      const sha = row.get(key);
-      if (typeof sha !== "string" || !rev.isCommitSha(sha)) continue;
-      const names = candidates.get(sha) ?? [];
-      names.push(repoKey(repo));
-      candidates.set(sha, names);
-    }
+    const ranged = addRowCommits(row, repo, candidates);
+    if (shortRef && ranged && !rev.isTelemetry(row.get("event")))
+      observe(emit, ref, "checkout", "same", "unresolved", repeatedShortClaim(row, ref, repo));
   }
   if (!candidates.size) return [];
   const input = Buffer.from([...candidates.keys()].join("\n") + "\n");

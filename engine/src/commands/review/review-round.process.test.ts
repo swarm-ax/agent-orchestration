@@ -33,13 +33,6 @@ const seldom = (...choices: (readonly string[])[]): fc.Arbitrary<readonly string
     { weight: 30, arbitrary: fc.constant([]) },
     { weight: choices.length * 2, arbitrary: fc.constantFrom(...choices) },
   );
-// A same-model review: Python refuses it from the harness's own thread, which the port does not read.
-const SAME_MODEL = [
-  "--reviewer",
-  "anthropic:claude-opus-5-5@high",
-  "--implementer",
-  "claude-opus-5-5",
-];
 const CROSS = ["--reviewer", "openai:gpt-6-3-astra@high", "--implementer", "claude-opus-5-5"];
 const SAME_FAMILY = [
   "--reviewer",
@@ -48,7 +41,6 @@ const SAME_FAMILY = [
   "claude-opus-5-5",
 ];
 const DEFERRED = [
-  [...SAME_MODEL, "--head", B],
   ["--cap"],
   ["--brief"],
   ["--land", "--adapter", "./a"],
@@ -423,11 +415,8 @@ void test("a deferred review-round never reaches the write, prints nothing and k
       (flags) =>
         [[...REVIEW.slice(0, 5), ...flags], fixedState({ ...FRESH, warning: "drift" })] as const,
     ),
-    // The report's advisory prints before a same-model identity and `--land`.
-    ...[
-      [...SAME_MODEL, "--head", B],
-      ["--land", "--adapter", "./a"],
-    ].map(
+    // The report's advisory prints before `--land`.
+    ...[["--land", "--adapter", "./a"]].map(
       (flags) =>
         [[...REVIEW.slice(0, 5), ...report("advised.md"), ...flags], fixedState(FRESH)] as const,
     ),

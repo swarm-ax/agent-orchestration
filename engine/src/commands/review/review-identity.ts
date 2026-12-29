@@ -2,8 +2,8 @@
 // with `review_head`, `_parse_pme`, `_review_model` and `_configured_pools`. It reads the bundled or
 // given catalog under its local overlay (`load_catalog_with_local`; Python's `_range_diff_catalog`
 // for `--rebase-from` reads the same and only words a read error otherwise, and an unreadable
-// catalog defers here) and the providers of the round's assets. A same-model review defers: Python
-// refuses it from the harness's own thread, which the port does not read. Model lookup keeps its own text checks;
+// catalog defers here) and the providers of the round's assets. A same-model review from the
+// harness's own thread is refused natively to match Python. Model lookup keeps its own text checks;
 // a rule Python raises ValueError on raises PyValueError, the round's action.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../core/policy-text.ts";
@@ -20,7 +20,7 @@ import {
 import { skillFile } from "../../skill-dir.ts";
 import { orchCommand } from "../landing/command.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
-import { EFFORTS, parsePme, type Pme } from "./ledger-fields.ts";
+import { EFFORTS, parsePme, runKey, type Pme } from "./ledger-fields.ts";
 import {
   declaredNames,
   freshContextEligible,
@@ -36,12 +36,51 @@ import {
 export { parsePme };
 
 type Fields = Readonly<Record<string, unknown>>;
+type Env = Readonly<Record<string, string | undefined>>;
 
+const IDENTITY_ENV = Symbol("reviewIdentityEnv");
 const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 /** `POOL_ID` (orch_assets): a provider pool id. */
 export const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const REPORT = pythonRegex(String.raw`^[a-z][a-z0-9+.-]*://\S+\Z`);
 const DIFFERENT = "run select --role reviewer with a different model and rerun review-round";
+const FRESH = "run select --role reviewer with a fresh context and rerun review-round";
+
+/** Attaches the caller environment to a parsed namespace for `reviewIdentity`. */
+export function attachIdentityEnv(a: object, env: Env): void {
+  if (Object.isExtensible(a))
+    Object.defineProperty(a, IDENTITY_ENV, {
+      writable: true,
+      enumerable: true,
+      configurable: true,
+      value: env,
+    });
+}
+
+function identityEnv(a: Fields): Env | undefined {
+  const attached = (a as Record<PropertyKey, unknown>)[IDENTITY_ENV];
+  return typeof attached === "object" && attached !== null ? (attached as Env) : undefined;
+}
+
+/** `detect_harness` + `_harness_thread_id(200)` projected through `_runs.key`. */
+function callerThreadRun(a: Fields, env: Env): string | undefined {
+  const explicit = typeof a.current_harness === "string" ? pyStrip(a.current_harness) : "";
+  const envHarness = pyStrip(env.AGENT_ORCHESTRATION_HARNESS ?? "");
+  const t3 = pyStrip(env.T3CODE_THREAD_ID ?? "");
+  const codex = pyStrip(env.CODEX_THREAD_ID ?? "");
+  const harness =
+    explicit !== ""
+      ? explicit
+      : envHarness !== ""
+        ? envHarness
+        : t3 !== ""
+          ? "t3"
+          : codex !== ""
+            ? "codex"
+            : "";
+  const value = harness === "t3" ? t3 : harness === "codex" ? codex : "";
+  return runKey(value);
+}
 
 /** `_opt_str(a, "catalog") or DEF_CATALOG`: the catalog file the models are read from. */
 export const catalogFile = (
@@ -58,6 +97,8 @@ export interface IdentityPorts {
   readonly assets: Parameters<typeof configuredPools>[0];
   /** `_review_fix_command(a, repo_dir, repo, ref, base, head)`. */
   readonly fixCommand: (base: unknown, head: unknown) => string;
+  /** Caller environment for `_harness_thread_id` on same-model reviews. */
+  readonly env?: Env;
 }
 
 const given = (value: unknown): boolean => value !== undefined && value !== null;
@@ -204,7 +245,11 @@ export function reviewIdentity(a: Fields, repo: string, ref: string, ports: Iden
   if (!freshContextEligible(implemented, reviewed)) throw new PyValueError(DIFFERENT);
   if (sameModel(implemented, reviewed)) {
     if (!declared.has(selection[1])) throw new PyValueError(DIFFERENT);
-    throw new Defer("Python refuses a same-model review from the harness's own thread");
+    const env = ports.env ?? identityEnv(a);
+    if (env === undefined)
+      throw new Defer("same-model review requires caller environment for own-thread check");
+    const caller = callerThreadRun(a, env);
+    if (caller !== undefined && runKey(a.run_id) === caller) throw new PyValueError(FRESH);
   }
   const report = reportLink(a.report);
   const [provider, , effort] = selection;

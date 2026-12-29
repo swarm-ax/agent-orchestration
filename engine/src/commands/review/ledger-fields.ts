@@ -4,6 +4,8 @@ import { isAscii, isPrintable, pyStrip } from "../../commands-dispatch/pycompat.
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { Defer } from "./report-text.ts";
 
+export { runKey } from "../shared/run-id.ts";
+
 const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 
 /** `_entry_role(row)`. */

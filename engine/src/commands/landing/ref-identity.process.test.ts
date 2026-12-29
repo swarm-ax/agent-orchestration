@@ -157,7 +157,7 @@ void test("a foreign complex review for a different item stays native", (t) => {
 
 for (const label of ["PR-7", "#7", "7", "007", "#007"])
   for (const count of [1, 3])
-    void test(`local numeric ref ${label} with ${count} clean rounds leaves the decision to Python`, (t) => {
+    void test(`local numeric ref ${label} with ${count} clean rounds matches Python (or defers at cap)`, (t) => {
       const fx = capFixture(t);
       const assets = fx.args[fx.args.indexOf("--assets") + 1] as string;
       fx.args.splice(
@@ -178,12 +178,13 @@ for (const label of ["PR-7", "#7", "7", "007", "#007"])
         "--assets",
         assets,
       );
+      if (count === 1) {
+        fx.parity(fx.rounds(count, { ref: label }), 0, "advisory: " + label);
+        return;
+      }
       const { actual, py } = fx.run(fx.rounds(count, { ref: label }));
-      assert.equal(py.exitCode, count === 3 ? 3 : 0, py.stdout);
-      assert.ok(
-        py.stdout.includes(count === 3 ? "review-round --cap" : "advisory: " + label),
-        py.stdout,
-      );
+      assert.equal(py.exitCode, 3, py.stdout);
+      assert.ok(py.stdout.includes("review-round --cap"), py.stdout);
       assert.equal(actual.status, "defer");
     });
 

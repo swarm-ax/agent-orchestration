@@ -438,11 +438,8 @@ void test("the reviewer identity a review round records matches the Python oracl
 });
 
 // Where Python's answer depends on what the port does not read, the round defers before the write
-// and prints nothing: a same-model review reads the harness's thread, and Python's Unicode tables
-// decide text outside ASCII.
+// and prints nothing: Python's Unicode tables decide text outside ASCII.
 const DEFERS: readonly (readonly string[])[] = [
-  ["--reviewer", "anthropic:claude-opus-5-5@high", "--implementer", "claude-opus-5-5", "--head", B],
-  ["--reviewer", "x:beta-two@high", "--implementer", "beta-two", "--head", B, "--catalog", EDGE],
   [...CROSS.slice(0, 3), "claude-opus-5-5\u00e9", "--head", B],
   [
     "--reviewer",
