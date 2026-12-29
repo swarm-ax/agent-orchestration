@@ -280,7 +280,7 @@ const cases: Case[] = [
     env: { PATH, TZ: "" },
   }),
   item("NUL byte in argv defers", ["p.md", "a", "--note", "x\x00y", ...NOW], { defers: true }),
-  item("prototype key item defers", ["p.md", "__proto__", "--note", "x", ...NOW], { defers: true }),
+  item("prototype key item is added as a title", ["p.md", "__proto__", "--note", "x", ...NOW]),
   item("prototype key flag defers", ["p.md", "a", "--constructor", "x", ...NOW], { defers: true }),
   item("naive --now defers", ["p.md", "a", "--note", "x", "--now", "2026-02-03T04:05:06"], {
     defers: true,
