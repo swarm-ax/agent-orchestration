@@ -196,13 +196,24 @@ void test("SQLite refuses a receipt directory, linked or not, and writes nothing
 
 const COLUMNS = "name TEXT PRIMARY KEY, body TEXT NOT NULL, finished INTEGER NOT NULL";
 const sql = (text: string) => () => query(root, (db) => db.exec(text));
-/** A WAL database copied while its writer is open, so its last commit is only in the -wal file. */
-const openWal = () => {
+/** The table this version creates, as SQLite stores its text. */
+const OWN_TABLE = `CREATE TABLE receipts (
+    name TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    finished INTEGER NOT NULL CHECK (finished IN (0, 1)),
+    written_ms INTEGER NOT NULL
+  ) STRICT`;
+/** A WAL database copied while its writer is open: its main file already says our version, and its
+ * last commit is only in the -wal file, which opening it with SQLite would checkpoint. */
+const openWal = (table: string) => () => {
   const path = join(home, "other.db");
   query(path, (db) => {
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA user_version=1; CREATE TABLE other(a)");
+    db.exec(`${table}; PRAGMA user_version=1; PRAGMA journal_mode=WAL; CREATE TABLE late(a)`);
     for (const suffix of ["", "-wal"]) copyFileSync(path + suffix, root + suffix);
   });
+  const main = readFileSync(root);
+  assert.deepEqual([main[18], main[19], main.readUInt32BE(60)], [2, 2, 1]);
+  assert.ok(statSync(`${root}-wal`).size > 0);
   chmodSync(`${root}-wal`, 0o600);
 };
 const STORES: Record<string, () => unknown> = {
@@ -212,7 +223,11 @@ const STORES: Record<string, () => unknown> = {
   "a WAL database of another program": sql(
     "PRAGMA journal_mode=WAL; PRAGMA user_version=2; CREATE TABLE other(a)",
   ),
-  "a WAL database with commits outside its main file": openWal,
+  "a WAL database with commits outside its main file": openWal("CREATE TABLE other(a)"),
+  "a WAL database with our table and commits outside its main file": openWal(OWN_TABLE),
+  "a WAL database with exactly our table": sql(
+    `${OWN_TABLE}; PRAGMA user_version=1; PRAGMA journal_mode=WAL`,
+  ),
   "receipts with its columns in another order": sql(
     "PRAGMA user_version=1; CREATE TABLE receipts(body TEXT, name TEXT PRIMARY KEY, finished INTEGER, written_ms INTEGER) STRICT;",
   ),
@@ -262,6 +277,42 @@ void test("a trigger or index added to the store refuses it", async () => {
   assert.deepEqual(files(), before);
   assert.equal(effects(), 1);
 });
+
+const UNWRITABLE: Record<string, { extra?: Record<string, string>; mode?: [string, number] }> = {
+  "a read-only store": { mode: [root, 0o400] },
+  "a store in a read-only directory": { mode: [state, 0o500] },
+  "a full disk": { extra: { TEST_SQLITE_PHASE: "full" } },
+};
+const refusal = ["log", "--event", "friction"];
+for (const [label, { extra, mode }] of Object.entries(UNWRITABLE))
+  void test(
+    `${label} still replays, and a new key is told to inspect the store`,
+    { skip: mode !== undefined && process.getuid?.() === 0 },
+    async () => {
+      const first = await call(keyed(friction, "first"));
+      const [path, bits] = mode ?? [root, 0o600];
+      const usual = statSync(path).mode & 0o777;
+      const [body] = bodies();
+      chmodSync(path, bits);
+      try {
+        assert.deepEqual(await call(keyed(friction, "first"), extra), first);
+        // One command reserves before it writes, and the other only records its refusal.
+        for (const args of [friction, refusal]) {
+          const refused = await call(keyed(args, "second"), extra);
+          assert.equal(refused.status, 1);
+          assert.equal(
+            refused.stdout,
+            `action: inspect ${root} before retrying the mutation: it is not a usable receipt store\n`,
+          );
+        }
+      } finally {
+        chmodSync(path, usual);
+      }
+      assert.equal(effects(), 1);
+      assert.deepEqual(bodies(), [body]);
+      assert.equal((await call(keyed(friction, "second"))).status, 0);
+    },
+  );
 
 const INCOHERENT: Record<string, (text: string) => [string, number]> = {
   "a finished flag without a result": (text) => {

@@ -8,7 +8,7 @@ const journal = process.env.TEST_FSYNC;
 const phase = process.env.TEST_SQLITE_PHASE;
 if (phase !== undefined) {
   // Stop once the reservation is committed ("before" the effect), or "after" the effect, when the
-  // result is about to be written.
+  // result is about to be written. With "full" every receipt write fails as on a full disk.
   const prepare = Reflect.get<DatabaseSync, "prepare">(DatabaseSync.prototype, "prepare");
   let writes = 0;
   mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
@@ -21,6 +21,8 @@ if (phase !== undefined) {
     return {
       run: (...values: (string | number)[]) => {
         writes++;
+        if (phase === "full")
+          throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
         if (writes === 2 && phase === "after") pause();
         const done = statement.run(...values);
         if (writes === 1 && phase === "before") pause();

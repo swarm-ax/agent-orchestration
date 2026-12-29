@@ -74,7 +74,7 @@ function openReceipts(path: string): DatabaseSync {
   });
 }
 
-function slotOf(db: DatabaseSync, path: string, name: string) {
+function slotOf(db: DatabaseSync, path: string, name: string, reached: { write: boolean }) {
   let writtenMs = 0;
   return {
     path,
@@ -93,6 +93,7 @@ function slotOf(db: DatabaseSync, path: string, name: string) {
     },
     written: () => writtenMs,
     write: (text: string, finished: boolean) => {
+      reached.write = true;
       const insert = db.prepare(
         "INSERT OR REPLACE INTO receipts (name, body, finished, written_ms) VALUES (?, ?, ?, ?)",
       );
@@ -137,17 +138,19 @@ export const sqliteReceipts: IdempotencyBackend = (
   const name = createHash("sha256").update(key).digest("hex");
   const expiry = Date.now() - days * 86400000;
   const lock = `${root}.lock.sqlite`;
-  const reached = { store: false, handler: false };
+  const reached = { store: false, write: false, deferral: false };
   const outcome = attempt((state) =>
     locked(lock, deadline(LOCK_WAIT), () => {
       reached.store = true;
       const db = openReceipts(root);
       const run = () => {
-        reached.handler = true;
-        return invoke();
+        const output = invoke();
+        // A handler can swallow a failed reservation and defer: that is the store's failure.
+        reached.deferral = output === undefined && !reached.write;
+        return output;
       };
       try {
-        const slot = slotOf(db, root, name);
+        const slot = slotOf(db, root, name, reached);
         const settled = settle(slot, expiry, reservation, run, options, state);
         if (settled !== undefined && "result" in settled) sweep(db, expiry);
         return settled;
@@ -159,7 +162,7 @@ export const sqliteReceipts: IdempotencyBackend = (
   if (outcome !== undefined) return outcome;
   if (!reached.store)
     return refused(`check ${lock} and retry with the same idempotency key: it is busy or unusable`);
-  if (!reached.handler)
+  if (!reached.deferral)
     return refused(
       `inspect ${root} before retrying the mutation: it is not a usable receipt store`,
     );
