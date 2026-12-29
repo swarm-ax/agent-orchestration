@@ -260,6 +260,7 @@ const integrateOrigin = (git: GitRunner, cwd: string, branch: string): void => {
   const rebased = git(["rebase", `origin/${branch}`], cwd);
   if (rebased.status === 0) return;
   git(["rebase", "--abort"], cwd);
+  git(["reset", "--hard", `origin/${branch}`], cwd);
   tightenPrivate(join(cwd, "shards"));
   throw new Error(`git rebase failed: ${rebased.stderr.trim()}; action: resolve git divergence`);
 };
@@ -306,15 +307,12 @@ export function createGitTransport(options: GitTransportOptions): SyncTransport 
     integrateOrigin(git, workDir, branch);
     tightenPrivate(join(workDir, "shards"));
   };
-  const prepareWrite = (): void => {
-    if (git(["rev-parse", "--verify", "HEAD"], workDir).status !== 0) syncRemote();
-  };
   return {
     ...dir,
-    readLog: (s) => withWork(() => (prepareWrite(), dir.readLog(s))),
-    writeLog: (s, b, sz) => withWork(() => (prepareWrite(), dir.writeLog(s, b, sz))),
-    readSnapshot: (s, m) => withWork(() => (prepareWrite(), dir.readSnapshot(s, m))),
-    writeSnapshot: (s, m, b) => withWork(() => (prepareWrite(), dir.writeSnapshot(s, m, b))),
+    readLog: (s) => withWork(() => dir.readLog(s)),
+    writeLog: (s, b, sz) => withWork(() => dir.writeLog(s, b, sz)),
+    readSnapshot: (s, m) => withWork(() => dir.readSnapshot(s, m)),
+    writeSnapshot: (s, m, b) => withWork(() => dir.writeSnapshot(s, m, b)),
     listSnapshots: (shard) => {
       const rel = `shards/${shard.host}/${shard.repo}/${SNAPSHOT_DIR}`;
       if (fs.lstat(`${workDir}/${rel}`) === undefined) return [];
@@ -361,16 +359,21 @@ const syncShard = (src: Target, dst: Target, shard: ShardId, res: SyncResult): b
   }
   return logUpdated;
 };
+const tryPull = (t: SyncTransport, res: SyncResult): SyncResult | undefined => {
+  try {
+    t.pull?.();
+    return undefined;
+  } catch (error) {
+    return { ...res, errors: [formatErr("transport", error)] };
+  }
+};
 /** Pull immutable peer shard logs and verified monthly snapshots into the local root. */
 export function syncPull(options: SyncOptions): SyncResult {
   const { root, host, fs, settings, transport } = options;
   const res = emptyResult();
   const local = createDirTransport(fs, root, settings.durable);
-  try {
-    transport.pull?.();
-  } catch (error) {
-    return { ...res, errors: [formatErr("transport", error)] };
-  }
+  const pullErr = tryPull(transport, res);
+  if (pullErr !== undefined) return pullErr;
   for (const shard of transport.listShards()) {
     const key = shardKey(shard);
     if (shard.host === host) {
@@ -394,6 +397,8 @@ export function syncPush(options: SyncOptions): SyncResult {
   const { root, host, fs, settings, transport } = options;
   const res = emptyResult();
   const local = createDirTransport(fs, root, settings.durable);
+  const pullErr = tryPull(transport, res);
+  if (pullErr !== undefined) return pullErr;
   for (const shard of local.listShards()) {
     const key = shardKey(shard);
     if (shard.host !== host) {

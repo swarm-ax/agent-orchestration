@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -385,7 +385,7 @@ void test("git sync strips GIT_* decoy, surfaces bad remote fetch, and retries s
 
     // GIT_DIR / GIT_CONFIG_PARAMETERS pointing at decoy must be stripped by defaultGit so push lands on real remote.
     process.env.GIT_DIR = decoy;
-    process.env.GIT_CONFIG_PARAMETERS = "'core.bare=true'";
+    process.env.GIT_CONFIG_PARAMETERS = `'url.${decoy}.insteadOf=${bare}'`;
     process.env.GIT_AUTHOR_NAME = "AO Test";
     process.env.GIT_AUTHOR_EMAIL = "ao-test@example.invalid";
     process.env.GIT_COMMITTER_NAME = "AO Test";
@@ -743,8 +743,16 @@ void test("syncPull and syncPush deterministically wait on shard locks and git w
       [],
     );
     assert.ok(lockedOps.includes("init"));
+    assert.ok(lockedOps.includes("fetch"));
     assert.ok(lockedOps.includes("commit"));
     assert.ok(lockedOps.includes("push"));
+
+    lockedOps.length = 0;
+    assert.deepEqual(
+      syncPull({ root: localRoot, host: "h1", fs, settings, transport: gitTransport }).errors,
+      [],
+    );
+    assert.ok(lockedOps.includes("fetch"));
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
@@ -835,6 +843,221 @@ void test("new workDir fetches before writing, skips write on fetch error, and t
     assert.equal(aborted.errors[0]?.reason.includes("git rebase failed"), true);
     assert.equal(lstatSync(eventsPath).mode & 0o077, 0);
   } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+void test("syncPush recovers from A->B->A divergence via reset --hard after rebase abort", () => {
+  const base = mkdtempSync(join(tmpdir(), "ao-shard-aba-"));
+  const fs = nodeShardFs;
+  const git = (args: readonly string[], cwd: string) => {
+    const out = spawnSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      shell: false,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "AO Test",
+        GIT_AUTHOR_EMAIL: "ao-test@example.invalid",
+        GIT_COMMITTER_NAME: "AO Test",
+        GIT_COMMITTER_EMAIL: "ao-test@example.invalid",
+      },
+    });
+    return { status: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+  };
+  try {
+    const bare = join(base, "remote.git");
+    const rootA = join(base, "root-a");
+    const rootB = join(base, "root-b");
+    const workA = join(base, "work-a");
+    const workB = join(base, "work-b");
+    for (const dir of [bare, rootA, rootB]) {
+      assert.equal(spawnSync("mkdir", ["-p", "-m", "700", dir], { shell: false }).status, 0);
+    }
+    assert.equal(git(["init", "--bare", "-b", "main"], bare).status, 0);
+
+    const shard: ShardId = { host: "h1", repo: "app" };
+    const bA = new LocalShardBackend({ root: rootA, host: "h1", fs, settings, now: () => jan });
+    const bB = new LocalShardBackend({ root: rootB, host: "h1", fs, settings, now: () => feb });
+    const tA = createGitTransport({ fs, workDir: workA, remote: bare, branch: "main", git });
+    const tB = createGitTransport({ fs, workDir: workB, remote: bare, branch: "main", git });
+
+    // A pushes event 1.
+    bA.append(shard, [{ event: "e1" }]);
+    assert.deepEqual(syncPush({ root: rootA, host: "h1", fs, settings, transport: tA }).errors, []);
+
+    // B clones state (e1) and pushes event 2.
+    assert.deepEqual(syncPull({ root: rootB, host: "h1", fs, settings, transport: tB }).errors, []);
+    const bShardDir = shardDir(rootB, shard);
+    for (const d of [join(rootB, "shards"), join(rootB, "shards/h1"), bShardDir]) {
+      assert.equal(spawnSync("mkdir", ["-m", "700", d], { shell: false }).status, 0);
+    }
+    const bEvents = join(workB, "shards/h1/app/events.jsonl");
+    writeFileSync(
+      join(bShardDir, LOG_FILE),
+      readFileSync(join(workA, "shards/h1/app/events.jsonl")),
+      {
+        mode: 0o600,
+      },
+    );
+    bB.append(shard, [{ event: "e2" }]);
+    assert.deepEqual(syncPush({ root: rootB, host: "h1", fs, settings, transport: tB }).errors, []);
+    assert.ok(readFileSync(bEvents, "utf8").includes("e2"));
+
+    // A appends event 3 locally (so rootA diverges from origin) and pushes with a simulated
+    // stranded conflicting commit in workA: first attempt fails rebase and resets workA to origin.
+    bA.append(shard, [{ event: "e3" }]);
+    let failPushOnce = true;
+    const flakeA = (args: readonly string[], cwd: string) => {
+      if (args[0] === "push" && failPushOnce) {
+        failPushOnce = false;
+        return { status: 1, stdout: "", stderr: "non-fast-forward" };
+      }
+      return git(args, cwd);
+    };
+    const tAFlake = createGitTransport({
+      fs,
+      workDir: workA,
+      remote: bare,
+      branch: "main",
+      git: flakeA,
+    });
+    // Force workA to hold an unpushed commit [e1, e3] before origin [e1, e2] is pulled.
+    const tAStale = createGitTransport({
+      fs,
+      workDir: workA,
+      remote: bare,
+      branch: "main",
+      git: (args, cwd) => {
+        if (args[0] === "fetch") {
+          return { status: 1, stdout: "", stderr: "couldn't find remote ref" };
+        }
+        return flakeA(args, cwd);
+      },
+    });
+    const stranded = syncPush({ root: rootA, host: "h1", fs, settings, transport: tAStale });
+    assert.equal(stranded.errors.length, 1);
+
+    // Next syncPush pulls origin [e1, e2], hits rebase conflict, aborts, and resets workA to origin/main.
+    const resetRes = syncPush({ root: rootA, host: "h1", fs, settings, transport: tAFlake });
+    assert.equal(resetRes.errors.length, 1);
+    assert.equal(resetRes.errors[0]?.reason.includes("git rebase failed"), true);
+    const workAHead = git(["rev-parse", "HEAD"], workA).stdout.trim();
+    const originHead = git(["rev-parse", "origin/main"], workA).stdout.trim();
+    assert.equal(workAHead, originHead);
+
+    // Once rootA matches origin's prefix [e1, e2], adding e4 and pushing succeeds cleanly (not deadlocked).
+    const convergedBytes = readFileSync(join(workA, "shards/h1/app/events.jsonl"));
+    writeFileSync(join(rootA, "shards/h1/app/events.jsonl"), convergedBytes);
+    bA.append(shard, [{ event: "e4" }]);
+    const recovered = syncPush({ root: rootA, host: "h1", fs, settings, transport: tA });
+    assert.deepEqual(recovered.errors, []);
+    assert.deepEqual(recovered.logsUpdated, ["h1/app"]);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+void test("syncPush does not hold own shard lock during fetch and fetches once for many shards", () => {
+  const base = mkdtempSync(join(tmpdir(), "ao-shard-fetch-lock-"));
+  const fs = nodeShardFs;
+  const git = (args: readonly string[], cwd: string) => {
+    const out = spawnSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      shell: false,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "AO Test",
+        GIT_AUTHOR_EMAIL: "ao-test@example.invalid",
+        GIT_COMMITTER_NAME: "AO Test",
+        GIT_COMMITTER_EMAIL: "ao-test@example.invalid",
+      },
+    });
+    return { status: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+  };
+  try {
+    const bare = join(base, "remote.git");
+    const root = join(base, "root");
+    const work = join(base, "work");
+    for (const dir of [bare, root]) {
+      assert.equal(spawnSync("mkdir", ["-p", "-m", "700", dir], { shell: false }).status, 0);
+    }
+    assert.equal(git(["init", "--bare", "-b", "main"], bare).status, 0);
+
+    const backend = new LocalShardBackend({ root, host: "h1", fs, settings, now: () => jan });
+    for (let i = 0; i < 5; i++) {
+      backend.append({ host: "h1", repo: `r${String(i)}` }, [{ event: "ev", i }]);
+    }
+
+    let fetchCount = 0;
+    let appendDuringFetchOk = false;
+    const checkingGit = (args: readonly string[], cwd: string) => {
+      if (args[0] === "fetch") {
+        fetchCount++;
+        // During fetch, the own shard lock MUST NOT be held, so a concurrent append succeeds immediately.
+        const fastSettings = { ...settings, lockTimeoutMs: 100 };
+        new LocalShardBackend({
+          root,
+          host: "h1",
+          fs,
+          settings: fastSettings,
+          now: () => feb,
+        }).append({ host: "h1", repo: "r0" }, [{ event: "during-fetch" }]);
+        appendDuringFetchOk = true;
+      }
+      return git(args, cwd);
+    };
+    const transport = createGitTransport({
+      fs,
+      workDir: work,
+      remote: bare,
+      branch: "main",
+      git: checkingGit,
+    });
+    const res = syncPush({ root, host: "h1", fs, settings, transport });
+    assert.deepEqual(res.errors, []);
+    assert.equal(res.logsUpdated.length, 5);
+    assert.equal(appendDuringFetchOk, true);
+    assert.equal(fetchCount, 1);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+void test("defaultGit forces LC_ALL=C", () => {
+  const base = mkdtempSync(join(tmpdir(), "ao-shard-lc-all-"));
+  const fs = nodeShardFs;
+  const savedPath = process.env.PATH;
+  const savedLc = process.env.LC_ALL;
+  try {
+    const binDir = join(base, "bin");
+    const root = join(base, "root");
+    const work = join(base, "work");
+    const bare = join(base, "remote.git");
+    const seenFile = join(base, "lc_all.txt");
+    for (const dir of [binDir, root, bare]) {
+      assert.equal(spawnSync("mkdir", ["-p", "-m", "700", dir], { shell: false }).status, 0);
+    }
+    assert.equal(spawnSync("git", ["init", "--bare", "-b", "main"], { cwd: bare }).status, 0);
+    const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    const fakeGit = join(binDir, "git");
+    writeFileSync(
+      fakeGit,
+      `#!/bin/sh\nprintf '%s' "$LC_ALL" > ${JSON.stringify(seenFile)}\nexec ${JSON.stringify(realGit)} "$@"\n`,
+    );
+    chmodSync(fakeGit, 0o755);
+
+    process.env.PATH = `${binDir}:${savedPath ?? ""}`;
+    process.env.LC_ALL = "en_US.UTF-8";
+    const t = createGitTransport({ fs, workDir: work, remote: bare, branch: "main" });
+    assert.deepEqual(syncPull({ root, host: "h1", fs, settings, transport: t }).errors, []);
+    assert.equal(readFileSync(seenFile, "utf8"), "C");
+  } finally {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    if (savedLc === undefined) delete process.env.LC_ALL;
+    else process.env.LC_ALL = savedLc;
     rmSync(base, { recursive: true, force: true });
   }
 });
