@@ -145,6 +145,14 @@ jobs:
         run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
         env:
           _AO_HANDED_OFF: "1"
+      - name: Check portable shell syntax
+        if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
+        run: >-
+          shellcheck -s sh
+          skills/agent-orchestration/scripts/orch
+          skills/agent-orchestration/scripts/orch-launcher.sh
+          engine/npm/bin/orch
+          engine/tooling/guard/run.sh
       - name: Run repo rule self-tests
         if: ${{ !(steps.edited-metadata.outputs.verified == 'true' && steps.edited-metadata.outputs.rules_verified == 'true') }}
         run: python3 -I tools/repo.py check --self-test
