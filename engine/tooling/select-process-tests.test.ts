@@ -506,6 +506,49 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
   );
 });
 
+void test("non-test edits under src/commands* select the handoff guard tests; test-only edits do not", () => {
+  const guards = [
+    MUST_ANSWER_TEST,
+    "src/slice-router/wire-native.process.test.ts",
+    "src/commands-routing/select-discovery.process.test.ts",
+  ];
+  const sources = new Map<string, string>([
+    ["src/commands/review/ported.ts", "export const ported = 1;"],
+    ["src/commands/review/ported.process.test.ts", "export const ok = true;"],
+    ["src/commands/review/other.process.test.ts", "export const ok = true;"],
+    ["src/other/unrelated.ts", "export const u = 1;"],
+    ["src/other/unrelated.process.test.ts", "export const ok = true;"],
+    ...guards.map((file) => [file, "export const ok = true;"] as const),
+  ]);
+  const allFiles = [...sources.keys()].sort();
+  const readSource = (file: string) => sources.get(file) ?? "";
+  const weights = new Map<string, number>();
+  const select = (changedPath: string) =>
+    selectProcessTests({
+      event: "pull_request",
+      changedPaths: [changedPath],
+      allFiles,
+      readSource,
+      weights,
+    }).files;
+
+  const fromPortedCommand = select("engine/src/commands/review/ported.ts");
+  for (const guard of guards) {
+    assert.ok(fromPortedCommand.includes(guard), `expected ${guard} for a ported command`);
+  }
+
+  const fromTestOnly = select("engine/src/commands/review/ported.process.test.ts");
+  const fromUnrelated = select("engine/src/other/unrelated.ts");
+  for (const guard of guards) {
+    assert.equal(fromTestOnly.includes(guard), false, `${guard} must not follow a test-only edit`);
+    assert.equal(
+      fromUnrelated.includes(guard),
+      false,
+      `${guard} must not follow an unrelated edit`,
+    );
+  }
+});
+
 void test("reverse import closure, subtree union, and must-answer union work independently", () => {
   const sources = new Map<string, string>([
     ["src/alpha/leaf.ts", "export const leaf = 1;"],
