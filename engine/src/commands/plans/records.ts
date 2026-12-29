@@ -501,15 +501,26 @@ export const held = (records: Records, id: string): boolean =>
 // `orch_item_dispatch._dispatch_receipts` for launch and completion records. Python only asks that
 // the fields be strings; `item` and `step` are printed, so those stay printable text.
 const MAX_BYTES = 1024 * 1024;
-const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete)-[0-9a-f]{32}\Z`);
+const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete|milestone)-[0-9a-f]{32}\Z`);
 const RETIRED = ["item closed", "no child found"];
 
 export type Request = { key: string; item: string; step: string };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isCanonicalIndexKey = (key: string): boolean => {
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n <= 0xfffffffe && String(n) === key;
+};
+
+const isStringMap = (value: unknown): boolean =>
+  isRecord(value) &&
+  Object.entries(value).every(([k, v]) => !isCanonicalIndexKey(k) && typeof v === "string");
+
 function request(key: string, record: unknown): Request | undefined {
-  const map = typeof record === "object" && record !== null && !Array.isArray(record);
   const fields = new Map<string, unknown>(
-    map ? Object.entries(record).filter(([, value]) => value !== undefined) : [],
+    isRecord(record) ? Object.entries(record).filter(([, value]) => value !== undefined) : [],
   );
   const [item, step, applied, retired] = ["item", "step", "applied", "retired"].map((name) =>
     fields.get(name),
@@ -517,11 +528,17 @@ function request(key: string, record: unknown): Request | undefined {
   const optional = ["thread", "harness", "run", "repo"].filter((name) => fields.has(name));
   const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
   const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
+  const milestoneFields = ["event", "before", "changes", "report"];
+  const badMilestone = key.startsWith("milestone-")
+    ? typeof fields.get("report") !== "boolean" ||
+      !["event", "before", "changes"].every((name) => isStringMap(fields.get(name)))
+    : milestoneFields.some((name) => fields.has(name));
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||
     !pyPrintable(String(item)) ||
     !pyPrintable(String(step)) ||
+    badMilestone ||
     (fields.has("applied") && typeof applied !== "boolean") ||
     (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
