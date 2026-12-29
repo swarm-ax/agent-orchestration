@@ -51,8 +51,8 @@ function check(assets: StorageAssets, env: Readonly<Record<string, string | unde
     throw new Defer("AO_LEDGER_INDEX is invalid");
   checkOverlays(assets.map);
   const ledger = preference(assets.map, "ledger");
-  if (ledger === undefined) return ROTATE_BYTES;
-  if (!(ledger instanceof Map)) throw new Defer("preferences.ledger is not a mapping");
+  // _preference_value stops at a non-mapping, so every nested setting uses its default.
+  if (!(ledger instanceof Map)) return ROTATE_BYTES;
   for (const key of ledger.keys())
     if (!READ_ONLY.includes(key) && !STORAGE_KEYS.includes(key))
       throw new Defer(`ledger.${key} needs Python`);

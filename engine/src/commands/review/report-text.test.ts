@@ -10,7 +10,10 @@ void test("pyInt strips only the spaces int() strips: \\x1c to \\x1f are a Value
   assert.equal(pyInt("\u00a0-1_0\u3000"), -10);
   for (const text of ["\x1c1", "1\x1d", "\x1e 1", "1 \x1f", "\x1c\u00a01", "\x1c\u0661", "1 2", ""])
     assert.equal(pyInt(text), undefined, JSON.stringify(text));
-  assert.throws(() => pyInt("\u0661"), Defer);
+  assert.equal(pyInt("\u0661"), 1);
+  assert.equal(pyInt("-１_٢𝟛"), -123);
+  for (const text of ["²", "Ⅳ", "−١", "١__٢", "١ ٢"]) assert.equal(pyInt(text), undefined);
+  assert.throws(() => pyInt("９".repeat(17)), Defer);
 });
 
 void test("pyInt defers past the 4,300 digits int() reads by default", () => {

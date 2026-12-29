@@ -48,7 +48,8 @@ export function scopeReceipt(
     if (!model || !h.isStr(repo) || !h.isStr(a.ref) || !h.isStr(a.author_role))
       return fail(missing);
     const id = model.get("id");
-    if (!h.isStr(id)) return defer("scope model id");
+    // resolveImplementer indexes only nonempty text IDs.
+    if (!h.isStr(id)) return fail(missing);
     const group = family(model);
     if (group === undefined)
       return fail(`set a non-empty family for ${id} in the catalog and rerun scope`);

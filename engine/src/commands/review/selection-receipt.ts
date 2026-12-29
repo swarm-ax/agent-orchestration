@@ -1,21 +1,22 @@
 // The selection receipt a review round's `--selection` names (A2a, Part of #617): `lookup` in
 // orch_selection_receipts with `_valid_receipt`, `_ttl` and `_stale`, over the review ledger. Read
 // only, it answers the one receipt and the first `select` row that binds a worker run to it, or
-// raises the fixed text of Python's ValueError. A ledger Python alone reads or cannot read, a
-// timestamp in any form but the one `select` writes, and text outside ASCII defer. `assets` must
+// raises the fixed text of Python's ValueError. A ledger Python alone reads or cannot read and a
+// timestamp in any form but the one `select` writes defer. `assets` must
 // come from a loader that tracks decimal spellings, so a TTL of `24.0` is refused as in Python.
-import { isAscii, isPrintable, serviceTiers } from "../../commands-dispatch/pycompat.ts";
+import { serviceTiers } from "../../commands-dispatch/pycompat.ts";
 import { isWholeDecimal, preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
-import { isDict, PyFloat } from "../landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { isDict, PyFloat, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { LedgerAccessError, reviewEntries } from "./ledger-read.ts";
 import { Defer } from "./report-text.ts";
 import { runKey, sameRun } from "./resolutions.ts";
 import { parsePme } from "./review-identity.ts";
 
+// str.isprintable accepts ASCII space and excludes all other separators and controls.
+const PRINTABLE = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`);
 const ROLES = ["implementer", "reviewer", "orchestrator"];
 const TIERS = ["trivial", "standard", "hard", "frontier"];
 const RISKS = ["low", "medium", "high"];
@@ -197,8 +198,6 @@ export function lookup(selection: string, assets: YamlMap, ledger: string, now: 
 /** _valid_binding for a selection that already passed lookup. */
 export function validBinding(row: PyObject, receipt: PyObject): boolean {
   const executed = row.get("executed_model");
-  if (typeof executed === "string" && !isAscii(executed))
-    throw new Defer("non-ASCII executed model");
   const time = stamp(row);
   return (
     time !== undefined &&
@@ -210,6 +209,6 @@ export function validBinding(row: PyObject, receipt: PyObject): boolean {
     ) &&
     (receipt.get("ref") === null || row.get("ref") === receipt.get("ref")) &&
     (!row.has("worker") || runKey(row.get("worker")) !== undefined) &&
-    (!row.has("executed_model") || (typeof executed === "string" && isPrintable(executed)))
+    (!row.has("executed_model") || (typeof executed === "string" && PRINTABLE.test(executed)))
   );
 }

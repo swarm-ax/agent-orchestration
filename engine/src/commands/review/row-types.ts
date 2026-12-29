@@ -45,14 +45,19 @@ const INDEX = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 /** A key a JS object lists before the others (an array index), unlike Python's insertion order. */
 export const indexKey = (key: string): boolean => INDEX.test(key) && Number(key) < 2 ** 32 - 1;
 
-function plain(value: PyJson, allowFloat: boolean): unknown {
+// Check the same keys in preflight and decoding. Preflight traverses without building a copy.
+function plain(value: PyJson, allowFloat: boolean, copy: boolean): unknown {
   if (!allowFloat && value instanceof PyFloat) throw new Defer("a review row holds a float");
-  if (isList(value)) return value.map((item) => plain(item, allowFloat));
+  if (isList(value)) {
+    if (copy) return value.map((item) => plain(item, allowFloat, true));
+    return value.forEach((item) => plain(item, allowFloat, false));
+  }
   if (!isDict(value)) return value;
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> | undefined = copy ? {} : undefined;
   value.forEach((item, key) => {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
-    const next = plain(item, allowFloat);
+    const next = plain(item, allowFloat, copy);
+    if (out === undefined) return;
     if (key === "__proto__") put(out, key, next);
     else out[key] = next;
   });
@@ -62,7 +67,7 @@ function plain(value: PyJson, allowFloat: boolean): unknown {
 /** Canonical fields or `Defer`. Only read-only checks may opt in to preserving extra PyFloats. */
 export function reviewRow(row: PyObject, { allowFloat = false } = {}): Row {
   checkFields(row);
-  return plain(row, allowFloat) as Row;
+  return plain(row, allowFloat, true) as Row;
 }
 
 function checkFields(row: PyObject): void {
@@ -73,17 +78,8 @@ function checkFields(row: PyObject): void {
   }
 }
 
-function checkKeys(value: PyJson): void {
-  if (isList(value)) return value.forEach(checkKeys);
-  if (!isDict(value)) return;
-  value.forEach((item, key) => {
-    if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
-    checkKeys(item);
-  });
-}
-
 /** Defers exactly where `reviewRow` with floats allowed does, without copying the row. */
 export function checkReviewRow(row: PyObject): void {
   checkFields(row);
-  checkKeys(row);
+  plain(row, true, false);
 }

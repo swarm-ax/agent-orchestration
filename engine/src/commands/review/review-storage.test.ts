@@ -76,8 +76,11 @@ void test("every other ledger preference defers: a closed list of the keys the a
     "index_timeout_ms: 5000.0",
   ])
     assert.throws(() => rotation(ledger(`    ${line}\n`)), Defer, line);
+});
+
+void test("nested storage preferences default when ledger is not a mapping", () => {
   for (const text of ["preferences:\n  ledger: x\n", "preferences:\n  ledger: [1]\n"])
-    assert.throws(() => rotation(assets(text)), Defer, text);
+    assert.equal(rotation(assets(text)), ROTATE_BYTES, text);
 });
 
 void test("a harness overlay of the ledger preferences and an invalid AO_LEDGER_INDEX defer", () => {

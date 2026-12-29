@@ -1,14 +1,13 @@
 // Model identity for review evidence, as the reviewer identity of a round reads it: the catalog model
 // a name resolves to and when two spellings name one model (orch_review_models), when a reviewer may
 // review an author's work in a fresh context (orch_review_policy), and the one model a misspelled name
-// suggests (orch_assets_models.suggest_review_model). Text outside ASCII defers, since Python's Unicode
-// tables lowercase, casefold and strip it; where Python's loose reads raise, the port raises alike.
-import { pyStrip } from "../../commands-dispatch/pycompat.ts";
+// suggests (orch_assets_models.suggest_review_model).
 import { strip, type YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { family, modelNames, norm } from "../../reviewer-selection/entry.ts";
 import type { Catalog, CatalogModel } from "../../reviewer-selection/entry.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { Defer } from "./report-text.ts";
 import { PythonRaises } from "./values.ts";
 
 const SUFFIX = pythonRegex(String.raw`\s*@\s*\S+$`);
@@ -18,13 +17,7 @@ const SNAPSHOT = pythonRegex(String.raw`(?:-(?:latest|20\d\d-?\d\d-?\d\d))+$`);
 const VERSION = pythonRegex(String.raw`-v\d+(?=:\d+$)`, "g");
 const LETTER = pythonRegex("[a-z]");
 
-/** `text`, which Python's str methods read as these ASCII rules do. */
-function ascii(text: string): string {
-  if (!isAscii(text)) throw new Defer("a model spelling outside ASCII needs Python's str methods");
-  return text;
-}
-/** `text.strip().lower()`, which `casefold()` equals in ASCII. */
-const folded = (text: string): string => strip(ascii(text)).toLowerCase();
+const folded = (text: string): string => strip(text).toLowerCase();
 
 /** Python truthiness of a parsed YAML value. */
 function yamlTruthy(value: unknown): boolean {
@@ -52,7 +45,7 @@ function textId(model: CatalogModel | undefined): string | undefined {
 /** The id of a model a resolver returned: nonempty text. */
 export function modelId(model: CatalogModel): string {
   const id = textId(model);
-  if (id === undefined) throw new Defer("a resolved model has no text id");
+  if (id === undefined) throw new PythonRaises("a resolved model has no text id", "KeyError");
   return id;
 }
 
@@ -60,7 +53,9 @@ export function modelId(model: CatalogModel): string {
 function mappings(catalog: Catalog): CatalogModel[] {
   const models = catalog.get("models");
   if (!yamlTruthy(models)) return [];
-  if (!Array.isArray(models)) throw new Defer("the catalog models are not a list");
+  // Iterating strings or mappings yields strings, never model dictionaries.
+  if (typeof models === "string" || models instanceof Map) return [];
+  if (!Array.isArray(models)) throw new PythonRaises("the catalog models are not iterable");
   return models.filter((model): model is CatalogModel => model instanceof Map);
 }
 
@@ -83,7 +78,7 @@ function namespaces(model: CatalogModel): Set<string> {
 
 /** `_identity_spelling(id)`: lowercase, with dots and underscores as dashes. */
 const identitySpelling = (id: string): string =>
-  ascii(id).toLowerCase().replaceAll(".", "-").replaceAll("_", "-");
+  id.toLowerCase().replaceAll(".", "-").replaceAll("_", "-");
 const identitySpellings = (model: CatalogModel, id: string): Set<string> =>
   new Set([id, ...aliases(model)].map(identitySpelling));
 
@@ -120,9 +115,9 @@ export function sameSpelling(
 
 /** `_match_rank(model, name)`: 0 for its id, 1 for an alias, 2 for its id with dots as dashes. */
 function matchRank(model: CatalogModel, id: string, name: string): number | undefined {
-  const own = ascii(id).toLowerCase();
+  const own = id.toLowerCase();
   if (name === own) return 0;
-  if (aliases(model).some((alias) => name === ascii(alias).toLowerCase())) return 1;
+  if (aliases(model).some((alias) => name === alias.toLowerCase())) return 1;
   return name.replaceAll(".", "-") === own.replaceAll(".", "-") ? 2 : undefined;
 }
 
@@ -153,7 +148,7 @@ export function resolveReviewModel(
 /** `_norm(model["id"])` for a model with a nonempty text id. */
 function normId(model: CatalogModel): string | undefined {
   const id = textId(model);
-  return id === undefined ? undefined : norm(ascii(id));
+  return id === undefined ? undefined : norm(id);
 }
 
 /** `norm_ambiguous(catalog, value)`: two models' normalized ids are the name. */
@@ -212,7 +207,7 @@ function identityKeys(model: CatalogModel, known: ReadonlySet<string> = new Set(
   for (const raw of rawValues) {
     if (raw !== undefined && raw !== null && typeof raw !== "string") return none;
     if (raw === undefined || raw === null || raw === "") continue;
-    const name = folded(raw).replace(SUFFIX, "");
+    const name = casefold(strip(raw)).replace(SUFFIX, "");
     if (JOINED.test(name)) return none;
     const key = identityKey(identityLeaf(name, known));
     if (key === "") return none;
@@ -227,8 +222,7 @@ function spellings(model: CatalogModel): Set<string> {
   const rawValues = [model.get("id")];
   if (Array.isArray(listed)) for (const alias of listed) rawValues.push(alias);
   const keys = new Set<string>();
-  for (const raw of rawValues)
-    if (typeof raw === "string" && norm(ascii(raw)) !== "") keys.add(norm(raw));
+  for (const raw of rawValues) if (typeof raw === "string" && norm(raw) !== "") keys.add(norm(raw));
   return keys;
 }
 
@@ -304,13 +298,13 @@ function subscripted(catalog: Catalog): CatalogModel[] {
 
 /** `suggest_review_model(catalog, value)`: the one model a whole run of the name's words names. */
 export function suggestReviewModel(catalog: Catalog, value: string): string | undefined {
-  const query = norm(strip(ascii(value)).replace(SUFFIX, ""));
+  const query = norm(strip(value).replace(SUFFIX, ""));
   if (query.length < 3 || !LETTER.test(query)) return undefined;
   const matches = new Set<string>();
   for (const model of subscripted(catalog)) {
     const id = model.get("id");
     if (typeof id !== "string") throw new Defer("str() of a model id that is not text");
-    const keys = [id, ...modelNames(model)].map((name) => norm(ascii(name)));
+    const keys = [id, ...modelNames(model)].map((name) => norm(name));
     if (keys.some((key) => `-${key}-`.includes(`-${query}-`))) matches.add(id);
   }
   return matches.size === 1 ? [...matches][0] : undefined;
@@ -333,8 +327,8 @@ export function configuredPools(read: () => YamlMap): ReadonlySet<string> {
   for (const provider of providers as unknown[]) {
     const id: unknown = provider instanceof Map ? provider.get("id") : undefined;
     if (typeof id !== "string") continue;
-    if (!isAscii(id)) throw new Defer("a provider id outside ASCII needs str.strip");
-    if (pyStrip(id) !== "") pools.add(pyStrip(id).toLowerCase());
+    const pool = folded(id);
+    if (pool !== "") pools.add(pool);
   }
   return pools;
 }

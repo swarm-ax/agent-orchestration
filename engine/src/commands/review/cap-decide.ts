@@ -9,13 +9,15 @@
 // `review-round` rows, which a `review-cap` row never changes, so the port reads them once, before.
 import { optStr, orchCommand } from "../landing/command.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
-import { CORRECTION_DISABLED, recordedRef } from "./cap-flow.ts";
-import type { CapHistory } from "./cap-flow.ts";
+import { CORRECTION_DISABLED, recordedRef, type CapHistory } from "./cap-flow.ts";
 import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
-import { truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
-import { capOutcome, pendingCorrection, reportCapDecision } from "./report-cap.ts";
-import type { PendingCorrection } from "./report-cap.ts";
+import { truthy, type Row } from "./projection.ts";
+import {
+  capOutcome,
+  pendingCorrection,
+  reportCapDecision,
+  type PendingCorrection,
+} from "./report-cap.ts";
 import { Defer } from "./report-text.ts";
 import { inheritedRef } from "./review-append.ts";
 import type { CapTurn } from "./review-round.ts";
@@ -88,8 +90,9 @@ function capCommand(turn: CapTurn, ref: string, ...range: string[]): string {
 
 /** `_resume_regular_review(...)`. */
 function resume(turn: CapTurn, ref: string, count: number, maximum: unknown): string {
-  // `ordinary_budget` read it as an integer; Python prints any size of one, JavaScript does not.
-  if (!Number.isSafeInteger(maximum)) throw new Defer("max_rounds is not a safe integer");
+  // Parsed max_rounds is bounded by 2**31 - 1. Reject an invalid injected option too.
+  if (!Number.isSafeInteger(maximum))
+    throw new PyValueError("repair Review-options.max_rounds and retry");
   const args = ["--role", "reviewer", "--ref", ref, "--repo", turn.repo, "--repo-dir", turn.root];
   const select = orchCommand(turn.a, "select", args, FILES);
   return (

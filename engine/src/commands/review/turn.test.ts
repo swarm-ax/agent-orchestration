@@ -119,7 +119,12 @@ void test("rebase ranges reject partial or unchanged heads and find the earlier 
     old_head: C,
   });
   assert.throws(() => rebaseReviewRange(C, row, [{ head: C, base: [D] }], flag), TypeError);
-  assert.throws(() => rebaseReviewRange(`\u00c9..${C}`, row, [], flag), Defer);
+  assert.deepEqual(rebaseReviewRange(`\u00c9..${C}`, row, [], flag), {
+    scope: "range-diff",
+    old_base: "\u00e9",
+    old_head: C,
+  });
+  assert.equal(rebaseReviewRange("é", row, [], flag), distinct);
 });
 
 void test("the turn is found by run ID, and self-review stays in Python (T1)", () => {
@@ -227,7 +232,7 @@ void test("the same turn keeps its evidence and may only add --resolves (T4, B6.
   assert.equal(turn({ rows: [{ ...record, resolves: "r0" }] }).answer.kind, "turn");
   const text = { rows: [{ ...record, resolves: "r0" }], record: { ...record, resolves: ["r1"] } };
   assert.throws(() => turn(text), Defer);
-  assert.throws(() => turn({ record: { ...record, resolves: [1] } }), Defer);
+  assert.throws(() => turn({ record: { ...record, resolves: [1] } }), TypeError);
   // `previous.resolves or []`: a falsy stored value saves nothing.
   for (const stored of ["", 0, {}, false]) {
     const empty = turn({

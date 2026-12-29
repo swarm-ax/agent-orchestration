@@ -61,7 +61,10 @@ export function printReviewRange(recorded: Row, print: Print): void {
 export function resolvedLine(resolved: unknown): string {
   const items =
     typeof resolved === "string" ? Array.from(resolved) : Array.isArray(resolved) ? resolved : null;
-  if (items === null) throw new Defer("resolves is not a list");
+  if (items === null) {
+    if (isMap(resolved)) return resolvedLine(Object.keys(resolved));
+    throw new PythonRaises("resolves is not iterable");
+  }
   if (!items.every((item) => typeof item === "string"))
     throw new PythonRaises("resolves holds a non-string");
   return "resolved findings: " + items.join(", ");
@@ -183,7 +186,8 @@ export function acceptsRisk(options: Row): boolean {
   const classes = need(options, "after_cap_nonblocking");
   if (typeof classes === "string" || Array.isArray(classes))
     return classes.includes("accepted-risk");
-  throw new Defer("after_cap_nonblocking is not a list");
+  if (isMap(classes)) return Object.hasOwn(classes, "accepted-risk");
+  throw new PythonRaises("after_cap_nonblocking is not a container");
 }
 
 /** A finding count Python adds and prints as an int. */

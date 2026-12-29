@@ -8,7 +8,7 @@ import type { PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { truthy } from "./projection.ts";
 import { Defer } from "./report-text.ts";
-import { reviewRow } from "./row-types.ts";
+import { checkReviewRow, reviewRow } from "./row-types.ts";
 
 const SHA = "a".repeat(40);
 const row = (text: string) => reviewRow(pyJsonLoads(text) as PyObject);
@@ -121,4 +121,13 @@ void test("read-only decoding keeps Python floats through nested extras", () => 
   assert.ok(scores.every((value) => value instanceof PyFloat));
   assert.deepEqual(scores.map(String), ["1.0", "1e-05", "-0.0", "0.0"]);
   assert.throws(() => row(text), { message: "a review row holds a float" });
+});
+
+void test("preflight and read-only decoding check the same nested keys without losing floats", () => {
+  const valid = pyJsonLoads(with_(`"extra":[{"01":2.0}]`)) as PyObject;
+  checkReviewRow(valid);
+  assert.ok(Array.isArray(reviewRow(valid, { allowFloat: true }).extra));
+  const invalid = pyJsonLoads(with_(`"extra":[{"x":2.0,"1":3}]`)) as PyObject;
+  assert.throws(() => checkReviewRow(invalid), Defer);
+  assert.throws(() => reviewRow(invalid, { allowFloat: true }), Defer);
 });
