@@ -14,8 +14,70 @@ import {
   width,
 } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
+import { absPath, expandUser, pyJoin } from "../shared/paths.ts";
+import { realPathLoose } from "../shared/sandbox.ts";
+import type { Parsed } from "./args.ts";
 import type { Rows } from "./input.ts";
 import { isMap, own } from "./listing.ts";
+
+export type RecoveryOptions = {
+  /** Resolved `--assets` path for `exhaust` and `select` (omitted when `--assets` was not passed). */
+  assets?: string;
+  /** Resolved `--assets` path for `item` commands (omitted when matching default assets). */
+  itemAssets?: string;
+  /** Resolved `--repo` path for `item` commands (omitted when `--repo` was not passed). */
+  repo?: string;
+};
+
+type ScopeEnv = { cwd: string; home: string; env?: NodeJS.ProcessEnv };
+
+const COMMAND_KINDS = new Set([
+  "no-thread",
+  "self-assigned",
+  "finished-unreported",
+  "not open",
+  "quota",
+  "failed",
+]);
+
+/** Whether this alert's recovery block emits `orch.py` commands using `--assets` or `--repo`. */
+export const usesRecoveryOptions = (alert: Observation): boolean =>
+  COMMAND_KINDS.has(alert.classification);
+
+/** Resolve `--assets` and `--repo` for recovery commands matching Python's `orch_tick.py` and `_item_action`. */
+export function recoveryOptions(env: ScopeEnv, parsed: Parsed): RecoveryOptions {
+  const vars = env.env ?? process.env;
+  const home = vars.HOME ?? env.home;
+  const rawAssets = parsed.flags.get("--assets");
+  const rawRepo = parsed.flags.get("--repo");
+  let assets: string | undefined;
+  let itemAssets: string | undefined;
+  if (typeof rawAssets === "string") {
+    const expanded = absPath(rawAssets, env.cwd, home);
+    if (expanded === undefined) return deferNow("assets path needs Python");
+    assets = expanded;
+    const rawEnv = vars.AGENT_ORCHESTRATION_ASSETS;
+    const defPath =
+      rawEnv !== undefined && rawEnv !== ""
+        ? rawEnv
+        : expandUser("~/.config/agent-orchestration/assets.yaml", home);
+    if (defPath === undefined) return deferNow("assets path needs Python");
+    // Match `orch_plans.py:_item_action`: `realpath(ap)` and `realpath(def_assets())` do not expand `~`.
+    if (realPathLoose(pyJoin(env.cwd, rawAssets)) !== realPathLoose(pyJoin(env.cwd, defPath)))
+      itemAssets = expanded;
+  }
+  let repo: string | undefined;
+  if (typeof rawRepo === "string") {
+    const expanded = absPath(rawRepo, env.cwd, home);
+    if (expanded === undefined) return deferNow("repo path needs Python");
+    repo = expanded;
+  }
+  return {
+    ...(assets === undefined ? {} : { assets }),
+    ...(itemAssets === undefined ? {} : { itemAssets }),
+    ...(repo === undefined ? {} : { repo }),
+  };
+}
 
 const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
 const CONTINUE_TEXT = "Continue the assigned work and report the outcome.";
@@ -53,12 +115,38 @@ export function requirePlainInput({ plain }: Rows): void {
 }
 
 /** What the blocks do not port: text beyond ASCII. */
-export function requireRecoverable(alerts: readonly Observation[], pdir: string): void {
+export function requireRecoverable(
+  alerts: readonly Observation[],
+  pdir: string,
+  opts: RecoveryOptions = {},
+): void {
   for (const alert of alerts) {
     const texts = [pdir, alert.plan, alert.item, alert.thread ?? "", alert.owning_thread ?? ""];
     texts.push(alert.harness ?? "", alert.last_activity_at ?? "");
+    texts.push(opts.assets ?? "", opts.itemAssets ?? "", opts.repo ?? "");
     if (texts.some((text) => unprintable.test(text))) deferNow("recovery text needs Python");
   }
+}
+
+function itemOptionArgs(opts: RecoveryOptions): string[] {
+  const out: string[] = [];
+  if (opts.itemAssets !== undefined) out.push("--assets", opts.itemAssets);
+  if (opts.repo !== undefined) out.push("--repo", opts.repo);
+  return out;
+}
+
+function itemCommandWords(
+  target: string,
+  selector: string,
+  mode: "handoff" | undefined,
+  flags: readonly string[],
+  opts: RecoveryOptions,
+): string[] {
+  const options = itemOptionArgs(opts);
+  if (mode !== undefined) return ["orch.py", "item", mode, target, ...flags, ...options];
+  if (selector.startsWith("-"))
+    return ["orch.py", "item", ...flags, ...options, "--", target, selector];
+  return ["orch.py", "item", target, selector, ...flags, ...options];
 }
 
 /** `_conversation_command`: break a long command between shell arguments unless `--full`. */
@@ -84,13 +172,15 @@ function reselect(
   assignments: readonly Observation[],
   alert: Observation,
   full: boolean,
+  opts: RecoveryOptions,
 ): string[] {
   const reset = alert.reset_at === undefined ? "" : ` (reset ${alert.reset_at})`;
   const quota = alert.classification === "quota";
   const codex = alert.harness === "codex";
-  const exhaust = ["orch.py", "exhaust", "<provider>", "<error>"];
+  const assetsArgs = opts.assets === undefined ? [] : ["--assets", opts.assets];
+  const exhaust = ["orch.py", "exhaust", "<provider>", "<error>", ...assetsArgs];
   const select = ["orch.py", "select", "--role", "<role>", "--complexity", "<complexity>"];
-  select.push("--risk", "<risk>", "--available", "<available>", "--ref", alert.item);
+  select.push("--risk", "<risk>", "--available", "<available>", "--ref", alert.item, ...assetsArgs);
   const steps = [
     quota
       ? `confirm the worker is still stopped on quota${reset}. Re-select with the command below`
@@ -116,9 +206,20 @@ function reselect(
   ];
   for (const assignment of full ? assignments : assignments.slice(0, CAP)) {
     const target = join(pdir, assignment.plan + ".md");
-    const handoff = ["orch.py", "item", "handoff", target, "--only", assignment.item];
-    const record = ["orch.py", "item", target, assignment.item, "--replace-thread=<worker-id>"];
-    record.push("--thread=<new-id>", "--thread-harness=<harness>");
+    const handoff = itemCommandWords(
+      target,
+      assignment.item,
+      "handoff",
+      ["--only", assignment.item],
+      opts,
+    );
+    const record = itemCommandWords(
+      target,
+      assignment.item,
+      undefined,
+      ["--replace-thread=<worker-id>", "--thread=<new-id>", "--thread-harness=<harness>"],
+      opts,
+    );
     steps.push(...command("Handoff: ", handoff, full), ...command("Record: ", record, full));
   }
   if (!full && assignments.length > CAP)
@@ -136,11 +237,18 @@ function recovery(
   assignments: readonly Observation[],
   alert: Observation,
   full: boolean,
+  opts: RecoveryOptions,
 ): string[] {
   const kind = alert.classification;
-  const item = ["orch.py", "item", join(pdir, alert.plan + ".md"), alert.item];
+  const target = join(pdir, alert.plan + ".md");
   if (kind === "no-thread") {
-    const words = [...item, "--thread=<id>", "--thread-harness=<harness>"];
+    const words = itemCommandWords(
+      target,
+      alert.item,
+      undefined,
+      ["--thread=<id>", "--thread-harness=<harness>"],
+      opts,
+    );
     return ["fill <id> and <harness> from the dispatch", ...command("Run: ", words, full)];
   }
   if (kind === "cancelled") {
@@ -152,9 +260,10 @@ function recovery(
     ];
   }
   if (kind === "self-assigned") {
+    const words = itemCommandWords(target, alert.item, undefined, ["--state", "<state>"], opts);
     return [
       "reconcile the item with its next milestone; no child result to collect",
-      ...command("Run: ", [...item, "--state", "<state>"], full),
+      ...command("Run: ", words, full),
     ];
   }
   if (kind === "finished-unreported" || kind === "not open") {
@@ -162,7 +271,8 @@ function recovery(
       kind === "not open"
         ? "confirm the outcome and update the item"
         : "collect the worker's result and fill <state> with the resulting plan state";
-    return [step, ...command("Run: ", [...item, "--state", "<state>"], full)];
+    const words = itemCommandWords(target, alert.item, undefined, ["--state", "<state>"], opts);
+    return [step, ...command("Run: ", words, full)];
   }
   if (kind !== "quota" && kind !== "failed") {
     if (alert.harness === "codex") {
@@ -178,10 +288,15 @@ function recovery(
     }
     return [`resume the worker with ${CONTINUE}`];
   }
-  return reselect(pdir, assignments, alert, full);
+  return reselect(pdir, assignments, alert, full, opts);
 }
 
-function block(pdir: string, assignments: readonly Observation[], full: boolean): string[] {
+function block(
+  pdir: string,
+  assignments: readonly Observation[],
+  full: boolean,
+  opts: RecoveryOptions,
+): string[] {
   const alert = assignments[0];
   if (alert === undefined) return [];
   let location = `${shown(alert.plan, 60)}/${alert.item}`;
@@ -190,7 +305,7 @@ function block(pdir: string, assignments: readonly Observation[], full: boolean)
     alert.classification === "stalled"
       ? ` (last activity ${alert.last_activity_at}; limit ${alert.stall_minutes} min)`
       : "";
-  const [first, ...steps] = recovery(pdir, assignments, alert, full);
+  const [first, ...steps] = recovery(pdir, assignments, alert, full, opts);
   const head =
     alert.classification === "not open"
       ? `  ${location} | not open: ${first}`
@@ -212,6 +327,7 @@ export function recoveryLines(
   day: string,
   full = false,
   mine?: string,
+  opts: RecoveryOptions = {},
 ): string[] {
   const pending = new Map<string | null, Set<string>>();
   for (const alert of alerts) {
@@ -227,7 +343,7 @@ export function recoveryLines(
   for (const owner of owners) {
     const blocks = selected.filter((entry) => entry.owner === owner);
     lines.push(`orchestrator: ${filled(owner) ? owner : "unassigned"}`);
-    for (const { assignments } of blocks) lines.push(...block(pdir, assignments, full));
+    for (const { assignments } of blocks) lines.push(...block(pdir, assignments, full, opts));
     const overflow = (pending.get(owner)?.size ?? 0) - blocks.length;
     if (overflow > 0) lines.push("  " + more(overflow));
     lines.push(
