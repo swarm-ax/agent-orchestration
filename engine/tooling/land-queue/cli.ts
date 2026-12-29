@@ -40,7 +40,7 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
   requiredPrChecks?: readonly string[] | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
   "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
 type RestPull = Pick<PullSnapshot, "number" | "headSha" | "labels">;
 const WORKFLOW = "land-queue.yml";
@@ -239,6 +239,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       risk: { type: "string" },
       ref: { type: "string" },
       "plan-ref": { type: "string" },
+      "repo-name": { type: "string" },
       "repo-dir": { type: "string" },
       "mechanical-release": { type: "boolean" },
       head: { type: "string" },
@@ -277,7 +278,8 @@ if (import.meta.main) {
       now: Date.now,
     });
   } catch (error) {
-    console.error(`error: ${error instanceof Error ? error.message : String(error)}`);
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message.startsWith("error: ") ? message : `error: ${message}`);
     process.exitCode = 2;
   }
 }

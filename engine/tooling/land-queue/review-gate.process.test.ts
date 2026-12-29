@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { git } from "./git-ops.ts";
+import { counters } from "./review-counters.ts";
 import { reviewGate, reviewGateProblem } from "./review-gate.ts";
 
 const pull = { number: 5, baseRef: "main", baseSha: "b".repeat(40), headSha: "a".repeat(40) };
@@ -23,7 +24,7 @@ void test("installed orch receives canonical defaults and plan identity", (t) =>
   });
   delete process.env["AO_ORCH_BIN"];
   const opts = { "repo-dir": dir };
-  const result = reviewGate("o/r", pull, opts, (bin, args, cwd) => {
+  const result = reviewGate("O/R", pull, opts, (bin, args, cwd) => {
     if (bin === "git") return pull.baseSha;
     assert.equal(bin, join(homedir(), ".agents/skills/agent-orchestration/scripts/orch"));
     assert.equal(cwd, dir);
@@ -36,7 +37,9 @@ void test("installed orch receives canonical defaults and plan identity", (t) =>
       "--risk",
       "medium",
       "--ref",
-      "github.com/o/r#5",
+      "https://github.com/O/R/pull/5",
+      "--repo-name",
+      "R",
       "--repo",
       dir,
     ]);
@@ -75,7 +78,7 @@ void test("installed orch receives canonical defaults and plan identity", (t) =>
   );
   process.env["AO_ORCH_BIN"] = bin;
   assert.throws(() => reviewGate("o/r", pr, opts), /action: hold landing\s+missing evidence/u);
-  const plan = { ...opts, "plan-ref": "local" };
+  const plan = { ...opts, "plan-ref": "local", "repo-name": "canonical" };
   assert.throws(() => reviewGate("o/r", pr, { ...plan, ref: "item" }), /action: omit --ref/u);
   const log = join(dir, "receipt-path");
   writeFileSync(
@@ -84,7 +87,9 @@ void test("installed orch receives canonical defaults and plan identity", (t) =>
 import json, pathlib, subprocess, sys
 args = sys.argv[2:]
 opts = dict(zip(args[::2],args[1::2]))
-assert opts["--ref"] == opts["--target"] == "github.com/o/r#5"
+assert opts["--ref"] == "https://github.com/o/r/pull/5"
+assert opts["--target"] == "github.com/o/r#5"
+assert opts["--repo-name"] == "canonical"
 assert opts["--base"] == "${common}" and opts["--head"] == "${headSha}"
 assert opts["--plan-ref"] == "local" and "--forge-state" not in opts
 adapter = pathlib.Path(opts["--adapter"])
@@ -96,7 +101,7 @@ assert call("merge").returncode != 0
 assert json.loads(call("read").stdout) == dict(repo="github.com/o/r",target=opts["--target"],head="${headSha}",base="${baseSha}",base_ref="main",merge_queue=True)
 pathlib.Path(opts["--write-receipt"]).write_text("private")
 pathlib.Path("receipt-path").write_text(opts["--write-receipt"])
-print("review receipt: same-family; run private; author role implementer; head ${headSha}")
+print("review receipt: same-family; run private; author role implementer; head ${headSha}", file=sys.stderr)
 `,
   );
   const approved = reviewGate("o/r", pr, plan);
@@ -132,7 +137,7 @@ void test("release checks the exact detached head and rejects ordinary PRs, fail
   const code = commit();
   const options = { "repo-dir": dir, "mechanical-release": true };
   const pr = { number: 5, baseRef: "main", baseSha, headSha };
-  for (const flag of ["risk", "ref", "plan-ref"])
+  for (const flag of ["risk", "ref", "plan-ref", "repo-name"])
     assert.throws(() => reviewGate("o/r", pr, { ...options, [flag]: "low" }), /action: remove/u);
   const pass = "ok: mechanical release matches the pending fragments\n";
   const status = reviewGate("o/r", pr, options, (bin, args) => {
@@ -159,9 +164,78 @@ void test("release checks the exact detached head and rejects ordinary PRs, fail
       }),
     /check failed/u,
   );
+  mkdirSync(join(dir, "tools"));
+  writeFileSync(
+    join(dir, "tools/repo.py"),
+    'import sys\nprint("error: ruff-install: Ruff is missing")\nprint("action: install Ruff", file=sys.stderr)\nsys.exit(1)\n',
+  );
+  assert.throws(
+    () => reviewGate("o/r", pr, options),
+    /error: ruff-install: Ruff is missing\s+action: install Ruff/u,
+  );
   assert.throws(
     () => reviewGate("o/r", { ...pr, headSha: code }, options, () => pass),
     /non-release/u,
   );
   assert.equal(git(dir, ["worktree", "list"]).split("\n").length, 1);
+});
+
+void test("successful land-check output supplies conservative review counters", (t) => {
+  const dir = temp(t);
+  const target = "github.com/o/r#5";
+  const assets = process.env["AGENT_ORCHESTRATION_ASSETS"];
+  process.env["AGENT_ORCHESTRATION_ASSETS"] = join(dir, "assets.yaml");
+  t.after(() => {
+    if (assets === undefined) delete process.env["AGENT_ORCHESTRATION_ASSETS"];
+    else process.env["AGENT_ORCHESTRATION_ASSETS"] = assets;
+  });
+  const range = `${pull.baseSha}..${pull.headSha}`;
+  const row = {
+    event: "review-round",
+    run_id: "private-review-run",
+    role: "reviewer",
+    result: "clean",
+    dirty: false,
+    relation: "cross-family",
+    base: pull.baseSha,
+    head: pull.headSha,
+    ref_identity: { authority: "github.com", repo_path: "o/r", kind: "pr", item_id: "5" },
+  };
+  const ledger = join(dir, "ledger.jsonl");
+  const cases = [
+    ["action: land now", 0, 0],
+    ["review receipt: authorized exception private; head private", 0, 0],
+    ["review receipt: cross-family A -> B; run private", 1, 1],
+    ["review receipt: same-family (same-model, fresh context); run private", 1, 0],
+    ["review relation: cross-family; run private", 1, 1],
+    [`review evidence: stale ${range}`, 0, 0],
+    [`review evidence: equivalent patch ${range}`, 1, 1],
+    [
+      `review evidence: equivalent patch ${range}\nreview receipt: authorized exception private`,
+      0,
+      0,
+    ],
+    [`review evidence: automatic merge ${range}`, 1, 1],
+    [`review evidence: text-only delta ${range} -> ${range}`, 1, 1],
+  ] as const;
+  writeFileSync(ledger, JSON.stringify(row) + "\n");
+  for (const [line, rounds, xfam] of cases)
+    assert.deepEqual(counters(`${line}\naction: land now`, dir, target), { rounds, xfam });
+  const equivalent = `review evidence: equivalent patch ${range}`;
+  for (const sample of [
+    { ...row, relation: "same-family" },
+    { ...row, dirty: true },
+    { ...row, ref_identity: { ...row.ref_identity, item_id: "6" } },
+    { ...row, base: pull.headSha },
+    { ...row, delta_from: pull.headSha },
+    { ...row, scope: "text-only" },
+    { ...row, unexecuted: false },
+    { ...row, run_id: undefined },
+    { ...row, run_id: "" },
+    { ...row, run_id: " " },
+    { ...row, run_id: 5 },
+  ]) {
+    writeFileSync(ledger, JSON.stringify(sample) + "\n");
+    assert.deepEqual(counters(equivalent, dir, target), { rounds: 1, xfam: 0 });
+  }
 });
