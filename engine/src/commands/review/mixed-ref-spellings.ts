@@ -6,6 +6,8 @@ import type { Decoded, SourceRow } from "../shared/identity-sources.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
 
+export { rawClaim };
+
 const NUM = ad.pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const CLEAN = ad.pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`, "g");
 const DASH = ad.pythonRegex(String.raw`^-+|-+\Z`, "g");
@@ -14,7 +16,7 @@ const PROVEN_REPO_SOURCES = new Set(["fetch", "live"]);
 const FORBIDDEN_SHAPES = ["web", "flattened", "candidate", "transport", "pr", "short", "local"];
 
 /** Matches Python `_clean_spelling` (orch_gate_identity_kind.py:10,187-188), without basename. */
-function cleanSpelling(value: string): string {
+export function cleanSpelling(value: string): string {
   return ad.strip(value).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
 }
 
