@@ -183,6 +183,79 @@ const cases: Spec[] = [
   { name: "plans folder that is a file", args: ["--plans-dir", "file"], defers: true },
   { name: "conversation state without alerts", args: SOON, files: state(IDLE) },
   { name: "conversation alerts", args: SOON, files: state('{"alerts": [1]}') },
+  ...["+0000", "-0530", "+01", "-00"].map((offset) => ({
+    name: `conversation compact offset ${offset}`,
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: `2026-03-04T00:00:00${offset}`,
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  })),
+  {
+    name: "conversation year 0000 with compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "0000-03-04T00:00:00+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  },
+  {
+    name: "conversation year overflow with 24:00 compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "9999-12-31T24:00:00+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  },
+  {
+    name: "conversation non-standard Z separator with compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04Z00:00:00+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+    defers: true,
+  },
+  {
+    name: "conversation non-breaking space before compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04T00:00:00\u00a0+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+    defers: true,
+  },
+  {
+    name: "conversation compact offset with milliseconds",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04T00:00:00.001+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  },
+  {
+    name: "conversation space before compact offset with milliseconds",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04T00:00:00.001 +0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+    defers: true,
+  },
   { name: "nudge offer", args: LATER },
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },

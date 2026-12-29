@@ -672,10 +672,10 @@ void test("board --nudge defers before writing state or lock on report() defers 
   };
 
   withTmp((root) => {
-    // A needs-owner row with a decision cell only Python parses (NaN).
-    assertDefersClean(root, "nan-decision", "decision cell needs Python", (pdir) => {
+    // A needs-owner row with a lone surrogate in decision metadata.
+    assertDefersClean(root, "surrogate-decision", "decision entry needs Python", (pdir) => {
       const p = join(pdir, "n.md");
-      const entry = "[NaN]";
+      const entry = '[ {"at":"2026-03-01T10:00:00Z","text":"ok","extra":"\\ud800"} ]';
       const rows = [
         "| ID | Item | State | PR / issue | Needs owner | Updated | Decisions | Asked at | Rejected decisions |",
         "|---|---|---|---|---|---|---|---|---|",
