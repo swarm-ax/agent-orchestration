@@ -181,6 +181,38 @@ void test("landing-lane matches Python when policy lacks Retro lanes or SHAs are
   });
 });
 
+void test("landing-lane holds when the trusted base tree is missing", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const { base } = gitRepo(work);
+    const env = makeEnv(box);
+    const argv = ["--repo", "demo", "--landing-lane", "direct", "--base", base, "--head", base];
+    const run = (cwd: string) => runRetroUpstream("retro-check", argv, { cwd, assetsPath, env });
+    assert.equal(run(join(work, ".agents")).status, "defer");
+
+    const tree = execFileSync("git", ["rev-parse", `${base}^{tree}`], {
+      cwd: work,
+      env,
+      encoding: "utf8",
+    }).trim();
+    rmSync(join(work, ".git/objects", tree.slice(0, 2), tree.slice(2)));
+    const reason = "fetch the exact live base commit and its tree from the trusted remote";
+    const expected = {
+      exitCode: 3,
+      stdout: `error: cannot verify the final retro lane (${reason})\naction: hold landing; ${reason}\n`,
+      stderr: "",
+    };
+    assert.deepEqual(run(work), { status: "handled", ...expected });
+    assert.deepEqual(py(work, argv, env), expected);
+
+    execFileSync("git", ["config", "remote.origin.promisor", "true"], { cwd: work, env });
+    assert.equal(run(work).status, "defer");
+  });
+});
+
 void test("dispatch release matches Python when missing and defers with zero writes when present", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");

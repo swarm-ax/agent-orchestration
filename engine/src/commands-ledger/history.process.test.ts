@@ -539,3 +539,14 @@ await test("history ignores identity-correction rows as non-attempts", () => {
     assert.ok(actual.stdout.endsWith("ok: 1 ref(s); 0 pending follow-up(s)\n"), actual.stdout);
   });
 });
+
+await test("history keeps a run's attempt position across an instance-hold row", () => {
+  const hold = line({ event: "instance-hold", repo: "o/r", ref: "PR-1", role: "implementer" });
+  inBox(ledger(select("PR-1") + select("PR-2") + hold), (home, work, assetsPath) => {
+    const env = environment(home, assetsPath);
+    const actual = runLedgerCommand("history", [], { cwd: work, assetsPath, env });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.ok(actual.stdout.indexOf("PR-2") >= 0, actual.stdout);
+    assert.ok(actual.stdout.indexOf("PR-2") < actual.stdout.indexOf("PR-1"), actual.stdout);
+  });
+});
