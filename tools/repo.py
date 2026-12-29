@@ -429,7 +429,6 @@ def perf_launcher(args, out):
         binary = root / f"cache/1/{target}-{digest[:12]}/orch"
         subprocess.run([launcher, "install"], env=env | {"AO_ENGINE_FINGERPRINT": "0"}, check=True,
                        stdout=subprocess.DEVNULL)
-        # Time the default route: the signed record of the skill folder, without engine.txt.
         (root / "engine.txt").unlink()
         (root.parent / "SKILL.md").write_text('---\n  version: "1"\n---\n')
         identity = hashlib.sha256(b"1\n").hexdigest()
