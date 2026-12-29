@@ -1023,26 +1023,9 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
     string?,
   ])[] = [
     [
-      "F1 gitlab prior range",
-      "team/example#7",
-      [impl("team-example#7", gl, c0, c1)],
-      [],
-      0,
-      "current=same shadow=unresolved",
-    ],
-    [
       "F2 unverified full prior PR before plan",
       "acme/other#12",
       [impl("acme-other#12", oth, c0, c1), ...plan],
-      ["--full"],
-      0,
-      "current=same shadow=unresolved",
-    ],
-    ["F3a gitlab full empty", "team/example#7", [], ["--full"], 0, "unresolved input; candidates:"],
-    [
-      "F3c unverified full prior range",
-      "acme/other#12",
-      [impl("acme-other#12", oth, c0, c1)],
       ["--full"],
       0,
       "current=same shadow=unresolved",
@@ -1084,6 +1067,21 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
     readonly string[],
     string?,
   ])[] = [
+    [
+      "F1 gitlab prior range",
+      "team/example#7",
+      [impl("team-example#7", gl, c0, c1)],
+      [],
+      "current=same shadow=unresolved",
+    ],
+    ["F3a gitlab full empty", "team/example#7", [], ["--full"], "unresolved input; candidates:"],
+    [
+      "F3c unverified full prior range",
+      "acme/other#12",
+      [impl("acme-other#12", oth, c0, c1)],
+      ["--full"],
+      "current=same shadow=unresolved",
+    ],
     [
       "F3b #12 full empty candidate order",
       "#12",

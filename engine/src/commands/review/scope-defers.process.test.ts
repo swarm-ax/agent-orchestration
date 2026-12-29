@@ -126,6 +126,19 @@ function receipt(flags: Flags = {}): string[] {
   };
   return Object.entries(all).flat();
 }
+void test("identical incomplete receipts conflict with the requested author only once", () => {
+  const path = twice();
+  const before = tree(box);
+  const result = runScopeCommand(receipt({ "--ledger": path }), { cwd: plain, env });
+  assert.deepEqual(result, {
+    status: "handled",
+    exitCode: 1,
+    stdout:
+      "action: use the original effective author for this range or reconcile its scope receipt\n",
+    stderr: "",
+  });
+  assert.deepEqual(tree(box), before);
+});
 const task = ["--task", "implementation", "--role", "orchestrator", "--risk", "high"];
 const brief = ["--base", "HEAD", ...task, "--outcome", "done", "--stop", "blocked"];
 
@@ -161,7 +174,6 @@ const CASES: readonly Case[] = [
   ],
   ["receipt", "scope author configuration", receipt({ "--catalog": join(box, "absent.yaml") })],
   ["ledger", "scope receipt identity", receipt({ "--ledger": other })],
-  ["ledger", "scope receipt multiple", receipt({ "--ledger": twice() })],
   [
     "ledger",
     "scope ledger inside checkout",

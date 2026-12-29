@@ -1,12 +1,11 @@
 // Which `scope --ref` labels the engine files itself, and what the ledger already holds for one.
-import { relative } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { reviewsLockPath } from "../landing/forge/state-files.ts";
-import { toplevel, type Where } from "../ledger/log-repo.ts";
-import { LEDGER_LOCK } from "../ledger/store.ts";
-import { deferOnUnsafeLock } from "../shared/lock-db.ts";
+import { pyShown } from "../assets/probe-text.ts";
+import { parseForgeItem } from "../landing/forge-item.ts";
+import { pyEq } from "../landing/forge/py-value.ts";
+import { repository } from "../ledger/forge-ref.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import * as sr from "./scope-ref.ts";
@@ -26,7 +25,9 @@ export type Receipt = Record<string, string> & {
 type Plan = readonly [pos: number, repo: string, id: string, base: string, head: string];
 type Ctx = { row: Receipt; raw: string; r: sr.ResolvedScopeRef; canon: CanonRepo };
 type Scan = {
-  seen: boolean;
+  evidence?: PyObject;
+  inconsistent: boolean;
+  unresolved: boolean;
   conflict: boolean;
   bad: boolean;
   adv?: string;
@@ -35,7 +36,11 @@ type Scan = {
   rev: Plan[];
 };
 export type PriorResult =
-  | { state: "identity" | "multiple" | "conflict" | "repeat" | "new"; advisory?: string }
+  | {
+      state: "identity" | "conflict" | "repeat" | "new" | "inconsistent";
+      advisory?: string;
+      unresolved?: boolean;
+    }
   | { state: "plan-overlap"; planRef: string };
 
 /** Python reads `a-pull-b` as flattened, `item` as empty, and skips `@`, `?` and non-ASCII. */
@@ -117,6 +122,52 @@ function mayCollide(entry: PyObject, c: Ctx): boolean {
   return sr.normItem(rawItem) === sr.normItem(c.r.itemId) || entry.has("ref_shadow");
 }
 
+// Stored fetch proofs are historical. Never resolve them against today's remotes.
+// A bare number, a contradictory label or an adapter proof cannot establish this distinction.
+function otherAuthority(entry: PyObject, id: unknown, c: Ctx): boolean {
+  const label = entry.get("ref");
+  if (!c.r.verified || !c.r.hasClaim || !h.isStr(label) || !isVerifiedForge(id)) return false;
+  if (entry.get("event") !== "implementation" && entry.get("event") !== "review-round")
+    return false;
+  const item = parseForgeItem(label);
+  if (
+    !item ||
+    repository(item.repo) !== item.repo ||
+    !sr.POS_INT.test(item.itemId) ||
+    entry.get("repo") !== c.row.repo
+  )
+    return false;
+  const slash = item.repo.indexOf("/");
+  const authority = item.repo.slice(0, slash);
+  if (
+    authority === c.r.identity.authority ||
+    !authority.includes(".") ||
+    !item.repo.slice(slash + 1).includes("/")
+  )
+    return false;
+  return sr.sameIdentity(id, {
+    version: 1,
+    authority,
+    repo_path: item.repo.slice(slash + 1),
+    kind: authority === "github.com" ? "pr" : "unknown",
+    item_id: item.itemId,
+    proof: { fetch: item.repo },
+  });
+}
+
+// _unique_scope_receipt compares all evidence, including ts and idempotency_key.
+function recordEvidence(s: Scan, entry: PyObject, row: Receipt): void {
+  const copy = new Map(entry);
+  copy.delete("ref_identity");
+  copy.delete("ref_shadow");
+  if (s.evidence) {
+    if (!pyEq(s.evidence, copy)) s.inconsistent = true;
+    return;
+  }
+  s.evidence = copy;
+  s.conflict = Object.entries(row).some(([k, v]) => entry.get(k) !== v);
+}
+
 function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
   if (isLocalPlan(entry, id, c.r)) {
     const [localId, b, hd] = [id.get("local_id"), norm(entry.get("base")), norm(entry.get("head"))];
@@ -131,29 +182,38 @@ function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
       addPr(s, pos, entry);
       s.adv = `advisory: ${c.raw} (scope) current=distinct shadow=same\n`;
     }
-    if (!sameImplRange(entry, c.row)) return undefined;
-    if (s.seen) return "multiple";
-    [s.seen, s.conflict] = [true, true];
-  } else if (mayCollide(entry, c)) return "identity";
+    if (sameImplRange(entry, c.row)) recordEvidence(s, entry, c.row);
+  } else if (mayCollide(entry, c) && !otherAuthority(entry, id, c)) return "identity";
   return undefined;
 }
 
 const sameOk = (e: PyObject, id: unknown, c: Ctx, unv: boolean): boolean =>
   e.get("repo") === c.row.repo &&
   sr.sameIdentity(id, c.r.identity) &&
-  (c.r.verified ? c.r.identity.kind !== "unknown" : unv && sameImplRange(e, c.row)) &&
-  (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId)) &&
+  (c.r.verified || (unv && (c.r.identity.kind === "unverified" || sameImplRange(e, c.row)))) &&
+  (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId) || (unv && c.r.itemId === "")) &&
   !(sr.PR_DASH.test(c.row.ref) && !sr.PR_DASH.test(c.raw)) &&
   !isUnproven(c.raw, c.row.ref) &&
-  !e.has("ref_shadow");
+  (!e.has("ref_shadow") || c.r.identity.kind === "unknown" || unv);
 
 function finishPrior(s: Scan, row: Receipt, verified: boolean): PriorResult {
-  if (s.bad || (s.seen && !verified && s.imp.length > 0)) return { state: "identity" };
+  if (s.bad || ((s.evidence !== undefined || s.unresolved) && !verified && s.imp.length > 0))
+    return { state: "identity" };
   const overlap = s.imp.length > 0 ? matchPlan(s, row) : undefined;
   if (overlap === null) return { state: "identity" };
   if (overlap !== undefined) return { state: "plan-overlap", planRef: overlap };
-  const state = s.conflict ? "conflict" : s.seen ? "repeat" : "new";
-  return s.adv !== undefined ? { state, advisory: s.adv } : { state };
+  const state = s.inconsistent
+    ? "inconsistent"
+    : s.conflict
+      ? "conflict"
+      : s.evidence
+        ? "repeat"
+        : "new";
+  return {
+    state,
+    ...(s.adv !== undefined ? { advisory: s.adv } : {}),
+    unresolved: s.unresolved,
+  };
 }
 
 /** `raw` is the spelling as typed. Collisions or plan overlaps follow Python's admission rules. */
@@ -166,8 +226,17 @@ export function prior(
   unv = false,
 ): PriorResult {
   const c: Ctx = { row, raw, r, canon };
-  const s: Scan = { seen: false, conflict: false, pr: [], bad: false, imp: [], rev: [] };
+  const s: Scan = {
+    inconsistent: false,
+    unresolved: false,
+    conflict: false,
+    pr: [],
+    bad: false,
+    imp: [],
+    rev: [],
+  };
   for (const [pos, entry] of reviewEntries(path, { strict: true, validate: true })) {
+    if (entry.get("event") === "identity-correction") return { state: "identity" };
     if (isTelemetry(entry)) continue;
     const id = entry.get("ref_identity");
     if (entry.get("ref") !== row.ref) {
@@ -177,25 +246,15 @@ export function prior(
     }
     if (!sameOk(entry, id, c, unv)) return { state: "identity" };
     if (r.verified) addPr(s, pos, entry);
-    if (!sameImplRange(entry, row)) continue;
-    if (s.seen) return { state: "multiple" };
-    [s.seen, s.conflict] = [true, Object.entries(row).some(([k, v]) => entry.get(k) !== v)];
-    if (!r.verified && unv && r.identity.kind === "unverified")
-      s.adv = `advisory: ${raw} (scope) current=same shadow=unresolved\n`;
+    // shadow_match runs for implementations before filtering by range, never for review rounds.
+    if (
+      entry.get("event") === "implementation" &&
+      (r.identity.kind === "unknown" || r.identity.kind === "unverified")
+    ) {
+      s.unresolved = true;
+      s.adv = `advisory: ${pyShown(raw, 160)} (scope) current=same shadow=unresolved\n`;
+    }
+    if (sameImplRange(entry, row)) recordEvidence(s, entry, row);
   }
-  return finishPrior(s, row, r.verified);
-}
-
-/** A receipt inside the checkout would change the diff Python takes after writing it. */
-export function newLabelDefer(real: string, where: Where): string | undefined {
-  const top = toplevel(where);
-  return top === undefined || !relative(top, real).startsWith("../")
-    ? "scope ledger inside checkout"
-    : undefined;
-}
-
-/** Check both lock databases before creating directories or opening either lock. */
-export function checkLocks(real: string): void {
-  deferOnUnsafeLock(reviewsLockPath(real));
-  deferOnUnsafeLock(real + LEDGER_LOCK);
+  return finishPrior(s, row, r.verified && r.identity.kind !== "unknown");
 }
