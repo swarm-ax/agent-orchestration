@@ -272,7 +272,7 @@ void test("an append past the hash bound aborts instead of trusting an unread pr
 });
 
 /** Runs `run` with one `fs` function replaced for every importer. */
-function patched<K extends "readdirSync" | "readSync">(
+function patched<K extends "readdirSync" | "readSync" | "lstatSync" | "fstatSync">(
   name: K,
   make: (real: (typeof fs)[K]) => (typeof fs)[K],
   run: () => void,
@@ -315,28 +315,49 @@ void test("rows appended between the open and the first listing leave the scan r
     });
 });
 
-// Rows of 1 KiB, one more than 2 MiB holds, so verification samples the prefix.
 const wide = line({ event: "usage", pad: "x".repeat(1024 - usage.length) });
-const sampled = wide.repeat(Math.ceil((2 * 1024 * 1024 + 1) / wide.length));
+const overTwoMiB = wide.repeat(Math.ceil((2 * 1024 * 1024 + 1) / wide.length));
+const midWindow = Math.floor((overTwoMiB.length - 4096) / 2);
 
-void test("verify of a prefix over 2 MiB reads its anchors and the appended rows only", () => {
-  withLedger(sampled, (at) => {
+void test("verify of a prefix over 2 MiB streams the whole active prefix and appended tail", () => {
+  withLedger(overTwoMiB, (at) => {
     const recorder = createLedgerRecorder();
     scan(at, "end of file", () => {}, recorder);
     appendFileSync(at.ledger, usage);
     let bytes = 0;
+    let maxRead = 0;
     patched(
       "readSync",
       (real) =>
         ((...args: Parameters<typeof real>) => {
           const n = real(...args);
           bytes += n;
+          if (n > maxRead) maxRead = n;
           return n;
         }) as typeof real,
       () => assert.equal(recorder.verify({ invalidates }), true),
     );
     // The archive is fresh, so its content is read as well.
-    assert.equal(bytes, 3 * 4096 + 2 * usage.length);
+    assert.equal(bytes, overTwoMiB.length + 2 * usage.length);
+    assert.ok(maxRead <= 64 * 1024, `expected bounded chunk reads, got ${maxRead}`);
+  });
+});
+
+void test("over 2 MiB, a racy same-size rewrite outside the old sampled windows is rejected", () => {
+  withLedger(overTwoMiB, (at) => {
+    const openStat = fs.lstatSync(at.ledger, { bigint: true });
+    const recorder = createLedgerRecorder();
+    scan(at, "end of file", () => {}, recorder);
+    rewrite(at.ledger, 4096 + 100, "Z");
+    const keepStat = <T extends typeof fs.lstatSync | typeof fs.fstatSync>(real: T): T =>
+      ((...args: unknown[]) => {
+        const st = (real as (...a: unknown[]) => fs.BigIntStats | fs.Stats)(...args);
+        if (typeof st.ino === "bigint" && st.ino === openStat.ino) return openStat;
+        return st;
+      }) as T;
+    patched("lstatSync", keepStat, () =>
+      patched("fstatSync", keepStat, () => assert.equal(recorder.verify({ invalidates }), false)),
+    );
   });
 });
 
@@ -352,8 +373,31 @@ for (const [name, change, fresh] of [
     },
     false,
   ],
-  ["truncation", (at) => truncateSync(at.ledger, sampled.length - wide.length), false],
-  ...[0, Math.floor((sampled.length - 4096) / 2), sampled.length - 4096].map(
+  ["truncation", (at) => truncateSync(at.ledger, overTwoMiB.length - wide.length), false],
+  [
+    "a same-size rewrite outside the old sampled windows",
+    (at) => rewrite(at.ledger, 4096 + 100, "Z"),
+    false,
+  ],
+  [
+    "inode replacement with identical bytes",
+    (at) => {
+      const next = join(at.dir, "next");
+      writeFileSync(next, overTwoMiB);
+      renameSync(next, at.ledger);
+    },
+    false,
+  ],
+  [
+    "inode replacement with an appended row",
+    (at) => {
+      const next = join(at.dir, "next");
+      writeFileSync(next, overTwoMiB + usage);
+      renameSync(next, at.ledger);
+    },
+    false,
+  ],
+  ...[0, 4096 + 100, midWindow, midWindow + 4096 + 100, overTwoMiB.length - 4096].map(
     (position): [string, (at: Files) => void, boolean] => [
       `an append over a prefix rewritten at ${position}`,
       (at) => {
@@ -365,7 +409,7 @@ for (const [name, change, fresh] of [
   ),
 ] as [string, (at: Files) => void, boolean][])
   void test(`over 2 MiB, ${name} after the scan: verify is ${fresh}`, () => {
-    withLedger(sampled, (at) => {
+    withLedger(overTwoMiB, (at) => {
       const recorder = createLedgerRecorder();
       scan(at, "end of file", () => {}, recorder);
       change(at);

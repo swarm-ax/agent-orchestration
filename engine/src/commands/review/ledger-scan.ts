@@ -8,11 +8,9 @@ import { suffixesOf } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   anchorArchive,
-  anchorsFor,
   BIG,
   CHUNK,
   hashFd,
-  keepAnchors,
   prefixIntact,
   sameInode,
   sameOrGrown,
@@ -31,7 +29,7 @@ import {
   type TailInvalidates as Inv,
 } from "./tail-guard.ts";
 
-export const DEFAULT_JOURNAL_MAX_HASH_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_JOURNAL_MAX_HASH_BYTES = Number.MAX_SAFE_INTEGER;
 export const DEFAULT_MAX_RACY_ARCHIVE_HASH_BYTES = 4 * 1024 * 1024;
 const RACY_NS = 2_000_000_000n;
 const EMPTY_SHA = createHash("sha256").digest("hex");
@@ -132,7 +130,6 @@ function verifyOpenFd(fd: number, e: ActiveSnap, nowSt: Stamp, delta: bigint, in
   const st = fs.fstatSync(fd, BIG);
   if (!st.isFile() || !sameStamp(stampOf(st), nowSt)) return false;
   if (delta > 0n && st.nlink !== 1n) return false;
-  // This runs under the reviews lock, so a long prefix is sampled, never hashed again.
   if (!prefixIntact(fd, e.read)) return false;
   if (delta === 0n) return sameStamp(stampOf(fs.fstatSync(fd, BIG)), nowSt);
   return e.read.endsRow && verifyTail(fd, e.read.len, delta, st, inv);
@@ -148,7 +145,7 @@ function verifyDelta(
     if (!sameStamp(e.open, nowSt)) return false;
     if (!e.racy && !isRacy(nowSt, nowNs()) && e.read.len > BigInt(DEFAULT_TAIL_MAX_BYTES))
       return true;
-  } else if (e.read.anchors === undefined && e.read.len > maxH) return false;
+  } else if (e.read.len > maxH) return false;
   opts?.beforeLedgerOpen?.();
   let fd: number | undefined;
   try {
@@ -236,9 +233,7 @@ function settledStamp(fd: number, open: Stamp, read: PrefixRead, limits: ScanLim
   if (!st.isFile() || st.size < len) deferNow("ledger changed");
   const grew = st.size > len;
   const settled = grew
-    ? read.endsRow &&
-      (read.anchors !== undefined || len <= BigInt(limits.maxHash)) &&
-      wholeRowsFollow(fd, len, hash, st)
+    ? read.endsRow && len <= BigInt(limits.maxHash) && wholeRowsFollow(fd, len, hash, st)
     : sameStamp(open, end);
   if (!settled) deferNow("ledger changed");
   const racySmall = !grew && len > 0n && len <= BigInt(limits.maxRacy) && isRacy(end, nowNs());
@@ -254,7 +249,6 @@ function streamActive(
 ): PrefixRead {
   const hasher = createHash("sha256");
   const size = open === null ? 0n : BigInt(open[2]);
-  const anchors = anchorsFor(size);
   let [len, last, drained, started] = [0n, 0x0a, fd === undefined, false];
   const readActiveChunks = function* (): Iterable<Buffer> {
     if (started) deferNow("readActiveChunks may only be iterated once");
@@ -268,7 +262,6 @@ function streamActive(
       const copy = Buffer.from(buf.subarray(0, n));
       hasher.update(copy);
       last = copy[n - 1] ?? -1;
-      if (anchors !== undefined) keepAnchors(anchors, Number(size), Number(len), copy);
       len += BigInt(n);
       yield copy;
     }
@@ -276,7 +269,7 @@ function streamActive(
   };
   fn(new LedgerScan(base.real, base.archives, readActiveChunks));
   if (!drained) deferNow("ledger stream was not drained to EOF");
-  return { len, hash: hasher.digest("hex"), anchors, endsRow: last === 0x0a };
+  return { len, hash: hasher.digest("hex"), endsRow: last === 0x0a };
 }
 /** The path must still name the file that was read, between unchanged archives. */
 function checkLayout(
