@@ -4,7 +4,10 @@ import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
 
 /** The key and the other arguments, or `undefined` when only argparse can tell them apart. */
-function takeKey(argv: readonly string[], isGate: boolean) {
+export function takeKey(
+  argv: readonly string[],
+  isGate: boolean,
+): { key: string; rest: string[] } | undefined {
   const flag = "--idempotency-key";
   const names = (arg: string) => arg === flag || arg.startsWith(flag + "=");
   const index = argv.findIndex(names);

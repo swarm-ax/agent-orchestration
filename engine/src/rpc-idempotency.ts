@@ -123,8 +123,8 @@ const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   return dispatchSliceC(command, args, { cwd, route });
 };
 
-/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Only the CLI
- * passes a `gate`. */
+/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Both paths
+ * can pass a gate with its own handler. */
 export function keyedMutation(
   command: string,
   argv: string[],

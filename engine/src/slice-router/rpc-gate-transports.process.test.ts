@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { LanePool } from "../daemon-pool.ts";
 import { workerProcess } from "../daemon-worker.ts";
 import { transportSend } from "../mcp/proxy.ts";
-import { defaultRunner } from "../pipe/step-runner.ts";
 import {
   dispatchSliceA,
   dispatchSliceB,
@@ -15,7 +14,7 @@ import {
 } from "./entry.ts";
 import { runKeyed } from "./keyed-cli.ts";
 
-export const transports = ["frame", "daemon", "pool", "MCP", "pipe"] as const;
+export const transports = ["frame", "daemon", "pool", "MCP"] as const;
 type Transport = (typeof transports)[number];
 type Caller = { cwd: string; env: NodeJS.ProcessEnv; umask: number };
 type Request = { params: { command: string; argv: string[] } };
@@ -67,15 +66,7 @@ export async function send(transport: Transport, req: Request, caller: Caller): 
   const prev = process.cwd();
   process.chdir(caller.cwd);
   try {
-    if (transport === "MCP")
-      return ((await transportSend(30000, caller.env)(req)) as { result: unknown }).result;
-    const { exitCode, stdout, stderr } = defaultRunner(
-      [req.params.command, ...req.params.argv],
-      caller.env,
-      30000,
-      "ts",
-    );
-    return { status: exitCode, stdout, stderr };
+    return ((await transportSend(30000, caller.env)(req)) as { result: unknown }).result;
   } finally {
     process.chdir(prev);
   }
