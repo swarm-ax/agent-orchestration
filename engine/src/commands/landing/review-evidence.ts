@@ -307,7 +307,6 @@ function legacyAdvice(
 export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
   const { a, policy: p, ports } = i;
   lg.sanitizeValue([a, p.options, p.legacyItem, i.prepared]);
-  if (truthy(a._limit_run) && typeof a._limit_run !== "string") throw new Defer("bad _limit_run");
   const limitRun = typeof a._limit_run === "string" && a._limit_run !== "" ? a._limit_run : null;
   const available = lg.reviewDiscovery(a);
   const gi = initGateInputs(i, available);
@@ -323,6 +322,8 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
   const run: Run = { chain: {}, gi, lines: [], limitRun, strict, hasPr: false };
   let [st, ignoredLinked]: [PassOut | undefined, Findings] = [undefined, []];
   try {
+    if (truthy(a._limit_run) && typeof a._limit_run !== "string")
+      throw new ld.LandingError("repair the review run identifier and rerun land-check");
     const entries = ports.readEntries(strict, p.required);
     const options: rg.LandingRowsInput["options"] = { ...p.options };
     const r0 = {
@@ -341,12 +342,11 @@ export function landingReviewEvidence(i: Input): LandingReviewEvidenceResult {
     const advice = legacyAdvice(i, r0, strict, catalog, gi, all, impl);
     if (advice) return advice;
     const ctx: Ctx = { catalog, authorFor, impl };
-    for (const passRows of sameSets(p.names, p.trustedNames) ? [all] : [all, trusted]) {
-      const next = runPass(passRows, i, ctx, run);
-      if ("kind" in next) return next;
-      st = next;
-    }
-    if (st === undefined) throw new Defer("no review pass");
+    const first = runPass(all, i, ctx, run);
+    if ("kind" in first) return first;
+    const last = sameSets(p.names, p.trustedNames) ? first : runPass(trusted, i, ctx, run);
+    if ("kind" in last) return last;
+    st = last;
     const lk = runLinked(i, entries, st, ctx, run);
     if (lk.hold !== undefined) return lk.hold;
     ignoredLinked = lk.ignored;

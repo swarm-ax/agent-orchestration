@@ -131,12 +131,6 @@ export function missingAdjudicationsBlock(rows: Rows, prep: PreparedBody): StrNu
   return miss ? renderAdjudicationsBlock(active) : null;
 }
 
-const cpOrder = (l: string, r: string): number => {
-  const [a, b] = [Array.from(l), Array.from(r)];
-  const i = a.findIndex((c, j) => c !== b[j]);
-  return i < 0 ? a.length - b.length : (a[i]?.codePointAt(0) ?? 0) - (b[i]?.codePointAt(0) ?? 0);
-};
-
 function toYaml(v: unknown, d = 0): YamlValue {
   if (d > 100) throw new Defer("deep catalog");
   if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string")
@@ -158,7 +152,7 @@ function catalogInfo(cat: Cat, assets: YamlMap, av: Strs | null) {
     assets,
     av,
   );
-  return { pCat, fams: exp ? [...sel.families(exp)].sort(cpOrder) : [] };
+  return { pCat, fams: exp ? [...sel.families(exp)].sort(ld.codePointOrder) : [] };
 }
 
 function adapterOf(a: ld.LandArgs, rp: StrFn): unknown {
@@ -218,41 +212,53 @@ export function buildReceiptEvidence(inp: ReceiptEvidenceArg): Record<string, un
   return out;
 }
 
-function checkChain(c: Row | null): void {
-  if (c === null) return;
-  if (Object.hasOwn(c, "__proto__")) throw new Defer("__proto__");
+function validChain(c: unknown): boolean {
+  if (c === null) return true;
+  if (!isMap(c) || Object.hasOwn(c, "__proto__")) return false;
   const m = Object.hasOwn(c, "merges") ? c["merges"] : undefined;
-  if (m !== undefined && (!Array.isArray(m) || !m.every((x) => typeof x === "string")))
-    throw new Defer("merges");
+  return m === undefined || (Array.isArray(m) && m.every((x) => typeof x === "string"));
 }
 
-function readState(a: ld.LandArgs): ChainState | null {
-  const raw = a["_revalidated_chain_state"];
-  if (raw === undefined || raw === null) return null;
-  if (!Array.isArray(raw) || raw.length !== 3) throw new Defer("chain state");
-  const list: readonly unknown[] = raw;
-  const [r0, r1, r2] = [list[0], list[1], list[2]];
-  const ch = r0 === null ? null : isMap(r0) ? r0 : undefined;
-  const att = r2 === null || r2 === undefined ? null : typeof r2 === "string" ? r2 : undefined;
-  if (typeof r1 !== "string" || ch === undefined || att === undefined) throw new Defer("state");
-  return [ch, r1, att];
+function validState(raw: unknown): raw is ChainState {
+  return (
+    Array.isArray(raw) &&
+    raw.length === 3 &&
+    validChain(raw[0]) &&
+    typeof raw[1] === "string" &&
+    (raw[2] === null || typeof raw[2] === "string")
+  );
 }
+
+function initialState(inp: MergeChainInput): ChainState | undefined {
+  const raw = inp.revalidatedChainState ? null : inp.a["_revalidated_chain_state"];
+  const state = raw ?? [inp.chain, inp.head, inp.attempt];
+  return validChain(inp.chain) && validState(state) ? state : undefined;
+}
+
+class InvalidChain extends Error {}
+
+const invalidChain = () =>
+  ld.hold(
+    "merge-chain-ledger",
+    ld.HOLD + "repair the malformed merge chain and rerun land-check with the same range",
+  );
 
 /** `orch_landing_base.append_merge_chain_checked`. */
 export function appendMergeChainChecked(inp: MergeChainInput, ports: MergeChainPorts): Stop | null {
-  const { a, ledgerPath: path, repo, ref, now, chain, head, attempt } = inp;
+  const { a, ledgerPath: path, repo, ref, now, chain } = inp;
   const dl = a["_wait_checks_deadline"];
   if (dl !== undefined && dl !== null && typeof dl !== "number") throw new Defer("deadline");
   if (!Number.isFinite(now.ms) || !Number.isInteger(now.offsetMinutes)) throw new Defer("now");
-  checkChain(chain);
-  const initSt = inp.revalidatedChainState ? null : readState(a);
-  if (initSt !== null) checkChain(initSt[0]);
+  const initSt = initialState(inp);
+  if (!initSt) return invalidChain();
   const lp = reviewsLockPath(ports.realpath(path));
   ports.makedirs(pySplit(lp)[0]);
   let appended: Row | null = chain;
   const doAppend = (): void => {
-    const [ch, h, att] = inp.revalidatedChainState?.() ?? initSt ?? [chain, head, attempt];
-    checkChain(ch);
+    const state = inp.revalidatedChainState?.() ?? initSt;
+    // Revalidation can replace the chain under lock. Never retry in another engine here.
+    if (!validState(state)) throw new InvalidChain();
+    const [ch, h, att] = state;
     appended = ch;
     if (!truthy(ch)) return;
     const base = { event: "merge-review-chain", repo, ref, head: h };
@@ -267,6 +273,7 @@ export function appendMergeChainChecked(inp: MergeChainInput, ports: MergeChainP
     const held = rev === undefined || rev === null ? (ports.lock(lp, doAppend), null) : rec();
     if (held !== null) return held;
   } catch (err) {
+    if (err instanceof InvalidChain) return invalidChain();
     if (err instanceof PyOSError || err instanceof PyUnicodeError || err instanceof PyValueError)
       return ld.hold(
         "merge-chain-ledger",

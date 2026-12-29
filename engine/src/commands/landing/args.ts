@@ -4,13 +4,11 @@ import { createHash } from "node:crypto";
 import { isMap } from "../review/projection.ts";
 import { isCommitSha } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
-import { given, landCheckCommand, named, oneCall, optStr } from "./command.ts";
-import type { LandArgs } from "./command.ts";
+import { given, landCheckCommand, named, oneCall, optStr, type LandArgs } from "./command.ts";
 import { floatRepr, PyFloat } from "./forge/py-json.ts";
 import { planRefArgumentHold } from "./plan-ref.ts";
 import type { Json } from "./ports.ts";
-import { HOLD, hold, stop } from "./stop.ts";
-import type { LandingStop } from "./stop.ts";
+import { HOLD, hold, stop, type LandingStop } from "./stop.ts";
 
 const SHORT: Readonly<Record<string, string>> = {
   '"': '\\"',
@@ -21,6 +19,18 @@ const SHORT: Readonly<Record<string, string>> = {
   "\r": "\\r",
   "\t": "\\t",
 };
+
+/** Sort receipt keys and family names by Unicode scalar value, including prefix keys. */
+export function codePointOrder(left: string, right: string): number {
+  let i = 0;
+  while (i < left.length && i < right.length) {
+    const a = left.codePointAt(i) ?? 0;
+    const b = right.codePointAt(i) ?? 0;
+    if (a !== b) return a - b;
+    i += a > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+}
 
 /** A `json.dumps` string with ASCII escapes. */
 function dumpString(value: string): string {
@@ -50,8 +60,7 @@ function dumps(value: unknown): string {
   }
   if (Array.isArray(value)) return `[${value.map((entry: unknown) => dumps(entry)).join(",")}]`;
   if (!isMap(value)) return JSON.stringify(value);
-  const keys = Object.keys(value).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-  if (keys.some((key) => Array.from(key).length !== key.length)) throw new Defer("astral JSON key");
+  const keys = Object.keys(value).sort(codePointOrder);
   return `{${keys.map((key) => `${dumpString(key)}:${dumps(value[key] ?? null)}`).join(",")}}`;
 }
 

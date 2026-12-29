@@ -1,7 +1,6 @@
 // `_prepare_landing`'s argument rules before the live range read (cases P1-P9a), and
 // `normalize_canonical_target`. Python mutates the namespace; these return the changed copy.
 import { pythonRegex } from "../../parity/regex.ts";
-import { Defer } from "../review/report-text.ts";
 import { receiptPreflight } from "./args.ts";
 import { given, oneCall, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
@@ -12,16 +11,11 @@ import { LandingError } from "./stop.ts";
 const AUTHORITY = pythonRegex(String.raw`\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?\Z`);
 const PATH = pythonRegex(String.raw`\A[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+\Z`);
 const ITEM = pythonRegex(String.raw`\A[1-9][0-9]*\Z`);
-const DIGITS = pythonRegex(String.raw`\A[0-9]+\Z`);
-const ASCII = pythonRegex(String.raw`\A[\x00-\x7f]*\Z`);
+const DIGITS = pythonRegex(String.raw`\A\d+\Z`);
 const APPROVED = "supply an approved receipt from land-check --write-receipt";
 
-/**
- * `_valid_authority`. A non-ASCII host defers: `str.lower` maps some of them to ASCII. The pattern
- * already refuses an empty name or one ending in a dot.
- */
 export function validAuthority(host: string): string | null {
-  if (!ASCII.test(host)) throw new Defer("non-ASCII forge host");
+  // Lowercase before validating the ASCII spelling, including the Kelvin sign.
   const lowered = host.toLowerCase();
   if (!AUTHORITY.test(lowered) || lowered.includes("..")) return null;
   if (!lowered.includes(".") && !lowered.includes(":") && lowered !== "localhost") return null;
@@ -34,7 +28,7 @@ export function validAuthority(host: string): string | null {
 /**
  * `normalize_canonical_target`: the authority and `HOST/PATH#N`, or null. The three patterns refuse
  * what Python's `isprintable`, `@`, `://`, missing `#` and second-`#` checks refuse; non-ASCII text can only pass
- * through the host, which defers.
+ * through a host that lowercases to ASCII.
  */
 export function normalizeCanonicalTarget(
   target: unknown,
@@ -59,10 +53,9 @@ export function validPath(path: string, host: string): string | null {
   return host === "github.com" ? path.toLowerCase() : path;
 }
 
-/** P2: `not target.rsplit("#", 1)[1].isdecimal()`; a non-ASCII tail defers (Unicode decimals). */
+/** P2: `not target.rsplit("#", 1)[1].isdecimal()` (Unicode decimals). */
 function nonnumeric(target: string): boolean {
   const tail = target.slice(target.lastIndexOf("#") + 1);
-  if (!ASCII.test(tail)) throw new Defer("non-ASCII target item");
   return !DIGITS.test(tail);
 }
 

@@ -28,11 +28,6 @@ export interface LandingRowsInput {
 const TELEMETRY = "skill:agent-orchestration";
 const hasRangeDiff = (r: Row): boolean =>
   Object.hasOwn(r, "scope") || Object.hasOwn(r, "old_base") || Object.hasOwn(r, "old_head");
-function pyRefStr(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === null || value === undefined) return "None";
-  throw new Defer("non-text review ref");
-}
 const matchesRow = (row: Row, names: ReadonlySet<string>, aliases: legacy.Aliases): boolean => {
   const name = legacy.aliasRepo(row.repo, aliases);
   return name !== null && names.has(name);
@@ -118,7 +113,8 @@ function validatedRounds(
   for (const [[pos, rowRef], row] of historical(matched, { evidence: roundEvidence })) {
     if (!hasRangeDiff(row) && input.validate && !reviewRowShape(row))
       throw new LandingError("repair the malformed review round in the review ledger");
-    const key = JSON.stringify([pyRefStr(rowRef), runKey(row.run_id) ?? pos]);
+    // Both mappedRow and matchesRef require equality with a configured string ref.
+    const key = JSON.stringify([rowRef, runKey(row.run_id) ?? pos]);
     const prior = rounds.get(key);
     const replay = prior && input.legacyItem && rowRef === input.legacyItem.ref;
     if (replay === true && JSON.stringify(prior) !== JSON.stringify(row))
@@ -167,9 +163,9 @@ export function budgetReady(
   if (limitRun !== null && limitRun !== "") {
     ready = ready.filter((row) => runKey(row.run_id) === limitRun);
     if (ready.length === 0)
-      throw recovery === null
-        ? new Defer("missing recovery text for _limit_run")
-        : new LandingError(recovery);
+      throw new LandingError(
+        recovery ?? "record a qualifying review for the required run and rerun land-check",
+      );
   }
   return { rows: updated, ready };
 }
