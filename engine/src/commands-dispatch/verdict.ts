@@ -19,6 +19,7 @@ import {
   finalSlot,
   mismatchedImplementerRange,
   otherRef,
+  ownPolicy,
   shadowOf,
 } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
@@ -30,7 +31,6 @@ import {
   contextMismatch,
   requireAttempt,
 } from "./verdict-state.ts";
-import { ownPolicy } from "./verdict-subject.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;

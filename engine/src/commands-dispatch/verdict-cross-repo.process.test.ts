@@ -12,7 +12,6 @@ import {
 const local = { version: 1, kind: "local", namespace: "r", local_id: "item-7" };
 const localReceipt = lines(receipt({ ref: "item-7", ref_identity: local }));
 const localArgs = flags({ "--ref": "item-7", "--harness": "t3" });
-const url = "https://github.com/o/r/pull/12";
 const alias = `version: 1
 preferences:
   pay_per_use: never
