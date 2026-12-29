@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -157,6 +158,22 @@ function makeFixture(name: string, extraPrefs = "") {
 
 const runNative = (cwd: string, argv: readonly string[], env: Readonly<Record<string, string>>) =>
   spawnSync(process.execPath, [NATIVE, ...argv], { cwd, env, encoding: "utf8" });
+
+const snapshotTree = (root: string, prefix = ""): string[] => {
+  const out: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  )) {
+    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      out.push(`${rel}/`);
+      out.push(...snapshotTree(join(root, entry.name), rel));
+    } else {
+      out.push(rel);
+    }
+  }
+  return out;
+};
 
 const readRows = (path: string): Record<string, unknown>[] =>
   !existsSync(path)
@@ -353,4 +370,126 @@ void test("F2 gate row order: TS review-round --land writes gate rows in the exa
   const [tsGates, pyGates] = [gateSeq(fx.tsLedger), gateSeq(fx.pyLedger)];
   assert.ok(tsGates.length >= 2, JSON.stringify(tsGates));
   assert.deepEqual(tsGates, pyGates);
+});
+
+void test("F1 pre-write defer: --merge-from with --land defers cleanly with 0 writes and queues via Python", () => {
+  const fx = makeFixture("merge-from-land");
+  const git = (...args: string[]) => {
+    const res = spawnSync("git", args, { cwd: fx.repo, env: COMMIT_ENV, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  const [b0, h0] = [fx.base, fx.head];
+  git("checkout", "-b", "feat", h0);
+  git("checkout", "main");
+  git("reset", "--hard", b0);
+  writeFileSync(join(fx.repo, "other.ts"), "export const other = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "main-advance");
+  const b1 = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", b1);
+  git("checkout", "feat");
+  git("merge", "--no-ff", "-m", "merge main", "main");
+  const h1 = git("rev-parse", "HEAD");
+  writeFileSync(
+    join(fx.dir, "forge.json"),
+    JSON.stringify({
+      repo: "github.com/org/demo",
+      target: fx.ref,
+      base: b1,
+      base_ref: "main",
+      head: h1,
+      draft: false,
+      merge_queue: true,
+      checks: [{ name: "Validate", status: "passed", required: true }],
+    }),
+  );
+  const prId = {
+    version: 1,
+    kind: "pr",
+    authority: "github.com",
+    repo_path: "org/demo",
+    item_id: "42",
+    proof: { fetch: "github.com/org/demo" },
+  };
+  const impl = (base: string, head: string) => ({
+    event: "implementation",
+    repo: "demo",
+    ref: fx.ref,
+    ref_identity: prId,
+    role: "implementer",
+    provider: "pool-a",
+    model: "engine-a",
+    effort: "high",
+    family: "fam-a",
+    base,
+    head,
+    ts: "2026-12-29T09:00:00+00:00",
+  });
+  writeFileSync(fx.tsLedger, `${JSON.stringify(impl(b0, h0))}\n${JSON.stringify(impl(b1, h1))}\n`);
+
+  const r1Args = [
+    "review-round",
+    "--repo-dir",
+    fx.repo,
+    "--ref",
+    fx.ref,
+    "--run-id",
+    "r1",
+    "--result",
+    "clean",
+    "--evidence",
+    "unit:ok",
+    "--base",
+    b0,
+    "--head",
+    h0,
+    "--reviewer",
+    "pool-b:engine-b@high",
+    "--implementer",
+    "engine-a",
+    "--assets",
+    fx.assets,
+    "--catalog",
+    fx.catalog,
+    "--ledger",
+    fx.tsLedger,
+  ];
+  const r1 = runNative(fx.repo, r1Args, { ...fx.env, AO_ALLOW_PYTHON: "0" });
+  assert.equal(r1.status, 0, `${r1.stdout}\n${r1.stderr}`);
+  const seed = readFileSync(fx.tsLedger, "utf8");
+
+  const r2Args = fx
+    .cleanArgs("r2-merge", fx.tsLedger, ["--merge-from", `${b0}..${h0}`])
+    .map((arg) => (arg === b0 ? b1 : arg === h0 ? h1 : arg));
+
+  // Invalid --land args (missing --adapter) must still be rejected natively without deferring.
+  const noAdapterIdx = r2Args.indexOf("--adapter");
+  const missingAdapterArgs = [...r2Args.slice(0, noAdapterIdx), ...r2Args.slice(noAdapterIdx + 2)];
+  const badLand = runNative(fx.repo, missingAdapterArgs, { ...fx.env, AO_ALLOW_PYTHON: "0" });
+  assert.equal(badLand.status, 3, `${badLand.stdout}\n${badLand.stderr}`);
+  assert.ok(badLand.stdout.includes("held:adapter-required"), badLand.stdout);
+  assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
+
+  // Valid --merge-from + --land with AO_ALLOW_PYTHON=0 must defer pre-write with 0 files/locks/rows written.
+  const beforeTree = snapshotTree(fx.dir);
+  const noPy = runNative(fx.repo, r2Args, { ...fx.env, AO_ALLOW_PYTHON: "0" });
+  assert.equal(noPy.status, 1, `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`);
+  assert.equal(noPy.stdout, "", noPy.stdout);
+  assert.ok(
+    noPy.stderr.includes("error: --merge-from with --land is not ported"),
+    `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`,
+  );
+  assert.ok(
+    noPy.stderr.includes("rerun with AO_ALLOW_PYTHON unset"),
+    `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`,
+  );
+  assert.equal(noPy.stderr.includes("engine failed after writing"), false, noPy.stderr);
+  assert.deepEqual(snapshotTree(fx.dir), beforeTree);
+  assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
+
+  // With Python fallback enabled, it must fall back cleanly and queue (rc=0).
+  const withPy = runNative(fx.repo, r2Args, fx.env);
+  assert.equal(withPy.status, 0, `STDOUT:\n${withPy.stdout}\nSTDERR:\n${withPy.stderr}`);
+  assert.equal(withPy.stdout.trim().split("\n").at(-1), "queued");
 });

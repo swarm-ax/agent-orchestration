@@ -179,6 +179,7 @@ export function nodeRecordPorts(
   ];
   const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
+  const ap = h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "");
   const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) =>
     h.validateReviewEvidence({
       effective: eff,
@@ -187,6 +188,25 @@ export function nodeRecordPorts(
       explicit: Array.isArray(t.record.resolves) ? (t.record.resolves as string[]) : [],
       options: inp.options as unknown as ad.ReviewOptions,
       retry,
+      merge: {
+        git,
+        repoDir: dir,
+        path: inp.path,
+        aliases: inp.aliases,
+        implementerRuns: t.implementers,
+        orchestratorRuns: () =>
+          h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
+            strict: true,
+            roles: ["orchestrator"],
+          }),
+        preserves: (source, target) => ad.preservesPatch(git, source, target),
+        requested: t.requested,
+        a,
+        ap,
+        env,
+        chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
+        crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
+      },
     });
   const tail = h.nodeTailHooks({
     adjudicate: inp.adjudicate,
@@ -225,7 +245,7 @@ export function nodeRecordPorts(
       );
     },
     bindCandidate: (record, previous) => ad.bindStaged(batchGit, record, previous),
-    mergeRequest: () => h.defer("--merge-from is not ported"),
+    mergeRequest: (record) => ad.mergeRequest(git, dir, record, a),
     sameTarget: () => isSameTarget(inp.target, a, dir, assets, env, o.admission?.git),
   };
   let loaded: ReturnType<RecordPorts["entries"]> = [];
