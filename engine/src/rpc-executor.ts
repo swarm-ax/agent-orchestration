@@ -11,12 +11,16 @@ import {
 } from "./pipe/rpc-pipe.ts";
 import {
   admitCommand,
+  findBlockedStep,
   isValidRpcId,
+  lateDeferReply,
   notRunReply,
   parserReply,
   probeRpcScope,
+  refusedReplies,
   resolveCaller,
   usageError,
+  type BatchStep,
   type RpcReply as Reply,
 } from "./rpc-batch.ts";
 import {
@@ -29,7 +33,10 @@ import {
   validFrictionPrefix,
 } from "./rpc-idempotency.ts";
 import {
+  effectCount,
   resetWrite,
+  runInBatch,
+  vetoesPython,
   withSyncMode,
   setReadOnlyQuery,
   writeGuard,
@@ -275,7 +282,7 @@ function commandAction(
   return () => invoke(command, argv, id, caller, method === "query");
 }
 
-type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean; advise?: boolean };
+type Step = BatchStep & { action: Action; advise?: boolean };
 function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const bad = { action: invalid(), notify: false, id: null, mutation: false };
   if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;
@@ -288,38 +295,66 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const mutation = method === "mutate" && !(typeof action === "object" && refused.has(action));
   const advise =
     caller?.durable === true && method === "mutate" && record(params) && hasKey(params.argv);
-  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, advise };
+  const { command, argv } = record(params) ? params : {};
+  const given = {
+    command: known(command) ? command : undefined,
+    argv: validArgs(argv) ? argv : undefined,
+  };
+  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, advise, ...given };
 }
 
-// A handler can still defer after inspecting its host. Until every item can
-// be preflighted, never start a mutation alongside another batch item.
-function execute(request: unknown, caller: Caller | undefined): string | undefined {
+function evalStep({ action, id }: Step): Reply | typeof defer {
+  try {
+    return typeof action === "function" ? action() : action;
+  } catch {
+    return failure(id);
+  }
+}
+
+const encodeReplies = (replies: readonly Reply[], batch: boolean): string =>
+  replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
+
+// A handler can still defer after inspecting its host. A mutation starts alongside another item
+// only when each was judged first, and none can change the answer of a later one.
+function execute(
+  request: unknown,
+  caller: Caller | undefined,
+  noPython: boolean,
+): string | undefined {
   const batch = Array.isArray(request) && request.length > 0;
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
   const held = steps.some(({ action }) => typeof action === "object" && refused.has(action));
-  const blocked = steps.some((e) => e.action === defer || (steps.length > 1 && e.mutation));
-  if (blocked && !held) return undefined;
+  const mixed = steps.length > 1 && steps.some((item) => item.mutation);
+  // Until a step has an effect, one that needs Python stops the whole batch.
+  const stop = (blocked: BatchStep): string | undefined =>
+    mixed && noPython ? encodeReplies(refusedReplies(steps, blocked), true) : undefined;
+  if (!held) {
+    const blocked = mixed ? findBlockedStep(steps, defer) : steps.find((e) => e.action === defer);
+    if (blocked !== undefined) return stop(blocked);
+  }
+  // A row can still find its lock busy, and that stops the batch: no query before it may save.
+  const run = (item: Step) => (mixed && !held ? runInBatch(() => evalStep(item)) : evalStep(item));
   const replies: Reply[] = [];
+  const start = effectCount();
 
-  for (const { action, notify, id, mutation, advise } of steps) {
-    let response: Reply | typeof defer;
-    try {
-      const unsafe = held && (mutation || action === defer);
-      response = unsafe ? notRunReply(id) : typeof action === "function" ? action() : action;
-    } catch {
-      response = failure(id);
-    }
+  for (const item of steps) {
+    const { action, notify, id, mutation, advise } = item;
+    let response = held && (mutation || action === defer) ? notRunReply(id) : run(item);
     if (response === defer) {
-      if (!held) return undefined;
-      response = notRunReply(id);
+      const committed = mixed && effectCount() !== start;
+      if (!held && !committed) return stop(item);
+      response = held ? notRunReply(id) : lateDeferReply(id);
     }
     if (advise === true && response.error) adviseRetry(response.error);
     if (!notify) replies.push(response);
   }
-  return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
+  return encodeReplies(replies, batch);
 }
 
-/** Undefined is a pre-effect deferral. An empty string is a completed notification. */
+/**
+ * Undefined is a pre-effect deferral. An empty string is a completed notification.
+ * A caller that passes a permit is the command line, which refuses a deferral by itself.
+ */
 export function executeRpc(
   raw: Uint8Array,
   context: unknown = null,
@@ -333,10 +368,12 @@ export function executeRpc(
     if (cause instanceof RangeError) return undefined;
     return encode(error(null, -32700, "Parse error"));
   }
+  // Read before the caller's environment replaces the process's own.
+  const noPython = typeof options !== "function" && vetoesPython(context);
   const caller = resolveCaller(context);
-  if (!caller) return execute(request, undefined);
+  if (!caller) return execute(request, undefined, noPython);
   const extra = typeof options === "function" ? { permit: options } : options;
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? { ...caller, pipe, ...extra } : undefined),
+    execute(request, valid ? { ...caller, pipe, ...extra } : undefined, noPython),
   );
 }

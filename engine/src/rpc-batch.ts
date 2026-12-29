@@ -7,12 +7,22 @@ import { record } from "./contracts.ts";
 import { strip } from "./core/yaml.ts";
 import { directory } from "./rpc-process-state.ts";
 import { encodingProblem } from "./slice-router/wire-assets.ts";
+import { beforeBatch, beforeEffects } from "./slice-router/wrote.ts";
 
 export type RpcReply = {
   jsonrpc: string;
   id: unknown;
   result?: unknown;
   error?: { code: number; message: string; data?: string | undefined };
+};
+
+export type BatchStep = {
+  action: unknown;
+  notify: boolean;
+  id: unknown;
+  mutation: boolean;
+  command?: string | undefined;
+  argv?: readonly string[] | undefined;
 };
 
 type BasicCaller = { cwd: string; env: NodeJS.ProcessEnv; pipe?: boolean; mask?: number };
@@ -173,6 +183,88 @@ export function probeRpcScope(
     probeBridge: { original, snapshot: undefined },
   };
 }
+
+/** Whether TypeScript answers this step in the state before the batch, judged without a write. */
+function answersAhead({ action }: BatchStep, deferToken: symbol): boolean {
+  if (typeof action !== "function") return true;
+  try {
+    return beforeEffects(action as () => unknown) !== deferToken;
+  } catch {
+    // The real run reports a failure of the handler itself.
+    return true;
+  }
+}
+
+/** The flags of a friction row whose answer no other row can change. */
+const rowFlags = new Set(
+  "event ref note repo now surface category severity issue unlinked run-id component"
+    .split(" ")
+    .map((name) => "--" + name),
+);
+
+/** A friction row for a named repository, in the default ledger and without a key. */
+function plainRow({ command, argv = [] }: BatchStep): boolean {
+  const names = argv.map((arg) => arg.split("=")[0] ?? "");
+  const at = names.lastIndexOf("--event");
+  return (
+    command === "log" &&
+    (argv[at] === "--event=friction" || argv[at + 1] === "friction") &&
+    names.includes("--repo") &&
+    !argv.includes("") &&
+    !argv.includes("--repo=") &&
+    names.every((name) => !name.startsWith("--") || rowFlags.has(name))
+  );
+}
+
+/**
+ * The first step whose answer an earlier write of the batch could change, or whose own write is not
+ * a plain row. Rows can follow each other, and `severity` reads nothing that they write.
+ */
+function findUnsteadyStep(steps: readonly BatchStep[]): BatchStep | undefined {
+  let wrote = false;
+  return steps.find((item) => {
+    const { command = "", mutation, argv = [] } = item;
+    if (argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return true;
+    if (typeof item.action !== "function") return false;
+    const row = plainRow(item);
+    const reads = wrote ? command === "severity" : !mutation || readOnly.has(command);
+    wrote ||= row;
+    return !row && !reads;
+  });
+}
+
+/** The step that keeps a batch with a mutation off TypeScript, found before any step writes. */
+export function findBlockedStep(
+  steps: readonly BatchStep[],
+  deferToken: symbol,
+): BatchStep | undefined {
+  return (
+    steps.find((item) => item.action === deferToken) ??
+    findUnsteadyStep(steps) ??
+    beforeBatch(() => steps.find((item) => !answersAhead(item, deferToken)))
+  );
+}
+
+/** Every request of a batch is refused: the step that needs Python, and the rest because of it. */
+export function refusedReplies(steps: readonly BatchStep[], blocked: BatchStep): RpcReply[] {
+  const label = blocked.command ?? "rpc";
+  return steps
+    .filter((item) => !item.notify)
+    .map((item) => {
+      const step = item === blocked ? "step" : "batch includes a step";
+      const message =
+        `error: ${step} deferred to Python (${label}); action: AO_ALLOW_PYTHON=0 blocks Python fallback for orch ${label}; ` +
+        "unset AO_ALLOW_PYTHON or use a supported TypeScript form";
+      return { jsonrpc: "2.0", id: item.id, error: { code: -32000, message } };
+    });
+}
+
+/** The batch already had an effect, so this defer must not hand it to Python. */
+export const lateDeferReply = (id: unknown): RpcReply => ({
+  jsonrpc: "2.0",
+  id,
+  error: { code: -32603, message: "Internal error; action: check history before retrying" },
+});
 
 export const notRunReply = (id: unknown): RpcReply => ({
   jsonrpc: "2.0",

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -46,6 +47,20 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
 }
 
 let wrote = false;
+let effects = 0;
+/**
+ * How many writes this process has marked, with the row ids it took and the locks it changed in a
+ * batch. A step that leaves it unchanged can still be handed on.
+ */
+export const effectCount = (): number => effects;
+export function countEffect(): void {
+  effects++;
+}
+/** The id of a row. Taking one is an effect, since it cannot be given back. */
+export function newRowId(): string {
+  countEffect();
+  return randomUUID().replaceAll("-", "");
+}
 let target = "";
 let created: string[] = [];
 let targets = new Set<string>();
@@ -56,6 +71,32 @@ const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick
 let barred = false;
 let rehearsed = false;
 let trips = 0;
+
+let inBatch = false;
+/** Whether a step of a batch runs that can still be handed on whole. */
+export const runsInBatch = (): boolean => inBatch;
+/** Whether a cache may not be saved: ahead of admission, or in such a batch. */
+export const savesNoCache = (): boolean => barred || rehearsed || inBatch;
+export function runInBatch<T>(work: () => T): T {
+  inBatch = true;
+  try {
+    return work();
+  } finally {
+    inBatch = false;
+  }
+}
+
+let batched = false;
+/** Whether a batch is being checked: then a writer must also hold after the other steps wrote. */
+export const aheadOfBatch = (): boolean => batched;
+export function beforeBatch<T>(check: () => T): T {
+  batched = true;
+  try {
+    return check();
+  } finally {
+    batched = false;
+  }
+}
 
 function trip(): never {
   trips++;
@@ -101,6 +142,7 @@ export function beforeEffects<T>(work: () => T): T | undefined {
 
 export function markWrite(path = ""): void {
   beforeWrite?.();
+  effects++;
   wrote = true;
   if (path === "") return;
   target = path;
@@ -115,6 +157,7 @@ export function markAtomicWrite(path: string, syscall: () => void): void {
   try {
     syscall();
   } catch (error) {
+    effects--;
     wrote = priorWrote;
     target = priorTarget;
     throw error;

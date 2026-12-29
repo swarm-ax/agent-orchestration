@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import type { LedgerEnv } from "../../commands-ledger/types.ts";
 import { ASSETS_ENV } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { newRowId } from "../../slice-router/wrote.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
 import type { LogAssets } from "./log-assets.ts";
@@ -90,15 +90,31 @@ function loudly<T>(target: Target, write: () => T, onFailure?: () => never): T {
   }
 }
 
+function writeLine(target: Target, line: string | (() => string), env: LedgerMutationEnv): void {
+  loudly(target, () =>
+    appendLine(target.real, line, env.durable !== false, target.check, undefined, target.rotateAt),
+  );
+}
+
 export function writeWithHost(
   target: Target,
   makeLine: (host: string) => string,
   env: LedgerMutationEnv,
 ): void {
-  loudly(target, () => {
-    const line = hostLine(env.env, makeLine);
-    appendLine(target.real, line, env.durable !== false, target.check, undefined, target.rotateAt);
-  });
+  writeLine(target, hostLine(env.env, makeLine), env);
+}
+
+/**
+ * `writeWithHost` for a row whose own id is taken right before its first byte, after the host's, as
+ * in Python. `makeLine` runs under the lock, so it may not defer.
+ */
+export function writeFreshRow(
+  target: Target,
+  makeLine: (host: string, key: string) => string,
+  env: LedgerMutationEnv,
+): void {
+  const host = prepareHostId(env.env);
+  writeLine(target, () => makeLine(host.ensure(), newRowId()), env);
 }
 
 /** `writeWithHost` unless `logged` finds the row under the writers' lock; false when it did. */
@@ -133,8 +149,11 @@ export function writeOnce(
   );
 }
 
+export const sealVersion = ({ skillVersion }: LedgerMutationEnv): string =>
+  VERSION.test(skillVersion) ? skillVersion : deferNow("skill version needs Python");
+
 export function sealParts(env: LedgerMutationEnv): { key: string; version: string } {
   prepareHostId(env.env);
-  if (!VERSION.test(env.skillVersion)) deferNow("skill version needs Python");
-  return { key: randomUUID().replaceAll("-", ""), version: env.skillVersion };
+  const version = sealVersion(env);
+  return { key: newRowId(), version };
 }
