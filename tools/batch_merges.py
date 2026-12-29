@@ -15,7 +15,8 @@ ENGINE_WORKFLOWS = {
     ".github/workflows/engine-release.yml",
     ".github/workflows/native-engine.yml",
 }
-SEAL_PATH = re.compile(r"skills/agent-orchestration/engine-changes/[0-9a-f]{12,64}")
+MARKER_DIR = "skills/agent-orchestration/engine-changes"
+SEAL_PATH = re.compile(MARKER_DIR + "/[0-9a-f]{12,64}")
 EMPTY_BLOB, NO_OBJECT = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "0" * 40
 SEAL_RECORDS = {f":000000 100644 {NO_OBJECT} {EMPTY_BLOB} A", f":100644 000000 {EMPTY_BLOB} {NO_OBJECT} D"}
 
@@ -25,19 +26,24 @@ def engine_input(path):
     return path.startswith("engine/") or path in ENGINE_WORKFLOWS
 
 
+class MalformedTail(ValueError):
+    """Several one-parent commits follow a merge chain and at least one changes a marker."""
+
+
 def batch_chain(base, git):
-    """Return the (first parent, merge) pairs of BASE..HEAD and the one-parent commit after the last one, or None."""
+    """Return the (first parent, merge) pairs of BASE..HEAD and the one-parent commits after the last one."""
     start = git("merge-base", base, "HEAD").strip()
     history = git("rev-list", "--first-parent", "--reverse", "--parents", f"{start}..HEAD")
-    rows = list(map(str.split, history.splitlines()))
-    pairs, previous = [], start
-    for index, (commit, *parents) in enumerate(rows):
-        if len(parents) != 2 or parents[0] != previous:
-            trails = parents == [previous] and index == len(rows) - 1
-            return (pairs, commit) if pairs and trails else ([], None)
-        pairs.append((previous, commit))
+    pairs, tails, previous = [], [], start
+    for commit, *parents in map(str.split, history.splitlines()):
+        if not tails and len(parents) == 2 and parents[0] == previous:
+            pairs.append((previous, commit))
+        elif pairs and parents == [previous]:
+            tails.append(commit)
+        else:
+            return [], []
         previous = commit
-    return pairs, None
+    return pairs, tails
 
 
 def is_seal(parent, commit, git):
@@ -50,12 +56,17 @@ def batch_merges(base, git):
     """Return the (first parent, merge) pairs of a committed batch, or [].
 
     A batch is a chain of two or more two-parent merges, or of one or more followed by a seal commit, which is not
-    returned.
+    returned. Raises MalformedTail when more than one commit follows the merges and any of them changes a marker.
     """
-    pairs, tail = batch_chain(base, git)
-    if tail is None:
+    pairs, tails = batch_chain(base, git)
+    if not tails:
         return pairs if len(pairs) > 1 else []
-    return pairs if is_seal(pairs[-1][1], tail, git) else []
+    if len(tails) == 1:
+        return pairs if is_seal(pairs[-1][1], tails[0], git) else []
+    if any(git("diff", "--name-only", "-z", f"{commit}^", commit, "--", MARKER_DIR) for commit in tails):
+        raise MalformedTail(f"malformed batch tail: {len(tails)} one-parent commits follow the merges and they change "
+                            "markers, where only one seal may: rebuild the batch")
+    return []
 
 
 def touches_engine(merges, git):
@@ -72,9 +83,9 @@ def main(argv):
     try:
         base, = argv
         merges = batch_merges(base, batch_git)
-        tail = None if merges else batch_chain(base, batch_git)[1]
-        if tail:
-            raise ValueError(f"commit {tail[:12]} after the merges is not a seal")
+        tails = [] if merges else batch_chain(base, batch_git)[1]
+        if tails:
+            raise ValueError(f"commit {tails[0][:12]} after the merges is not a seal")
         return int(touches_engine(merges, batch_git))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"cannot inspect the batch: {error}", file=sys.stderr)

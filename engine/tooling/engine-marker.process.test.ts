@@ -418,6 +418,23 @@ void test("a sealed batch holds exactly the marker of its engine, whatever its p
   land("pr/rules", "pr/one");
   seal(marker("d".repeat(16)));
   assert.equal(check().exitCode, 1);
+
+  for (const names of [["pr/one", "pr/two"], ["pr/docs"]]) {
+    const tails: [string, Record<string, string>][] = [
+      ["two seals", marker("e".repeat(64))],
+      ["seal then commit", { "README.md": "late\n" }],
+    ];
+    for (const [label, second] of tails) {
+      land(...names);
+      seal(marker(full()));
+      writeFiles(root, second);
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", label);
+      const checked = check();
+      assert.equal(checked.exitCode, 1, `${names.join()}: ${label}`);
+      assert.match(checked.output, /^malformed batch tail: 2 one-parent commits/u, label);
+    }
+  }
 });
 
 void test("a merge_group batch needs a marker from every engine PR; other shapes keep the single range", (t) => {

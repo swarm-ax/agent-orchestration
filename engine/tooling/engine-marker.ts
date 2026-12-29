@@ -127,24 +127,23 @@ export function isSealCommit(root: string, commit: string): boolean {
   );
 }
 
-/** The leading merges of a batch, and the one-parent commit that follows the last of them. */
+/** The leading merges of a batch, and the one-parent commits that follow the last of them. */
 function batchChain(root: string, options: MarkerOptions) {
   const headRef = options.headRef ?? "HEAD";
   let previous = findMergeBase(root, options.baseRef, headRef);
   const args = ["rev-list", "--first-parent", "--reverse", "--parents", `${previous}..${headRef}`];
   const rows = hashMod.runGit(root, args).split("\n").filter(Boolean);
   const merges: MarkerRange[] = [];
-  for (const [i, row] of rows.entries()) {
+  const tails: string[] = [];
+  for (const row of rows) {
     const [commit = "", first, ...others] = row.split(" ");
-    if (first !== previous || others.length !== 1) {
-      const trails = first === previous && others.length === 0 && i === rows.length - 1;
-      if (trails && merges.length > 0) return { merges, tail: commit };
-      return { merges: [], tail: undefined };
-    }
-    merges.push({ baseRef: previous, headRef: commit });
+    if (first === previous && others.length === 1 && tails.length === 0)
+      merges.push({ baseRef: previous, headRef: commit });
+    else if (first === previous && others.length === 0 && merges.length > 0) tails.push(commit);
+    else return { merges: [], tails: [] };
     previous = commit;
   }
-  return { merges, tail: undefined };
+  return { merges, tails };
 }
 
 /** A sealed batch holds exactly the marker of its own engine sources. */
@@ -172,12 +171,17 @@ function checkSeal(root: string, options: MarkerOptions): MarkerRunResult {
 
 /** The verdict of a batch as a whole, or undefined when the single-range rule applies. */
 function checkBatch(root: string, options: MarkerOptions): MarkerRunResult | undefined {
-  const { merges, tail } = batchChain(root, options);
+  const { merges, tails } = batchChain(root, options);
+  const [tail] = tails;
   if (tail !== undefined) {
-    if (isSealCommit(root, tail)) return checkSeal(root, options);
-    const touched = ["diff", "--name-only", `${tail}^`, tail, "--", MARKER_DIR];
-    if (hashMod.runGit(root, touched) === "") return undefined;
-    const output = `commit ${tail.slice(0, 12)} is not a seal: it may only add or remove empty files in ${MARKER_DIR}/; rebuild the batch`;
+    if (tails.length === 1 && isSealCommit(root, tail)) return checkSeal(root, options);
+    const touches = (commit: string) =>
+      hashMod.runGit(root, ["diff", "--name-only", `${commit}^`, commit, "--", MARKER_DIR]) !== "";
+    if (!tails.some(touches)) return undefined;
+    const output =
+      tails.length > 1
+        ? `malformed batch tail: ${tails.length} one-parent commits follow the merges and they change markers, where only one seal may: rebuild the batch`
+        : `commit ${tail.slice(0, 12)} is not a seal: it may only add or remove empty files in ${MARKER_DIR}/; rebuild the batch`;
     return { exitCode: 1, output };
   }
   if (merges.length < 2) return undefined;

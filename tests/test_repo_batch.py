@@ -46,10 +46,10 @@ class Batch(unittest.TestCase):
         for name in names:
             git(self.root, "merge", "-q", "--no-ff", "--no-edit", name)
 
-    def seal(self, outside=None):
+    def seal(self, outside=None, *, digit="f"):
         """Append the land queue's commit: the markers of the batch replaced by one empty file."""
         shutil.rmtree(Path(self.root, MARKER_DIR), ignore_errors=True)
-        write(self.root, f"{MARKER_DIR}/{'f' * 64}", "")
+        write(self.root, f"{MARKER_DIR}/{digit * 64}", "")
         if outside:
             write(self.root, outside, "x")
         return self.commit("seal")
@@ -108,6 +108,23 @@ class Batch(unittest.TestCase):
             self.land("one", "two")
             self.seal("docs/smuggled.md")
             self.assertEqual(self.errors(), ["fragment: " + COUNT_ERROR % 2])
+
+    def test_two_trailing_seals_are_a_malformed_tail(self):
+        self.branch("one")
+        self.branch("bare", 0)
+        for names in (("bare", "one"), ("bare",)):
+            for case, second in (("two seals", {"digit": "e"}), ("seal then commit", {"outside": "docs/late.md"})):
+                with self.subTest(names=names, case=case):
+                    self.land(*names)
+                    self.seal()
+                    self.seal(**second)
+                    self.assertEqual(self.errors(), [
+                        "merge-group: malformed batch tail: 2 one-parent commits follow the merges and they change "
+                        "markers, where only one seal may: rebuild the batch"])
+                    result = subprocess.run(["python3", "-I", str(ROOT / HELPER), self.base], cwd=self.root,
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("cannot inspect the batch", result.stderr)
 
     def test_stacked_prs_are_checked_separately(self):
         self.branch("lower")
@@ -296,6 +313,9 @@ class Batch(unittest.TestCase):
         self.seal()
         with self.subTest(batch="docs", shape="sealed"):
             self.assertEqual(self.select_suite("workflow_dispatch"), skipped)
+        self.seal(digit="e")
+        with self.subTest(batch="docs", shape="two seals"):
+            self.assertEqual(self.select_suite("workflow_dispatch"), full)
         with self.subTest("unknown base"):
             self.assertEqual(self.select_suite("merge_group", "f" * 40), full)
         for broken in ("import sys; sys.exit(2)\n", "raise RuntimeError\n"):
