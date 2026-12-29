@@ -8,6 +8,7 @@ import type { CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
 import { recordScope } from "./scope-store.ts";
+import { receiptSubject } from "./scope-subject.ts";
 
 type Context = { cwd: string; home?: string | undefined; env: h.Env };
 const assets = (a: h.Row, ctx: Context) =>
@@ -36,7 +37,6 @@ export function scopeReceipt(
     if (status.code !== 0 || status.text !== "")
       return fail("record the implementation receipt from a clean tracked tree");
   }
-  if (typeof a.ref === "string" && a.ref.includes("://")) return defer("scope URL ref");
   try {
     const ap = assets(a, ctx);
     const parsed = parsePme(a.author);
@@ -53,10 +53,13 @@ export function scopeReceipt(
     if (group === undefined)
       return fail(`set a non-empty family for ${id} in the catalog and rerun scope`);
 
+    const where = { cwd: root, env: ctx.env };
+    const subject = receiptSubject(a.ref, repo, where, (args) => git([...args]));
+    if (subject === undefined) return defer("scope non-local ref");
     const row = {
       event: "implementation",
       repo,
-      ref: a.ref,
+      ref: subject.ref,
       base: range.base,
       head: range.head,
       role: a.author_role,
@@ -67,8 +70,19 @@ export function scopeReceipt(
     };
     if (preference(config.map, "review.repo_transfers") !== undefined)
       return defer("scope repo transfers");
+    const legacy = preference(config.map, "review.legacy_item_refs") !== undefined;
+    if (legacy && subject.claim !== undefined) return defer("scope legacy item refs");
     const path = resolve(ctx.cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
-    return recordScope(path, config, ctx.env, row, a.now, lines);
+    return recordScope(path, config, ctx.env, row, a.now, lines, {
+      subject,
+      aliases,
+      full: a.full === true,
+      root: h.named(a.repo) ?? ".",
+      // Python spells its own default through the scripts folder.
+      catalog:
+        h.named(a.catalog) ??
+        `${catalogFile(null).slice(0, -"catalog.yaml".length)}scripts/../catalog.yaml`,
+    });
   } catch {
     return defer("scope author configuration");
   }
