@@ -12,6 +12,7 @@ import type {
   PlanItemInput,
   StallLimits,
 } from "./model.ts";
+import { reservedItems, withReserved } from "./plans.ts";
 import { append, filled, own, parseInstant, type Instant } from "./text.ts";
 
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
@@ -53,6 +54,77 @@ export function activeItems(
       counts.get(item.id) === 1 &&
       stateKind(item.state, prefixes) === "in-progress",
   );
+}
+
+function buildDepGraph(items: readonly PlanItemInput[]) {
+  const after = new Map<string, string[]>();
+  const dependents = new Map<string, string[]>();
+  const waiting = new Map<string, number>();
+  const byId = new Map<string, PlanItemInput>();
+  for (const row of items) {
+    byId.set(row.id, row);
+    after.set(row.id, [...(row.after ?? [])]);
+    dependents.set(row.id, []);
+    waiting.set(row.id, 0);
+  }
+  for (const row of items) {
+    const known = new Set((row.after ?? []).filter((dep) => after.has(dep)));
+    waiting.set(row.id, known.size);
+    for (const dep of known) dependents.get(dep)?.push(row.id);
+  }
+  return { after, dependents, waiting, byId };
+}
+
+function isBlockedLocally(item: PlanItemInput | undefined, deps: readonly string[], kind?: string) {
+  return (
+    item === undefined ||
+    item.needs ||
+    !ITEM_ID.test(item.id) ||
+    kind === undefined ||
+    kind === "needs-owner" ||
+    kind === "blocked" ||
+    new Set(deps).size !== deps.length
+  );
+}
+
+/**
+ * Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`.
+ * Returns ready item IDs in Markdown row order (not critical-height order as Python does).
+ */
+export function readyItemIds(
+  plan: PlanInput,
+  prefixes: StatePrefixes = parseStatePrefixes(undefined),
+): string[] {
+  if (plan.dispatchUnreadable === true || plan.planHeld === true) return [];
+  const { after, dependents, waiting, byId } = buildDepGraph(plan.items);
+  const reserved = new Set(plan.reserved ?? []);
+  const queue = plan.items.filter((row) => (waiting.get(row.id) ?? 0) === 0).map((row) => row.id);
+  const finished = new Set<string>();
+  const ready = new Set<string>();
+  for (const id of queue) {
+    const item = byId.get(id);
+    const deps = after.get(id) ?? [];
+    const kind = item === undefined ? undefined : stateKind(item.state, prefixes);
+    if (!isBlockedLocally(item, deps, kind) && deps.every((dep) => finished.has(dep))) {
+      if (kind === "done") finished.add(id);
+      else if (kind === "pending" && item?.held !== true && !reserved.has(id)) ready.add(id);
+    }
+    for (const next of dependents.get(id) ?? []) {
+      const left = (waiting.get(next) ?? 1) - 1;
+      waiting.set(next, left);
+      if (left === 0) queue.push(next);
+    }
+  }
+  return plan.items.filter((row) => ready.has(row.id)).map((row) => row.id);
+}
+
+/** Lazy `readyItemIds` that reads `<planPath>.dispatch.json` only when called. */
+export function readyItemIdsForPath(
+  plan: PlanInput,
+  planPath: string,
+  prefixes: StatePrefixes = parseStatePrefixes(undefined),
+): string[] {
+  return readyItemIds(withReserved(plan, reservedItems(planPath)), prefixes);
 }
 
 interface Context {
