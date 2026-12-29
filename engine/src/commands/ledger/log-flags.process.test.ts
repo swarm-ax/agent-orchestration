@@ -214,7 +214,7 @@ type Pinned = [name: string, run: Run, reason: RegExp, more?: Partial<Case>];
 const attempt = (...extra: string[]): Run => pick({}, ...extra);
 const pinned: Pinned[] = [
   ["a short rubric", attempt("--rubric", "size=1"), rx`the rubric is refused`],
-  ["a tier that needs the catalog", attempt("--service-tier", "fast"), rx`service tier`],
+  ["a tier that needs the catalog", attempt("--service-tier", "fast"), rx`fast provider`],
   ["an unknown tier", attempt("--service-tier", "slow"), rx`service tier`],
   ["--selection", close({}, "--selection", "x"), rx`flag needs argparse`, picked],
   ["a component Python refuses", rub({ component: "Skill:X" }), rx`component`],

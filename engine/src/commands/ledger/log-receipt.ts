@@ -7,6 +7,7 @@ import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 
 export { handbackCheck } from "./log-handback.ts";
+export { tierOf } from "./log-tier.ts";
 
 export type Receipt = {
   rubric: object | undefined;
@@ -37,7 +38,7 @@ export function receiptOf(flags: Flags, event: string): Receipt {
   const rubric = text(flags, "--rubric");
   // `fast` is priced from the catalog and the pool's probe; only these two need neither.
   const tier = text(flags, "--service-tier");
-  if (tier !== "" && tier !== "default" && tier !== "ultrafast")
+  if (tier !== "" && tier !== "default" && tier !== "ultrafast" && tier !== "fast")
     deferNow("service tier needs Python");
   return {
     rubric: rubric === "" ? undefined : Object.fromEntries(rubricOf(rubric)),

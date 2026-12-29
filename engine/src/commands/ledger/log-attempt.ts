@@ -2,28 +2,13 @@
 import type { CommandResult } from "../shared/result.ts";
 import { sealParts, type LedgerMutationEnv } from "./common.ts";
 import { failureSignal } from "./log-item.ts";
-import { handbackCheck, receiptOf, refuseRun } from "./log-receipt.ts";
+import { handbackCheck, receiptOf, refuseRun, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
 import { rungsOf } from "./log-rungs.ts";
 import { carried, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt } from "./log-write.ts";
-
-function inheritedTier(
-  prior: ReturnType<typeof placeOf>["attempt"]["select"],
-  receipt: ReturnType<typeof receiptOf>,
-  flags: Flags,
-): { service_tier: string; quota_multiplier: 1 | null } {
-  const row = prior?.row;
-  if (flags.has("--service-tier") || row?.get("service_tier") !== "ultrafast")
-    return { service_tier: receipt.tier, quota_multiplier: receipt.multiplier };
-  return {
-    service_tier: "ultrafast",
-    quota_multiplier:
-      !row.has("quota_multiplier") || row.get("quota_multiplier") === null ? null : 1,
-  };
-}
 
 export function logAttempt(
   flags: Flags,
@@ -49,9 +34,10 @@ export function logAttempt(
   if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
   const failure = failureOf(flags, item.ref, role);
   const signal = failureSignal(flags, env, ts, repo, item.ref);
+  const tier = tierOf(prior, receipt, flags, assets, target, checked, rungs.effective);
   const tail = {
     ...identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs),
-    ...inheritedTier(attempt.select, receipt, flags),
+    ...tier,
     ...failure.inferred,
     ...(rungs.mismatch ? { mismatch: true } : {}),
     ...(signal === undefined ? {} : { friction_signature: signal.signature }),

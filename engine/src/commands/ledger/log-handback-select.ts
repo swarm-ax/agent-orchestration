@@ -9,7 +9,7 @@ import type { LogCheckout } from "./log-repo.ts";
 import { ledgerLines, suffixesOf } from "./reader.ts";
 import { appendPreflight } from "./store.ts";
 
-function safeTarget(target: Target, checked: LogCheckout): void {
+export function safeAttemptTarget(target: Target, checked: LogCheckout): void {
   try {
     if (!statSync(dirname(target.real)).isDirectory())
       deferNow("handback ledger folder needs Python");
@@ -48,7 +48,7 @@ export function handbackSelection(
   ref: string,
   run: string,
 ): { row: Record<string, unknown>; check: () => boolean } {
-  safeTarget(target, checked);
+  safeAttemptTarget(target, checked);
   const snapshot = (): string[] =>
     [...ledgerLines(target.real, { stable: true })].map((line) => line.text);
   const lines = snapshot();
