@@ -74,7 +74,7 @@ function matchBlocks(parts: readonly string[], marks: readonly string[], target:
   return pos;
 }
 
-function hunks(git: Git, ids: readonly string[]): boolean {
+export function matchesUnionBlob(git: Git, ids: readonly string[]): boolean {
   const read = ids.map((oid) => git(["cat-file", "blob", oid]));
   if (read.some((blob) => blob.code !== 0 || blob.stdoutBytes.includes(0))) return false;
   const blobs = read.map((blob) => bytes(blob.stdoutBytes));
@@ -190,7 +190,7 @@ export function matchesUnionConflict(
     if (
       !matchingBlobs(git, old, now, path, ids) ||
       !defaultAttributes(git, old, now, path) ||
-      !hunks(git, [...ids, target])
+      !matchesUnionBlob(git, [...ids, target])
     )
       return false;
     conflicts.delete(path);

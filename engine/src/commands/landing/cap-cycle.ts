@@ -118,7 +118,14 @@ export function afterRebase(
       a !== b &&
       git(["merge-base", "--is-ancestor", a, b]).code === 0
     ) {
-      const probe = probeReplay(git, { base: a, head: old.head }, { base: b, head });
+      const probe = probeReplay(
+        git,
+        { base: a, head: old.head },
+        { base: b, head },
+        {
+          allowUnionConflict: true,
+        },
+      );
       if (probe === false) throw new Defer("cap patch range");
     }
   }

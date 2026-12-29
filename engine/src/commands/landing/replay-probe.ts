@@ -2,6 +2,7 @@
 // The evidence pass still uses Git's actual merge and remerge diff.
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
+import { matchesUnionBlob } from "./version-union-conflict.ts";
 
 type Range = { base: string; head: string };
 
@@ -32,23 +33,28 @@ function changes(git: rev.Git, from: string, to: string) {
   return paths;
 }
 
-// A content conflict cannot be a patch-preserving cap update. --stdout keeps Git
-// from writing a blob even when the inputs are object IDs.
+// --stdout keeps the overlap probe read-only even when the inputs are object IDs.
 function overlap(
   git: rev.Git,
   left: string,
   right: string,
   target: string,
+  allowUnionConflict: boolean,
 ): boolean | "conflict" | undefined {
   const [, , base, ours, status] = left.split(" ");
   const theirs = right.split(" ")[3];
   if (base === undefined || ours === undefined || theirs === undefined || ours === theirs)
     return undefined;
-  if (status === "A" && right.endsWith(" A")) return "conflict";
+  if (status === "A" && right.endsWith(" A")) return allowUnionConflict ? false : "conflict";
   if (status !== "M" || !right.endsWith(" M")) return undefined;
   const result = git(["merge-file", "--object-id", "--stdout", ours, base, theirs]);
-  if (result.code === 255 && result.stderr.includes("Cannot merge binary files")) return "conflict";
-  if (result.code > 0 && result.code <= 127) return "conflict";
+  if (result.code === 255 && result.stderr.includes("Cannot merge binary files"))
+    return allowUnionConflict ? false : "conflict";
+  // A candidate still needs the full merge-tree proof before it can pass.
+  if (result.code > 0 && result.code <= 127)
+    return !allowUnionConflict || matchesUnionBlob(git, [base, ours, theirs, target])
+      ? "conflict"
+      : false;
   if (result.code !== 0) return undefined;
   const blob = git(["cat-file", "blob", target]);
   if (blob.code !== 0) return undefined;
@@ -79,6 +85,7 @@ export function probeReplay(
   git: rev.Git,
   old: Range,
   next: Range,
+  options: { allowUnionConflict?: boolean } = {},
 ): boolean | "conflict" | undefined {
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
@@ -95,7 +102,13 @@ export function probeReplay(
       if (actual.get(path) !== right) return false;
     } else {
       checkMergeAttributes(git, old, next, path);
-      const same = overlap(git, left, right, next.head + ":" + path);
+      const same = overlap(
+        git,
+        left,
+        right,
+        next.head + ":" + path,
+        options.allowUnionConflict === true,
+      );
       if (same !== true) return same;
       if (actual.get(path)?.startsWith(":100644 100644 ") !== true) return undefined;
     }
