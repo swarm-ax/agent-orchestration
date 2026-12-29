@@ -47,6 +47,8 @@ void test("lanes and subagents are isolated and unsafe keys are rejected", () =>
 });
 void test("interrupted epoch advises and aborts upon mutation", () => {
   const { root } = fixture();
+  assert.throws(() => loadGuard(root, "coord", "S1", 2), pythonRegex("action:.*freshContext"));
+  assert.equal(evaluateGuard(root, "coord", "S2", "decide").decision, "hold");
   const result = evaluateGuard(root, "coord", "S1", "decide");
   assert.equal(result.decision, "advisory");
   assert.match(result.message ?? "", pythonRegex("advisory:(?:.|\\n)*action:"));

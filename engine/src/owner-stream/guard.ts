@@ -94,6 +94,10 @@ export function loadGuard(root: string, key: string, epoch: string, nowMs: numbe
     throw new Error(
       "No sealed handoff for a fresh epoch.\naction: render a new handoff and load it in the fresh context.",
     );
+  if (state.sealedByEpoch === epoch)
+    throw new Error(
+      "Cannot load in the sealing epoch.\naction: retry freshContext or run owner-stream abort.",
+    );
   const text = privateRead(state.handoffPath);
   save(root, key, { ...state, state: "loaded", loadedByEpoch: epoch, updatedAt: nowMs });
   return text;

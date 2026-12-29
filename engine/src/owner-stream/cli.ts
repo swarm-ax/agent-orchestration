@@ -33,6 +33,43 @@ function positive(opts: Options, flag: string): number | undefined {
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid ${flag}.`);
   return value;
 }
+function renderCommand(opts: Options, root: string, key: string): number {
+  const now = opts.get("--now")?.at(-1);
+  const nowMs =
+    now === undefined
+      ? Date.now()
+      : pythonRegex("^\\d+$").test(now)
+        ? Number(now)
+        : Date.parse(now);
+  if (!Number.isFinite(nowMs)) throw new Error("Invalid --now.");
+  const projection = project(opts.get("--session") ?? []);
+  const handoffFile = opts.get("--handoff-file")?.at(-1);
+  const base = {
+    entries: projection.entries,
+    standingFiles: opts.get("--standing-file") ?? [],
+    handoff: handoffFile !== undefined ? readFileSync(handoffFile, "utf8") : "",
+    nowMs,
+    stateRoot: root,
+    key,
+  };
+  const full = render({ ...base, inlineTokenLimit: Number.MAX_SAFE_INTEGER });
+  const epoch = opts.has("--epoch") ? required(opts, "--epoch") : undefined;
+  const tokenLimit = positive(opts, "--inline-token-limit");
+  const charLimit = positive(opts, "--inline-char-limit");
+  const result = render({
+    ...base,
+    ...(tokenLimit === undefined ? {} : { inlineTokenLimit: tokenLimit }),
+    ...(charLimit === undefined ? {} : { inlineCharLimit: charLimit }),
+  });
+  if (epoch !== undefined && epoch !== "") {
+    const path = join(root, "owner-stream", `${key}.handoff.md`);
+    if (!result.truncated) writePrivate(path, full.text);
+    sealGuard(root, key, epoch, path, nowMs);
+  }
+  for (const warning of projection.warnings) console.error(warning);
+  process.stdout.write(result.text);
+  return 0;
+}
 export function main(argv: string[] = process.argv.slice(2)): number {
   const [command, ...args] = argv;
   if (command === undefined || !["render", "load", "check-guard", "abort"].includes(command)) {
@@ -52,43 +89,7 @@ export function main(argv: string[] = process.argv.slice(2)): number {
     return 2;
   }
   try {
-    if (command === "render") {
-      const now = opts.get("--now")?.at(-1);
-      const nowMs =
-        now === undefined
-          ? Date.now()
-          : pythonRegex("^\\d+$").test(now)
-            ? Number(now)
-            : Date.parse(now);
-      if (!Number.isFinite(nowMs)) throw new Error("Invalid --now.");
-      const projection = project(opts.get("--session") ?? []);
-      const handoffFile = opts.get("--handoff-file")?.at(-1);
-      const base = {
-        entries: projection.entries,
-        standingFiles: opts.get("--standing-file") ?? [],
-        handoff: handoffFile !== undefined ? readFileSync(handoffFile, "utf8") : "",
-        nowMs,
-        stateRoot: root,
-        key,
-      };
-      const full = render({ ...base, inlineTokenLimit: Number.MAX_SAFE_INTEGER });
-      const epoch = opts.has("--epoch") ? required(opts, "--epoch") : undefined;
-      const tokenLimit = positive(opts, "--inline-token-limit");
-      const charLimit = positive(opts, "--inline-char-limit");
-      const result = render({
-        ...base,
-        ...(tokenLimit === undefined ? {} : { inlineTokenLimit: tokenLimit }),
-        ...(charLimit === undefined ? {} : { inlineCharLimit: charLimit }),
-      });
-      if (epoch !== undefined && epoch !== "") {
-        const path = join(root, "owner-stream", `${key}.handoff.md`);
-        writePrivate(path, full.text);
-        sealGuard(root, key, epoch, path, nowMs);
-      }
-      for (const warning of projection.warnings) console.error(warning);
-      process.stdout.write(result.text);
-      return 0;
-    }
+    if (command === "render") return renderCommand(opts, root, key);
     const epoch = required(opts, "--epoch");
     if (command === "load") {
       process.stdout.write(loadGuard(root, key, epoch, Date.now()));
