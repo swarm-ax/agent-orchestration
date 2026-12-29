@@ -92,3 +92,14 @@ void test("land-check answers the same with rows of other items", (t) => {
   for (const rows of [[fx.clean], []])
     assert.equal(answer(fx, [...noise, ...rows]), answer(fx, rows));
 });
+
+void test("land-check still counts #17 for a target spelled with a leading zero", (t) => {
+  const fx = setup(t);
+  const padded = fx.target.replace("#17", "#017");
+  const args = fx.args.map((arg) => (arg === fx.target ? padded : arg));
+  const blocking = other("#17", "demo", review);
+  for (const rows of [[blocking, { ...fx.clean, ref: padded }], [blocking]]) {
+    const out = answer({ ...fx, args }, rows);
+    assert.ok(out.startsWith("defer alt-unbound-dirty"), out);
+  }
+});

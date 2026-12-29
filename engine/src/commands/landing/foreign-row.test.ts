@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { cleanRef } from "../../projection/clean-ref.ts";
 import type { LandingPolicy } from "./entry.ts";
 import { foreignRows } from "./foreign-row.ts";
 import { pyJsonLoads, type PyObject } from "./forge/entry.ts";
@@ -90,4 +91,19 @@ void test("an unfamiliar policy skips nothing", () => {
   for (const p of [legacy, local, unnamed])
     assert.equal(foreignRows(args, p, [])(review("#9999")), false);
   assert.equal(foreignRows({ ...args, plan_ref: "p" }, policy, [])(review("#9999")), false);
+});
+
+void test("a target ref whose key is cut skips nothing", () => {
+  // 65 characters ending in #179: the 64-character key ends in #17.
+  const raw = `github.com/org/${"r".repeat(46)}#179`;
+  const cut = { ...policy, ref: cleanRef(raw) } as unknown as LandingPolicy;
+  assert.equal(raw.length, 65);
+  assert.equal(foreignRows({ ...args, ref: raw }, cut, [])(review("#17")), false);
+  assert.equal(foreignRows(args, cut, [])(review("#17")), false);
+});
+
+void test("a target number with a leading zero skips nothing", () => {
+  const ref = "github.com/org/demo#017";
+  const padded = { ...policy, ref } as unknown as LandingPolicy;
+  assert.equal(foreignRows({ ...args, ref }, padded, [])(review("#17")), false);
 });
