@@ -121,6 +121,10 @@ const POOLS: PoolCase[] = [
     highRisk: true,
   },
   { name: "spare capacity near a reset", pool: { id: "a", windows: [window(20, 0.5)] } },
+  ...["fast", "fast-when-approved", "ultrafast"].map((tier) => ({
+    name: "no surplus for declared " + tier,
+    pool: { id: "a", service_tier: tier, windows: [window(20, 0.5)] },
+  })),
   { name: "a stale reading", pool: { id: "a", windows: [window(20, 0.5, 3)] } },
   { name: "a manual reset", pool: { id: "a", manual_reset: true, windows: [window(99, 4)] } },
   { name: "an informational window", pool: { id: "a", ...window(99, 4), informational: true } },
@@ -177,6 +181,11 @@ const MODELS = [
   model("alpha-4", "alpha", { _review_vouched: false }),
   model("Alpha_2", "beta"),
   model("beta-5-latest", "beta", { aliases: ["alpha-2-20260101"] }),
+  // Routed, compound and effort-suffixed spellings.
+  model("vendor/beta-6", "beta"),
+  model("beta-7", "beta", { aliases: ["router/alpha-2:free"] }),
+  model("beta-8", "beta", { aliases: ["beta-8 and alpha-2"] }),
+  model("beta-9", "beta", { aliases: ["beta-9 @ high", "host:beta-9-mini"] }),
 ];
 
 const CATALOG = {
@@ -282,12 +291,4 @@ void test("a successor takes the tie from what it replaces", () => {
     rows.map((row) => row.key),
     oracle.keys,
   );
-});
-
-void test("a routed or compound name is left to Python", () => {
-  const run = guarded(() => {
-    stageOf(map(AUTHOR), map(model("vendor/beta-1", "beta")));
-    return handled(0, []);
-  });
-  assert.equal(run.kind === "defer" ? run.reason : run.kind, "model identity needs Python");
 });

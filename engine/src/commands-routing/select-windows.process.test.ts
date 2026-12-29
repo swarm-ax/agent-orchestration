@@ -101,6 +101,7 @@ const cases = [
     [sample(14, 25)],
     "{quota: {pacing: on}, select: {tie_margin: 0.25}}",
   ),
+  work("manual reset", ["manual_reset: true"], [peer]),
   work("unprobed", [over, "unprobed: true"], [peer]),
   work("high risk", [sample(80, 25)], [peer], "{quota: {pacing: on}}", "high"),
   work(
@@ -137,7 +138,6 @@ await compare(cases, [
     reason: "assets shape",
   },
   ...[
-    "manual_reset: true",
     "max_concurrent: 1",
     "windows: [{used_percent: true}]",
     "windows: [{used_percent: 101}]",

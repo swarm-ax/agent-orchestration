@@ -227,7 +227,7 @@ function checkableGroups(projected: YamlMap, groups: YamlValue | undefined): voi
 // Project only for check: ranking still sees the unmodified pool and its metered policy.
 function checkedPool(pool: YamlValue, harness: string, selectParity: boolean): YamlValue {
   if (!(pool instanceof Map)) return pool;
-  if (pool.get("manual_reset") === true) deferNow("assets shape");
+  if (!selectParity && pool.get("manual_reset") === true) deferNow("assets shape");
   const projected = new Map(projectPoolAliases(pool, harness));
   if (typeof pool.get("unprobed") === "boolean") projected.delete("unprobed");
   if (selectParity) {

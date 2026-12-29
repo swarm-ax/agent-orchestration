@@ -241,7 +241,7 @@ const disjoint = (left: ReadonlySet<string>, right: ReadonlySet<string>): boolea
   ![...left].some((key) => right.has(key));
 
 /** `independent(author, reviewer)`: two models that tell apart under every spelling. */
-function independent(author: CatalogModel, reviewer: CatalogModel): boolean {
+export function independent(author: CatalogModel, reviewer: CatalogModel): boolean {
   const [mine, theirs] = [family(author), family(reviewer)];
   if (mine === undefined || theirs === undefined || sameSpelling(author, reviewer)) return false;
   const [left, right] = [identityKeys(author), identityKeys(reviewer)];

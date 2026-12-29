@@ -53,10 +53,10 @@ export function rankLadder(
   };
   const original = [...scan.rows];
   const pick = order(scan.rows);
-  const advice = spareAdvisory(
-    scan,
-    given.current === undefined ? paceAdvice(original, pick, order) : [],
-  );
+  const preferred = paceAdvice(original, pick, order);
+  if (given.current !== undefined && preferred.length > 0)
+    deferNow("a pace note at a phase boundary");
+  const advice = spareAdvisory(scan, preferred);
   const ladder = buildLadder(
     given.coordination,
     floor,

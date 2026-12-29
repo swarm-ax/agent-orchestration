@@ -301,6 +301,7 @@ function resolveWorker(
           { available: avail, implementer: "", complexity, risk, untracked: true },
           ctx.host,
           ctx.harness,
+          "launch",
         );
   if (ranked === undefined)
     return noDispatch(

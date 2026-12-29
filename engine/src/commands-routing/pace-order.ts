@@ -1,8 +1,10 @@
 import { preferenceNumber, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { before, EFFORTS } from "./rank.ts";
-import type { Row, Scan } from "./rank.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { exhaustedTier, type ScanOffers } from "./exhausted-tier.ts";
+import { before, EFFORTS, POLICIES, type Row, type Scan } from "./rank.ts";
 import type { Pacing } from "./reviewer-pacing.ts";
+import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
 export type PaceOffer = {
@@ -142,4 +144,51 @@ export function spareAdvisory(scan: Scan, preferred: string[] = []): string[] {
   return [
     `advisory: quota pacing projects spare quota in ${best.provider} near reset. Consider an owner-approved temporary grant before using premium capacity.`,
   ];
+}
+
+/** `SHORT_RESET_WAIT`. */
+const SHORT_RESET_WAIT = 90 * 60_000;
+
+const reserve = (row: Row): boolean => row.key[4] === POLICIES.indexOf("preserve");
+
+/**
+ * `_picked_pace_notes` for a reserve pick. A pick among reserves of one family may instead queue its
+ * step for a short reset (`_short_reset_target`); that answer records a follow-up and stays Python's.
+ */
+export function reserveNotes(
+  pick: Row,
+  meet: readonly Row[],
+  shortReset: {
+    offers: ScanOffers;
+    host: SelectHost;
+    available: readonly string[];
+    tier: string;
+    floor: number;
+  },
+  answered = true,
+): string[] {
+  if (!reserve(pick)) return [];
+  if (!answered) deferNow("a reserve pick");
+  const family = models.family(pick.model);
+  if (meet.every((row) => reserve(row) && models.family(row.model) === family)) {
+    const { offers, host, available, tier, floor } = shortReset;
+    // Python's scan of exhausted offers has no author and keeps its grant notes to itself.
+    const scan = { ...offers.scan, granted: new Set<string>() };
+    const spent = exhaustedTier(
+      { ...offers, author: undefined, scan },
+      host,
+      // Only a model of the pick's family can be the target.
+      available.filter((pair) => {
+        const [model] = host.resolve(pair.slice(pair.indexOf(":") + 1), true, true);
+        return model !== undefined && models.family(model) === family;
+      }),
+      tier,
+      floor,
+    );
+    if (spent?.reset !== undefined && spent.reset.ms - host.now.ms <= SHORT_RESET_WAIT)
+      deferNow("a short reset may queue this step");
+  }
+  return pick.paceMissing === true && meet.length > 1
+    ? [`note: pace unavailable: ${pick.pair}`]
+    : [];
 }

@@ -503,3 +503,30 @@ for (const [name, model, effort, prefs, exit] of [
       }
     }));
 }
+
+await test("below-floor override with a reserve baseline defers before locking", () =>
+  fixture((box) => {
+    writeFileSync(
+      box.env.assetsPath,
+      readFileSync(box.env.assetsPath, "utf8").replaceAll(
+        "status: ok",
+        "status: ok\n    policy: preserve",
+      ),
+    );
+    const args = [...base];
+    args[1] = "codex:gpt-6-2-sol@low";
+    args[7] = "hard";
+    let locked = false;
+    box.env.selectHooks = {
+      beforeLock: () => {
+        locked = true;
+      },
+    };
+    const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+    assert.equal(result.kind, "defer", JSON.stringify(result));
+    assert.equal(locked, false);
+    assert.equal(readFileSync(box.ledger, "utf8"), "");
+    const oracle = pythonSelect(box, args);
+    assert.equal(oracle.status, 1);
+    assert.ok(oracle.stdout.includes("effort does not meet the T3 floor"), oracle.stdout);
+  }));

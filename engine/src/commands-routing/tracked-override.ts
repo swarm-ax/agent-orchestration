@@ -68,13 +68,16 @@ export function rankOverride(
   )
     deferNow("override target needs Python");
   const rated = row.rated.find(([effort]) => effort === override.effort);
-  if (rated === undefined || rated[1] < floor)
+  if (rated === undefined || rated[1] < floor) {
+    if (baseline.stage === undefined && baseline.reserveBaseline === true)
+      deferNow("reserve override refusal needs Python");
     finish(
       handled(1, [
         "error: override target is not eligible",
         action("choose an eligible override and rerun select"),
       ]),
     );
+  }
   const overridden = { ...row, effort: override.effort };
   const rung = rungOf(overridden);
   const scoreBreakdown = scores([[rung, rated[1]]], host.plansDir);

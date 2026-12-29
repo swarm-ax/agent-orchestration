@@ -20,9 +20,10 @@ import {
   type Row,
   type Scan,
 } from "./rank.ts";
-import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
-export { sameFamily };
-import { pacing, partitions } from "./reviewer-pacing.ts";
+import { requireOneRoute, sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
+export { requireOneRoute, sameFamily };
+export { reserveNotes } from "./pace-order.ts";
+import { paceMissing, pacing, partitions, requireNoResetPreview } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -117,7 +118,6 @@ type Excluded = {
 /** `note_exclusion`: a pool, or one of its separate quota groups. */
 function exclude(scan: Scanned, category: string, offer: Excluded): void {
   const { pool, provider, mid, found, reason } = offer;
-  if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
   let group: unknown = null;
   if (reason !== "provider exhausted" && partitions(pool)) {
     const own = models.modelGroup(pool, mid, found);
@@ -160,13 +160,10 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const account = routed.slice(0, routed.indexOf(":"));
   const [found, ambiguous] = context.resolve(mid, true, true);
   const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
-  const pool = models.providerState(context.assets, account, context.now).pool;
+  const { pool, status } = models.providerState(context.assets, account, context.now);
   if (ambiguous || (suffixOnly && pool.size === 0)) deferNow("model route needs Python");
-  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) {
-    // Python's reset preview counts a pool's offers whoever wrote the work.
-    if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
-    return;
-  }
+  requireNoResetPreview(pool, status, mid, found, context.now, context.avoid);
+  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) return;
   const note = (reason: string): undefined => {
     scan.notes.push([pair, reason]);
     const category = exclusion(reason);
@@ -208,6 +205,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const id = found.get("id") as string;
   const { effort, rated } = best;
   const calibration = {
+    paceMissing: policy === "preserve" && paceMissing(pool, group, context.now),
     pool: ranking.poolId(provider),
     surplus: 0,
     emergency: found.get("cost") === "emergency" || context.emergency.has(effort),
@@ -295,8 +293,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   if (scan.granted.size > 10) deferNow("a capped note list");
   penalize(scan.rows);
   const meet = [...scan.rows];
-  if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
-    deferNow("two routes to one model");
+  requireOneRoute(meet);
   return {
     author,
     shared,

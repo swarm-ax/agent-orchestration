@@ -72,6 +72,20 @@ const lock = (until: string): Edit =>
 
 runCases([
   {
+    name: "no surplus advisory for an unapproved premium pool",
+    flags: flags(`${neon}@xhigh`, neon, opus, sol),
+    edit: both(
+      claudeWindow(5, 0.5),
+      replace(
+        "assets.yaml",
+        "resets: weekly",
+        "resets: weekly\n    service_tier: fast-when-approved",
+      ),
+    ),
+    code: 2,
+    quiet: true,
+  },
+  {
     name: "an over-pace pool is downshifted to a lower effort that meets the floor",
     flags: flags(`${sol}@xhigh`, sol, opus),
     edit: claudeWindow(90, 6),
