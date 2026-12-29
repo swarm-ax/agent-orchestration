@@ -222,7 +222,7 @@ function scanTailBytes(
           });
       }
     }
-    start = end + (data[end] === 13 && data[end + 1] === 10 ? 2 : 1);
+    start = end + (end + 1 < data.length && data[end] === 13 && data[end + 1] === 10 ? 2 : 1);
   }
   return lines;
 }

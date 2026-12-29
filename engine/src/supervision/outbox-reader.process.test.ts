@@ -159,6 +159,11 @@ void test("outbox: missing, corrupt or out-of-range cursor restarts at the head"
   const corrupt = drainOutbox(dir, options(command));
   assert.equal(corrupt.delivered, 1);
   assert.ok(corrupt.notes.join().includes("outbox-cursor-invalid"));
+  writeFileSync(join(dir, OUTBOX), "");
+  assert.equal(drainOutbox(dir, options(command)).delivered, 0);
+  writeFileSync(join(dir, OUTBOX), "\n");
+  assert.equal(drainOutbox(dir, options(command)).delivered, 0);
+  writeFileSync(join(dir, OUTBOX), line("a"));
   const beyond = JSON.parse(readFileSync(join(dir, CURSOR), "utf8")) as Record<string, unknown>;
   writeFileSync(join(dir, CURSOR), JSON.stringify({ ...beyond, offset: 1 << 20 }));
   assert.equal(drainOutbox(dir, options(command)).delivered, 1);

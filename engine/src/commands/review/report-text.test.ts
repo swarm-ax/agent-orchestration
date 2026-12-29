@@ -7,6 +7,7 @@ import { anchorRepoDir, Defer, direct, held, pyInt, textLines } from "./report-t
 
 void test("text lines handle empty buffers and short lines ending in carriage returns", () => {
   assert.deepEqual([...textLines(Buffer.alloc(0))], []);
+  assert.deepEqual([...textLines(Buffer.from("a"))], ["a"]);
   assert.deepEqual([...textLines(Buffer.from("\r"))], ["\n"]);
   assert.deepEqual([...textLines(Buffer.from("a\r"))], ["a\n"]);
 });
