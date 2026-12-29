@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { writeStaged } from "../../installer/files.ts";
-import { skillFile } from "../../skill-dir.ts";
+import { selfEntry } from "../../self-entry.ts";
 import {
   exportTimeoutMs,
   printedPath,
@@ -185,7 +185,7 @@ export function configure(
   request: RetireRequest,
   env: NodeJS.ProcessEnv,
   user: Record<string, unknown>,
-): { common: string[]; retireArgs: string[] } {
+): { common: string[]; retireArgs: string[]; scratch: string } {
   const write = (name: string, value: object) => {
     const path = join(dir, name);
     writeStaged(path, JSON.stringify(value) + "\n", 0o600);
@@ -213,7 +213,8 @@ export function configure(
     ],
     maxAgeMs: 15 * 60_000,
     command: [
-      skillFile("scripts/orch"),
+      process.execPath,
+      ...(process.argv[0] === process.execPath ? [selfEntry()] : []),
       "worktrees",
       "ownership",
       "--repo-dir",
@@ -235,5 +236,5 @@ export function configure(
   // Swarmready only supports this opt-in for previews and explicit path retirement.
   if (request.platform === "linux" && request.mode === "manual" && linuxOptIn)
     retireArgs.push("--process-visibility", "same-uid-visible");
-  return { common, retireArgs };
+  return { common, retireArgs, scratch: dir };
 }

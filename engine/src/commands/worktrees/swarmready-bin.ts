@@ -376,3 +376,14 @@ export async function locateSwarmready(options: LocateOptions): Promise<Located>
     return failure(error, pin, options.mode);
   }
 }
+
+/** Every worktree entry point needs a versioned consumer, including read-only queries. */
+export function requireVerified(located: Located, mode: LocateOptions["mode"]): Located {
+  if (!located.ok || located.unverified !== true) return located;
+  const prefix = mode === "auto" ? "note:" : "action:";
+  return {
+    ok: false,
+    reason: "skew",
+    message: `${prefix} AO_SWARMREADY_BIN has no verifiable version; unset it or point it at a released swarmready, then rerun`,
+  };
+}

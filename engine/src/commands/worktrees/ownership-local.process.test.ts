@@ -198,7 +198,7 @@ void test("ownership without an export keeps unattributed worktrees on unlocated
   assert.equal((JSON.parse(run.stdout) as Snapshot).complete, true);
   assert.equal((JSON.parse(run.stdout) as Snapshot).unclaimed, "unknown");
   writeLedger(fx.ledger, [{ ...dispatch, ts: ago(24.1) }]);
-  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "clear");
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "unknown");
 });
 
 void test("ownership lifts an implementer's block on a later completion of its ref", (t) => {
@@ -206,7 +206,7 @@ void test("ownership lifts an implementer's block on a later completion of its r
   const done = { event: "complete", repo: "repo", ref: "#1", role: "implementer", outcome: "ok" };
   const opened = { ...dispatch, run_id: undefined, ref: "#1", ts: ago(0) };
   writeLedger(fx.ledger, [opened, done]);
-  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "clear");
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "unknown");
   for (const rows of [
     [done, opened],
     [{ ...opened, role: "reviewer" }, done],

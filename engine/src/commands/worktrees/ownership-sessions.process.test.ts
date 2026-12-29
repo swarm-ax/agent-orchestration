@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
+import pinned from "../../../contracts/swarmready-tools.json" with { type: "json" };
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
 import { sessionsCommandEnv } from "./ownership-source.ts";
 
@@ -368,7 +369,16 @@ void test("closed sessions only clear physical locators, even when a shell check
 void test("ownership requires both fallback states and a closed v1 contract", (t) => {
   const fx = fixture(t);
   fx.exportSessions([{ ...active, checkout: "none" }]);
-  const bin = join(fx.root, "consumer");
+  const bin = join(fx.root, "bin", "swarmready");
+  mkdirSync(join(fx.root, "bin"));
+  writeFileSync(
+    join(fx.root, "package.json"),
+    JSON.stringify({
+      name: "@swarm-ax/swarmready-tools",
+      version: pinned.version,
+      bin: { swarmready: "bin/swarmready" },
+    }),
+  );
   fx.env.AO_SWARMREADY_BIN = bin;
   const supported = { schema: 1, closedRoot: true, unclaimed: ["unknown", "clear"] };
   for (const ownership of [
@@ -434,4 +444,28 @@ void test("plan lookup batches missing thread IDs and rejects inconsistent secon
   }
   writeFileSync(plan, table + "| a | in progress | local |\n");
   assert.equal(run("old").complete, true);
+});
+
+void test("unclaimed checkouts stay unknown even when a complete export is empty", (t) => {
+  const fx = fixture(t);
+  fx.exportSessions([]);
+  const { snapshot } = probe(fx);
+  assert.equal(snapshot.complete, true);
+  assert.equal(snapshot.unclaimed, "unknown");
+});
+
+void test("ownership reports an unverified explicit binary as a contract failure", (t) => {
+  const fx = fixture(t);
+  fx.exportSessions([]);
+  const binary = join(fx.root, "unverified");
+  fx.env.AO_SWARMREADY_BIN = binary;
+  writeFileSync(
+    binary,
+    '#!/bin/sh\necho \'{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"unclaimed":["unknown","clear"]}}}\'\n',
+    { mode: 0o700 },
+  );
+  const { snapshot, stderr } = probe(fx);
+  assert.equal(snapshot.complete, false);
+  assert.ok(stderr.includes("no verifiable version"), stderr);
+  assert.deepEqual(snapshot.sources[0], { id: "swarmready-contract", status: "failed" });
 });

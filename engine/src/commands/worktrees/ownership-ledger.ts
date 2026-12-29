@@ -218,11 +218,7 @@ function atLine<T>(at: string, read: () => T): T {
     throw new Error(`${at}: ${reason(error)}`);
   }
 }
-export function ledgerClaims(
-  assets: string,
-  repo: string,
-  config: AssetsLoad,
-): { claims: Claim[]; recentUnlocated: number } {
+export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): Claim[] {
   if (!config.ok) throw new Error("unreadable assets");
   const context = { repo, matches: repoMatcher(repo, repoAliases(config.assets)) };
   const file = join(dirname(assets), "ledger.jsonl");
@@ -248,5 +244,5 @@ export function ledgerClaims(
     return usable.flatMap(({ at, row }) => atLine(at, () => activeClaims([row], id, repo)));
   });
   if (omitted > 0) note(`ledger: unlocated_omitted=${omitted} (recent open: ${recentUnlocated})`);
-  return { claims, recentUnlocated };
+  return claims;
 }
