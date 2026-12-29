@@ -215,17 +215,6 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
       },
     },
     {
-      name: "existing nudge state with owned plan",
-      args: ["--reconcile", "--now", NOW],
-      fixture: {
-        assets: "version: 1\n",
-        nudges: '{"days":{}}\n',
-        plans: {
-          "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1"),
-        },
-      },
-    },
-    {
       name: "attributable friction ledger row",
       args: ["--reconcile", "--now", NOW],
       fixture: {
@@ -564,8 +553,8 @@ void test("friction naming nothing does not turn a reconciliation into a ranking
     );
 });
 
-void test("reconcile on a stale owned plan without lagging rows defers for nudge offers", () => {
-  assertCleanDefer(
+void test("reconcile on a stale owned plan without lagging rows matches Python nudge offers", () => {
+  assertParity(
     ["--reconcile", "--now", NOW],
     {
       assets: "version: 1\n",
@@ -575,5 +564,31 @@ void test("reconcile on a stale owned plan without lagging rows defers for nudge
       },
     },
     "stale owned plan with no lagging rows",
+  );
+});
+
+void test("reconcile with existing nudge state matches Python", () => {
+  assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      nudges: '{"days":{}}\n',
+      plans: {
+        "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1"),
+      },
+    },
+    "empty nudge state with owned plan",
+  );
+  assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      mtime: new Date("2026-03-01T00:00:00Z"),
+      nudges: '{"days":{"alpha":"2026-03-19"}}\n',
+      plans: {
+        "alpha.md": plan("acme/widgets", [row("a1", "in progress", "")], "- Owner thread: owner-1"),
+      },
+    },
+    "already claimed nudge state suppresses stale offer",
   );
 });

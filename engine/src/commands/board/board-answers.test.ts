@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -44,6 +44,38 @@ void test("answersOf includes --source when --mine is set", () => {
     const parsedNoMine = { flags: new Map<string, string | true>(), positionals: [] };
     const outNoMine = answersOf(parsedNoMine, [planA, planB], [viewA], pending);
     assert.ok(!(outNoMine.commands.get("a1 a") ?? "").includes("--source"));
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("answersOf deduplicates symlinked plans keeping the open plan", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-answers-link-"));
+  try {
+    const decision = JSON.stringify([
+      { at: "2026-03-02T00:00:00+00:00", text: "yes", question: "ship?", source: "owner-2" },
+    ]);
+    const pathA = join(box, "a.md");
+    const linkB = join(box, "b.md");
+    writeFileSync(
+      pathA,
+      planText([
+        `| a1 | Item | pending | #5 | yes: ship? | | ${decision} | 2026-03-01T00:00:00+00:00 | |`,
+      ]),
+    );
+    symlinkSync(pathA, linkB);
+    const planA = readBoardPlan(pathA, "a");
+    const planB = { ...planA, slug: "b" };
+    const viewA = { plan: planA, path: pathA };
+    const pending = (planA.rows ?? []).map((row) => ({ view: viewA, row }));
+    const parsed = { flags: new Map<string, string | true>(), positionals: [] };
+    const out = answersOf(parsed, [planA, planB], [viewA], pending);
+    const [first] = pending;
+    assert.ok(first !== undefined);
+    const asked = out.asked.get(first.row);
+    assert.ok(asked !== undefined);
+    assert.equal(asked.peers.length, 0);
+    assert.equal(asked.reuse, "yes");
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
