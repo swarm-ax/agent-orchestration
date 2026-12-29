@@ -2193,6 +2193,26 @@
     "stage": 4
   },
   {
+    "args": [
+      "land-check",
+      "--ref",
+      "github.com/maintainers/orchard#7",
+      "--target",
+      "github.com/maintainers/orchard#7",
+      "--risk",
+      "low",
+      "--plan-ref",
+      "item-7",
+      "--adapter",
+      "github",
+      "--write-receipt",
+      "{box}/receipt.json"
+    ],
+    "expect": "handled",
+    "exitCode": 3,
+    "stage": 4
+  },
+  {
     "args": ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
     "expect": "deferred: land-check --plan without an explicit range",
     "stage": 4
