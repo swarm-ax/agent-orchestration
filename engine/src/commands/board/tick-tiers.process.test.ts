@@ -118,6 +118,32 @@ const cases: Case[] = [
   ),
   run("a fast run of another thread", host({ "ledger.jsonl": usage("fast", "t-9") })),
   run(
+    "ledger rows separated by CR and CRLF",
+    host({ "ledger.jsonl": usage("default").trimEnd() + "\r" + usage("auto").trimEnd() + "\r\n" }),
+  ),
+  run(
+    "a CRLF split at the ledger read boundary",
+    host({
+      "ledger.jsonl":
+        usage("default")
+          .trimEnd()
+          .padEnd(256 * 1024 - 1) +
+        "\r\n" +
+        usage("auto"),
+    }),
+  ),
+  run(
+    "archived ledger rows separated by CR",
+    host({
+      "ledger.jsonl.archive-0000000000000001": usage("default").trimEnd() + "\r" + usage("auto"),
+    }),
+  ),
+  defers(
+    "a fast run after a CR-only ledger separator",
+    host({ "ledger.jsonl": usage("default").trimEnd() + "\r" + usage("fast") }),
+    "tier runs need Python",
+  ),
+  run(
     "a fast run of a thread no longer at work",
     host({ "ledger.jsonl": usage("fast") }, {}, [DONE]),
   ),
