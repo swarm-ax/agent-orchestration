@@ -41,7 +41,7 @@ export function scopeReceipt(
   try {
     const ap = assets(a, ctx);
     const parsed = parsePme(a.author);
-    const catalog = loadCatalog(resolve(ctx.cwd, catalogFile(a.catalog)), ap);
+    const catalog = loadCatalog(resolve(ctx.cwd, catalogFile(a.catalog, ctx.env)), ap);
     const model = parsed && resolveImplementer(catalog, parsed[1]);
     const config = h.readAssetsFile(ap);
     const aliases = repoAliases(config.map);

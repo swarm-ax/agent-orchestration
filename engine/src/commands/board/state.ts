@@ -3,11 +3,13 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { SKILL_DIR_ENV } from "../../skill-dir.ts";
+
+export { SKILL_DIR_ENV };
 import type { Observation, SelectedBlock } from "../../supervision/entry.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathFlag, type Parsed } from "./args.ts";
-import type { ChildCheck } from "./child-health.ts";
 import { dump, isMap, own } from "./listing.ts";
 
 export const STATE = ".conversations.tick.json";
@@ -42,7 +44,7 @@ type Claim = (claimed: Days) => {
 /** What `tickHost` read of the host for the batch tick. */
 export type TickHost = {
   assets: AssetsView | undefined;
-  children: ChildCheck;
+  children: import("./child-health.ts").ChildCheck;
   /** The assets folder: the ledger, the local catalog and the worktree summaries. */
   dir: string;
   /** `_quality_claim_ledger`: a claimed stalled block appends quality rows. */
@@ -66,6 +68,7 @@ const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
   AO_ENGINE: (value) => ["", "python", "hybrid", "ts"].includes(value),
   AO_ENGINE_DIR: absolute,
   AO_PYTHON_CLI: absolute,
+  [SKILL_DIR_ENV]: absolute,
   // It only locates the health record, and Python runs no command that opens an editor.
   AO_BIN_CACHE_DIR: () => true,
   GIT_EDITOR: () => true,

@@ -1060,7 +1060,7 @@ skill_main() {
 
 skill_dispatch() {
   # exec keeps $$: orch.py is this process or the engine's child, never asked to hand off again.
-  export AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
+  export AO_SKILL_DIR="${scripts%/*}" AO_PYTHON_CLI="$scripts/orch.py" _AO_LAUNCHER_PID=$$
   unset _AO_NODE_REASON
   held=false
   background=false

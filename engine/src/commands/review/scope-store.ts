@@ -80,7 +80,13 @@ export function recordScope(
     if (early.state === "identity" || early.state === "multiple") return held(early.state);
     const python = newLabelDefer(real, where);
     if (python !== undefined) return { status: "defer", reason: python };
-    const version = h.installedVersion();
+    let version: string;
+    try {
+      version = h.installedVersion(where.env);
+    } catch {
+      // Match Python's installed_skill_version(): unreadable or unversioned SKILL.md is "unknown".
+      version = "unknown";
+    }
     const write = reviewWriter(real, config, { env: where.env, skillVersion: version });
     const event = { ...row, ts: h.nowIso(now), ref_identity: resolved.identity };
     write.check();

@@ -3,6 +3,7 @@ import { loadBacklog } from "../backlog/host.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
 import { finish } from "../commands/shared/result.ts";
 import { printable, pyPrintable, utf8Io } from "../host/text.ts";
+import { SKILL_DIR_ENV } from "../skill-dir.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
 import { requireNoSteering } from "./sandbox.ts";
@@ -51,6 +52,7 @@ const ALLOWED_STEERING = new Set([
   "GIT_EDITOR",
   "AO_ENGINE",
   "AO_PYTHON_CLI",
+  SKILL_DIR_ENV,
   "AO_BUILD_ENGINE_VERSION",
   "AO_BUILD_SOURCE_TREE",
 ]);
