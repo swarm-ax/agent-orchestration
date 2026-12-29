@@ -107,7 +107,13 @@ const updateRow = reviewRow(C, D).chain((row) =>
       cap_decision: often<unknown>("land", "ask", undefined),
       ref: often<unknown>("PR-7", "pr-7", " PR-7 ", "PR-8", 5, undefined),
       // Spellings the catalog cannot resolve: the update asks to restore the model.
-      implementer: often<unknown>(undefined, "unknown-7", "", "alpha-one and beta-one"),
+      implementer: often<unknown>(
+        undefined,
+        "unknown-7",
+        "café+other\u200b",
+        "",
+        "alpha-one and beta-one",
+      ),
     })
     .map(({ implementer, ...extra }) =>
       json({ ...row, ...extra, ...(implementer === undefined ? {} : { implementer }) }),

@@ -1,18 +1,17 @@
 // The review that qualifies an author's work for landing: `_qualifying_review` (orch_landing_check),
 // with the receipt models it reads (`receipt_model`, `receipt_author_model` and
-// `_is_ambiguous_fallback` in orch_review_models). Text outside ASCII defers where Python's Unicode
-// tables would decide; a range Python could not hash defers too.
+// `_is_ambiguous_fallback` in orch_review_models). A non-text range still needs Python hashing.
 import {
   family,
   implementerSpellings,
   resolveImplementer,
   resolver,
+  type Catalog,
+  type CatalogModel,
 } from "../../reviewer-selection/entry.ts";
-import type { Catalog, CatalogModel } from "../../reviewer-selection/entry.ts";
-import { truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { truthy, type Row } from "./projection.ts";
 import { reviewRelation } from "./report-lines.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { Defer } from "./report-text.ts";
 import { REVIEW_RESULTS } from "./report.ts";
 import { reviewRowShape, runKey } from "./resolutions.ts";
 import { parsePme, POOL_ID, reviewReport } from "./review-identity.ts";
@@ -67,19 +66,11 @@ function rangeKey(base: unknown, head: unknown): string {
   return JSON.stringify([base ?? null, head ?? null]);
 }
 
-const ascii = (value: unknown): unknown => {
-  if (typeof value === "string" && !isAscii(value))
-    throw new Defer("a review pointer outside ASCII needs Python's \\s");
-  return value;
-};
-
 /** The evidence a row points at: pointers that are labels or links, or a report link. */
 function evidenced(row: Row): boolean {
   const pointers = row.evidence;
-  if (!Array.isArray(pointers) || !pointers.every((pointer) => reviewPointer(ascii(pointer))))
-    return false;
-  if (row.report !== undefined && row.report !== null && !reviewReport(ascii(row.report)))
-    return false;
+  if (!Array.isArray(pointers) || !pointers.every(reviewPointer)) return false;
+  if (row.report !== undefined && row.report !== null && !reviewReport(row.report)) return false;
   return pointers.length > 0 || truthy(row.report);
 }
 

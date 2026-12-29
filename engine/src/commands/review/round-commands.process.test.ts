@@ -146,6 +146,8 @@ void test("the checkout ref matches _review_checkout_ref over real fetch remotes
         "a.b/c#4",
         "x y",
         "github.com/o/r#05",
+        "",
+        " \u3000",
       ),
       inside: fc.boolean(),
     });

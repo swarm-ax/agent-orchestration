@@ -209,6 +209,7 @@ function corpus(seed: number, count: number, tricky: boolean): Op[] {
       "PR-7",
       "PR-7",
       "pr-7",
+      " ",
       "github.com/o/r#7",
       "https://github.com/o/r/pull/7",
     ]);

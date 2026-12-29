@@ -127,9 +127,18 @@ void test("Q4: a delta needs its base range reviewed first, a verified fix, or a
   assert.equal(pick([CROSS, delta], {}, [CROSS]), CROSS, "only a ready row is selected");
 });
 
-void test("Q5: what Python's Unicode tables or hashing decide defers", () => {
-  assert.throws(() => pick([{ ...CROSS, evidence: ["https://x.io/\u00e9"] }]), Defer);
-  assert.throws(() => pick([{ ...CROSS, report: "https://r\u00e9.io/1" }]), Defer);
+void test("Q5: pointers and reports follow Python whitespace rules", () => {
+  for (const part of ["é", "💡", "\ufeff", "\u0085", "\u3000", "\x1f"]) {
+    const accepted = ["é", "💡", "\ufeff"].includes(part);
+    for (const row of [
+      { ...CROSS, evidence: ["https://x.io/" + part] },
+      { ...CROSS, report: "https://r" + part + ".io/1" },
+    ])
+      assert.equal(pick([row]), accepted ? row : undefined);
+  }
+});
+
+void test("Q5: an unhashable range still defers", () => {
   const merge = { ...CROSS, scope: "merge-resolution", base: [A] };
   assert.throws(() => pick([merge], { verifiedTransitions: true }), Defer);
   // A row a rule before the pointers already refuses never reaches them, as in Python.

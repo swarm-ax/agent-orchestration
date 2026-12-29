@@ -5,7 +5,6 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { parseForgeItem } from "../landing/forge-item.ts";
 import { checkoutForgeRemotes } from "../landing/forge/remotes.ts";
 import type { Git } from "./refs.ts";
-import { Defer } from "./report-text.ts";
 
 /** `_checkout_has_forge_repo(root, repo)`: a fetch remote of the checkout names `repo`, whose
  *  `_forge_repo_identity` `checkoutForgeRemotes` takes. */
@@ -23,7 +22,6 @@ export function reviewCheckoutRef(git: Git, ref: string): string {
   const item = parseForgeItem(label);
   if (item !== undefined && hasForgeRemote(git, item.repo)) return label;
   // A dotted first segment can be a historical namespace. Only forge refs verified by Git are kept.
-  const clean = cleanRef(label);
-  if (clean === null) throw new Defer("the ref has no ledger key");
-  return clean;
+  // _clean_ref uses "item" even for a blank label. Ledger joins treat blanks as missing.
+  return cleanRef(label) ?? "item";
 }

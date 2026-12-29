@@ -215,6 +215,12 @@ void test("U8-U10: an unreadable catalog defers; an unknown implementer asks to 
       error.message === "restore model 'gone-9' in the catalog and run orch.py check",
   );
   assert.throws(
+    () => acceptedUpdate(input([{ ...UPDATE, implementer: "café+other\u200b" }]), ports().hooks),
+    (error) =>
+      error instanceof PyValueError &&
+      error.message === "restore model 'café+other\\u200b' in the catalog and run orch.py check",
+  );
+  assert.throws(
     () => acceptedUpdate(input([{ ...UPDATE, implementer: 5 }]), ports().hooks),
     (error) => error instanceof PythonRaises && error.python === "AttributeError",
   );
