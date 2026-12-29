@@ -696,6 +696,11 @@ const dispatchStateCases: readonly Case[] = [
   },
   {
     ...base,
+    name: "dispatch --worker-run without --thread-harness before --abandon-dispatch",
+    args: [...args, "--thread", "child", "--worker-run", "r1", "--abandon-dispatch"],
+  },
+  {
+    ...base,
     name: "dispatch --worker-run unprepared receipt",
     args: [
       ...args,
@@ -859,17 +864,16 @@ void test("dispatch 7-flag shape with --worker-run and --state no longer defers 
       "observed.json",
       "--state",
       "in progress",
+      "--now",
+      "2026-12-01T10:15:00+00:00",
     ];
     const c = { ...base, args: selArgs };
     const ts = guardDefer(["item", ...selArgs], () => runPlansItem(selArgs, envOf(box, c)));
-    if (ts.status === "defer") {
-      assert.notEqual(ts.reason, "flag needs argparse");
-    } else {
-      const py = oracleRun(c, box);
-      assert.equal(ts.exitCode, py.status);
-      assert.equal(ts.stdout, py.stdout);
-      assert.equal(ts.stderr, py.stderr);
-    }
+    assert.equal(ts.status, "handled");
+    const py = oracleRun(c, box);
+    assert.equal(ts.exitCode, py.status);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }

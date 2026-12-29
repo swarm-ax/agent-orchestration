@@ -189,13 +189,7 @@ function validateWorkerAndState(
   flags: ReadonlyMap<string, string | true>,
 ): CommandResult | undefined {
   const thread = flags.get("--thread");
-  const harness = flags.get("--thread-harness");
-  const workerRun = flags.get("--worker-run");
   const state = flags.get("--state");
-  const badRun =
-    typeof harness !== "string" || typeof workerRun !== "string" || runKey(workerRun) === undefined;
-  if (workerRun !== undefined && badRun)
-    return refuseAction("pass --worker-run with --dispatch, --thread and --thread-harness");
   const badState =
     state !== undefined &&
     (thread === undefined ||
@@ -216,6 +210,8 @@ function validateDispatchFlags(
   const bad = validateThreadFlags(flags);
   if (bad !== undefined) return refuseAction(bad);
   const thread = flags.get("--thread");
+  const harness = flags.get("--thread-harness");
+  const workerRun = flags.get("--worker-run");
   const selection = flags.get("--selection");
   const state = flags.get("--state");
   if (typeof state === "string" && state !== "" && !m.pyPrintable(state))
@@ -225,6 +221,10 @@ function validateDispatchFlags(
     return refuseAction(
       "use --selection or --expected and any observation with item --dispatch STEP --thread ID",
     );
+  const badRun =
+    typeof harness !== "string" || typeof workerRun !== "string" || runKey(workerRun) === undefined;
+  if (workerRun !== undefined && badRun)
+    return refuseAction("pass --worker-run with --dispatch, --thread and --thread-harness");
   if (abandon && (thread !== undefined || state !== undefined))
     return refuseAction(
       "pass --dispatch STEP --abandon-dispatch after confirming no child was created",
