@@ -100,9 +100,14 @@ type Case = {
 };
 
 const NEEDS_PYTHON = "approval deadline needs Python";
-const FAR_RANGE = "approval deadline outside native time range";
 
 const deadlines: Case[] = [
+  {
+    name: "week date still defers before sampling",
+    fields: { until: "2026-W51-7T00:00:00+00:00" },
+    outcome: "expired",
+    defer: NEEDS_PYTHON,
+  },
   ...[
     ["Z", "12:00"],
     ["+00:00", "12:00"],
@@ -133,20 +138,27 @@ const deadlines: Case[] = [
   ...[
     "20261225T120000+0000",
     "2026-12-25T12:00:00+00",
-    "2026-12-25T12:00:00+00:00:30",
+    "2026-12-25T12:00:00+0000",
     "2026-12-25T12:00:00,0Z",
-    "2026-12-25X12:00:00Z",
+    "2026-12-25T11:00:00.1Z",
+    "2026-12-25X11:00:00.1Z",
+    "2026-12-25T12:00:00.1+00:00:30",
+    "0001-01-01T12:00:00.1Z",
   ].map((until): Case => ({
-    name: `alternate ISO spelling ${until}`,
+    name: `version-dependent deadline ${until}`,
     fields: { until },
     outcome: "expired",
     defer: NEEDS_PYTHON,
+  })),
+  ...["2026-12-25T12:00:00+00:00:30", "2026-12-25X12:00:00Z"].map((until): Case => ({
+    name: `alternate ISO spelling ${until}`,
+    fields: { until },
+    outcome: "expired",
   })),
   ...["0001", "9999"].map((year): Case => ({
     name: `far-range year ${year}`,
     fields: { until: `${year}-01-01T00:00:00Z` },
     outcome: year === "0001" ? "expired" : "retained",
-    defer: FAR_RANGE,
   })),
 ];
 
@@ -171,18 +183,27 @@ const resets: Case[] = [
     name: "next-reset with an alternate offset backstop at now",
     fields: { until: "next-reset", bound, backstop: "20261225T120000+0000" },
     outcome: "backstop",
+    defer: NEEDS_PYTHON,
+  },
+  {
+    name: "version-dependent bound reset defers even before a reached backstop",
+    fields: {
+      until: "next-reset",
+      bound: [{ ...bound[0], resets_at: "2026-12-25T12:00:00.1Z" }],
+      backstop: NOW,
+    },
+    outcome: "backstop",
+    defer: NEEDS_PYTHON,
   },
   {
     name: "next-reset with a naive backstop",
     fields: { until: "next-reset", backstop: "2026-12-25T12:00:00" },
     outcome: "retained",
-    defer: "unsupported approval backstop",
   },
   {
     name: "next-reset with an empty baseline and reached backstop",
     fields: { until: "next-reset", bound: [], backstop: NOW },
     outcome: "retained",
-    defer: "unsupported approval binding",
   },
 ];
 

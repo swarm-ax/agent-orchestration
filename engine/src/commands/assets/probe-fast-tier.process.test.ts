@@ -166,7 +166,14 @@ void test("quirks resolve by provider, backend and family, folding case", (t) =>
 });
 
 void test("approved_fast grants match while active, once expired and when invalid", (t) => {
+  const dated = (until: string) => (id: string) => [`{target: ${id}, until: ${until}}`];
   const cases: readonly [string, (id: string) => string[], string][] = [
+    ["seconds offset", dated('"2026-12-20T00:00:00+00:00:30"'), "expired at"],
+    ["X separator", dated('"2026-12-20X00:00:00Z"'), "expired at"],
+    ["first year", dated('"0001-01-01T00:00:00Z"'), "expired at 0001"],
+    ["last year", dated('"9999-01-01T00:00:00Z"'), "expires 9999"],
+    ["empty bound", dated("next-reset, bound: []"), "unapproved"],
+    ["naive backstop", dated('next-reset, backstop: "2026-12-25T12:00:00"'), "unapproved"],
     ["bare target", (id) => [id], " sets priority globally; apply fast"],
     ["undated map", (id) => [`{target: ${id}}`], "globally; apply fast"],
     ["expired", (id) => [`{target: ${id}, until: "${PAST}"}`], "expired at 2026-12-20"],

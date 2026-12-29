@@ -78,7 +78,7 @@ function parity(
   flags: readonly string[],
   match: RegExp,
   extras?: Readonly<Record<string, string>>,
-): void {
+): string {
   const args = ["--assets", "assets.yaml", "--ledger", "ledger.jsonl", "--now", NOW, ...flags];
   const py = fixture(t, yaml, extras);
   const ts = fixture(t, yaml, extras);
@@ -100,6 +100,7 @@ function parity(
       fs.readFileSync(join(ts.cwd, filename)),
       fs.readFileSync(join(py.cwd, filename)),
     );
+  return fs.readFileSync(join(ts.cwd, "assets.yaml"), "utf8");
 }
 
 void test("live probe expires validated deadlines before announcing cleared lockouts", (t) => {
@@ -128,16 +129,21 @@ void test("live probe expires approvals while sampling Codex and throttling an u
     used_percent: 42,
     resets_at: reset,
   };
-  parity(
-    t,
-    EMPTY + "  - id: codex\n" + GRANTS,
-    [],
-    pythonRegex(String.raw`probed 1 provider\(s\) \(1 ok\)`),
-    {
-      ".codex/sessions/2026/12/25/rollout-test.jsonl": JSON.stringify(rollout) + "\n",
-      "ledger.jsonl": LEDGER + JSON.stringify(sample) + "\n",
-    },
-  );
+  const run = (grants: string) =>
+    parity(
+      t,
+      EMPTY + "  - id: codex\n" + grants,
+      [],
+      pythonRegex(String.raw`probed 1 provider\(s\) \(1 ok\)`),
+      {
+        ".codex/sessions/2026/12/25/rollout-test.jsonl": JSON.stringify(rollout) + "\n",
+        "ledger.jsonl": LEDGER + JSON.stringify(sample) + "\n",
+      },
+    );
+  run(GRANTS);
+  const saved = run(GRANTS.replace(NOW, "next-reset, bound: []"));
+  assert.ok(saved.includes("next-reset, bound: []"), saved);
+  assert.ok(saved.includes("used_percent: 42"), saved);
 });
 
 void test("capability probe rewrites inline approvals and initializes the provider heading", (t) => {
@@ -198,12 +204,18 @@ void test("reset binding matches Python and unsupported writes defer without tou
     },
   ])
     parity(t, yaml, flags, pythonRegex("action:"));
+  const future = "2600-12-25T12:00:00Z";
+  const saved = parity(
+    t,
+    EMPTY + GRANTS.replace(NOW, future),
+    ["--capabilities"],
+    pythonRegex("expired approval: approved_emergency"),
+  );
+  assert.ok(saved.includes(future), saved);
+  assert.ok(!saved.includes("2026-12-25T07:00-05:00"), saved);
   const cases = [
     { yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", '"20261225T120000+0000"'), flags: [] },
-    {
-      yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "2600-12-25T12:00:00Z"),
-      flags: ["--capabilities"],
-    },
+    { yaml: EMPTY + GRANTS.replace(NOW, '"2026-12-25T12:00:00+00"'), flags: ["--capabilities"] },
     {
       yaml: EMPTY + GRANTS,
       flags: ["--capabilities"],
@@ -234,8 +246,7 @@ void test("reset binding matches Python and unsupported writes defer without tou
 });
 
 void test("live probe decides unsupported approvals before calling a sampler", (t) => {
-  const yaml =
-    EMPTY + "  - id: codex\n" + GRANTS.replace("2026-12-25T12:00:00Z", "next-reset, bound: []");
+  const yaml = EMPTY + "  - id: codex\n" + GRANTS.replace(NOW, '"2026-12-25T12:00:00.1Z"');
   const { cwd, env } = fixture(t, yaml);
   const before = snapshot(cwd);
   let sampled = false;
