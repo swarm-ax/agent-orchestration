@@ -72,7 +72,7 @@ void test("GitLab merge request spellings need association, while issues are unr
         policy: { repo: "demo", aliases: new Map() },
         now: { ms: 0, offsetMinutes: 0 },
       });
-    if (defer) assert.throws(plan, { message: "followup-association" }, ref);
+    if (defer) assert.equal(plan().reason, "followup-association", ref);
     else assert.deepEqual(plan().followups, [], ref);
   }
 });
@@ -98,7 +98,7 @@ for (const [repo, linkedRepo, label, defer] of [
         policy: { repo: "demo", aliases: new Map() },
         now: { ms: 0, offsetMinutes: 0 },
       });
-    if (defer) assert.throws(plan, { message: "followup-association" });
+    if (defer) assert.equal(plan().reason, "followup-association");
     else assert.equal(plan().followups[0]?.[1], label);
   });
 }
@@ -111,4 +111,50 @@ void test("landing YAML preserves nested followup and review mappings", () => {
     followups: [{ kind: "preferred-review" }],
     review: { authorized_exceptions: [{ ref: "task" }] },
   });
+});
+
+void test("non-forge current-task holds with clear/rekey/done hints and multiple entries", () => {
+  const assets = parseYaml(`followups:
+  - {kind: preferred-review, ref: current-task, needs: "!alpha/T2", thread: t1}
+  - {kind: preferred-review, ref: current-task, needs: "!beta/T2", thread: t2}
+`);
+  assert.ok(assets instanceof Map);
+  const plan = planFollowups({
+    a: { ref: "task-1", risk: "high" },
+    assets,
+    catalog: () => new Map(),
+    item: null,
+    linked: [],
+    policy: { repo: "demo", aliases: new Map() },
+    now: { ms: 0, offsetMinutes: 0 },
+  });
+  assert.equal(plan.reason, "followup-association");
+  assert.equal(plan.blockers.length, 2);
+  assert.equal(plan.lines.length, 2);
+  assert.ok(plan.lines[0]?.includes("--rekey current-task --ref ITEM") === true);
+  assert.ok(
+    plan.action?.includes("associate pending review 'current-task'; choose one entry") === true,
+  );
+});
+
+void test("followup-association matches holdRef strictly without scalarText coercion", () => {
+  const assets = parseYaml(`followups:
+  - {kind: preferred-review, ref: "1", needs: "!alpha/T2"}
+  - {kind: other, ref: 1, needs: "!beta/T2"}
+`);
+  assert.ok(assets instanceof Map);
+  const plan = planFollowups({
+    a: { ref: "github.com/org/repo#1", risk: "high" },
+    assets,
+    catalog: () => new Map(),
+    item: null,
+    linked: [],
+    policy: { repo: "demo", aliases: new Map() },
+    now: { ms: 0, offsetMinutes: 0 },
+  });
+  assert.equal(plan.reason, "followup-association");
+  assert.ok(plan.hold);
+  assert.equal(plan.hold.holdRef, "1");
+  assert.equal(plan.hold.entries.length, 1);
+  assert.equal(plan.hold.entries[0]?.get("ref"), "1");
 });

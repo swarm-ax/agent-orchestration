@@ -190,15 +190,13 @@ void test("landing followups match Python decisions and record the same hold rea
       const ledgerBefore = readFileSync(ledger);
       const assetsBefore = readFileSync(fx.assets);
       const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
-      if (c.headroom === true || c.defer === true || (c.alias === true && ts.status === "defer")) {
+      if (c.headroom === true || (c.alias === true && ts.status === "defer")) {
         assert.deepEqual(ts, {
           status: "defer",
           reason:
             c.headroom === true
               ? "reviewer selection: emergency approval depends on quota headroom"
-              : c.alias === true
-                ? "reviewer selection: provider aliases need the harness view"
-                : "followup-association",
+              : "reviewer selection: provider aliases need the harness view",
         });
         assert.deepEqual(readdirSync(state), before);
         assert.deepEqual(readFileSync(ledger), ledgerBefore);
@@ -381,19 +379,7 @@ else: sys.exit(2)
         assert.equal(py.exitCode, c.code, py.stdout + py.stderr);
         assert.match(py.stdout, c.phrase);
         seed();
-        const state = join(fx.dir, "state");
-        const before = readdirSync(state);
-        const ledgerBefore = readFileSync(ledger);
-        const assetsBefore = readFileSync(fx.assets);
         const ts = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
-        if (c.defer === true) {
-          assert.deepEqual(ts, { status: "defer", reason: "followup-association" });
-          assert.deepEqual(readdirSync(state), before);
-          assert.deepEqual(readFileSync(ledger), ledgerBefore);
-          assert.deepEqual(readFileSync(fx.assets), assetsBefore);
-          return;
-        }
-
         assert.deepEqual(ts, { status: "handled", ...py }, c.ref);
       });
     }

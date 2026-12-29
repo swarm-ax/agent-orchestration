@@ -298,6 +298,15 @@ function invalidChain(chain: ReturnType<typeof chainOf>): boolean {
   );
 }
 
+const followupCtx = (rc: RC) => ({
+  a: rc.pre.replay,
+  policy: { repo: rc.pol.lp.repo, aliases: rc.pol.lp.aliases },
+  assets: rc.pre.assets,
+  item: rc.pre.prepared?.item ?? null,
+  linked: ld.oneCall(rc.a) ? (rc.pre.prepared?.state.linked_issues ?? []) : [],
+  now: rc.pol.lp.now,
+});
+
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
   const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock({ ...o }).monotonic()];
@@ -350,7 +359,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     onRevalidatedChainState: tr.onRevalidatedChainState,
     revalidatedChainState: readRev,
     mergeChain: p9a.nodeMergeChainPorts(o, rc.appendMC, mcO),
-    ...p8b.followupPorts(fu, gate, pre.gateInputs, em),
+    ...p8b.followupPorts(fu, gate, pre.gateInputs, em, replay, followupCtx(rc)),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;
       const t1 = { a, replay, repoDir, tip: li.targetTip, localRemote: li.localRemote, head };

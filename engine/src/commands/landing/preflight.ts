@@ -143,7 +143,7 @@ function prepare(input: PreflightInput): Prepare | LandingStop {
 
 function inputs(input: PreflightInput): LandingInputs | LandingStop {
   const { facts, emit } = input;
-  const replay = input.a;
+  const replay = { ...input.a };
   const receiptMode = usesLandingForge(replay);
   const infer = !receiptMode && optStr(replay, "base") === undefined;
   const done = prepare(input);

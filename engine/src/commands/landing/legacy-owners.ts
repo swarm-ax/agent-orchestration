@@ -60,14 +60,16 @@ export function validatedOwners(assets: Parameters<typeof preference>[0]): reado
   if (value === undefined) return [];
   const owners = legacyItemRefs(value);
   if (!owners) throw new Defer("invalid legacy item map");
-  const hostless = new Set<string>();
+  const hostless = new Map<string, boolean>();
   for (const { item, row } of owners) {
     if (!supportedTarget(item) || !supportedOwner(item, row.ref))
       throw new Defer("legacy owner scope");
     if (row.ref.includes("/") && !row.ref.includes("://")) {
       const folded = row.ref.toLowerCase();
-      if (hostless.has(folded)) throw new Defer("duplicate legacy path");
-      hostless.add(folded);
+      const isGh = policyKey(item).startsWith("github.com/");
+      const prevIsGh = hostless.get(folded);
+      if (prevIsGh !== undefined && (prevIsGh || isGh)) throw new Defer("duplicate legacy path");
+      hostless.set(folded, isGh);
     }
   }
   return owners;

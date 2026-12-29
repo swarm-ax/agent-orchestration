@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 
+import { parseYaml } from "../../core/yaml.ts";
 import { fixture, label, map, owner, target } from "./legacy-fixture.test.ts";
+import { validatedOwners } from "./legacy-owners.ts";
 
 const blocking = (row: Record<string, unknown>, extra: Record<string, unknown>) => ({
   ...row,
@@ -84,4 +86,24 @@ void test("F2: local non-receipt mode does not hold association-scope on harness
     Object.values(gates).map((g) => g.reason),
     ["association-scope"],
   );
+});
+
+void test("validatedOwners defers duplicate folded hostless paths only when GitHub is involved", () => {
+  const nonGh = parseYaml(`preferences:
+  review:
+    legacy_item_refs:
+      "gitlab.com/org/demo#7": {repo: demo, ref: org/demo#7}
+      "codeberg.org/Org/Demo#7": {repo: demo, ref: Org/Demo#7}
+`);
+  assert.ok(nonGh instanceof Map);
+  assert.equal(validatedOwners(nonGh).length, 2);
+
+  const withGh = parseYaml(`preferences:
+  review:
+    legacy_item_refs:
+      "gitlab.com/Org/Demo#7": {repo: demo, ref: Org/Demo#7}
+      "github.com/org/demo#7": {repo: demo, ref: org/demo#7}
+`);
+  assert.ok(withGh instanceof Map);
+  assert.throws(() => validatedOwners(withGh), { message: "duplicate legacy path" });
 });

@@ -10,7 +10,7 @@ import type {
   FollowupTuple,
 } from "./approved-landing.ts";
 import * as ld from "./entry.ts";
-import { matching } from "./followup-association.ts";
+import { association, holdHints } from "./followup-association.ts";
 import { resetText, scanFollowupQuota } from "./followup-quota.ts";
 
 type Row = YamlMap;
@@ -27,9 +27,10 @@ export type FollowupContext = {
 export type FollowupPlan = Pick<FollowupInputsResult, "holdHours" | "followups"> & {
   catalog: Row;
   lines: string[];
-  action?: string;
-  reason?: "review-followup-ready" | "review-followup-reset";
   blockers: { entry: followups.PyObject; fingerprint: string; reset: string | null }[];
+  action?: string;
+  reason?: "review-followup-ready" | "review-followup-reset" | "followup-association";
+  hold?: { ref: string; holdRef: string; entries: readonly Row[] };
 };
 const str = (e: Row, key: string, fallback = "") =>
   models.truthy(e.get(key)) ? followups.scalarText(e.get(key)) : fallback;
@@ -58,19 +59,35 @@ export function planFollowups(ctx: FollowupContext): FollowupPlan {
   const raw = ctx.assets.get("followups");
   const pref = preference(ctx.assets, "land_hold_hours");
   const all = Array.isArray(raw) ? raw.filter((e): e is Row => e instanceof Map) : [];
-  const relevant = matching(ctx, ld.optStr(ctx.a, "ref") ?? "");
-  const matches = all
-    .filter(ld.isLandFollowup)
-    .map(match)
-    .filter(([, ref]) => relevant(ref));
+  const ref = ld.optStr(ctx.a, "ref") ?? "";
+  const classify = association(ctx, ref);
+  const matches: Match[] = [];
+  const held: Match[] = [];
+  for (const row of all) {
+    if (!ld.isLandFollowup(row)) continue;
+    const entry = match(row);
+    const scope = classify(entry[1]);
+    if (scope === "match") matches.push(entry);
+    else if (scope === "hold") held.push(entry);
+  }
   const plan: FollowupPlan = {
-    catalog: ctx.catalog(),
     holdHours: typeof pref === "number" && pref >= 0 ? pref : 4,
     followups: matches.map(receiptFollowup),
+    catalog: ctx.catalog(),
     lines: [],
     blockers: [],
   };
   if (matches.length) decide(ctx, plan, all, matches);
+  if (held.length > 0) {
+    const holdRef = held[0]?.[1] ?? "";
+    const entries = all.filter((e) => e.get("ref") === holdRef);
+    const { lines, action } = holdHints(ctx, ref, holdRef, entries);
+    for (const [row] of held) block(plan, row, null);
+    plan.lines = lines;
+    plan.action = action;
+    plan.reason = "followup-association";
+    plan.hold = { ref, holdRef, entries };
+  }
   return plan;
 }
 const match = (row: Row): Match => [row, followups.scalarText(row.get("ref") ?? "")];
@@ -120,11 +137,11 @@ function decide(ctx: FollowupContext, plan: FollowupPlan, all: Row[], matches: M
   plan.lines = details(counts, ready.length > 0, a["full"] === true);
   if (ready.length > 0) {
     plan.lines.push(selectCommand(a));
-    plan.reason = "review-followup-ready";
     plan.action = "hold landing; run the cross-family review, " + done(a, all, ready);
+    plan.reason = "review-followup-ready";
   } else if (soon) {
-    plan.reason = "review-followup-reset";
     plan.action = `hold landing until ${resetText(soon, 120_000)}; schedule a wakeup, run the cross-family review, then land; at the wakeup, rerun land-check`;
+    plan.reason = "review-followup-reset";
   } else if (later)
     plan.action = `land now; schedule a wakeup at ${resetText(later.reset, 120_000)} to run the cross-family review (needs ${later.label}), fix forward on its findings, ${done(a, all, [later.stored], "then")}`;
   else if (needs.size)
@@ -150,6 +167,8 @@ export function followupPorts<G extends Pick<import("./node-review-context.ts").
   gate: G,
   inputs: Record<string, unknown>,
   emit: (line: string) => void,
+  replay?: ld.LandArgs,
+  ctx?: Omit<FollowupContext, "catalog">,
 ): Pick<ApprovedLandingPorts, "followupInputs" | "followupDecision"> {
   return {
     followupInputs: (catalog) => {
@@ -164,6 +183,10 @@ export function followupPorts<G extends Pick<import("./node-review-context.ts").
     },
     followupDecision: ({ approve }) => {
       if (fu?.reason) {
+        const rendered =
+          fu.hold && ctx && replay
+            ? holdHints({ ...ctx, a: replay }, fu.hold.ref, fu.hold.holdRef, fu.hold.entries)
+            : { lines: fu.lines, action: fu.action };
         inputs["blocking_followups"] = fu.blockers.map((b) => [b.fingerprint, b.reset]);
         gate.hold(
           fu.reason,
@@ -173,8 +196,8 @@ export function followupPorts<G extends Pick<import("./node-review-context.ts").
           undefined,
           fu.blockers.map((b) => b.entry),
         );
-        fu.lines.forEach(emit);
-        return { stop: ld.hold(fu.reason, fu.action ?? null, false) };
+        rendered.lines.forEach(emit);
+        return { stop: ld.hold(fu.reason, rendered.action ?? null, false) };
       }
       fu?.lines.forEach(emit);
       return approve(fu?.action);
