@@ -21,6 +21,12 @@ import {
 import { nodeAssetsFileOps, type AssetsFileOps } from "./transaction.ts";
 
 const NOW = "2026-12-25T12:00:00+00:00";
+const INVALID_ARGS = {
+  status: "handled",
+  exitCode: 2,
+  stdout: "",
+  stderr: "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
+};
 
 function sandbox(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "ao-probe-live-unit-"));
@@ -375,7 +381,7 @@ void test("F1 & F2 regressions: empty --ledger and prototype/non-string probe.ki
       ops: spyOps,
       hasAgy: () => false,
     });
-    assert.equal(r.status, "defer", `expected defer for ${JSON.stringify(args)}`);
+    assert.deepEqual(r, INVALID_ARGS, `expected refusal for ${JSON.stringify(args)}`);
   }
   assert.deepEqual(touched, []);
 
@@ -422,6 +428,40 @@ void test("F1 & F2 regressions: empty --ledger and prototype/non-string probe.ki
     });
     assert.equal(badRes.status, "defer", `expected defer for kind: ${kindVal}`);
     assert.equal(readFileSync(badFile, "utf8"), body);
+  }
+  assert.deepEqual(touched, []);
+});
+
+void test("invalid arguments are refused before any state is created", (t) => {
+  const home = sandbox(t);
+  const nested = join(home, "never-created", "assets.yaml");
+  const touched: string[] = [];
+  const baseOps = nodeAssetsFileOps();
+  const ops: AssetsFileOps = {
+    ...baseOps,
+    mkdirp: (dir) => {
+      touched.push(dir);
+      baseOps.mkdirp(dir);
+    },
+    writeStaged: (dir, bytes, dur) => {
+      touched.push(dir);
+      return baseOps.writeStaged(dir, bytes, dur);
+    },
+  };
+  for (const extra of [
+    ["--init", "--init"],
+    ["--provider", "one", "--provider", "two"],
+    ["--provider"],
+    ["unexpected"],
+    ["--"],
+  ]) {
+    const result = runLiveProbeCommand(["--assets", nested, ...extra], {
+      env: makeEnv(home),
+      home,
+      ops,
+      hasAgy: () => false,
+    });
+    assert.deepEqual(result, INVALID_ARGS);
   }
   assert.deepEqual(touched, []);
 });

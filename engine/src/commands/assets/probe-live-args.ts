@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { expandUser as sharedExpandUser } from "../shared/paths.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, finish, handled } from "../shared/result.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
@@ -50,6 +50,15 @@ export { strOf };
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
 const STRS = new Set(["--assets", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
+function invalidArgs(): never {
+  return finish(
+    handled(
+      2,
+      [],
+      "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
+    ),
+  );
+}
 
 function parseOffers(raw: string | undefined): string[] | undefined {
   if (raw === undefined) return undefined;
@@ -63,18 +72,19 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
   const [s, b] = [new Map<string, string>(), new Set<string>()];
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i] ?? "";
-    if (tok === "--" || !tok.startsWith("-")) deferNow("positional");
+    if (tok === "--" || !tok.startsWith("-")) invalidArgs();
     if (BOOLS.has(tok)) {
-      if (b.has(tok)) deferNow("dup");
+      if (b.has(tok)) invalidArgs();
       b.add(tok);
       continue;
     }
     const eq = tok.indexOf("=");
     const f = eq < 0 ? tok : tok.slice(0, eq);
-    if (!STRS.has(f) || s.has(f)) deferNow("flag");
+    if (!STRS.has(f)) deferNow("flag");
+    if (s.has(f)) invalidArgs();
     const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
-    if (v === undefined || v.startsWith("-")) deferNow("val");
-    if ((f === "--assets" || f === "--ledger") && strip(v) === "") deferNow("val");
+    if (v === undefined || (eq < 0 && v.startsWith("-"))) invalidArgs();
+    if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();
     s.set(f, v);
   }
   return {

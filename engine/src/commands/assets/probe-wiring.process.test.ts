@@ -144,10 +144,17 @@ void test("live capability targets and unsupported flags defer before either loc
   const ts = fixture(t);
   fs.writeFileSync(ts.ledger, "{}\n");
   const before = snapshot(ts.home);
-  for (const flags of [["--capabilities"], ["--ledger", ""], ["--available", "missing"]]) {
+  for (const flags of [["--capabilities"], ["--available", "missing"]]) {
     assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
     assert.deepEqual(snapshot(ts.home), before);
   }
+  assert.deepEqual(assets.runProbeCommand([...ts.args, "--ledger", ""], ts), {
+    status: "handled",
+    exitCode: 2,
+    stdout: "",
+    stderr: "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
+  });
+  assert.deepEqual(snapshot(ts.home), before);
 });
 
 void test("unsupported quota history defers before committing live samples or taking locks", (t) => {
