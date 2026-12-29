@@ -77,6 +77,15 @@ function runtimeProblem(
   return undefined;
 }
 
+function daemonNotes(preferences: YamlValue | undefined, requested: string): string[] {
+  const daemon = preferences instanceof Map ? preferences.get("daemon") : undefined;
+  return daemon instanceof Map && daemon.has("group_commit_ms") && requested !== "python"
+    ? [
+        "note: the TypeScript daemon syncs each durable mutation separately; remove preferences.daemon.group_commit_ms",
+      ]
+    : [];
+}
+
 /**
  * `_check_runtime` for settings that draw no repair or conflict line: the notes it prints after the
  * verdict. The values themselves are already validated as preferences.
@@ -98,8 +107,8 @@ export function runtimeNotes(
   if (!allowPython && (pin === "python" || requested === "python")) refuse(pythonRefusal(options));
   const problem = runtimeProblem(pin, native, env);
   if (problem !== undefined) refuse(problem);
-  if (!allowPython) return [];
-  if (noteless(requested, env)) return [];
+  const notes = daemonNotes(preferences, requested);
+  if (!allowPython || noteless(requested, env)) return notes;
   if (!sourceAvailable(engine)) deferNow("the engine sources need Python's note");
-  return requested === "ts" ? [TS_NOTE] : [];
+  return requested === "ts" ? [TS_NOTE, ...notes] : notes;
 }

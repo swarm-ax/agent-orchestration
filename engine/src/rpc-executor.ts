@@ -5,13 +5,23 @@ import { parseScope } from "./commands/shared/namespace.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
 import {
+  hasKey,
+  adviseRetry,
   encode,
   deferOptions,
+  invalidKeyMessage,
+  isDurableFailure,
   keyedCommands,
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
-import { directory, resetWrite, writeGuard, withCallerProcessState } from "./rpc-process-state.ts";
+import {
+  directory,
+  resetWrite,
+  withSyncMode,
+  writeGuard,
+  withCallerProcessState,
+} from "./rpc-process-state.ts";
 import * as slices from "./slice-router/entry.ts";
 import {
   type Permit,
@@ -23,8 +33,19 @@ import {
 
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
-type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit; pipe?: boolean };
-type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
+type RpcOptions = { durable?: boolean | undefined };
+type Caller = {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  permit?: Permit;
+  pipe?: boolean;
+} & RpcOptions;
+type Reply = {
+  jsonrpc: string;
+  id: unknown;
+  result?: unknown;
+  error?: { code: number; message: string; data?: string | undefined };
+};
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
   id,
@@ -35,6 +56,12 @@ type Action = Reply | typeof defer | (() => Reply | typeof defer);
 const invalid = () => error(null, -32600, "Invalid Request");
 const failure = (id: unknown) => error(id, -32603, "Internal error");
 const paramsError = (id: unknown, data?: string) => error(id, -32602, "Invalid params", data);
+
+function commandError(id: unknown, advise: boolean, detail?: string): Reply {
+  const response = error(id, -32000, "Command could not complete; check inputs and local state");
+  if (advise && response.error) adviseRetry(response.error, detail);
+  return response;
+}
 
 function usageError(id: unknown, data: string, caller: Caller): Reply | typeof defer {
   // The isolated Python worker honours NO_COLOR before FORCE_COLOR.
@@ -83,7 +110,10 @@ function invoke(
   const handler = rpcHandler(command);
   resetWrite();
   try {
-    const result = handler(command, argv, { cwd: caller.cwd, route });
+    const result =
+      caller.durable === true
+        ? withSyncMode("row", () => handler(command, argv, { cwd: caller.cwd, route }))
+        : handler(command, argv, { cwd: caller.cwd, route });
     if (result.status === "defer") {
       return writeGuard([command, ...argv]) === undefined ? defer : failure(id);
     }
@@ -238,9 +268,13 @@ function keyedAction(
         id,
         result: { status: 1, stdout: "action: " + reply.message + "\n", stderr: "" },
       };
-    return reply.code === -32603
-      ? failure(id)
-      : error(id, -32000, "Command could not complete; check inputs and local state");
+    const response =
+      reply.code === -32603
+        ? failure(id)
+        : error(id, -32000, "Command could not complete; check inputs and local state");
+    if ((caller.durable === true || isDurableFailure(reply)) && response.error)
+      adviseRetry(response.error, reply.message);
+    return response;
   };
 }
 
@@ -282,14 +316,14 @@ function commandAction(
     ["severity", "policy", "check", "log"].includes(command) &&
     !validKey.test(key)
   )
-    return error(id, -32000, "Command could not complete; check inputs and local state");
+    return commandError(id, caller.durable === true, invalidKeyMessage);
   if (keyed) return keyedAction(command, argv, caller, id, index, key);
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);
 }
 
-type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean };
+type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean; advise?: boolean };
 function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const bad = { action: invalid(), notify: false, id: null, mutation: false };
   if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;
@@ -300,7 +334,9 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
     ? prepare(method, params, id, caller, batch)
     : error(id, -32602, "Invalid cwd");
   const mutation = method === "mutate" && !(typeof action === "object" && refused.has(action));
-  return { action, notify: !Object.hasOwn(item, "id"), id, mutation };
+  const advise =
+    caller?.durable === true && method === "mutate" && record(params) && hasKey(params.argv);
+  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, advise };
 }
 
 const notRun = (id: unknown): Reply =>
@@ -316,7 +352,7 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
   if (blocked && !held) return undefined;
   const replies: Reply[] = [];
 
-  for (const { action, notify, id, mutation } of steps) {
+  for (const { action, notify, id, mutation, advise } of steps) {
     let response: Reply | typeof defer;
     try {
       const unsafe = held && (mutation || action === defer);
@@ -328,6 +364,7 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
       if (!held) return undefined;
       response = notRun(id);
     }
+    if (advise === true && response.error) adviseRetry(response.error);
     if (!notify) replies.push(response);
   }
   return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
@@ -361,7 +398,7 @@ function resolveCaller(context: unknown): (Caller & { mask?: number }) | undefin
 export function executeRpc(
   raw: Uint8Array,
   context: unknown = null,
-  permit?: Permit,
+  options: Permit | RpcOptions = {},
   pipe = false,
 ): string | undefined {
   let request: unknown;
@@ -373,7 +410,8 @@ export function executeRpc(
   }
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
+  const extra = typeof options === "function" ? { permit: options } : options;
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? { ...caller, pipe, ...(permit ? { permit } : {}) } : undefined),
+    execute(request, valid ? { ...caller, pipe, ...extra } : undefined),
   );
 }

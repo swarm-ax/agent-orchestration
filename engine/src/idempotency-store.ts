@@ -18,7 +18,7 @@ import { pythonRegex } from "./parity/regex.ts";
 import { readRegularFile } from "./regular-file.ts";
 
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
-export { encode } from "./idempotency-receipt.ts";
+export { encode, isDurableFailure } from "./idempotency-receipt.ts";
 
 const flock = "/usr/bin/flock";
 const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);

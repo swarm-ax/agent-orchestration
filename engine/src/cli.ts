@@ -92,14 +92,16 @@ async function nodeMain(): Promise<number | undefined> {
 }
 
 async function entry(): Promise<number | undefined> {
-  if (
-    process.argv.length === 4 &&
-    process.argv[2] === "--rpc-worker" &&
-    process.argv[3] === "--pipe"
-  )
-    return (await import("./rpc-worker.ts")).rpcWorker(true);
+  if (process.argv[2] === "--rpc-worker") {
+    const mode = process.argv[3];
+    if (process.argv.length === 3) return (await import("./rpc-worker.ts")).rpcWorker();
+    if (process.argv.length === 4) {
+      if (mode === "--pipe") return (await import("./rpc-worker.ts")).rpcWorker(undefined, true);
+      if (mode === "--durable" || mode === "--no-durable")
+        return (await import("./rpc-worker.ts")).rpcWorker(mode === "--durable");
+    }
+  }
   if (process.argv.length === 3) {
-    if (process.argv[2] === "--rpc-worker") return (await import("./rpc-worker.ts")).rpcWorker();
     if (
       process.platform !== "win32" &&
       process.argv[2] === "--rpc" &&

@@ -101,6 +101,16 @@ export function durability(path: string): "on" | "off" | undefined {
   return setting === "on" || setting === "off" ? setting : undefined;
 }
 
+function clearDirSyncMarkers(streams: string[]): void {
+  for (const stream of streams) {
+    try {
+      fs.unlinkSync(stream + ".dir-sync-pending");
+    } catch (error) {
+      if (!absent(error)) throw error;
+    }
+  }
+}
+
 /**
  * `orch_group.sync_replay`, also used after a fresh mutation: file contents first, then the receipt,
  * then every containing directory, deepest first. Nothing may be reported before all of it lands.
@@ -149,6 +159,7 @@ export function syncReceipt(
       addFolders(folders, dirname(path), roots);
     }
     for (const folder of [...folders].sort((a, b) => b.length - a.length)) sync(folder, true);
+    clearDirSyncMarkers(streams);
   } catch (error) {
     if (error instanceof DurableError) throw error;
     throw new DurableError("restore storage access and retry with the same idempotency key");
