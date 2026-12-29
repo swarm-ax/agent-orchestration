@@ -276,6 +276,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
           p6b
             .recoveryCommands(rc, { ...q })
             .map(({ text }): { text: string; steps?: string[] } => ({ text })),
+        ...(rc.pre.gate.planAdvice ? { reviewAdvisory: rc.pre.gate.planAdvice } : {}),
       },
     },
   });
@@ -309,6 +310,11 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   );
   if (!("rc" in out)) return out;
   if (out.recovery !== undefined) a["_landing_recovery"] = out.recovery;
+  // Python prints this one hold's action itself, so a plan's gate never keeps it.
+  if (a["plan"] === true && out.reason === "review-required") {
+    rc.o.out(`action: ${out.action}`);
+    return pre.gate.hold(out.reason, undefined, true, em);
+  }
   return pre.gate.hold(out.reason, out.action, true, em);
 }
 

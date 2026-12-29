@@ -26,6 +26,7 @@ type CapPair = readonly [Str, Range];
 export type CompositorGate = cr.CheckedReviewsGate & {
   lastReason: Str;
   setInputs?: (inputs: Ns | undefined) => void;
+  planAdvice?: (action: string, steps: readonly string[]) => void;
   hold: (reason: string, action?: Str, record?: boolean) => number;
 };
 export type CompositorPreflight = {
@@ -34,6 +35,8 @@ export type CompositorPreflight = {
   readonly clearing: boolean;
   readonly item: ld.ForgeItem | null;
   readonly prepared: Prep | null;
+  readonly li?: ld.LandingInputs;
+  readonly repoDir?: string;
 };
 export type CompositorPolicy = {
   readonly assets: YamlMap;
@@ -58,6 +61,7 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly withSnapshot: <T>(path: string, work: (snap: SnapshotHandle) => T) => T;
   readonly landingInputs: (a: Ns, emit?: Emit) => Pre | number;
   readonly landingPolicy: (a: Ns, pre: Pre, emit?: Emit) => Pol | number;
+  readonly planPolicy?: (pol: Pol) => ld.LandingPolicy;
   readonly precheck?: (ctx: Ctx) => void;
   readonly reportGithubCi?: (
     replay: ld.LandArgs,
