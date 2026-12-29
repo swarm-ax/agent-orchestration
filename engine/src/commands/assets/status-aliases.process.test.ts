@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -111,3 +111,48 @@ for (const [label, aliases, otherAliases, provider, harnessEnv, handled, key] of
     assert.deepEqual(normalize(engineFiles), normalize(tree(pythonHome)));
   });
 }
+
+for (const TZ of ["America/New_York", "Etc/GMT+7", "EST5EDT", "", "Invalid/Zone"])
+  void test(`status reads a time without an offset in the caller's zone ${TZ || '""'}`, (t) => {
+    const prior = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    t.after(() => {
+      if (prior === undefined) delete process.env.TZ;
+      else process.env.TZ = prior;
+    });
+    for (const now of ["2026-12-25T01:02:03", "2026-12-25"]) {
+      const [ours, theirs] = ["engine", "oracle"].map((side) => {
+        const home = mkdtempSync(join(tmpdir(), "ao-status-zone-"));
+        t.after(() => rmSync(home, { recursive: true, force: true }));
+        const file = join(home, "assets.yaml");
+        writeFileSync(file, "version: 1\nproviders:\n  - id: alpha\n", { mode: 0o600 });
+        const env = {
+          HOME: home,
+          PATH: process.env.PATH,
+          TZ,
+          AO_NATIVE: "0",
+          AO_REQUIRE_ENGINE_SANDBOX: "1",
+          AGENT_ORCHESTRATION_ASSETS: file,
+        };
+        const args = ["alpha", "low", "--now", now];
+        if (side === "engine") {
+          const { status, ...result } = runStatusCommand(args, { env });
+          assert.equal(status, "handled", JSON.stringify(result));
+          return { result, text: readFileSync(file, "utf8") };
+        }
+        const python = spawnSync("python3", [oracle, "status", ...args], {
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        assert.ifError(python.error);
+        const { stdout, stderr } = python;
+        return {
+          result: { exitCode: python.status, stdout, stderr },
+          text: readFileSync(file, "utf8"),
+        };
+      });
+      assert.deepEqual(ours, theirs);
+      assert.equal(ours?.text.includes("2026-12-25"), true);
+    }
+  });

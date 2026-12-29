@@ -478,3 +478,37 @@ void test("expired individual lockout requires a probe write even in an ok group
     assert.equal(native(args, input).status, "defer");
   }
 });
+
+for (const TZ of ["America/New_York", "Etc/GMT+7", "EST5EDT", "", "Invalid/Zone"])
+  void test(`a naive --now and a new file's date use the caller's zone ${TZ || '""'}`, (t) => {
+    const prior = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    t.after(() => {
+      if (prior === undefined) delete process.env.TZ;
+      else process.env.TZ = prior;
+    });
+    // One check sits just inside each side of the cutoff, for every offset under test.
+    const checksAround = jsonl(
+      [0, 4, 5, 7, 9].flatMap((hours) =>
+        checks(`2026-12-25T${String(12 + hours).padStart(2, "0")}:00:00+00:00`, 1),
+      ),
+    );
+    for (const argv of [
+      ["--now", "2026-12-25T12:00:00"],
+      ["--now", "2026-12-25"],
+    ])
+      for (const assets of [EMPTY_ASSETS, ""]) {
+        const oracle = fixture(t, assets);
+        const engine = fixture(t, assets);
+        for (const box of [oracle, engine]) {
+          box.env.TZ = TZ;
+          writeFileSync(join(box.cwd, "ledger.jsonl"), jsonl(quarantine()) + checksAround);
+        }
+        const args = ["--capabilities", "--assets", "assets.yaml", ...argv];
+        assert.deepEqual(runProbeCapabilities(args, engine), python(args, oracle));
+        assert.deepEqual(
+          readFileSync(join(engine.cwd, "assets.yaml"), "utf8"),
+          readFileSync(join(oracle.cwd, "assets.yaml"), "utf8"),
+        );
+      }
+  });

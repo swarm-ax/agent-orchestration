@@ -9,6 +9,7 @@ import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
+  callerOffset,
   commitCapabilityAssets,
   hasFastTierDefault,
   planCapabilityAssets,
@@ -112,8 +113,7 @@ function cutoff(
   if (instant === undefined || !Number.isSafeInteger(instant.micros))
     deferNow("--now needs Python");
   if (instant.offset || env.TZ === "UTC" || env.TZ === "Etc/UTC") return instant.micros;
-  if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-  return instant.micros + new Date(now).getTimezoneOffset() * 60_000_000;
+  return instant.micros - callerOffset(env, new Date(now)) * 60_000_000;
 }
 
 function fileArg(cwd: string, given: string): string {

@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 
 import { assetsPath, preference } from "../../core/assets.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { usageError } from "../shared/argv.ts";
 import {
   deferNow,
@@ -16,6 +15,7 @@ import {
 import { AssetsContentionError, AssetsTargetError, quoteSingleLine } from "./lock.ts";
 import { editProviderLines, finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
 import { statusAssetsReader } from "./status-assets.ts";
+import { formatStatusNow } from "./status-now.ts";
 import {
   editAssetsTransaction,
   nodeAssetsFileOps,
@@ -24,6 +24,8 @@ import {
   type AssetsHooks,
   type AssetsTransactionOptions,
 } from "./transaction.ts";
+
+export { formatStatusNow } from "./status-now.ts";
 
 export type StatusCommandOptions = {
   readonly env?: Readonly<Record<string, string | undefined>>;
@@ -45,90 +47,7 @@ type ParsedStatus = {
 const CLEAR_ON_OK: readonly string[] = ["exhausted_until", "status_note", "unparsed"];
 const NO_CLEAR: readonly string[] = [];
 const VALUED_FLAGS = new Set(["--assets", "--now", "--catalog"]);
-const DATE_ONLY = pythonRegex(String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})\Z`);
-const ISO_TIME = pythonRegex(
-  String.raw`^([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{3}|[0-9]{6}))?)?(?:([+-])([0-9]{2}):([0-9]{2}))?\Z`,
-);
 const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-const pad2 = (n: number): string => String(n).padStart(2, "0");
-
-function localOffsetAt(at: Date): string {
-  const mins = -at.getTimezoneOffset();
-  const sign = mins < 0 ? "-" : "+";
-  const abs = Math.abs(mins);
-  return `${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
-}
-
-function validDateTime(
-  y: number,
-  mo: number,
-  d: number,
-  h: number,
-  mi: number,
-  s: number,
-): boolean {
-  if (y < 1000 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
-  if (h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59) return false;
-  const check = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
-  return (
-    check.getUTCFullYear() === y &&
-    check.getUTCMonth() + 1 === mo &&
-    check.getUTCDate() === d &&
-    check.getUTCHours() === h &&
-    check.getUTCMinutes() === mi &&
-    check.getUTCSeconds() === s
-  );
-}
-
-function currentLocalIso(env: Readonly<Record<string, string | undefined>>): string {
-  if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-  const at = new Date();
-  return (
-    `${at.getFullYear()}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())}` +
-    `T${pad2(at.getHours())}:${pad2(at.getMinutes())}:${pad2(at.getSeconds())}${localOffsetAt(at)}`
-  );
-}
-
-function resolveNowOffset(
-  m: RegExpExecArray,
-  env: Readonly<Record<string, string | undefined>>,
-): string {
-  if (m[8] !== undefined && m[9] !== undefined && m[10] !== undefined) {
-    const [oh, om] = [Number(m[9]), Number(m[10])];
-    if (oh > 23 || om > 59) deferNow("--now has invalid offset");
-    const sign = oh === 0 && om === 0 ? "+" : m[8];
-    return `${sign}${m[9]}:${m[10]}`;
-  }
-  if (m[8] === undefined && m[9] === undefined && m[10] === undefined) {
-    if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-    return localOffsetAt(new Date());
-  }
-  deferNow("--now needs the oracle");
-}
-
-export function formatStatusNow(
-  rawNow: string | undefined,
-  env: Readonly<Record<string, string | undefined>>,
-): string {
-  const trimmed = rawNow === undefined ? "" : strip(rawNow);
-  if (trimmed === "") return currentLocalIso(env);
-  const text = trimmed.endsWith("Z") ? `${trimmed.slice(0, -1)}+00:00` : trimmed;
-  const dateOnly = DATE_ONLY.exec(text);
-  if (dateOnly !== null) {
-    const [y, mo, d] = [Number(dateOnly[1]), Number(dateOnly[2]), Number(dateOnly[3])];
-    if (!validDateTime(y, mo, d, 23, 59, 59)) deferNow("--now is not a valid date");
-    if (env.TZ !== process.env.TZ) deferNow("caller TZ differs from process TZ");
-    const offset = localOffsetAt(new Date());
-    return `${dateOnly[1]}-${dateOnly[2]}-${dateOnly[3]}T23:59:59${offset}`;
-  }
-  const m = ISO_TIME.exec(text);
-  if (m === null) deferNow("--now needs the oracle");
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const [h, mi, s] = [Number(m[4]), Number(m[5]), Number(m[6] ?? "0")];
-  if (!validDateTime(y, mo, d, h, mi, s)) deferNow("--now is not a valid time");
-  return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${pad2(s)}${resolveNowOffset(m, env)}`;
-}
 
 function readStatusFlag(
   argv: readonly string[],

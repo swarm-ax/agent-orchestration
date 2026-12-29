@@ -1,14 +1,13 @@
-import { spawnSync } from "node:child_process";
-
 import type { YamlMap } from "../../core/entry.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { openThread } from "../../host/thread.ts";
 import type { HostInput } from "../../host/types.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
+import { callerIso } from "../shared/caller-zone.ts";
 import { pyJoin, pyNormpath } from "../shared/paths.ts";
 import { checkoutRoot, readSurfaceAssets } from "./io.ts";
-import { deferNow, type SelectionEnv } from "./types.ts";
+import type { SelectionEnv } from "./types.ts";
 
 const keepGitEnv = ["GIT_*"];
 
@@ -52,17 +51,5 @@ export function otherRepository(
   return resolveRepo(repo) !== resolveRepo(current);
 }
 
-/** The worker's own TZ is unrelated to the request. POSIX date uses the caller's TZ via libc. */
-export function callerStamp(env: HostInput["env"]): string {
-  const dateEnv: Record<string, string> = {};
-  if (env.TZ !== undefined) dateEnv.TZ = env.TZ;
-  if (env.TZDIR !== undefined) dateEnv.TZDIR = env.TZDIR;
-  const date = spawnSync("/bin/date", ["+%Y-%m-%dT%H:%M:%S%z"], {
-    env: dateEnv,
-    encoding: "utf8",
-    timeout: 1000,
-  });
-  if (date.status !== 0) deferNow("the time zone needs Python");
-  const stamp = date.stdout.trim();
-  return stamp.slice(0, -2) + ":" + stamp.slice(-2);
-}
+/** The worker's own TZ is unrelated to the request. */
+export const callerStamp = (env: HostInput["env"]): string => callerIso(env, new Date());

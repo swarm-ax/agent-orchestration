@@ -233,33 +233,52 @@ await test("surface keeps exact integers and decimals from a harness overlay in 
   }
 });
 
-await test("surface records a hold in the caller's POSIX time zone", () => {
-  const box = fixture();
-  try {
-    const env = { ...box.env, TZ: "AST4" };
+const callerZones: Record<string, string>[] = [
+  { TZ: "UTC" },
+  { TZ: "America/New_York" },
+  { TZ: "Etc/GMT+7" },
+  { TZ: "EST5EDT" },
+  { TZ: "EST5EDT", TZDIR: "/nonexistent" },
+  { TZ: "AST4" },
+  { TZ: "" },
+  { TZ: "Invalid/Zone" },
+  { TZ: "Asia/Kolkata", TZDIR: "/usr/share/zoneinfo" },
+  {},
+];
+
+for (const zone of callerZones)
+  await test(`surface records a hold in the caller's zone ${JSON.stringify(zone)}`, (t) => {
+    const box = fixture();
+    const prior = process.env.TZ;
+    process.env.TZ = "Asia/Tokyo";
+    t.after(() => {
+      if (prior === undefined) delete process.env.TZ;
+      else process.env.TZ = prior;
+      box.cleanup();
+    });
+    // The caller's PATH has no date command.
+    const env = { ...box.env, ...zone, PATH: "/nonexistent" };
     const actual = runSurface(["--owner-steers"], {
       cwd: box.cwd,
       env,
       assetsPath: join(env.HOME, "node", "assets.yaml"),
     });
-    assert.equal(actual.kind, "handled");
-    const expected = spawnSync("python3", ["-S", oracle, "surface", "--owner-steers"], {
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
+    const python = spawnSync("/bin/sh", ["-c", "command -v python3"], { encoding: "utf8" });
+    const expected = spawnSync(python.stdout.trim(), ["-S", oracle, "surface", "--owner-steers"], {
       cwd: box.cwd,
       env: { ...env, AGENT_ORCHESTRATION_ASSETS: join(env.HOME, "oracle", "assets.yaml") },
       encoding: "utf8",
       timeout: 5000,
     });
     assert.ifError(expected.error);
-    assert.equal(expected.status, 3);
-    assert.equal(actual.exitCode, expected.status);
-    assert.equal(actual.stdout, expected.stdout);
-    for (const side of ["node", "oracle"]) {
-      const row = JSON.parse(readFileSync(join(env.HOME, side, "ledger.jsonl"), "utf8")) as {
-        ts: string;
-      };
-      assert.equal(row.ts.slice(-6), "-04:00");
-    }
-  } finally {
-    box.cleanup();
-  }
-});
+    assert.equal(expected.status, 3, expected.stderr);
+    assert.deepEqual([actual.exitCode, actual.stdout], [expected.status, expected.stdout]);
+    const [ours, theirs] = ["node", "oracle"].map((side) => {
+      const text = readFileSync(join(env.HOME, side, "ledger.jsonl"), "utf8");
+      return (JSON.parse(text) as { ts: string }).ts;
+    });
+    assert.equal(ours?.slice(19), theirs?.slice(19));
+    const apart = Date.parse(theirs ?? "") - Date.parse(ours ?? "");
+    assert.ok(apart >= 0 && apart < 10_000, `${String(ours)} vs ${String(theirs)}`);
+  });
