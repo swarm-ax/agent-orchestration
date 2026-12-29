@@ -1,101 +1,20 @@
 import process from "node:process";
 
-import { record } from "./contracts.ts";
 import { engineId, engineRoot, engineVersion, scriptsId } from "./daemon-checkout.ts";
 import * as df from "./daemon-frames.ts";
+import {
+  classifyLane,
+  parseLane2TimeoutMs,
+  parseStrictInt,
+  shouldSplitLaneBatch,
+} from "./daemon-lane-classify.ts";
 import { assets, settings } from "./daemon-rpc.ts";
 
 export { LanePool, rpcErrorReply } from "./daemon-pool.ts";
-export { settings };
-
-export type Lane = "query-fast" | "mutate-fast" | "slow-io";
+export { classifyLane, settings, shouldSplitLaneBatch };
 
 const defaultMaxWorkers = 2;
 const maxWorkersLimit = 16;
-const defaultTimeoutMs = 30_000;
-const minTimeoutMs = 1_000;
-const maxTimeoutMs = 300_000;
-
-const slowCommands = new Set([
-  "land-check",
-  "probe",
-  "retro-check",
-  "worktrees",
-  "prod-check",
-  "tick",
-  "correct-identity",
-  "scope",
-]);
-
-const boardSlowFlags = ["--reconcile", "--forge-repo"];
-const boardAllFlags = [
-  "--help",
-  "--full",
-  "--assets",
-  "--now",
-  "--mine",
-  "--ack-version",
-  "--available",
-  "--plans-dir",
-  "--json",
-  "--publish",
-  "--repo",
-  "--repo-dir",
-  "--reconcile",
-  "--forge-repo",
-  "--ledger",
-  "--nudge",
-  "--fields",
-  "--limit",
-  "--cursor",
-  "--exceptions",
-  "--idempotency-key",
-];
-
-const reviewRoundSlowFlags = [
-  "--base",
-  "--head",
-  "--delta-from",
-  "--rebase-from",
-  "--merge-from",
-  "--forge-state",
-  "--brief",
-];
-const reviewRoundAllFlags = [
-  "--help",
-  "--full",
-  "--assets",
-  "--now",
-  "--catalog",
-  "--selection",
-  "--repo",
-  "--repo-name",
-  "--repo-dir",
-  "--ref",
-  "--run-id",
-  "--forge-state",
-  "--result",
-  "--finding-class",
-  "--from-report",
-  "--self",
-  "--text-only",
-  "--brief",
-  "--cap",
-  "--close-and-redesign",
-  "--base",
-  "--head",
-  "--delta-from",
-  "--rebase-from",
-  "--merge-from",
-  "--resolves",
-  "--evidence",
-  "--dirty",
-  "--reviewer",
-  "--implementer",
-  "--report",
-  "--ledger",
-  "--idempotency-key",
-];
 
 export type Frame = {
   jsonrpc?: unknown;
@@ -152,30 +71,11 @@ export function controlFrame(request: Frame): boolean {
   );
 }
 
-function parseStrictInt(raw: string | undefined, fallback: number): number {
-  if (raw === undefined) return fallback;
-  if (raw === "") return Number.NaN;
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code < 48 || code > 57) return Number.NaN;
-  }
-  return Number(raw);
-}
-
 function parseLane2MaxWorkers(raw: string | undefined): number {
   const value = parseStrictInt(raw, defaultMaxWorkers);
   if (!Number.isInteger(value) || value < 1 || value > maxWorkersLimit)
     throw new Error(
       `Invalid Lane 2 worker cap; action: set AO_LANE2_MAX_WORKERS to an integer from 1 to ${maxWorkersLimit}`,
-    );
-  return value;
-}
-
-function parseLane2TimeoutMs(raw: string | undefined): number {
-  const value = parseStrictInt(raw, defaultTimeoutMs);
-  if (!Number.isInteger(value) || value < minTimeoutMs || value > maxTimeoutMs)
-    throw new Error(
-      `Invalid Lane 2 timeout; action: set AO_LANE2_TIMEOUT_MS to an integer from ${minTimeoutMs} to ${maxTimeoutMs}`,
     );
   return value;
 }
@@ -208,47 +108,4 @@ export function parseDaemonLimits(
     lane2MaxWorkers: parseLane2MaxWorkers(env.AO_LANE2_MAX_WORKERS),
     lane2TimeoutMs: parseLane2TimeoutMs(env.AO_LANE2_TIMEOUT_MS),
   };
-}
-
-function hasAnySlowFlag(
-  argv: unknown[],
-  slowFlags: readonly string[],
-  allFlags: readonly string[],
-): boolean {
-  for (const arg of argv) {
-    if (arg === "--") break;
-    if (typeof arg !== "string" || !arg.startsWith("--") || arg.length < 3) continue;
-    const eq = arg.indexOf("=");
-    const flag = eq < 0 ? arg : arg.slice(0, eq);
-    if (slowFlags.includes(flag)) return true;
-    const matches = allFlags.filter((opt) => opt.startsWith(flag));
-    if (matches.length === 1 && matches[0] !== undefined && slowFlags.includes(matches[0]))
-      return true;
-  }
-  return false;
-}
-
-function isSlowCommand(method: string, command: string, argv: unknown[]): boolean {
-  if (slowCommands.has(command)) return true;
-  if (command === "board")
-    return method === "mutate" || hasAnySlowFlag(argv, boardSlowFlags, boardAllFlags);
-  if (command === "review-round")
-    return hasAnySlowFlag(argv, reviewRoundSlowFlags, reviewRoundAllFlags);
-  return false;
-}
-
-export function classifyLane(request: unknown): Lane {
-  if (!record(request) || request.jsonrpc !== "2.0") return "query-fast";
-  const method = request.method;
-  if (method !== "query" && method !== "mutate") return "query-fast";
-  const params = request.params;
-  if (record(params) && typeof params.command === "string") {
-    const argv = Array.isArray(params.argv) ? params.argv : [];
-    if (isSlowCommand(method, params.command, argv)) return "slow-io";
-  }
-  return method === "mutate" ? "mutate-fast" : "query-fast";
-}
-
-export function shouldSplitLaneBatch(items: unknown[]): boolean {
-  return items.some((item) => classifyLane(item) === "slow-io");
 }

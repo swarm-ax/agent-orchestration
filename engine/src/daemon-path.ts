@@ -1,12 +1,18 @@
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
+  closeSync,
   constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readFileSync,
   realpathSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -95,4 +101,20 @@ export function socketPath(create = true): string {
   if ((stat.mode & 0o777) !== 0o700)
     throw new Error(`Unsafe daemon directory ${dir}; action: chmod 700 ${dir}`);
   return path;
+}
+
+// Observe creation permissions without changing the process-wide mask.
+export function creationMode(path: string): number {
+  if (process.platform === "linux") {
+    const mask = readFileSync("/proc/self/status", "utf8").split("Umask:")[1]?.split("\n")[0];
+    if (mask !== undefined) return 0o777 & ~Number.parseInt(mask.trim(), 8);
+  }
+  const probe = path + "." + randomUUID();
+  const fd = openSync(probe, "wx", 0o777);
+  try {
+    unlinkSync(probe);
+    return fstatSync(fd).mode & 0o777;
+  } finally {
+    closeSync(fd);
+  }
 }

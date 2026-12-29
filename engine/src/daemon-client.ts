@@ -1,13 +1,4 @@
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  openSync,
-  unlinkSync,
-  writeSync,
-  readFileSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import process from "node:process";
 
@@ -21,26 +12,11 @@ import {
   FrameOverflow,
 } from "./daemon-frames.ts";
 import { checkoutIdentity, directoryId, runtimePath, type Identity } from "./daemon-identity.ts";
-import { interpreter, interpreterId, socketPath } from "./daemon-path.ts";
+import { isSlowIoRaw, resolveSlowIoDeadline } from "./daemon-lane-classify.ts";
+import { creationMode, interpreter, interpreterId, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
 
 export { checkoutIdentity, directoryId, runtimePath, socketPath };
-
-// Observe creation permissions without changing the process-wide mask.
-function creationMode(path: string): number {
-  if (process.platform === "linux") {
-    const mask = readFileSync("/proc/self/status", "utf8").split("Umask:")[1]?.split("\n")[0];
-    if (mask !== undefined) return 0o777 & ~Number.parseInt(mask.trim(), 8);
-  }
-  const probe = path + "." + randomUUID();
-  const fd = openSync(probe, "wx", 0o777);
-  try {
-    unlinkSync(probe);
-    return fstatSync(fd).mode & 0o777;
-  } finally {
-    closeSync(fd);
-  }
-}
 
 function countFallback(path: string): void {
   const fd = openSync(path + ".fallbacks", constants.O_CREAT | constants.O_WRONLY, 0o600);
@@ -112,7 +88,9 @@ export function singleLine(raw: string): string {
 
 export const deadlineMs = 5000;
 
-function checkHandshake(line: string, identity: Identity): boolean {
+type Handshake = { ts: boolean; lane2TimeoutMs: number | undefined };
+
+function checkHandshake(line: string, identity: Identity): Handshake {
   const handshake: unknown = JSON.parse(line);
   if (
     !record(handshake) ||
@@ -125,7 +103,11 @@ function checkHandshake(line: string, identity: Identity): boolean {
     handshake.result.engine_root !== identity.engine_root
   )
     throw new Error("Handshake failed");
-  return handshake.result.ts_backend === true;
+  const rawTimeout = handshake.result.lane2_timeout_ms;
+  return {
+    ts: handshake.result.ts_backend === true,
+    lane2TimeoutMs: typeof rawTimeout === "number" ? rawTimeout : undefined,
+  };
 }
 
 function mutationFailure(raw: string): string | undefined {
@@ -148,14 +130,15 @@ function receive(
   raw: string,
   greeting: string,
   identity: Identity,
-  timeout: number,
+  timeout: number | undefined,
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     // Wait for the backend identity before sending writes. A failed hello is
     // still safe to recover locally, even when the daemon never replies.
     const failure = mutationFailure(raw);
+    const slow = timeout === undefined && isSlowIoRaw(raw);
     let uncertain: string | undefined;
-    const timer = setTimeout(() => finish(undefined), timeout);
+    let timer = setTimeout(() => finish(undefined), timeout ?? deadlineMs);
     function finish(reply: string | undefined): void {
       clearTimeout(timer);
       resolve(reply ?? uncertain);
@@ -176,9 +159,18 @@ function receive(
             finish(validReply(raw, line) ? (line === "" ? "" : line + "\n") : undefined);
             return;
           }
-          const ts = checkHandshake(line, identity);
+          const handshake = checkHandshake(line, identity);
+          if (slow) {
+            clearTimeout(timer);
+            const replyTimeout = resolveSlowIoDeadline(
+              handshake.lane2TimeoutMs,
+              process.env.AO_LANE2_TIMEOUT_MS,
+              deadlineMs,
+            );
+            timer = setTimeout(() => finish(undefined), replyTimeout);
+          }
           if (failure !== undefined) {
-            if (ts) uncertain = failure;
+            if (handshake.ts) uncertain = failure;
             client.write(singleLine(raw) + "\n");
           }
           greeted = true;
@@ -203,7 +195,7 @@ export async function remote(
   raw: string,
   identity: Identity,
   connect?: (path: string) => Socket,
-  timeout = deadlineMs,
+  timeout?: number,
 ): Promise<string | undefined> {
   let socket: Socket | undefined;
   let path: string | undefined;
