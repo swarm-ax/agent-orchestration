@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { abortGuard, evaluateGuard, guardPath, loadGuard, sealGuard } from "./guard.ts";
-import { project, writePrivate } from "./projector.ts";
+import { abortGuard, evaluateGuard, guardPath, loadGuard } from "./guard.ts";
+import { project } from "./projector.ts";
 import { render } from "./render.ts";
 
 type Options = Map<string, string[]>;
@@ -52,20 +51,15 @@ function renderCommand(opts: Options, root: string, key: string): number {
     stateRoot: root,
     key,
   };
-  const full = render({ ...base, inlineTokenLimit: Number.MAX_SAFE_INTEGER });
   const epoch = opts.has("--epoch") ? required(opts, "--epoch") : undefined;
   const tokenLimit = positive(opts, "--inline-token-limit");
   const charLimit = positive(opts, "--inline-char-limit");
   const result = render({
     ...base,
+    ...(epoch === undefined ? {} : { epoch }),
     ...(tokenLimit === undefined ? {} : { inlineTokenLimit: tokenLimit }),
     ...(charLimit === undefined ? {} : { inlineCharLimit: charLimit }),
   });
-  if (epoch !== undefined && epoch !== "") {
-    const path = join(root, "owner-stream", `${key}.handoff.md`);
-    if (!result.truncated) writePrivate(path, full.text);
-    sealGuard(root, key, epoch, path, nowMs);
-  }
   for (const warning of projection.warnings) console.error(warning);
   process.stdout.write(result.text);
   return 0;
@@ -82,10 +76,15 @@ export function main(argv: string[] = process.argv.slice(2)): number {
   try {
     opts = parse(args);
     root = required(opts, "--state-root");
-    key = required(opts, "--scope");
+    const keyFlag = opts.has("--conversation") ? "--conversation" : "--scope";
+    key = required(opts, keyFlag);
+    if (opts.has("--scope") && required(opts, "--scope") !== key)
+      throw new Error("Conflicting --conversation and --scope options.");
     guardPath(root, key);
   } catch (error) {
-    console.error(`${String(error)}\naction: supply valid --scope and --state-root options.`);
+    console.error(
+      `${String(error)}\naction: supply valid --conversation and --state-root options.`,
+    );
     return 2;
   }
   try {

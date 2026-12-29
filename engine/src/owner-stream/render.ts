@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { guardPath, sealGuard, withScopeLock } from "./guard.ts";
 import { writePrivate } from "./projector.ts";
 import type { OwnerEntry, Quality } from "./projector.ts";
 
@@ -12,6 +13,7 @@ export type RenderOptions = {
   nowMs: number;
   stateRoot: string;
   key: string;
+  epoch?: string;
   inlineTokenLimit?: number;
   inlineCharLimit?: number;
 };
@@ -85,13 +87,17 @@ function renderInline(
   const limit = options.inlineTokenLimit ?? 4000;
   const fits = (text: string) =>
     tokens(text) <= limit && text.length <= (options.inlineCharLimit ?? Infinity);
-  if (fits(full)) return { text: full, truncated: false };
-  if (!pythonRegex("^[a-zA-Z0-9_-]+$").test(options.key))
-    throw new Error(
-      "Invalid owner-stream key.\naction: Use only letters, digits, underscores and hyphens.",
-    );
-  const path = join(options.stateRoot, "owner-stream", `${options.key}.handoff.md`);
-  writePrivate(path, full);
+  const { stateRoot, key, epoch, nowMs } = options;
+  guardPath(stateRoot, key);
+  const inline = fits(full);
+  const path = join(
+    stateRoot,
+    "owner-stream",
+    `${key}.${epoch === undefined ? "preview" : "handoff"}.md`,
+  );
+  if (epoch !== undefined) sealGuard(stateRoot, key, epoch, path, nowMs, full);
+  if (inline) return { text: full, truncated: false };
+  if (epoch === undefined) withScopeLock(stateRoot, key, () => writePrivate(path, full));
   const header = `${status}\n${warnings.filter((line) => line.startsWith("action:")).join("\n")}\nTRUNCATED_INLINE\nadvisory: Full owner-stream package saved to ${path}.\naction: Read ${path} and update standing_files.\n`;
   const questionLines: string[] = [];
   let inQuestions = false;
@@ -100,11 +106,10 @@ function renderInline(
     else if (pythonRegex("^#{1,6}\\s+").test(line)) inQuestions = false;
     if (inQuestions || pythonRegex("[?¿]").test(line)) questionLines.push(line);
   }
-  const questions = questionLines.join("\n");
-  if (!fits([header, entries.at(-1) ?? "", questions].join("\n")))
-    throw new Error(
-      `Inline limit cannot fit the latest message and open questions.\naction: Increase the inline limit or read ${path}.`,
-    );
+  const questionBlock = questionLines.join("\n");
+  const questions = fits([header, entries.at(-1) ?? "", questionBlock].join("\n"))
+    ? questionBlock
+    : "";
   const selected: string[] = [];
   for (const entry of entries.toReversed()) {
     if (!fits([header, ...selected, entry, questions].join("\n"))) break;
