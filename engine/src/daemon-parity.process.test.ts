@@ -162,7 +162,8 @@ await test("fast and slow deferred mutations report missing Python before caller
       id,
       error: {
         code: -32000,
-        message: "Python unavailable for deferred RPC; action: install python3",
+        message:
+          "Python unavailable for deferred RPC; action: install python3 and restart the daemon",
       },
     })),
   );

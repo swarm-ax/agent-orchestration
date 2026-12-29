@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { PYTHON_UNAVAILABLE } from "../daemon-path.ts";
 import { bridge } from "../dispatcher.ts";
 import { permitsRequest } from "../rpc-backend.ts";
 import type { Send } from "./tools.ts";
@@ -19,6 +20,7 @@ function runChild(
   deadline: number,
   env: NodeJS.ProcessEnv,
   ts: boolean,
+  python = "python3",
 ): (request: unknown) => Promise<{ code: number | null; output: string }> {
   return (request) =>
     new Promise((resolve, reject) => {
@@ -27,7 +29,7 @@ function runChild(
         return;
       }
       const child = spawn(
-        ts ? process.execPath : "python3",
+        ts ? process.execPath : python,
         ts ? [worker, "--rpc-worker"] : ["-I", bridge],
         { stdio: ["pipe", "pipe", "ignore"], env },
       );
@@ -67,21 +69,33 @@ function runChild(
     });
 }
 
-function pythonSend(deadline: number, env: NodeJS.ProcessEnv): Send {
+function pythonSend(
+  deadline: number,
+  env: NodeJS.ProcessEnv,
+  python: () => string | undefined,
+): Send {
   return async (request) => {
-    const { output } = await runChild(deadline, env, false)(request);
+    const path = python();
+    if (path === undefined)
+      return { jsonrpc: "2.0", id: 1, error: { code: -32000, message: PYTHON_UNAVAILABLE } };
+    const { output } = await runChild(deadline, env, false, path)(request);
     remaining(deadline);
     return JSON.parse(output) as unknown;
   };
 }
 
-export function transportSend(timeoutMs: number, env: NodeJS.ProcessEnv = process.env): Send {
+/** A daemon passes the `python` it recorded at startup; other callers look it up on their PATH. */
+export function transportSend(
+  timeoutMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+  python: () => string | undefined = () => "python3",
+): Send {
   return async (request) => {
     const deadline = performance.now() + timeoutMs;
     remaining(deadline);
-    if (!permitsRequest(request, env)) return pythonSend(deadline, env)(request);
+    if (!permitsRequest(request, env)) return pythonSend(deadline, env, python)(request);
     const { code, output } = await runChild(deadline, env, true)(request);
-    if (code === 0 && output === deferred) return pythonSend(deadline, env)(request);
+    if (code === 0 && output === deferred) return pythonSend(deadline, env, python)(request);
     if (code !== 0 || !output.endsWith("\n")) throw new Error("Invalid RPC worker reply");
     remaining(deadline);
     return JSON.parse(output) as unknown;

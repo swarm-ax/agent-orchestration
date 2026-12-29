@@ -28,7 +28,7 @@ import {
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { interpreter, interpreterId } from "./daemon-path.ts";
+import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
 
@@ -197,6 +197,8 @@ function closing(server: Server): Promise<void> {
   });
 }
 
+// Any call to a default daemon (`pins`) may need Python, so hello refuses another interpreter. The
+// caller then runs locally, whether or not a Python worker exists yet.
 async function serve(
   socket: Socket,
   pythonState: PythonState,
@@ -381,16 +383,26 @@ type ListenArgs = {
 };
 async function listen(args: ListenArgs): Promise<number> {
   const { config, backend, pythonState } = args;
+  // Every later launch and every caller check uses this one lookup. Without it, only a daemon
+  // that already runs on Python may still leave the name to PATH.
+  const recorded = interpreter();
+  pythonState.python = interpreterId(recorded);
+  const canUsePython = () =>
+    recorded === undefined
+      ? backend === "python" || config.durable
+      : interpreterAt(recorded.path)?.id === recorded.id;
   const options = {
     maxWorkers: args.lane2MaxWorkers,
     timeoutMs: args.lane2TimeoutMs,
     durable: config.durable,
     backend,
+    python: recorded?.path,
+    canUsePython,
     onSpawnPython: () => {
+      if (!canUsePython()) throw new Error("python3 changed");
       if (pythonState.scriptsId !== undefined) return;
       watchSources(sources.signal, stop, [scriptsRoot, engineRoot + "/bridge.py"], false);
       pythonState.scriptsId = directoryId(scriptsRoot);
-      pythonState.python ??= interpreter()?.id;
     },
   };
   const lanePool = new LanePool(options);
@@ -431,16 +443,15 @@ async function listen(args: ListenArgs): Promise<number> {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   try {
-    const dispatcher = await workerProcess(stop, config, backend);
+    const dispatcher = await workerProcess(stop, config, backend, recorded?.path);
     try {
       const pyBacked = dispatcher.child !== undefined;
-      // Any call to a default daemon may need Python, so hello refuses another interpreter. The
-      // caller then runs locally, whether or not a Python worker exists yet.
-      pythonState.python = args.pins ? interpreterId() : dispatcher.python;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
       watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
-      await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, args);
+      const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
+      const run = { ...args, python };
+      await runServer(server, dispatcher, lanePool, fast, clients, stop, sources.signal, run);
     } finally {
       dispatcher.close();
       await Promise.all([
@@ -469,9 +480,9 @@ async function runServer(
   clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
-  args: ListenArgs,
+  args: ListenArgs & { python: () => string | undefined },
 ) {
-  const { path, idle, runtime, port, pythonState } = args;
+  const { path, idle, runtime, port, pythonState, python: launch } = args;
   let pending = 0;
   let accepted = 0;
   const timer = setTimeout(() => {
@@ -497,7 +508,7 @@ async function runServer(
         python: !slow || python,
         key: `${slow ? "slow-io" : "fast"}|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
         guard: () =>
-          caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreterId())
+          caller?.py !== undefined && caller.py !== pythonState.python
             ? rpcErrorReply(batch, line, -32001, "VERSION_SKEW")
             : undefined,
       });
@@ -542,7 +553,7 @@ async function runServer(
     if (port !== undefined) {
       const { startHttp } = await import("./daemon-http.ts");
       if (!signal.aborted)
-        await startHttp(port, path, runtime, signal, currentEngine, respond, args.events);
+        await startHttp(port, path, runtime, signal, currentEngine, respond, args.events, launch);
     }
     console.log("listening", path);
     if (signal.aborted) stop();

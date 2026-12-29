@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -20,6 +21,7 @@ import fc from "fast-check";
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
 import {
   remote as localRemote,
+  runtimePath,
   socketPath,
   engineId,
   scriptsId,
@@ -327,14 +329,68 @@ await test("a caller with another python3 never gets VERSION_SKEW from a default
   }
 });
 
-await test("a default daemon without python3 serves callers without one and refuses the others", async (t) => {
+/** Daemon mode on, and `policy` pinned to Python: an unkeyed MCP mutation, which skips the lanes. */
+const pinned =
+  "preferences:\n  daemon:\n    mode: on\n  runtime:\n    slice_overrides:\n      policy: python\n";
+
+/** The daemon's HTTP route, which has no caller identity to compare. */
+async function post(headers: Record<string, string>, body: string) {
+  const { http_url, token } = JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as {
+    http_url: string;
+    token: string;
+  };
+  const fixed = { "Content-Type": "application/json", Authorization: "Bearer " + token };
+  const reply = await fetch(http_url, { method: "POST", headers: { ...fixed, ...headers }, body });
+  return reply.text();
+}
+
+function mcpCall(op: string) {
+  const version = "2026-07-28";
+  const _meta = { "io.modelcontextprotocol/protocolVersion": version };
+  const params = { name: "orch_query", arguments: { op }, _meta };
+  const headers = {
+    "Mcp-Method": "tools/call",
+    "Mcp-Name": "orch_query",
+    "MCP-Protocol-Version": version,
+  };
+  return post(headers, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params }));
+}
+
+/** A bridge that answers with its process ID and the python3 path that started it. */
+const whoami = `import json, os, sys
+serve = "--serve" in sys.argv
+for line in sys.stdin:
+    req = json.loads(line.rstrip().split("\\t")[-1])
+    out = "%d %s" % (os.getpid(), sys.executable)
+    print(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=dict(status=0, stdout=out, stderr=""))), flush=True)
+    if not serve: break
+`;
+
+function realPython(): string {
+  const find = "import os, sys; print(os.path.realpath(sys.executable))";
+  return spawnSync("python3", ["-I", "-c", find], { encoding: "utf8" }).stdout.trim();
+}
+
+async function waitForExit(pid: number) {
+  for (let tries = 0; tries < 200; tries++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail("process " + pid + " is still alive");
+}
+
+async function withoutPython(t: test.TestContext) {
   const { dir, start, cli } = isolate(t);
-  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  writeFileSync(dir + "/assets.yaml", pinned);
   mkdirSync(dir + "/empty");
   const own = process.env;
   const none = { ...own, PATH: dir + "/empty" };
   process.env = none;
-  const child = start();
+  const child = start("60", "0");
   await once(child.stdout, "data");
   process.env = own;
   const counter = socketPath() + ".fallbacks";
@@ -343,14 +399,19 @@ await test("a default daemon without python3 serves callers without one and refu
     const done = spawnSync(process.execPath, [cli, "--rpc"], { env, input, encoding: "utf8" });
     return { status: done.status, stdout: done.stdout };
   };
+  const params = { command: "usage", argv: ["--help"] };
+  const deferred = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params });
+  return { dir, child, own, none, fallbacks, run, deferred };
+}
+
+await test("a default daemon without python3 serves callers without one and refuses the others", async (t) => {
+  const { dir, child, own, none, fallbacks, run, deferred } = await withoutPython(t);
   const local = run(query(1), { ...none, AO_NO_DAEMON: "1" });
   assert.equal(local.status, 0);
   assert.deepEqual(run(query(1), none), local);
   const health = run(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }), none);
   assert.ok(health.stdout.includes('"pid":' + String(child.pid)), health.stdout);
   // A call that defers gets the same answer as from AO_DAEMON_BACKEND=ts.
-  const usage = { command: "usage", argv: ["--help"] };
-  const deferred = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: usage });
   assert.ok(run(deferred, none).stdout.includes("Python unavailable for deferred RPC"));
   assert.equal(fallbacks(), 0);
   assert.deepEqual(run(query(1), own), run(query(1), { ...own, AO_NO_DAEMON: "1" }));
@@ -362,6 +423,138 @@ await test("a default daemon without python3 serves callers without one and refu
     assert.equal(fallbacks(), index + 2, String(PATH));
   }
 });
+
+await test("a PATH entry that cannot be checked never counts as having no python3", async (t) => {
+  const { dir, own, fallbacks, run, deferred } = await withoutPython(t);
+  for (const name of ["locked", "nonexec", "dirpy/python3", "looppy"])
+    mkdirSync(dir + "/" + name, { recursive: true });
+  for (const name of ["locked", "nonexec"])
+    writeFileSync(dir + "/" + name + "/python3", "#!/bin/sh\n", { mode: 0o644 });
+  writeFileSync(dir + "/afile", "");
+  symlinkSync("loopdir", dir + "/loopdir");
+  symlinkSync("python3", dir + "/looppy/python3");
+  chmodSync(dir + "/locked", 0);
+  // The last caller has a python3 behind the entry it cannot read, as execvp finds it.
+  const broken = ["locked", "nonexec", "afile", "loopdir", "looppy", "dirpy"];
+  const paths = [...broken.map((name) => dir + "/" + name), dir + "/locked:" + (own.PATH ?? "")];
+  try {
+    for (const [index, PATH] of paths.entries()) {
+      const env = { ...own, PATH };
+      const local = run(deferred, { ...env, AO_NO_DAEMON: "1" });
+      assert.equal(local.status, index < broken.length ? 1 : 0, PATH);
+      assert.deepEqual(run(deferred, env), local, PATH);
+      assert.equal(fallbacks(), index + 1, PATH);
+    }
+  } finally {
+    chmodSync(dir + "/locked", 0o700);
+  }
+});
+
+await test("a default daemon that started without python3 never starts one installed later", async (t) => {
+  const { dir, own, none, fallbacks, run, deferred } = await withoutPython(t);
+  const unavailable = run(deferred, none);
+  const refused = "Python unavailable for deferred RPC";
+  assert.ok(unavailable.stdout.includes(refused));
+  symlinkSync(realPython(), dir + "/empty/python3");
+  mkdirSync(dir + "/still-empty");
+  const caller = { ...own, PATH: dir + "/still-empty" };
+  assert.deepEqual(run(deferred, caller), unavailable);
+  const slow = deferred.replace("usage", "worktrees");
+  assert.ok(run(slow, caller).stdout.includes(refused));
+  assert.equal(fallbacks(), 0);
+  // board is a query and goes through the lanes; policy is an unkeyed mutation and does not.
+  for (const op of ["board", "policy"]) {
+    const reply = await mcpCall(op);
+    assert.ok(reply.includes(refused), op + reply);
+  }
+  // The caller that now finds it runs it locally.
+  assert.deepEqual(run(deferred, none), run(deferred, { ...none, AO_NO_DAEMON: "1" }));
+  assert.equal(fallbacks(), 1);
+});
+
+for (const backend of ["ts", "python"]) {
+  await test("a new Python worker is the python3 recorded at startup: " + backend, async (t) => {
+    const { dir, start } = isolate(t);
+    writeFileSync(dir + "/assets.yaml", pinned);
+    writeFileSync(dir + "/engine/bridge.py", whoami);
+    mkdirSync(dir + "/first");
+    const own = process.env;
+    process.env = { ...own, PATH: dir + "/first:" + (own.PATH ?? "") };
+    if (backend === "python") process.env.AO_DAEMON_BACKEND = backend;
+    const child = start("60", "0");
+    await once(child.stdout, "data");
+    process.env = own;
+    const { remote } = await client(dir);
+    const ask = async (command: string) => {
+      const params = { command, argv: ["--help"] };
+      const raw = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params });
+      const reply = JSON.parse((await remote(raw)) ?? "{}") as { result?: { stdout: string } };
+      const [pid, path] = (reply.result?.stdout ?? "").split(" ");
+      return { pid: Number(pid), path };
+    };
+    // The fast lane has its own worker only on TypeScript; the Python primary is never restarted.
+    const lanes = backend === "ts" ? ["usage", "worktrees"] : ["worktrees"];
+    const before = new Map<string, Awaited<ReturnType<typeof ask>>>();
+    for (const lane of lanes) before.set(lane, await ask(lane));
+    symlinkSync(realPython(), dir + "/first/python3");
+    for (const [lane, old] of before) {
+      assert.ok(old.pid > 0, lane);
+      process.kill(old.pid, "SIGKILL");
+      await waitForExit(old.pid);
+      const next = await ask(lane);
+      assert.ok(next.pid > 0 && next.pid !== old.pid, lane);
+      assert.equal(next.path, old.path, lane);
+    }
+    const policy = await mcpCall("policy");
+    assert.ok(policy.includes(String(before.get("worktrees")?.path)), policy);
+    assert.ok(!policy.includes(dir + "/first"), policy);
+  });
+
+  await test("a python3 replaced after startup never runs in the daemon: " + backend, async (t) => {
+    const { dir, start, cli } = isolate(t);
+    writeFileSync(dir + "/assets.yaml", pinned);
+    mkdirSync(dir + "/venv");
+    symlinkSync(realPython(), dir + "/venv/python3");
+    process.env.PATH = dir + "/venv:" + (process.env.PATH ?? "");
+    if (backend === "python") process.env.AO_DAEMON_BACKEND = backend;
+    const child = start("60", "0");
+    await once(child.stdout, "data");
+    delete process.env.AO_DAEMON_BACKEND;
+    const params = { command: "worktrees", argv: ["--help"] };
+    const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params });
+    const run = () =>
+      spawnSync(process.execPath, [cli, "--rpc"], { input, encoding: "utf8" }).stdout;
+    const counter = socketPath() + ".fallbacks";
+    assert.ok(run().includes("usage: "));
+    assert.equal(existsSync(counter), false);
+    // The replacement logs its parent: only this caller's own process may start it.
+    const local = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { status: 0, stdout: "REPLACED", stderr: "" },
+    });
+    writeFileSync(
+      dir + "/next",
+      `#!/bin/sh\necho $PPID >> '${dir}/parents'\ncat >/dev/null\nprintf '%s\\n' '${local}'\n`,
+      { mode: 0o700 },
+    );
+    renameSync(dir + "/next", dir + "/venv/python3");
+    assert.ok(run().includes("REPLACED"));
+    assert.equal(lstatSync(counter).size, 1);
+    const refused = "Python unavailable for deferred RPC";
+    const slow = await post({ "X-Orch-Client-Version": engineVersion }, input);
+    assert.ok(slow.includes(refused), slow);
+    const policy = await mcpCall("policy");
+    assert.ok(policy.includes(refused), policy);
+    // A Python daemon still answers this from its primary, which started before the change.
+    const board = await mcpCall("board");
+    assert.equal(board.includes(refused), backend === "ts", board);
+    const parents = readFileSync(dir + "/parents", "utf8")
+      .trim()
+      .split("\n");
+    assert.ok(!parents.includes(String(child.pid)), parents.join());
+  });
+}
 
 await test("relative PATH entries and .. through a symlink run the caller locally", async (t) => {
   const { dir, start, cli } = isolate(t);
