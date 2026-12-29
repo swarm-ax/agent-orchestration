@@ -104,6 +104,7 @@ export function subsetTip(
       pulls: pulls.map((pull) =>
         entries.some(({ number }) => number === pull.number) ? pull : { ...pull, labels: [] },
       ),
+      isolateUrgent: false,
     });
     const names = (items: readonly BatchEntry[]) =>
       items.map(({ number, headSha }) => `${number}:${headSha}`).join();

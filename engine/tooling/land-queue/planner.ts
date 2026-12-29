@@ -8,7 +8,11 @@ import { CandidateDefect, candidateSourceHash } from "./engine-publication.ts";
 import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type * as T from "./types.ts";
 
-function orderUnits(admitted: readonly T.AdmittedPull[], config: T.QueueConfig) {
+function orderUnits(
+  admitted: readonly T.AdmittedPull[],
+  config: T.QueueConfig,
+  isolateUrgent = true,
+) {
   const maxBatch = requireInt("maxBatch", config.maxBatch, 1);
   const urgentMaxBatch = requireInt("urgentMaxBatch", config.urgentMaxBatch, 1);
   const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
@@ -20,7 +24,13 @@ function orderUnits(admitted: readonly T.AdmittedPull[], config: T.QueueConfig) 
     Number.isNaN(pull.queuedAt) ? Infinity : pull.queuedAt;
   const age = (a: T.AdmittedPull, b: T.AdmittedPull) =>
     since(a) - since(b) || a.pull.number - b.pull.number;
-  const units = [...Map.groupBy(admitted, (item) => path(item)[0]).values()].map((members) => ({
+  const hasUrgent = admitted.some((item) => item.urgent);
+  const urgentActive = isolateUrgent && hasUrgent;
+  const eligible = urgentActive
+    ? new Set(admitted.filter((item) => item.urgent).flatMap((item) => path(item)))
+    : new Set(admitted);
+  const active = admitted.filter((item) => eligible.has(item));
+  const units = [...Map.groupBy(active, (item) => path(item)[0]).values()].map((members) => ({
     members: members.toSorted((a, b) => path(a).length - path(b).length || age(a, b)),
     urgent: members.some((item) => item.urgent),
     since: Math.min(...members.map(since)),
@@ -29,15 +39,16 @@ function orderUnits(admitted: readonly T.AdmittedPull[], config: T.QueueConfig) 
   units.sort(
     (a, b) => Number(b.urgent) - Number(a.urgent) || a.since - b.since || a.number - b.number,
   );
-  const limit = units.some((unit) => unit.urgent) ? urgentMaxBatch : maxBatch;
-  return { units, limit };
+  const limit = hasUrgent ? urgentMaxBatch : maxBatch;
+  return { units, limit, eligible, urgentActive };
 }
 
 export function selectBatch(
   admitted: readonly T.AdmittedPull[],
   config: T.QueueConfig = DEFAULT_CONFIG,
+  options: { isolateUrgent?: boolean } = {},
 ): T.AdmittedPull[] {
-  const { units, limit } = orderUnits(admitted, config);
+  const { units, limit } = orderUnits(admitted, config, options.isolateUrgent ?? true);
   const batch: T.AdmittedPull[] = [];
   for (const { members } of units) {
     if (batch.length >= limit) break;
@@ -235,11 +246,31 @@ function classifyConflict(
   return { conflict: { number: item.pull.number, action, reason, files }, failed };
 }
 
+function splitUnbatched(
+  byNumber: ReadonlyMap<number, T.AdmittedPull>,
+  tried: ReadonlySet<number>,
+  skipped: ReadonlySet<number>,
+  eligible: ReadonlySet<T.AdmittedPull>,
+  urgentActive: boolean,
+) {
+  const isEligible = (n: number) => {
+    const item = byNumber.get(n);
+    return !urgentActive || (item !== undefined && eligible.has(item));
+  };
+  const keys = [...byNumber.keys()];
+  const deferredByUrgent = urgentActive
+    ? keys.filter((n) => !skipped.has(n) && !isEligible(n))
+    : [];
+  const overCap = keys.filter((n) => !tried.has(n) && !skipped.has(n) && isEligible(n));
+  return { deferredByUrgent, overCap };
+}
+
 export function planBatch(
   input: Record<"repo" | "baseSha", string> & {
     pulls: readonly T.PullSnapshot[];
     config?: T.QueueConfig;
     sealEnabled?: boolean;
+    isolateUrgent?: boolean;
   },
 ): T.PlannedBatch {
   const { repo, baseSha, pulls, config = DEFAULT_CONFIG, sealEnabled = false } = input;
@@ -265,7 +296,11 @@ export function planBatch(
   };
   const skipped = new Set<number>();
   const tried = new Set<number>();
-  const { units, limit } = orderUnits(admitted, config);
+  const { units, limit, eligible, urgentActive } = orderUnits(
+    admitted,
+    config,
+    input.isolateUrgent,
+  );
   for (const { members } of units) {
     if (entries.length >= limit) break;
     const active = members.filter((item) => !skipped.has(item.pull.number));
@@ -296,7 +331,13 @@ export function planBatch(
       }
     }
   }
-  const overCap = [...byNumber.keys()].filter((n) => !tried.has(n) && !skipped.has(n));
+  const { deferredByUrgent, overCap } = splitUnbatched(
+    byNumber,
+    tried,
+    skipped,
+    eligible,
+    urgentActive,
+  );
   const stillWaiting = waiting.filter((item) => !skipped.has(item.number));
   const mergeTipSha = tipSha;
   const notes: string[] = [];
@@ -309,6 +350,7 @@ export function planBatch(
     conflicts,
     notes,
     overCap,
+    deferredByUrgent,
     waiting: stillWaiting,
     ejected,
   };
