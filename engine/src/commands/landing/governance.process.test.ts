@@ -593,6 +593,11 @@ for (const name of [...mutations, ...tails.keys()]) {
     if (name.startsWith("L16")) {
       assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
       assert.equal(scans, 1);
+    } else if (name === "L1 empty") {
+      // Nothing to read again: the refusal shows the rebuild, as the first view would approve.
+      assert.equal(scans, 1);
+      const held = result.status === "handled" && result.exitCode === 3 ? result.stdout : "";
+      assert.ok(held.includes("; record a full review of "), JSON.stringify(result));
     } else assert.equal(scans, 2, JSON.stringify(result));
   });
 }

@@ -71,6 +71,7 @@ export type ReducedArchiveSpec<T> = {
   readonly reduce: (fd: number) => T;
   readonly parse: (value: unknown) => T | undefined;
   readonly canPersist?: (value: T) => boolean;
+  readonly memo?: Map<string, ReducedArchiveResult<T>>;
 };
 export type PendingReducedWrite = {
   readonly archivePath: string;
@@ -84,6 +85,32 @@ export type ReducedArchiveResult<T> = {
   readonly hit: boolean;
   readonly pending?: PendingReducedWrite;
 };
+
+// One command's retries read the same archives again. Inside `withArchiveMemo` a summary is kept by
+// cache file, version and archive key, so a changed archive or another cache folder never meets it.
+// Readers share the kept rows: they must not write to them.
+const summaryMemo = new Map<string, LoadedArchive>();
+const governanceMemo = new Map<string, ReducedArchiveResult<GovernanceArchiveSummary>>();
+let memoScopes = 0;
+export function withArchiveMemo<T>(run: () => T): T {
+  memoScopes++;
+  try {
+    return run();
+  } finally {
+    if (--memoScopes === 0) {
+      summaryMemo.clear();
+      governanceMemo.clear();
+    }
+  }
+}
+/** `undefined` outside a scope, and for an archive too fresh for its stamp to be trusted. */
+const memoSlot = (cacheFile: string | undefined, version: string, key: ArchiveKey) =>
+  cacheFile === undefined || memoScopes === 0
+    ? undefined
+    : [cacheFile, version, JSON.stringify(key)].join("\0");
+
+const recall = <T>(memo: Map<string, T> | undefined, slot: string | undefined): T | undefined =>
+  memo === undefined || slot === undefined ? undefined : memo.get(slot);
 
 const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
 const isInt = (v: unknown): v is number =>
@@ -382,6 +409,13 @@ export function loadArchiveSummary(
       enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
         ? cachePathForArchive(archivePath, env)
         : undefined;
+    const slot = memoSlot(cacheFile, version, key);
+    const held = recall(summaryMemo, slot);
+    if (held !== undefined) return { ...held, archivePath, hit: true };
+    const keep = (loaded: LoadedArchive): LoadedArchive => {
+      if (slot !== undefined) summaryMemo.set(slot, loaded);
+      return loaded;
+    };
     if (cacheFile !== undefined) {
       const cached = parseCachedEntry(
         cacheFile,
@@ -391,7 +425,7 @@ export function loadArchiveSummary(
         unranked,
         spec.legacyRefs === true,
       );
-      if (cached !== undefined) return { archivePath, summary: cached, hit: true };
+      if (cached !== undefined) return keep({ archivePath, summary: cached, hit: true });
     }
     const f: FilterSets = { legacy: spec.legacyRefs === true, kept, unranked, all: allNames };
     const summary: ArchiveSummary = { key, version, ...summarizeFd(fd, f) };
@@ -404,12 +438,8 @@ export function loadArchiveSummary(
       !hasNegZero(summary.rows) &&
       !hasNegZero(summary.unranked) &&
       statStamp(before) === statStamp(after);
-    return {
-      archivePath,
-      summary,
-      hit: false,
-      ...(stable ? { pending: { archivePath, summary } } : {}),
-    };
+    if (!stable) return { archivePath, summary, hit: false };
+    return keep({ archivePath, summary, hit: false, pending: { archivePath, summary } });
   } finally {
     fs.closeSync(fd);
   }
@@ -504,31 +534,35 @@ export function loadArchiveReduced<T>(
       enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
         ? reducedCachePath(archivePath, version, env)
         : undefined;
+    const slot = memoSlot(cacheFile, version, key);
+    const held = recall(spec.memo, slot);
+    if (held !== undefined) return { ...held, hit: true };
+    const keep = (result: ReducedArchiveResult<T>): ReducedArchiveResult<T> => {
+      if (slot !== undefined) spec.memo?.set(slot, result);
+      return result;
+    };
     if (cacheFile !== undefined) {
       const raw = readCacheJson(cacheFile);
       const cached =
         raw !== undefined && raw.version === version && keyMatches(raw.key, key)
           ? spec.parse(raw.data)
           : undefined;
-      if (cached !== undefined) return { value: cached, hit: true };
+      if (cached !== undefined) return keep({ value: cached, hit: true });
     }
     const value = spec.reduce(fd);
     options.afterRead?.();
     const after = fs.fstatSync(fd, { bigint: true });
+    // A cache file is named only while the cache is enabled.
     const stable =
-      enabled &&
       cacheFile !== undefined &&
       !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) &&
       (spec.canPersist === undefined || spec.canPersist(value)) &&
       statStamp(before) === statStamp(after);
     if (!stable) return { value, hit: false };
     const payload = JSON.stringify({ key, version, data: value }) + "\n";
-    if (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) return { value, hit: false };
-    return {
-      value,
-      hit: false,
-      pending: { archivePath, version, payload, mtimeNs: key.mtimeNs, ctimeNs: key.ctimeNs },
-    };
+    if (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) return keep({ value, hit: false });
+    const pending = { archivePath, version, payload, mtimeNs: key.mtimeNs, ctimeNs: key.ctimeNs };
+    return keep({ value, hit: false, pending });
   } finally {
     fs.closeSync(fd);
   }
@@ -635,6 +669,7 @@ function parseGovLine(block: Buffer, from: number, to: number): [Row, number] | 
 const GOV_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
   id: "governance-summary",
   version: 2,
+  memo: governanceMemo,
   canPersist: (s) => !hasNegZero(s.entries),
   reduce(fd) {
     const entries: GovernanceArchiveEntry[] = [];

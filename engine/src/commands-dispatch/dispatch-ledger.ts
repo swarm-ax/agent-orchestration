@@ -10,12 +10,13 @@ import {
   loadGovernanceArchives,
   persistGovernanceSummaries,
   watchPlainGit,
+  withArchiveMemo,
   type GovernanceArchiveBatch,
   type ReadJournal,
   type TailInvalidates,
 } from "../commands/review/entry-e1.ts";
 
-export { createReadJournal, type ReadJournal, type TailInvalidates };
+export { createReadJournal, withArchiveMemo, type ReadJournal, type TailInvalidates };
 import { parseJson } from "../commands/selection/io.ts";
 import { RETAINED, retention, type Row } from "../host/ledger.ts";
 import { pyStrip } from "./pycompat.ts";

@@ -8,6 +8,7 @@ export {
   loadGovernanceArchive,
   loadGovernanceArchives,
   persistGovernanceSummaries,
+  withArchiveMemo,
   type GovernanceArchiveBatch,
   type GovernanceArchiveEntry,
   type GovernanceArchiveSummary,
