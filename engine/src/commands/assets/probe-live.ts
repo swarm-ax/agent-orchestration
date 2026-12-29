@@ -11,22 +11,22 @@ import * as defaults from "./probe-live-defaults.ts";
 import * as pe from "./provider-edit.ts";
 import * as tx from "./transaction.ts";
 
-type Rows = readonly h.QuotaSampleRow[];
-export type QuotaSampleSink = (l: string, s: Rows, iso: string, min: number) => void;
+export type { QuotaSampleSink } from "./probe-sample-sink.ts";
 export type LiveProbeOptions = h.StatusCommandOptions &
   Partial<h.EnvProbes> & {
     readonly cwd?: string;
     readonly bridgedAvailability?: h.BridgeAvailability;
     readonly samplers?: h.ProbeSamplers;
-    readonly onQuotaSamples?: QuotaSampleSink;
+    readonly onQuotaSamples?: defaults.QuotaSampleSink;
   };
 type Pre = ReturnType<typeof loadPreflight>;
-type QuotaHistory =
-  | { kind: "none" }
-  | { kind: "skip"; note: string }
-  | { kind: "append"; ledger: string; samples: Rows; min: number };
+
 type Refresh = ReturnType<typeof prepareRefresh>;
-type Ctx = Pre & { history: QuotaHistory; acts: readonly h.SampleAct[]; refresh: Refresh };
+type Ctx = Pre &
+  ReturnType<typeof defaults.collectProbeResults> & {
+    history: ReturnType<typeof defaults.planQuotaHistory>;
+    refresh: Refresh;
+  };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const listP = (a: YamlMap) =>
@@ -102,15 +102,6 @@ function mergeActs(nextIn: string[], st: Ctx, emits: h.ProbeEmit[]) {
   return { next, tally, worst };
 }
 
-function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
-  if (st.history.kind === "append") {
-    const layout = preference(a, "ledger.layout");
-    if (layout !== undefined && layout !== "single") res.deferNow("quota ledger layout");
-    if (!defaults.supportsRotation(preference(a, "ledger.rotate_bytes"), base ?? ""))
-      res.deferNow("quota ledger rotation");
-  }
-}
-
 function prepareRefresh(
   base: string | undefined,
   a: YamlMap,
@@ -150,8 +141,18 @@ function applyLockedPlan(base: string | undefined, st: Ctx) {
   const sampled = st.acts.flatMap((act) => (act.ok ? [act.pid] : []));
   const unchanged = h.probeSaveRows(st, doc, sampled);
   const { a, providerIds } = doc;
+  if (
+    st.p.provider !== undefined &&
+    defaults.resolvePoolId(a, st.p.provider) !== defaults.resolvePoolId(st.a, st.p.provider)
+  )
+    res.deferNow("probe selection changed");
+  // Thresholds, TTL, durability and interval belong to the admitted invocation.
+  if (st.history.kind === "append" && st.rows.length > 0) {
+    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "defer");
+    if (defaults.rotateAt(a) !== st.history.binding.rotation) res.deferNow("quota history changed");
+  }
   if (st.p.capabilities)
-    defaults.checkProbeLayout(ledgerPath(st), preference(a, "ledger.layout"), "refuse");
+    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "refuse");
   const visible = discovery.visible(a, listP(a), { ...st, providerIds });
   const prior = sampled.length === 0 ? undefined : st.refresh;
   const fast = checkDefer(a, visible, st, doc.existed, prior?.fast);
@@ -172,7 +173,6 @@ function applyPlan(
   refreshed: Refresh,
   initial = refreshed,
 ) {
-  checkSamplePreferences(a, base, st);
   const { next, fast } = refreshed;
   const emits = [...initial.approvals, ...refreshed.expired].map(compactEmit);
   const m = mergeActs(next, st, emits);
@@ -197,46 +197,6 @@ function applyPlan(
   };
 }
 
-function sampleMinutes(a: YamlMap): number {
-  const m = preference(a, "ledger.quota_sample_min_minutes");
-  return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
-}
-
-const ledgerPath = (st: Pre) => st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl");
-
-function planQuotaHistory(st: Pre, samples: Rows): QuotaHistory {
-  if (samples.length === 0 || (!st.existed && !st.p.init)) return { kind: "none" };
-  const note = defaults.fixedClockWriteNote(st.p, st.env);
-  if (note !== undefined) return { kind: "skip", note };
-  return {
-    kind: "append",
-    ledger: ledgerPath(st),
-    min: sampleMinutes(st.a),
-    samples,
-  };
-}
-
-function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): boolean {
-  if (st.history.kind !== "append") return true;
-  const { ledger, samples, min } = st.history;
-  try {
-    if (sink) sink(ledger, samples, st.nowIso, min);
-    else defaults.appendQuotaSamples(ledger, samples, st.nowIso, min, st.env);
-  } catch (error) {
-    if (res.deferralReason(error) !== undefined) return false;
-    // Preserve a decided command result without exposing the private Finished class.
-    const outcome = res.guarded(() => {
-      throw error;
-    }, "quota history failure");
-    if (outcome.status === "handled") throw error;
-    emits.push({
-      text: "advisory: quota history could not be saved; restore ledger access and rerun probe",
-      compact: true,
-    });
-  }
-  return true;
-}
-
 const claudeDirOf = (r: Pre) => (configured: unknown) => {
   const own = typeof configured === "string" && configured !== "" ? configured : undefined;
   const fallback = h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude";
@@ -255,7 +215,7 @@ function commitLive(
     full: st.p.full,
     given: st.given,
     unsaved,
-    note: st.history.kind === "skip" ? st.history.note : undefined,
+    note: st.rows.length && st.history.kind === "skip" ? st.history.note : undefined,
   };
   const finalEvidence = () => evidence?.(true) ?? [];
   if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
@@ -272,8 +232,10 @@ function commitLive(
   let out = dry;
   try {
     tx.editAssetsTransaction(
-      st.raw,
+      st.real,
       ({ bytes, exists }) => {
+        if (tx.resolveAssetsTarget(st.raw, st.ops) !== st.real)
+          res.deferNow("assets target changed");
         const base = exists ? dec(bytes) : undefined;
         out = base === st.snapshot ? dry : applyLockedPlan(base, st);
         return out.bytes;
@@ -293,7 +255,7 @@ function commitLive(
     throw err;
   }
   const emits = [...out.emits];
-  if (!flushSamples(st, emits, o?.onQuotaSamples))
+  if (!defaults.flushSamples(st, emits))
     return res.handled(1, [
       `action: assets saved but quota history changed; rerun ${rerun.map(h.shellQuote).join(" ")}`,
     ]);
@@ -302,13 +264,13 @@ function commitLive(
 
 function readProbeAssets(
   raw: string,
+  real: string,
   ops: tx.AssetsFileOps,
   init: boolean,
   requireExisting: boolean,
 ): string | undefined {
   try {
     if (requireExisting) return dec(defaults.readCapabilityAssets(raw));
-    const real = tx.resolveAssetsTarget(raw, ops);
     const snap = ops.readFile(real);
     if (init || snap !== undefined) h.checkProbeAccess(real);
     return snap === undefined ? undefined : dec(snap.bytes);
@@ -331,7 +293,8 @@ function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
   const ledger = p.ledger === undefined ? undefined : readPath(cwd, p.ledger);
   const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
   const kind = p.capabilities ? p.discovery.kind : undefined;
-  const snapshot = readProbeAssets(raw, ops, p.init, kind === "omitted");
+  const real = tx.resolveAssetsTarget(raw, ops);
+  const snapshot = readProbeAssets(raw, real, ops, p.init, kind === "omitted");
   const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, snapshot !== undefined || p.init);
   if (loadedCatalog === undefined) res.deferNow("catalog");
   const doc = h.probeDocument(snapshot, harness);
@@ -350,6 +313,7 @@ function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
     now: clock.now,
     ops,
     raw,
+    real,
     ...doc,
   };
 }
@@ -369,32 +333,52 @@ export function runLiveProbeCommand(
     const fast = checkDefer(a, ps, pre, existed);
     const samplable = targets.filter((x) => h.inferProbe(x) !== undefined);
     const refreshed = prepareRefresh(preText, a, pre, fast, ps, samplable);
-    const initial: Ctx = { ...pre, acts: [], history: { kind: "none" }, refresh: refreshed };
+    const initial: Ctx = {
+      ...pre,
+      ...defaults.collectProbeResults([]),
+      history: { kind: "none" },
+      refresh: refreshed,
+    };
     const pending = () =>
       samplable.length > 0 || applyPlan(pre, initial, refreshed).bytes !== undefined;
     const evidence = p.capabilities
-      ? defaults.planProbeEvidence(ledgerPath(pre), pre, pending)
+      ? defaults.planProbeEvidence(defaults.ledgerPath(pre), pre, pending)
       : undefined;
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
-    const samplers =
-      options?.samplers ??
-      defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted, p.catalog);
+    const samplers = options?.samplers ?? defaults.defaultSamplers(env);
     const local = pre.targeted
       ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
       : samplers;
-    const { acts, samples } = h.sampleTargets(
+    const plans = defaults.prepareTargets(
       targets,
-      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd },
-      now,
+      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd, home: pre.home, env, now, ops: pre.ops },
+      samplers,
       local,
     );
-    const history = planQuotaHistory(pre, samples);
-    const st: Ctx = { ...initial, acts, history };
-    const dry = applyPlan(pre, st, refreshed);
-    if (history.kind === "append" && !options?.onQuotaSamples)
-      defaults.preflightQuotaSamples(history.ledger, history.samples, pre.nowIso, history.min, env);
-    return commitLive(st, dry, argv, options, evidence);
+    const known = defaults.collectProbeResults(
+      plans.flatMap((t) => (t.kind === "local" ? [t.sample] : [])),
+    );
+    const live = plans.some((t) => t.kind === "live");
+    const dry = applyPlan(pre, { ...initial, ...known }, refreshed);
+    const history = defaults.planQuotaHistory(
+      pre,
+      live ? undefined : known.rows,
+      options?.onQuotaSamples,
+    );
+    return defaults
+      .readyProbe(pre.raw, live, (mark) => {
+        const result = live
+          ? defaults.collectProbeResults(
+              plans.map((t) => (t.kind === "local" ? t.sample : t.run())),
+            )
+          : known;
+        const st: Ctx = { ...initial, ...result, history };
+        const final = live ? applyPlan(pre, st, refreshed) : dry;
+        mark("saving assets");
+        return commitLive(st, final, argv, options, evidence);
+      })
+      .execute();
   });
 }

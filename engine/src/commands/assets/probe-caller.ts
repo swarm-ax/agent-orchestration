@@ -62,7 +62,7 @@ export function localSamplers(
   claudeDir: (configured: unknown) => string,
   ops: AssetsFileOps,
 ): ProbeSamplers {
-  if (supplied.claude !== undefined) return supplied;
+  if (Object.hasOwn(supplied, "claude") && supplied.claude !== undefined) return supplied;
   return {
     ...supplied,
     claude: (cfg) => {
