@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { isDict, isList, pyJsonLoadsLenient, type PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
+import { certainlyStarts } from "./probe-agy-launch.ts";
 import * as s from "./probe-sampler-common.ts";
 const URL = "https://api.anthropic.com/api/oauth/usage";
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -46,18 +47,23 @@ function findCurl(env: s.Env): string {
   return deferNow("Claude usage transport needs Python");
 }
 
-function requestWithCurl(env: s.Env, headers: Record<string, string>): Decoded | undefined {
+function requestWithCurl(
+  executable: string,
+  cwd: string | undefined,
+  env: s.Env,
+  headers: Record<string, string>,
+): Decoded | undefined {
   // The body and headers are untrusted and curl spreads header_json over several lines.
   // A mark unknown to the server delimits the write-out and proves it arrived complete.
   const mark = `ao-${randomUUID()}`;
   const writeOut = `\n${mark} %{http_code} %{header_json}${mark}`;
   // -q disables curlrc; the Authorization header goes through stdin.
   const args = ["-qs", "-m", "15", "-H", "@-", "-w", writeOut, URL];
-  const executable = findCurl(env);
   let result;
   try {
     result = spawnSync(executable, args, {
       env,
+      cwd,
       input: Object.entries(headers)
         .map(([key, value]) => `${key}: ${value}\n`)
         .join(""),
@@ -96,18 +102,31 @@ export function retrySeconds(value: string | undefined, ts: number): number {
   return Math.min(Math.max(0, Math.trunc(at / 1000 - ts)), 86_400);
 }
 
-export function requestUsage(env: s.Env, token: string, options: Options): Decoded | undefined {
+export function prepareUsage(
+  env: s.Env,
+  cwd: string | undefined,
+  token: string,
+  options: Options,
+): () => Decoded | undefined {
   const headers = {
     Authorization: `Bearer ${token}`,
     "anthropic-beta": "oauth-2025-04-20",
     Accept: "application/json",
   };
-  if (!options.request) return requestWithCurl(env, headers);
-  try {
-    const { status, body, retryAfter } = options.request(URL, headers);
-    const decoded = body === undefined ? body : decodeJson(Buffer.from(JSON.stringify(body)));
-    return { status, body: decoded, retryAfter };
-  } catch {
-    return { status: 0 };
+  const request = options.request;
+  if (!request) {
+    const executable = findCurl(env);
+    if (cwd !== undefined && !certainlyStarts(executable))
+      deferNow("Claude usage transport needs Python");
+    return () => requestWithCurl(executable, cwd, env, headers);
   }
+  return () => {
+    try {
+      const { status, body, retryAfter } = request(URL, headers);
+      const decoded = body === undefined ? body : decodeJson(Buffer.from(JSON.stringify(body)));
+      return { status, body: decoded, retryAfter };
+    } catch {
+      return { status: 0 };
+    }
+  };
 }

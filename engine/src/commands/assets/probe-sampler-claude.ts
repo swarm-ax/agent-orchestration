@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 
-import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   floatRepr,
@@ -13,8 +12,10 @@ import {
   type PyObject,
 } from "../landing/forge/py-json.ts";
 import { pyStr, pyTruthy } from "../landing/forge/py-value.ts";
+import { pyJoin, pyNormpath } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import {
+  checkCachePath,
   dict,
   EMPTY,
   finite,
@@ -28,7 +29,7 @@ import {
   type Value,
 } from "./probe-claude-cache.ts";
 import {
-  requestUsage,
+  prepareUsage,
   retrySeconds,
   type Decoded,
   type Options,
@@ -198,7 +199,7 @@ const noted = (reason: string, last: string): s.ProbeSampleOutcome => ({
   error: `unverified (${reason})${last}`,
 });
 
-const repr = (value: PyJson) => (typeof value === "string" ? pyRepr(value) : pyStr(value));
+const repr = (value: PyJson) => (typeof value === "string" ? s.pyText(value, true) : pyStr(value));
 
 /** `str(value)`. */
 const pyShown = (value: Value): string =>
@@ -211,24 +212,58 @@ function lastKnown(result: PyObject | undefined, fetched: number): string {
   return `; last known ${pyShown(used)}% of ${pyShown(window)} at ${clock(fetched)}`;
 }
 
+export type ClaudeAccount = {
+  readonly shown: string;
+  readonly open: string;
+  readonly lexical: string;
+};
+
+type PrepareOptions = Options & { readonly account?: ClaudeAccount };
+type ClaudePlan = s.ProbeSampleOutcome | (() => s.ProbeSampleOutcome);
+
+function resolveAccount(
+  cfg: s.ProbeConfig,
+  context: s.ProbeSamplerContext,
+  env: s.Env,
+): ClaudeAccount {
+  const fallback = s.textOr(env.CLAUDE_CONFIG_DIR, "~/.claude");
+  const setting =
+    typeof cfg.config_dir === "string" ? s.textOr(cfg.config_dir, fallback) : fallback;
+  const shown = s.expandHome(setting, env);
+  if (context.cwd === undefined) return { shown, open: shown, lexical: resolve(shown) };
+  const open = pyJoin(context.cwd, shown);
+  return { shown, open, lexical: pyNormpath(open) };
+}
+
 export function probeClaude(
   cfg: s.ProbeConfig,
   now: s.ProbeNow,
   context: s.ProbeSamplerContext,
   options: Options = {},
 ): s.ProbeSampleOutcome {
-  const env = options.env ?? process.env;
-  const fallback = s.textOr(env.CLAUDE_CONFIG_DIR, "~/.claude");
-  const setting =
-    typeof cfg.config_dir === "string" ? s.textOr(cfg.config_dir, fallback) : fallback;
-  const dir = s.expandHome(setting, env);
-  const token = tokenOf(readRecord(`${dir}/.credentials.json`));
-  if (token === undefined || token === "") return s.unverified(`no OAuth credentials in ${dir}`);
+  const plan = prepareClaude(cfg, now, context, options);
+  return typeof plan === "function" ? plan() : plan;
+}
+
+export function prepareClaude(
+  cfg: s.ProbeConfig,
+  now: s.ProbeNow,
+  context: s.ProbeSamplerContext,
+  options: PrepareOptions = {},
+): ClaudePlan {
+  const env = options.env ?? (context.cwd === undefined ? process.env : {});
+  const dir = options.account ?? resolveAccount(cfg, context, env);
+  const token = tokenOf(readRecord(`${dir.open}/.credentials.json`));
+  if (token === undefined || token === "")
+    return s.unverified(`no OAuth credentials in ${dir.shown}`);
   if (NON_HEADER.test(token)) return deferNow("Claude OAuth credential needs Python");
   if (Number.isNaN(s.utcEpoch(now.ms))) return deferNow("Claude usage clock outside UTC range");
-  const key = createHash("sha256").update(resolve(dir), "utf8").digest("hex").slice(0, 16);
+  const key = createHash("sha256").update(dir.lexical, "utf8").digest("hex").slice(0, 16);
   const path = context.cacheDir ? join(context.cacheDir, `claude-${key}.json`) : undefined;
-  return cachedUsage(path, now, context, token, () => requestUsage(env, token, options));
+  if (path !== undefined) checkCachePath(path);
+  return cachedUsage(path, now, context, token, () =>
+    prepareUsage(env, context.cwd, token, options),
+  );
 }
 
 function activeCache(raw: Value, now: s.ProbeNow): boolean {
@@ -248,33 +283,58 @@ function readCache(path: string | undefined, token: string) {
   return { entry, result, fetched };
 }
 
+function cacheDecision(
+  cached: ReturnType<typeof readCache>,
+  now: s.ProbeNow,
+  context: s.ProbeSamplerContext,
+): s.ProbeSampleOutcome | undefined {
+  const ts = epochSeconds(now);
+  if (
+    cached.result &&
+    !context.fresh &&
+    ts >= cached.fetched &&
+    ts - cached.fetched < context.cacheTtl &&
+    activeCache(cached.result.get("windows"), now)
+  )
+    return { ok: true, result: plainDict(cached.result) };
+  const backoff = toFloat(cached.entry.get("backoff_until")) ?? 0;
+  if (ts < backoff && outsideUtc(backoff))
+    deferNow("Claude usage cache timestamp outside UTC range");
+  if (ts < backoff)
+    return noted(
+      `HTTP 429, backing off until ${clock(backoff)}`,
+      lastKnown(cached.result, cached.fetched),
+    );
+  return undefined;
+}
+
 function cachedUsage(
   path: string | undefined,
   now: s.ProbeNow,
   context: s.ProbeSamplerContext,
   token: string,
-  request: () => Decoded | undefined,
-): s.ProbeSampleOutcome {
-  const { entry, result, fetched } = readCache(path, token);
-  const ts = epochSeconds(now);
-  if (
-    result &&
-    !context.fresh &&
-    ts >= fetched &&
-    ts - fetched < context.cacheTtl &&
-    activeCache(result.get("windows"), now)
-  )
-    return { ok: true, result: plainDict(result) };
-  const backoff = toFloat(entry.get("backoff_until")) ?? 0;
-  if (ts < backoff && outsideUtc(backoff))
-    deferNow("Claude usage cache timestamp outside UTC range");
-  const last = lastKnown(result, fetched);
-  if (ts < backoff) return noted(`HTTP 429, backing off until ${clock(backoff)}`, last);
+  prepare: () => () => Decoded | undefined,
+): ClaudePlan {
+  const initial = cacheDecision(readCache(path, token), now, context);
+  if (initial !== undefined) return initial;
   // Admit the largest possible Retry-After before starting a charged request.
-  if (outsideUtc(ts + 86400)) deferNow("Claude usage clock outside UTC range");
-  const reply = request();
-  if (reply === undefined) deferNow("Claude usage transport needs Python");
-  return settle(reply, now, path, { entry, last }, token);
+  if (outsideUtc(epochSeconds(now) + 86400)) deferNow("Claude usage clock outside UTC range");
+  const request = prepare();
+  return () => {
+    // Recheck shared cache state before dispatch so a sibling's 429 cooldown or fresh hit applies.
+    const latest = readCache(path, token);
+    const decided = cacheDecision(latest, now, context);
+    if (decided !== undefined) return decided;
+    const reply = request();
+    if (reply === undefined) deferNow("Claude usage transport needs Python");
+    return settle(
+      reply,
+      now,
+      path,
+      { entry: latest.entry, last: lastKnown(latest.result, latest.fetched) },
+      token,
+    );
+  };
 }
 
 function settle(

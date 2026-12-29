@@ -14,6 +14,7 @@ import {
   type PyJson,
   type PyObject,
 } from "../landing/forge/py-json.ts";
+import { deferNow } from "../shared/result.ts";
 import { decodeJson } from "./probe-claude-transport.ts";
 import * as s from "./probe-sampler-common.ts";
 
@@ -115,10 +116,21 @@ function cacheJson(value: unknown): string {
   return "{" + fields.join(", ") + "}";
 }
 
+// A missing or unwritable cache is optional. A link can redirect another account's data.
+export function checkCachePath(path: string): void {
+  const dir = fs.lstatSync(dirname(path), { throwIfNoEntry: false });
+  if (!dir) return;
+  if (dir.isSymbolicLink()) deferNow("Claude usage cache directory needs Python");
+  if (!dir.isDirectory()) return;
+  const file = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (file && (!file.isFile() || file.nlink !== 1)) deferNow("Claude usage cache needs Python");
+}
+
 function write(path: string | undefined, text: () => string): void {
   if (path === undefined) return;
   const dir = dirname(path);
   try {
+    checkCachePath(path);
     fs.mkdirSync(dir, { recursive: true });
     replaceFile(dir, basename(path), text());
   } catch {
