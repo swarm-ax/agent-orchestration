@@ -267,6 +267,39 @@ for (const rel of ["new.md", ".items.lock.sqlite"] as const) {
   });
 }
 
+for (const rel of ["new.md", ".items.lock.sqlite"] as const) {
+  void test(`board --publish refuses dangling symlink through repeated base symlink targeting plans/${rel}`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const realDir = join(box, "real");
+      const varLink = join(box, "var");
+      mkdirSync(realDir);
+      symlinkSync(realDir, varLink);
+      const realPdir = join(realDir, "plans");
+      mkdirSync(realPdir);
+      writeFileSync(
+        join(realPdir, "p.md"),
+        plan([row("p1", "running", "#12")], "Owner thread: owner-1"),
+      );
+      const symPdir = join(varLink, "plans");
+      const linkPath = join(varLink, "ln.json");
+      symlinkSync(join(symPdir, rel), linkPath);
+      const args = ["--publish", linkPath, "--plans-dir", symPdir, "--now", NOW];
+      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      const py = runPy(args, box, env);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 1);
+      assert.equal(py.status, 1);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.equal(existsSync(join(realPdir, rel)), false);
+      assert.equal(existsSync(join(pdir, rel)), false);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const name of ["it's.md", "a\\b.md"] as const) {
   void test(`board --publish matches Python quoting for ${name}`, () => {
     const { box, pdir, assets, env } = makeBox();
