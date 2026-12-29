@@ -18,9 +18,13 @@ export type { ParsedLaunchSpec };
 export type Offer = ResolvedOffer;
 export type Compiled = { message: string; record: (outPath: string) => DispatchResult };
 
-export function selectionLedger(env: DispatchEnv, ref: string): string {
+export function selectionLedger(env: DispatchEnv, ref: string, explicitLedger?: string): string {
   if (!safeRef(ref)) deferNow("compiled launch needs Python ref identity");
-  return ledgerPath(join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl"));
+  const target =
+    explicitLedger !== undefined
+      ? resolve(env.cwd, explicitLedger)
+      : join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
+  return ledgerPath(target);
 }
 export function failedLaunch(specAbs: string, harness: string, message: string): DispatchResult {
   return handled(1, [...cleanupStaleLaunchPayloads(specAbs, harness), action(message)]);
@@ -36,10 +40,11 @@ export function receipt(
   env: DispatchEnv,
   file: string,
   specAbs: string,
+  ts: string = localStamp(now),
 ): Compiled["record"] {
   const runId = randomUUID().replaceAll("-", "");
   const row = buildSelectReceiptRow({
-    ts: localStamp(now),
+    ts,
     repo,
     ref,
     runId,
