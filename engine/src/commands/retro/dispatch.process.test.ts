@@ -274,7 +274,7 @@ async function whileLocked(box: Box, argv: string[], meanwhile: () => void): Pro
 }
 
 void test(
-  "a second group held while waiting for the lock defers without writing",
+  "a second group held while waiting for the lock reports held groups in priority order",
   { skip: process.platform !== "linux" },
   async () => {
     const root = mkdtempSync(join(tmpdir(), "retro-dispatch-wait-"));
@@ -285,8 +285,10 @@ void test(
       seed(box, full);
       const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
       const out = await whileLocked(box, argv, () => seed(box, [...full, second]));
-      assert.equal((JSON.parse(out) as { status: string }).status, "defer", out);
-      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 1);
+      const parsed = JSON.parse(out) as { status: string; stdout: string };
+      assert.equal(parsed.status, "handled", out);
+      assert.ok(parsed.stdout.includes("cap holds in priority order: 12 (P3), 13 (P3)"), out);
+      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
