@@ -88,3 +88,4 @@ export { nameClaim, observeClaim, shortRefGuard } from "./ref-shadow.ts";
 export { foreignRows } from "./foreign-row.ts";
 export { localPlan, withoutPython } from "../shared/standalone.ts";
 export { benignOwn } from "./standalone-rows.ts";
+export { contributingScope, type ScopeContext } from "./contributing-scope.ts";
