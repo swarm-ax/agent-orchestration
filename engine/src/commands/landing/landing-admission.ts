@@ -70,20 +70,30 @@ function telemetry(raw: Entry[1]): boolean {
 function selfIdentity(row: Row): boolean {
   const id = row["ref_identity"] as Row | null | undefined;
   if (id === undefined) return true;
+  const { ref, repo } = row;
   return (
+    typeof id === "object" &&
     id !== null &&
+    !Array.isArray(id) &&
+    typeof ref === "string" &&
+    typeof repo === "string" &&
+    repo.trim() !== "" &&
     Object.keys(id).length === 4 &&
     id["version"] === 1 &&
     id["kind"] === "local" &&
-    id["local_id"] === row["ref"] &&
-    id["namespace"] === row["repo"]
+    id["local_id"] === ref &&
+    id["namespace"] === repo
   );
 }
+
+// Python matches a ranged local plan to the change before any policy hold.
+const rangedImplementation = (raw: Entry[1]): boolean =>
+  raw.get("event") === "implementation" && (raw.has("base") || raw.has("head"));
 
 /** Whether a row can name the forge item `raw` under any spelling; unreadable rows count. */
 function witness(raw: Entry[1], forge: string, itemId: string): boolean {
   if (telemetry(raw) && !raw.has("ref_identity")) return false;
-  if (raw.get("event") === "identity-correction") return true;
+  if (raw.get("event") === "identity-correction" || rangedImplementation(raw)) return true;
   const row: Row = reviewRow(raw, { allowFloat: true });
   const links = row["linked_issues"] ?? [];
   if (!Array.isArray(links) || links.length > 0 || !selfIdentity(row)) return true;

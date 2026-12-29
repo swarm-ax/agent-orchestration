@@ -124,12 +124,15 @@ void test("only a read-only plan admits a numbered forge ref, and only without r
     assert.throws(() => admit({ ref: bad, plan: true }), refused, bad);
 });
 
+/** As the ledger reads it: an undefined key is omitted. */
+const asLedgerRow = (row: object) => JSON.parse(JSON.stringify(row)) as Record<string, string>;
+
 void test("only a plain self identity and unlinked rows stay outside a forge witness", () => {
   const self = { version: 1, kind: "local", namespace: "orchard", local_id: ref };
   const admit = (extra: Record<string, unknown>) =>
     unnamedAdmission(
       { ref: "github.com/org/demo#7", plan: true },
-      [[0, new Map(Object.entries({ ...round, ...extra }))]],
+      [[0, new Map(Object.entries(asLedgerRow({ ...round, ...extra })))]],
       3,
       () => undefined,
     );
@@ -143,6 +146,11 @@ void test("only a plain self identity and unlinked rows stay outside a forge wit
     { ref_identity: null },
     { linked_issues: ["github.com/org/demo#7"] },
     { ref: null, ref_identity: self },
+    {
+      ref: undefined,
+      ref_identity: { version: 1, kind: "local", namespace: "other", item_id: "7" },
+    },
+    { repo: undefined, ref_identity: { version: 1, kind: "local", local_id: ref, item_id: "7" } },
     { ref: "item%2D9" },
     { event: "identity-correction" },
   ])
@@ -222,4 +230,29 @@ void test("a forge plan defers before policy holds on a related row", (t) => {
     const py = defers(label, [row]);
     assert.ok(py.stdout.includes(UNNAMED_HOLD), `${label}: ${py.stdout}${py.stderr}`);
   }
+});
+
+void test("an identity on a row without a string ref or repo is a forge witness", (t) => {
+  const { defers, assets } = forgeFixture(t);
+  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: bogus\n");
+  const identity = { version: 1, kind: "local", item_id: "7" };
+  const row = { event: "review-round", result: "findings" };
+  for (const [label, extra] of [
+    ["omitted ref", { repo: "other", ref_identity: { ...identity, namespace: "other" } }],
+    ["omitted repo", { ref: "item-9", ref_identity: { ...identity, local_id: "item-9" } }],
+  ] as const) {
+    const py = defers(label, [{ ...row, ...extra }]);
+    assert.ok(py.stdout.includes(UNNAMED_HOLD), `${label}: ${py.stdout}${py.stderr}`);
+  }
+});
+
+void test("a ranged local plan defers a forge plan before policy holds", (t) => {
+  const { defers, assets, base, head } = forgeFixture(t);
+  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: bogus\n");
+  const plan = { repo: "demo", ref: "plan-alpha", base, head };
+  const py = defers("plan-alpha", [
+    { ...plan, event: "implementation" },
+    { ...plan, event: "review-round", result: "clean", dirty: false, run_id: "r1" },
+  ]);
+  assert.ok(!py.stdout.includes("cross_family_high_risk"), `${py.stdout}${py.stderr}`);
 });
