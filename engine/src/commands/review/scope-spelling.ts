@@ -4,10 +4,14 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 
 const ROUTES = ["pull-requests", "pull", "pulls", "merge_requests", "issues"];
-/** `_FLAT` and `_FLAT_NAV`: a URL cleaned into a label; only `commits` takes a hash. */
+/** `_FLAT`: the last route of a URL cleaned into a label, in any case, then its number. */
 const FLAT = pythonRegex(
-  String.raw`-(pull-requests|pulls?|merge_requests|issues)-([0-9]+)(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview))?\Z`,
+  String.raw`^.*-(pull-requests|pulls?|merge_requests|issues)-([0-9]+)(-.*)?\Z`,
   "i",
+);
+/** `_FLAT_NAV`: the page after that number, in lower case; only `commits` takes a hash. */
+const FLAT_NAV = pythonRegex(
+  String.raw`^(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview))?\Z`,
 );
 const FLAT_TAIL = pythonRegex(
   String.raw`^.*-(?:pull-requests|pulls?|merge_requests|issues)-(.*)\Z`,
@@ -20,7 +24,8 @@ const PATH_LIKE = pythonRegex(String.raw`^(?:/|\./|\.\./|~|\\|[A-Za-z]:[/\\])`);
 export function flatUrl(label: string): { route: string; item: string } | undefined {
   if (label.length === 64 || label.includes("#")) return undefined;
   const match = FLAT.exec(label);
-  return match === null ? undefined : { route: match[1] ?? "", item: match[2] ?? "" };
+  if (match === null || !FLAT_NAV.test(match[3] ?? "")) return undefined;
+  return { route: match[1] ?? "", item: match[2] ?? "" };
 }
 
 /** A flattened URL label that ends in no number Python reads, so it contradicts the row. */
@@ -80,6 +85,8 @@ function spellingsOf(label: string): string[] {
  * its path in the proof's case. Each is read by its own length, and the input names a whole form.
  */
 export function spells(stored: string, raw: string, repo: string, item: string): boolean {
+  // A stored label of 64 characters is a cut one, which spells nothing.
+  if (stored.length === 64) return false;
   const path = repo.slice(repo.indexOf("/") + 1);
   const forms = [repo, `${repo}.git`, path].map((one) => `${one}#${item}`);
   const exact = new Set(forms.map((form) => foldHost(form)));

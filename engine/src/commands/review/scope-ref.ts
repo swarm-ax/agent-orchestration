@@ -236,25 +236,38 @@ export function sharesItem(row: Row, subject: Subject): boolean {
   return mentions(row, `0*${claim.item.slice(first)}`);
 }
 
+/** The route and number a label states as a URL, whole or flattened; a cut label states none. */
+function labelRoutes(label: string): { route: string; item: string }[] {
+  if (label.length === 64) return [];
+  const match = ROUTE.exec(label);
+  const url = match === null ? undefined : { route: match[4] ?? "", item: match[5] ?? "" };
+  return [flatUrl(label), url].filter((one) => one !== undefined);
+}
+
 /**
- * A row of this project whose flattened URL label Python reads against it: it ends in no number,
- * or states another number or route than the stored identity.
+ * A row of this project whose URL label Python reads against it: a flattened one ends in no number,
+ * or it states another number, route or kind than the stored identity.
  */
 export function contradicted(row: Row, subject: Subject): boolean {
   const item = subject.claim?.item;
   if (item === undefined || !mentions(row, item)) return false;
   const label = text(row, "ref");
   if (brokenFlatUrl(label)) return true;
-  const flat = flatUrl(label);
   const fact = row.get("ref_identity");
-  if (flat === undefined || !label.startsWith("http") || !(fact instanceof Map)) return false;
+  if (!(fact instanceof Map)) return false;
   const stated: unknown = fact.get("item_id");
+  const kind: unknown = fact.get("kind");
   const proof: unknown = fact.get("proof");
-  const route: unknown = proof instanceof Map ? proof.get("route") : undefined;
-  return (
-    (typeof stated === "string" && stated !== flat.item) ||
-    (typeof route === "string" && route !== flat.route.toLowerCase())
-  );
+  const proved: unknown = proof instanceof Map ? proof.get("route") : undefined;
+  return labelRoutes(label).some((one) => {
+    const route = one.route.toLowerCase();
+    const named = route === "issues" ? "issue" : "pr";
+    return (
+      (typeof stated === "string" && stated !== one.item) ||
+      (typeof proved === "string" && proved !== route) ||
+      ((kind === "pr" || kind === "issue") && kind !== named)
+    );
+  });
 }
 
 /**
@@ -309,10 +322,17 @@ function shadowDiff(
 const otherRepo = (a: Key | undefined, b: Key | undefined): boolean =>
   a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.repo !== b.repo;
 
+const otherItem = (a: Key | undefined, b: Key | undefined): boolean =>
+  a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.item !== b.item;
+
 /** An exact label of this subject, which the projection admits without proof of identity. */
 function exactLabel(row: Row, subject: Subject): boolean {
   const label = row.get("ref");
-  if (otherRepo(decodeRow(row), subject.key)) return false;
+  const prior = decodeRow(row);
+  if (otherRepo(prior, subject.key)) return false;
+  // A cut label proves nothing against an identity that names another item.
+  if (typeof label === "string" && label.length === 64 && otherItem(prior, subject.key))
+    return false;
   if (label === subject.raw) return true;
   const { name = "", item = "" } = subject.claim ?? {};
   if (name === "" || item === "" || label !== cleanRef(subject.raw)) return false;

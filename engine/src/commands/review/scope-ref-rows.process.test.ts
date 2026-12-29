@@ -22,6 +22,10 @@ const long = makeRepo("long", `https://gitlab.com/${longPath}.git`);
 const aliases = join(box, "aliases.yaml");
 writeFileSync(aliases, "preferences:\n  ledger:\n    repo_aliases:\n      old-ghrepo: ghrepo\n");
 
+// Its cleaned full spelling is exactly the 64 characters the ledger cuts at.
+const exactPath = "Org/mid-length-group-name/mid-length-subgroup/MyRep";
+const exact = makeRepo("exact", `https://gitlab.com/${exactPath}.git`);
+
 const IDENTITY = "scope receipt identity";
 const ARGPARSE = "--ref URL needs argparse";
 const deferred = (python: number, reason = IDENTITY) => ({ defers: { reason, python } });
@@ -69,7 +73,63 @@ const issueProof = {
 };
 const shorthand = (repo: string) => `${repo}/${longPath}#7`;
 
+const proof = (kind: string, route?: string, repo = "github.com/org/ghrepo") => ({
+  version: 1,
+  authority: repo.split("/")[0],
+  repo_path: repo.slice(repo.indexOf("/") + 1),
+  kind,
+  item_id: "42",
+  proof: route === undefined ? { fetch: repo } : { fetch: repo, route },
+});
+const contradictions: [string, string, object][] = [
+  [flat, "kind alone", proof("issue")],
+  [flat, "adapter kind", { ...proof("pr"), kind: "issue" }],
+  [
+    `${flat.replace("-pull-", "-issues-")}`,
+    "adapter proof",
+    {
+      ...proof("pr"),
+      proof: { adapter: "github", target: "github.com/org/ghrepo#42" },
+    },
+  ],
+  [pull, "route", issueProof],
+  [pull, "kind", proof("issue")],
+  [pull, "other host", proof("pr", "merge_requests", "gitlab.com/org/ghrepo")],
+  ["org-ghrepo-pull-42", "plain kind", proof("issue")],
+  ["org-ghrepo-pull-42", "plain route", issueProof],
+];
+
 const cases: Case[] = [
+  // R2: navigation words are case-sensitive in a flattened label.
+  ...["FILES", "Files", "Commits/abc123", "Changes", "Diffs", "Checks", "Overview"].map((page) =>
+    one(`capital page ${page}`, github, "org/ghrepo#42", {
+      seed: legacyRow(`https:-github.com-org-ghrepo-pull-42-${page.replace("/", "-")}`, github),
+      ...deferred(0),
+    }),
+  ),
+  // R2: a label of exactly 64 characters is a cut one.
+  ...[`${exactPath}#7`, `gitlab.com/${exactPath}#7`].flatMap((prior) =>
+    [`${exactPath}#7`, `gitlab.com/${exactPath}#7`].map((ref) =>
+      one(`exact length ${prior} -> ${ref}`, exact, ref, { prior: { repo: exact, ref: prior } }),
+    ),
+  ),
+  // R2: a label's route or number against the stored identity.
+  ...contradictions.flatMap(([label, name, identity]) =>
+    ["org/ghrepo#42", pull].map((ref) =>
+      one(`contradiction ${name} ${ref}`, github, ref, {
+        seed: legacyRow(label, github, "ghrepo", identity),
+        // Python reads the label's route against the input URL's: it holds those two.
+        ...deferred(ref === pull && (name === "route" || name === "other host") ? 1 : 0),
+      }),
+    ),
+  ),
+  // R2: a cut label does not carry another item's identity.
+  one("cut label, other item", exact, `gitlab.com/${exactPath}#7`, {
+    seed: legacyRow(`gitlab.com/${exactPath}#7`.replaceAll("/", "-"), exact, "MyRep", {
+      ...proof("unknown", undefined, `gitlab.com/${exactPath}`),
+      item_id: "99",
+    }),
+  }),
   ...["review-round", "review-cap", "select"].flatMap((kind) =>
     ["elsewhere", "ghrepo"].flatMap((repo) =>
       otherEvents.map(([stored, ref]) =>
