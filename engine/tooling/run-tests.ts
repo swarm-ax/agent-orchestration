@@ -18,6 +18,7 @@ import {
 } from "./run-test-files.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
+import { loadProcessWeights } from "./test-timing/process-weights.ts";
 
 const ENGINE_TEST_SCRATCH_BYTES = 256 * 2 ** 20;
 
@@ -81,10 +82,7 @@ export const EXCLUSIVE_TESTS = new Set([
 export const DEFAULT_PROCESS_WEIGHT = 4;
 // Hosted CI duration estimates in seconds, keyed by engine-relative test path.
 // Durations that round to zero use 0.1 s so these files contribute to shard balance.
-const processWeightSeconds = JSON.parse(
-  readFileSync(new URL("./test-timing/process-weights.json", import.meta.url), "utf8"),
-) as Record<string, number>;
-export const processWeights = new Map(Object.entries(processWeightSeconds));
+export const processWeights = loadProcessWeights().weights;
 
 function processWeight(path: string): number {
   return processWeights.get(normalizeEnginePath(path)) ?? DEFAULT_PROCESS_WEIGHT;

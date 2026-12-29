@@ -203,6 +203,87 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.deepEqual(deletedProcessTest.files, []);
 });
 
+void test("weights.d fragments select only declared tests, ignore deletions, and fail closed when malformed or nested", () => {
+  const allFiles = [
+    "src/alpha/a.process.test.ts",
+    "src/beta/b.process.test.ts",
+    "src/gamma/c.process.test.ts",
+    "src/delta/d.process.test.ts",
+    "src/epsilon/e.process.test.ts",
+  ];
+  const makeReader = (files: Record<string, string>) => (engineRelPath: string) => {
+    const content = files[engineRelPath];
+    if (content === undefined) {
+      const error = Object.assign(new Error(`ENOENT: ${engineRelPath}`), { code: "ENOENT" });
+      throw error;
+    }
+    return content;
+  };
+
+  const added = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/test-timing/weights.d/slow.json"],
+    allFiles,
+    readSource: makeReader({
+      "tooling/test-timing/weights.d/slow.json": JSON.stringify({
+        "src/alpha/a.process.test.ts": 95,
+      }),
+    }),
+    weights: new Map([["src/alpha/a.process.test.ts", 95]]),
+  });
+  assert.equal(added.full, false);
+  assert.deepEqual(added.files, ["src/alpha/a.process.test.ts"]);
+  assert.deepEqual(added.shards, ["1/1"]);
+
+  const deleted = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/test-timing/weights.d/old.json"],
+    allFiles,
+    readSource: makeReader({}),
+    weights: new Map(),
+  });
+  assert.equal(deleted.full, false);
+  assert.deepEqual(deleted.files, []);
+  assert.deepEqual(deleted.shards, []);
+
+  for (const [label, path, content] of [
+    ["invalid json", "engine/tooling/test-timing/weights.d/bad.json", "{nope"],
+    [
+      "negative weight",
+      "engine/tooling/test-timing/weights.d/neg.json",
+      '{"src/alpha/a.process.test.ts": -5}',
+    ],
+    [
+      "nested subdir",
+      "engine/tooling/test-timing/weights.d/sub/slow.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "traversal",
+      "engine/tooling/test-timing/weights.d/../process-weights.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "monolithic snapshot",
+      "engine/tooling/test-timing/process-weights.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+  ] as const) {
+    const res = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [path],
+      allFiles,
+      readSource: makeReader({
+        [path.slice("engine/".length)]: content,
+      }),
+      weights: new Map(),
+    });
+    assert.equal(res.full, true, label);
+    assert.equal(res.files.length, allFiles.length, label);
+    assert.deepEqual(res.shards, ["1/4", "2/4", "3/4", "4/4"], label);
+  }
+});
+
 void test("fail-closed branches: non-PR events, missing/bad base, parse error, global inputs, unknown paths", () => {
   const fullCount = selectReal({ event: "merge_group" }).files.length;
 

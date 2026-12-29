@@ -1,0 +1,113 @@
+import { globSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+import { loadProcessWeights } from "./process-weights.ts";
+
+const DURATION_LINE = /\bprocess-file-duration\s+(\S+)\s+(\d+)ms(?:\s|$)/u;
+const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+function isProcessGroupFile(file: string): boolean {
+  return file.endsWith(".process.test.ts") || file.endsWith(".perf.test.ts");
+}
+
+function medianSeconds(samples: readonly number[]): number {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const medianMs =
+    sorted.length % 2 === 1
+      ? (sorted[mid] ?? 0)
+      : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+  return Math.max(0.1, Math.round(medianMs / 100) / 10);
+}
+
+export function parseDurationLines(text: string): Map<string, number[]> {
+  const observed = new Map<string, number[]>();
+  for (const line of text.split(/\r?\n/u)) {
+    const match = DURATION_LINE.exec(line);
+    if (match === null) continue;
+    const rawPath = match[1];
+    const ms = Number(match[2]);
+    if (rawPath === undefined || !Number.isFinite(ms) || ms < 0) continue;
+    const file = rawPath.replaceAll("\\", "/").replace(/^\.\//u, "");
+    const existing = observed.get(file);
+    if (existing === undefined) observed.set(file, [ms]);
+    else existing.push(ms);
+  }
+  return observed;
+}
+
+export function computeRefreshedWeights(options: {
+  observed: ReadonlyMap<string, readonly number[]>;
+  snapshot: ReadonlyMap<string, number>;
+  existingFiles: ReadonlySet<string>;
+}): Record<string, number> {
+  const entries = new Map<string, number>();
+  for (const [file, weight] of options.snapshot) {
+    if (options.existingFiles.has(file) && Number.isFinite(weight) && weight > 0) {
+      entries.set(file, weight);
+    }
+  }
+  for (const [file, samples] of options.observed) {
+    if (!options.existingFiles.has(file) || samples.length === 0) continue;
+    entries.set(file, medianSeconds(samples));
+  }
+  const sortedKeys = [...entries.keys()].sort(cmp);
+  const refreshed: Record<string, number> = {};
+  for (const key of sortedKeys) {
+    const value = entries.get(key);
+    if (value !== undefined) refreshed[key] = value;
+  }
+  return refreshed;
+}
+
+export function findAbsorbedFragments(
+  fragments: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  refreshed: Record<string, number>,
+): string[] {
+  return [...fragments.entries()]
+    .filter(([, entries]) => [...entries.keys()].every((key) => Object.hasOwn(refreshed, key)))
+    .map(([name]) => name)
+    .sort(cmp);
+}
+
+function runCli(): void {
+  const { values } = parseArgs({
+    options: {
+      log: { type: "string", multiple: true, default: [] },
+      write: { type: "boolean", default: false },
+    },
+  });
+  const timingDir = import.meta.dirname;
+  const engineRoot = resolve(timingDir, "../..");
+  const existingFiles = new Set(
+    globSync("**/*.test.ts", { cwd: engineRoot, exclude: ["**/node_modules/**"] }).filter(
+      isProcessGroupFile,
+    ),
+  );
+  const observed = new Map<string, number[]>();
+  for (const logPath of values.log) {
+    for (const [file, samples] of parseDurationLines(readFileSync(logPath, "utf8"))) {
+      const bucket = observed.get(file);
+      if (bucket === undefined) observed.set(file, [...samples]);
+      else bucket.push(...samples);
+    }
+  }
+  const loaded = loadProcessWeights(timingDir);
+  const refreshed = computeRefreshedWeights({
+    observed,
+    snapshot: loaded.snapshot,
+    existingFiles,
+  });
+  const absorbed = findAbsorbedFragments(loaded.fragments, refreshed);
+  const mode = values.write ? "write" : "dry-run";
+  console.log(
+    `refresh-weights (${mode}): observed=${observed.size} total=${Object.keys(refreshed).length} absorbed=${absorbed.length}`,
+  );
+  if (absorbed.length > 0) console.log(`absorbed fragments: ${absorbed.join(", ")}`);
+  if (!values.write) return;
+  writeFileSync(join(timingDir, "process-weights.json"), `${JSON.stringify(refreshed, null, 2)}\n`);
+  for (const name of absorbed) unlinkSync(join(timingDir, "weights.d", name));
+}
+
+if (import.meta.main) runCli();

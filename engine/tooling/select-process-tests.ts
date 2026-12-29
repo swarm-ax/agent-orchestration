@@ -12,6 +12,7 @@ import {
   processWeights,
 } from "./run-tests.ts";
 import { extractPathLiteralSpecs } from "./select-process-paths.ts";
+import { WEIGHTS_FRAGMENT_PREFIX, parseWeightFragment } from "./test-timing/process-weights.ts";
 
 export const MAX_PROCESS_SHARDS = 4;
 export const TARGET_SHARD_WEIGHT = 1400;
@@ -239,14 +240,65 @@ function resolveChangedPaths(
   }
 }
 
+function isWeightFragmentPath(repoPath: string): boolean {
+  const path = normalizeRepoPath(repoPath);
+  if (!path.startsWith(WEIGHTS_FRAGMENT_PREFIX)) return false;
+  const name = path.slice(WEIGHTS_FRAGMENT_PREFIX.length);
+  return name !== ".json" && name.endsWith(".json") && !name.includes("/") && !name.includes("..");
+}
+
+function isErrnoCode(error: unknown, code: string): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === code
+  );
+}
+
+function readFragmentTests(
+  fragmentPaths: readonly string[],
+  readSource: (engineRelPath: string) => string,
+  candidateSet: ReadonlySet<string>,
+): { ok: true; files: string[] } | { ok: false; reason: string } {
+  const selected = new Set<string>();
+  for (const repoPath of fragmentPaths) {
+    const engineRelPath = repoPath.slice("engine/".length);
+    let text: string;
+    try {
+      text = readSource(engineRelPath);
+    } catch (error) {
+      if (isErrnoCode(error, "ENOENT")) continue;
+      return { ok: false, reason: `weight fragment read failed ${repoPath}: ${String(error)}` };
+    }
+    let parsed: Map<string, number>;
+    try {
+      parsed = parseWeightFragment(text, repoPath);
+    } catch (error) {
+      return { ok: false, reason: `invalid weight fragment ${repoPath}: ${String(error)}` };
+    }
+    for (const key of parsed.keys()) {
+      if (candidateSet.has(key)) selected.add(key);
+    }
+  }
+  return { ok: true, files: [...selected].sort(cmp) };
+}
+
 function classifyChangedPaths(
   rawChanged: readonly string[],
-): { ok: true; engineChanged: string[] } | { ok: false; reason: string } {
+):
+  | { ok: true; engineChanged: string[]; weightFragments: string[] }
+  | { ok: false; reason: string } {
   const engineChanged: string[] = [];
+  const weightFragments: string[] = [];
   for (const entry of rawChanged) {
     const path = normalizeRepoPath(entry);
     if (path === "") continue;
     if (isGlobalInput(path)) return { ok: false, reason: `global input: ${path}` };
+    if (isWeightFragmentPath(path)) {
+      weightFragments.push(path);
+      continue;
+    }
     if (isNonScriptToolingPath(path))
       return { ok: false, reason: `non-script tooling path: ${path}` };
     if (isIgnoredPath(path)) continue;
@@ -256,7 +308,7 @@ function classifyChangedPaths(
     }
     return { ok: false, reason: `unknown path: ${path}` };
   }
-  return { ok: true, engineChanged };
+  return { ok: true, engineChanged, weightFragments };
 }
 
 function reverseClosure(
@@ -323,20 +375,37 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   if (!diff.ok) return failClosed(diff.reason);
   const classified = classifyChangedPaths(diff.paths);
   if (!classified.ok) return failClosed(classified.reason);
-  if (classified.engineChanged.length === 0) {
+  if (classified.engineChanged.length === 0 && classified.weightFragments.length === 0) {
     return buildResult([], false, "no engine paths changed", weights);
   }
   const readSource =
     options.readSource ??
     ((engineRelPath: string) => readFileSync(join(engineRoot, engineRelPath), "utf8"));
+  const fragmentSelection = readFragmentTests(
+    classified.weightFragments,
+    readSource,
+    new Set(candidates),
+  );
+  if (!fragmentSelection.ok) return failClosed(fragmentSelection.reason);
+  if (classified.engineChanged.length === 0) {
+    const files = fragmentSelection.files;
+    const full = candidates.length > 0 && files.length === candidates.length;
+    return buildResult(
+      files,
+      full,
+      full ? "selection covered all process tests" : "weight fragment",
+      weights,
+    );
+  }
   let reverse: Map<string, Set<string>>;
   try {
     reverse = buildReverseImportGraph(allFiles, readSource);
   } catch (error) {
     return failClosed(`import graph failed: ${String(error)}`);
   }
-  const files = collectSelectedTests(classified.engineChanged, candidates, reverse);
-  if (files === undefined) return failClosed(`input of ${TEST_RUNNER}`);
+  const codeFiles = collectSelectedTests(classified.engineChanged, candidates, reverse);
+  if (codeFiles === undefined) return failClosed(`input of ${TEST_RUNNER}`);
+  const files = [...new Set([...codeFiles, ...fragmentSelection.files])].sort(cmp);
   const full = candidates.length > 0 && files.length === candidates.length;
   return buildResult(
     files,
