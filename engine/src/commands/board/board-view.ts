@@ -35,6 +35,7 @@ const FORGE_NOTE = "forge reconciliation incomplete (unresolved refs or unavaila
 export type ReconcileResult = {
   lagIdsByPlan: ReadonlyMap<string, ReadonlySet<string>>;
   openDonePlans: ReadonlySet<string>;
+  incompletePlans?: ReadonlySet<string> | undefined;
   notes: string[];
   flowLines: string[];
   flowActions: string[];
@@ -50,10 +51,31 @@ export type BoardProjection = {
   decision: string;
   advisory: string | undefined;
   backlog: readonly string[];
+  stalledConversations?: readonly BoardAlert[] | undefined;
+  lagIdsByPlan?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  incompletePlans?: ReadonlySet<string> | undefined;
+  nudgeByPlan?: ReadonlyMap<string, { key: string; thread: string; action: string }> | undefined;
+  extraNotes?: readonly string[] | undefined;
 };
 type PublishOutcome = SelectionResult | { readonly notes: readonly string[] } | undefined;
 type PublishFn = (projection: BoardProjection) => PublishOutcome;
 type RenderPage = (projection: BoardProjection) => SelectionResult;
+type BoardAlert = Record<string, unknown> & {
+  plan: string;
+  item: string;
+  thread: string | null;
+  classification: string;
+  owning_thread: string | null;
+  observed_at: string;
+};
+export type AlertHook = {
+  read: (
+    pdir: string,
+    plans: readonly Plan[],
+    folded: StatePrefixes | undefined,
+  ) => { alerts: BoardAlert[]; note: string | undefined };
+  format: (alerts: readonly BoardAlert[], now: number, full: boolean) => string[];
+};
 export type NudgeOpts = {
   timezone: string;
   usageLedgerEnabled: boolean;
@@ -127,7 +149,12 @@ export type NudgeOpts = {
     full: boolean,
   ) => string[];
 };
-type NudgeState = { lines: string[]; note: string | undefined; action: string | undefined };
+type NudgeState = {
+  lines: string[];
+  note: string | undefined;
+  action: string | undefined;
+  byPlan?: ReadonlyMap<string, { key: string; thread: string; action: string }> | undefined;
+};
 type Ctx = {
   now: number;
   nowIso: string;
@@ -341,6 +368,10 @@ function resolveNudges(
     qualityLedger,
   );
   if (res.kind === "error") return handled(1, [`error: 1 problem(s); action: ${res.action}`]);
+  const byPlan = new Map<string, { key: string; thread: string; action: string }>();
+  for (const nudge of res.nudges) {
+    byPlan.set(nudge.name, { key: nudge.key, thread: nudge.thread, action: nudge.action });
+  }
   return {
     lines: opts.formatNudgeLines(res.nudges, res.extra, ctx.full),
     note: res.note,
@@ -350,12 +381,13 @@ function resolveNudges(
       res.note,
       claimBoardCommand(ctx.parsed),
     ),
+    byPlan,
   };
 }
 
-function guardNudges(ctx: Ctx, views: readonly BoardStatus[], publishing: boolean): void {
+function guardNudges(ctx: Ctx, views: readonly BoardStatus[]): void {
   if (!views.some((view) => view.stale && view.plan.owner !== null)) return;
-  if (ctx.page !== undefined || publishing) deferNow("nudge offers need Python");
+  if (ctx.page !== undefined) deferNow("nudge offers need Python");
 }
 
 function runPlainSections(
@@ -452,6 +484,7 @@ export function planBoard(
   ) => ReconcileResult,
   nudgeOpts?: NudgeOpts,
   publish?: PublishFn,
+  alertHook?: AlertHook,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -468,7 +501,7 @@ export function planBoard(
     )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
   if (reconcile === undefined) {
-    guardNudges(ctx, views, publish !== undefined);
+    guardNudges(ctx, views);
   }
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   if (reconcile !== undefined) {
@@ -487,6 +520,8 @@ export function planBoard(
         action: health.action,
       },
       publish,
+      undefined,
+      alertHook,
     );
   }
   const plain = runPlainSections(ctx, env, vars, pdir, all, views, owner, flow, rank, nudgeOpts);
@@ -506,6 +541,7 @@ export function planBoard(
     },
     publish,
     plain.preVer,
+    alertHook,
   );
 }
 
@@ -532,6 +568,7 @@ type Counts = {
   /** The child-health action, after every other part but the filing proposal. */
   advice: string | null;
   proposal?: Proposal | null | undefined;
+  alertAction?: string | undefined;
 };
 type Health = { lines: readonly string[]; action: string | null };
 /** The issue flow lines of the listed plans, `now` in seconds. */
@@ -574,6 +611,7 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
     ...(ctx.nudge?.action === undefined ? [] : [ctx.nudge.action]),
     ...(counts.advice === null ? [] : [counts.advice]),
     ...(ctx.rec?.flowActions ?? []),
+    ...(counts.alertAction === undefined ? [] : [counts.alertAction]),
   ];
   const all = withProposal(parts, counts.proposal, ctx.full);
   if (all.length > 0) return "action: " + all.join("; ");
@@ -654,7 +692,12 @@ function buildProjection(
   nOwner: number,
   reuseCount: number,
   advisory: string | undefined,
-  health: Health & { proposal?: Proposal | null | undefined },
+  health: Health & {
+    proposal?: Proposal | null | undefined;
+    alertAction?: string | undefined;
+    stalledConversations?: readonly BoardAlert[] | undefined;
+    extraNotes?: readonly string[] | undefined;
+  },
 ): BoardProjection {
   return {
     views,
@@ -670,9 +713,15 @@ function buildProjection(
       acked: false,
       advice: health.action,
       proposal: health.proposal,
+      alertAction: health.alertAction,
     }),
     advisory,
     backlog: health.lines,
+    stalledConversations: health.stalledConversations,
+    lagIdsByPlan: ctx.rec?.lagIdsByPlan,
+    incompletePlans: ctx.rec?.incompletePlans,
+    nudgeByPlan: ctx.nudge?.byPlan,
+    extraNotes: health.extraNotes,
   };
 }
 
@@ -701,6 +750,16 @@ function prepareTextReport(
   return ageLines;
 }
 
+function recoverBoardCommand(parsed: Parsed): string {
+  const parts = ["orch.py", "board", "--full"];
+  if (parsed.flags.has("--reconcile")) parts.push("--reconcile");
+  for (const flag of ["--mine", "--plans-dir", "--assets", "--now"]) {
+    const val = parsed.flags.get(flag);
+    if (typeof val === "string") parts.push(flag, val);
+  }
+  return parts.map(shellQuote).join(" ");
+}
+
 function report(
   ctx: Ctx,
   pdir: string,
@@ -709,9 +768,15 @@ function report(
   views: readonly BoardStatus[],
   advisory: string | undefined,
   owner: OwnerOpts | undefined,
-  health: Health & { proposal?: Proposal | null | undefined },
+  health: Health & {
+    proposal?: Proposal | null | undefined;
+    alertAction?: string | undefined;
+    stalledConversations?: readonly BoardAlert[] | undefined;
+    extraNotes?: readonly string[] | undefined;
+  },
   publish?: PublishFn,
   preVer?: ReturnType<typeof skillVersionNotes>,
+  alertHook?: AlertHook,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -726,6 +791,22 @@ function report(
   );
   const nOwner = pending.length - commands.size;
   const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
+  const alertRead = alertHook?.read(
+    pdir,
+    views.map((view) => view.plan),
+    ctx.folded,
+  ) ?? { alerts: [], note: undefined };
+  const alertAction =
+    alertRead.alerts.length === 0
+      ? undefined
+      : ctx.full && ctx.page === undefined
+        ? "confirm current worker status and follow the listed recovery steps"
+        : `show the recovery steps with ${recoverBoardCommand(ctx.parsed)}`;
+  const extraNotes = [
+    ...(ctx.rec?.notes ?? []),
+    ...(ctx.nudge?.note === undefined ? [] : [ctx.nudge.note]),
+    ...(alertRead.note === undefined ? [] : [alertRead.note]),
+  ];
   const projection = buildProjection(
     ctx,
     all,
@@ -736,7 +817,12 @@ function report(
     nOwner,
     commands.size,
     advisory,
-    health,
+    {
+      ...health,
+      alertAction,
+      stalledConversations: alertRead.alerts,
+      extraNotes,
+    },
   );
   const cell = cellOf(ctx.full);
   // Compute deferrable report text before emitting or publishing so no write precedes a deferral.
@@ -744,7 +830,10 @@ function report(
   const exported = emitPageOrPublish(ctx, projection, publish);
   if (exported !== undefined && "kind" in exported) return exported;
   const reviewNotes = exported?.notes ?? [];
-  const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer);
+  const skipOwnerSideEffects = publish !== undefined && owner?.ackVersion === undefined;
+  const ov = skipOwnerSideEffects
+    ? undefined
+    : ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer);
   if (ov !== undefined && "exit" in ov) return ov.exit;
   const rank = (l: Line) =>
     ov?.del.dueRows.has(l.row) === true ? 0 : l.row.group === "needs-owner" ? 1 : 2;
@@ -768,6 +857,8 @@ function report(
   const earlier = [...days].map(
     ([day, count]) => `note: earlier decision ${day} may apply (${count} item(s))`,
   );
+  const alertLines = alertHook?.format(alertRead.alerts, ctx.now, ctx.full) ?? [];
+  const alertNotes = alertRead.note === undefined ? [] : [alertRead.note];
   const out = handled(0, [
     `board: ${views.length} plan(s), ${rows.length} item(s), ${nOwner} need the owner`,
     ...capped(ctx, ov?.ver.notes ?? []).map((note) => "note: " + note),
@@ -775,10 +866,11 @@ function report(
     ...capped(ctx, closing).map((name) => `close due: ${cell(name)}`),
     ...capped(ctx, [...commands.values()]).map(apply),
     ...capped(ctx, earlier),
+    ...alertLines,
     ...capped(ctx, lines),
     ...capped(ctx, ageLines),
     ...health.lines,
-    ...boardTail(ctx, advisory, reviewNotes),
+    ...boardTail(ctx, advisory, [...alertNotes, ...reviewNotes]),
     decision(ctx, views, rows, {
       due: ov?.del.due ?? nOwner,
       unchanged: ov?.del.unchanged ?? 0,
@@ -787,6 +879,7 @@ function report(
       acked: ov?.ver.ack !== undefined,
       advice: health.action,
       proposal: health.proposal,
+      alertAction,
     }),
   ]);
   return ov?.del.error === undefined

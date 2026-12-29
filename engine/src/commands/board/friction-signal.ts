@@ -1,9 +1,11 @@
 import { distinctOccurrences, rowTruthy, validSignature } from "../../backlog/distinct.ts";
 import { ledgerRefKey, UnsupportedBacklog, type Row } from "../../backlog/identity.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
+import { pyRepr } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shown } from "../../supervision/text.ts";
+import { appendLine } from "../ledger/store.ts";
 import { deferNow } from "../shared/result.ts";
 
 export { distinctOccurrences, validSignature };
@@ -136,7 +138,23 @@ export function filingProposal(
   return hint.length <= available ? hint : "";
 }
 
-/** Ledger writes still require the Python locking and error handling path. */
-export function appendSignal(): never {
-  return deferNow("friction signal ledger writes need Python");
+/** Append a friction signal row under the ledger lock; returns a warning note on write error. */
+export function appendSignal(
+  path: string,
+  row: Record<string, string>,
+  opts: { durable?: boolean; rotateAt?: number } = {},
+): string | undefined {
+  try {
+    appendLine(
+      path,
+      `${JSON.stringify(row)}\n`,
+      opts.durable ?? true,
+      undefined,
+      undefined,
+      opts.rotateAt,
+    );
+    return undefined;
+  } catch {
+    return `note: could not record friction signal; restore write access to ${pyRepr(path)}`;
+  }
 }

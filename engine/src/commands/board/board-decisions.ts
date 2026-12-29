@@ -2,17 +2,14 @@
 // and `_known_answer`.
 import { createHash } from "node:crypto";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { forgeMatches } from "../../plan-catalog/pauses.ts";
 import { trimNoBom } from "../../plan-catalog/queries.ts";
 import { printableText } from "../landing/forge/forge-text.ts";
 import { deferNow } from "../selection/types.ts";
 import { BATCH, NONFINITE, seconds, type Plan, type Row } from "./board-plans.ts";
-import { dump, isMap, type Json } from "./listing.ts";
+import { isMap, type Json } from "./listing.ts";
 
 export { withProposal, type Proposal } from "./board-proposal.ts";
-
-const SURROGATE = pythonRegex(String.raw`\p{Cs}`, "u");
 
 export type Peer = { plan: Plan; row: Row };
 /** Ref key → the rows that carry it, by location, in the order Python indexes them. */
@@ -103,22 +100,27 @@ export function itemDecisions(row: Row): Decision[] | undefined {
   return Array.isArray(read) && read.every(isDecision) ? read : undefined;
 }
 
-const INDEXLIKE = pythonRegex(String.raw`^(0|[1-9][0-9]*)\Z`);
+const byCodePoint = (a: string, b: string): number =>
+  Buffer.compare(Buffer.from(a), Buffer.from(b));
 
-/** `_decision_id`: the digest of `json.dumps` with sorted keys, for flat entries. */
+/** `json.dumps(value, sort_keys=True, ensure_ascii=False)` with Python's default separators. */
+function pyJsonSorted(value: unknown): string {
+  if (value === null || typeof value === "boolean" || typeof value === "number") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "string") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(pyJsonSorted).join(", ")}]`;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort(byCodePoint);
+    return `{${keys.map((key) => `${JSON.stringify(key)}: ${pyJsonSorted(record[key])}`).join(", ")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** `_decision_id`: the SHA-256 digest of `json.dumps([id, decision], sort_keys=True, ensure_ascii=False)`. */
 function decisionId(id: string, decision: Decision): string {
-  const entries = Object.entries(decision).sort(([a], [b]) =>
-    Buffer.compare(Buffer.from(a), Buffer.from(b)),
-  );
-  const flat = entries.every(
-    ([key, value]) =>
-      (value === null || typeof value === "boolean" || typeof value === "string") &&
-      !SURROGATE.test(key + String(value)) &&
-      // An object lists an index-like key first, out of the sorted order.
-      !INDEXLIKE.test(key),
-  );
-  if (!flat) deferNow("decision entry needs Python");
-  const payload = dump([id, Object.fromEntries(entries)]);
+  const payload = pyJsonSorted([id, decision]);
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 

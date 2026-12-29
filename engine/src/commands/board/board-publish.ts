@@ -133,10 +133,28 @@ export function publishBoard(
   assetsFlag: string | undefined,
   projection: BoardProjection,
 ): PublishOutcome {
-  const { views, skipped, needsOwner, asked, close, decision, advisory, backlog } = projection;
+  const {
+    views,
+    skipped,
+    needsOwner,
+    asked,
+    close,
+    decision,
+    advisory,
+    backlog,
+    stalledConversations,
+    lagIdsByPlan,
+    incompletePlans,
+    nudgeByPlan,
+    extraNotes,
+  } = projection;
   // Build the payload outside the filesystem try/catch so Deferral propagates instead of becoming rc=1.
   const reviewNotes = views.length === 0 ? [] : reviewAdvisories(env, assetsFlag);
-  const notes = [...(advisory === undefined ? [] : [advisory]), ...reviewNotes];
+  const notes = [
+    ...(extraNotes ?? []),
+    ...(advisory === undefined ? [] : [advisory]),
+    ...reviewNotes,
+  ];
   const data: Record<string, unknown> = {
     plans_dir: safePath(env, pdir),
     skipped,
@@ -153,15 +171,15 @@ export function publishBoard(
         new Date(Math.floor(view.plan.mtime) * 1000).toISOString().slice(0, 19) + "+00:00",
       age_hours: view.age,
       stale: view.stale,
-      lag_count: 0,
+      lag_count: lagIdsByPlan?.get(view.plan.slug)?.size ?? 0,
       owning_thread: view.plan.owner,
-      forge_incomplete: false,
-      nudge: null,
+      forge_incomplete: incompletePlans?.has(view.plan.slug) ?? false,
+      nudge: nudgeByPlan?.get(view.plan.slug) ?? null,
       ...(view.plan.holds.length === 0 ? {} : { holds: view.plan.holds }),
       items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
       threads: [],
     })),
-    stalled_conversations: [],
+    stalled_conversations: stalledConversations ?? [],
     ...(backlog.length === 0 ? {} : { backlog }),
     ...(close.length === 0 ? {} : { close_due: close }),
   };
