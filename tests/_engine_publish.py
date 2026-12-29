@@ -1,4 +1,4 @@
-"""Run the steps and evaluate the conditions of engine-publish.yml without GitHub."""
+"""Run the steps and evaluate the conditions of engine-publish.yml and engine-build.yml without GitHub."""
 
 import json
 import os
@@ -15,6 +15,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/engine-publish.yml"
+BUILDER = ROOT / ".github/workflows/engine-build.yml"
 HASH = "a" * 64
 PREDICATE = "https://github.com/swarm-ax/agent-orchestration/engine-identity/v1"
 LIVE = (
@@ -33,12 +34,15 @@ class EnginePublishCase(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = WORKFLOW.read_text()
         read_only, rest = cls.workflow.split("\n  publish-release:\n")
-        cls.verify, build = read_only.split("\n  build:\n")
-        cls.build, cls.assemble = build.split("\n  assemble:\n")
+        cls.verify, middle = read_only.split("\n  build:\n")
+        cls.call, cls.prebuilt = middle.split("\n  prebuilt:\n")
+        cls.builder = BUILDER.read_text()
+        cls.build, cls.assemble = cls.builder.split("\n  build:\n")[1].split("\n  engine-assemble:\n")
         cls.publish, cls.attest = rest.split("\n  attest-identity:\n")
 
     def script(self, name):
-        step = re.split(r"\n      [-#] |\n\n  \S", self.workflow.split(f"- name: {name}\n")[1])[0]
+        source = self.builder + self.workflow
+        step = re.split(r"\n      [-#] |\n\n  \S", source.split(f"- name: {name}\n")[1])[0]
         return textwrap.dedent(re.split(r"run: (?:&\S+ )?\|\n", step)[1])
 
     def execute(self, script, root, **env):
@@ -55,6 +59,11 @@ class EnginePublishCase(unittest.TestCase):
             "TARGET_SHA": "b" * 40,
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_RUN_ID": "42",
+            "BUILD_RUN_ID": "42",
+            "GITHUB_REF": "refs/heads/main",
+            "LAND_RUN_ID": "",
+            "PREBUILT_ARTIFACT": "",
+            "PREBUILT_DIGEST": "",
             **env,
         }
         return subprocess.run(
@@ -88,14 +97,15 @@ class EnginePublishCase(unittest.TestCase):
         return bool(self.evaluate(re.sub(r"^\$\{\{(.*)\}\}$", r"\1", value).strip(), context))
 
     def context(self, release=None, *, live="true", ref="refs/heads/main", event="push", publish="",
-                cancelled=False, result="success", **outputs):
+                cancelled=False, result="success", built="success", prebuilt="skipped", **outputs):
         verify = {"source_hash": HASH, "already_published": "false", "build": "true", "skill_identity": "1" * 64}
         return {
             "vars": {"ENGINE_PUBLISH_LIVE": live},
-            "github": {"ref": ref, "event_name": event, "token": "token", "sha": "b" * 40},
+            "github": {"ref": ref, "event_name": event, "token": "token", "sha": "b" * 40, "run_id": "42"},
             "inputs": {"publish": publish},
             "needs": {"verify": {"result": result, "outputs": {**verify, **outputs}},
-                      "assemble": {"outputs": outputs}, "publish-release": {"result": release}},
+                      "build": {"result": built, "outputs": outputs},
+                      "prebuilt": {"result": prebuilt}, "publish-release": {"result": release}},
             "cancelled": cancelled,
         }
 

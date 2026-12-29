@@ -16,17 +16,20 @@ from tests._engine_publish import GROUPS, HASH, LIVE, TARGETS, EnginePublishCase
 class EnginePublishGates(EnginePublishCase):
     def test_permissions_and_gate(self):
         self.assertIn("push: { branches: [main] }", self.verify)
-        for job in (self.verify, self.build, self.assemble):
+        for job in (self.verify, self.builder, self.call, self.prebuilt):
             self.assertNotIn(": write", job)
             self.assertNotIn("gh release create", job)
             self.assertNotIn("actions/attest", job)
         self.assertNotIn("gh release create", self.attest)
         self.assertNotIn("actions/attest@", self.publish)
-        self.assertIn("    needs: [verify, assemble]\n", self.publish)
+        self.assertIn("    needs: [verify, build, prebuilt]\n", self.publish)
         self.assertIn("    needs: [verify, publish-release]\n", self.attest)
         self.assertEqual(self.workflow.count(LIVE), 3)
-        self.assertNotIn("secrets", self.workflow)
-        for action in re.findall(r"uses: (\S+)", self.workflow):
+        self.assertNotIn("secrets", self.workflow + self.builder)
+        for action in re.findall(r"(?m)^ *(?:- )?uses: (\S+)", self.workflow + self.builder):
+            if action.startswith("./"):
+                self.assertEqual(action, "./.github/workflows/engine-build.yml")
+                continue
             self.assertRegex(action, r"@[0-9a-f]{40}$")
 
     @unittest.skipUnless(yaml is not None, "requires PyYAML")
@@ -42,15 +45,19 @@ class EnginePublishGates(EnginePublishCase):
         sign = {"id-token": "write", "attestations": "write", "actions": "read"}
         self.assertEqual(parsed["permissions"], {"contents": "read"})
         self.assertEqual({name: job["permissions"] for name, job in parsed["jobs"].items()}, {
-            "verify": {**read, "attestations": "read"},
-            "build": {"contents": "read"},
-            "assemble": read,
+            "verify": {**read, "attestations": "read", "statuses": "read"},
+            "build": read,
+            "prebuilt": read,
             "publish-release": {"contents": "write", **sign},
             "attest-identity": {"contents": "read", **sign},
         })
+        builder = yaml.safe_load(self.builder)
+        self.assertEqual(builder["permissions"], {"contents": "read"})
+        self.assertEqual({name: job["permissions"] for name, job in builder["jobs"].items()},
+                         {"build": {"contents": "read"}, "engine-assemble": read})
         run_steps = []
-        for job_name, job in parsed["jobs"].items():
-            for idx, step in enumerate(job["steps"]):
+        for job_name, job in [*parsed["jobs"].items(), *builder["jobs"].items()]:
+            for idx, step in enumerate(job.get("steps", [])):
                 if "run" in step:
                     run_steps.append((job_name, idx, step["run"]))
                     self.assertNotIn("${{", step["run"], f"{job_name}.steps[{idx}]")
@@ -60,7 +67,9 @@ class EnginePublishGates(EnginePublishCase):
     @unittest.skipUnless(yaml is not None, "requires PyYAML")
     def test_publication_job_gates(self):
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        upload = next(step for step in jobs["assemble"]["steps"] if step.get("id") == "upload")["if"]
+        upload = jobs["build"]["with"]["upload"]
+        assemble = yaml.safe_load(self.builder)["jobs"]["engine-assemble"]
+        self.assertEqual(next(step for step in assemble["steps"] if step.get("id") == "upload")["if"], "inputs.upload")
         for case, live, expected in (
             ("push to main", {}, True),
             ("live dispatch", {"event": "workflow_dispatch", "publish": True}, True),
@@ -77,9 +86,18 @@ class EnginePublishGates(EnginePublishCase):
                 self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context("success", **live)), expected)
         release = jobs["publish-release"]["if"]
         self.assertFalse(self.condition(release, self.context(already_published="true", build="")))
-        for job, needs in (("build", "verify"), ("assemble", ["verify", "build"]), ("publish-release", ["verify", "assemble"])):
+        for job, needs in (("build", "verify"), ("prebuilt", "verify"), ("publish-release", ["verify", "build", "prebuilt"])):
             self.assertEqual(jobs[job]["needs"], needs)
-            self.assertNotRegex(jobs[job].get("if", ""), r"cancelled|always|failure")
+            self.assertNotRegex(jobs[job].get("if", ""), r"always|failure")
+        for built, prebuilt, expected in (
+            ("success", "skipped", True), ("skipped", "success", True), ("skipped", "skipped", False),
+            ("failure", "skipped", False), ("skipped", "failure", False), ("cancelled", "skipped", False),
+        ):
+            with self.subTest(built=built, prebuilt=prebuilt):
+                self.assertEqual(self.condition(release, self.context(built=built, prebuilt=prebuilt)), expected)
+        self.assertFalse(self.condition(release, self.context(result="failure")))
+        self.assertFalse(self.condition(release, self.context(cancelled=True)))
+        self.assertEqual(jobs["prebuilt"]["if"], "needs.verify.outputs.prebuilt == 'true'")
         for outputs, builds in (({}, True), ({"already_published": "true", "build": ""}, False), ({"build": ""}, False)):
             self.assertEqual(self.condition(jobs["build"]["if"], self.context(**outputs)), builds)
         self.assertIn("!cancelled() && ", jobs["attest-identity"]["if"])
@@ -93,6 +111,8 @@ class EnginePublishGates(EnginePublishCase):
             ("engine unchanged in a dry run", "skipped", {"source_hash": ""}, False),
             ("verify failed", "skipped", {"already_published": "true", "result": "failure"}, False),
             ("run cancelled", "success", {"cancelled": True}, False),
+            ("already attested", "skipped", {"already_published": "true", "already_attested": "true", "build": ""}, False),
+            ("published, not attested", "skipped", {"already_published": "true", "already_attested": "false", "build": ""}, True),
         ):
             with self.subTest(case=case):
                 self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context(result, **options)), expected)
@@ -115,7 +135,9 @@ class EnginePublishGates(EnginePublishCase):
         parsed = yaml.safe_load(self.workflow)
         inputs = parsed[True]["workflow_dispatch"]["inputs"]
         self.assertEqual({name: (spec["type"], spec["default"]) for name, spec in inputs.items()},
-                         {"ref": ("string", "main"), "publish": ("boolean", False)})
+                         {"ref": ("string", "main"), "publish": ("boolean", False), "land_run_id": ("string", ""),
+                          "prebuilt_artifact": ("string", ""), "prebuilt_digest": ("string", ""),
+                          "request_id": ("string", "")})
         verify = parsed["jobs"]["verify"]
         target = "${{ steps.target.outputs.sha }}"
         self.assertEqual(verify["steps"][0]["id"], "target")
@@ -126,13 +148,16 @@ class EnginePublishGates(EnginePublishCase):
         content = next(step for step in verify["steps"] if step.get("id") == "release")
         self.assertEqual(content["env"]["TARGET_SHA"], target)
         needed = "${{ needs.verify.outputs.sha }}"
-        for name in ("build", "assemble"):
-            checkout, = (step for step in parsed["jobs"][name]["steps"] if "checkout" in step.get("uses", ""))
-            self.assertEqual(checkout["with"]["ref"], needed)
-        assets = next(step for step in parsed["jobs"]["assemble"]["steps"] if step.get("id") == "assets")
-        self.assertEqual(assets["env"]["TARGET_SHA"], needed)
+        builder = yaml.safe_load(self.builder)["jobs"]
+        self.assertEqual(parsed["jobs"]["build"]["with"]["sha"], needed)
+        for job, ref in ((builder["build"], "${{ inputs.sha }}"), (builder["engine-assemble"], "${{ inputs.sha }}"),
+                         (parsed["jobs"]["prebuilt"], needed)):
+            checkout, = (step for step in job["steps"] if "checkout" in step.get("uses", ""))
+            self.assertEqual(checkout["with"]["ref"], ref)
+        assets = next(step for step in builder["engine-assemble"]["steps"] if step.get("id") == "assets")
+        self.assertEqual(assets["env"]["TARGET_SHA"], "${{ inputs.sha }}")
         self.assertEqual(parsed["jobs"]["publish-release"]["env"]["TARGET_SHA"], "${{ needs.verify.outputs.sha }}")
-        self.assertNotIn("GITHUB_SHA", self.build + self.assemble + self.publish + self.attest)
+        self.assertNotIn("GITHUB_SHA", self.builder + self.prebuilt + self.publish + self.attest)
         self.assertIn('"$SOURCE_HASH" "$TARGET_SHA" "$GITHUB_RUN_ID"', self.assemble)
 
     def test_resolves_the_dispatch_ref_once(self):
