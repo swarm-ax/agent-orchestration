@@ -691,3 +691,68 @@ void test("check defers when codex service_tier is outside catalog standard_serv
     }
   }
 });
+
+void test("check matches Python for provider-scoped, family, and empty standard_service_tiers", () => {
+  const parityCases: { name: string; provider: string; quirks: string; tier: string }[] = [
+    {
+      name: "provider id overrides codex quirk for flex",
+      provider: "{id: work, probe: {kind: codex}}",
+      quirks:
+        "quirks:\n  codex:\n    standard_service_tiers: [default, flex]\n  work:\n    standard_service_tiers: [default]\n",
+      tier: "flex",
+    },
+    {
+      name: "provider id restricts standard",
+      provider: "{id: work, probe: {kind: codex}}",
+      quirks: "quirks:\n  work:\n    standard_service_tiers: [default]\n",
+      tier: "standard",
+    },
+    {
+      name: "family openai quirk restricts codex standard",
+      provider: "{id: codex}",
+      quirks: "quirks:\n  openai:\n    standard_service_tiers: [default]\n",
+      tier: "standard",
+    },
+    {
+      name: "empty list treats default as fast",
+      provider: "{id: codex}",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: []\n",
+      tier: "default",
+    },
+    {
+      name: "empty list treats standard as fast",
+      provider: "{id: codex}",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: []\n",
+      tier: "standard",
+    },
+  ];
+  for (const tc of parityCases) {
+    const dir = mkdtempSync(join(tmpdir(), "check-tier-parity-"));
+    try {
+      const env = lay(dir, {
+        name: tc.name,
+        files: {
+          "home/.codex/config.toml": `service_tier = "${tc.tier}"\n`,
+          "work/assets.yaml": `providers:\n  - ${tc.provider}\n`,
+          "work/catalog.yaml": `${tc.quirks}models: []\n`,
+        },
+      });
+      const work = join(dir, "work");
+      const args = ["--assets", join(work, "assets.yaml"), "--catalog", join(work, "catalog.yaml")];
+      const port = runOpsCommand("check", args, { cwd: work, env });
+      const run = spawnSync("python3", ["-I", orch, "check", ...args], {
+        cwd: work,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      assert.equal(port.status, "defer", `${tc.name}: ${JSON.stringify(port)}`);
+      assert.ok(
+        run.stdout.includes("service_tier to default (unapproved fast tier"),
+        `${tc.name}: expected Python unapproved fast tier action, got: ${run.stdout}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
