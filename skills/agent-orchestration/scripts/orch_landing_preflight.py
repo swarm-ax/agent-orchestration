@@ -465,6 +465,7 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
                 core, a, reader="landing_preflight", current=current, active_allow=True,
             )
             core._sibling_module("orch_identity_admission").validate_effect(core)
+            core._sibling_module("orch_gate_target").check_receipt_target(core, repo_dir, a)
             core._atomic_text(os.path.expanduser(a.write_receipt), json.dumps(decision, sort_keys=True) + "\n", mode=0o600, transient=True)
             if a.forge_state:
                 next_step = "pass the receipt to the repository's landing process"

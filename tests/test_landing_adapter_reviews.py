@@ -18,6 +18,26 @@ _SMOKE = smoke_each_command()
 
 
 class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
+    def test_fetch_before_receipt_holds_even_with_same_merge_base(self):
+        from tests._orch_test_support import orch, run_orch_in_process
+
+        self.cli_runner = run_orch_in_process
+        tip = self.git("commit-tree", self.base + "^{tree}", "-p", self.base, "-m", "other lane")
+        self.assertEqual(self.base, self.git("merge-base", self.head, tip))
+        admission = orch._sibling_module("orch_identity_admission")
+        validate = admission.validate_effect
+
+        def fetch(core):
+            validate(core)
+            self.git("update-ref", "refs/remotes/origin/main", tip)
+
+        with patch.object(admission, "validate_effect", side_effect=fetch) as guard:
+            output = self.prepare(rc=3)
+        guard.assert_called_once()
+        self.assertIn("action: hold landing", output)
+        self.assertIn("land-check", output)
+        self.assertFalse(self.receipt.exists())
+
     def test_findings_delta_and_inferred_land_replay(self):
         self.ledger.unlink()  # The replay starts before the first independent review.
         tip = self.target["base"]

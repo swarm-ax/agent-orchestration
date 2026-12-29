@@ -399,6 +399,7 @@ base.recheck_ledger_before_execution = recheck
 base.bounded_file_lock = lock
 base.target_lock_path = lock_path
 orch._sibling_module("orch_identity_admission").validate_effect = effect
+orch._sibling_module("orch_gate_target").check_receipt_target = lambda *a, **kw: None
 orch._sibling_module("orch_identity_shadow_router").observe_landing_execution = lambda *a, **kw: None
 orch._sibling_module("orch_worktrees").landing_advice = advice
 orch._sibling_module("orch_landing_once")._execute_one_call = lambda *a, **kw: "one-call"
