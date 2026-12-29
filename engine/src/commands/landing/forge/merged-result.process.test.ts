@@ -303,19 +303,27 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
             return [];
           }
         });
+  const ready = join(dir, "ready");
+  const writer = join(dir, "writer");
   const request = (script: string, output: string) => ({
     file: "sh",
-    args: ["-c", script, "sh", join(dir, "other")],
+    args: ["-c", script, "sh", join(dir, "other"), ready, writer],
     cwd: dir,
     env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-    timeoutMs: 5000,
+    timeoutMs: 30_000,
     output: join(dir, output),
   });
   const pids: number[] = [];
   try {
-    // `yes` still fills the pipe when the check exits.
-    const flood = nodeRunCheck(request("yes & sleep 0.2; exit 0", "flood"));
-    pids.push(...flood.holders().map((holder) => holder.pid));
+    assert.equal(spawnSync("mkfifo", [ready]).status, 0);
+    // Wait for a full tail before exiting. The background process keeps the output FIFO open
+    // across the handshake and keeps writing after it, so the pump cannot wait for EOF.
+    const flood = nodeRunCheck(
+      request(
+        '(yes | head -n 4096; echo ready > "$2"; exec yes) & echo $! > "$3"; read -r ready < "$2"',
+        "flood",
+      ),
+    );
     assert.deepEqual(flood.outcome, { kind: "exit", status: 0 });
     assert.equal(flood.output.length, 8192);
     assert.equal(Buffer.from(flood.output).toString().replaceAll("y\n", "").length < 2, true);
@@ -333,13 +341,8 @@ void test("node's pump bounds a writer that outlives the check, as `_pump_check`
     assert.equal(nodeRunCheck({ ...request("", "empty"), file: "" }).outcome.kind, "error");
     assert.deepEqual(open(), []);
   } finally {
-    for (const pid of pids) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // It is gone.
-      }
-    }
+    if (existsSync(writer)) pids.push(Number(readFileSync(writer, "utf8")));
+    for (const pid of pids) signalled(pid, "SIGKILL");
     rmSync(dir, { recursive: true, force: true });
   }
 });
