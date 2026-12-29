@@ -87,7 +87,7 @@ export function orchestratorHeaderLines(
     ...(r.switchRung !== undefined
       ? [`provider switch (phase boundary, ask the user first): ${r.switchRung}`]
       : []),
-    `escalate on (orch.py escalate): outcome rework | 3+ findings exposing a gap in your brief or plan (references/escalation.md) (workers: ${workerFindings}+) | a child's STATUS: ESCALATE`,
+    `escalate on (orch.py escalate): outcome rework | ${r.unflaggedFindings ?? 3}+ findings exposing a gap in your brief or plan (references/escalation.md) (workers: ${workerFindings}+) | a child's STATUS: ESCALATE`,
     `escalation cap: at most ${r.maxEscalations} ${escNoun}; never step down mid-phase`,
   ];
 }
