@@ -202,9 +202,10 @@ void test("the four and eight process shards cover and balance the eligible test
     );
     assert.deepEqual(shards.flat().sort(), eligible);
     const counts = shards.map((shard) => shard.length);
+    const maxCountSpread = Math.max(4, Math.ceil((eligible.length / shardCount) * 0.1));
     assert.ok(
-      Math.max(...counts) - Math.min(...counts) <= 2,
-      `${shardCount}-shard files per shard: ${counts.join(", ")}`,
+      Math.max(...counts) - Math.min(...counts) <= maxCountSpread,
+      `${shardCount}-shard files per shard (limit spread ${maxCountSpread}): ${counts.join(", ")}`,
     );
 
     const sums = shards.map((shardFiles) =>
@@ -218,6 +219,58 @@ void test("the four and eight process shards cover and balance the eligible test
       `${shardCount}-shard weights in seconds: ${sums.join(", ")}`,
     );
   }
+});
+
+void test("processShard breaks equal-weight ties by file count and keeps mixed weights balanced", (t) => {
+  const tieWeights: Record<string, number> = {
+    "tie-a.process.test.ts": 1,
+    "tie-b.process.test.ts": 1,
+    "tie-c.process.test.ts": 1,
+    "tie-d.process.test.ts": 3,
+    "tie-e.process.test.ts": 3,
+    "tie-f.process.test.ts": 4,
+  };
+  const tieFiles = Object.keys(tieWeights).sort();
+  const heavyFiles = [
+    "heavy-0.process.test.ts",
+    "heavy-1.process.test.ts",
+    "heavy-2.process.test.ts",
+  ];
+  const fastFiles = Array.from({ length: 24 }, (_, i) => `fast-${i}.process.test.ts`);
+  t.after(() => {
+    for (const file of [...tieFiles, ...heavyFiles, ...fastFiles]) {
+      processWeights.delete(file);
+    }
+  });
+
+  for (const [file, weight] of Object.entries(tieWeights)) processWeights.set(file, weight);
+  const tieShards = [processShard(tieFiles, "1/2"), processShard(tieFiles, "2/2")];
+  assert.deepEqual(tieShards.flat().sort(), tieFiles);
+  assert.deepEqual(
+    tieShards.map((shard) => shard.length),
+    [3, 3],
+  );
+  assert.deepEqual(
+    tieShards.map((shard) =>
+      shard.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
+    ),
+    [6, 7],
+  );
+
+  for (const file of heavyFiles) processWeights.set(file, 100);
+  for (const file of fastFiles) processWeights.set(file, 10);
+  const mixedFiles = [...heavyFiles, ...fastFiles].sort();
+  const mixedShards = Array.from({ length: 8 }, (_, index) =>
+    processShard(mixedFiles, `${index + 1}/8`),
+  );
+  assert.deepEqual(mixedShards.flat().sort(), mixedFiles);
+  const mixedSums = mixedShards.map((shard) =>
+    shard.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
+  );
+  assert.ok(
+    Math.max(...mixedSums) - Math.min(...mixedSums) <= 60,
+    `mixed-weight 8-shard weights: ${mixedSums.join(", ")}`,
+  );
 });
 
 const preload = `

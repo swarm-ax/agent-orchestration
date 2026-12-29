@@ -26,7 +26,7 @@ function linkedPath(target: string): string {
  * `os.path.realpath`, which reads links but never stats their target: a part that cannot be read
  * stays as written, and so does a link that leads back to itself.
  */
-function realPath(path: string): string {
+export function realPath(path: string): string {
   const rest = path.split("/").toReversed();
   const seen = new Map<string, string | undefined>();
   const open: { link: string; depth: number }[] = [];

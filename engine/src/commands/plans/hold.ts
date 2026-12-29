@@ -24,6 +24,7 @@ const spec = (command: string, names: string[]): Spec => ({
   valued: Object.fromEntries(names.map((name) => [name, null])),
   switches: [],
   required: [],
+  lastWins: names,
 });
 
 /** `shlex.quote`, for the `--plans-dir` value the oracle echoes. */

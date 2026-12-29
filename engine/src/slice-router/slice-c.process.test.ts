@@ -255,7 +255,7 @@ const specs: Spec[] = [
   ),
   ro("board --all without --models", [["board", "--all"]]),
   ro("board --nudge with --publish", [["board", "--publish", "b.md", "--nudge"]]),
-  dfr("board --publish", "board publish writes a file", [["board", "--publish", "b.md"]]),
+  ro("board --publish", [["board", "--publish", "b.md"]]),
   ro("board --json", [["board", "--json"]]),
   ro(
     "snapshot --from codex without session metadata",
@@ -277,11 +277,9 @@ const specs: Spec[] = [
     },
   ),
   ro("worktrees outside a repository", [["worktrees"]]),
-  dfr(
-    "land-check --plan without an explicit range",
-    "land-check --plan without an explicit range",
-    [["land-check", "--plan", "--ref", "item-7", "--risk", "low"]],
-  ),
+  dfr("land-check --plan without an explicit range", "git remote exited 128", [
+    ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
+  ]),
   ro("land-check --plan refuses a merge operation", [
     ["land-check", "--plan", "--ref", "item-7", "--risk", "low", "--operation", "merge"],
   ]),

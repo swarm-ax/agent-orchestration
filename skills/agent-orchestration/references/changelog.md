@@ -1,5 +1,29 @@
 # Orchestrator changelog
 
+## 0.151.0
+
+- The engine supervisor can deliver its envelope outbox with `preferences.supervision.delivery_command` (at least once, with an atomic cursor) and validates the snapshot contract of `preferences.supervision.snapshot_command`. `check` accepts both keys.
+- Let the TypeScript ledger audit read an explicitly named ledger and handle providers with model lists, including with `--now` (Part of #617).
+- Let `orch worktrees ownership` report complete snapshots on hosts with history: completed and reviewed runs close, a reviewer stays protected until its verdict, an open ledger attempt without a locator is omitted when a valid sessions export is passed or it is at least 24 h old, idle plan items need no locator, an active one is left to the export when it lists the item's thread, a plan without `Repo:` is another repository's only when nothing in it names this one, a user's own plan symlinks are read, and failures name `file:line` (Part of #1062). Out of scope: the shared Items parser (`plan-catalog/boundary.ts`) still rejects a plan that only quotes a marker inline or in an indented comment.
+- Answer two more `dispatch-check` forms natively with Python parity: a receipt that pins a final range without `--final-review`, and a final review that is already bound, consumed or recorded (Part of #618).
+- Under the `ts` engine, `dispatch-check --selection` now answers the hold for a pull request at its review cap without Python, with the same `review-round --cap` command and no ledger write (#618).
+- **Native engine `orch launch` plan-path resolution, pause gating, and `plan-check` cleanup (LN-5b1, #618, #2796):** Resolve plan paths component-by-component with strict fatal UTF-8 symlink decoding (`pyRealPath`), preserve raw quoted `plan` strings without trimming, gate launch pauses through `checkLaunchPause`, clean only the stale payload file Python deletes on managed `plan-check` failure, and return before printing notes on missing `effort_key`.
+- **Native engine `orch launch` reviewer and orchestrator dispatch (LN-5b2, #618, #2796):** Launch manual reviewers (different-family, same-family and same-model stages) and manual or compiled orchestrators, with or without a single-item or multi-item plan, without Python. Match Python's `/` or `:` separator in model references, and defer to Python when the reviewer ranking records skip notes that the native scan cannot reproduce.
+- The TypeScript engine now answers `select --now`, `--ledger` and `--paths` without Python, and applies emergency approvals that end at a date.
+- Handle `--available @<file>` on `select --override` in the native engine for both implementer and reviewer selections (Part of #618).
+- Answer `select` natively with Python parity when every offer that meets the tier is exhausted: exit 4 with the hold, its resume follow-up and pending gate, and no receipt. An untracked reviewer call also answers with a same-family offer (Part of #618).
+- Answer `select` natively when a bare number has proven pull request rounds, or a local item has its own review cap decision, with the same advisory, hold and receipt as Python (Part of #618).
+- Handle review correction and range update holds natively in `select` (Part of #618), preserving `--assets` and `--repo-dir` and failing closed on unsupported range updates, falsy disabled `cap_v1` rows, and overrides.
+- `scripts/orch` resolves the signed engine of the skill folder by default, and the skill no longer ships `engine.txt`, `engine-node.txt` or `engine.mjs`. The first install requires Node 18 or later; a cached engine runs without Node, Python or a network. Set `AO_ENGINE_FINGERPRINT=0` to turn the signed lookup off. Without Node 18, no background install starts, and `scripts/orch check` prints the `action:` line. `AO_ENGINE_FINGERPRINT=require` never runs an `engine.txt` engine.
+- Document that `#N` item refs are for an item's own pull request or issue number, and parts of an item take a local label (#618).
+- Document that a pull request or issue is named `owner/repo#N` from the first `select`, never `PR-N` (#618).
+- Record unverified standalone `dispatch-check --expected` observations for supported local labels and default-tier settings in the native engine (#618).
+- Bind a selection natively from an observed turn when only the executed model is reported, effort is missing, or a verified observation carries an unusable worker ID. Leave archive-only admission to Python (#618).
+- Accept the checkout alias `--repo-dir` in the native policy command.
+- Native `land-check` records the merged PR's lineage before it computes worktree advice, runs that advice with the landing lock released, and turns an advice failure (including unreadable assets on `--status`) into the inspect hint instead of a failure after the merge (#617).
+- Keep the native `land-check` from deferring with "landing inputs changed" when only a `[branch "<name>"]` section of `.git/config` changes, as linked worktrees do.
+- Treat gate index write/unlink failures after the ledger row append (and `review-round` index lock creation failures after its row is written) as telemetry warnings instead of exiting 1 without an `action:` line (Part of #618, #2876).
+
 ## 0.150.3
 
 - Keep review rounds and post-cap review slots for verified rebases that resolve adjacent insertion conflicts by retaining both sides verbatim. Landing on the updated range still requires a fresh independent review (Part of #617).

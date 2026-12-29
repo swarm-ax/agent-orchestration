@@ -2,7 +2,15 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
-import { localCatalog, type LocalCatalog } from "./check-local.ts";
+import {
+  baseLineage,
+  catalogFresh,
+  localCatalog,
+  parseCheckNow,
+  plainBaseCatalog,
+  plainCatalogRules,
+  type LocalCatalog,
+} from "./check-local.ts";
 import {
   availabilityLines,
   availableAssets,
@@ -11,8 +19,8 @@ import {
   preferenceWarnings,
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
-import { bundledExample, mapping, pinned } from "./check-yaml.ts";
-import { assetsFile, fromCwd, readBounded, skillFile, textOf } from "./files.ts";
+import { bundledExample, mapping, plainMapping } from "./check-yaml.ts";
+import { assetsFile, fromCwd, readBounded, readIfPresent, skillFile, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
 const SPEC: Spec = {
@@ -23,9 +31,6 @@ const SPEC: Spec = {
   paths: words("--assets --catalog --lockfile --previous-discovery"),
 };
 const MAX_LIST = 1 << 20;
-// Update with catalog.yaml; the date is the oldest catalog index plus the days before it draws a note.
-const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
@@ -42,16 +47,21 @@ export function checkedAssets(
   read?: (path: string, max: number) => string | undefined,
   preloaded?: Yaml,
   hasOffers = false,
+  catalogPath = skillFile("catalog.yaml"),
 ): Checked {
   const assets =
     preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, true, read);
   const checked = project?.(assets) ?? assets;
-  const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
-  const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers);
+  const catalogText =
+    readIfPresent(catalogPath, MAX_LIST) ?? deferNow("catalog and assets checks need Python");
+  const shipped = plainMapping(catalogText, true, false, true);
+  const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers, catalogPath);
   const catalog = local?.catalog ?? shipped;
   const example = bundledExample();
+  if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
+  if (!plainBaseCatalog(shipped, now)) deferNow("the catalog needs Python's report");
   if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
-  if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
+  if (local === undefined && !catalogFresh(shipped, now)) deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }
 
@@ -61,10 +71,12 @@ function cleanCheck(
   preloaded?: Yaml,
   pairs?: readonly string[],
 ): SelectionResult {
-  if (["--now", "--catalog"].some((flag) => flags.has(flag))) deferNow("these flags need Python");
-  const now = ctx.now?.() ?? Date.now();
+  const now = parseCheckNow(flags.get("--now"), ctx.now?.() ?? Date.now());
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
+  const catalogFlag = flags.get("--catalog");
+  const catalogPath =
+    catalogFlag === undefined ? skillFile("catalog.yaml") : fromCwd(ctx.cwd, catalogFlag);
   const { assets, catalog, local } = checkedAssets(
     full,
     now,
@@ -73,6 +85,7 @@ function cleanCheck(
     undefined,
     preloaded,
     (pairs?.length ?? 0) > 0,
+    catalogPath,
   );
   const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
@@ -81,19 +94,19 @@ function cleanCheck(
       ? []
       : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
   if (!(
-    plainAccounts(ctx, assets.get("providers") ?? [], true) &&
+    plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     plainPolicy(ctx)
   ))
     return deferNow("host report");
   const gh = ghWarning(ctx);
-  if (pairs === undefined && gh.length > 0) return deferNow("host report");
   const ok = "ok: catalog and assets valid";
+  const lineage = local?.lineage ?? baseLineage(catalog, on.has("--full"));
   const lines = [
     ...(local?.warnings ?? []),
     ...gh,
     ...discovery,
-    ...(local?.lineage ?? []),
+    ...lineage,
     ...warnings,
     ok,
     ...notes,

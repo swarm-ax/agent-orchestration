@@ -44,6 +44,8 @@ export interface ShardFs {
   close(handle: number): void;
   /** Names of child directories, or none when `path` is missing. */
   directories(path: string): string[];
+  /** Optional: names of child regular files, or none when `path` is missing. */
+  files?(path: string): string[];
   /**
    * Run `critical` holding the exclusive lock DB at `path`, waiting at most `lockTimeoutMs`.
    * `expected` is what withPrivate() verified; after opening the DB, the adapter must throw

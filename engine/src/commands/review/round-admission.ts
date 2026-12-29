@@ -14,7 +14,7 @@ import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import { portedLocalRef } from "./node-round-io.ts";
 import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
-import { expandUser, isAscii } from "./report-text.ts";
+import { checkoutPath, isAscii } from "./report-text.ts";
 import * as ad from "./round-adapters.ts";
 
 type Git = ReturnType<typeof ad.checkoutGit>;
@@ -327,7 +327,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     history(env, path, a, ref, aliases),
   );
   const root = h.isStr(a.repo_dir)
-    ? resolve(cwd, expandUser(a.repo_dir, env.HOME))
+    ? checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
   const policy = ad.loadPolicy(root, (file) => {
     const read = journal.readFile(join(root, file));

@@ -358,4 +358,4 @@ export function resetAnswers(
 }
 export { grantPreviews, trackedCases, trackedNotes, trackedDefers } from "./tracked-cases.test.ts";
 export { runOrchPython } from "../../tooling/python-oracle-worker.ts";
-export { foreignAnswers, foreignDefers } from "./foreign-history-cases.test.ts";
+export { foreignAnswers, foreignDefers, namedRepoAnswers } from "./foreign-history-cases.test.ts";

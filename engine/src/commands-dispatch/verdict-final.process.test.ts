@@ -11,13 +11,14 @@ import {
   flags,
   identity,
   lines,
-  NOW,
+  pull,
   receipt,
   ref,
   round,
   rounds,
   runCases,
   sandbox,
+  shasOf,
   type Case,
   type Checkout,
   type Fields,
@@ -25,50 +26,6 @@ import {
 
 const ONCE = '- Review-options: {"post_cap_fix_review": "once"}\n';
 const WITH_ONCE = `## Orchestration\n\n- Repo-name: r\n${ONCE}`;
-
-/** A pull request: `base` on the default branch Python finds without asking the remote, `head` on
- * top of it. */
-function pull({ commit, git }: Checkout, policy?: string): { base: string; head: string } {
-  if (policy !== undefined) commit("AGENTS.md", policy);
-  commit("note.txt", "x");
-  git("update-ref", "refs/remotes/origin/main", "HEAD");
-  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  const base = git("rev-parse", "HEAD");
-  commit("note.txt", "y");
-  return { base, head: git("rev-parse", "HEAD") };
-}
-
-/** The commits `pull` makes, which fixed dates and authors make the same in every sandbox. */
-function shasOf(built: (repo: Checkout) => { base: string; head: string } = pull): {
-  base: string;
-  head: string;
-} {
-  const folder = mkdtempSync("/tmp/dispatch-final-");
-  const env = {
-    PATH: process.env.PATH,
-    HOME: folder,
-    GIT_AUTHOR_DATE: NOW,
-    GIT_COMMITTER_DATE: NOW,
-  };
-  const git = (...args: string[]): string => {
-    const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-    return spawnSync("git", ["-C", folder, ...author, ...args], {
-      env,
-      encoding: "utf8",
-    }).stdout.trim();
-  };
-  git("init", "-q");
-  const commit = (file: string, text: string): void => {
-    writeFileSync(join(folder, file), text);
-    git("add", file);
-    git("commit", "-qm", "policy", "--allow-empty");
-  };
-  try {
-    return built({ work: folder, git, commit });
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-}
 
 const EMPTY_VERSION = "## Orchestration\n\n- Repo-name: r\n- Skill-version:\n";
 const CLEAN = "## Orchestration\n\n- Repo-name: r\n";

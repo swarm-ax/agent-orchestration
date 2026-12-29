@@ -189,13 +189,12 @@ const generated: Spec[] = [
     stdoutIncludes: "--source owner-1 --reuse",
   },
   {
-    name: "mine qualified ref with priority enabled defers before write",
+    name: "mine qualified ref with priority enabled answers",
     args: ["--mine", "owner-1"],
     plans: { "q.md": plan([row("q1", "running", "acme/widgets#12")], "Owner thread: owner-1") },
-    defers: "backlog ranking needs Python",
   },
   {
-    name: "mine done-state row needing owner with qualified ref defers",
+    name: "mine done-state row needing owner with qualified ref answers",
     args: ["--mine", "owner-1"],
     plans: {
       "q.md": plan(
@@ -203,7 +202,6 @@ const generated: Spec[] = [
         "Owner thread: owner-1",
       ),
     },
-    defers: "backlog ranking needs Python",
   },
   {
     name: "mine qualified ref with priority disabled answers",

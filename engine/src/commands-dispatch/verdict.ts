@@ -19,6 +19,7 @@ import {
   finalSlot,
   mismatchedImplementerRange,
   otherRef,
+  ownPolicy,
   shadowOf,
 } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
@@ -46,6 +47,15 @@ function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void 
   if ((flagValue(args, "--repo-name")?.trim() ?? "") !== "") deferNow("repo name");
 }
 
+/** Whether the checkout's review options apply to the receipt's repository. */
+function reviewProject(args: Args, repo: unknown, assets: Accepted["assets"], env: DispatchEnv) {
+  // A final review also reads the checkout's correction policy, so `--repo-dir` does not make
+  // another repository's receipt the checkout's own.
+  if (args.flags.has("--final-review") && !ownPolicy(repo, assets, env, false))
+    deferNow("the receipt is for another repository");
+  return ownPolicy(repo, assets, env, args.flags.has("--repo-dir"));
+}
+
 function checkDispatchHistory(
   args: Args,
   accepted: Accepted,
@@ -53,6 +63,7 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
+  project: boolean,
 ): FinalHistory | DispatchResult {
   const { assets, row, view, journal } = accepted;
   const retro = (): void => {
@@ -63,7 +74,7 @@ function checkDispatchHistory(
     retro();
     return { shadowed: false, rounds: [] };
   }
-  const options = budgetOptions(assets, env);
+  const options = budgetOptions(assets, env, project);
   const history = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
@@ -140,6 +151,7 @@ function decide(
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  const project = reviewProject(args, row.repo, assets, env);
   const observed = {
     provider: flagValue(args, "--provider"),
     model: flagValue(args, "--model"),
@@ -158,7 +170,7 @@ function decide(
   });
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const history = checkDispatchHistory(args, accepted, checked, env, now, final);
+  const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;
   const { shadowed, rounds, claim, stop } = history;
   const shorthand = row.exact_shorthand === true;

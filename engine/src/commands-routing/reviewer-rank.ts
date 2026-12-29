@@ -20,6 +20,7 @@ import {
   type Scan,
 } from "./rank.ts";
 import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
+export { sameFamily };
 import { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -38,6 +39,8 @@ export type RankCall = {
   untracked?: boolean;
   /** Only ranking-context notes survive replacement of the baseline pick. */
   overrideBaseline?: boolean;
+  /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
+  onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
 };
 
 /**
@@ -62,6 +65,7 @@ export type Pick = {
   notes: string[];
   action: string;
   hasCooldown?: boolean;
+  hasSkipNotes?: boolean;
 };
 
 /** `selection_exclusions` lists every reason, counted or not. */
@@ -242,7 +246,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const worker = implementing && call.coordination === undefined;
-  const task = { complexity: call.complexity, risk: call.risk };
+  const task = { complexity: call.complexity, risk: call.risk, now };
   const grants = requireDefaults(given, catalog, task, call.untracked, worker);
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
@@ -328,11 +332,8 @@ export function implementerOffers(
 
 function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog } = host;
-  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = scanItemOffers(
-    call,
-    host,
-    false,
-  );
+  const offers = scanItemOffers(call, host, false);
+  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = offers;
   if (author === undefined) return deferNow("unknown implementer");
   const sorted = [...meet];
   const order = (rows: Row[]) => {
@@ -382,8 +383,12 @@ function rank(call: RankCall, host: SelectHost): Pick {
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
+      ...(scan.notes.some(([, why]) => !why.startsWith("over pace: "))
+        ? { hasSkipNotes: true }
+        : {}),
     };
   }
+  call.onEmpty?.(offers);
   return deferNow("no reviewer meets the tier");
 }
 

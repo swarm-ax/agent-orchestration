@@ -302,7 +302,15 @@ export function readReceipt(
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
   const urlNumber = PULL_URL.exec(input.ref)?.[1] ?? BARE_REF.exec(input.ref)?.[1];
-  requireNoPause(`${home}/plans`, input.ref, urlNumber, plainLabel(input.ref), undefined, journal);
+  requireNoPause(
+    `${home}/plans`,
+    input.ref,
+    urlNumber,
+    plainLabel(input.ref),
+    undefined,
+    journal,
+    true,
+  );
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

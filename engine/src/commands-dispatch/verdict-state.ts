@@ -29,7 +29,7 @@ import {
   sameIdentity,
   selectHistoryRow,
   selectAncestors,
-  subjectOf,
+  dispatchSubjectOf,
   type Subject,
 } from "./verdict-subject.ts";
 
@@ -103,7 +103,7 @@ function workerSubject(
   ancestry: ReturnType<typeof selectAncestors>,
 ): Subject {
   return PULL.exec(ref) !== null || PULL_URL.exec(ref) !== null
-    ? subjectOf(ref, repo, assets, where, ancestry.evidence)
+    ? dispatchSubjectOf(ref, repo, assets, where, ancestry.evidence)
     : localSubjectOf(ref, repo, assets, where);
 }
 
@@ -357,6 +357,7 @@ export function scanItem(
   allowSameOther = false,
   bound?: BoundGuard,
   acceptsCap?: CapMatcher,
+  numbered?: (row: Record<string, unknown>) => History,
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
@@ -373,6 +374,12 @@ export function scanItem(
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
+    const proven = selecting ? numbered?.(row) : undefined;
+    if (proven !== undefined) {
+      skipped = true;
+      doubts.add(proven);
+      continue;
+    }
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;

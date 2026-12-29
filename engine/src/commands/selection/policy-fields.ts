@@ -25,7 +25,7 @@ const space = re(String.raw`\s`);
 const link = re(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
 // The next token of a `;`-separated list: a quoted span, a nesting mark or plain text.
 const span = re(String.raw`^(?:${"`"}[^${"`"}]*${"`"}?|[\[\]();]|[^${"`"}\[\]();]+)`);
-const regexSpan = re(String.raw`^\s*\/(?:\\.|[^\\/])*(?:\/|$)`);
+const regexSpan = re(String.raw`^\s*\/(?:\\.|[^\\/])*(?:\/|\\?$)`);
 
 /** `;`-separated items outside `(...)`, `[...]`, backticks and, for regexes, `/.../`. */
 export function splitItems(text: string, regexMode = false): string[] {
@@ -148,6 +148,7 @@ function knownFailures(value: string): Field {
 }
 
 type Check = (value: unknown) => boolean;
+type Drop = (field: string, values: Record<string, unknown>) => Record<string, unknown>;
 const flag: Check = (value) => typeof value === "boolean";
 const whole: Check = (value) => Number.isInteger(value) && Number(value) >= 0;
 const count: Check = (value) =>
@@ -385,11 +386,12 @@ function lanes(raw: string, dir: string): Field {
   return { errors: [] };
 }
 
-function mapField(key: string, raw: string, spec: Record<string, Check>): Field {
+function mapField(key: string, raw: string, spec: Record<string, Check>, drop?: Drop): Field {
   if (key === "Retro") uniqueKeys(raw);
   const values = parseJson(raw);
   const object = typeof values === "object" && values !== null && !Array.isArray(values);
-  const record = (object ? values : {}) as Record<string, unknown>;
+  const parsed = (object ? values : {}) as Record<string, unknown>;
+  const record = drop === undefined ? parsed : drop(key, parsed);
   const names = Object.keys(record);
   if (
     key === "Supervision" &&
@@ -400,6 +402,10 @@ function mapField(key: string, raw: string, spec: Record<string, Check>): Field 
   )
     deferNow("unknown policy option");
   if (names.some((name) => !Object.hasOwn(spec, name))) deferNow("unknown policy option");
+  const capFix = record.post_cap_fix_review;
+  if (drop !== undefined && key === "Review-options" && capFix !== undefined)
+    if (spec.post_cap_fix_review?.(capFix) !== true)
+      return { errors: ['set Review-options.post_cap_fix_review to "never" or "once"'] };
   const valid = object && names.every((name) => spec[name]?.(record[name]) === true);
   // These two add their own repair messages and actions.
   if (!valid && (key === "Retro" || key === "Review-options")) deferNow("strict policy options");
@@ -407,7 +413,7 @@ function mapField(key: string, raw: string, spec: Record<string, Check>): Field 
 }
 
 /** One field's grammar. */
-export function parseField(key: string, value: string, dir: string): Field {
+export function parseField(key: string, value: string, dir: string, drop?: Drop): Field {
   if (PLAIN.includes(key)) return { errors: [] };
   if (key === "Models") return models(splitItems(value));
   if (key === "High risk") return highRisk(value, dir);
@@ -432,7 +438,7 @@ export function parseField(key: string, value: string, dir: string): Field {
     return { errors: valid ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
   }
   const spec = MAPS.get(key);
-  if (spec) return mapField(key, value, spec);
+  if (spec) return mapField(key, value, spec, drop);
   const check = CHOICES.get(key);
   if (check === undefined) return deferNow("typed policy field");
   if (check(value)) return { errors: [] };

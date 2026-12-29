@@ -95,8 +95,7 @@ function optionError(
     return plain
       ? invalidAdapter(argv, at, cut >= 0, value, env)
       : deferNow("harness choice needs argparse");
-  if (name !== "--from" && strip(value) === "") {
-    if (name === "--now") deferNow("flag value needs argparse");
+  if (name !== "--from" && name !== "--now" && strip(value) === "") {
     if (nonAscii(value)) deferNow("path form needs Python");
     if (!plain || !ASCII.test(value)) deferNow("empty path is an argparse error");
     return handled(1, [
@@ -118,9 +117,19 @@ function appendUnknown(unknown: string[], name: string, token: string): void {
   unknown.push(token);
 }
 
-function switchFlag(name: string, cut: number, flags: Map<string, string | true>): boolean {
-  if (name !== "--full" || cut >= 0) return false;
-  if (flags.has(name)) deferNow("repeated flag needs argparse");
+function switchFlag(
+  name: string,
+  token: string,
+  cut: number,
+  flags: Map<string, string | true>,
+  help: string | undefined,
+): SelectionResult | boolean {
+  if (name !== "--full") return false;
+  if (cut >= 0) {
+    const value = token.slice(cut + 1);
+    if (help === undefined || !ASCII.test(value)) deferNow("flag needs argparse");
+    return usage(`argument --full: ignored explicit argument ${pyRepr(value)}`);
+  }
   flags.set(name, true);
   return true;
 }
@@ -128,11 +137,8 @@ function switchFlag(name: string, cut: number, flags: Map<string, string | true>
 function argumentError(
   unknown: string[],
   positionals: string[],
-  flags: Map<string, string | true>,
   help: string | undefined,
 ): SelectionResult {
-  if (unknown.length > 0 && (flags.has("--now") || flags.has("--full")))
-    deferNow("flag needs argparse");
   if (help === undefined) return deferNow("flag needs argparse");
   return unknown.length > 0 ? unknownOptions(unknown, positionals.length > 0) : usage(MISSING);
 }
@@ -161,7 +167,9 @@ export function snapshotArgs(
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
     if (name === "-h" || name === "--help") return renderHelp(help, cut);
-    if (switchFlag(name, cut, flags)) continue;
+    const full = switchFlag(name, token, cut, flags, help);
+    if (full === true) continue;
+    if (full !== false) return full;
     if (!VALUED.includes(name)) {
       appendUnknown(unknown, name, token);
       continue;
@@ -172,7 +180,7 @@ export function snapshotArgs(
     flags.set(name === "--repo-dir" ? "--repo" : name, value ?? "");
   }
   if (unknown.length > 0 || positionals.length === 0) {
-    return argumentError(unknown, positionals, flags, help);
+    return argumentError(unknown, positionals, help);
   }
   return { flags, positionals };
 }

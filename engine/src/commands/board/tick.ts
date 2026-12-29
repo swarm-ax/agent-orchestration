@@ -1,19 +1,15 @@
 import { resolve } from "node:path";
 
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import { isThreadId, lexical, parseArgs, pathArg, pathFlag, type Parsed } from "./args.ts";
 import { activeWorkerIds, claim } from "./claim.ts";
 import { codexInput, listingInput, snapshotInput } from "./input.ts";
 import { absent, plansDir, plansEntries, requireQuietHost, type BoardEnv } from "./sandbox.ts";
 import { clock, failed, RESTORE, type TickHost } from "./state.ts";
+import { isThreadId, lexical, parseTickArgs, pathArg, pathFlag, type Parsed } from "./tick-args.ts";
 import { tickHost } from "./tick-host.ts";
 import { requirePlainInput } from "./tick-recovery.ts";
 import { savingCaches, singleTick } from "./tick-single.ts";
 
-const VALUED = ["--mine", "--from", "--snapshot", "--plans-dir", "--now"];
-const SWITCHES = ["--managed", "--full"];
-const PATHS = ["--snapshot", "--plans-dir"];
-const HARNESSES = ["t3", "codex"];
 const SNAPSHOT_SUFFIX = ".threads.json";
 
 const refuse = (text: string): SelectionResult => handled(1, [action(text)]);
@@ -98,15 +94,15 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
  * `orch.py tick`: the argument refusals on any host `tickHost` reads, the unreadable-input errors,
  * and the batch tick of an existing plans folder with its recovery blocks (`claim`, including
  * `--full` and Codex recovery steps). The single snapshot tick answers a missing snapshot on a
- * host with no assets or ledger, and an existing quiet one on a host with both (`singleTick`). `--mine` filters to the owner and adds its child plans' health (`child-health.ts`).
+ * host with no assets or ledger, and an existing quiet one on a host with both (`singleTick`).
+ * `--mine` filters to the owner and adds its child plans' health (`child-health.ts`).
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
+  const parsed = parseTickArgs(argv, env.env ?? process.env);
+  if (!("flags" in parsed)) return parsed;
   const from = parsed.flags.get("--from");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
   const mine = parsed.flags.get("--mine");
-  if (typeof from === "string" && !HARNESSES.includes(from))
-    return deferNow("harness choice needs argparse");
   const ask: Request = {
     mine: typeof mine === "string" ? mine : undefined,
     harness: typeof from === "string" ? from : undefined,

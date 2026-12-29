@@ -1,3 +1,5 @@
+import { join, resolve } from "node:path";
+
 import type { SelectCapture } from "../commands/ops/discover.ts";
 import {
   metered,
@@ -22,6 +24,13 @@ type SelectHooks = {
   onLockMs?: (ms: number) => void;
 };
 
+/** An explicit `--now`: its instant and offset, and the text Python writes for it. */
+export type RoutingClock = {
+  readonly ms: number;
+  readonly offsetMinutes: number;
+  readonly stamp: string;
+};
+
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export type RoutingEnv = {
   cwd: string;
@@ -32,13 +41,21 @@ export type RoutingEnv = {
   /** The caller's environment; names the harness a provider alias belongs to. */
   env: Readonly<Record<string, string | undefined>>;
   /** Optional lifecycle hooks for concurrency tests and lock measurements. */
-  selectHooks?: SelectHooks;
+  selectHooks?: SelectHooks | undefined;
   selectCapture?: SelectCapture | undefined;
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
+  /** `--ledger`; else the ledger beside the assets. */
+  ledgerPath?: string | undefined;
+  /** `--now`; else the wall clock. */
+  clock?: RoutingClock | undefined;
   /** The command's one lock-wait budget; `lockWaitMs` is readable after the call. */
   lockBudget?: ReviewsLockBudget | undefined;
 };
+
+/** The ledger of a call whose assets are in `folder`. */
+export const ledgerFile = (env: RoutingEnv, folder: string): string =>
+  env.ledgerPath === undefined ? join(folder, "ledger.jsonl") : resolve(env.cwd, env.ledgerPath);
 
 export const lockBudget = (env: RoutingEnv): ReviewsLockBudget =>
   env.lockBudget ?? reviewsLockBudget(env.env);
