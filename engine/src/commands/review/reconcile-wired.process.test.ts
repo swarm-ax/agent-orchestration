@@ -82,6 +82,7 @@ void test("a merged PR's lineage closes on round 1 of the next PR, with no outpu
       warn: (line) => warned.push(line),
     });
     assert.equal(runReviewRound(parsed.namespace, ports), 0, printed.join("\n"));
+    return printed;
   };
 
   const first = branch("pr1", 2);
@@ -95,12 +96,19 @@ void test("a merged PR's lineage closes on round 1 of the next PR, with no outpu
   const mocks = [process.stdout, process.stderr].map((stream) =>
     t.mock.method(stream, "write", keep),
   );
+  const target = git("rev-parse", "main");
+  let printed: string[];
   try {
-    round("2", git("rev-parse", "main"), next);
+    printed = round("2", target, next);
   } finally {
     for (const mock of mocks) mock.mock.restore();
   }
   assert.equal(written.join(""), "");
+  assert.deepEqual(printed, [
+    "round: 1/3 for 2",
+    `evidence: ${target}..${next} (full)`,
+    "action: review complete",
+  ]);
   assert.deepEqual(warned, []);
   assert.deepEqual(closed(stateDb), [`1 ${first}`]);
 });
