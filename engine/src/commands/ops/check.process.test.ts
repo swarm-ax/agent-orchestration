@@ -140,7 +140,7 @@ const cases: Case[] = [
   handled("invalid --now falls back to clock", {
     args: ["--assets", example, "--now", "not-a-date"],
   }),
-  deferred("--now stale index", {
+  handled("--now stale index", {
     args: ["--assets", example, "--now", "2030-01-01T00:00:00+00:00"],
   }),
   deferred("engine override", host({}, { env: { AO_ENGINE: "ts" } })),
@@ -447,7 +447,12 @@ await test("NP-0a --catalog custom valid, missing, unreadable, malformed, and in
       .toISOString()
       .slice(0, 10);
     const stale = checkBoth("fresh.yaml", ["--now", `${staleDate}T00:00:00Z`]);
-    assert.equal(stale.port.status, "defer", JSON.stringify(stale.port));
+    assert.deepEqual(stale.port, {
+      status: "handled",
+      exitCode: stale.run.status,
+      stdout: stale.run.stdout,
+      stderr: stale.run.stderr,
+    });
     assert.equal(stale.run.status, 0);
     assert.ok(stale.run.stdout.includes("catalog index source "), stale.run.stdout);
     assert.ok(stale.run.stdout.includes("d old (>90d;"), stale.run.stdout);
@@ -510,24 +515,36 @@ await test("NP-0a --now handles fresh ISO, date-only, naive, and invalid timesta
   }
 });
 
-await test("F6 catalog freshness follows the oldest catalog index", () => {
-  const catalog = readFileSync(join(root, "skills/agent-orchestration/catalog.yaml"), "utf8");
-  const retrieved = catalog
-    .split("retrieved: ")
-    .slice(1)
-    .map((part) => part.slice(0, 10))
-    .toSorted((a, b) => a.localeCompare(b));
-  const [oldest] = retrieved;
+await test("catalog index age uses the date in --now and the configured threshold", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-fresh-"));
   try {
-    for (const [days, status] of [
-      [88, "handled"],
-      [89, "defer"],
+    writeFileSync(
+      join(dir, "catalog.yaml"),
+      "index_versions: {test: {retrieved: '2026-01-01'}}\n" +
+        "models: [{id: quartz, name: Quartz, family: quarry, cost: cheap, rating: rated, scores: {high: 30}, source: test}]\n",
+    );
+    for (const [days, when, warning] of [
+      [1, "2026-01-02T23:59:59-08:00", false],
+      [1, "2026-01-03T00:00:00+08:00", true],
+      [0, "2027-01-01", false],
     ] as const) {
-      const now = () => Date.parse(`${oldest}T00:00:00Z`) + days * 86_400_000;
+      writeFileSync(join(dir, "a.yaml"), `preferences: {catalog: {stale_days: ${String(days)}}}\n`);
       const env = { HOME: dir, PATH: process.env.PATH ?? "" };
-      const port = runOpsCommand("check", ["--assets", example], { cwd: dir, env, now });
-      assert.equal(port.status, status);
+      const argv = ["--assets", "a.yaml", "--catalog", "catalog.yaml", "--now", when];
+      const port = runOpsCommand("check", argv, { cwd: dir, env });
+      const run = spawnSync("python3", ["-B", "-I", orch, "check", ...argv], {
+        cwd: dir,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.deepEqual(port, {
+        status: "handled",
+        exitCode: run.status,
+        stdout: run.stdout,
+        stderr: run.stderr,
+      });
+      assert.equal(run.stdout.includes("catalog index source test"), warning);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

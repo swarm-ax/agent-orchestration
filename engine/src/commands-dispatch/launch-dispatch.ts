@@ -1,21 +1,26 @@
 // Wires `launch-spec`, `launch-resolve`, and `launch-payload` for `orch launch` (LN-4/LN-5, #618).
 // Handles implementer, reviewer, and orchestrator dispatches whose assets require no live probe.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
-import {
-  loadAssets,
-  loadPolicy,
-  preference,
-  type PolicyFile,
-  type YamlMap,
-} from "../core/entry.ts";
+import { loadAssets, preference, type YamlMap } from "../core/entry.ts";
 import * as briefs from "./launch-compiled.ts";
-import { finishLaunchLocks, launchGateLedger } from "./launch-gate.ts";
+import {
+  buildCodexPayload,
+  checkExplicitOutput,
+  executionError,
+  finishLaunchLocks,
+  finishRefusalProbe,
+  hasCodexHome,
+  launchLanguage,
+  launchGateLedger,
+  outputTarget,
+  refuseExecution,
+  type OutputTarget,
+} from "./launch-execution.ts";
 import {
   cleanupStaleLaunchPayloads,
-  defaultPayloadPath,
-  formatCodexCommand,
+  cleanupLaunchPayload,
   formatLaunchOutput,
   renderLaunchPayload,
   safeRealPath,
@@ -25,7 +30,7 @@ import {
 } from "./launch-payload.ts";
 import { resolveLaunchHarness, resolveLaunchModel } from "./launch-resolve.ts";
 import * as roles from "./launch-roles.ts";
-import { readCatalogSpec, type LaunchWorkspace, type ParsedLaunchSpec } from "./launch-spec.ts";
+import { readCatalogSpec, type ParsedLaunchSpec } from "./launch-spec.ts";
 import { deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
 type ResolvedOffer = Extract<ReturnType<typeof resolveLaunchModel>, { kind: "resolved" }>;
@@ -49,32 +54,8 @@ function slugOf(title: string): string {
   return trimEdge(trimEdge(out, dash).slice(0, 48), dash) || "task";
 }
 
-function isLangTag(v: unknown): v is string {
-  if (typeof v !== "string" || v === "") return false;
-  const [head = "", ...rest] = v.split("-");
-  const ok = (s: string, d: boolean) =>
-    s.length > 0 &&
-    Array.from(s).every(
-      (c) => (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (d && c >= "0" && c <= "9"),
-    );
-  return (
-    head.length >= 2 &&
-    head.length <= 3 &&
-    ok(head, false) &&
-    rest.every((p) => p.length <= 8 && ok(p, true))
-  );
-}
-
 const utcStamp = (now: Date): string =>
   now.toISOString().slice(0, 16).replaceAll("-", "").replace("T", "").replace(":", "");
-const isDir = (p: string): boolean => {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
 function isStaticProvider(item: unknown): boolean {
   if (!(item instanceof Map)) return false;
   const status: unknown = item.get("status");
@@ -89,12 +70,7 @@ function isStaticProvider(item: unknown): boolean {
 }
 
 function canSkipProbe(assetsPath: string, env: DispatchEnv): YamlMap | undefined {
-  const codexHome = env.env?.CODEX_HOME;
-  const home = env.env?.HOME ?? process.env.HOME;
-  const hasCodex =
-    (codexHome !== undefined && codexHome !== "" && isDir(codexHome)) ||
-    (home !== undefined && home !== "" && isDir(join(home, ".codex")));
-  if (!existsSync(assetsPath) || hasCodex) return undefined;
+  if (!existsSync(assetsPath) || hasCodexHome(env)) return undefined;
   const loaded = loadAssets(assetsPath, (file) =>
     existsSync(file) ? readFileSync(file) : undefined,
   );
@@ -153,33 +129,26 @@ function buildHeader(
   ];
 }
 
-function codexWorkdir(ws: LaunchWorkspace, repoDir: string): string {
-  if (ws.strategy === "worktree") deferNow("codex worktree strategy refusal needs Python");
-  const abs = resolve(
-    ws.strategy === "existing_worktree" && ws.worktreePath !== undefined
-      ? join(repoDir, ws.worktreePath)
-      : repoDir,
-  );
-  if (!isDir(abs)) deferNow("missing codex workdir needs Python");
-  return abs;
-}
-
 function readSpecOrFail(
   specPath: string,
   catalogPath: string,
   cliAvailable: string | undefined,
   cliHarness: string | undefined,
   env: DispatchEnv,
+  explicit: OutputTarget | undefined,
 ): ParsedLaunchSpec | DispatchResult {
   const spec = readCatalogSpec(specPath, env.cwd, catalogPath, env.assetsPath, cliAvailable);
   if (!("errors" in spec)) return spec;
   const shown = spec.errors.map((e) => `error: ${e}`);
   if (shown.length > 10)
     shown.splice(10, Infinity, `\u2026 ${shown.length - 10} more (rerun with --full)`);
-  const cleaned = cleanupStaleLaunchPayloads(resolve(env.cwd, specPath), cliHarness);
+  const cleaned =
+    explicit === undefined
+      ? cleanupStaleLaunchPayloads(resolve(env.cwd, specPath), cliHarness)
+      : cleanupLaunchPayload(explicit.path, explicit.display);
   return handled(1, [
-    ...shown,
-    ...cleaned,
+    ...(explicit === undefined ? shown : cleaned),
+    ...(explicit === undefined ? cleaned : shown),
     `error: ${spec.errors.length} problem(s); action: fix ${specPath} and rerun launch`,
   ]);
 }
@@ -194,15 +163,17 @@ type BuiltLaunch = {
 function buildPayload(
   input: briefs.LaunchInput,
   planPath: string | undefined,
+  target: OutputTarget,
 ): BuiltLaunch | DispatchResult {
   const { spec, r, assets, fields: policyFields, slug, repoDir, env, options } = input;
   const rawSelf =
     policyFields.get("Worker-self-review") ?? preference(assets, "worker_self_review");
   const selfReview = typeof rawSelf === "string" && SELF_REVIEW.has(rawSelf) ? rawSelf : "cheap";
-  const prefLang = preference(assets, "owner_language");
-  const lang = isLangTag(prefLang)
-    ? prefLang
-    : (policyFields.get("Owner-language") ?? "the owner's message language");
+  const lang = launchLanguage(
+    preference(assets, "owner_language"),
+    policyFields.get("Owner-language"),
+    options.language,
+  );
   const now = options.clock !== undefined ? new Date(options.clock.ms) : new Date();
   const clientRequestId = `launch-${slug}-${r.provider}-${r.model}-${r.effort}-${utcStamp(now)}`;
   const rawBase = basename(trimEdge(repoDir, (c) => c === "/" || c === "\\")) || "unknown";
@@ -236,29 +207,14 @@ function buildPayload(
     workspaceStrategy: t3WorkspaceStrategy(spec.workspace),
     clientRequestId,
   };
-  if (!r.isCodex) return { payload, compiled, phaseRef, repoBase };
-  const workdir = codexWorkdir(spec.workspace, repoDir);
-  const cmd = formatCodexCommand({
-    workdir,
-    modelId: r.model,
-    effort: r.effort,
-    serviceTier: r.serviceTier,
-    prompt: message,
-    codexHome: env.env?.CODEX_HOME ?? null,
-  });
-  return {
-    compiled,
-    phaseRef,
-    repoBase,
-    payload: {
-      ...payload,
-      harness: "codex",
-      cwd: workdir,
-      argv: cmd.argv,
-      command: cmd.command,
-      ...(cmd.codexHome !== undefined ? { codexHome: cmd.codexHome } : {}),
-    },
-  };
+  const ready = r.isCodex
+    ? buildCodexPayload(payload, r, spec.workspace, repoDir, env, options.profile)
+    : payload;
+  if (typeof ready === "string") {
+    finishRefusalProbe(env);
+    return refuseExecution(target, ready);
+  }
+  return { payload: ready, compiled, phaseRef, repoBase };
 }
 
 function finishDispatch(
@@ -266,13 +222,13 @@ function finishDispatch(
   spec: ParsedLaunchSpec,
   r: ResolvedOffer,
   built: BuiltLaunch,
-  cliHarness: string | undefined,
+  target: OutputTarget,
   slug: string,
   env: DispatchEnv,
   options: briefs.BriefOptions,
 ): DispatchResult {
   const { payload, compiled, phaseRef, repoBase } = built;
-  const outPath = defaultPayloadPath(specAbs, cliHarness ?? (spec.harness || null));
+  const { path: outPath, display } = target;
   const gate = launchGateLedger(specAbs, env, options.ledger);
   if (gate?.needsRotation === true) deferNow("ledger needs rotation");
   if (gate !== undefined && safeRealPath(gate.realLedger) === safeRealPath(outPath))
@@ -312,7 +268,7 @@ function finishDispatch(
     rubricStr: r.rubricStr,
     ref: phaseRef ?? slug,
     repoBase,
-    outPath,
+    outPath: display,
     harness: r.harness,
     isCodex: r.isCodex,
     sameRungs: r.sameRungs,
@@ -329,9 +285,32 @@ function finishDispatch(
 }
 
 function requireSupportedSpec(spec: ParsedLaunchSpec, options: briefs.BriefOptions): void {
-  if (!spec.compiled && (options.paths.length || options.ref !== undefined))
-    deferNow("manual launch with paths or ref");
+  if (!spec.compiled && options.ref !== undefined) deferNow("manual launch with ref");
   if (spec.repo?.startsWith("~") === true) deferNow("tilde repo path");
+}
+
+function prepareLaunch(
+  specPath: string,
+  catalogPath: string,
+  cliAvailable: string | undefined,
+  cliHarness: string | undefined,
+  env: DispatchEnv,
+  options: briefs.BriefOptions,
+): { spec: ParsedLaunchSpec; specAbs: string; target: OutputTarget } | DispatchResult {
+  if (specPath.includes("\0")) deferNow("path needs Python");
+  const specAbs = resolve(env.cwd, specPath);
+  const explicit =
+    options.out === undefined ? undefined : outputTarget(specAbs, "", env.cwd, options.out);
+  if (explicit !== undefined) checkExplicitOutput(explicit, env, options.ledger);
+  const spec = readSpecOrFail(specPath, catalogPath, cliAvailable, cliHarness, env, explicit);
+  if ("status" in spec) return spec;
+  const { harness, isCodex } = resolveLaunchHarness(cliHarness, spec.harness);
+  const target = explicit ?? outputTarget(specAbs, harness, env.cwd);
+  const execution = executionError(isCodex, options.profile, options.language);
+  if (execution !== undefined) return refuseExecution(target, execution);
+  if (spec.compiled && explicit !== undefined) deferNow("compiled launch with explicit output");
+  if (spec.compiled) briefs.requireBriefPaths(options);
+  return { spec, specAbs, target };
 }
 
 export function dispatchLaunch(
@@ -342,15 +321,14 @@ export function dispatchLaunch(
   env: DispatchEnv,
   options: briefs.BriefOptions = { paths: [] },
 ): DispatchResult {
-  if (specPath.includes("\0")) deferNow("path needs Python");
-  const spec = readSpecOrFail(specPath, catalogPath, cliAvailable, cliHarness, env);
-  if ("status" in spec) return spec;
-  if (spec.compiled) briefs.requireBriefPaths(options);
-  const specAbs = resolve(env.cwd, specPath);
+  const ready = prepareLaunch(specPath, catalogPath, cliAvailable, cliHarness, env, options);
+  if ("status" in ready) return ready;
+  const { spec, specAbs, target } = ready;
   const slug = slugOf(spec.title);
   const planPath = spec.plan !== undefined ? roles.resolvePlanPath(specAbs, spec.plan) : undefined;
   roles.checkLaunchPause(planPath, env, options.ref ?? slug);
   if (planPath !== undefined) {
+    if (options.out !== undefined) deferNow("managed launch with explicit output");
     const failed = roles.checkManagedPlan(
       planPath,
       spec.multiItem,
@@ -365,12 +343,7 @@ export function dispatchLaunch(
   const assets = canSkipProbe(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
   const repoDir = spec.repo !== undefined ? resolve(dirname(specAbs), spec.repo) : env.cwd;
-  const policy = spec.compiled
-    ? briefs.selectedPolicy(repoDir, env)
-    : loadPolicy(repoDir, (f: PolicyFile): Uint8Array | undefined =>
-        existsSync(join(repoDir, f)) ? readFileSync(join(repoDir, f)) : undefined,
-      );
-  if (policy.found && policy.errors.length > 0) deferNow("repository policy needs Python");
+  const policy = briefs.selectedPolicy(repoDir, env);
   const excludeProviders = briefs.reviewExclusions(spec, policy.fields, options.paths);
   const r = resolveLaunchModel({
     spec,
@@ -383,15 +356,17 @@ export function dispatchLaunch(
     clock: options.clock,
     ledger: options.ledger,
   });
-  if (r.kind !== "resolved")
+  if (r.kind !== "resolved") {
+    if (options.out !== undefined)
+      deferNow("explicit output cleanup after model selection needs Python");
     return roles.formatResolveFailure(r, specAbs, cliHarness, spec.harness);
-  if (resolveLaunchHarness(cliHarness, spec.harness).isCodex && r.provider !== "codex")
-    deferNow("non-default codex instance requires profile check");
+  }
   const { fields } = policy;
   const built = buildPayload(
     { spec, r, assets, fields, slug, repoDir, env, options, specAbs },
     planPath,
+    target,
   );
   if ("status" in built) return built;
-  return finishDispatch(specAbs, spec, r, built, cliHarness, slug, env, options);
+  return finishDispatch(specAbs, spec, r, built, target, slug, env, options);
 }

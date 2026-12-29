@@ -2,12 +2,13 @@
 // already ported. A `Map`, as the native binary cannot put a typed object into a parsed row.
 import { realpathSync } from "node:fs";
 
+import { rowToPyObject } from "../commands-dispatch/dispatch-ledger.ts";
 import { PULL, subjectOf } from "../commands-dispatch/verdict-subject.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
-import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/yaml.ts";
+import { selectRef } from "./select-claim.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 /** Python reads the policy of the `--repo-dir` itself, this port the one at the checkout's root. */
@@ -39,8 +40,5 @@ export function identityOf(ref: string, repo: string, assets: YamlMap, env: Rout
     identity.set("proof", new Map<string, PyJson>([["fetch", `github.com/${path}`]]));
     return identity;
   }
-  // A ported label is one the ledger keeps as typed.
-  if (!portedRef(ref)) deferNow("ref form needs the claim rules");
-  for (const [key, value] of Object.entries(refIdentity(repo, ref))) identity.set(key, value);
-  return identity;
+  return rowToPyObject(selectRef(ref, repo, env).identity);
 }
