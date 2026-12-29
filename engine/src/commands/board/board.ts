@@ -24,6 +24,7 @@ import {
   plansEntries,
   requireQuietHost,
   safePath,
+  stampOf,
   type BoardEnv,
 } from "./sandbox.ts";
 
@@ -82,7 +83,9 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   const { parsed, env } = boardRequest(argv, defaultEnv);
   const flag = pathFlag(parsed, "--plans-dir");
   const pdir = plansDir(env, flag);
-  const real = !absent(resolve(env.cwd, env.assetsPath));
+  const assetsFile = resolve(env.cwd, env.assetsPath);
+  const assetsSeen = stampOf(assetsFile);
+  const real = !absent(assetsFile);
   const assets = real ? requireRealHost(env, parsed) : undefined;
   if (!real) requireQuietHost(env, pdir);
   const refused = refusal(parsed, flag, pdir);
@@ -91,7 +94,10 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
     return refused;
   }
   // Every section Python would add to the report is absent here, or this defers.
-  const extras = assets !== undefined ? requirePortedSections(env, parsed, assets) : undefined;
+  const extras =
+    assets !== undefined
+      ? { ...requirePortedSections(env, parsed, assets), assetsSeen }
+      : undefined;
   if (assets !== undefined) noAlerts(pdir);
   if (parsed.flags.has("--publish")) deferNow("board publish writes a file");
   if (parsed.flags.has("--forge-repo") && !parsed.flags.has("--reconcile"))
@@ -104,13 +110,29 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   return showBoard(env, parsed, flag, pdir, assets, extras);
 }
 
+type Extras = (ReturnType<typeof requirePortedSections> & { assetsSeen: string }) | undefined;
+
+const rankHook = (
+  env: BoardEnv,
+  parsed: ReturnType<typeof parseArgs>,
+  pdir: string,
+  assets: ReturnType<typeof requireRealHost> | undefined,
+  extras: Extras,
+) =>
+  boardBacklog(env, assets, {
+    pdir,
+    evidence: extras?.evidence === true,
+    assetsSeen: extras?.assetsSeen ?? "",
+    full: parsed.flags.has("--full"),
+  });
+
 function showBoard(
   env: BoardEnv,
   parsed: ReturnType<typeof parseArgs>,
   flag: string | undefined,
   pdir: string,
   assets: ReturnType<typeof requireRealHost> | undefined,
-  extras: ReturnType<typeof requirePortedSections> | undefined,
+  extras: Extras,
 ): SelectionResult {
   const advisory = extras?.advisory;
   const language = parsed.flags.has("--json") ? boardPageLanguage(env, assets) : undefined;
@@ -118,11 +140,7 @@ function showBoard(
   const hasForgeRepo =
     typeof parsed.flags.get("--forge-repo") === "string" && parsed.flags.get("--forge-repo") !== "";
   const names = plansEntries(pdir);
-  const rank = boardBacklog(env, assets, {
-    pdir,
-    evidence: extras?.evidence === true,
-    full: parsed.flags.has("--full"),
-  });
+  const rank = rankHook(env, parsed, pdir, assets, extras);
   const empty = (exists: boolean) =>
     emptyBoard(env, parsed, pdir, language, advisory, exists, rank);
   if (names === undefined)

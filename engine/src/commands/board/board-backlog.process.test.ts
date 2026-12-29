@@ -133,7 +133,12 @@ void test("board defers a change between its two reads", async (t) => {
         const assetsPath = join(box, "assets.yaml");
         const vars = { PATH: process.env.PATH ?? "", HOME: box, LANG: "C.UTF-8" };
         const env = { cwd: box, assetsPath, home: box, env: vars };
-        const rank = boardBacklog(env, undefined, { pdir, evidence: true, full: false });
+        const rank = boardBacklog(env, undefined, {
+          pdir,
+          evidence: true,
+          assetsSeen: "",
+          full: false,
+        });
         const plans = openPlans(env, undefined, pdir, "board").plans ?? [];
         writeFileSync(join(box, file), text);
         assert.throws(() => rank(plans, "2026-03-04T05:06:07+00:00"), { message: reason });
@@ -148,7 +153,9 @@ void test("board leaves a plan it cannot stat to the plan reader", () => {
   try {
     symlinkSync("loop.md", join(pdir, "loop.md"));
     const env = { cwd: pdir, assetsPath: join(pdir, "assets.yaml"), home: pdir, env: {} };
-    assert.doesNotThrow(() => boardBacklog(env, undefined, { pdir, evidence: true, full: false }));
+    assert.doesNotThrow(() =>
+      boardBacklog(env, undefined, { pdir, evidence: true, assetsSeen: "", full: false }),
+    );
   } finally {
     rmSync(pdir, { recursive: true, force: true });
   }

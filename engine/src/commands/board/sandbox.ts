@@ -117,8 +117,8 @@ export function safePath(env: BoardEnv, path: string): string {
   return shown;
 }
 
-/** Empty for a plan that cannot be had: the plan reader then decides. */
-function stampOf(path: string): string {
+/** A file's identity and change times; empty when it cannot be had: its reader then decides. */
+export function stampOf(path: string): string {
   try {
     const at = statSync(path, { bigint: true });
     return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
