@@ -30,7 +30,11 @@ const RECEIPT_HEADROOM = 64 * 1024;
 type GateEnv = { cwd?: string; assetsPath: string };
 
 /** The gate index this launch resolves against, and the suffix of its spec's gate key. */
-function resolveGateTarget(specAbs: string, env: GateEnv, explicitLedger?: string) {
+export function resolveGateTarget(
+  specAbs: string,
+  env: GateEnv,
+  explicitLedger?: string,
+): { gatesIndex: string; realLedger: string; suffix: string } | undefined {
   const assetsReal = resolve(env.assetsPath);
   // Rotation is `launchGateLedger`'s call: this runs again after the receipt row is appended.
   const ledger =
@@ -84,6 +88,7 @@ export function finishLaunchLocks(
   env: GateEnv & { env?: Readonly<Record<string, string | undefined>> | undefined },
   explicitLedger?: string,
   nowStamp?: string,
+  resumeGate?: string | null,
 ): void {
   finishStaticProbe(env);
   const target = resolveGateTarget(specAbs, env, explicitLedger);
@@ -93,26 +98,33 @@ export function finishLaunchLocks(
     boundedLock(30).lock(gatesLockPath(gatesIndex), (): boolean => {
       const state = readGateState(gatesIndex);
       if (state === undefined) return false;
-      const matchKey = matchingGate(state, suffix);
-      if (matchKey === undefined) return false;
+      const matchKey =
+        resumeGate === undefined ? matchingGate(state, suffix) : (resumeGate ?? undefined);
+      if (matchKey === undefined) {
+        if (Object.keys(state).length === 0) removeMarkedFile(gatesIndex);
+        return false;
+      }
       const entry = state[matchKey];
+      if (resumeGate !== undefined && entry?.inputs !== null) return false;
       const ref = typeof entry?.ref === "string" ? entry.ref : "";
       const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
       const ts = nowStamp ?? `${new Date().toISOString().slice(0, 19)}+00:00`;
       const rowEnv = env.env ?? process.env;
       const ver = skillVersion();
-      const row = hostLine(rowEnv, (host) =>
-        JSON.stringify({
-          event: "gate",
-          gate: "launch",
-          ref,
-          reason,
-          ts,
-          component: "skill:agent-orchestration",
-          host_id: host,
-          idempotency_key: crypto.randomUUID().replaceAll("-", ""),
-          skill_version: ver,
-        }),
+      const row = hostLine(
+        rowEnv,
+        (host) =>
+          JSON.stringify({
+            event: "gate",
+            gate: "launch",
+            ref,
+            reason,
+            ts,
+            component: "skill:agent-orchestration",
+            host_id: host,
+            idempotency_key: crypto.randomUUID().replaceAll("-", ""),
+            skill_version: ver,
+          }) + "\n",
       );
       appendLine(realLedger, row, false);
       delete state[matchKey];

@@ -28,7 +28,7 @@ export type { ParsedLaunchSpec };
 export type Offer = ResolvedOffer;
 export type Compiled = {
   message: string;
-  record: (outPath: string, writePayload?: () => void) => DispatchResult;
+  record?: (outPath: string, writePayload?: () => void) => DispatchResult;
 };
 
 export function selectionLedger(env: DispatchEnv, ref: string, explicitLedger?: string): string {
@@ -55,7 +55,7 @@ export function receipt(
   specAbs: string,
   ts: string = localStamp(now),
   explicitLedger?: string,
-): Compiled["record"] {
+): NonNullable<Compiled["record"]> {
   const runId = randomUUID().replaceAll("-", "");
   const row = buildSelectReceiptRow({
     ts,

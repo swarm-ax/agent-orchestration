@@ -8,12 +8,7 @@ import type { ParsedLaunchSpec } from "./launch-spec.ts";
 import { shellQuote } from "./pycompat.ts";
 import type { DispatchEnv } from "./result.ts";
 
-export {
-  checkLaunchPause,
-  checkManagedPlan,
-  formatResolveFailure,
-  resolvePlanPath,
-} from "./launch-plan-gate.ts";
+export { checkLaunchPlan, formatResolveFailure, resolvePlanPath } from "./launch-plan-gate.ts";
 
 export type ResolvedOffer = Extract<LaunchResolveResult, { kind: "resolved" }>;
 

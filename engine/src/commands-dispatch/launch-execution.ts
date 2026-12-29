@@ -9,8 +9,8 @@ import {
 } from "../commands/assets/lock.ts";
 import { inferProbe, UNPROVEN } from "../host/quirks.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import type { Catalog } from "../reviewer-selection/entry.ts";
 import { finishStaticProbe, finishLaunchLocks, launchGateLedger } from "./launch-gate.ts";
+import { readableLaunchLock } from "./launch-lock-state.ts";
 import {
   cleanupLaunchPayload,
   defaultPayloadPath,
@@ -28,6 +28,9 @@ export { finishLaunchLocks, launchGateLedger };
 export type OutputTarget = { path: string; display: string };
 
 const trailingSlash = pythonRegex(String.raw`/+\Z`);
+const sessionUuid = pythonRegex(
+  String.raw`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z`,
+);
 const languageTag = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 
 const isLangTag = (value: unknown): value is string =>
@@ -92,26 +95,26 @@ export function checkExplicitOutput(target: OutputTarget, env: DispatchEnv, ledg
   }
 }
 
-/** Reproduce the static probe before cleaning a refused payload. */
-export function finishRefusalProbe(env: DispatchEnv): void {
-  const real = resolve(env.cwd, env.assetsPath);
-  const lock = assetsLockPath(real);
-  const reason = "static probe assets lock needs Python";
+const probeLockReason = "static probe assets lock needs Python";
+
+export function checkStaticProbe(env: DispatchEnv): void {
+  const lock = assetsLockPath(resolve(env.cwd, env.assetsPath));
   try {
-    const info = lstatSync(lock, { throwIfNoEntry: false });
-    if (info === undefined) accessSync(dirname(lock), constants.W_OK | constants.X_OK);
-    else {
-      if (!info.isFile()) deferNow(reason);
-      accessSync(lock, constants.W_OK);
-    }
+    accessSync(dirname(lock), constants.W_OK | constants.X_OK);
+    if (!readableLaunchLock(lock)) deferNow(probeLockReason);
   } catch {
-    deferNow(reason);
+    deferNow(probeLockReason);
   }
+}
+
+/** Reproduce the static probe before returning a preview or cleaning a refused payload. */
+export function finishRefusalProbe(env: DispatchEnv): void {
+  checkStaticProbe(env);
   try {
     finishStaticProbe(env);
   } catch (error) {
     if (error instanceof AssetsTargetError || error instanceof AssetsContentionError)
-      deferNow(reason);
+      deferNow(probeLockReason);
     throw error;
   }
 }
@@ -122,11 +125,17 @@ export function refuseExecution(target: OutputTarget, message: string): Dispatch
 
 export function executionError(
   isCodex: boolean,
-  profile?: string,
-  language?: string,
+  options: {
+    profile?: string | undefined;
+    resume?: string | undefined;
+    language?: string | undefined;
+  },
 ): string | undefined {
-  if (!isCodex && profile !== undefined)
+  const { profile, resume, language } = options;
+  if (!isCodex && (profile !== undefined || resume !== undefined))
     return "pass --harness codex with --resume or --codex-profile";
+  if (resume !== undefined && !sessionUuid.test(resume))
+    return "pass the original Codex session UUID with --resume";
   if (language !== undefined && !isLangTag(language))
     return "pass a language tag with --conversation-language";
   return undefined;
@@ -178,9 +187,7 @@ function codexWorkdir(ws: LaunchWorkspace, repoDir: string, env: DispatchEnv): s
 
 function codexConfiguration(offer: ResolvedOffer, profile?: string): { home?: string } | string {
   const { codexModelFamily, codexPool, provider } = offer;
-  const fallback: Catalog = new Map();
-  fallback.set("id", provider);
-  const pool: Catalog = codexPool ?? fallback;
+  const pool = codexPool ?? new Map([["id", provider]]);
   const id = pool.get("id");
   if (typeof id !== "string") deferNow("Codex provider identity needs Python");
   const probe = inferProbe(pool, id);
@@ -207,8 +214,9 @@ export function buildCodexPayload(
   ws: LaunchWorkspace,
   repoDir: string,
   env: DispatchEnv,
-  profile?: string,
+  options: { profile?: string | undefined; resume?: string | undefined },
 ): LaunchPayload | string {
+  const { profile, resume } = options;
   const config = codexConfiguration(offer, profile);
   if (typeof config === "string") return config;
   if (ws.strategy === "worktree")
@@ -225,6 +233,7 @@ export function buildCodexPayload(
     serviceTier: offer.serviceTier,
     prompt: payload.message,
     profile: profile ?? null,
+    resume: resume ?? null,
     codexHome:
       expandedHome === undefined
         ? null

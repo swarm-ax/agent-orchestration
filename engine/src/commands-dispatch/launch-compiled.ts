@@ -15,7 +15,7 @@ import {
   type ParsedLaunchSpec,
 } from "./launch-receipt.ts";
 import { reviewEvidence } from "./launch-review.ts";
-import { deferNow, type DispatchEnv, type DispatchResult } from "./result.ts";
+import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 export type { Compiled };
 export { reviewExclusions } from "./launch-review.ts";
 export type LaunchClock = {
@@ -26,6 +26,10 @@ export type LaunchClock = {
 export type BriefOptions = {
   out?: string | undefined;
   profile?: string | undefined;
+  resume?: string | undefined;
+  runResume?: string | undefined;
+  runId?: string | undefined;
+  printBrief?: boolean;
   language?: string | undefined;
   paths: readonly string[];
   phase?: string | undefined;
@@ -68,10 +72,11 @@ export type LaunchInput = {
   specAbs: string;
 };
 
-function launchRepo(
+export function launchRepo(
   { fields, repoDir, env }: Pick<LaunchInput, "fields" | "repoDir" | "env">,
-  aliases: ReturnType<typeof repoAliases>,
-) {
+  assets: YamlMap,
+): string | undefined {
+  const aliases = repoAliases(assets);
   const named = fields.get("Repo-name");
   const alias = (name: string) => aliasRepo(name, aliases) ?? name;
   if (named === undefined) return logCheckoutRepo({ cwd: repoDir, env: env.env ?? {} }, alias);
@@ -92,7 +97,7 @@ export function launchRepoBase(
   env: DispatchEnv,
 ): string {
   if (!spec.compiled) return rawBase;
-  return launchRepo({ fields, repoDir, env }, repoAliases(assets)) ?? rawBase;
+  return launchRepo({ fields, repoDir, env }, assets) ?? rawBase;
 }
 
 function publicationMode(
@@ -120,8 +125,11 @@ export function compileLaunch(
   if ((env.env?.T3CODE_THREAD_ID ?? "") !== "" || (env.env?.CODEX_THREAD_ID ?? "") !== "")
     deferNow("compiled launch needs coordinator identity");
   const aliases = repoAliases(assets);
-  const repo = launchRepo(input, aliases);
-  const fail = (message: string) => failedLaunch(specAbs, r.harness, message);
+  const repo = launchRepo(input, assets);
+  const fail = (message: string) =>
+    options.printBrief === true
+      ? handled(1, [], [action(message)])
+      : failedLaunch(specAbs, r.harness, message);
   if (repo === undefined || repo === "")
     return fail("set Repo-name in repository policy before compiling a dispatch brief");
   const file = selectionLedger(env, ref, options.ledger);
@@ -160,6 +168,7 @@ export function compileLaunch(
   });
   if ("error" in result) return fail(result.error);
   if (!("brief" in result)) deferNow("compiled launch needs a brief");
+  if (options.printBrief === true) return { message: result.brief };
   return {
     message: result.brief,
     record: receipt(
