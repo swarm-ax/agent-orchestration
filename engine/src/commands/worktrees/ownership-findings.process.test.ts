@@ -332,6 +332,10 @@ for (const [label, example] of [
   ["a fence indented inside a list", "- a\n  - b\n\n    ```\n    - merge into main\n    ```"],
   ["indented code inside a list item", "- step\n\n      - merge into main"],
   ["indented code after a heading that ends a list", "- step\n# Heading\n\n    merge into main"],
+  [
+    "indented code after a tabbed heading that ends a list",
+    "- step\n#\tHeading\n\n    merge into main",
+  ],
 ] as const) {
   void test(`ownership ignores ${label} when attributing a foreign plan`, (t) => {
     const fx = remoteFixture(t);

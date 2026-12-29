@@ -5,8 +5,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 const leading = pythonRegex(String.raw`^[ \t]*`);
 const marker = pythonRegex(String.raw`^([-*+]|\d{1,9}[.)])( +|\t|\Z)`);
 const fenceOpen = pythonRegex("^(`{3,}(?=[^`]*\\Z)|~{3,})");
-const atx = pythonRegex(String.raw`^#{1,6}(?: |\Z)`);
-const heading = pythonRegex(String.raw`^(?:#{1,6}(?: |\Z)|\||(?:[-*_] *){3,}\Z)`);
+const atx = pythonRegex(String.raw`^#{1,6}(?:[ \t]|\Z)`);
+const heading = pythonRegex(String.raw`^(?:#{1,6}(?:[ \t]|\Z)|\||(?:[-*_] *){3,}\Z)`);
 
 type State = { items: number[]; fence: { run: string; base: number } | undefined; open: boolean };
 
