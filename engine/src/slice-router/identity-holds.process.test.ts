@@ -189,6 +189,47 @@ void test("land-check holds on an own row with a blocking field", async (t) => {
   await holds(argv, repo, env, dir, AFFIRM);
 });
 
+/** A `land-check --plan` call on a clean checkout whose `origin/HEAD` names the base. */
+function planBox(t: TestContext, ref: string, policy: string) {
+  const fx = makeRepoFixture(`## Orchestration\n${policy}- Land: squash merge\n`);
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { repo, dir, base, head, assets } = fx;
+  for (const args of [
+    ["update-ref", "refs/remotes/origin/main", base],
+    ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+  ])
+    assert.equal(spawnSync("git", ["-C", repo, ...args], { env: fx.env }).status, 0);
+  const ledger = join(dir, "ledger.jsonl");
+  const argv = ["land-check", "--plan", "--ref", ref, "--risk", "low", "--repo", repo];
+  argv.push("--ledger", ledger, "--assets", assets);
+  const env = { ...fx.env, AGENT_ORCHESTRATION_ASSETS: assets };
+  const rows = (list: readonly Row[]) => writeFileSync(ledger, jsonl(list));
+  return { repo, dir, base, head, assets, env, argv, rows };
+}
+
+void test("land-check --plan without Python passes over an identity correction", async (t) => {
+  const { repo, env, argv, rows } = planBox(t, target, "- Repo-name: demo\n");
+  rows([]);
+  const plain = await call(argv, repo, env, false);
+  assert.equal(plain.code, 0, plain.out + plain.err);
+  rows([{ event: "identity-correction", repo: "demo", ref: target }]);
+  assert.equal((await call(argv, repo, env, true)).code, undefined);
+  assert.deepEqual(await call(argv, repo, env, false), plain);
+});
+
+void test("land-check --plan holds on an unverified project identity", async (t) => {
+  const { repo, dir, base, head, assets, env, argv, rows } = planBox(t, "item-7", "");
+  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: true\n");
+  argv[argv.indexOf("low")] = "high";
+  rows([cleanRow("item-7", base, head, "one")]);
+  const out = await holds(argv, repo, env, dir, AFFIRM);
+  assert.ok(out.startsWith("action: hold landing; cannot prove which project owns"), out);
+  says(out, "orch.py land-check --plan ", '--repo-name "$CANONICAL_PROJECT"');
+  const retried = await call([...argv, "--repo-name", "demo"], repo, env, false);
+  assert.equal(retried.code, 0, retried.out + retried.err);
+  assert.ok(!retried.out.includes("cannot prove which project"), retried.out);
+});
+
 const checkout = makeRepo({ remote: "https://github.com/acme/widget.git" });
 const TRANSFERS = "preferences:\n  review:\n    repo_transfers:\n      grove: orchard\n";
 

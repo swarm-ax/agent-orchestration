@@ -46,6 +46,7 @@ const IDENTITY = new Set([
   // The unnamed-project admission of #618 LA-1.
   "landing identity correction",
   "verified landing project",
+  "land-check --plan unverified identity",
   // review-round
   "cross-project ref requires Python admission",
   "local ref collision",
@@ -106,7 +107,7 @@ function identityEdge(argv: readonly string[], at: At): string {
   const retry =
     own === undefined
       ? "--repo-name NAME"
-      : `--repo-name by running ${landCheckCommand(own, [], ["repo_name"])} --repo-name "$CANONICAL_PROJECT"`;
+      : `--repo-name by running ${landCheckCommand(own, argv.includes("--plan") ? ["--plan"] : [], ["repo_name"])} --repo-name "$CANONICAL_PROJECT"`;
   return `${lead}pass ${retry}, map the project in ${ALIASES}, or ${canonical}`;
 }
 
