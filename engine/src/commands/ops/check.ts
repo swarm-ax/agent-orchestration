@@ -90,13 +90,14 @@ function cleanCheck(
     catalogPath,
     true,
   );
+  // Defers on an approval Python reports as an error, before the errors below are counted.
+  const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
   const errors = escalationPreferences(assets).errors;
   if (errors.length > 0)
     return handled(1, [
       ...errors.map((error) => `error: ${error}`),
       `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`,
     ]);
-  const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
     pairs === undefined

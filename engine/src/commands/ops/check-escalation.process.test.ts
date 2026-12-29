@@ -79,6 +79,9 @@ await test("valid, null, namespace and unsupported preference shapes", () => {
       "escalation: {max: [x]}",
       "orchestrator: 3",
       "escalation: {other: 1}",
+      "escalation: {max: 9}\n  approved_emergency: [nonexistent-model]",
+      "escalation: {max: 9}\n  approved_emergency: [3]",
+      "escalation: {max: 9}\n  unknown_key: 1",
     ])
       assert.equal(run(body).status, "defer", body);
   } finally {
@@ -104,6 +107,8 @@ await test("handled escalation preferences match Python", () => {
       "orchestrator: {max_escalations: 0, unflagged_findings: 1, phase_effort: off}",
       "escalation: {findings: null, max: null}",
       "escalation: {findings: 0}\n  orchestrator: {max_escalations: 4, phase_effort: false}",
+      "escalation: {max: 9}\n  approved_emergency: [claude-opus-5-5]",
+      "escalation: {max: 9}\n  approved_emergency: ['nowhere:*']",
     ];
     for (const body of cases) {
       writeFileSync(path, `preferences:\n  ${body}\n`);
