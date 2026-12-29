@@ -296,9 +296,11 @@ function guardNudges(
   views: readonly BoardStatus[],
   owner: OwnerOpts | undefined,
   nudgeOpts: NudgeOpts | undefined,
+  publishing: boolean,
 ): void {
   if (!views.some((view) => view.stale && view.plan.owner !== null)) return;
-  if (ctx.page !== undefined || owner !== undefined) deferNow("nudge offers need Python");
+  if (ctx.page !== undefined || owner !== undefined || publishing)
+    deferNow("nudge offers need Python");
   if (ctx.parsed.flags.has("--nudge") && nudgeOpts?.usageLedgerEnabled === true)
     deferNow("nudge quality ledger needs Python");
 }
@@ -368,7 +370,7 @@ export function planBoard(
     if (views.some((view) => view.stale && view.plan.owner !== null))
       deferNow("nudge offers need Python");
   } else {
-    guardNudges(ctx, views, owner, nudgeOpts);
+    guardNudges(ctx, views, owner, nudgeOpts, publish !== undefined);
   }
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   if (reconcile !== undefined) {

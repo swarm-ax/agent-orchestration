@@ -246,6 +246,28 @@ void test("board --publish defers before writing for an unowned overdue plan >= 
   }
 });
 
+void test("board --publish defers without writing for a stale owned plan", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const planPath = join(pdir, "p.md");
+    writeFileSync(planPath, plan([row("p1", "running", "#12")], "Owner thread: owner-1"));
+    const staleTime = new Date(Date.parse(NOW) - 3 * 86_400_000);
+    utimesSync(planPath, staleTime, staleTime);
+    const target = join(box, "out.json");
+    const ts = runBoard(["--publish", target, "--plans-dir", pdir, "--now", NOW], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    assert.equal(ts.status, "defer", JSON.stringify(ts));
+    assert.equal(ts.reason, "nudge offers need Python");
+    assert.equal(existsSync(target), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
 for (const rel of ["new.md", ".items.lock.sqlite"] as const) {
   void test(`board --publish refuses dangling symlink targeting plans/${rel} in parity with Python`, () => {
     const { box, pdir, assets, env } = makeBox();
