@@ -158,13 +158,18 @@ void test("ownership claims a located run or receipt worker and stays complete",
   ]);
 });
 
-void test("ownership leaves unlocated runs to a valid export, never to a stale or partial one", (t) => {
+void test("recent open unlocated runs keep even a valid export incomplete", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [{ ...dispatch, role: "reviewer", ts: ago(0) }]);
   fx.exportSessions([]);
   const run = spawnOrch(fx, "--sessions-file", fx.sessions);
-  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, true);
+  const snapshot = JSON.parse(run.stdout) as Snapshot;
+  assert.equal(snapshot.complete, false);
+  assert.ok(snapshot.sources.every(({ status }) => status === "ok"));
   assert.ok(run.stderr.includes("unlocated_omitted=1 "), run.stderr);
+  assert.ok(run.stderr.includes('unclaimed: "unknown"'), run.stderr);
+  writeLedger(fx.ledger, [{ ...dispatch, ts: ago(25) }]);
+  assert.equal(completeness(fx, "--sessions-file", fx.sessions), true);
   for (const invalid of [{ observed_at: ago(1) }, { complete: false }]) {
     writeLedger(fx.ledger, []);
     fx.exportSessions([], invalid);
@@ -182,7 +187,7 @@ void test("ownership keeps a quota-paused reviewer's worktree claimed, with or w
   assert.deepEqual((JSON.parse(fx.orch()) as Snapshot).claims, [claim]);
   fx.exportSessions([{ id: "w", state: "quota-blocked", path: fx.repo }]);
   const output = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
-  assert.equal(output.complete, true);
+  assert.equal(output.complete, false);
   assert.deepEqual(output.claims[0], claim);
 });
 

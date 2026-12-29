@@ -158,7 +158,11 @@ void test("ownership omits an unlocated run aged exactly 24 h", (t) => {
     },
   ]);
   const config = { ok: true, assets: new Map() } as const;
-  assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), []);
+  assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), {
+    claims: [],
+    recentUnlocated: 0,
+    first: undefined,
+  });
 });
 
 const threaded = (thread: string) =>
@@ -172,7 +176,8 @@ void test("ownership leaves an unlocated item to a valid export that lists its t
   assert.equal(run(fx).output.complete, false);
   fx.exportSessions(listed);
   const covered = run(fx, "--sessions-file", fx.sessions);
-  assert.equal(covered.output.complete, true, covered.stderr);
+  assert.equal(covered.output.complete, false, covered.stderr);
+  assert.deepEqual(covered.output.sources[0], { id: "plans", status: "ok" });
   assert.ok(covered.stderr.includes(`plans: ${plan}:4: active item a has no`), covered.stderr);
   fx.exportSessions(listed, { complete: false });
   const partial = run(fx, "--sessions-file", fx.sessions);

@@ -43,7 +43,7 @@ void test("sessions preserve ownership for live, pending and resumable sessions"
   ];
   fx.exportSessions(variants.map((row, id) => ({ ...row, id: String(id), branch: "topic" })));
   const { snapshot } = probe(fx);
-  assert.equal(snapshot.complete, true);
+  assert.equal(snapshot.complete, false);
   assert.deepEqual(
     snapshot.claims,
     variants.map((_, id) => ({
@@ -64,7 +64,7 @@ void test("sessions recognize a coordinator without a checkout and retain a miss
     { ...active, id: "running", run: "running", path, branch: "another" },
   ]);
   const { snapshot, stderr } = probe(fx);
-  assert.equal(snapshot.complete, true, stderr);
+  assert.equal(snapshot.complete, false, stderr);
   assert.deepEqual(snapshot.claims, [
     { owner_ref: "stopped", state: "active", branch: "refs/heads/topic" },
     { owner_ref: "running", state: "active", branch: "refs/heads/another" },
@@ -180,7 +180,9 @@ void test("the sessions command receives the repo as argv and its timeout or fai
   `,
   );
   const command = (mode: string) => JSON.stringify([process.execPath, stub, mode, userdata]);
-  assert.equal(probe(fx, [], command("ok")).snapshot.complete, true);
+  const exported = probe(fx, [], command("ok")).snapshot;
+  assert.equal(exported.complete, false);
+  assert.deepEqual(exported.sources.at(-1), { id: "sessions", status: "ok" });
   for (const mode of ["fail", "invalid", "timeout"]) {
     const { snapshot, stderr } = probe(fx, [], command(mode));
     failed(snapshot);
@@ -189,6 +191,37 @@ void test("the sessions command receives the repo as argv and its timeout or fai
   failed(probe(fx, [], "not argv").snapshot);
   fx.exportSessions([]);
   assert.equal(probe(fx, fileArgs(fx), command("fail")).snapshot.complete, true);
+});
+
+void test("closed sessions only clear physical locators, even when a shell checkout reuses the branch", (t) => {
+  const fx = fixture(t);
+  const path = join(fx.root, "linked");
+  fx.git("worktree", "add", "-b", "topic", path);
+  const admin_dir = fx.git("-C", path, "rev-parse", "--absolute-git-dir");
+  const branch = "topic";
+  const pr = { forge: "example.test", repo: fx.repo, id: 1, head_sha: fx.git("rev-parse", "HEAD") };
+  fx.exportSessions([
+    { ...closed, path, admin_dir, branch, pr },
+    { ...closed, id: "branch-only", branch },
+    { ...closed, id: "pr-only", pr },
+  ]);
+  fx.git("-C", path, "switch", "--detach");
+  fx.git("worktree", "add", join(fx.root, "shell"), branch);
+  const { snapshot } = probe(fx);
+  assert.equal(snapshot.complete, true);
+  assert.deepEqual(snapshot.claims, [
+    { owner_ref: closed.id, state: "clear", path },
+    { owner_ref: closed.id, state: "clear", admin_dir },
+  ]);
+  fx.exportSessions([{ ...active, state: "running", path, admin_dir, branch, pr }]);
+  const live = probe(fx);
+  assert.equal(live.snapshot.complete, false);
+  assert.deepEqual(live.snapshot.claims, [
+    { owner_ref: active.id, state: "active", path },
+    { owner_ref: active.id, state: "active", admin_dir },
+    { owner_ref: active.id, state: "active", branch: "refs/heads/topic" },
+    { owner_ref: active.id, state: "active", pr },
+  ]);
 });
 
 void test("the pinned SwarmReady ownership check keeps a checkout on active claims, conflict or source failure", async (t) => {
@@ -234,17 +267,25 @@ void test("the pinned SwarmReady ownership check keeps a checkout on active clai
     assert.equal(pass.check({ entry: { branch: "topic" }, target: path }), expected);
   }
   writeFileSync(fx.ledger, "");
+  const shell = join(fx.root, "shell");
+  fx.git("worktree", "add", "-b", "shell", shell);
+  for (const locator of [{ checkout: "none" }, { path }]) {
+    fx.exportSessions([{ ...active, state: "running", ...locator }]);
+    const { snapshot, stderr } = probe(fx);
+    assert.equal(snapshot.complete, false);
+    assert.deepEqual(snapshot.sources.at(-1), { id: "sessions", status: "ok" });
+    assert.ok(stderr.includes('unclaimed: "unknown"'), stderr);
+    writeFileSync(file, JSON.stringify(snapshot));
+    const pass = await ownershipPass({ repo: fx.repo, ownership }, 40);
+    assert.equal(pass.check({ entry: { branch: "shell" }, target: shell }), "unknown");
+  }
   const subagent = { id: "delegate", state: "running", kind: "subagent", path };
   const child = { id: "child", state: "running", checkout: "none" };
-  for (const [child_thread_id, expected] of [
-    [child.id, "active"],
-    ["unlisted", "unknown"],
-    [subagent.id, "unknown"],
-  ]) {
+  for (const child_thread_id of [child.id, "unlisted", subagent.id]) {
     fx.exportSessions([{ ...subagent, child_thread_id }, child]);
     const { snapshot, stderr } = probe(fx);
-    if (expected === "active") {
-      assert.equal(snapshot.complete, true, stderr);
+    if (child_thread_id === child.id) {
+      assert.equal(snapshot.complete, false, stderr);
       assert.deepEqual(snapshot.claims, [{ owner_ref: subagent.id, state: "active", path }]);
     } else {
       failed(snapshot);
@@ -252,6 +293,6 @@ void test("the pinned SwarmReady ownership check keeps a checkout on active clai
     }
     writeFileSync(file, JSON.stringify(snapshot), { mode: 0o600 });
     const pass = await ownershipPass({ repo: fx.repo, ownership }, 40);
-    assert.equal(pass.check({ entry: { branch: "topic" }, target: path }), expected);
+    assert.equal(pass.check({ entry: { branch: "topic" }, target: path }), "unknown");
   }
 });

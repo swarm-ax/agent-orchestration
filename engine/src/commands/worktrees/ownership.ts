@@ -29,7 +29,7 @@ function sessionLocators(
   state: string,
   running: boolean,
   repo: string,
-): Claim[] {
+): { clear: boolean; claims: Claim[] } {
   const { checkout, run, settled, resumable, retry, pendingBackgroundTasks } = row;
   if (
     pendingBackgroundTasks !== undefined &&
@@ -47,7 +47,7 @@ function sessionLocators(
   if (checkout === "none") {
     if ([row.path, row.admin_dir, row.branch, row.pr].some((v) => v !== undefined))
       throw new Error("session with checkout none has an ownership locator");
-    return [];
+    return { clear, claims: [] };
   }
   if (checkout !== undefined) throw new Error("invalid session checkout");
   const missingPath =
@@ -57,7 +57,7 @@ function sessionLocators(
             `note: sessions: checkout for ${id} is missing (${JSON.stringify(path)})\n`,
           )
       : undefined;
-  return locators(row, id, clear ? "clear" : "active", repo, missingPath);
+  return { clear, claims: locators(row, id, clear ? "clear" : "active", repo, missingPath) };
 }
 
 function sessionClaims(snapshot: Row, repo: string) {
@@ -71,6 +71,7 @@ function sessionClaims(snapshot: Row, repo: string) {
     seen.add(id);
     return { row, id, state };
   });
+  let active = 0;
   const claims = rows.flatMap(({ row, id, state }) => {
     const running = state === "running" || row.run === "running";
     const child = row.child_thread_id;
@@ -80,9 +81,11 @@ function sessionClaims(snapshot: Row, repo: string) {
       (!text(child) || child === id || !seen.has(child))
     )
       throw new Error("unresolved running subagent");
-    return sessionLocators(row, id, state, running, repo);
+    const session = sessionLocators(row, id, state, running, repo);
+    if (!session.clear) active += 1;
+    return session.claims;
   });
-  return { claims, ids: seen };
+  return { claims, ids: seen, active };
 }
 const passed = [
   "PATH",
@@ -175,18 +178,35 @@ function emit(dir: string, sessions: string | undefined): void {
     }
   const host = { mentions: checkoutMentions(dir, repo), ids: live?.ids };
   collect("plans", () => planClaims(file, repo, config, host));
-  collect("ledger", () => ledgerClaims(file, repo, config, live !== undefined));
+  let recentUnlocated = 0;
+  collect("ledger", () => {
+    const ledger = ledgerClaims(file, repo, config);
+    recentUnlocated = ledger.recentUnlocated;
+    if (live === undefined && ledger.first !== undefined)
+      throw new Error(
+        `${ledger.first} has no ownership locator (${recentUnlocated} from the last 24 h); ` +
+          "record its review-round or a complete with its run_id",
+      );
+    return ledger.claims;
+  });
   if (hasSessions)
     collect("sessions", () => {
       if (live === undefined) throw failure;
       return live.claims;
     });
+  const active = live?.active ?? 0;
+  const idle = active === 0 && recentUnlocated === 0;
+  if (!idle)
+    process.stderr.write(
+      `note: active sessions (${active}) or recent unlocated ledger attempts (${recentUnlocated}) require ` +
+        'swarmready-tools support for unclaimed: "unknown" to evaluate unattributed checkouts safely. Retry when both counts are zero.\n',
+    );
   process.stdout.write(
     JSON.stringify({
       repo,
       observed_at: new Date(observed).toISOString(),
       valid_until: new Date(observed + lifetime).toISOString(),
-      complete: sources.every(({ status }) => status === "ok"),
+      complete: idle && sources.every(({ status }) => status === "ok"),
       sources,
       claims,
     }) + "\n",
@@ -205,7 +225,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. Active sessions and open ledger runs under 24 h old without a locator leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json.
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);

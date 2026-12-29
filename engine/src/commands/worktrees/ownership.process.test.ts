@@ -95,7 +95,7 @@ void test("ownership combines the three sources using exact ownership.v1 keys an
     "valid_until",
   ]);
   assert.equal(output.repo, repo);
-  assert.equal(output.complete, true);
+  assert.equal(output.complete, false);
   assert.equal(Date.parse(output.valid_until) - Date.parse(output.observed_at), 900_000);
   assert.deepEqual(
     output.sources,
