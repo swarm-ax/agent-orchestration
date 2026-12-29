@@ -82,6 +82,9 @@ function replayFinal(
   return deferNow("review correction or range update");
 }
 
+const matchesRange = (row: Row, base: string, head: string): boolean =>
+  row.base === base && row.head === head;
+
 function replayPending(
   input: Replay,
   git: Git,
@@ -94,7 +97,7 @@ function replayPending(
   slot: Row,
 ): string {
   const { base, head } = input.range;
-  if (!same(slot, input.range)) {
+  if (!matchesRange(slot, base, head)) {
     const changed = patchChanged(facts.fixOrigin ?? spend, base, head);
     if (facts.fixOrigin && changed)
       return (
@@ -150,7 +153,9 @@ export function replay(
     (row) => truthy(row.cap_decision) && !capRebaseReceipt(row) && matches(row),
   );
   if (final) return replayFinal(input, ref, repo, budget, facts, slot, final);
-  const returned = !same(slot, input.range) ? slots.get(JSON.stringify([base, head])) : undefined;
+  const returned = !matchesRange(slot, base, head)
+    ? slots.get(JSON.stringify([base, head]))
+    : undefined;
   if (truthy(slot.worker_run) || truthy(returned?.worker_run))
     return replayPending(input, git, ref, repo, spend, patchChanged, facts, slots, slot);
   if ((call.runId ?? "") === "" || !PULL.test(ref)) return unsupported();

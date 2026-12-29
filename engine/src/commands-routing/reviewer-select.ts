@@ -61,29 +61,51 @@ const SCOPE_EVENTS = new Set<unknown>([
   "self-review",
 ]);
 
+function observeScopeShadow(
+  initialRef: string,
+  host: Parameters<typeof selectHold>[1],
+  at: Awaited<ReturnType<typeof loadHeldHost>>["at"],
+  prepared: ReturnType<typeof prepareRange>,
+  held: ReturnType<typeof selectHold>,
+): void {
+  // Python's orch_cap_update.authors() scans all 5 legacy scope events via
+  // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows
+  // (for both new reservations and pending_correction's _range_implementer call).
+  const reserving = prepared.call.range?.reservation !== undefined;
+  if (!reserving && held.hold?.startsWith("worker ") !== true) return;
+  if (!at) deferNow("final review correction policy");
+  let scopeShadowed = false;
+  for (const row of host.rows) {
+    if (!SCOPE_EVENTS.has(row["event"]) || row["repo"] === at.repo) continue;
+    if (at.item.elsewhere(row, false) !== true) continue;
+    if (
+      Object.hasOwn(row, "ref_shadow") ||
+      Object.hasOwn(row, "scope") ||
+      Object.hasOwn(row, "ref_identity")
+    )
+      deferNow("final review correction policy");
+    scopeShadowed = true;
+    if (reserving && prepared.call.range !== undefined) prepared.call.range.scopeShadowed = true;
+  }
+  if (scopeShadowed && held.shadowed !== true)
+    held.advisories.push(`advisory: ${initialRef} (scope) current=distinct shadow=unresolved`);
+}
+
 function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   const { host, at } = loadHeldHost(initial, env);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
-  const counted = { ...prepared.call, adjudicated: true as const };
+  const counted = {
+    ref: prepared.call.ref,
+    repo: prepared.call.repo,
+    repoDir: prepared.call.repoDir,
+    context: prepared.call.context,
+    ...(prepared.call.trackedImplementer === true ? { trackedImplementer: true as const } : {}),
+    rangeFinal: prepared.call.range?.final,
+    rangeHead: prepared.call.range?.head,
+    adjudicated: true as const,
+  };
   const held = selectHold(counted, host, env, at, prepared.correction);
-  // Python's orch_cap_update.authors() scans all 5 legacy scope events via
-  // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows.
-  if (prepared.call.range?.reservation) {
-    if (!at) deferNow("final review correction policy");
-    for (const row of host.rows) {
-      if (!SCOPE_EVENTS.has(row["event"]) || row["repo"] === at.repo) continue;
-      if (at.item.elsewhere(row, false) !== true) continue;
-      if (
-        Object.hasOwn(row, "ref_shadow") ||
-        Object.hasOwn(row, "scope") ||
-        Object.hasOwn(row, "ref_identity")
-      )
-        deferNow("final review correction policy");
-      prepared.call.range.scopeShadowed = true;
-    }
-    if (prepared.call.range.scopeShadowed && held.shadowed !== true)
-      held.advisories.push(`advisory: ${initial.ref} (scope) current=distinct shadow=unresolved`);
-  }
+  observeScopeShadow(initial.ref, host, at, prepared, held);
   held.advisories.unshift(...prepared.lines);
   return { host, at, prepared, held };
 }

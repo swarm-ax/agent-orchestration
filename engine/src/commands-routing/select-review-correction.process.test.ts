@@ -285,6 +285,20 @@ const cases: RangeCase[] = [
     expectZeroWrites: true,
   },
   {
+    name: "cap_v1 + bound worker_run + foreign implementation emits scope advisory",
+    policy: ONCE,
+    includeAssetsFlag: true,
+    rows: ({ base, head }) => [
+      { event: "implementation", repo: "grove", ref: "#7" },
+      ...roundRows(3, base, head),
+      v1Cap(base, head),
+      v1Cap(base, head, { selection: "sel-1", worker_run: "final-1" }),
+    ],
+    expectExit: 3,
+    expectStdout: `advisory: ${ref} (scope) current=distinct shadow=unresolved\naction: worker final-1; run orch.py review-round`,
+    expectZeroWrites: true,
+  },
+  {
     name: "cap_v1 + bound worker_run + selection without final returns pending record step with --selection",
     policy: ONCE,
     includeAssetsFlag: true,

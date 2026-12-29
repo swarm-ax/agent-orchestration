@@ -14,7 +14,8 @@ import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
-  range?: { final: boolean; head?: string } | undefined;
+  rangeFinal?: boolean | undefined;
+  rangeHead?: string | undefined;
   checkedPlan?: string;
   ref: string;
   repo?: string;
@@ -76,8 +77,10 @@ function recordedCap(caps: Scan["rounds"]): Scan["rounds"][number] | undefined {
   return caps.find((row) => row.get("decision") === "close-and-redesign") ?? versioned;
 }
 
+type HeldRange = { final: boolean; head?: string | undefined } | undefined;
+
 function requireLegacyRange(
-  range: HeldCall["range"],
+  range: HeldRange,
   caps: Scan["rounds"],
   rounds: Scan["rounds"],
   decision: Scan["rounds"][number] | undefined,
@@ -105,7 +108,7 @@ function requireLegacyRange(
 }
 
 const correctionDisabled = (
-  range: HeldCall["range"],
+  range: HeldRange,
   trackedImplementer: boolean,
   decision: Scan["rounds"][number] | undefined,
 ): boolean =>
@@ -122,7 +125,7 @@ const savedCapAction = (
 ): string =>
   capAction(actionArgs, decision.get("ref"), repo, { on_cap: decision.get("decision") }, checkout);
 
-function requireCapRows(caps: Scan["rounds"], range: HeldCall["range"], ref: string): void {
+function requireCapRows(caps: Scan["rounds"], range: HeldRange, ref: string): void {
   if (
     caps.some(
       (row) =>
@@ -137,7 +140,7 @@ function requireCapRows(caps: Scan["rounds"], range: HeldCall["range"], ref: str
 }
 
 const openFinalSlot = (
-  range: HeldCall["range"],
+  range: HeldRange,
   trackedImplementer: boolean,
   hasFinal: boolean,
   caps: Scan["rounds"],
@@ -175,7 +178,7 @@ function capHold(
     repo: string;
     own: boolean;
     checkout: string | undefined;
-    range: HeldCall["range"];
+    range: HeldRange;
     correction: SelectCorrection | undefined;
     history: History;
     trackedImplementer: boolean;
@@ -282,6 +285,7 @@ function held(
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const caps: Scan["rounds"] = [];
+  const hasRange = call.rangeFinal !== undefined;
   const { rounds, round, other } = scanItem(
     rows,
     false,
@@ -289,8 +293,7 @@ function held(
     item.identity.kind === "pr" ? caps : undefined,
     false,
     undefined,
-    (row) =>
-      sameSelectionCap(row, { repo, ref, identity: item.identity }, call.range === undefined),
+    (row) => sameSelectionCap(row, { repo, ref, identity: item.identity }, !hasRange),
   );
   if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");
   const { kind, external } = item.identity;
@@ -301,7 +304,7 @@ function held(
     ref,
     repo,
     own,
-    range: call.range,
+    range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
     current_harness: call.context?.actionHarness ?? "",
     assets: call.context?.actionAssets,
     checkout: inside ? root : undefined,
