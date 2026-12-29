@@ -434,7 +434,10 @@ const hasJsonSuffix = (path: string): boolean => {
   return dot > 0 && base.slice(dot).toLowerCase() === ".json";
 };
 
-/** Exact parity with Python `orch_capabilities.load_discovery(path, text=..., allow_pairs=...)`. */
+/**
+ * Strict-JSON parity with Python `orch_capabilities.load_discovery(path, text=..., allow_pairs=...)`.
+ * Non-standard JSON tokens (`NaN`, `Infinity`) fail to parse here; CLI callers defer them to Python.
+ */
 export function loadDiscovery(path: string, text: string, allowPairs = false): LoadDiscoveryResult {
   if (path.trim() === "") return { ok: false, error: "@" };
   let snapshot: unknown;

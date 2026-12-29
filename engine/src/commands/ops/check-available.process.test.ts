@@ -141,6 +141,7 @@ const discoveryCases: {
   files: Record<string, string>;
   args: string[];
   exitCode?: number;
+  defer?: boolean;
 }[] = [
   {
     name: "pairs file with comments and commas",
@@ -268,6 +269,75 @@ const discoveryCases: {
     args: ["--available", "acme:quartz", "--previous-discovery", "prev.json"],
     exitCode: 1,
   },
+  {
+    name: "defers non-ASCII pair from @pairs file",
+    files: { "pairs.txt": "acme:señal\n" },
+    args: ["--available", "@pairs.txt"],
+    defer: true,
+  },
+  {
+    name: "defers non-ASCII model from T3 discovery JSON",
+    files: {
+      "discovery.json": JSON.stringify({
+        providers: [{ providerInstanceId: "acme", canRunChildTask: true, models: ["señal"] }],
+      }),
+    },
+    args: ["--available", "@discovery.json"],
+    defer: true,
+  },
+  {
+    name: "T3 discovery JSON joins and splits commas and trims spaces like Python",
+    files: {
+      "discovery.json": JSON.stringify({
+        providers: [
+          {
+            providerInstanceId: "acme",
+            canRunChildTask: true,
+            models: ["Foo, Bar", "zork "],
+          },
+          {
+            providerInstanceId: "ac me",
+            canRunChildTask: true,
+            models: ["quartz"],
+          },
+        ],
+      }),
+    },
+    args: ["--available", "@discovery.json"],
+  },
+  {
+    name: "defers JSON with NaN token",
+    files: { "nan.json": '{"models": ["quartz"], "x": NaN}' },
+    args: ["--available", "@nan.json"],
+    defer: true,
+  },
+  {
+    name: "defers JSON with Infinity token",
+    files: { "inf.json": '{"models": ["quartz"], "x": -Infinity}' },
+    args: ["--available", "@inf.json"],
+    defer: true,
+  },
+  {
+    name: "defers previous discovery JSON with NaN token",
+    files: {
+      "live.json": JSON.stringify({ models: ["m1"] }),
+      "prev.json": '{"models": ["m1"], "x": NaN}',
+    },
+    args: ["--available", "@live.json", "--previous-discovery", "prev.json"],
+    defer: true,
+  },
+  {
+    name: "defers discovery file starting with BOM",
+    files: { "bom.txt": "\uFEFFacme:quartz\n" },
+    args: ["--available", "@bom.txt"],
+    defer: true,
+  },
+  ...(["\x0b", "\x0c", "\x1c", "\u2028"] as const).map((ch, idx) => ({
+    name: `defers discovery file with alt line break ${String(idx)}`,
+    files: { "alt.txt": `acme:quartz${ch}beta:unknown-1\n` },
+    args: ["--available", "@alt.txt"],
+    defer: true,
+  })),
 ];
 
 for (const spec of discoveryCases) {
@@ -288,6 +358,10 @@ for (const spec of discoveryCases) {
       };
       const argv = ["--assets", "a.yaml", ...spec.args];
       const port = guardDefer(["check", ...argv], () => runOpsCommand("check", argv, { cwd, env }));
+      if (spec.defer === true) {
+        assert.equal(port.status, "defer");
+        return;
+      }
       const python = spawnSync("python3", ["-B", "-I", orch, "check", ...argv], {
         cwd,
         env: { ...env, _AO_HANDED_OFF: "1" },

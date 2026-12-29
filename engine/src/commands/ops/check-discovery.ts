@@ -8,6 +8,7 @@ import {
   type DiscoveryDiff,
   type DiscoveryOptionDiff,
 } from "../../outcomes/capabilities.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { pyIsPrintable } from "../landing/forge/forge-text.ts";
 import { deferNow, type SelectionResult } from "../selection/types.ts";
 import { rejected } from "./check-data.ts";
@@ -15,6 +16,14 @@ import { fromCwd, readBounded, textOf } from "./files.ts";
 import type { OpsContext } from "./result.ts";
 
 const CAP = 10;
+const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`);
+const NON_STD_JSON = pythonRegex(String.raw`\b(?:NaN|Infinity)\b`);
+
+const hasAltLineBreak = (text: string): boolean =>
+  text.includes("\u000b") ||
+  text.includes("\u000c") ||
+  text.includes("\u001c") ||
+  text.includes("\u2028");
 
 const showEntry = (entry: string): string => (pyIsPrintable(entry) ? entry : pyRepr(entry));
 const capLines = (items: string[], full: boolean): string[] =>
@@ -31,18 +40,15 @@ function formatOptionDiff(entry: DiscoveryOptionDiff): string {
 export function discoveryDriftLines(drift: DiscoveryDiff | undefined, full: boolean): string[] {
   if (drift === undefined) return [];
   const lines: string[] = [];
-  const sections: readonly (readonly [string, readonly (string | DiscoveryOptionDiff)[]])[] = [
+  const sections: readonly (readonly [string, readonly string[]])[] = [
     ["new models", drift.new_models],
     ["removed models", drift.removed_models],
-    ["changed efforts", drift.changed_efforts],
-    ["changed tiers", drift.changed_tiers],
+    ["changed efforts", drift.changed_efforts.map(formatOptionDiff)],
+    ["changed tiers", drift.changed_tiers.map(formatOptionDiff)],
     ["broken fields", drift.broken_fields],
   ];
   for (const [label, entries] of sections) {
-    for (const entry of entries) {
-      const text = typeof entry === "string" ? entry : formatOptionDiff(entry);
-      lines.push(`advisory: discovery ${label}: ${showEntry(text)}`);
-    }
+    for (const entry of entries) lines.push(`advisory: discovery ${label}: ${showEntry(entry)}`);
   }
   return capLines(lines, full);
 }
@@ -75,6 +81,12 @@ function discoveryOffers(
   return { ok: true, pairs };
 }
 
+function rejectLoaded(flag: string, error: string, text: string): SelectionResult {
+  if (error.endsWith("(not valid JSON)") && NON_STD_JSON.test(text))
+    deferNow("non-standard JSON token in discovery file needs Python");
+  return rejected(flag, error);
+}
+
 export function readDiscoveryText(
   ctx: OpsContext,
   path: string,
@@ -85,7 +97,11 @@ export function readDiscoveryText(
   if (read === "directory" || read === "error") return rejected(flag, path);
   if (read === "special" || read.length > maxBytes)
     deferNow("a large or special discovery file needs Python");
-  return textOf(read, maxBytes) ?? rejected(flag, path);
+  const text = textOf(read, maxBytes);
+  if (text === undefined) return rejected(flag, path);
+  if (text.startsWith("\uFEFF") || hasAltLineBreak(text))
+    deferNow("discovery file BOM or line break needs Python");
+  return text;
 }
 
 export function expandDiscovery(
@@ -96,15 +112,22 @@ export function expandDiscovery(
   maxBytes: number,
 ): { pairs: string[]; drift: DiscoveryDiff | undefined } | SelectionResult {
   const loaded = loadDiscovery(path, text, previous === undefined);
-  if (!loaded.ok) return rejected("--available", loaded.error);
-  if (loaded.snapshot === null) return { pairs: availablePairsText(text), drift: undefined };
+  if (!loaded.ok) return rejectLoaded("--available", loaded.error, text);
+  if (loaded.snapshot === null) {
+    const pairs = availablePairsText(text);
+    if (pairs.some((pair) => NON_ASCII.test(pair)))
+      deferNow("non-ASCII discovery offer needs Python");
+    return { pairs, drift: undefined };
+  }
   const offers = discoveryOffers(loaded.snapshot, path);
   if (!offers.ok) return rejected("--available", offers.error);
+  if (offers.pairs.some((pair) => NON_ASCII.test(pair)))
+    deferNow("non-ASCII discovery offer needs Python");
   if (previous === undefined) return { pairs: offers.pairs, drift: undefined };
   const prevText = readDiscoveryText(ctx, previous, "--previous-discovery", maxBytes);
   if (typeof prevText !== "string") return prevText;
   const baseline = loadDiscovery(previous, prevText, false);
-  if (!baseline.ok) return rejected("--previous-discovery", baseline.error);
+  if (!baseline.ok) return rejectLoaded("--previous-discovery", baseline.error, prevText);
   const baseOffers = discoveryOffers(baseline.snapshot, previous);
   if (!baseOffers.ok) return rejected("--previous-discovery", baseOffers.error);
   return { pairs: offers.pairs, drift: diffDiscovery(baseline.snapshot, loaded.snapshot) };

@@ -174,6 +174,8 @@ export function runCheck(argv: readonly string[], ctx: CheckContext): OpsCommand
     if (typeof text !== "string") return text;
     const expanded = expandDiscovery(ctx, path, text, previous, MAX_LIST);
     if ("kind" in expanded) return expanded;
-    return plainCatalog(() => cleanCheck(parsed, ctx, preloaded, expanded.pairs, expanded.drift));
+    return plainCatalog(() =>
+      cleanCheck(parsed, ctx, preloaded, availablePairs(expanded.pairs.join(",")), expanded.drift),
+    );
   });
 }
