@@ -16,6 +16,9 @@ from tests._orch_test_support import (
 
 setUpModule = isolate_module
 
+CHECKER_ENV = ("HOME", "PATH", "ORCH_BIN", "AO_ALLOW_PYTHON", "AO_NO_PYTHON_CALL_LOG",
+               "AO_NO_PYTHON_FALLBACK_LOG", "AO_NO_PYTHON_DEFER_LOG")
+
 
 class TestQualityEscalation(unittest.TestCase):
     """`orch.py escalate`, `select --role orchestrator --phase`, and their preferences."""
@@ -58,9 +61,10 @@ class TestQualityEscalation(unittest.TestCase):
 
     def esc_current_pair(self, current, available, role="implementer"):
         extra = ["--coordination", "0"] if role == "orchestrator" else ["--complexity", "standard", "--risk", "low"]
+        checker = {key: os.environ[key] for key in CHECKER_ENV if key in os.environ}
         result = run_cli(ORCH, "escalate", "--role", role, "--ref", "PR-7", "--cause", "rework",
                          "--current", current, "--available", available, *extra,
-                         env={**os.environ, "AGENT_ORCHESTRATION_ASSETS": self.assets}, capture_output=True, text=True)
+                         env={**checker, "AGENT_ORCHESTRATION_ASSETS": self.assets}, capture_output=True, text=True)
         return result.returncode, (result.stdout + result.stderr).rstrip("\n").split("\n")
 
     def rows(self):
