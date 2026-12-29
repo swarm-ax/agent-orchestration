@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { ASSETS_ENV } from "../../core/assets.ts";
 import { messageOf, removeScratch } from "../../installer/files.ts";
 import { checkoutRoot } from "../selection/io.ts";
-import { locateSwarmready } from "./swarmready-bin.ts";
+import { locateInstalled, locateSwarmready, type Located } from "./swarmready-bin.ts";
 import {
   call,
   type Answer,
@@ -22,6 +22,8 @@ import { configure, createScratch, registered, userPreferences } from "./swarmre
 import { candidates, isRetired, lineFor, nonUtf8 } from "./swarmready-report.ts";
 import { readWorktreePolicy, type WorktreePolicy } from "./worktree-policy.ts";
 
+export type { RetireRequest, SwarmreadyRow } from "./swarmready-call.ts";
+
 export type RetireReport = {
   /** False when `swarmready` did not answer, or an automatic run failed; `line` says why. */
   ok: boolean;
@@ -29,6 +31,10 @@ export type RetireReport = {
   retired: number;
   /** At most one `action:` or `note:` line. */
   line?: string;
+  /** A `retire` that the user or the policy turned off. */
+  disabled?: true;
+  /** `swarmready` answered with an error. */
+  failed?: true;
 };
 
 /** Rows the request's filters select; `swarmready` cannot filter an inventory by branch. */
@@ -85,8 +91,13 @@ function apply(run: Run, paths: string[]): Answer {
     } catch (error) {
       // The call may have removed something, so this group's outcome is unknown.
       const cause = `${messageOf(error)}; check git worktree list, then rerun`;
-      const unknown = { verdict: "indeterminate", reason: "indeterminate", message: cause };
-      rows.push(...group.map((path) => ({ ...unknown, path })));
+      const unknown = (path: string): SwarmreadyRow => ({
+        verdict: "indeterminate",
+        reason: "indeterminate",
+        message: cause,
+        path,
+      });
+      rows.push(...group.map(unknown));
       failure = cause;
       unanswered = true;
       break;
@@ -108,9 +119,10 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
   if (mode === "auto") {
     if (policy.retire !== "auto" || run.darwin) return preview(run, branch === undefined);
     if (path === undefined) {
-      const scope = branch === undefined ? [] : ["--branch", branch];
-      if (detached === true) scope.push("--detached");
-      const answer = call(run, "retire", ["--mode", "auto", ...scope]);
+      const scoped: string[] = ["--mode", "auto"];
+      if (branch !== undefined) scoped.push("--branch", branch);
+      if (detached === true) scoped.push("--detached");
+      const answer = call(run, "retire", scoped);
       // Unfiltered `--mode auto` refreshes the advisory itself; `--branch` does not.
       if (branch !== undefined && answer.rows.some(isRetired)) refresh(run);
       return answer;
@@ -128,8 +140,9 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
   if (paths.length === 0) return listed;
   const answer = apply(run, paths);
   if (answer.rows.some(isRetired)) refresh(run);
-  const done = new Set(answer.rows.map((row) => row.path));
-  const kept = listed.rows.filter((row) => !done.has(row.path));
+  const done = new Set<string>();
+  for (const row of answer.rows) if (row.path !== undefined) done.add(row.path);
+  const kept = listed.rows.filter((row) => row.path === undefined || !done.has(row.path));
   return { ...answer, rows: [...kept, ...answer.rows] };
 }
 
@@ -141,64 +154,102 @@ function reportOf(run: Run, policy: WorktreePolicy, answer: Answer): RetireRepor
     rows: answer.rows,
     retired: answer.rows.filter(isRetired).length,
     ...(line === undefined ? {} : { line }),
+    ...(answer.failure === undefined ? {} : { failed: true }),
   };
 }
 
-/** Lists or retires the worktrees of a repository through the pinned `swarmready`. */
-export async function retireWorktrees(input: RetireRequest): Promise<RetireReport> {
-  const platform = input.platform ?? process.platform;
-  const request = { ...input, platform };
-  const prefix = request.mode === "auto" ? "note:" : "action:";
-  const stop = (line: string): RetireReport => ({ ok: false, rows: [], retired: 0, line });
+const prefixOf = (request: RetireRequest): string =>
+  request.mode === "auto" ? "note:" : "action:";
+const stopped = (line: string): RetireReport => ({ ok: false, rows: [], retired: 0, line });
+
+function crashed(request: RetireRequest, error: unknown): RetireReport {
+  const cause = messageOf(error).replaceAll("\n", " ");
+  return stopped(
+    `${prefixOf(request)} worktrees could not be retired (${cause}); orch removes nothing itself; check git worktree list, then rerun`,
+  );
+}
+
+/** What is decided before a binary is located: the report, or the run that needs one. */
+type Prepared =
+  | { report: RetireReport }
+  | { env: NodeJS.ProcessEnv; finish: (located: Located) => RetireReport };
+
+function prepare(request: RetireRequest): Prepared {
+  const prefix = prefixOf(request);
   const env: NodeJS.ProcessEnv = {
     ...(request.env ?? process.env),
     [ASSETS_ENV]: resolve(request.assetsFile),
   };
-  let dir: string | undefined;
-  try {
-    const root = checkoutRoot(request.repoDir, env);
-    const read = readWorktreePolicy(request.assetsFile, root);
-    if (!read.ok) return stop(read.action.replace("action:", prefix));
-    const { policy } = read;
-    const git = registered(root, env);
-    const user = userPreferences(env, git.roots);
-    const offBy =
-      policy.offBy ?? (user.retire === "off" ? "retire in swarmready/worktree.json" : undefined);
-    if (request.operation === "retire" && offBy !== undefined)
-      return stop(`${prefix} retirement disabled; set ${offBy} to advise to enable it`);
-    const locate = request.locate ?? ((mode, found) => locateSwarmready({ mode, env: found }));
-    const located = await locate(request.mode, env);
-    if (!located.ok) return stop(located.message);
+  const root = checkoutRoot(request.repoDir, env);
+  const read = readWorktreePolicy(request.assetsFile, root);
+  if (!read.ok) return { report: stopped(read.action.replace("action:", prefix)) };
+  const { policy } = read;
+  const git = registered(root, env);
+  const user = userPreferences(env, git.roots);
+  const offBy =
+    policy.offBy ?? (user.retire === "off" ? "retire in swarmready/worktree.json" : undefined);
+  if (request.operation === "retire" && offBy !== undefined) {
+    const line = `${prefix} retirement disabled; set ${offBy} to advise to enable it`;
+    return { report: { ...stopped(line), disabled: true } };
+  }
+  const finish = (located: Located): RetireReport => {
+    if (!located.ok) return stopped(located.message);
     // An unknown binary may only answer a manual query.
     if (located.unverified === true && (request.mode === "auto" || request.operation === "retire"))
-      return stop(
+      return stopped(
         `${prefix} AO_SWARMREADY_BIN has no verifiable version, so nothing is retired; unset it or point it at a released swarmready, then rerun`,
       );
-    dir = createScratch();
-    const run: Run = {
-      request,
-      env,
-      binary: located.path,
-      root,
-      darwin: platform === "darwin",
-      nonUtf8: git.nonUtf8,
-      ...configure(dir, root, policy, request, env, user),
-    };
-    const path = request.path === undefined ? undefined : resolve(request.path);
-    run.request = path === undefined ? request : { ...request, path };
-    const answer =
-      request.operation === "retire"
-        ? retire(run, policy)
-        : preview(run, offBy === undefined && request.branch === undefined);
-    return reportOf(run, policy, answer);
-  } catch (error) {
-    const cause = messageOf(error).replaceAll("\n", " ");
-    return stop(
-      `${prefix} worktrees could not be retired (${cause}); orch removes nothing itself; check git worktree list, then rerun`,
-    );
-  } finally {
-    if (dir !== undefined) {
+    const dir = createScratch();
+    try {
+      const run: Run = {
+        request,
+        env,
+        binary: located.path,
+        root,
+        darwin: request.platform === "darwin",
+        nonUtf8: git.nonUtf8,
+        ...configure(dir, root, policy, request, env, user),
+      };
+      const path = request.path === undefined ? undefined : resolve(request.path);
+      run.request = path === undefined ? request : { ...request, path };
+      const answer =
+        request.operation === "retire"
+          ? retire(run, policy)
+          : preview(run, offBy === undefined && request.branch === undefined);
+      return reportOf(run, policy, answer);
+    } finally {
       removeScratch(dir);
     }
+  };
+  return { env, finish };
+}
+
+const onHost = (input: RetireRequest): RetireRequest => ({
+  ...input,
+  platform: input.platform ?? process.platform,
+});
+
+/** Lists or retires the worktrees of a repository through the pinned `swarmready`. */
+export async function retireWorktrees(input: RetireRequest): Promise<RetireReport> {
+  const request = onHost(input);
+  try {
+    const ready = prepare(request);
+    if ("report" in ready) return ready.report;
+    const locate = request.locate ?? ((mode, env) => locateSwarmready({ mode, env }));
+    return ready.finish(await locate(request.mode, ready.env));
+  } catch (error) {
+    return crashed(request, error);
+  }
+}
+
+/** `retireWorktrees` with an installed binary only: it never downloads and never awaits. */
+export function retireInstalled(input: RetireRequest): RetireReport {
+  const request = onHost(input);
+  try {
+    const ready = prepare(request);
+    if ("report" in ready) return ready.report;
+    return ready.finish(locateInstalled({ mode: request.mode, env: ready.env }));
+  } catch (error) {
+    return crashed(request, error);
   }
 }

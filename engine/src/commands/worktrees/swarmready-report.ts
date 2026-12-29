@@ -43,7 +43,5 @@ export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): strin
   if (paths.length === 0) return undefined;
   const shown = paths.slice(0, 5).map(shellQuote).join(" ");
   const more = paths.length > 5 ? ` (+${paths.length - 5} more)` : "";
-  // `orch worktrees` has no `--path` until G10-c wires it, and a bare `swarmready` call would
-  // skip the ownership and policy files, so no command is offered here.
-  return `note: macOS does not retire automatically; kept as candidates pending a process check: ${shown}${more}; retiring them through orch worktrees --path arrives with G10-c`;
+  return `note: macOS does not retire automatically; kept as candidates pending a process check: ${shown}${more}; retire each with orch worktrees --retire --path <checkout>`;
 }
