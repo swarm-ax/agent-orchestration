@@ -47,7 +47,9 @@ outcome() {
   else
     if "$background" && now=$(date +%s); then
       if [ "$1" = not_published ]; then
-        # Publication takes minutes: retry soon, and leave nothing to report.
+        # Publication takes minutes: retry soon, and leave nothing to report,
+        # not even an earlier failure.
+        rm -f "${pending:-$entry}/.told"
         printf '%s %s %s\n' $((now + 300)) "$count" "$1" >"${pending:-$entry}/.retry"
       else
         printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"${pending:-$entry}/.retry"
@@ -959,7 +961,6 @@ signed_engine() {
     return 0
   fi
   if [ "$resolved" = 3 ]; then
-    [ "$host" != node-bundle ] || [ "${AO_ENGINE_FINGERPRINT:-}" = require ] || no_build
     legacy_pin || unsigned not_published "no signed engine is published yet for this skill copy (version $(skill_version), fingerprint $(short_id))" \
       "wait a few minutes for engine publication to finish and run sh \"$scripts/orch\" install, or run npx skills update agent-orchestration to fetch a published copy"
     printf 'orch: no signed engine for this skill folder; using engine.txt\n' >&2

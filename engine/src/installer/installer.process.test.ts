@@ -488,7 +488,9 @@ process.exitCode = code;
 `,
   );
   const orch = join(scripts, "orch");
-  const run = (answers: string, ...args: string[]) => {
+  const run = (answers: string, ...rest: (string | Record<string, string>)[]) => {
+    const args = rest.filter((item) => typeof item === "string");
+    const extra = rest.find((item) => typeof item !== "string");
     rmSync(asked, { force: true });
     rmSync(join(root, "sleeps"), { force: true });
     const result = spawnSync("sh", [orch, ...args], {
@@ -499,6 +501,7 @@ process.exitCode = code;
         AO_BIN_CACHE_DIR: cache,
         AO_ENGINE_INSTALL: args[0] === "install" ? "auto" : "off",
         ANSWERS: answers,
+        ...extra,
       },
     });
     const read = (name: string) =>
@@ -586,4 +589,18 @@ await test("a background install records an unpublished engine and stays silent"
   assert.deepEqual([again.status, again.stderr, again.asked], [0, "", 0]);
   const call = run("3", "check");
   assert.deepEqual([call.stdout, call.stderr, call.asked], ["python\n", "", 0]);
+});
+
+await test("an unpublished outcome drops the report of an earlier background failure", (t) => {
+  const { cache, run } = skillSandbox(t);
+  assert.equal(run("4", "install", "--background").status, 1);
+  const [pending] = readdirSync(join(cache, "signed"));
+  const state = join(cache, "signed", pending ?? "");
+  assert.equal(existsSync(join(state, ".told")), true);
+  writeFileSync(join(state, ".retry"), "0 1 offline\n");
+
+  assert.equal(run("3", "install", "--background").status, 1);
+  assert.equal(existsSync(join(state, ".told")), false);
+  const call = run("3", "check", { AO_ENGINE_INSTALL: "auto" });
+  assert.deepEqual([call.status, call.stdout, call.stderr], [0, "python\n", ""]);
 });
