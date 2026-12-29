@@ -297,7 +297,9 @@ const cases: Case[] = [
   ]
     .flatMap((group) => group.split("|"))
     .map((now) => d(`--now ${now}`, [sel({ now })])),
-  d("a state-changing command that is not ported", [["report", "--event", "e", "--kind", "ack"]]),
+  d("a state-changing report flag that is not ported", [
+    ["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"],
+  ]),
 ];
 
 await runCases(cases);

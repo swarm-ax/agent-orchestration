@@ -142,7 +142,9 @@ const specs: Spec[] = [
   ro("digest of a missing input", [["digest", "--from", "codex", "--input", "none.jsonl"]]),
   ro("digest with the wrong source flags", [["digest", "--from", "t3"]]),
   ro("report without its flags", [["report"]]),
-  dfr("report", "a report appends to the ledger", [["report", "--event", "e", "--kind", "ack"]]),
+  dfr("report", "flag needs argparse", [
+    ["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"],
+  ]),
   mut("log --event select with --ref", [["log", ...SELECT, "--ref", "x"]], {
     host: true,
     wrote: '"ref_identity"',
