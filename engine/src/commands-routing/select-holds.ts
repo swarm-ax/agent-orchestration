@@ -14,7 +14,7 @@ import {
   numberedHistory,
   numberedHold,
 } from "./select-numbered.ts";
-import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
+import * as subject from "./select-subject.ts";
 import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
@@ -224,8 +224,8 @@ function requireUnmarked(rounds: number): void {
 export type HeldItem = {
   root: string;
   repo: string;
-  item: Item;
-  /** `transferTip` of the call's checkout, for an item with a number. */
+  item: subject.Item;
+  /** `transferTip` of the call's checkout, for a forge claim. */
   tip: string | undefined;
   ancestors: ReturnType<typeof selectAncestors>;
   /** Python reads the repository policy only for its own repository or a named checkout. */
@@ -254,10 +254,11 @@ export function heldItem(
     host.journal,
   );
   host.journal.addCheck(ancestors.unchanged);
-  const item = itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
-  const label = item.number === undefined ? ref : undefined;
+  const item = subject.itemOf(ref, repo, host.assets, where, env, ancestors.evidence);
+  const local = item.number === undefined && item.claimItem === undefined;
+  const label = local ? ref : undefined;
   requireNoPause(host.plansDir, ref, item.number, label, call.checkedPlan, host.journal);
-  tip = item.number === undefined ? undefined : transferTip(where);
+  tip = local ? undefined : subject.transferTip(where);
   const implicitRepo = (call.repo ?? "") === "";
   const own = inside || implicitRepo || repo === named("");
   // A cap can verify the snapshot even when the checkout watch blocked writes.
@@ -268,7 +269,10 @@ export function heldItem(
   return { root, repo, item, tip, ancestors, own };
 }
 
-function itemLinkedIssues(rows: readonly SelectHost["rows"][number][], item: Item): string[] {
+function itemLinkedIssues(
+  rows: readonly SelectHost["rows"][number][],
+  item: subject.Item,
+): string[] {
   const out = new Set<string>();
   for (const r of rows)
     if (Array.isArray(r["linked_issues"]) && typeof r["ref"] === "string" && item.names(r["ref"]))
@@ -277,7 +281,7 @@ function itemLinkedIssues(rows: readonly SelectHost["rows"][number][], item: Ite
 }
 
 /** The rows of the item only a tracked `select` without a range reads. */
-function provenRows(call: HeldCall, item: Item) {
+function provenRows(call: HeldCall, item: subject.Item) {
   const tracked = call.adjudicated === true && call.rangeFinal === undefined;
   const numbered = tracked ? numberedHistory(item) : undefined;
   const localCap =
@@ -294,7 +298,7 @@ function numberedHeld(
   { repo, item }: HeldItem,
 ): SelectHold | undefined {
   if (numbered === undefined || (!numbered.capped && numbered.slots.size === 0)) return undefined;
-  if (mixed) deferNow("other rows name the pull request");
+  if (mixed || numbered.flattenedWork) deferNow("other rows name the pull request");
   const { ref } = call;
   const capMarks = Array.from(numbered.marks);
   const hold = numberedHold(numbered, host, env, {
@@ -327,7 +331,8 @@ function held(
   const { ref } = call;
   const inside = (call.repoDir ?? "") !== "";
   const { root, repo, item, own } = at;
-  deferPlanChain(host.rows, at.tip, at.ancestors.within);
+  subject.requireClaimHistory(item, host.rows, call.rangeFinal);
+  subject.deferPlanChain(host.rows, at.tip, at.ancestors.within);
   // No order matters between the two: only `rows` holds rounds.
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const caps: Scan["rounds"] = [];
