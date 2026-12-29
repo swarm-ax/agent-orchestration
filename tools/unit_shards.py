@@ -447,6 +447,7 @@ ENGINE_STANDALONE = {
         "dispatcher",
         "dispatcher.process",
         "doctor-cli",
+        "durability-preferences",
         "lifecycle-commands",
         "lifecycle-events",
         "lifecycle-hook-cli",
