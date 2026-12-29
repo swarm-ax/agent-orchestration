@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
 import { engineFile } from "./engine-paths.ts";
@@ -15,8 +15,34 @@ const LOADER =
 /** bridge.py of this checkout; the bundle has no such file. */
 export const bridge = engineFile("bridge.py");
 
-export function hasBridge(): boolean {
-  return EMBEDDED !== "" || existsSync(bridge);
+function readable(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function diskOrch(file: string): string | undefined {
+  try {
+    return join(dirname(dirname(realpathSync(file))), "skills/agent-orchestration/scripts/orch.py");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Disk bridge.py when the runtime will execute it, or undefined when the embedded loader runs. */
+export function activeBridge(dir = ""): string | undefined {
+  const file = isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
+  return readable(file) ? file : undefined;
+}
+
+export function hasBridge(scripts: string): boolean {
+  const file = activeBridge();
+  const target =
+    file !== undefined ? diskOrch(file) : EMBEDDED !== "" ? join(scripts, "orch.py") : undefined;
+  return target !== undefined && readable(target);
 }
 
 /**
@@ -25,6 +51,6 @@ export function hasBridge(): boolean {
  */
 export function bridgeArgs(dir = "", env: NodeJS.ProcessEnv = process.env): string[] {
   const file = isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
-  if (EMBEDDED === "" || existsSync(file)) return ["-I", file];
+  if (EMBEDDED === "" || activeBridge(dir) !== undefined) return ["-I", file];
   return ["-I", "-c", LOADER, EMBEDDED, skillFile("scripts/orch.py", env)];
 }

@@ -66,7 +66,8 @@ const supported = new Set([
   "log",
   "snapshot",
 ]);
-type RpcOptions = { durable?: boolean | undefined };
+/** `judge` answers only whether the form of a step already needs Python, as `judged` does. */
+type RpcOptions = { durable?: boolean | undefined; judge?: boolean };
 type Caller = {
   cwd: string;
   env: NodeJS.ProcessEnv;
@@ -315,6 +316,16 @@ function evalStep({ action, id }: Step): Reply | typeof defer {
 const encodeReplies = (replies: readonly Reply[], batch: boolean): string =>
   replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
 
+function prepared(request: unknown, caller: Caller | undefined) {
+  const batch = Array.isArray(request) && request.length > 0;
+  const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
+  return { batch, steps };
+}
+
+/** Empty unless the form of a step already needs Python. No step runs. */
+const judged = (request: unknown, caller: Caller | undefined): string | undefined =>
+  prepared(request, caller).steps.some(({ action }) => action === defer) ? undefined : "";
+
 // A handler can still defer after inspecting its host. A mutation starts alongside another item
 // only when each was judged first, and none can change the answer of a later one.
 function execute(
@@ -322,8 +333,7 @@ function execute(
   caller: Caller | undefined,
   noPython: boolean,
 ): string | undefined {
-  const batch = Array.isArray(request) && request.length > 0;
-  const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
+  const { batch, steps } = prepared(request, caller);
   const held = steps.some(({ action }) => typeof action === "object" && refused.has(action));
   const mixed = steps.length > 1 && steps.some((item) => item.mutation);
   // Until a step has an effect, one that needs Python stops the whole batch.
@@ -371,10 +381,13 @@ export function executeRpc(
   }
   // Read before the caller's environment replaces the process's own.
   const noPython = typeof options !== "function" && vetoesPython(context);
+  const judge = typeof options !== "function" && options.judge === true;
+  const run = (from: Caller | undefined) =>
+    judge ? judged(request, from) : execute(request, from, noPython);
   const caller = resolveCaller(context);
-  if (!caller) return execute(request, undefined, noPython);
+  if (!caller) return run(undefined);
   const extra = typeof options === "function" ? { permit: options } : options;
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? { ...caller, pipe, ...extra } : undefined, noPython),
+    run(valid ? { ...caller, pipe, ...extra } : undefined),
   );
 }

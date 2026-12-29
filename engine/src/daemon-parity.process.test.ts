@@ -121,7 +121,7 @@ await test("daemon CLI selects its backend at startup, independently of the call
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
   const copy = await client(dir);
-  for (const backend of ["ts", undefined, "TS"]) {
+  for (const backend of ["ts", undefined, "python"]) {
     if (backend === undefined) delete process.env.AO_DAEMON_BACKEND;
     else process.env.AO_DAEMON_BACKEND = backend;
     process.env.AO_ENGINE = backend === "ts" ? "python" : "ts";
@@ -135,8 +135,8 @@ await test("daemon CLI selects its backend at startup, independently of the call
       result: { pid: number; worker_pid: number; ts_backend?: boolean };
     };
     assert.equal(result.pid, child.pid);
-    assert.equal(result.ts_backend, backend === "TS" ? undefined : true);
-    assert.equal(result.worker_pid === child.pid, backend !== "TS");
+    assert.equal(result.ts_backend, backend === "python" ? undefined : true);
+    assert.equal(result.worker_pid === child.pid, backend !== "python");
     const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
     child.kill();
     await closed;

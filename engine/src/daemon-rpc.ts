@@ -158,7 +158,7 @@ export async function settings(server = false): Promise<Settings> {
     )
       return defaults;
     const { parsedSettings } = await import("./daemon-settings.ts");
-    return parsedSettings(input);
+    return parsedSettings(input, !server);
   } catch (error) {
     if (
       server &&
@@ -170,21 +170,24 @@ export async function settings(server = false): Promise<Settings> {
   }
 }
 
+const KEY_FLAG = "--idempotency-key";
+
 // A lost reply can follow a committed write. Keep unkeyed mutations local.
-function retryable(request: unknown): boolean {
-  if (Array.isArray(request)) return request.every(retryable);
+function retryable(request: unknown, abbrev = false): boolean {
+  if (Array.isArray(request)) return request.every((item) => retryable(item, abbrev));
   if (!record(request) || request.method !== "mutate") return true;
-  const params = request.params;
-  if (!record(params) || !Array.isArray(params.argv)) return false;
-  return params.argv.some(
-    (arg: unknown) =>
-      typeof arg === "string" &&
-      (arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")),
-  );
+  if (!record(request.params) || !Array.isArray(request.params.argv)) return false;
+  const end = request.params.argv.indexOf("--");
+  const args = end < 0 ? request.params.argv : request.params.argv.slice(0, end);
+  return args.some((arg: unknown) => {
+    if (typeof arg !== "string") return false;
+    const name = arg.split("=", 1)[0] ?? "";
+    return abbrev ? name.length >= 3 && KEY_FLAG.startsWith(name) : name === KEY_FLAG;
+  });
 }
 
 export function keyed(request: unknown): boolean {
-  return record(request) && request.method === "mutate" && retryable(request);
+  return record(request) && request.method === "mutate" && retryable(request, true);
 }
 
 export async function rpcDispatch(native?: boolean): Promise<number | undefined> {

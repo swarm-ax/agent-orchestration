@@ -167,14 +167,19 @@ The Node daemon, `orch mcp`, `pipe` and direct `--rpc` run each call in
 TypeScript and hand a call that defers to `bridge.py`. To roll back to Python,
 set `AO_DAEMON_BACKEND=python`, `AO_ENGINE=python` or
 `preferences.runtime.engine: python`. A `python` entry in
-`preferences.runtime.slice_overrides` rolls back one command. Python also
-answers under `AO_ENGINE=hybrid` or a `hybrid` pin. A default daemon checks each
-caller's variables and pins on every call, so they apply without a restart.
+`preferences.runtime.slice_overrides` rolls back one command. `hybrid` means
+`ts` here. A default daemon checks each caller's variables and pins on every
+call, so they apply without a restart. The daemon refuses to start on an unknown
+engine value and names the edit. An unknown value in a later call gets a
+JSON-RPC error and the daemon stays up.
 
 `AO_DAEMON_BACKEND=ts` at startup forces the TypeScript daemon. That daemon
-ignores `AO_ENGINE` and the pins. With `preferences.daemon.durability: on`, the
-default daemon runs Python. Both backends share the `.idempotency/` receipts and
-their `flock`, so a key runs once across a rollback.
+ignores `AO_ENGINE` and the pins. Both backends share the `.idempotency/`
+receipts and their `flock`, so a key runs once across a rollback.
+
+With `AO_ALLOW_PYTHON=0` in its environment, the daemon never starts Python. A
+call that needs it gets a -32000 error. The variable in a caller's environment
+does the same for that caller. A daemon pinned to Python refuses to start with it.
 
 ### Optional loopback HTTP
 
@@ -219,7 +224,9 @@ directory sync even when all aliases have already been applied.
 
 Set `preferences.daemon.durability: on` to sync keyed mutations before
 success on every transport. Start or restart the daemon with
-`daemon --foreground` to load the setting. The CLI, local `--rpc`,
+`daemon --foreground` to load the setting. If the daemon started with `off` and
+the global assets file now says `on`, each keyed call still gets the barrier, in
+a separate durable worker when Python answers it. The CLI, local `--rpc`,
 `AO_NO_DAEMON=1` and daemon-down fallback use the same barrier with one
 command per group. Each process reads durability once from the global
 assets file (`AGENT_ORCHESTRATION_ASSETS` or the default path).
@@ -236,12 +243,14 @@ A stored success of `select`, `dispatch-check`, `review-round` or `land-check` i
 returned only while the gate would still pass (`src/slice-router/keyed-gates.ts`);
 what Node cannot prove goes to Python, which reads the same receipt.
 
-Keyed mutations wait up to `preferences.daemon.group_commit_ms` (0–25 ms,
-default 2). Zero runs each request alone. Up to 128 requests share a group,
-limited to a quarter of the worker's soft file descriptor limit. Large
-arrays and multi-file commands can force earlier syncs. Queries, unkeyed
-mutations and JSON-RPC arrays close the previous group and run alone.
-Only keyed mutations participate, including those inside arrays.
+The TypeScript daemon syncs each keyed mutation by itself. Python lane workers
+also run one command per group. Under `AO_DAEMON_BACKEND=python`, keyed
+mutations wait up to `preferences.daemon.group_commit_ms` (0–25 ms, default 2).
+Zero runs each request alone. Up to 128 requests share a group, limited to a
+quarter of the worker's soft file descriptor limit. Large arrays and multi-file
+commands can force earlier syncs. Queries, unkeyed mutations and JSON-RPC arrays
+close the previous group and run alone. Only keyed mutations participate,
+including those inside arrays.
 
 The worker holds a duplicate of the writer descriptor for each active
 stream and each replacement. It syncs those descriptors even after

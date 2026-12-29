@@ -23,7 +23,7 @@ export const PYTHON_UNAVAILABLE =
   "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
 
 /** The interpreter at this path now; a daemon compares it with the one it recorded at startup. */
-export function interpreterAt(path: string): Interpreter | undefined {
+function interpreterAt(path: string): Interpreter | undefined {
   try {
     accessSync(path, constants.X_OK);
     const stat = statSync(path, { bigint: true });
@@ -73,6 +73,20 @@ function lacksPython(dir: string): boolean {
 export function interpreterId(found: Interpreter | undefined): string | undefined {
   if (found !== undefined) return found.id;
   return (process.env.PATH ?? "").split(":").every(lacksPython) ? "" : undefined;
+}
+
+/** Whether this daemon may spawn or use Python under the current environment and interpreter identity. */
+export function canUsePython(
+  recorded: Interpreter | undefined,
+  backend: "python" | "ts",
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return (
+    env.AO_ALLOW_PYTHON !== "0" &&
+    (recorded === undefined
+      ? backend === "python"
+      : interpreterAt(recorded.path)?.id === recorded.id)
+  );
 }
 
 export function socketPath(create = true): string {

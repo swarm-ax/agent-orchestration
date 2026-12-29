@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { LanePool, classifyLane, parseDaemonLimits, shouldSplitLaneBatch } from "./daemon-lanes.ts";
+import { canUsePython, interpreter } from "./daemon-path.ts";
 
 type LaneWorker = ReturnType<NonNullable<ConstructorParameters<typeof LanePool>[0]["spawnWorker"]>>;
 
@@ -828,4 +829,46 @@ await test("R1-F2: onSpawnPython ENOSPC during deferred drain fails promptly wit
   assert.equal(pool.workerCount, 0);
   await flushMicrotasks();
   assert.deepEqual(rejections, []);
+});
+
+await test("a call without Python tries TypeScript again, and each barrier has its own worker", async () => {
+  const spawned: string[] = [];
+  const pool = new LanePool({
+    maxWorkers: 3,
+    timeoutMs: 1000,
+    durable: false,
+    backend: "ts",
+    spawnWorker: (durable, kind) => {
+      spawned.push(`${kind}:${durable}`);
+      return fakeWorker(
+        (frame) =>
+          Promise.resolve(kind === "ts" && spawned.length < 2 ? '{"status":"defer"}' : frame),
+        0,
+      ).worker;
+    },
+  });
+  const request = { jsonrpc: "2.0", id: 1, method: "mutate", params: { command: "probe" } };
+  const line = rpcLine(request);
+  assert.equal(await pool.dispatch(line, request), line);
+  assert.deepEqual(spawned, ["ts:false", "python:false"]);
+  // The pool remembers the deferral and an idle Python worker waits, but this caller refuses it.
+  assert.equal(await pool.dispatch(line, request, undefined, { noPython: "refused" }), line);
+  assert.deepEqual(spawned, ["ts:false", "python:false"]);
+  const python = { python: true, durable: true };
+  assert.equal(await pool.dispatch(line, request, undefined, python), "1\t" + line);
+  assert.equal(await pool.dispatch(line, request, undefined, { python: true }), line);
+  assert.deepEqual(spawned, ["ts:false", "python:false", "python:true"]);
+  await pool.close();
+});
+
+await test("canUsePython enforces AO_ALLOW_PYTHON=0 even with a valid recorded interpreter", () => {
+  const found = interpreter();
+  assert.ok(found !== undefined, "expected python3 on PATH for interpreter check");
+  assert.equal(canUsePython(found, "ts", {}), true);
+  assert.equal(canUsePython(found, "ts", { AO_ALLOW_PYTHON: "0" }), false);
+  assert.equal(canUsePython(undefined, "python", {}), true);
+  assert.equal(canUsePython(undefined, "python", { AO_ALLOW_PYTHON: "0" }), false);
+  assert.equal(canUsePython(undefined, "ts", {}), false);
+  // The path still holds an interpreter, but no longer the one that the daemon recorded.
+  assert.equal(canUsePython({ ...found, id: found.id + "-replaced" }, "ts", {}), false);
 });
