@@ -2,8 +2,8 @@
 // with the same change at the same moment.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
@@ -115,6 +115,27 @@ const written = (name: string, event: string, spec: Partial<Case> = {}): Case =>
   ...spec,
 });
 const loop = `ln -s AGENTS.md "$1/${inside}/AGENTS.md"`;
+const without =
+  (name: string): Edit =>
+  (folder) => {
+    rmSync(join(folder, name), { recursive: true, force: true });
+  };
+const [noAssets, noFolder] = [without("assets.yaml"), without(".")];
+const pulled = ledgerRow({
+  event: "review-round",
+  run_id: "review-1",
+  ref: "github.com-maintainers-orchard#41",
+  result: "findings",
+  finding_classes: { "regression-vs-base": 2 },
+  ref_identity: {
+    version: 1,
+    authority: "github.com",
+    repo_path: "maintainers/orchard",
+    kind: "pr",
+    item_id: "41",
+    proof: { fetch: "github.com/maintainers/orchard" },
+  },
+});
 const config = `git -C "$1" config fixture.key 1`;
 
 runCases([
@@ -123,6 +144,17 @@ runCases([
     edit: race(nested, locked),
   }),
   refusal("a checkout with its own policy refuses the rows", `${nested}; ${own}`),
+  refusal("a checkout created at the call refuses the rows of a host without assets", nested, {
+    edit: race(nested, noAssets),
+  }),
+  refusal("a checkout created at the call refuses the first rows of a new host", nested, {
+    edit: race(nested, noFolder),
+  }),
+  refusal("a refusal keeps the review cap advisory", nested, {
+    edit: race(nested, pulled),
+    flags: { "--ref": "#41" },
+    says: `advisory: #41 (cap) current=same shadow=unresolved\naction: ${refused}`,
+  }),
   refusal("a policy file created beside the call refuses the rows", own),
   refusal("a linked checkout refuses the rows", `echo "gitdir: $1/.git" > "$1/${inside}/.git"`),
   refusal("the root's Git config refuses the rows of a call at the root", config, { inside: "" }),
@@ -147,6 +179,13 @@ runCases([
   ),
   written("the root's Git config does not refuse a call below it", config),
   written("a checkout created below the call does not", nested, { inside: "" }),
+  written(
+    "a state folder made on a new host does not",
+    `mkdir -p "$1/../${dirname(assets)}/plans"`,
+    {
+      edit: race(`mkdir -p "$1/../${dirname(assets)}/plans"`, noFolder),
+    },
+  ),
   written("a cap records its friction row whatever the checkout does", nested, {
     edit: race(nested, spent),
     code: 3,
@@ -178,3 +217,20 @@ void test("assets that change under an old lock still go to Python with no row",
   assert.deepEqual([result.status, armed], ["defer", undefined]);
   assert.equal(readFileSync(join(box, ledgerName), "utf8"), before);
 });
+
+for (const [name, file, line] of [
+  ["a ledger", ledgerName, '{"event":"usage"}'],
+  ["assets", assets, "# note"],
+] as const)
+  void test(`${name} another writer makes on a new host under the lock stops the append`, (t) => {
+    const event = `mkdir -p "$1/../${dirname(file)}"; echo '${line}' > "$1/../${file}"`;
+    const { box, engine } = sandbox(t, race(event, noFolder), inside);
+    const result = engine(argsOf({ name: "race" }));
+    // The lock file this attempt made is a write, so the call fails instead of deferring.
+    assert.equal(armed, undefined);
+    assert.ok(result.status === "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 1);
+    assert.ok(result.stdout.startsWith("error: cannot record escalation in "), result.stdout);
+    assert.equal(readFileSync(join(box, file), "utf8"), `${line}\n`);
+    assert.equal(existsSync(join(box, ledgerName)), file === ledgerName);
+  });

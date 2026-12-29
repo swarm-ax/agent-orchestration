@@ -32,6 +32,8 @@ type Case = {
   links?: Record<string, string>;
   /** assets.yaml location below the assets directory (default `assets.yaml`). */
   assetsAt?: string;
+  /** Set for both engines. */
+  env?: Record<string, string>;
   defers?: boolean;
   invalidChoice?: string;
   refusal?: string;
@@ -328,7 +330,10 @@ const cases: Case[] = [
     ],
     { invalidChoice: "--cause" },
   ),
-  esc("ledger present", withCurrent("nonsense"), { home: { "ledger.jsonl": "" }, defers: true }),
+  esc("ledger present", withCurrent("nonsense"), {
+    home: { "ledger.jsonl": "" },
+    env: { AO_LEDGER_CACHE: "0" },
+  }),
   esc("assets file present", withCurrent("nonsense"), {
     home: { "assets.yaml": "providers: []\n" },
   }),
@@ -378,7 +383,7 @@ for (const spec of cases) {
       for (const [path, target] of Object.entries(spec.links ?? {}))
         symlinkSync(target, join(home, path));
       const assetsPath = join(home, spec.assetsAt ?? "assets.yaml");
-      const env = { cwd: work, assetsPath, repoRoot: work, env: {} };
+      const env = { cwd: work, assetsPath, repoRoot: work, env: spec.env ?? {} };
       const before = spec.defers === true ? undefined : snapshot(sandbox);
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
       const actual = guardDefer([spec.kind, ...spec.args], () =>
@@ -397,6 +402,7 @@ for (const spec of cases) {
           AO_ENGINE: "python",
           LANG: "C.UTF-8",
           PYTHONDONTWRITEBYTECODE: "1",
+          ...spec.env,
         },
       });
       if (before === undefined) {

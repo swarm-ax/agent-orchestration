@@ -461,13 +461,14 @@ runCases([
     append: ["--repo", "../loose"],
     reason: "no remote proves the ref",
   },
-  {
-    name: "a pr-41 label at its review cap needs Python, which prints an advisory first",
+  ...[["--repo", "."], []].map((append): Case => ({
+    name: `a pr-41 label at its review cap prints an advisory first, with ${append.join(" ") || "no --repo"}`,
     flags: { "--ref": "pr-41" },
     edit: capped({ ref: "pr-41" }),
-    append: ["--repo", "."],
-    reason: "escalation review hold",
-  },
+    append,
+    code: 3,
+    says: "advisory: pr-41 (cap) current=same shadow=unresolved\naction: run orch.py review-round --cap",
+  })),
   {
     name: "--repo in another user's home needs Python",
     flags: fresh,
@@ -507,18 +508,6 @@ void test("a broken Git configuration does not say that a user is missing", (t) 
   writeFileSync(join(box, "home/.gitconfig"), "[broken\n");
   assert.throws(() => place("~nobody-here", { HOME: join(box, "home") }), {
     message: "the home of a user needs Python",
-  });
-});
-
-// Python prints an advisory first (#618). Only a given checkout sends the call to Python.
-void test("a pr-41 label at its review cap without --repo keeps its answer", (t) => {
-  const { engine } = sandbox(t, capped({ ref: "pr-41" }));
-  const result = engine(argsOf({ name: "label", flags: { "--ref": "pr-41" } }));
-  assert.deepEqual(result, {
-    status: "handled",
-    exitCode: 3,
-    stdout: "action: run orch.py review-round --cap --ref pr-41 --repo-name orchard\n",
-    stderr: "",
   });
 });
 

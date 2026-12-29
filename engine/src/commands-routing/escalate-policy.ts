@@ -77,6 +77,7 @@ export const loadEscalationHost = (
 ): SelectHost =>
   loadSelectHost(env, "", beforeLedger, {
     inputs,
+    bare: true,
     project: (assets) => project(assets, role === "orchestrator"),
   });
 

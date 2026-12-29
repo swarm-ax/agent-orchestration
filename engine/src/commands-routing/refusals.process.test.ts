@@ -164,6 +164,21 @@ const noAssets = (content: string | Uint8Array): Partial<Case> => ({
   assets: null,
   home: { [history]: content },
 });
+const unconfigured: Case[] = [
+  esc(
+    "an empty ledger archive without assets",
+    {},
+    { ...noAssets(""), env: { AO_LEDGER_CACHE: "0" } },
+  ),
+  esc(
+    "local catalog without assets",
+    {},
+    {
+      assets: null,
+      home: { "catalog.local.yaml": "models: []\n" },
+    },
+  ),
+];
 // The disk follows the link before the `..`, so the file Python reads sits outside the home.
 const behindLink: Partial<Case> = {
   assets: null,
@@ -173,7 +188,6 @@ const behindLink: Partial<Case> = {
 };
 
 const deferred: Case[] = [
-  esc("an empty ledger archive without assets", {}, noAssets("")),
   esc(
     "an unreadable ledger archive without assets",
     {},
@@ -183,14 +197,6 @@ const deferred: Case[] = [
     },
   ),
   dfr("a ledger archive without assets", ["--ref", "X"], noAssets("")),
-  esc(
-    "local catalog without assets",
-    {},
-    {
-      assets: null,
-      home: { "catalog.local.yaml": "models: []\n" },
-    },
-  ),
   esc("a parent segment behind a link", {}, { ...behindLink, python: "tpm_limit" }),
   dfr("provider warning", ["--ref", "X"], { assets: assets(pool("codex", "tpm_limit: 0")) }),
   dfr("duplicate provider", ["--ref", "X", "--available", known], {
@@ -266,7 +272,7 @@ handled.push(
   bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`),
 );
 
-await compare(handled, deferred);
+await compare([...handled, ...unconfigured], deferred);
 
 // A blocked synchronous read cannot be timed out from inside, so the dispatch runs in a child.
 const entry = new URL("../slice-router/entry.ts", import.meta.url).href;
