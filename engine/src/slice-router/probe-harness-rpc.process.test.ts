@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { client, isolate } from "../../tooling/daemon-fixture.ts";
+import { PROCESS_HANG_TIMEOUT_MS } from "../../tooling/process-timeout.fixture.ts";
 import { record } from "../contracts.ts";
 import { copies, snapshot } from "../host/probe-argv.fixture.ts";
 import {
@@ -54,20 +55,21 @@ void test("daemon mutation uses the RPC harness over both caller and server sign
   t.after(() => process.chdir(prior));
   process.chdir(ts);
   const { remote } = await client(dir);
+  const send = (raw: string) => remote(raw, undefined, PROCESS_HANG_TIMEOUT_MS);
   const keyed = JSON.stringify(rpc([...live, "--idempotency-key=fixture"], "codex"));
-  const unavailable = await remote(keyed);
+  const unavailable = await send(keyed);
   assert.ok(unavailable?.includes("Python unavailable") === true, unavailable);
   assert.equal(readFileSync(join(ts, "assets.yaml"), "utf8"), assets);
   assert.ok(!existsSync(join(ts, "sampler-calls")));
   assert.deepEqual(
-    JSON.parse((await remote(request)) ?? "null"),
+    JSON.parse((await send(request)) ?? "null"),
     JSON.parse(expected.stdout.replaceAll(py, ts)),
   );
   assert.deepEqual(readFileSync(join(ts, "assets.yaml")), readFileSync(join(py, "assets.yaml")));
   assert.equal(readFileSync(join(ts, "sampler-calls"), "utf8"), "sample\n");
   writeFileSync(join(ts, "assets.yaml"), assets);
   process.env.PROBE_RACE = "1";
-  const reply = json((await remote(request)) ?? "null");
+  const reply = json((await send(request)) ?? "null");
   assert.deepEqual(reply.result, {
     status: 1,
     stdout:
@@ -95,6 +97,7 @@ void test("blank probe paths keep the Python error on stdin RPC and the daemon",
   t.after(() => process.chdir(prior));
   process.chdir(ts);
   const { remote } = await client(dir);
+  const send = (raw: string) => remote(raw, undefined, PROCESS_HANG_TIMEOUT_MS);
 
   for (const [flag, argv] of [
     ["--ledger", ["--ledger="]],
@@ -117,7 +120,7 @@ void test("blank probe paths keep the Python error on stdin RPC and the daemon",
       assert.equal(stdio.status, 0, stdio.stderr);
       assert.equal(stdio.stderr, oracle.stderr);
       assert.deepEqual(
-        { stdio: json(stdio.stdout), daemon: json((await remote(request)) ?? "null") },
+        { stdio: json(stdio.stdout), daemon: json((await send(request)) ?? "null") },
         { stdio: expected, daemon: expected },
       );
     });
