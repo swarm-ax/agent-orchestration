@@ -384,6 +384,17 @@ void test("class 5: own verified GitHub PR non-impl rows and plain unverified re
     ],
     ["own verified review-round with flattened URL ref and route proof", [flatRound(1)]],
     [
+      "own verified implementation with flattened URL ref emits advisory/ref_shadow natively",
+      [
+        leg("implementation", {
+          ref: "https:-github.com-acme-widget-pull-12",
+          base: OTHER_BASE,
+          head: OTHER_HEAD,
+          ref_identity: pr12Pull,
+        }),
+      ],
+    ],
+    [
       "plain unverified select-receipt with cleaned canonical ref below cap",
       [leg("select-receipt", { ref: "github.com-acme-widget#12", ref_identity: unv12 })],
     ],
@@ -395,18 +406,6 @@ void test("class 5: own verified GitHub PR non-impl rows and plain unverified re
   for (const [name, history] of unrelated) fx.runParity(name, history);
 
   const colliding: readonly (readonly [string, Row[], number?])[] = [
-    [
-      "own verified implementation with flattened URL ref defers for advisory/ref_shadow",
-      [
-        leg("implementation", {
-          ref: "https:-github.com-acme-widget-pull-12",
-          base: OTHER_BASE,
-          head: OTHER_HEAD,
-          ref_identity: pr12Pull,
-        }),
-      ],
-      0,
-    ],
     [
       "own select-receipt with mismatched route proof and pin defers",
       [

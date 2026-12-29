@@ -25,7 +25,13 @@ import { isDict, PyFloat, PyInt, type PyJson, type PyObject } from "../landing/f
 import { aliasRepo, pythonRegex, repoAliases, repoKey, strip, type Git } from "./round-adapters.ts";
 import { createForeignScope, noLinkedIssues } from "./scope-foreign.ts";
 import { localEvidence, type LocalEvidence } from "./scope-local.ts";
-import { cleanRef, POS_INT, reviewGit, type ResolvedScopeRef } from "./scope-ref.ts";
+import {
+  cleanRef,
+  createVerifiedForgeMatcher,
+  POS_INT,
+  reviewGit,
+  type ResolvedScopeRef,
+} from "./scope-verified-forge.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type ScopeTarget = {
@@ -235,6 +241,7 @@ export function createScopeRelation(
       keepEnv: ["GIT_*"],
     });
   const foreign = createForeignScope(row, raw, r, aliases, ctx, remoteGit);
+  const vf = createVerifiedForgeMatcher(row.repo, raw, r, (rawRepo) => aliasRepo(rawRepo, aliases));
   const allowLegacy = r.verified || (!UNPROVEN_LOCAL.test(raw) && !UNPROVEN_LOCAL.test(row.ref));
   const matcher: ItemRelationMatcher = {
     names,
@@ -257,6 +264,7 @@ export function createScopeRelation(
     },
     ignoreOther(entry) {
       try {
+        if (entry.get("event") !== "implementation" && vf?.matches(entry) === true) return true;
         const plain = pyToPlain(entry) as Record<string, unknown>;
         if (ghSubject !== undefined && ownVerifiedPrRow(plain, ghSubject)) return true;
         if (
