@@ -74,16 +74,16 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     const tok = argv[i] ?? "";
     if (tok === "--" || !tok.startsWith("-")) invalidArgs();
     if (BOOLS.has(tok)) {
-      if (b.has(tok)) invalidArgs();
       b.add(tok);
       continue;
     }
     const eq = tok.indexOf("=");
     const f = eq < 0 ? tok : tok.slice(0, eq);
     if (!STRS.has(f)) deferNow("flag");
-    if (s.has(f)) invalidArgs();
     const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
-    if (v === undefined || (eq < 0 && v.startsWith("-"))) invalidArgs();
+    if (v === undefined) invalidArgs();
+    // argparse's classification of dash-prefixed values varies across Python versions.
+    if (eq < 0 && v.startsWith("-")) deferNow("flag");
     if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();
     s.set(f, v);
   }
