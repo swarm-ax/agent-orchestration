@@ -2,27 +2,11 @@ import { lstatSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { RetroEnv } from "../../commands-retro/types.ts";
-import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
-import { hasSteeringEnv, STATE_READS } from "../shared/steering-env.ts";
-
-/** Upstream filing also reads the private terms. */
-const UPSTREAM_READS = [...STATE_READS, "AO_PRIVATE_TERMS"];
-
-/** `ledger.jsonl.lock` and `ledger.jsonl.retro.lock` are lock files of earlier releases; nothing
- *  takes them any more. */
-const OWN_FILES = new Set([
-  "ledger.jsonl",
-  "ledger.jsonl.lock",
-  "ledger.jsonl.write.lock.sqlite",
-  "ledger.jsonl.write.lock.sqlite-journal",
-  "ledger.jsonl.retro.lock",
-  "ledger.jsonl.retro.lock.sqlite",
-  "ledger.jsonl.retro.lock.sqlite-journal",
-]);
-
-export type Spot = { dir: string; ledger: string; lock: string };
+import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
+import { resolveAssets } from "./deferred.ts";
+import { requirePlainUpstreamOverlays } from "./upstream-overlays.ts";
 
 /** The oracle works from the real working directory, so a link into a checkout counts too. */
 function requireNoCheckout(cwd: string): void {
@@ -36,45 +20,23 @@ function requireNoCheckout(cwd: string): void {
   }
 }
 
-function requireRegularOrAbsent(path: string): void {
-  if (!isAbsent(path) && !lstatSync(path).isFile()) deferNow("not a regular file");
-}
-
-/**
- * Where the oracle looks: no assets file, plans, checkout or repository policy, and next to
- * the assets only a plain `ledger.jsonl` with its lock files. Anything else defers.
- */
-export function quietSpot(env: RetroEnv): Spot {
-  if (hasSteeringEnv(env.env, UPSTREAM_READS)) deferNow("steering variable");
-  return quietFiles(env);
-}
-
-/** Filesystem checks shared by callers that have already checked steering variables. */
-function quietFiles(env: RetroEnv): Spot {
-  if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
-    deferNow("assets path needs expansion");
-  const assets = resolve(env.cwd, env.assetsPath);
-  if (!isAbsent(assets)) deferNow("assets present or unreadable");
-  requireNoCheckout(resolve(env.cwd));
-  const dir = dirname(assets);
-  if (!isAbsent(dir)) {
-    if (!lstatSync(dir).isDirectory()) deferNow("assets directory is a link or file");
-    const names = readdirSync(dir);
-    if (
-      names.some((name) => name === "plans" || (name.startsWith("ledger") && !OWN_FILES.has(name)))
-    )
-      deferNow("plans or a split ledger present");
+export function upstreamLedger(env: RetroEnv, repo: string, tracking: string | undefined): string {
+  if (hasSteeringEnv(env.env)) deferNow("steering variable");
+  const assetsPath = resolveAssets(env);
+  const assets = requirePlainAssets(assetsPath, [repo, tracking ?? repo]);
+  const dir = dirname(assetsPath);
+  if (assets === undefined) {
+    requireNoCheckout(resolve(env.cwd));
+    if (!isAbsent(dir)) {
+      if (!lstatSync(dir).isDirectory()) deferNow("assets directory is a link or file");
+      if (readdirSync(dir).includes("plans")) deferNow("plans present");
+    }
+  } else {
+    requirePlainUpstreamOverlays(assets, assetsPath, env);
+    requirePlainPolicy(resolve(env.cwd), env.env);
   }
-  const ledger = join(dir, "ledger.jsonl");
-  const lock = realPathOf(ledger) + ".retro.lock.sqlite";
-  requireRegularOrAbsent(ledger);
-  deferOnUnsafeLock(lock);
-  return { dir, ledger, lock };
-}
-
-export function upstreamLock(env: RetroEnv, assets: string, ledger: string): string {
-  if (isAbsent(assets)) return quietFiles(env).lock;
-  const lock = realPathOf(ledger) + ".retro.lock.sqlite";
-  deferOnUnsafeLock(lock);
-  return lock;
+  const ledger = join(realPathOf(dir), "ledger.jsonl");
+  const info = lstatSync(ledger, { throwIfNoEntry: false });
+  if (info !== undefined && !info.isFile()) deferNow("not a regular file");
+  return ledger;
 }

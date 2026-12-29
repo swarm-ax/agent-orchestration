@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 // Differential parity: every case builds two identical sandboxes, runs the TypeScript handler in
@@ -58,6 +59,10 @@ export type Case = {
   umask?: number;
   prepare?: (box: Box) => void;
   defers?: boolean;
+  /** A specific guard must reject the fixture. */
+  deferReason?: string;
+  /** Initialize the lock before installing the fixture's files and sidecars. */
+  retroLock?: true;
   /** Skip when running as root (permission bits do not bind root). */
   needsUser?: boolean;
   skillVersion?: string;
@@ -151,9 +156,10 @@ export function snapshot(dir: string, into: Snapshot = {}, base = dir): Snapshot
 
 function populate(spec: Case, adir: string, work: string): void {
   const ledger = typeof spec.ledger === "function" ? spec.ledger() : spec.ledger;
-  const wanted = spec.emptyAssetsDir === true || spec.home !== undefined;
+  const wanted = spec.emptyAssetsDir === true || spec.home !== undefined || spec.retroLock === true;
   if (wanted || spec.links?.home !== undefined || ledger !== undefined)
     mkdirSync(adir, { recursive: true });
+  if (spec.retroLock === true) holdLockDb(join(adir, "ledger.jsonl.retro.lock.sqlite")).release();
   for (const [base, files] of [
     [adir, spec.home ?? {}],
     [work, spec.files ?? {}],
@@ -173,7 +179,7 @@ function populate(spec: Case, adir: string, work: string): void {
 export function build(spec: Case): Box {
   const top = mkdtempSync(join(tmpdir(), "retro-upstream-"));
   const real = join(top, "home");
-  mkdirSync(real);
+  mkdirSync(real, { mode: 0o700 });
   const home = spec.linkedHome === true ? join(top, "linked") : real;
   if (spec.linkedHome === true) symlinkSync(real, home);
   const work = join(top, spec.workName ?? "work");
@@ -188,6 +194,11 @@ export function build(spec: Case): Box {
   const box = { top, work, adir, assets: override ?? join(shown, "assets.yaml"), env };
   spec.prepare?.(box);
   return box;
+}
+
+export function seedRetroLock(box: Box, dir = box.adir): void {
+  mkdirSync(dir, { recursive: true });
+  holdLockDb(join(dir, "ledger.jsonl.retro.lock.sqlite")).release();
 }
 
 export const unlock = (box: Box): void => {
@@ -243,6 +254,7 @@ export async function register(cases: readonly Case[]): Promise<void> {
         assert.equal(fdCount(), fds, "the handler leaked a descriptor");
         if (spec.defers === true) {
           assert.equal(result.status, "defer", JSON.stringify(result));
+          if (spec.deferReason !== undefined) assert.equal(result.reason, spec.deferReason);
           assert.deepEqual(snapshot(mine.top), before, "a deferral wrote to the sandbox");
           if (spec.deferredOracle !== undefined)
             assert.deepEqual(oracleResult(spec, real), { ...spec.deferredOracle, stderr: "" });

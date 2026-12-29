@@ -1333,7 +1333,7 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
   });
 });
 
-void test("retro-check --upstream handles plain assets and clean archives, defers on dirty archive or steering", () => {
+void test("retro-check --upstream handles plain assets and relevant archives, defers under steering", () => {
   withBox((box) => {
     const work = join(box, "orchard");
     const cfg = join(box, ".config/agent-orchestration");
@@ -1363,6 +1363,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       "--issue-body",
       "issue.md",
     ];
+    seedRetroLock(cfg);
     const oracleWithTerms = py(
       work,
       argv,
@@ -1414,7 +1415,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       assetsPath,
       env: makeEnv(box),
     });
-    assert.equal(dirty.status, "defer");
+    assert.deepEqual(dirty, { status: "handled", ...py(work, argv, makeEnv(box)) });
     assert.deepEqual(readdirSync(cfg).sort(), afterDirty);
   });
 });

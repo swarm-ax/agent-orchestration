@@ -12,7 +12,6 @@ const LIMIT = 1 << 20;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const HUGE_INT = pythonRegex(String.raw`[0-9]{4000}`);
 const NOT_JSON = pythonRegex(String.raw`NaN|Infinity`);
-const ISSUE_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
 export const get = (row: Row, key: string): unknown =>
   Object.hasOwn(row, key) ? row[key] : undefined;
@@ -139,56 +138,4 @@ export function checkDeferred(row: Row): void {
   if (value === undefined || value === null || typeof value === "string") return;
   if (Array.isArray(value) ? value.every(scalar) : typeof value === "object") return;
   deferNow("deferred rows need Python");
-}
-
-/** The `start` row of the retro that is still open for `repo` (`_retro_state`'s marker). */
-export function openRetro(rows: readonly Row[], repo: string): Row | undefined {
-  return retroWindow(rows, repo).open;
-}
-
-function retroWindow(
-  rows: readonly Row[],
-  repo: string,
-): { open: Row | undefined; since: unknown } {
-  let since: unknown;
-  let open: Row | undefined;
-  for (const row of rows) {
-    if (get(row, "event") !== "retro" || get(row, "repo") !== repo) continue;
-    if (get(row, "phase") === "start") open = row;
-    else if (sameClaim(open, row)) {
-      checkDeferred(row);
-      since = truthy(open?.ts) ? open?.ts : row.ts;
-      open = undefined;
-    }
-  }
-  return { open, since };
-}
-
-/** `filing` rows of `repo` by reference; a later row replaces an earlier one. */
-export function filings(rows: readonly Row[], repo: string): Map<string, Row> {
-  const found = new Map<string, Row>();
-  for (const row of rows) {
-    const ref = get(row, "ref");
-    if (get(row, "event") === "filing" && get(row, "repo") === repo && typeof ref === "string")
-      found.set(ref, row);
-  }
-  return found;
-}
-
-/** The first upstream issue already recorded for this tracking issue (`_recorded_issue`). */
-export function recordedIssue(
-  rows: readonly Row[],
-  ref: string,
-  target: string,
-): string | undefined {
-  const prefix = `https://github.com/${target}/issues/`;
-  for (const row of rows) {
-    const issue = get(row, "issue");
-    if (get(row, "event") !== "retro-upstream" || get(row, "ref") !== ref) continue;
-    if (typeof issue !== "string" || !issue.startsWith(prefix)) continue;
-    return ISSUE_NUMBER.test(issue.slice(prefix.length))
-      ? issue
-      : deferNow("recorded issue is not a plain issue URL");
-  }
-  return undefined;
 }
