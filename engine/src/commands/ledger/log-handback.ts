@@ -14,15 +14,15 @@ const isHandback = (flags: Flags): boolean =>
   ["incomplete", "blocked-design"].includes(text(flags, "--outcome"));
 
 function recent(row: Record<string, unknown>, assets: LogAssets, now: string): void {
-  const before = rowStampUs(row.ts)?.us;
-  const after = rowStampUs(now)?.us;
+  const before = rowStampUs(row.ts)?.date.getTime() ?? Number.NaN;
+  const after = rowStampUs(now)?.date.getTime() ?? Number.NaN;
+  const elapsed = after - before;
   if (
     assets.assets.has("harnesses") ||
     preference(assets.assets, "select.early_handback_window_hours") !== undefined ||
-    before === undefined ||
-    after === undefined ||
-    after < before ||
-    after - before > 86400000000n
+    !Number.isSafeInteger(elapsed) ||
+    elapsed <= 0 ||
+    elapsed >= 86400000
   )
     deferNow("handback receipt age needs Python");
 }

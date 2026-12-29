@@ -45,6 +45,11 @@ const cases: Case[] = [
     ledger(row({ role: "implementer", run_id: "turn-2" })),
   ),
   d(
+    "an age at millisecond precision defers untouched",
+    [fin({ ...NO_CORE, role: "implementer", outcome: "incomplete" }, ...ref(), ...turn)],
+    ledger(row({ role: "implementer", run_id: "turn-1", ts: "2026-01-01T00:05:00+00:00" })),
+  ),
+  d(
     "an invalid effective rung defers untouched",
     [
       fin(
