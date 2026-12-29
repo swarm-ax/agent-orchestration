@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { appendedReview, reviewLine } from "./entry.ts";
+import { appendedReview, inheritedRef, reviewLine } from "./entry.ts";
 import type { Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
@@ -79,7 +79,73 @@ void test("a repeated turn inherits its first row's identity and timestamp", () 
   };
   assert.deepEqual(appendedReview({ a: 1 }, { ref: "" }, [], NOW).row.ref_identity, unverified);
   assert.deepEqual(appendedReview({ a: 1 }, { ref: 7 }, [], NOW).row.ref_identity, unverified);
-  // `_claim` reads PR numbers, URLs and `owner/repo#N`; a 64-character ref is a digest.
-  for (const ref of ["PR-12", "12", "https://github.com/o/r/pull/1", "o/r#1", "a".repeat(64)])
-    assert.throws(() => appendedReview({ a: 1 }, { ref, repo: "x" }, [], NOW), Defer, ref);
+  // `_claim` reads PR numbers, URLs, `#` refs and `https?:-`; a 64-code-point ref is a digest.
+  for (const ref of [
+    "PR-12",
+    "12",
+    "#12",
+    "pr 42",
+    "https://github.com/o/r/pull/1",
+    "http://[::1",
+    "o/r#1",
+    "#",
+    "http:-foo",
+    "http\u017f:-bar",
+    "a".repeat(64),
+    "😀".repeat(64),
+    "/" + "a".repeat(63),
+  ])
+    assert.deepEqual(
+      appendedReview({ a: 1 }, { ref, repo: "x" }, [], NOW).row.ref_identity,
+      unverified,
+      ref,
+    );
+  // Astral code points count as 1 each (32 astral chars != 64 code points), and local paths strip.
+  assert.deepEqual(inheritedRef({ ref: "😀".repeat(32), repo: "x" }), {
+    version: 1,
+    kind: "local",
+    namespace: "x",
+    local_id: "😀".repeat(32),
+  });
+  assert.deepEqual(inheritedRef({ ref: "a".repeat(65), repo: "x" }), {
+    version: 1,
+    kind: "local",
+    namespace: "x",
+    local_id: "a".repeat(65),
+  });
+  assert.deepEqual(inheritedRef({ ref: "/abs/work/item///", repo: "x" }), {
+    version: 1,
+    kind: "local",
+    namespace: "x",
+    local_id: "item",
+  });
+  assert.deepEqual(inheritedRef({ ref: "C:\\dir\\item\\", repo: "x" }), {
+    version: 1,
+    kind: "local",
+    namespace: "x",
+    local_id: "item",
+  });
+  assert.deepEqual(inheritedRef({ ref: "/", repo: "x" }), {
+    version: 1,
+    kind: "local",
+    namespace: "x",
+    local_id: "",
+  });
+  assert.deepEqual(inheritedRef({ ref: "  12  ", repo: "" }), {
+    version: 1,
+    kind: "local",
+    namespace: "",
+    local_id: "  12  ",
+  });
+  assert.deepEqual(inheritedRef({ ref: "feat/x" }), {
+    version: 1,
+    kind: "local",
+    namespace: null,
+    local_id: "feat/x",
+  });
+  // Negative control: first turn (empty previous) never attaches ref_identity.
+  assert.equal(
+    Object.hasOwn(appendedReview({ ref: "PR-12" }, {}, [], NOW).row, "ref_identity"),
+    false,
+  );
 });
