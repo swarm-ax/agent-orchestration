@@ -18,6 +18,7 @@ export function matchRange(
   ctx: ScopeContext,
   rows: readonly Row[],
   allow: boolean,
+  chain: Record<string, unknown>,
 ): MatchedRange {
   const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
   if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
@@ -27,8 +28,9 @@ export function matchRange(
   const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
   if (p.legacyItem && rows.some(badLeg))
     throw new ld.LandingError("record a full independent review of the exact landing range");
-  contributingScope(rc, ctx, rows, { base, head });
-  if (rows.length) return fullRanges(rc, rows, base, head);
+  // checkEffects sends conflicting receipts of a merge history to Python, after its own holds.
+  if (rc.mergeHistory?.active !== true) contributingScope(rc, ctx, rows, { base, head });
+  if (rows.length) return fullRanges(rc, rows, base, head, false, undefined, chain);
   const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
   const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
   const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;

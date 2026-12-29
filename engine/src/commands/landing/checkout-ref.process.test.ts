@@ -10,7 +10,6 @@ import { landCheckCmd } from "./entry-p9b.ts";
 import { git, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
 const root = resolve(import.meta.dirname, "../../../..");
-const cli = join(root, "engine/src/cli.ts");
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const catalog = join(root, "tests/fixtures/behaviour/inputs/catalog.yaml");
 const now = "2026-12-25T10:00:00+00:00";
@@ -108,27 +107,15 @@ void test("targetless land-check keeps the review label across conflict recovery
   writeFileSync(join(repo, "README.md"), "feature and upstream\n");
   runGit("commit", "-qam", "resolve conflict");
   const merged = runGit("rev-parse", "HEAD");
-  compare(["--base", tip, "--head", merged, "--risk", "low", ...common], "merge chain");
+  compare(["--base", tip, "--head", merged, "--risk", "low", ...common], true);
 
-  function compare(args: string[], deferReason?: string) {
+  function compare(args: string[], mergeConflict = false) {
     const before = readFileSync(ledger, "utf8");
     const actual = runWithoutPython(() =>
       landCheckCmd(args, { cwd: repo, env: { ...env, AO_ALLOW_PYTHON: "0" } }),
     );
-    let answer: { exitCode: number; stdout: string };
-    if (deferReason === undefined) {
-      assert.equal(actual.status, "handled", JSON.stringify(actual));
-      answer = actual;
-    } else {
-      assert.deepEqual(actual, { status: "defer", reason: deferReason });
-      assert.equal(readFileSync(ledger, "utf8"), before);
-      const hybrid = spawnSync(process.execPath, [cli, "land-check", ...args], {
-        cwd: repo,
-        env: { ...env, AO_ENGINE: "hybrid", AO_PYTHON_CLI: orch, AO_ALLOW_PYTHON: "1" },
-        encoding: "utf8",
-      });
-      answer = { exitCode: hybrid.status ?? -1, stdout: hybrid.stdout + hybrid.stderr };
-    }
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const answer = actual;
     const rows = () => readFileSync(ledger, "utf8").slice(before.length);
     const stable = (bytes: string) =>
       bytes.replaceAll(pythonRegex('"idempotency_key":"[^"]+"', "g"), '"idempotency_key":""');
@@ -140,7 +127,7 @@ void test("targetless land-check keeps the review label across conflict recovery
     assert.equal(answer.exitCode, expected.exitCode, answer.stdout);
     assert.deepEqual(actions(answer.stdout), actions(expected.stdout));
     assert.ok(expected.stdout.includes(`--ref '${ref}'`), expected.stdout);
-    if (deferReason !== undefined) {
+    if (mergeConflict) {
       const [scopeCommand = "", reviewCommand = ""] = expected.stdout.split(
         "record with orch.py review-round",
       );

@@ -6,7 +6,7 @@ import * as deltas from "./delta-ranges.ts";
 import { byCodePoint } from "./forge/py-value.ts";
 import type { Catalog, RC } from "./node-review-context.ts";
 import { authorRuns } from "./review-authors.ts";
-import { LandingAdviceError } from "./review-evidence.ts";
+import { LandingAdviceError, LandingError } from "./review-evidence.ts";
 import { reviewDecisions } from "./review-rows-gate.ts";
 
 type Range = { base: string; head: string };
@@ -77,6 +77,10 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
   }
   return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(byCodePoint), ...metadata];
 }
+const allowAutomatic = (rc: RC) =>
+  rc.mergeHistory?.active === true || rc.pol.lp.options["chain_automatic_merges"] === false;
+const ownMerge = (chained: unknown, git: Git, rows: Rows, head: string) =>
+  chained !== false && deltas.ownMerge(git, rows, head);
 function matcher(git: Git, paths: string[], automaticAllowed: boolean, probe: boolean) {
   return (old: Range, next: Range) => {
     const text =
@@ -174,25 +178,23 @@ export function fullRanges(
   head: string,
   probe = false,
   moved?: () => boolean,
+  chain?: Record<string, unknown>,
 ): Match {
   const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
   const target = { base, head };
   type Options = rev.ReviewOptions & { text_only_paths?: string[] };
   const options = rc.pol.lp.options as unknown as Options;
   const paths = options.text_only_paths ?? [];
-  const match = matcher(
-    probe ? deltas.matcherGit(rc.git, rows) : rc.git,
-    paths,
-    rc.pol.lp.options["chain_automatic_merges"] === false,
-    probe,
-  );
+  const mc = deltas.landingMergeChain(rc, rawRc.git, rows, target, chain, probe);
+  const auto = allowAutomatic(rc);
+  const match = matcher(probe ? deltas.matcherGit(rc.git, rows) : rc.git, paths, auto, probe);
   const open = rev.openFindings(
     rows.map((r, i) => ({ ...r, _position: i + 1 })),
     { ...options },
   );
   const carried = new Set<Row>();
   let cursor = target;
-  for (const row of [...rows].reverse()) {
+  for (const row of [...mc.active].reverse()) {
     const old = range(row);
     if (label(old) !== label(cursor) && !match(old, cursor)) break;
     carried.add(row);
@@ -200,7 +202,7 @@ export function fullRanges(
   }
   const text = new Set<string>(),
     equiv = new Map<string, string>();
-  const reviews = rows
+  const reviews = mc.active
     .map((r, i) => [i + 1, r] as const)
     .filter(([n, r]) => {
       const old = range(r);
@@ -212,6 +214,7 @@ export function fullRanges(
       else equiv.set(label(old), kind || "equivalent patch");
       return true;
     });
+  reviews.push(...mc.matches);
   const outsideReviews = open.filter((x) => !reviews.some(([n]) => n === x._position));
   // _after_final_review keeps the last identified verdict and subsequent reviews.
   const final = reviews.findLastIndex(
@@ -232,7 +235,7 @@ export function fullRanges(
     )
       return stale(rc, rows, target, paths, open);
     const lines = reports(text, equiv, target, rc);
-    return deltas.landing(rc, rows, reviews, target, lines, probe, moved);
+    return deltas.landing(rc, rows, reviews, target, lines, probe, moved, mc.ranges[0]);
   }
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
@@ -311,20 +314,19 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
     if (rev.reviewCommit(rc.git, r.base) !== r.base || rev.reviewCommit(rc.git, r.head) !== r.head)
       defer("non-commit review object");
   const { localTip, localRemote } = rc.pre.li;
+  const changed =
+    (localTip !== null || localRemote !== null) && rev.uniqueMergeBase(rc.git, base, head) !== base;
   // A supplied base that is its own merge base is never replaced, whatever base the rows have.
   if (
     (localTip !== null && rows.some((r) => r.base !== base)) ||
-    ((localTip !== null || localRemote !== null) &&
-      rev.uniqueMergeBase(rc.git, base, head) !== base)
+    (changed && (localTip !== null || rows.some((r) => r.head === head && r.base !== base)))
   )
     defer("local review base");
   if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
     const shallow = rc.git(["rev-parse", "--is-shallow-repository"]);
     if (shallow.code !== 0 || shallow.text.trim() !== "false") defer("shallow history");
-    for (const r of rows)
-      if (r.head !== head && !deltas.directMerge(rows, r, head))
-        requireLinear(rc.git, String(r.head), head);
-  }
+    if (rc.mergeHistory) rc.mergeHistory.active = changed || deltas.hasMerge(rc.git, rows, head);
+  } else if (changed) defer("local review base");
 }
 
 type CheckCtx = () => RC & { catalog: Catalog };
@@ -357,12 +359,20 @@ export function checkRanges(ctx: CheckCtx, rows: Row[], a: Row, moved?: () => bo
   if (base === undefined || head === undefined) return defer("unresolvable range");
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
+    const [history, chained] = [rc.mergeHistory, rc.pol.lp.options["chain_automatic_merges"]];
+    // Python may still decide a merge history, so nothing before the lock replays it.
+    const sealed = () => deltas.matcherGit(rc.git, rows, history?.active === true);
+    rc.git = sealed();
     const checked = classify(rc, rows);
-    const m = fullRanges({ ...rc }, checked, base, head, true, w.enter);
+    if (history && ownMerge(chained, rc.git, checked, head)) history.active = true;
+    rc.git = sealed();
+    const ch: Record<string, unknown> = {};
+    const m = fullRanges({ ...rc }, checked, base, head, true, w.enter, ch);
     const mg = deltas.matcherGit(rc.git, checked);
-    checkRecovery({ ...rc, git: mg }, m.reviews, m.inheritedFindings, { base, head });
+    if (ch.merges === undefined)
+      checkRecovery({ ...rc, git: mg }, m.reviews, m.inheritedFindings, { base, head });
   } catch (e) {
-    if (!(e instanceof LandingAdviceError)) throw e;
+    if (!(e instanceof LandingError)) throw e;
   }
   w.finish();
 }

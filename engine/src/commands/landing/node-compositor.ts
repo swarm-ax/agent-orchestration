@@ -34,6 +34,7 @@ export function nodeCompositorPorts(
   const ghCache: f.RollupCache = {};
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
+  const mergeHistory = { active: false };
   let plan: nr.PlanSession | undefined;
   let direct: nr.DirectSession | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
@@ -77,12 +78,12 @@ export function nodeCompositorPorts(
     return {
       o: Object.assign({}, envO, { assets: pre.assets }),
       a,
-      // Keep the gate shared. Only gateInputs is rebound by nodeReviewEvidence below.
       pre: Object.assign({}, pre),
       pol: { ...pol },
       git,
       exec,
       recheck,
+      mergeHistory,
       planRef: pol.binding?.label,
       plan,
       direct,
@@ -347,6 +348,7 @@ export function nodeCompositorPorts(
         },
         checkNames,
         checkRanges: (rows, entries) => {
+          mergeHistory.active = false;
           const again = plan?.started() === true;
           const bound = again || !pol.binding || ld.planBinding(a, pol.lp, entries, pre.replay);
           const read =

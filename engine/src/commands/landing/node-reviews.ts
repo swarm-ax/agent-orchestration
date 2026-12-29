@@ -225,7 +225,7 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
       },
       checkedRangeDiffs: () => defer("range-diff"),
       evidenceProjection: () => p6b.CAP_PROJECTION,
-      landingReview: (rows, allow, _errs, _chain, ctx) => {
+      landingReview: (rows, allow, _errs, chain, ctx) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, false, prepared.state.linked_issues);
           const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
@@ -237,7 +237,7 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
             )
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
-        const match = (found: readonly Row[]) => p6b.matchRange(rc, ctx, found, allow);
+        const match = (found: readonly Row[]) => p6b.matchRange(rc, ctx, found, allow, chain);
         return planAuthors ? p6b.planRange(rows, match) : match(rows);
       },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
@@ -309,11 +309,15 @@ const followupCtx = (rc: RC) => ({
   now: rc.pol.lp.now,
 });
 
+const identified = (append: RC["appendMC"], id: Row | null | undefined): RC["appendMC"] =>
+  id ? (l, e, k) => append(l, { ...e, ref_identity: id }, k) : append;
+
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
   const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock({ ...o }).monotonic()];
   const { replay, repoDir, clearing, prepared, assets, li, gate } = pre;
   const [chain, fu] = [chainOf(ev), pre.followups?.plan];
+  const id = chain && p6b.mergeChainIdentity(rc.git, p.repo, p.ref);
   const tr = rc.chainTracker ?? p9a.createRevalidatedChainState(a);
   if (clearing) defer("--clear-followup");
   if (invalidChain(chain))
@@ -368,7 +372,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       void (a["_landing_evidence_revision"] = rc.entries ? rc.recheck.revision() : r),
     onRevalidatedChainState: tr.onRevalidatedChainState,
     revalidatedChainState: readRev,
-    mergeChain: p9a.nodeMergeChainPorts(o, rc.appendMC, mcO),
+    mergeChain: p9a.nodeMergeChainPorts(o, identified(rc.appendMC, id), mcO),
     ...p8b.followupPorts(fu, gate, pre.gateInputs, em, replay, followupCtx(rc)),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;

@@ -74,6 +74,7 @@ export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledger
 };
 export type PolSlice = { ledgerPath: string; lp: ld.LandingPolicy; parsed: JO };
 export type RC = {
+  mergeHistory?: { active: boolean };
   o: p9a.NodeLandingEnv;
   a: Ns;
   pre: PreSlice;

@@ -72,7 +72,7 @@ export function effectsGit(ctx: EffectsGitContext): Git {
   const opts = ctx.timeoutMs !== undefined ? { ...base, timeoutMs: ctx.timeoutMs } : base;
   const git: Git = (a, input) =>
     runGit(ctx.exec ?? spawnUtf8Exec, [...FLAGS, ...a], input ? { ...opts, input } : opts);
-  BOUND_ENV.set(git, Object.freeze({ ...ctx.env }));
+  BOUND_ENV.set(git, { ...ctx.env });
   return git;
 }
 

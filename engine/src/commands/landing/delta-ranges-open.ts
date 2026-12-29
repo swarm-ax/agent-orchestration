@@ -24,8 +24,8 @@ import { checkRecoveryHistory, recover, type AuthorPass } from "./delta-recovery
 
 const openRows = (w: DeltaWalk): Pair[] => w.rows.filter(([, row]) => !w.ready(row));
 /** Whether a finding of another base may belong to the chain. */
-function reaches(w: DeltaWalk, open: readonly Pair[]): boolean {
-  const owns = open.map(([, row]) => rangeOf(row)).filter((r) => r.base !== w.target.base);
+function reaches(w: DeltaWalk, open: readonly Pair[], dest: Range): boolean {
+  const owns = open.map(([, row]) => rangeOf(row)).filter((r) => r.base !== dest.base);
   const inner = (own: Range) => {
     const commits = w.commits(own);
     return commits.size > 0 && within(commits, w.commits(w.target));
@@ -47,18 +47,24 @@ function fullDecides(w: DeltaWalk, matching: readonly Pair[]): boolean {
   );
 }
 /** Keep the existing single-chain decision unless it would defer. */
-function recoveryRoute(w: DeltaWalk, matching: readonly Pair[]): string | undefined {
+function recoveryRoute(w: DeltaWalk, matching: readonly Pair[], dest: Range): string | undefined {
   // A chained merge right after the reviewed head has a check of its own.
   const merged = matching.some(([, row]) => {
     const span = { base: String(row.delta_from), head: String(row.head) };
     const line = deltaOf(row) ? Array.from(w.commits(span, "--first-parent")) : [];
     return line.length > 0 && w.commits(span, "--merges").has(line.at(-1) ?? "");
   });
-  if (merged && w.from.pol.lp.options["chain_automatic_merges"] !== false) defer("merge chain");
+  if (
+    merged &&
+    (!directMerge(w.all, w.all[0] ?? {}, w.target.head) ||
+      w.all.some((r) => rev.truthy(r._implementer_run))) &&
+    w.from.pol.lp.options["chain_automatic_merges"] !== false
+  )
+    defer("merge chain");
   const open = openRows(w);
   if (open.length === 0) return;
   if (open.some(([, row]) => !rev.truthy(row.run_id))) defer("missing delta run");
-  const exact = matching.every(([, row]) => keyOf(rangeOf(row)) === keyOf(w.target));
+  const exact = matching.every(([, row]) => keyOf(rangeOf(row)) === keyOf(dest));
   if (matching.every(([, row]) => !deltaOf(row))) {
     if (!fullDecides(w, matching)) return "full review over delta history";
   } else if (
@@ -66,7 +72,7 @@ function recoveryRoute(w: DeltaWalk, matching: readonly Pair[]): string | undefi
     !directMerge(w.all, w.all[0] ?? {}, w.target.head)
   )
     return "multiple delta destinations";
-  if (reaches(w, open)) return "cross-base delta";
+  if (reaches(w, open, dest)) return "cross-base delta";
   return undefined;
 }
 /** Only former deferrals need the wider walk. Check its exclusions before delta advice. */
@@ -74,10 +80,11 @@ export function checkOpen(
   w: DeltaWalk,
   matching: readonly Pair[],
   authorPass: AuthorPass,
+  dest: Range = w.target,
 ): (beforeReplay: () => void) => rev.Row[] {
-  const reason = recoveryRoute(w, matching);
+  const reason = recoveryRoute(w, matching, dest);
   if (reason === undefined)
-    return (beforeReplay) => chainFindings(w, matching, authorPass, beforeReplay);
+    return (beforeReplay) => chainFindings(w, matching, authorPass, beforeReplay, dest);
   const plan = checkRecoveryHistory(w, matching, reason, authorPass);
   return (beforeReplay) => recover(w, matching, plan, beforeReplay);
 }
@@ -89,11 +96,9 @@ function returns(w: DeltaWalk, heads: readonly string[]): boolean {
   return heads.some((from) => text(from, head) || text(head, from) || same(from)) || asked();
 }
 /** A fix clears a later finding only when no merge or other branch may drop it before the landing. */
-function linear(w: DeltaWalk, heads: ReadonlySet<string>): boolean {
-  const commits = w.commits(w.target);
-  return (
-    w.commits(w.target, "--merges").size === 0 && Array.from(heads).every((h) => commits.has(h))
-  );
+function linear(w: DeltaWalk, heads: ReadonlySet<string>, scope: Range = w.target): boolean {
+  const commits = w.commits(scope);
+  return w.commits(scope, "--merges").size === 0 && Array.from(heads).every((h) => commits.has(h));
 }
 function checkLinearHistory(w: DeltaWalk, reason: string): void {
   const { base, head } = w.target;
@@ -153,13 +158,14 @@ function recoveryReason(
   heads: Set<string>,
   delta: Delta,
   ready: boolean,
+  dest: Range,
 ): string | undefined {
   const inside = ([, r]: Pair) => r.base === delta.base && heads.has(String(r.head));
   const start = w.rows.find(inside)?.[0] ?? 0;
   for (const [i, x] of open) {
     if (x.base !== delta.base || x.head === delta.head) continue;
     if (!heads.has(String(x.head))) return "finding outside delta history";
-    if (i > start && (!ready || !linear(w, heads) || w.scoped(delta.head)))
+    if (i > start && (!ready || !linear(w, heads, dest) || w.scoped(delta.head)))
       return "contained recovery target";
   }
   return undefined;
@@ -170,6 +176,7 @@ function chainFindings(
   matching: readonly Pair[],
   authorPass: AuthorPass,
   beforeReplay: () => void,
+  dest: Range,
 ): rev.Row[] {
   const [open, pair] = [openRows(w), matching.find(([, row]) => deltaOf(row) !== undefined)];
   const delta = pair && deltaOf(pair[1]);
@@ -179,7 +186,7 @@ function chainFindings(
   const ready = w.ready(row);
   if (!ready && !w.covers(delta.base, delta.from, n)) defer("blocking delta without coverage");
   const { heads, first } = w.chain(n, delta);
-  const reason = recoveryReason(w, open, heads, delta, ready);
+  const reason = recoveryReason(w, open, heads, delta, ready, dest);
   if (reason !== undefined && (w.crossed || w.all.some((r) => w.scoped(r.head)))) {
     const plan = checkRecoveryHistory(w, matching, reason, authorPass);
     return recover(w, matching, plan, beforeReplay);
