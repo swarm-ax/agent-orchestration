@@ -44,7 +44,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
   const checkout = watchSelectCheckouts(journal.journal, [env.repoRoot], env);
   if (checkout !== undefined) deferNow(checkout);
   const pairs = hostedOffers(flags);
-  const loaded = loadEscalationHost(env, journal);
+  const loaded = loadEscalationHost(env, journal, text(flags, "--role"));
   if (loaded.pendingDefer !== undefined) deferNow(loaded.pendingDefer);
   const settle = (answer: RoutingResult, lines: readonly string[]): never => {
     if (!loaded.journal.verify()) deferNow("escalation inputs changed");

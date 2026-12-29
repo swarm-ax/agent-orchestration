@@ -1,84 +1,22 @@
 import * as models from "../reviewer-selection/entry.ts";
 import { noEscalation } from "./escalate-fallback.ts";
+import { orchestratorStep } from "./escalate-orchestrator.ts";
 import {
   offerContext,
-  orchestratorEffortStep,
-  requireDefaultTier,
+  modelRank,
+  nextEffort,
+  rankModels,
   reviewStage,
   rungScore,
-  shown,
+  stepTo,
   type Current,
   type Escalation,
   type EscalationHost,
   type Step,
 } from "./escalate-step.ts";
-import {
-  before,
-  catalogSkip,
-  COSTS,
-  EFFORTS,
-  quota,
-  precedence,
-  rank,
-  ratedEfforts,
-  type Context,
-  type Row,
-} from "./rank.ts";
-import { supersede } from "./reviewer-identity.ts";
-import { pacing } from "./reviewer-pacing.ts";
+import { catalogSkip, EFFORTS, quota, ratedEfforts, type Row } from "./rank.ts";
 import { deferNow } from "./types.ts";
 import type { RoutingEnv } from "./types.ts";
-
-function modelRank(call: Escalation, context: Context): Context {
-  const paced = context.floor >= Number(models.tierFloors(context.assets).get("T3"));
-  const highRisk = call.risk === "high" || call.complexity === "frontier";
-  const task = { ...context, paced };
-  return {
-    ...task,
-    orderKey: ({ pool, group, state }, model, best, policy) => {
-      requireDefaultTier(task.assets, pool);
-      const read = pacing(pool, group, task.now, { highRisk, policy, spends: true }, task.assets);
-      if (read.aware || (paced && read.flat) || read.surplus || (read.applied && read.penalty))
-        deferNow("escalation quota pacing needs Python");
-      const cost = COSTS.indexOf(model.get("cost") as string);
-      return precedence(task, model, pool, {
-        group,
-        policy,
-        state,
-        nearFloor: best.top < task.floor + 3,
-        cost,
-        best,
-      });
-    },
-  };
-}
-
-function stepTo(
-  host: EscalationHost,
-  pair: string,
-  model: models.CatalogModel,
-  effort: string,
-): Step {
-  const cut = pair.indexOf(":");
-  const provider = pair.slice(0, cut);
-  if (model.get("id") !== pair.slice(cut + 1)) deferNow("escalation model route needs Python");
-  const { assets } = host.view;
-  const { pool } = models.providerState(assets, provider, host.now);
-  requireDefaultTier(assets, pool);
-  return { to: shown(pair, effort), score: rungScore(model, effort).raw, pool: provider };
-}
-
-function nextEffort(
-  rated: Row["rated"],
-  at: number,
-  floor: number,
-  score: number | undefined,
-): string | undefined {
-  return rated.find(
-    ([effort, value]) =>
-      EFFORTS.indexOf(effort) >= at && value >= floor && (score === undefined || value > score),
-  )?.[0];
-}
 
 function selectModel(
   rows: readonly Row[],
@@ -95,16 +33,6 @@ function selectModel(
     }
   }
   return undefined;
-}
-
-function rankModels(host: EscalationHost, context: Context, pairs: readonly string[]) {
-  return rank(context, pairs, (rows) => {
-    supersede(host.catalog, rows);
-    rows.sort((a, b) => {
-      const score = context.top === true ? (b.key[11] ?? 0) - (a.key[11] ?? 0) : 0;
-      return score || before(a.key, b.key);
-    });
-  });
 }
 
 function workerStep(
@@ -185,6 +113,6 @@ export function effortStep(
   env: RoutingEnv,
 ): Step {
   return call.role === "orchestrator"
-    ? orchestratorEffortStep(host, call, route)
+    ? orchestratorStep(host, call, route, pairs, env)
     : workerStep(host, call, route, pairs, env);
 }

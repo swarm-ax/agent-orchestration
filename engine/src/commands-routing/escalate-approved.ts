@@ -4,6 +4,7 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import {
+  matchOffer,
   offerContext,
   requireDefaultTier,
   reviewStage,
@@ -19,33 +20,12 @@ import { EFFORTS, noteLines, quota, type Scan } from "./rank.ts";
 import { action, deferNow, handled, type RoutingResult } from "./types.ts";
 
 export { effortStep } from "./escalate-model.ts";
-export { currentRoute } from "./escalate-step.ts";
+export { currentRoute, matchOffer } from "./escalate-step.ts";
 
 const UTC = pythonRegex(String.raw`(?:Z|\+00:00)\Z`);
 
 export const fix = (problem: string, what: string, notes: string[] = []): RoutingResult =>
   handled(1, [...notes, "error: " + problem, action(`fix ${what} and rerun escalate`)]);
-
-/** The exact route, or the one offer of that catalog model in the provider. */
-export function matchOffer(
-  pairs: readonly string[],
-  lookup: models.Resolve,
-  rung: Rung,
-): { pair?: string | undefined; ambiguous: boolean } {
-  const offers = new Map<string, string>();
-  for (const pair of pairs) {
-    const cut = pair.indexOf(":");
-    const advertised = pair.slice(0, cut);
-    if (advertised.toLowerCase() !== rung.provider.toLowerCase()) continue;
-    const raw = strip(pair.slice(cut + 1));
-    if (advertised === rung.provider || !offers.has(raw)) offers.set(raw, pair);
-  }
-  if (offers.has(rung.model)) return { pair: offers.get(rung.model), ambiguous: false };
-  const [model, ambiguous] = lookup(rung.model, false, true);
-  if (model === undefined) return { ambiguous };
-  const [first, ...more] = [...offers].filter(([raw]) => lookup(raw, true, true)[0] === model);
-  return { pair: more.length > 0 ? undefined : first?.[1], ambiguous: more.length > 0 };
-}
 
 /** The refusal of `--approved` without a catalog `--to`, or of `--to` alone. */
 export function unpaired(

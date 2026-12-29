@@ -65,7 +65,6 @@ const unavailable = "error: --to is unavailable under current selection policy";
 const grant = "action: activate the user-approved preferences.approved_emergency grant for ";
 const refused = { quiet: true, code: 1 } as const;
 const held = { quiet: true, code: 3 } as const;
-const nextModel = "the next model needs Python";
 
 const targets: Case[] = [
   {
@@ -424,10 +423,12 @@ const policies: Case[] = [
       says: "action: no non-emergency escalation; keep",
     },
     {
-      name: `${name} on the current pool of an orchestrator needs Python`,
+      name: `${name} on the current pool of an orchestrator keeps the stronger rung`,
       edit: current,
       flags: orchestrator,
-      reason: nextModel,
+      code: 2,
+      quiet: true,
+      says: "no non-emergency escalation",
     },
     {
       name: `${name} on the approved pool`,

@@ -308,6 +308,10 @@ tailCases.push(
   ],
 );
 const modelSteps = new Set([
+  "orchestrator-ladder",
+  "orchestrator-cross",
+  "orchestrator-cap",
+  "unrated-orchestrator",
   "same-provider",
   "cross-provider",
   "no-higher",
@@ -331,10 +335,6 @@ const modelSteps = new Set([
 const outOfScope: Record<string, string> = {};
 
 const reasons: Record<string, string> = {
-  "orchestrator-ladder": "the next model or unrated rung needs Python",
-  "orchestrator-cross": "the next model or unrated rung needs Python",
-  "orchestrator-cap": "the next model or unrated rung needs Python",
-  "unrated-orchestrator": "escalation model route needs Python",
   case: "escalation model route needs Python",
   "offer-route": "escalation model route needs Python",
 };

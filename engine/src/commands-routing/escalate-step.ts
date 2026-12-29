@@ -1,11 +1,21 @@
 import { PyFloat } from "../commands/landing/forge/py-json.ts";
 import { preference } from "../core/assets.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { strip, type YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { Rung } from "./inputs.ts";
-import { TIERS } from "./ladder.ts";
-import { bestEffort, catalogSkip, EFFORTS, quota } from "./rank.ts";
-import { stageOf } from "./reviewer-identity.ts";
+import {
+  before,
+  COSTS,
+  EFFORTS,
+  precedence,
+  rank,
+  type Context,
+  type quota,
+  type Row,
+  type Scan,
+} from "./rank.ts";
+import { stageOf, supersede } from "./reviewer-identity.ts";
+import { pacing } from "./reviewer-pacing.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
@@ -34,7 +44,7 @@ function taskFloor(call: Escalation, host: SelectHost): number {
   const extra = call.risk === "high" ? 1 : 0;
   const tier =
     call.role === "orchestrator"
-      ? (TIERS[Number(call.coordination)] ?? "")
+      ? `T${Number(call.coordination) + 1}`
       : `T${Math.min(4, index + 1 + extra * (call.role === "reviewer" ? 2 : 1))}`;
   const floor = models.tierFloors(host.assets).get(tier);
   return typeof floor === "number" ? floor : deferNow("escalation tier floor");
@@ -123,30 +133,90 @@ export function requireDefaultTier(assets: YamlMap, pool: YamlMap): void {
 
 /** `cross`: an approved switch of the orchestrator's provider waits for a phase boundary. */
 export type Step = { to: Shown; score: unknown; pool: string; cross?: string };
-export function orchestratorEffortStep(
+
+export function modelRank(call: Escalation, context: Context): Context {
+  const paced = context.floor >= Number(models.tierFloors(context.assets).get("T3"));
+  const highRisk =
+    call.risk === "high" ||
+    call.complexity === "frontier" ||
+    (call.role === "orchestrator" &&
+      (call.complexity === "" || call.risk === "") &&
+      context.floor === models.tierFloors(context.assets).get("T4"));
+  const task = { ...context, paced };
+  return {
+    ...task,
+    orderKey: ({ pool, group, state }, model, best, policy) => {
+      requireDefaultTier(task.assets, pool);
+      const read = pacing(pool, group, task.now, { highRisk, policy, spends: true }, task.assets);
+      if (read.aware || (paced && read.flat) || read.surplus || (read.applied && read.penalty))
+        deferNow("escalation quota pacing needs Python");
+      const cost = COSTS.indexOf(model.get("cost") as string);
+      return precedence(task, model, pool, {
+        group,
+        policy,
+        state,
+        nearFloor: best.top < task.floor + 3,
+        cost,
+        best,
+      });
+    },
+  };
+}
+
+export function stepTo(
   host: EscalationHost,
-  call: Escalation,
-  route: Current,
+  pair: string,
+  model: models.CatalogModel,
+  effort: string,
 ): Step {
-  const { pair, model } = route;
-  const { provider, model: mid, effort } = call.current;
-  if (catalogSkip(model, true) !== undefined) deferNow("escalation model route needs Python");
-  const context = offerContext(host, call);
-  const { assets, floor, emergency, resolve } = context;
-  const usable = quota(context, pair, model, () => undefined);
-  if (!usable) return deferNow("the next model needs Python");
-  if (usable.pool.get("id") !== provider) deferNow("escalation pool needs Python");
-  requireDefaultTier(assets, usable.pool);
-  const blocked = models.instanceBlocked(usable.pool, emergency, mid, model, resolve);
-  const rated = bestEffort(model, blocked, floor, "high");
-  const score = rungScore(model, effort).value;
-  const step =
-    typeof rated === "string" || score === undefined
-      ? undefined
-      : rated.rated.find(
-          ([next, value]) =>
-            EFFORTS.indexOf(next) > EFFORTS.indexOf(effort) && value >= floor && value > score,
-        );
-  if (!step) deferNow("the next model or unrated rung needs Python");
-  return { to: shown(pair, step[0]), score: rungScore(model, step[0]).raw, pool: provider };
+  const cut = pair.indexOf(":");
+  const provider = pair.slice(0, cut);
+  if (model.get("id") !== pair.slice(cut + 1)) deferNow("escalation model route needs Python");
+  const { assets } = host.view;
+  const { pool } = models.providerState(assets, provider, host.now);
+  requireDefaultTier(assets, pool);
+  return { to: shown(pair, effort), score: rungScore(model, effort).raw, pool: provider };
+}
+
+export function nextEffort(
+  rated: Row["rated"],
+  at: number,
+  floor: number,
+  score: number | undefined,
+): string | undefined {
+  return rated.find(
+    ([effort, value]) =>
+      EFFORTS.indexOf(effort) >= at && value >= floor && (score === undefined || value > score),
+  )?.[0];
+}
+
+export function rankModels(host: EscalationHost, context: Context, pairs: readonly string[]): Scan {
+  return rank(context, pairs, (rows) => {
+    supersede(host.catalog, rows);
+    rows.sort((a, b) => {
+      const score = context.top === true ? (b.key[11] ?? 0) - (a.key[11] ?? 0) : 0;
+      return score || before(a.key, b.key);
+    });
+  });
+}
+
+/** The exact route, or the one offer of that catalog model in the provider. */
+export function matchOffer(
+  pairs: readonly string[],
+  lookup: models.Resolve,
+  rung: Rung,
+): { pair?: string | undefined; ambiguous: boolean } {
+  const offers = new Map<string, string>();
+  for (const pair of pairs) {
+    const cut = pair.indexOf(":");
+    const advertised = pair.slice(0, cut);
+    if (advertised.toLowerCase() !== rung.provider.toLowerCase()) continue;
+    const raw = strip(pair.slice(cut + 1));
+    if (advertised === rung.provider || !offers.has(raw)) offers.set(raw, pair);
+  }
+  if (offers.has(rung.model)) return { pair: offers.get(rung.model), ambiguous: false };
+  const [model, ambiguous] = lookup(rung.model, false, true);
+  if (model === undefined) return { ambiguous };
+  const [first, ...more] = [...offers].filter(([raw]) => lookup(raw, true, true)[0] === model);
+  return { pair: more.length > 0 ? undefined : first?.[1], ambiguous: more.length > 0 };
 }

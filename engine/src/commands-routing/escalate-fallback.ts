@@ -11,17 +11,22 @@ import { action, deferNow, finish, handled } from "./types.ts";
 import type { RoutingEnv } from "./types.ts";
 
 /** Find the first eligible emergency rung; leave pace-sensitive proposals to Python. */
-function emergencyProposal(
+export function emergencyProposal(
   context: Context,
   route: Current,
   pair: string,
   score: number,
   stage: (model: models.CatalogModel) => number | undefined,
+  fixedEffort?: string,
 ): { rung: string; grant: string } | undefined {
   const mid = pair.slice(pair.indexOf(":") + 1);
   const [model] = context.resolve(mid, true, true);
   if (!model || model.get("id") !== mid) deferNow("emergency offer resolution needs Python");
-  if (stage(model) === undefined) return undefined;
+  if (
+    stage(model) === undefined ||
+    (context.ladderCap !== undefined && model.get("coordinator") === true)
+  )
+    return undefined;
   const usable = quota(context, pair, model, () => undefined);
   if (!usable) return undefined;
   const gated = model.get("cost") === "emergency";
@@ -29,6 +34,7 @@ function emergencyProposal(
   const { pool } = usable;
   const blocked = models.instanceBlocked(pool, new Set(), mid, model, context.resolve);
   const unrated =
+    context.ladderCap === undefined &&
     gated &&
     !sameModel &&
     !models.truthy(model.get("scores")) &&
@@ -37,8 +43,9 @@ function emergencyProposal(
     models.effortsEntry(pool, mid, model, context.resolve) === undefined;
   const effort = unrated
     ? "<effort>"
-    : ratedEfforts(model, blocked).find(
+    : ratedEfforts(model, blocked, context.ladderCap).find(
         ([candidate, value]) =>
+          (fixedEffort === undefined || fixedEffort === candidate) &&
           (gated || context.emergency.has(candidate)) &&
           value > score &&
           value >= context.floor &&
@@ -68,6 +75,7 @@ export function noEscalation(
   score: number | undefined,
   stage: (model: models.CatalogModel) => number | undefined,
   env: RoutingEnv,
+  options: { notes?: string[]; emergency?: () => Proposal | undefined } = {},
 ): never {
   // The hosted history may already have produced a status advisory.
   if (
@@ -82,6 +90,7 @@ export function noEscalation(
   const capacity = escalationCapacity(host, pairs);
   const lines = noteLines(
     scan.notes.filter(([pair, reason]) => !`${pair}: ${reason}`.includes("capacity backoff (")),
+    options.notes?.filter((note) => !note.includes("capacity backoff (")),
   );
   if (capacity.size > 0) {
     if (!host.journal.verify()) deferNow("escalation inputs changed");
@@ -110,25 +119,46 @@ export function noEscalation(
     if (!host.journal.verify()) deferNow("escalation inputs changed");
     return finish(handled(3, [...lines, action(prompt)]));
   }
-  let proposal: ReturnType<typeof emergencyProposal>;
-  for (const pair of pairs) {
-    proposal = emergencyProposal(context, route, pair, score, stage);
-    if (proposal) break;
-  }
-  if (proposal) {
-    const target = escalationCoordinator(host, env);
-    const { rung, grant } = proposal;
-    const prompt =
-      target !== undefined
-        ? coordinatorApproval(
-            target,
-            `approve emergency ${rung}`,
-            "highest tier active grants allow",
-          ) + `; after approval rerun escalate --approved --to ${shellQuote(rung)}`
-        : `ask the user once (only emergency models or efforts are higher: ${rung}); once approved, ensure preferences.approved_emergency includes an active grant for ${grant}, rerun this escalate with --approved --to ${shellQuote(rung)}, then verify the switch with dispatch-check --selection using the printed ID`;
-    if (!host.journal.verify()) deferNow("escalation inputs changed");
-    return finish(handled(3, [...lines, action(prompt)]));
-  }
+  const proposal = options.emergency
+    ? options.emergency()
+    : findEmergency(context, route, pairs, score, stage);
+  if (proposal) return emergencyAnswer(host, env, proposal, lines);
   if (!host.journal.verify()) deferNow("escalation inputs changed");
   return finish(handled(2, [...lines, action(`no non-emergency escalation; keep ${route.label}`)]));
+}
+
+type Proposal = NonNullable<ReturnType<typeof emergencyProposal>>;
+
+export function findEmergency(
+  context: Context,
+  route: Current,
+  pairs: readonly string[],
+  score: number,
+  stage: (model: models.CatalogModel) => number | undefined,
+): Proposal | undefined {
+  for (const pair of pairs) {
+    const proposal = emergencyProposal(context, route, pair, score, stage);
+    if (proposal) return proposal;
+  }
+  return undefined;
+}
+
+export function emergencyAnswer(
+  host: EscalationHost,
+  env: RoutingEnv,
+  proposal: Proposal,
+  lines: string[] = [],
+): never {
+  const target = escalationCoordinator(host, env);
+  const { rung, grant } = proposal;
+  const prompt =
+    target !== undefined
+      ? coordinatorApproval(
+          target,
+          `approve emergency ${rung}`,
+          "highest tier active grants allow",
+        ) + `; after approval rerun escalate --approved --to ${shellQuote(rung)}`
+      : `ask the user once (only emergency models or efforts are higher: ${rung}); once approved, ensure preferences.approved_emergency includes an active grant for ${grant}, rerun this escalate with --approved --to ${shellQuote(rung)}, then verify the switch with dispatch-check --selection using the printed ID`;
+  if (!host.journal.verify()) deferNow("escalation inputs changed");
+  return finish(handled(3, [...lines, action(prompt)]));
 }

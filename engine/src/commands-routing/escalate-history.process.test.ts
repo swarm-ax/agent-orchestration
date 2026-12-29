@@ -128,17 +128,24 @@ const policy: Case[] = [
     flags: orchestrator,
     says: "escalation 1 of 3",
   },
-  ...["tiers: {1: T3}", "max_effort: medium"].map((setting): Case => ({
-    name: `an orchestrator's ${setting} needs Python`,
-    edit: pref(`orchestrator: {${setting}}`),
-    flags: orchestrator,
-    reason: "the assets file needs the full check",
-  })),
   {
-    name: "an explicit orchestrator ladder needs Python",
+    name: "an orchestrator overrides the coordination tier",
+    edit: pref("orchestrator: {tiers: {1: T3}}"),
+    flags: orchestrator,
+  },
+  {
+    name: "an orchestrator caps the automatic ladder at medium",
+    edit: pref("orchestrator: {max_effort: medium}"),
+    flags: { ...orchestrator, "--available": "codex:gpt-6-2-sol" },
+    code: 2,
+    quiet: true,
+    says: "no non-emergency escalation",
+  },
+  {
+    name: "an explicit orchestrator ladder",
     edit: pref('orchestrator: {ladder: ["codex:gpt-6-2-sol@high"]}'),
     flags: orchestrator,
-    reason: "the assets file needs the full check",
+    says: "codex/gpt-6-2-sol @ high",
   },
   {
     name: "an invalid escalation cap needs Python",

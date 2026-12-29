@@ -52,6 +52,7 @@ export type Context = {
   taskFloor?: number;
   /** The orchestrator's `max_effort`; set only for its ladder, which also excludes coordinators. */
   ladderCap?: string;
+  includeEmergency?: boolean;
   /** Escalation can order by the strongest rated effort while retaining the whole offer. */
   top?: boolean;
   orderKey?: (offer: Offer, model: Model, best: Effort, policy: string) => number[];
@@ -270,7 +271,7 @@ function consider(context: Context, scan: Scan, pair: string): void {
   const offer = quota(context, pair, found, note);
   if (offer === undefined) return;
   const { pool, group } = offer;
-  const skipped = catalogSkip(found, context.ladderCap !== undefined);
+  const skipped = catalogSkip(found, context.ladderCap !== undefined, context.includeEmergency);
   if (found === undefined || skipped !== undefined) return note(skipped ?? "");
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
