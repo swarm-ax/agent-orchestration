@@ -11,22 +11,16 @@ import {
   WORK_TYPE,
 } from "./dispatch-selection.ts";
 import * as m from "./item-meta.ts";
+import { storedTags } from "./item-threads.ts";
 import {
-  applyMilestone,
   applyTerminal,
-  conflictGate,
   dump,
-  formatOutput,
+  formatTerminalOutput,
   receipts,
-  rowFields,
-  runConflictGates,
-  SESSION_ID,
-  storedTags,
+  save,
   transition,
-  writeAtomic,
-  type LifecycleEvent,
   type Receipt,
-} from "./lifecycle-apply.ts";
+} from "./lifecycle-terminal.ts";
 import {
   editPlan,
   locateNamed,
@@ -88,6 +82,36 @@ const BAD_EVENT_KIND =
   "action: give a terminal event its verified state or a milestone its event_id and fields or request_id";
 
 type RawObject = Record<string, unknown>;
+const CODEX_UUID_PARTS = [8, 4, 4, 4, 12] as const;
+const isHexLower = (part: string): boolean => {
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i] ?? "";
+    if (!((ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f"))) return false;
+  }
+  return true;
+};
+const isCodexUuid = (value: string): boolean => {
+  const parts = value.split("-");
+  return (
+    parts.length === CODEX_UUID_PARTS.length &&
+    CODEX_UUID_PARTS.every((len, idx) => {
+      const part = parts[idx] ?? "";
+      return part.length === len && isHexLower(part);
+    })
+  );
+};
+
+type LifecycleEvent = {
+  item: string;
+  worker: string;
+  harness: string;
+  run_id: string;
+  kind: "terminal" | "milestone";
+  state?: string | undefined;
+  request_id: string;
+  key: string;
+};
+
 const isPlainObject = (v: unknown): v is RawObject =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && m.pyStrip(v) !== "";
@@ -194,7 +218,7 @@ const hasValidStrings = (raw: RawObject): boolean =>
   );
 
 const validIds = (item: string, worker: string, harness: string, runId: string): boolean =>
-  (harness !== "codex" || SESSION_ID.test(worker)) &&
+  (harness !== "codex" || isCodexUuid(worker)) &&
   m.ITEM_ID.test(item) &&
   m.isThreadId(worker) &&
   THREAD_HARNESS.test(harness) &&
@@ -212,19 +236,12 @@ function parseEvent(
     raw.run_id as string,
   ];
   if (!validIds(item, worker, harness, runId)) return handled(1, [BAD_IDS]);
-  const fields: Record<string, string> = {};
-  const normalized: Record<string, string> = Object.fromEntries(
-    Object.entries(raw).map(([k, v]) => [k, v as string]),
-  );
   const changes = LIFECYCLE_FIELDS.filter((f) => hasKey(raw, f));
-  for (const f of changes) {
-    fields[f] = m.pyStrip(raw[f] as string);
-    normalized[f] = fields[f];
-  }
-  const kind = fields.state !== undefined ? stateKind(fields.state, folded) : undefined;
-  const badState = fields.state !== undefined && kind === undefined;
-  const badOwner = fields.owner !== undefined && !OWNER_RE.test(fields.owner);
-  if (badState || badOwner) return handled(1, [BAD_STATE_OWNER]);
+  const state = hasKey(raw, "state") ? m.pyStrip(raw.state as string) : undefined;
+  const owner = hasKey(raw, "owner") ? m.pyStrip(raw.owner as string) : undefined;
+  const kind = state !== undefined ? stateKind(state, folded) : undefined;
+  if ((state !== undefined && kind === undefined) || (owner !== undefined && !OWNER_RE.test(owner)))
+    return handled(1, [BAD_STATE_OWNER]);
   const eventId = typeof raw.event_id === "string" ? raw.event_id : "";
   const requestId = typeof raw.request_id === "string" ? raw.request_id : "";
   if (!validEventShape(raw, kind, changes, eventId, requestId)) return handled(1, [BAD_EVENT_KIND]);
@@ -239,101 +256,70 @@ function parseEvent(
     harness,
     run_id: runId,
     kind: eventKind,
-    event_id: eventId,
+    state,
     request_id: requestId,
-    state: fields.state,
     key,
-    raw: normalized,
-    fields,
   };
 }
 
-const isUnsettledRequest = (record: Receipt | undefined, rowId: string): boolean =>
-  record !== undefined &&
-  record.item === rowId &&
-  record.thread === undefined &&
-  record.retired === undefined;
-
-const findBoundLaunch = (
-  book: Record<string, Receipt>,
-  rowId: string,
-  worker: string,
-): Receipt | undefined =>
-  Object.entries(book)
-    .reverse()
-    .find(
-      ([k, v]) =>
-        k.startsWith("launch-") && v.item === rowId && v.thread === worker && v.run !== undefined,
-    )?.[1];
-
-function workerRequest(
+function workerMatches(
   event: LifecycleEvent,
   rowId: string,
   threads: readonly string[],
   tags: ReadonlyMap<string, string>,
   book: Record<string, Receipt>,
-): { ok: true; request: string | undefined } | { ok: false } {
+): boolean {
   const request = event.request_id !== "" ? event.request_id : undefined;
   const record = request !== undefined ? book[request] : undefined;
-  if (request !== undefined && isUnsettledRequest(record, rowId)) return { ok: true, request };
-  const current = findBoundLaunch(book, rowId, event.worker);
-  const matched =
+  if (
+    request !== undefined &&
+    record !== undefined &&
+    record.item === rowId &&
+    record.thread === undefined &&
+    record.retired === undefined
+  )
+    return true;
+  const entries = Object.entries(book);
+  let current: Receipt | undefined;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (
+      entry !== undefined &&
+      entry[0].startsWith("launch-") &&
+      entry[1].item === rowId &&
+      entry[1].thread === event.worker &&
+      entry[1].run !== undefined
+    ) {
+      current = entry[1];
+      break;
+    }
+  }
+  return (
     current !== undefined &&
     (request === undefined || record === current) &&
     threads.includes(event.worker) &&
     tags.get(event.worker) === event.harness &&
     current.harness === event.harness &&
-    runKey(current.run) === runKey(event.run_id);
-  return matched ? { ok: true, request: undefined } : { ok: false };
+    runKey(current.run) === runKey(event.run_id)
+  );
 }
 
-type ApplyState = {
+type DecideState = {
   current: Plan;
   latestLines?: string[] | undefined;
   written: boolean;
   receiptDirty: boolean;
   retro?: string | undefined;
-  reports: Map<string, boolean>;
   completed: Set<string>;
-  conflicts: string[];
-  conflictGates: Array<() => string[]>;
+  reports: string[];
 };
 
 function stepTerminal(
-  state: ApplyState,
-  layout: NonNullable<ReturnType<typeof itemsLayout>>,
-  extra: ReadonlyMap<string, number>,
-  row: Parameters<typeof applyTerminal>[3],
+  state: DecideState,
   event: LifecycleEvent,
   env: PlansEnv,
   host: m.Host,
-  now: m.Now,
-  book: Record<string, Receipt>,
-): CommandResult | undefined {
-  const res = applyTerminal(state.current, layout, extra, row, event, book, host, now);
-  if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
-  state.receiptDirty ||= res.receiptDirty;
-  if (res.lines !== undefined) {
-    state.latestLines = res.lines;
-    state.current = { ...state.current, ...scanPlanText(res.lines.join("")) };
-    state.written = true;
-    const becameDone =
-      stateKind(event.state ?? "", host.folded) === "done" &&
-      stateKind(row.state, host.folded) !== "done";
-    if (becameDone && host.ledger)
-      state.retro = m.retroAdvisor(env, host.defaultRepo, now.stamp)(state.current);
-  }
-  state.completed.add(event.item);
-  state.reports.set(event.key, true);
-  return undefined;
-}
-
-function stepEvent(
-  state: ApplyState,
-  event: LifecycleEvent,
-  env: PlansEnv,
-  host: m.Host,
-  now: m.Now,
+  stamp: string,
   book: Record<string, Receipt>,
   planPath: string,
 ): CommandResult | undefined {
@@ -348,46 +334,23 @@ function stepEvent(
     return handled(1, ["action: apply lifecycle events using an existing item ID"]);
   const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
   const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
-  const matched = workerRequest(event, hit.row.id, threads, tags, book);
-  if (!matched.ok) return handled(1, [UNMATCHED_WORKER]);
-  if (event.kind === "terminal")
-    return stepTerminal(state, layout, extra, hit.row, event, env, host, now, book);
-  const res = applyMilestone(
-    state.current,
-    layout,
-    extra,
-    hit.row,
-    event,
-    matched.request,
-    book,
-    host,
-    now,
-  );
+  if (!workerMatches(event, hit.row.id, threads, tags, book)) return handled(1, [UNMATCHED_WORKER]);
+  if (event.kind !== "terminal") deferNow("lifecycle event application needs Python");
+  const res = applyTerminal(state.current, layout, extra, hit.row, event, book, host, stamp);
   if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
   state.receiptDirty ||= res.receiptDirty;
-  if (res.conflict !== undefined) {
-    state.conflictGates.push(
-      conflictGate(
-        env,
-        host.defaultRepo,
-        state.current,
-        event.item,
-        event.key,
-        event.raw,
-        rowFields(hit.row, layout, extra),
-        book[event.key],
-        now.local,
-      ),
-    );
-    state.conflicts.push(res.conflict);
-    return undefined;
-  }
   if (res.lines !== undefined) {
     state.latestLines = res.lines;
     state.current = { ...state.current, ...scanPlanText(res.lines.join("")) };
     state.written = true;
+    const becameDone =
+      stateKind(event.state ?? "", host.folded) === "done" &&
+      stateKind(hit.row.state, host.folded) !== "done";
+    if (becameDone && host.ledger)
+      state.retro = m.retroAdvisor(env, host.defaultRepo, stamp)(state.current);
   }
-  state.reports.set(event.key, res.report);
+  state.completed.add(event.item);
+  state.reports.push(event.key);
   return undefined;
 }
 
@@ -396,61 +359,48 @@ function decide(
   events: readonly LifecycleEvent[],
   env: PlansEnv,
   host: m.Host,
-  now: m.Now,
+  stamp: string,
 ): Edit {
   if (plan.span === undefined)
     return { result: handled(1, ["action: use a plan with a Current state section"]) };
   if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
   const book = receipts(plan.path);
   if (events.length === 0) return { result: handled(0, ["action: none"]) };
-  const state: ApplyState = {
+  const state: DecideState = {
     current: plan,
     written: false,
     receiptDirty: false,
-    reports: new Map(),
     completed: new Set(),
-    conflicts: [],
-    conflictGates: [],
+    reports: [],
   };
   for (const event of events) {
-    const refusal = stepEvent(state, event, env, host, now, book, plan.path);
+    const refusal = stepTerminal(state, event, env, host, stamp, book, plan.path);
     if (refusal !== undefined) return { result: refusal };
   }
-  const output = formatOutput(
+  const output = formatTerminalOutput(
     env,
     host,
     plan.path,
     state.current,
     book,
-    state.reports,
     state.completed,
-    state.conflicts,
+    state.reports,
     state.retro,
     state.written,
   );
-  const result = handled(state.conflicts.length > 0 ? 1 : 0, output);
-  const receiptFile = plan.path + ".dispatch.json";
+  if (output === undefined) deferNow("unsupported Items table");
   return {
     lines: state.latestLines,
-    result,
-    commit: (write) => {
-      const res = write();
-      if (res.status !== "handled" || (res.exitCode !== 0 && state.conflicts.length === 0))
-        return res;
-      if (state.receiptDirty && !writeAtomic(receiptFile, dump(book)))
-        return handled(1, [
-          "action: use a readable plan file and grant write access for item updates",
-        ]);
-      const notes = runConflictGates(state.conflictGates);
-      return notes.length === 0 ? res : handled(res.exitCode, [...notes, ...output]);
-    },
+    result: handled(0, output),
+    commit: (write) =>
+      save(plan.path + ".dispatch.json", undefined, state.receiptDirty ? [dump(book)] : [], write),
   };
 }
 
 /**
- * `orch.py item lifecycle <plan> (--snapshot JSON | --event-file JSON)`: validates inputs,
- * checks Codex session UUIDs, and applies verified milestone/terminal lifecycle events natively
- * with exact receipt, gate-hold, and plan parity.
+ * `orch.py item lifecycle <plan> (--snapshot JSON | --event-file JSON)`: validates inputs and
+ * emits exact refusals or `action: none` for empty verified snapshots. Applying a matched event
+ * defers to Python with zero writes.
  */
 export function runLifecycle(name: string, rest: readonly string[], env: PlansEnv): CommandResult {
   const rules = m.argumentRules(env);
@@ -461,7 +411,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
   const snapshotFile = flags.get("--snapshot");
   if ((typeof eventFile === "string") === (typeof snapshotFile === "string"))
     return deferNow("item mode");
-  const now = m.parseNow(flags.get("--now"), env);
+  const { stamp } = m.parseNow(flags.get("--now"), env);
   const host = m.itemHost(env);
   const raw = readJsonFile(
     typeof eventFile === "string" ? eventFile : (snapshotFile as string),
@@ -481,7 +431,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
     return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
   }
   try {
-    return editPlan(env, path, (plan) => decide(plan, events, env, host, now));
+    return editPlan(env, path, (plan) => decide(plan, events, env, host, stamp));
   } catch (error) {
     if (error instanceof Unsupported) deferNow("unsupported Items table");
     const code = (error as NodeJS.ErrnoException).code;
