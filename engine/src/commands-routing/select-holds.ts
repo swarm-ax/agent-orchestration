@@ -1,14 +1,14 @@
 // Cut 5 of the reviewer `select`: the plan pause and the review cap (`work_hold`, `dispatch_hold`).
 // Identity admission is not modelled, so a row that could bring one of its holds defers.
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { requireNoPause } from "../commands-dispatch/pause-check.ts";
 import { budgetOptions, capped, type History, ON_CAP } from "../commands-dispatch/verdict-holds.ts";
 import { type Scan, scanItem, selectAncestors } from "../commands-dispatch/verdict-state.ts";
 import { CORRECTION_DISABLED, capAction, sameRun, truthy } from "../commands/review/entry.ts";
-import { sameSelectionCap } from "../host/other-items.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { SelectHost } from "./select-host.ts";
+import { capMatcher, numberedHistory, numberedHold } from "./select-numbered.ts";
 import { deferPlanChain, type Item, itemOf, transferTip } from "./select-subject.ts";
 import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
 
@@ -32,6 +32,7 @@ export type SelectHold = {
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
   shadowed?: true | undefined;
+  capMarks?: readonly string[];
   roundRuns?: readonly string[];
   linkedIssues?: readonly string[];
 };
@@ -284,16 +285,45 @@ function held(
   const rows = [...host.rows, ...host.unranked].map((row) => ({ row }));
   const caps: Scan["rounds"] = [];
   const hasRange = call.rangeFinal !== undefined;
+  const tracked = call.adjudicated === true && !hasRange;
+  const numbered = tracked ? numberedHistory(item) : undefined;
+  const localCap =
+    tracked && item.identity.kind === "local" && item.identity["external"] === undefined;
   const { rounds, round, other } = scanItem(
     rows,
     false,
     call.trackedImplementer ? { ...item, trackedImplementer: true } : item,
-    item.identity.kind === "pr" ? caps : undefined,
+    item.identity.kind === "pr" || localCap ? caps : undefined,
     false,
     undefined,
-    (row) => sameSelectionCap(row, { repo, ref, identity: item.identity }, !hasRange),
+    capMatcher(item, localCap, !hasRange),
+    numbered?.take,
   );
   if (!at.ancestors.unchanged()) deferNow("Git ancestry changed during select");
+  if (numbered !== undefined && (numbered.capped || numbered.slots.size > 0)) {
+    if (rounds.length > 0 || round || other) deferNow("other rows name the pull request");
+    const capMarks = Array.from(numbered.marks);
+    const hold = numberedHold(numbered, host, env, {
+      args: {
+        ref,
+        current_harness: call.context?.actionHarness ?? "",
+        assets: call.context?.actionAssets,
+      },
+      repo,
+      repoDir: call.repoDir ?? "",
+      ledger: join(dirname(host.plansDir), "ledger.jsonl"),
+    });
+    return {
+      hold,
+      advisories:
+        hold === undefined
+          ? [`advisory: ${ref} (cap) current=${capMarks[0]} shadow=unresolved`]
+          : [],
+      capMarks,
+      roundRuns: Array.from(numbered.slots.keys()),
+      linkedIssues: itemLinkedIssues([...host.rows, ...host.unranked], item),
+    };
+  }
   const { kind, external } = item.identity;
   requireSayableRounds(rounds.length > 0, kind, other);
   const advisories = round ? [`advisory: ${ref} (cap) current=distinct shadow=unresolved`] : [];
