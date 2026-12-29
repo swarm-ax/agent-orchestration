@@ -36,7 +36,7 @@
     "@types/node": "^26.6.12",
     "fast-check": "4.11.0",
     "knip": "6.56.0",
-    "oxfmt": "0.82.0",
+    "oxfmt": "0.84.0",
     "oxlint": "1.97.0",
     "rolldown": "1.6.0",
     "scriptc": "0.5.2",
