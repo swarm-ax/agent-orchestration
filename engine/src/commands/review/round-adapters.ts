@@ -3,7 +3,7 @@ export { harnessAliases } from "../../reviewer-selection/entry.ts";
 export { strip } from "../../core/yaml.ts";
 export { pythonRegex } from "../../parity/regex.ts";
 export { checkoutGit } from "../../review-pack/hermetic-git.ts";
-export { isDict, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
+export { isDict, PyFloat, PyInt, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 export { pyTruthy } from "../landing/forge/py-value.ts";
 export { fetchRepositories } from "../landing/forge/remotes.ts";
 export {

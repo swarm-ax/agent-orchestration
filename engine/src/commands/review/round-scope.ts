@@ -49,6 +49,7 @@ export type RoundScope = {
 const toPy = (v: unknown): ad.PyJson => {
   if (v === null || v === undefined) return null;
   if (typeof v !== "object") return v as ad.PyJson;
+  if (v instanceof ad.PyFloat || v instanceof ad.PyInt) return v;
   if (Array.isArray(v)) return v.map(toPy);
   if (v instanceof Map) return v as ad.PyObject;
   return new Map(Object.entries(v).flatMap(([k, x]) => (x === undefined ? [] : [[k, toPy(x)]])));
