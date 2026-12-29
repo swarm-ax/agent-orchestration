@@ -1,6 +1,7 @@
 {
   "batch": "O8",
   "owner": "lane-8",
+  "done": true,
   "paths": [
     "commands/selection/surface.ts",
     "commands/selection/surface-gate.ts",

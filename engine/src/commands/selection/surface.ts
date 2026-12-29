@@ -9,7 +9,6 @@ import { surfaceGate } from "./surface-gate.ts";
 import { otherRepository, surfaceInputs, surfaceLocation } from "./surface-inputs.ts";
 import {
   action,
-  deferNow,
   flagText,
   guarded,
   handled,
@@ -71,10 +70,9 @@ function option(
 }
 
 /** `--expected-hours` as Python's argparse and `float()` read it. */
-function hoursFrom(expected: string): number {
+function hoursFrom(expected: string): number | undefined {
   const number = float.exec(expected)?.[1];
-  if (number === undefined) deferNow("expected hours need argparse");
-  return Number(asciiDigits(number).replaceAll("_", ""));
+  return number === undefined ? undefined : Number(asciiDigits(number).replaceAll("_", ""));
 }
 
 /** The policy and its `Surface` options, `null` when Python asks to repair them. */
@@ -126,11 +124,21 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const children = wholeNumber(given("--children"));
     const expected = given("--expected-hours");
     const expectedHours = hoursFrom(expected);
+    if (expectedHours === undefined)
+      return handled(
+        2,
+        [],
+        "error: --expected-hours requires a number\naction: rerun surface with --expected-hours <number>\n",
+      );
     if (phases < 0 || children < 0 || !(expectedHours >= 0 && expectedHours < Infinity))
       return handled(1, [action("pass non-negative counts and finite expected hours")]);
     const repo = flagText(flags, "--repo", "");
     if (repo !== "" && !validRepoName(repo)) {
-      if (nonAsciiRepo.test(repo)) deferNow("non-ASCII repository name");
+      if (nonAsciiRepo.test(repo))
+        return handled(1, [
+          "error: invalid repository name or alias",
+          action("pass a canonical repository name or alias with --repo"),
+        ]);
       return handled(1, [action("pass a canonical repository name or alias with --repo")]);
     }
     const path = flagText(flags, "--assets", env.assetsPath);
