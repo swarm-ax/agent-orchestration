@@ -61,8 +61,14 @@ void test("gitChangedPaths pins --no-renames so a cross-area git mv selects the 
   }
 });
 
-void test("select-process-tests CLI exits 0 with full=true and 4 shards when weights.d has a malformed fragment", (t) => {
-  const root = mkdtempSync(join(scratchRoot(), "ao-select-bad-fragment-"));
+function setupTempSelectorRepo(
+  t: { after: (fn: () => void) => void },
+  prefix: string,
+): {
+  root: string;
+  git: (...args: string[]) => string;
+} {
+  const root = mkdtempSync(join(scratchRoot(), prefix));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const engineRoot = resolve(import.meta.dirname, "..");
   cpSync(join(engineRoot, "tooling"), join(root, "engine/tooling"), { recursive: true });
@@ -88,6 +94,11 @@ void test("select-process-tests CLI exits 0 with full=true and 4 shards when wei
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8" }).trim();
   git("init", "-q");
+  return { root, git };
+}
+
+void test("select-process-tests CLI exits 0 with full=true and 4 shards when weights.d has a malformed fragment", (t) => {
+  const { root, git } = setupTempSelectorRepo(t, "ao-select-bad-fragment-");
   git("add", "-A");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
@@ -117,4 +128,45 @@ void test("select-process-tests CLI exits 0 with full=true and 4 shards when wei
   assert.equal(parsed.full, true);
   assert.equal(parsed.shardCount, 4);
   assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
+});
+
+void test("select-process-tests CLI fails closed when a PR deletes a test referenced by an untouched weights.d fragment", (t) => {
+  const { root, git } = setupTempSelectorRepo(t, "ao-select-stale-fragment-");
+  writeRepoFile(root, "engine/src/area/e.process.test.ts", "export const ok = true;\n");
+  writeRepoFile(
+    root,
+    "engine/tooling/test-timing/weights.d/e.json",
+    JSON.stringify({ "src/area/e.process.test.ts": 90 }),
+  );
+  git("add", "-A");
+  git("commit", "-qm", "base with e and fragment");
+  const base = git("rev-parse", "HEAD");
+  git("rm", "-q", "engine/src/area/e.process.test.ts");
+  git("commit", "-qm", "delete e leaving fragment untouched");
+
+  const proc = spawnSync(
+    process.execPath,
+    [
+      join(root, "engine/tooling/select-process-tests.ts"),
+      "--event",
+      "pull_request",
+      "--base",
+      base,
+      "--json",
+    ],
+    { cwd: join(root, "engine"), encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+  const lines = proc.stdout.trim().split("\n");
+  const parsed = JSON.parse(lines.at(-1) ?? "{}") as {
+    full: boolean;
+    reason: string;
+    shards: string[];
+    shardCount: number;
+  };
+  assert.equal(parsed.full, true);
+  assert.equal(parsed.shardCount, 4);
+  assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.match(parsed.reason, /weights\.d\/e\.json/u);
+  assert.match(parsed.reason, /src\/area\/e\.process\.test\.ts/u);
 });

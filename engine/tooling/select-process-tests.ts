@@ -12,7 +12,11 @@ import {
   processWeights,
 } from "./run-tests.ts";
 import { extractPathLiteralSpecs } from "./select-process-paths.ts";
-import { WEIGHTS_FRAGMENT_PREFIX, parseWeightFragment } from "./test-timing/process-weights.ts";
+import {
+  WEIGHTS_FRAGMENT_PREFIX,
+  loadProcessWeights,
+  parseWeightFragment,
+} from "./test-timing/process-weights.ts";
 
 export const MAX_PROCESS_SHARDS = 4;
 export const TARGET_SHARD_WEIGHT = 1400;
@@ -396,17 +400,54 @@ function collectSelectedTests(
   return [...selected].sort(cmp);
 }
 
+function findInvalidFragmentKey(
+  fragments: ReadonlyMap<string, ReadonlyMap<string, number>>,
+  candidateSet: ReadonlySet<string>,
+): { fragment: string; key: string } | undefined {
+  for (const [name, entries] of fragments) {
+    for (const key of entries.keys()) {
+      if (!candidateSet.has(key)) return { fragment: name, key };
+    }
+  }
+  return undefined;
+}
+
+function loadSelectionWeights(
+  options: ProcessSelectionOptions,
+  engineRoot: string,
+  candidateSet: ReadonlySet<string>,
+): { ok: true; weights: ReadonlyMap<string, number> } | { ok: false; reason: string } {
+  if (options.weights !== undefined) return { ok: true, weights: options.weights };
+  const inspectDisk = options.allFiles === undefined || options.repoRoot !== undefined;
+  try {
+    if (!inspectDisk) return { ok: true, weights: new Map(processWeights) };
+    const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"), {
+      disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+    });
+    const invalid = findInvalidFragmentKey(loaded.fragments, candidateSet);
+    if (invalid !== undefined) {
+      return {
+        ok: false,
+        reason: `weight fragment ${WEIGHTS_FRAGMENT_PREFIX}${invalid.fragment} references non-eligible test: ${invalid.key}`,
+      };
+    }
+    return { ok: true, weights: loaded.weights };
+  } catch (error) {
+    return { ok: false, reason: `process weights failed: ${String(error)}` };
+  }
+}
+
 export function selectProcessTests(options: ProcessSelectionOptions): ProcessSelectionResult {
   const repoRoot = options.repoRoot ?? resolve(import.meta.dirname, "../..");
   const engineRoot = join(repoRoot, "engine");
   const allFiles = options.allFiles ?? discoverEngineFiles(engineRoot);
   const candidates = candidateProcessTests(allFiles);
-  let weights: ReadonlyMap<string, number>;
-  try {
-    weights = options.weights ?? new Map(processWeights);
-  } catch (error) {
-    return buildResult(candidates, true, `process weights failed: ${String(error)}`, new Map());
+  const candidateSet = new Set(candidates);
+  const loadedWeights = loadSelectionWeights(options, engineRoot, candidateSet);
+  if (!loadedWeights.ok) {
+    return buildResult(candidates, true, loadedWeights.reason, new Map());
   }
+  const weights = loadedWeights.weights;
   const failClosed = (reason: string) => buildResult(candidates, true, reason, weights);
   if (options.event !== "pull_request") {
     return failClosed(`event=${options.event === "" ? "unknown" : options.event}`);
@@ -422,7 +463,7 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
     classified.weightFragments,
     engineRoot,
     options.readSource,
-    new Set(candidates),
+    candidateSet,
   );
   if (!fragmentSelection.ok) return failClosed(fragmentSelection.reason);
   if (classified.engineChanged.length === 0) {
