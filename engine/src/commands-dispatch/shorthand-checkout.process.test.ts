@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
@@ -94,6 +94,23 @@ void test("dispatch-check defers when the named directory is below the checkout 
     assert.deepEqual(dispatch("../work/sub"), {
       status: "defer",
       reason: "--repo-dir is not the top of a checkout",
+    });
+    assert.deepEqual(box.state(), before);
+  });
+});
+
+void test("dispatch-check defers when `..` after a symlink names another directory", () => {
+  const prepare: Case["prepare"] = ({ work }) => {
+    const base = dirname(work);
+    mkdirSync(join(base, "o", "p"), { recursive: true });
+    mkdirSync(join(base, "o", "work"));
+    symlinkSync(join(base, "o", "p"), join(base, "ln"));
+  };
+  withCaller({ prepare }, (box, dispatch) => {
+    const before = box.state();
+    assert.deepEqual(dispatch("../ln/../work"), {
+      status: "defer",
+      reason: "--repo-dir crosses a symlink",
     });
     assert.deepEqual(box.state(), before);
   });
