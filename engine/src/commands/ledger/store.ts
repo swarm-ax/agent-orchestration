@@ -20,6 +20,7 @@ import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
+  checkHoldOwnership,
   checkHostIdCreatable,
   ensureDirs,
   hostIdPath,
@@ -30,7 +31,7 @@ import {
 } from "./host-dir.ts";
 import { archivesOf, suffixesOf } from "./reader.ts";
 
-export { needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
+export { checkHoldOwnership, needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;

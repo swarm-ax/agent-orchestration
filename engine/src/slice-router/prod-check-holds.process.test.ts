@@ -1,9 +1,11 @@
 // Autonomous contract tests for the four native prod-check hold writers (#618).
 // Expected stdout, exit codes, ledger rows, and gate index entries are frozen inline from orch.py.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { dispatchSliceC } from "./slice-c.ts";
@@ -230,6 +232,171 @@ await test("prod-check hold still defers on an unreadable gate index without mut
     assert.equal(existsSync(ledger), false);
     assert.equal(readFileSync(index, "utf8"), "{}");
   } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+function initGitRemote(root: string, env: NodeJS.ProcessEnv, ahead = false): void {
+  const git = (...args: string[]) => {
+    const res = spawnSync("git", args, { cwd: root, env, encoding: "utf8", timeout: 5_000 });
+    assert.equal(res.status, 0, res.stderr);
+  };
+  git("init", "-q", "-b", "main");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-qm",
+    "Base",
+  );
+  git("remote", "add", "upstream", "https://example.invalid/acme/demo.git");
+  git("update-ref", "refs/remotes/upstream/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main");
+  if (ahead)
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "Ahead",
+    );
+}
+
+// F1: --landed verifies landing before observation-window and prod-approval holds.
+await test("prod-check F1 --landed with missing remote and active window holds landed-unverified", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f1-missing-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    const ledger = join(root, "ledger.jsonl");
+    writeFileSync(assetsPath, "version: 1\n");
+    writePolicy(root, PROD);
+    const ctx = makeContext(root, assetsPath);
+    initGitRemote(root, ctx.route.env);
+    const args = [
+      ...BASE,
+      "--landed",
+      "--remote",
+      "missing",
+      "--observation-until",
+      "2026-12-25T10:00:00.123-03:00",
+    ];
+    const actual = dispatchSliceC("prod-check", args, ctx);
+    assert.equal(actual.status, "defer");
+    assert.equal(existsSync(ledger), false);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+await test("prod-check F1 --landed ahead of remote with active window holds landed-unverified", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f1-ahead-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    const ledger = join(root, "ledger.jsonl");
+    writeFileSync(assetsPath, "version: 1\n");
+    writePolicy(root, PROD);
+    const ctx = makeContext(root, assetsPath);
+    initGitRemote(root, ctx.route.env, true);
+    const args = [
+      ...BASE,
+      "--landed",
+      "--remote",
+      "upstream",
+      "--observation-until",
+      "2026-12-25T10:00:00.123-03:00",
+    ];
+    const actual = dispatchSliceC("prod-check", args, ctx);
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: 3,
+      stdout:
+        "remote: upstream (source: --remote)\n" +
+        "action: run git fetch upstream, then rerun with --revision set to the commit that landed on the default branch\n",
+      stderr: "",
+    });
+    assert.equal(readRows(ledger)[0]?.reason, "landed-unverified");
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+await test("prod-check F1 --landed ok prints remote line before prod-approval hold", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f1-ask-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    const ledger = join(root, "ledger.jsonl");
+    writeFileSync(assetsPath, "version: 1\n");
+    writePolicy(root, PROD + "- Prod-changes: ask\n");
+    const ctx = makeContext(root, assetsPath);
+    initGitRemote(root, ctx.route.env);
+    const args = [...BASE, "--landed", "--remote", "upstream"];
+    const actual = dispatchSliceC("prod-check", args, ctx);
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: 3,
+      stdout:
+        "remote: upstream (source: --remote)\n" +
+        "action: ask the owner to authorize the production change\n",
+      stderr: "",
+    });
+    assert.equal(readRows(ledger)[0]?.reason, "prod-approval");
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+// F2: oversize AGENTS.md (> 1 MiB) must defer instead of falling back to the folder name.
+await test("prod-check F2 prod-policy defers when AGENTS.md exceeds the 1 MiB identity reader limit", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f2-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    const ledger = join(root, "ledger.jsonl");
+    writeFileSync(assetsPath, "version: 1\n");
+    const padding = "x".repeat(1_069_480) + "\n";
+    writeFileSync(
+      join(root, "AGENTS.md"),
+      `${padding}## Orchestration\n- Repo-name: canonical\n- Prod: host-a\n- Prod: repeated\n`,
+    );
+    const args = [...BASE];
+    const actual = dispatchSliceC("prod-check", args, makeContext(root, assetsPath));
+    assert.deepEqual(args, BASE);
+    assert.equal(actual.status, "defer");
+    assert.equal(existsSync(ledger), false);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+// F3: active SQLite ledger writer lock must defer a hold write instead of warning.
+await test("prod-check F3 hold defers when the SQLite ledger write lock is held", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f3-"));
+  const ledger = join(root, "ledger.jsonl");
+  const lockPath = ledger + ".write.lock.sqlite";
+  const db = new DatabaseSync(lockPath);
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    writeFileSync(assetsPath, "version: 1\n");
+    writePolicy(root, PROD);
+    db.exec("BEGIN IMMEDIATE");
+    const args = [...BASE];
+    const actual = dispatchSliceC("prod-check", args, makeContext(root, assetsPath));
+    assert.deepEqual(args, BASE);
+    assert.equal(actual.status, "defer");
+    assert.equal(existsSync(ledger), false);
+    assert.equal(existsSync(ledger + ".gates.json"), false);
+  } finally {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore
+    }
+    db.close();
     rmSync(root, { force: true, recursive: true });
   }
 });

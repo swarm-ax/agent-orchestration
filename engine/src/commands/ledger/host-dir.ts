@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, mkdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { markWrite } from "../../slice-router/wrote.ts";
@@ -15,6 +15,33 @@ const WX = constants.W_OK | constants.X_OK;
 const RW = constants.R_OK | constants.W_OK;
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** Defer hold writes when an existing ledger, gate index, or parent directory is owned by another user. */
+function assertOwnedForHold(
+  paths: readonly string[],
+  euid: number | undefined,
+  stat: (path: string) => { uid: number } | undefined,
+): void {
+  if (euid === undefined) return;
+  for (const path of paths) {
+    let info: { uid: number } | undefined;
+    try {
+      info = stat(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      return deferNow("ledger ownership is unreadable");
+    }
+    if (info !== undefined && info.uid !== euid)
+      return deferNow("ledger path is owned by another user");
+  }
+}
+
+export const checkHoldOwnership = (
+  ledger: string,
+  euid: number | undefined = process.geteuid?.(),
+  stat: (path: string) => { uid: number } | undefined = (path) =>
+    lstatSync(path, { throwIfNoEntry: false }),
+): void => assertOwnedForHold([ledger, `${ledger}.gates.json`, dirname(ledger)], euid, stat);
 
 /** Python opens with O_CREAT. Leave sticky-directory restrictions to the kernel on that path. */
 export function needsCreateCheck(path: string, uid: number): boolean {

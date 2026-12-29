@@ -8,13 +8,13 @@ import {
   type Gate,
   type GatePorts,
 } from "../commands/ledger/gate-state.ts";
-import { AppendFailed } from "../commands/ledger/store.ts";
+import { AppendFailed, checkHoldOwnership } from "../commands/ledger/store.ts";
 import { Defer, deferralReason, installedVersion } from "../commands/review/node-round-helpers.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-export { GATE_RECORD_WARNING, recordGate, type Gate };
+export { checkHoldOwnership, GATE_RECORD_WARNING, recordGate, type Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
 
@@ -25,6 +25,13 @@ export function parseGateStamp(iso: string): { stamp: string; micros: number } {
 
 const writer = (ledger: string, assets: { map: YamlMap; text: string }, env: RoutingEnv) =>
   reviewWriter(ledger, assets, { env: env.env, skillVersion: installedVersion() });
+
+export const unadmittedDeferral = (error: unknown): Error | undefined =>
+  error instanceof AppendFailed &&
+  error.cause instanceof Error &&
+  (error.cause instanceof Defer || deferralReason(error.cause) !== undefined)
+    ? error.cause
+    : undefined;
 
 export const checkDeferWriter = (
   ledger: string,

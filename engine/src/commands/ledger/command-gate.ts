@@ -1,4 +1,9 @@
-import { checkDeferWriter, deferGatePorts } from "../../commands-routing/defer-gate-ports.ts";
+import {
+  checkDeferWriter,
+  checkHoldOwnership,
+  deferGatePorts,
+  unadmittedDeferral,
+} from "../../commands-routing/defer-gate-ports.ts";
 import type { HostInput } from "../../host/types.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
@@ -48,6 +53,7 @@ export function prepareCommandGate(
   gateLabel(decision.label);
   gateRepoLabel(repo);
   now();
+  if (decision.hold !== undefined) checkHoldOwnership(ledger);
   checkDeferWriter(ledger, assets, env);
   const inputDigest = decision.omitInputs === true ? undefined : gateDigest(decision.inputs);
   return (commit) => {
@@ -77,6 +83,10 @@ export function prepareCommandGate(
             },
       );
     } catch (error) {
+      if (decision.hold !== undefined) {
+        const cause = unadmittedDeferral(error);
+        if (cause !== undefined) throw cause;
+      }
       if (!state.completed) throw error;
       notes.push(GATE_RECORD_WARNING);
     }

@@ -88,14 +88,25 @@ export function logCheckout(given: string, where: Where): LogCheckout | undefine
 }
 
 function policyAt(root: string, allowErrors = false): Policy {
+  const state = { readFailed: false };
   const read: PolicyRead = (file) => {
     const path = join(root, file);
     if (isAbsent(path)) return undefined;
-    const bytes = readBounded(path, 1024 * 1024);
-    if (typeof bytes === "string" || bytes.length > 1024 * 1024) throw new Error("unreadable");
+    let bytes: Buffer | string;
+    try {
+      bytes = readBounded(path, 1024 * 1024);
+    } catch (error) {
+      state.readFailed = true;
+      throw error;
+    }
+    if (typeof bytes === "string" || bytes.length > 1024 * 1024) {
+      state.readFailed = true;
+      throw new Error("unreadable");
+    }
     return bytes;
   };
   const policy = loadPolicy(root, read);
+  if (state.readFailed) return deferNow("repository policy needs Python");
   return allowErrors || policy.errors.length === 0
     ? policy
     : deferNow("repository policy needs Python");

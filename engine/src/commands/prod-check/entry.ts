@@ -78,24 +78,6 @@ function production(
       "pending-land",
       "wait for the carrying PR to land or record an explicit plan exception",
     );
-  if (
-    until !== undefined &&
-    windowMode !== "allow" &&
-    !flags.has("--window-approved") &&
-    clock().micros < until.micros
-  ) {
-    const shown = until.iso.slice(0, 19) + until.iso.slice(-6);
-    return holdWith(
-      "observation-window",
-      `observe until ${shown} or ask the owner to shorten the window`,
-    );
-  }
-  if (mode === "ask" && !flags.has("--change-approved"))
-    return holdWith("prod-approval", "ask the owner to authorize the production change");
-  const action =
-    mode === "direct-on-incident" && incident !== ""
-      ? `act directly within incident ${cleanRef(incident)} and log the change`
-      : "delegate with production scope, rollback, and required evidence";
   const landed = flags.has("--landed")
     ? verifiedRemote(
         repo,
@@ -109,6 +91,25 @@ function production(
   if (landed !== undefined && !landed.ok)
     return holdWith("landed-unverified", landed.action, [landed.line]);
   const proof = landed === undefined ? [] : [landed.line];
+  if (
+    until !== undefined &&
+    windowMode !== "allow" &&
+    !flags.has("--window-approved") &&
+    clock().micros < until.micros
+  ) {
+    const shown = until.iso.slice(0, 19) + until.iso.slice(-6);
+    return holdWith(
+      "observation-window",
+      `observe until ${shown} or ask the owner to shorten the window`,
+      proof,
+    );
+  }
+  if (mode === "ask" && !flags.has("--change-approved"))
+    return holdWith("prod-approval", "ask the owner to authorize the production change", proof);
+  const action =
+    mode === "direct-on-incident" && incident !== ""
+      ? `act directly within incident ${cleanRef(incident)} and log the change`
+      : "delegate with production scope, rollback, and required evidence";
   const notes = gatePass(flags, scope, repo, prod, clock, { mode, windowMode, incident, until });
   return handled(0, [...proof, ...notes, `action: ${action}`]);
 }
