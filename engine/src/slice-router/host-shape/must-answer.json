@@ -2158,6 +2158,7 @@
   {
     "args": ["review-round", "--cap", "--ref", "item-7"],
     "expect": "handled",
+    "exitCode": 3,
     "stage": 4
   },
   {
