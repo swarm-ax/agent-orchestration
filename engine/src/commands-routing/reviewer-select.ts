@@ -90,13 +90,9 @@ function observeScopeShadow(
   let scopeShadowed = false;
   for (const row of host.rows) {
     if (!SCOPE_EVENTS.has(row["event"]) || row["repo"] === at.repo) continue;
+    // Python's _scope_receipts() / shadow_match() ignore row.ref_shadow and row.scope,
+    // and at.item.elsewhere(row, false) already classifies row.ref_identity.
     if (at.item.elsewhere(row, false) !== true) continue;
-    if (
-      Object.hasOwn(row, "ref_shadow") ||
-      Object.hasOwn(row, "scope") ||
-      Object.hasOwn(row, "ref_identity")
-    )
-      deferNow("final review correction policy");
     scopeShadowed = true;
     if (reserving && prepared.call.range !== undefined) prepared.call.range.scopeShadowed = true;
   }
