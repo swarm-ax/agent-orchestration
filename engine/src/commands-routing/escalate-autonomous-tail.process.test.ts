@@ -321,7 +321,9 @@ const modelSteps = new Set([
   "capacity-only",
   "grant",
   "suffix",
+  "case",
   "case-approved",
+  "offer-route",
   "role-input",
   "missing-findings",
   "cap",
@@ -333,11 +335,6 @@ const modelSteps = new Set([
 ]);
 
 const outOfScope: Record<string, string> = {};
-
-const reasons: Record<string, string> = {
-  case: "escalation model route needs Python",
-  "offer-route": "escalation model route needs Python",
-};
 
 function prepareTail(box: string, name: string, now: number): string {
   const assets = join(box, "home/.config/agent-orchestration/assets.yaml");
@@ -464,10 +461,6 @@ function assertTailAnswer(
   result: ReturnType<ReturnType<typeof fixture>["run"]>,
   until: string,
 ) {
-  if (reasons[name] !== undefined) {
-    assert.deepEqual(result, { status: "defer", reason: reasons[name] });
-    return;
-  }
   const capacity = "note: codex:gpt-6-2-sol: capacity backoff (5m remaining)\n";
   const answers: Record<string, [number, string]> = {
     "capacity-two": [

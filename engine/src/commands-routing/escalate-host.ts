@@ -1,5 +1,5 @@
 import { text, type Flags } from "./argv.ts";
-import { approvedStep, canonicalRung, currentRoute, effortStep } from "./escalate-approved.ts";
+import { approvedStep, canonicalRung, effortStep } from "./escalate-approved.ts";
 import { capAnswer, escalationReviewHold } from "./escalate-cap.ts";
 import { escalationFindings, escalationHistory } from "./escalate-history.ts";
 import {
@@ -85,12 +85,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
           past.lines,
           capAnswer(host, env, at, call, policy.cap, hold, flags.has("--dry-run")),
         );
-      const {
-        to,
-        score,
-        pool,
-        cross = "",
-      } = approved ?? effortStep(host, call, currentRoute(host, call, pairs), pairs, env);
+      const { to, score, pool, cross = "" } = approved ?? effortStep(host, call, route, pairs, env);
       const suffix = call.approved ? "; approved" : "";
       const line = `escalate: ${call.role} ${route.label} -> ${to.label} (cause ${call.cause}; escalation ${past.done + 1} of ${policy.cap}${suffix})`;
       const act = `${cross}switch the ${call.role} in place to ${to.label} (references/harnesses.md, Switch model in place)`;
