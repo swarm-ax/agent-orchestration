@@ -32,17 +32,60 @@ export type HistoryAssets = {
   checkTiers(): void;
 };
 
-function followupsOf(assets: YamlMap): HistoryAssets["followups"] {
+function isPlainIntText(text: string): boolean {
+  const digits = text.startsWith("-") ? text.slice(1) : text;
+  if (digits === "0") return true;
+  if (digits.length === 0 || digits[0] === "0") return false;
+  for (let i = 0; i < digits.length; i++) {
+    const ch = digits.charCodeAt(i);
+    if (ch < 48 || ch > 57) return false;
+  }
+  return true;
+}
+
+function isProvenInt(source: string, key: string, value: number): boolean {
+  if (source.includes("&") || source.includes("*") || source.includes("{")) return false;
+  let sawValue = false;
+  for (const raw of source.split("\n")) {
+    const trimmed = raw.trim();
+    const line =
+      trimmed.startsWith("-") && (trimmed[1] === " " || trimmed[1] === "\t")
+        ? trimmed.slice(2).trimStart()
+        : trimmed;
+    if (!line.startsWith(`${key}:`)) continue;
+    const rest = line.slice(key.length + 1).trim();
+    if (rest === String(value)) {
+      sawValue = true;
+      continue;
+    }
+    if (isPlainIntText(rest) || rest === "true" || rest === "false" || rest === "null") continue;
+    if (rest.startsWith('"') || rest.startsWith("'")) continue;
+    return false;
+  }
+  return sawValue;
+}
+
+function pyScalarStr(value: unknown, source: string, key: string): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "number" && Number.isSafeInteger(value) && isProvenInt(source, key, value))
+    return String(value);
+  return undefined;
+}
+
+function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"] {
   const list = assets.get("followups") ?? [];
   if (!Array.isArray(list)) return deferNow("followups need Python");
   return list.flatMap((entry): HistoryAssets["followups"] => {
     if (!(entry instanceof Map)) return [];
     const ref = entry.get("ref");
     if (ref === undefined || ref === null) return [];
-    if (typeof ref !== "string") return deferNow("followup ref needs Python's str()");
+    const refText = pyScalarStr(ref, source, "ref");
+    if (refText === undefined) return deferNow("followup ref needs Python's str()");
     const kind = entry.has("kind") ? entry.get("kind") : "review";
-    if (typeof kind !== "string") return deferNow("followup kind needs Python");
-    return [{ ref: cleanRef(ref) ?? "item", kind }];
+    const kindText = pyScalarStr(kind, source, "kind");
+    if (kindText === undefined) return deferNow("followup kind needs Python");
+    return [{ ref: cleanRef(refText) ?? "item", kind: kindText }];
   });
 }
 
@@ -101,7 +144,7 @@ export function historyAssets(
   };
   return {
     folder: dirname(path),
-    followups: followupsOf(assets),
+    followups: followupsOf(assets, text),
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
     checkTiers,
     assets,

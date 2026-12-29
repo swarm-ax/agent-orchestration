@@ -243,13 +243,15 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
       { dirty: true },
       { delta_from: fx.head },
       { scope: "merge-resolution" },
-      { result: "findings" },
       { base: fx.oldBase },
     ];
     for (const change of invalidCheckChanges) {
       const rejected = hooks.checkCapRebase({ ...review, ...change }, final, [final]);
       assert.equal(typeof rejected, "string", JSON.stringify(change));
     }
+    const blocked = hooks.checkCapRebase({ ...review, result: "findings" }, final, [final]);
+    assert.deepEqual(blocked, { full_rebase: true, cap_decision: "close-and-redesign" });
+    assert.equal(capRebaseReceipt({ ...review, ...(blocked as Record<string, unknown>) }), false);
     for (const badRange of [{ head: fx.tip }, { head: fx.merge }, { head: fx.head }]) {
       assert.throws(
         () => hooks.checkCapRebase({ ...review, ...badRange }, final, [final]),

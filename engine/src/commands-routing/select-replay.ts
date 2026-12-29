@@ -61,6 +61,7 @@ function replayFinal(
   facts: CapFacts,
   slot: Row,
   final: Row,
+  closed: boolean,
 ): string {
   const cycle = facts.active?.cycle;
   if (facts.fixOrigin && final.cap_decision === "land" && !nonblocking(final, budget))
@@ -77,7 +78,7 @@ function replayFinal(
   const clean = final.cap_decision === "land";
   const evidence = { tag: "verdict" as const, binding, receipt: String(final.run_id), clean };
   checked(transitionCap(facts, { tag: "intent", event: "RECORD", evidence }));
-  if (input.range.head === final.head || !clean)
+  if (input.range.head === final.head || !clean || closed)
     return "rerun land-check for the recorded final verdict";
   return deferNow("review correction or range update");
 }
@@ -152,7 +153,8 @@ export function replay(
   const final = history.find(
     (row) => truthy(row.cap_decision) && !capRebaseReceipt(row) && matches(row),
   );
-  if (final) return replayFinal(input, ref, repo, budget, facts, slot, final);
+  const closed = history.some((row) => row.cap_decision === "close-and-redesign");
+  if (final) return replayFinal(input, ref, repo, budget, facts, slot, final, closed);
   const returned = !matchesRange(slot, base, head)
     ? slots.get(JSON.stringify([base, head]))
     : undefined;

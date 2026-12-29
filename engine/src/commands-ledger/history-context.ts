@@ -9,17 +9,20 @@ import { pythonRegex } from "../parity/regex.ts";
 import { resolver, type CatalogModel, type Resolve } from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import * as ev from "./history-context-evidence.ts";
-import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+import {
+  deferNow,
+  handled,
+  positiveIntPref,
+  refuse,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./types.ts";
 
 const [MINIMUM, UNKNOWN_RATIO, MAX_LOCAL] = [5, 0.5, 1024 * 1024];
 const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 const ODD_WINDOW = pythonRegex(
   String.raw`context_window(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?:[,}\]#\r\n]|\Z))`,
 );
-const DEFAULTED =
-  "history.quality_events history.quality_window_minutes history.quality_min_turns ledger.context_unknown_window_ratio".split(
-    " ",
-  );
 const TRIM = pythonRegex(String.raw`\.?0+\Z`);
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -37,7 +40,8 @@ function general(value: number): string {
   const trim = (s: string): string => s.replace(TRIM, "");
   if (exp >= 6)
     return `${trim(`${six.slice(0, 1)}.${six.slice(1)}`)}e+${String(exp).padStart(2, "0")}`;
-  if (exp < -4) return deferNow("a tiny mean");
+  if (exp < -4)
+    return `${trim(`${six.slice(0, 1)}.${six.slice(1)}`)}e-${String(-exp).padStart(2, "0")}`;
   if (exp < 0) return trim(`0.${"0".repeat(-exp - 1)}${six}`);
   return exp === 5 ? six : trim(`${six.slice(0, exp + 1)}.${six.slice(exp + 1)}`);
 }
@@ -75,11 +79,60 @@ function bucketOf(row: ev.UsageRow, window: number | undefined): string {
 
 type Rate = [positive: number, total: number];
 
+type ContextPrefs = {
+  unknownRatio: number;
+  windowMinutes: number;
+  minimum: number;
+  eventView: boolean;
+};
+
+const ratioPref = (value: unknown, fallback: number): number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : fallback;
+
+const boolPref = (value: unknown, fallback: boolean): boolean =>
+  typeof value === "boolean" ? value : fallback;
+
+function refreshLines(rows: readonly ev.UsageRow[], hide: boolean): string[] {
+  const byRun = new Map<string, ev.UsageRow>();
+  for (const row of rows) if (row.runKey !== null) byRun.set(row.runKey, row);
+  const refreshed = rows.filter((row) => row.refresh);
+  const pairs: [ev.UsageRow, ev.UsageRow][] = [];
+  for (const row of refreshed) {
+    const before = row.refreshFrom === null ? undefined : byRun.get(row.refreshFrom);
+    if (before !== undefined) pairs.push([before, row]);
+  }
+  const lines = [`refreshes: ${refreshed.length}; matched pairs: ${pairs.length}`];
+  if (pairs.length === 0) return lines;
+  lines.push("mean cost per turn (before -> after; tokens unless USD):");
+  for (const [index, name] of ev.COST_METRICS.entries()) {
+    const befores: number[] = [];
+    const afters: number[] = [];
+    for (const [before, after] of pairs) {
+      const b = before.costs[index];
+      const a = after.costs[index];
+      if (b !== undefined && a !== undefined) {
+        befores.push(b);
+        afters.push(a);
+      }
+    }
+    if (befores.length > 0) {
+      const change = hide ? "" : `: ${average(befores)} -> ${average(afters)}`;
+      lines.push(`${name}${change} (${befores.length}/${pairs.length} pair(s))`);
+    } else {
+      lines.push(`${name}: unknown (0/${pairs.length} pair(s))`);
+    }
+  }
+  return lines;
+}
+
 function qualityLines(
   rows: readonly ev.UsageRow[],
   buckets: readonly string[],
   derived: ev.Derived,
   hide: boolean,
+  minimum: number,
 ) {
   const grouped = new Map<string, number[]>();
   buckets.forEach((b, at) => ev.push(grouped, b, at));
@@ -115,13 +168,18 @@ function qualityLines(
     return `${bucket.slice(2)}: ${group.length} turn(s)${size}; ${metrics.join(", ")}`;
   });
   const ok = (rates: Rate[] = []): boolean => {
-    const pos = rates.filter(([, total]) => total >= MINIMUM).map(([p]) => p);
-    return pos.length >= 2 && pos.reduce((a, b) => a + b, 0) >= MINIMUM;
+    const pos = rates.filter(([, total]) => total >= minimum).map(([p]) => p);
+    return pos.length >= 2 && pos.reduce((a, b) => a + b, 0) >= minimum;
   };
   return { lines, sparse: [0, 1, 2].filter((i) => !ok(cov[i]?.[0]) && !ok(cov[i]?.[1])), assessed };
 }
 
-function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): string[] {
+function contextLines(
+  evidence: ev.Evidence,
+  env: LedgerEnv,
+  flags: Flags,
+  prefs: ContextPrefs,
+): string[] {
   const { rows } = evidence;
   const now =
     (flags.has("--now") ? ev.seconds(flagStamp(text(flags, "--now"))) : undefined) ??
@@ -136,19 +194,23 @@ function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): stri
     if (window === undefined || window === 0) unknown.push(model);
     return bucketOf(row, window);
   });
-  const eventView = flags.has("--quality-events");
-  const derived = ev.derivedQuality(evidence, now, eventView ? buckets : undefined);
-  const quality = qualityLines(rows, buckets, derived, flags.has("--hide-amounts"));
+  const derived = ev.derivedQuality(
+    evidence,
+    now,
+    prefs.eventView ? buckets : undefined,
+    prefs.windowMinutes * 60,
+  );
+  const quality = qualityLines(rows, buckets, derived, flags.has("--hide-amounts"), prefs.minimum);
   const dates = ev.SIGNAL_NAMES.map((name, i) => {
     const since = derived.starts[i];
     return `${name} ${since === undefined ? "n/a" : new Date(Math.floor(Math.round(since * 1e6) / 1000)).toISOString().slice(0, 10)}`;
   });
   const lines = [
-    "refreshes: 0; matched pairs: 0",
+    ...refreshLines(rows, flags.has("--hide-amounts")),
     "quality by context window share (positive turns / observed assessments or eligible turns):",
     ...quality.lines,
   ];
-  if (eventView)
+  if (prefs.eventView)
     lines.push(
       "quality events by context window share (positive / matching configured events):",
       ...derived.eventLines,
@@ -156,9 +218,9 @@ function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): stri
   lines.push(`quality coverage from (UTC): ${dates.join(", ")}`);
   if (quality.sparse.length > 0)
     lines.push(
-      `quality coverage: sparse ${quality.sparse.map((i) => ev.SIGNAL_NAMES[i]).join(", ")} (minimum ${MINIMUM} turns in each of two buckets and ${MINIMUM} positives across covered buckets)`,
+      `quality coverage: sparse ${quality.sparse.map((i) => ev.SIGNAL_NAMES[i]).join(", ")} (minimum ${prefs.minimum} turns in each of two buckets and ${prefs.minimum} positives across covered buckets)`,
     );
-  const warn = unknown.length > rows.length * UNKNOWN_RATIO;
+  const warn = unknown.length > rows.length * prefs.unknownRatio;
   if (warn && unknown.some((m) => m !== undefined))
     deferNow("the unknown-window note needs Python");
   if (warn)
@@ -173,7 +235,7 @@ function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): stri
     return [
       ...lines,
       `note: no eligible events for ${missing.map((i) => ev.SIGNAL_NAMES[i]).join(", ")}; see preferences.history.quality_signals`,
-      `action: log configured events with review-round, escalate or log, or enable preferences.ledger.usage_enabled for claims; capture ${MINIMUM} new eligible turns per bucket`,
+      `action: log configured events with review-round, escalate or log, or enable preferences.ledger.usage_enabled for claims; capture ${prefs.minimum} new eligible turns per bucket`,
     ];
   }
   return [
@@ -186,7 +248,7 @@ function contextLines(evidence: ev.Evidence, env: LedgerEnv, flags: Flags): stri
 
 export function contextView(
   flags: Flags,
-  source: { folder: string; assets: YamlMap; checkTiers(): void },
+  source: { folder: string; assets: YamlMap; text?: string; checkTiers(): void },
   env: LedgerEnv,
 ): LedgerCommandResult {
   if (flags.has("--quality-events") && flags.has("--no-quality-events"))
@@ -197,18 +259,39 @@ export function contextView(
     refuse("use a positive --last and use --by model only with history --usage");
   if (preference(source.assets, "history.quality_signals") !== undefined)
     deferNow("quality preferences need Python");
+  const prefs: ContextPrefs = {
+    unknownRatio: ratioPref(
+      preference(source.assets, "ledger.context_unknown_window_ratio"),
+      UNKNOWN_RATIO,
+    ),
+    windowMinutes: positiveIntPref(
+      source.text,
+      "quality_window_minutes",
+      preference(source.assets, "history.quality_window_minutes"),
+      30,
+    ),
+    minimum: positiveIntPref(
+      source.text,
+      "quality_min_turns",
+      preference(source.assets, "history.quality_min_turns"),
+      MINIMUM,
+    ),
+    eventView: flags.has("--quality-events")
+      ? true
+      : flags.has("--no-quality-events")
+        ? false
+        : boolPref(preference(source.assets, "history.quality_events"), false),
+  };
   const evidence = ev.readEvidence(
     source.folder,
     source.assets,
     text(flags, "--ref"),
     last,
-    flags.has("--quality-events"),
+    prefs.eventView,
   );
   if (evidence.rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  if (DEFAULTED.some((key) => preference(source.assets, key) !== undefined))
-    deferNow("quality preferences need Python");
   ev.requireModelled(source.folder, () => source.checkTiers(), evidence);
-  const lines = contextLines(evidence, env, flags);
+  const lines = contextLines(evidence, env, flags, prefs);
   if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
   return handled(0, lines);
 }
