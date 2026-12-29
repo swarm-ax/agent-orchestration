@@ -130,7 +130,7 @@ const defaultCheckIgnore: CheckIgnoreRunner = (root, input, env) =>
   spawnSync("git", ["--no-replace-objects", "check-ignore", "--no-index", "--stdin", "-z"], {
     cwd: root,
     env: gitEnv(env),
-    input,
+    input: utf8Path(input),
     maxBuffer: 64 * 1024 * 1024,
   });
 

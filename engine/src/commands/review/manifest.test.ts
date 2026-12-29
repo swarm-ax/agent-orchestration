@@ -252,6 +252,9 @@ void test("ignoredPaths handles standard and negated rules and rejects ambiguous
 
 void test("attachManifest and nodeTailHooks attach digest on dirty first round and respect guards", () => {
   withRepo((repo, base) => {
+    writeFileSync(join(repo, "keep.txt"), "committed-edit\n");
+    git(repo, "commit", "-q", "-am", "second");
+    const head = git(repo, "rev-parse", "HEAD");
     writeFileSync(join(repo, "keep.txt"), "dirty-edit\n");
     const expected = workingTreeManifest(repo, base);
     const tail = nodeTailHooks({
@@ -260,31 +263,28 @@ void test("attachManifest and nodeTailHooks attach digest on dirty first round a
       repoDir: repo,
       env: { ...process.env, GIT_TRACE: "1" },
     });
-    assert.deepEqual(tail.manifest({ dirty: true, base, head: base, result: "clean" }), {
+    assert.deepEqual(tail.manifest({ dirty: true, base, head, result: "clean" }), {
       candidate_manifest_sha256: expected,
     });
-    assert.deepEqual(attachManifest(repo, { dirty: false, base, head: base, result: "clean" }), {});
-    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base, delta_from: base }), {});
-    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: "0".repeat(40) }), {});
+    assert.deepEqual(attachManifest(repo, { dirty: false, base, head, result: "clean" }), {});
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head, delta_from: base }), {});
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base }), {});
     assert.deepEqual(
-      attachManifest(repo, { dirty: true, base, head: base, candidate_sha256: "b".repeat(64) }),
+      attachManifest(repo, { dirty: true, base, head, candidate_sha256: "b".repeat(64) }),
       {},
     );
-    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base, resolves: ["r0"] }), {});
-    assert.deepEqual(
-      attachManifest(repo, { dirty: true, base, head: base, scope: "range-diff" }),
-      {},
-    );
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head, resolves: ["r0"] }), {});
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head, scope: "range-diff" }), {});
 
     git(repo, "update-index", "--assume-unchanged", "keep.txt");
     try {
-      assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base }), {});
+      assert.deepEqual(attachManifest(repo, { dirty: true, base, head }), {});
     } finally {
       git(repo, "update-index", "--no-assume-unchanged", "keep.txt");
     }
 
     git(repo, "checkout", "--", "keep.txt");
-    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base, result: "clean" }), {});
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head, result: "clean" }), {});
   });
 });
 
