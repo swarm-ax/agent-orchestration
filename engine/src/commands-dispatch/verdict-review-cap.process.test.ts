@@ -158,6 +158,15 @@ const calls: Case[] = [
       ...rounds(3).map((r) => ({ ...r, ref: cleanRef(url), ref_identity: urlIdentity })),
     ),
   },
+  ...[2, 3].map((count) => ({
+    name: `a pull request URL beside another repository's round, ${count} of 3 rounds`,
+    args: flags({ "--ref": url }),
+    ledger: lines(
+      receipt({ ref: cleanRef(url), ref_identity: urlIdentity }),
+      ...rounds(count).map((r) => ({ ...r, ref: cleanRef(url), ref_identity: urlIdentity })),
+      shadow,
+    ),
+  })),
   {
     name: "a local item",
     args: flags({ "--ref": "fix-cap" }),
