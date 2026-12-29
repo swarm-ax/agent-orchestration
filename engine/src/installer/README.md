@@ -26,7 +26,9 @@ prints one `action:` line naming the install command and the setting (and `scrip
 prints the line on every miss, even while the install would refuse the cache); hosts without
 `AO_ENGINE` print nothing. Neither looks at the lock. The
 background install takes the `.install` lock or leaves at once. It takes over a lock older than 10
-minutes and deletes the partial downloads nobody wrote to for as long. A failure writes `.retry`
+minutes and deletes the partial downloads nobody wrote to for as long. Without Node 18 or later, no
+background install starts, so there is no wait after you install Node; `scripts/orch check` prints the
+`action:` line, and so does a call that has no Python fallback. A failure writes `.retry`
 (the next allowed time, 10 minutes and then 1 hour later, the count and the reason) and
 `native.health.json`. The first failure for an identity also leaves `.told`, and the one later call that
 removes it prints one `action:` line. `install` ignores `.retry`, and a success removes both files.

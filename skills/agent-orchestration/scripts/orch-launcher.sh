@@ -316,6 +316,10 @@ background() {
   if [ -e "${pending:-$entry}/.install" ] && ! stale "${pending:-$entry}/.install"; then bg_started=true; return 0; fi
   probe=true
   safe_install_cache 2>/dev/null || return 0
+  if lacks_node; then
+    [ "$1" != check ] || tell "$(failure)"
+    return 0
+  fi
   bg_started=true
   # Python closes every inherited descriptor above 2 (sh can name only 0-9) and
   # starts a session of its own, so no harness pipe or wrapper's flock waits for
@@ -368,6 +372,14 @@ failure() {
 }
 node_first='Node 18+ is required to verify the signed engine on first install; install Node 18+ or set AO_NODE=/path/to/node'
 
+# Whether the install of a signed engine would stop for lack of Node 18+. Asked
+# before it starts, so that no .retry delays the call after Node is installed.
+lacks_node() {
+  [ -n "$pending" ] && ! legacy_pin || return 1
+  reason=$(node_at_least 18 || printf '%s' "$node_reason")
+  [ -n "$reason" ]
+}
+
 # Clear .told when reporting a failed background install so a later fallback
 # call does not repeat it.
 report_failed() {
@@ -415,6 +427,7 @@ wait_install() {
   probe=true
   safe_install_cache 2>/dev/null || manual "Python is unavailable; ${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   if [ ! -e "${pending:-$entry}/.install" ] || stale "${pending:-$entry}/.install"; then
+    ! lacks_node || manual "$(failure)"
     spawn_install
   fi
   wait_seconds=${AO_ENGINE_WAIT_SECONDS:-60}
@@ -1032,7 +1045,7 @@ skill_dispatch() {
   problem=
   if signed_on; then signed_engine "$@"; fi
   had_pin=false
-  if [ -r "$scripts/engine.txt" ]; then
+  if [ "${AO_ENGINE_FINGERPRINT:-}" != require ] && [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
       case $version in ''|.|..|*[!0-9.]*) break ;; esac

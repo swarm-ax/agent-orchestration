@@ -8,17 +8,27 @@ import time
 
 from .repo_common import sh
 from .repo_engine_release import PIN, TARGETS, WORKFLOW, assets_for, engine_step, parse_pins
-from .repo_versions import git_output
+from .repo_versions import SEMVER, git_output
 
 ASSETS = tuple("agent-orchestration-" + target for target in TARGETS)
 
 
+def semver(number):
+    return tuple(map(int, number.split(".")))
+
+
 def engine_tag(root, run, version):
-    """The engine tag built from this tree: engine-v<release version> first, then the version of an engine.txt."""
+    """The engine tag built from this tree: engine-v<release version> first, then the version of an
+    engine.txt, or without one the newest older engine tag (a release with an unchanged engine/ gets no tag of its own)."""
     tree = git_output(root, run, "rev-parse", "HEAD:engine").strip()
     candidates = [version]
     if git_output(root, run, "ls-tree", "HEAD", "--", PIN).strip():
         candidates.append(parse_pins(git_output(root, run, "show", "HEAD:" + PIN))[0])
+    else:
+        numbers = (tag.removeprefix("engine-v") for tag in
+                   git_output(root, run, "tag", "--list", "engine-v*", "--merged", "HEAD").split())
+        older = [number for number in numbers if SEMVER.fullmatch(number) and semver(number) < semver(version)]
+        candidates += [max(older, key=semver)] if older else []
     for candidate in dict.fromkeys(candidates):
         rc, commit = run(["git", "rev-list", "-n1", "refs/tags/engine-v" + candidate], root)
         if not rc and git_output(root, run, "rev-parse", f"{commit.strip()}:engine").strip() == tree:
