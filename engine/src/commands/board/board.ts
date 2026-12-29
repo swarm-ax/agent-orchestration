@@ -3,7 +3,13 @@ import { resolve } from "node:path";
 import { openPlans } from "../../host/plans.ts";
 import { deferNow, deferralReason, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
-import { boardPage, boardPageLanguage, emptyPage } from "./board-json.ts";
+import {
+  boardPage,
+  boardPageLanguage,
+  checkJsonRawArgs,
+  emptyPage,
+  hasJsonOnlyFlag,
+} from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
 import {
   boardBacklog,
@@ -36,7 +42,10 @@ import {
   type BoardEnv,
 } from "./sandbox.ts";
 
-const VALUED = "--mine --plans-dir --publish --now --ack-version --assets --forge-repo".split(" ");
+const VALUED =
+  "--mine --plans-dir --publish --now --ack-version --assets --forge-repo --limit --cursor --fields".split(
+    " ",
+  );
 const SWITCHES = ["--nudge", "--all", "--full", "--json", "--exceptions", "--reconcile"];
 const PATHS = ["--plans-dir", "--publish", "--assets"];
 const PLAN_CHANGED = "a plan changed while the board was read";
@@ -81,8 +90,14 @@ function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS, { lastWins: LAST_WINS });
   if (parsed.positionals.length > 0) deferNow("positional needs argparse");
   const json = parsed.flags.has("--json");
-  if (json) checkJsonArgs(parsed, defaultEnv.env ?? process.env);
-  else if (parsed.flags.has("--exceptions") || parsed.flags.has("--assets"))
+  if (json) {
+    checkJsonArgs(parsed, defaultEnv.env ?? process.env);
+    checkJsonRawArgs(argv);
+  } else if (
+    parsed.flags.has("--exceptions") ||
+    parsed.flags.has("--assets") ||
+    hasJsonOnlyFlag(parsed.flags)
+  )
     deferNow("flag needs argparse");
   const assetsFlag = pathFlag(parsed, "--assets");
   if (lexical.test(assetsFlag ?? "")) deferNow("path form needs Python");
