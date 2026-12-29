@@ -154,7 +154,7 @@ void test("ownership claims a located run or receipt worker and stays complete",
   assert.equal(output.complete, true);
   assert.deepEqual(output.claims, [
     { owner_ref: "w", state: "active", path: fx.repo },
-    { owner_ref: "s", state: "active", branch: "refs/heads/owned" },
+    { owner_ref: "v", state: "active", branch: "refs/heads/owned" },
   ]);
 });
 
@@ -199,7 +199,7 @@ void test("ownership without an export blocks only on unlocated runs under 24 h"
 void test("ownership lifts an implementer's block on a later completion of its ref", (t) => {
   const fx = fixture(t);
   const done = { event: "complete", repo: "repo", ref: "#1", role: "implementer", outcome: "ok" };
-  const opened = { ...dispatch, ref: "#1", ts: ago(0) };
+  const opened = { ...dispatch, run_id: undefined, ref: "#1", ts: ago(0) };
   writeLedger(fx.ledger, [opened, done]);
   assert.equal(completeness(fx), true);
   for (const rows of [

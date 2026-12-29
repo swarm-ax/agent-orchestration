@@ -7,6 +7,7 @@ import { spawnTextExec } from "../../core/git-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { ledgerClaims } from "./ownership-ledger.ts";
 import { planClaims } from "./ownership-local.ts";
+import { checkoutMentions } from "./ownership-mentions.ts";
 import {
   bytes,
   locators,
@@ -35,7 +36,7 @@ function sessionClaims(snapshot: Row, repo: string) {
     seen.add(id);
     return locators(row, id, clear ? "clear" : "active", repo);
   });
-  return claims;
+  return { claims, threads: seen };
 }
 function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
@@ -94,12 +95,13 @@ function emit(dir: string, sessions: string | undefined): void {
     } catch (error) {
       failure = error;
     }
-  collect("plans", () => planClaims(file, repo, config));
+  const host = { mentions: checkoutMentions(dir, repo), threads: live?.threads };
+  collect("plans", () => planClaims(file, repo, config, host));
   collect("ledger", () => ledgerClaims(file, repo, config, live !== undefined));
   if (sessions !== undefined)
     collect("sessions", () => {
       if (live === undefined) throw failure;
-      return live;
+      return live.claims;
     });
   process.stdout.write(
     JSON.stringify({
@@ -125,7 +127,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. Active plan items need a Branch or path. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists its thread. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;

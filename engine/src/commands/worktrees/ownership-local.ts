@@ -30,6 +30,8 @@ const forgeUrl = pythonRegex(
   "g",
 );
 const receiptSuffix = ".dispatch.json";
+// Indented code: its `Repo:` lines, links and markers are examples.
+const indented = pythonRegex(String.raw`^(?: {4}| {0,3}\t)`);
 // A marker comment on its own line, even a malformed one; prose quotes and code blocks are not.
 const standaloneMarker = pythonRegex(String.raw`^ {0,3}<!--\s*orch:items\b`);
 function belongs(value: unknown, repo: string): boolean {
@@ -146,11 +148,31 @@ function itemLine({ source, start, columns }: Table, id: string): number {
     .findIndex((row, i) => i >= first && decode(tableCells(row)[at] ?? "") === id);
   return found + 1 || 1;
 }
-type PlanContext = {
+/** What only the caller knows: this checkout's names, and a valid export's thread IDs. */
+export type PlanHost = {
+  mentions: (content: string) => boolean;
+  threads: ReadonlySet<string> | undefined;
+};
+type PlanContext = PlanHost & {
   repo: string;
   prefixes: StatePrefixes;
   matches: (named: string) => boolean;
 };
+/** Where a plan without `Repo:` belongs, from its links: `elsewhere` only if nothing names us. */
+function attribution(
+  plan: string,
+  prose: string[],
+  receipts: string,
+  { matches, mentions }: PlanContext,
+): "here" | "elsewhere" | "ambiguous" {
+  const links = (content: string) =>
+    [...content.matchAll(forgeUrl)].map(([, host, project]) => `${host}/${project}`);
+  const all = links(`${plan}\n${receipts}`);
+  if (!all.some((link) => !matches(link))) return "here";
+  const elsewhere =
+    links(prose.join("\n")).length > 0 && !all.some(matches) && !mentions(`${plan}\n${receipts}`);
+  return elsewhere ? "elsewhere" : "ambiguous";
+}
 // Open work that nobody is running yet: it has no checkout to protect.
 const idle = new Set(["pending", "blocked", "needs-owner"]);
 function planFile(path: string, context: PlanContext): Claim[] {
@@ -159,24 +181,55 @@ function planFile(path: string, context: PlanContext): Claim[] {
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
   const plan = new TextDecoder("utf-8", { fatal: true }).decode(input);
   const visible = visiblePlanLines(plan);
+  const prose = visible.filter((line) => !indented.test(line));
   const current = visible.some((line) => currentHeading.test(line));
   const marked = () =>
-    visible.some(
+    prose.some(
       (line) => standaloneMarker.test(line) || [startMarker, endMarker].includes(line.trim()),
     );
   // A note or report: without the section or a marker line it cannot hold an Items table.
   if (!current && receipt === undefined && !marked()) return [];
-  const named = namesThisRepo(visible, matches);
+  const named = namesThisRepo(prose, matches);
   if (named === false) return [];
-  try {
-    return itemClaims(path, input, current, context);
-  } catch (error) {
-    // Without a `Repo:` line, links that all point elsewhere place a broken plan in another repo.
-    const links = [...plan.matchAll(forgeUrl)].map(([, host, project]) => `${host}/${project}`);
-    if (named === true || links.length === 0 || links.some(matches)) throw error;
-    note(`plans: skipped another repository's plan ${path}: ${reason(error)}`);
+  if (named === true) return itemClaims(path, input, current, context);
+  const receipts = receipt?.isFile() === true ? bytes(path + receiptSuffix).toString("utf8") : "";
+  const where = attribution(plan, prose, receipts, context);
+  if (where === "elsewhere") {
+    note(`plans: skipped another repository's plan ${path}`);
     return [];
   }
+  const action = `action: add a \`Repo:\` line above the first table of ${path}`;
+  try {
+    const claims = itemClaims(path, input, current, context);
+    if (where === "ambiguous") note(`plans: ${path}: counted, its links are mixed; ${action}`);
+    return claims;
+  } catch (error) {
+    if (where === "here") throw error;
+    throw new Error(`${reason(error)}; ${action}`);
+  }
+}
+/** An active item without a locator: the export decides if it lists one of its threads. */
+function unlocated(
+  { at, path, id }: { at: string; path: string; id: string },
+  named: string[],
+  listed: ReadonlySet<string> | undefined,
+): void {
+  const threads = [...new Set(named.map((thread) => thread.trim()))].filter(
+    (thread) => thread !== "",
+  );
+  const missing = `active item ${id} has no ownership locator`;
+  if (threads.some((thread) => listed?.has(thread) === true)) {
+    note(`plans: ${at}: ${missing}; the sessions export decides for its thread`);
+    return;
+  }
+  const without =
+    threads.length === 0
+      ? "no thread"
+      : `thread ${threads.join(", ")} is not in ${listed === undefined ? "a valid" : "the"} sessions export`;
+  throw new Error(
+    `${missing} and ${without}; action: add a Branch or path to item ${id} in ${path}, ` +
+      "or list its thread in Threads and pass a current --sessions-file that has it",
+  );
 }
 function itemClaims(path: string, input: Buffer, current: boolean, context: PlanContext): Claim[] {
   const { repo, prefixes, matches } = context;
@@ -209,16 +262,24 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
         if (text(field(key))) row[key] = field(key);
       const rows = located([...anchors, { ...row, pr }]);
       const running = anchors.length > 0 || !idle.has(kind ?? "");
-      // Nothing ties a sessions export to an item, so only its own locator covers it.
-      if (rows.length === 0 && running)
-        throw new Error(`active item ${id} has no ownership locator; add its Branch or path`);
+      if (rows.length === 0 && running) {
+        const threads = field("threads").split(",");
+        for (const { thread } of anchors) if (text(thread)) threads.push(thread);
+        const at = `${path}:${itemLine(table, id)}`;
+        unlocated({ at, path, id }, threads, context.threads);
+      }
       return activeClaims(rows, id, repo);
     } catch (error) {
       throw new Error(`${path}:${itemLine(table, id)}: ${reason(error)}`);
     }
   });
 }
-export function planClaims(file: string, repo: string, config: AssetsLoad): Claim[] {
+export function planClaims(
+  file: string,
+  repo: string,
+  config: AssetsLoad,
+  host: PlanHost,
+): Claim[] {
   const prefixes = planPrefixes(config);
   if (!config.ok) throw new Error("unreadable assets");
   const matches = repoMatcher(repo, repoAliases(config.assets));
@@ -233,7 +294,7 @@ export function planClaims(file: string, repo: string, config: AssetsLoad): Clai
     .flatMap((name) => {
       const path = join(dir, name);
       try {
-        return planFile(path, { repo, prefixes, matches });
+        return planFile(path, { ...host, repo, prefixes, matches });
       } catch (error) {
         const message = reason(error);
         failures.push(message.startsWith(`${path}:`) ? message : `${path}:1: ${message}`);
