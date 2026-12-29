@@ -30,6 +30,7 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T): T {
 let wrote = false;
 let target = "";
 let created: string[] = [];
+let targets = new Set<string>();
 
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
@@ -37,7 +38,9 @@ const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick
 export function markWrite(path = ""): void {
   beforeWrite?.();
   wrote = true;
-  if (path !== "") target = path;
+  if (path === "") return;
+  target = path;
+  targets.add(path);
 }
 
 /** `markWrite` for an atomic `syscall`: one that throws changed nothing, so the mark is undone. */
@@ -65,10 +68,14 @@ export function recordOutput(path: string): void {
 }
 export const recordedOutputs = (): readonly string[] => created;
 
+/** Every named domain write in this guard. */
+export const writeTargets = (): string[] => [...targets];
+
 export function resetWrite(): void {
   wrote = false;
   target = "";
   created = [];
+  targets = new Set();
 }
 
 function quote(value: string): string {

@@ -10,17 +10,27 @@ import { withBeforeWrite } from "./slice-router/wrote.ts";
 
 type Output = { status: number; stdout: string; stderr: string };
 type Reservation = { fingerprint: string; ledger: string };
-type Receipt = { fingerprint: string; ledger?: string; result?: Output } & Partial<Outputs>;
+type Receipt = Partial<Outputs> & {
+  fingerprint: string;
+  ledger?: string;
+  result?: Output;
+  forge_range?: unknown;
+};
 /** `message` is the text Python's CLI prints after `action: `. */
 type Outcome = { result: Output } | { code: -32000 | -32603; message: string } | undefined;
-type Completion = { result: Output } & Outputs;
+export type Completion = { result: Output } & Outputs;
+/** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
+export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
 type IdempotencyBackend = (
   root: string,
   key: string,
   days: number,
   reservation: Reservation,
   invoke: () => Completion | undefined,
-  durable?: { cwd: string; env: NodeJS.ProcessEnv },
+  options?: {
+    durable?: { cwd: string; env: NodeJS.ProcessEnv } | undefined;
+    revalidate?: Revalidate | undefined;
+  },
 ) => Outcome;
 
 const INTERRUPTED =
@@ -163,7 +173,14 @@ function sweep(root: string, now: number, expiry: number) {
 }
 // The caller supplies the canonical scope, validated retention and Python argument fingerprint.
 // Undefined alone permits fallback. Never let a cleanup error turn a commit into a retry.
-export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invoke, durable) => {
+export const fileFlock: IdempotencyBackend = (
+  root,
+  key,
+  days,
+  reservation,
+  invoke,
+  { durable, revalidate } = {},
+) => {
   const name = createHash("sha256").update(key).digest("hex");
   const path = join(root, name + ".json");
   const now = Date.now(),
@@ -196,7 +213,9 @@ export const fileFlock: IdempotencyBackend = (root, key, days, reservation, invo
         if (existing.fingerprint !== reservation.fingerprint) return refused(CONFLICT);
         if (durable) syncReceipt(path, existing.ledger ?? reservation.ledger, existing, durable);
         if (!existing.result) return refused(INTERRUPTED);
-        return { result: existing.result };
+        const { result, forge_range: range } = existing;
+        const standing = revalidate ? revalidate(result, range) : result;
+        return standing && { result: standing };
       }
       const output = withBeforeWrite(() => {
         publish(path, receiptText(reservation));

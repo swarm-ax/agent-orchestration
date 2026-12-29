@@ -4,9 +4,11 @@ import { isAbsolute, resolve } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { usageError } from "./argv.ts";
 import {
+  DISPATCH_CHECK_SPEC,
   LAND_CHECK_SPEC,
   REVIEW_ROUND_SPEC,
   SCOPE_SPEC,
+  SELECT_SPEC,
   type Action,
   type CommandSpec,
 } from "./namespace-specs.ts";
@@ -30,7 +32,8 @@ function initNamespace(spec: CommandSpec, harness: string | null): Namespace {
   const ns: Namespace = { current_harness: harness, cmd: spec.command };
   for (const action of spec.actions) {
     if (action.suppress === true) continue;
-    ns[action.dest] = action.kind === "store_true" ? false : action.kind === "append" ? [] : null;
+    const list = action.kind === "append" && action.nullable !== true;
+    ns[action.dest] = action.kind === "store_true" ? false : list ? [] : null;
   }
   return ns;
 }
@@ -62,13 +65,13 @@ function coerceValue(action: Action, value: string): string | number {
   if (action.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action) && value.includes("://"))
     deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
+  if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
   if (action.int === true) {
     if (!INT_RE.test(value)) deferNow("int needs argparse");
     const parsed = Number(value);
     if (!Number.isSafeInteger(parsed)) deferNow("int needs argparse");
     return parsed;
   }
-  if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
   return value;
 }
 
@@ -224,6 +227,7 @@ function parseWith(
     for (const group of spec.exclusive) {
       if (group.filter((dest) => seen.has(dest)).length > 1) deferNow("exclusive flags clash");
     }
+    if (spec.oneOf?.some((dest) => seen.has(dest)) === false) deferNow("flag needs argparse");
     const missing = spec.actions
       .filter((action) => action.required === true && !seen.has(action.dest))
       .map((action) => action.flags[0] ?? action.dest);
@@ -256,4 +260,26 @@ export function parseReviewRound(argv: readonly string[], env: NamespaceEnv = {}
 
 export function parseLandCheck(argv: readonly string[], env: NamespaceEnv = {}): ParsedNamespace {
   return parseWith(LAND_CHECK_SPEC, LAND_FLAGS, argv, env);
+}
+
+/** A URL `_safe_ref_args` keeps as given. It cleans any other before the fingerprint. */
+const PLAIN_PR_URL = pythonRegex(
+  String.raw`^https://[a-z0-9.-]+(?:/[A-Za-z0-9_.~-]+)+/pull/[1-9][0-9]*\Z`,
+);
+
+/** `vars(args)` of the gate commands: only a keyed call reads it, for its fingerprint. */
+export function parseGate(
+  command: string,
+  argv: readonly string[],
+  env: NamespaceEnv,
+): ParsedNamespace {
+  if (command === "review-round") {
+    const parsed = parseReviewRound(argv, env);
+    const ref = parsed.status === "ok" ? String(parsed.namespace["ref"]) : "";
+    if (!ref.includes("://") || PLAIN_PR_URL.test(ref)) return parsed;
+    return { status: "defer", reason: "--ref URL needs argparse" };
+  }
+  if (command === "land-check") return parseLandCheck(argv, env);
+  const spec = command === "select" ? SELECT_SPEC : DISPATCH_CHECK_SPEC;
+  return parseWith(spec, flagIndex(spec), argv, env);
 }
