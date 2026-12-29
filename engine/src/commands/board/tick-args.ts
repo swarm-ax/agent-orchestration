@@ -6,7 +6,7 @@ import { closestMatch } from "../ledger/log-refusals.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { helpText } from "../shared/help.ts";
 import { isAmbiguousArgparseValue, isArgparseValue, isAsciiText, type Parsed } from "./args.ts";
-import { unrecognized } from "./snapshot-tick-hints.ts";
+import { optionNames, unrecognized } from "./snapshot-tick-hints.ts";
 
 export { isThreadId, lexical, pathArg, pathFlag, type Parsed } from "./args.ts";
 
@@ -36,17 +36,6 @@ const emptyPathError = (flag: string): SelectionResult =>
     `error: 1 problem(s); action: supply a non-empty path to ${flag}; see ${tickCommand("--help")}`,
   ]);
 
-function isAbbreviatedOption(token: string): boolean {
-  const name = token.split("=", 1)[0] ?? "";
-  return (
-    name.startsWith("--") &&
-    token !== "--" &&
-    name !== "--help" &&
-    !ALL_LONG.includes(name) &&
-    (ALL_LONG.some((opt) => opt.startsWith(name)) || "--help".startsWith(name))
-  );
-}
-
 type ParseState = {
   argv: readonly string[];
   vars: NodeJS.ProcessEnv;
@@ -64,7 +53,7 @@ function invalidHarness(state: ParseState, glued: boolean, value: string): Selec
   const match = closestMatch(value, HARNESSES);
   if (match === undefined || !state.validateExample) return usage(problem);
   const corrected = [...state.argv];
-  corrected[state.at] = glued ? `--from=${match}` : match;
+  corrected[state.at] = glued ? corrected[state.at]?.split("=", 1)[0] + "=" + match : match;
   const check = parseTickArgs(corrected, state.vars, false);
   const fix = "flags" in check ? `\ncorrected example: ${tickCommand(...corrected)}` : "";
   return usage(`${problem}; did you mean ${pyRepr(match)}?${fix}`);
@@ -99,10 +88,14 @@ function readTickValued(
   return undefined;
 }
 
-function readTickOption(state: ParseState, token: string): SelectionResult | undefined {
+function readTickOption(
+  state: ParseState,
+  token: string,
+  name: string,
+): SelectionResult | undefined {
   state.runEnded = state.positionals.length > 0;
   const cut = token.indexOf("=");
-  const name = cut < 0 ? token : token.slice(0, cut);
+
   if ((name === "--help" || name === "-h") && state.plain && isAsciiText(token))
     return usage(`argument -h/--help: ignored explicit argument ${pyRepr(token.slice(cut + 1))}`);
   if (!ALL_LONG.includes(name)) {
@@ -131,14 +124,13 @@ function pushRemainder(state: ParseState, token: string): void {
     target.push(state.argv[rest] ?? "");
 }
 
-/** Exact `tick` options and argparse-compatible syntax replies before host reads. */
+/** `tick` options and argparse-compatible syntax replies before host reads. */
 export function parseTickArgs(
   argv: readonly string[],
   vars: NodeJS.ProcessEnv,
   validateExample = true,
 ): Parsed | SelectionResult {
-  if (argv.some((token) => token.includes("\0"))) deferNow("NUL byte cannot come from a shell");
-  if (argv.some(isAbbreviatedOption)) deferNow("flag needs argparse");
+  const names = optionNames(argv, [...ALL_LONG, "--help"]);
   const help = helpText("tick", ["--help"], vars);
   const state: ParseState = {
     argv,
@@ -157,7 +149,8 @@ export function parseTickArgs(
       pushRemainder(state, token);
       break;
     }
-    if (token === "-h" || token === "--help") {
+    const name = names[state.at] ?? token;
+    if (!token.includes("=") && (name === "-h" || name === "--help")) {
       return help !== undefined
         ? { kind: "handled", exitCode: 0, stdout: help, stderr: "" }
         : deferNow("flag needs argparse");
@@ -167,7 +160,7 @@ export function parseTickArgs(
       (state.runEnded ? state.extras : state.positionals).push(token);
       continue;
     }
-    const err = readTickOption(state, token);
+    const err = readTickOption(state, token, name);
     if (err !== undefined) return err;
   }
   if (state.extras.length > 0) {
