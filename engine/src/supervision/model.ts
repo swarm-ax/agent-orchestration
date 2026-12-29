@@ -62,6 +62,8 @@ export interface PlanInput {
   holds?: readonly string[];
   /** True when a structured plan-level pause holds this plan (never inferred from item IDs). */
   planHeld?: boolean;
+  /** Item IDs with unsettled dispatch receipts in `<plan>.dispatch.json`. */
+  reserved?: readonly string[];
   items: readonly PlanItemInput[];
   /** The Current state `Repo:` as owner/name, or null: digest grouping only, never a decision. */
   repo?: string | null;

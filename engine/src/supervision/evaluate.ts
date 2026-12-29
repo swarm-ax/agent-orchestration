@@ -28,13 +28,13 @@ export function claimKey(alert: Observation): string {
   const recipient = filled(alert.owning_thread) ? alert.owning_thread : [alert.plan];
   if (alert.classification === "not open") return pyDumps(["not open", alert.plan, alert.item]);
   if (alert.classification === "waiting-external")
-    return pyDumps(["waiting-external", alert.thread, alert.last_activity_at ?? null]);
+    return pyDumps([null, "waiting-external", alert.thread, alert.last_activity_at ?? null]);
   return pyDumps(
     filled(alert.thread) ? [recipient, alert.thread] : [recipient, alert.plan, alert.item],
   );
 }
 
-const isExternalWaitKey = (key: string): boolean => key.startsWith('["waiting-external",');
+const isExternalWaitKey = (key: string): boolean => key.startsWith('[null, "waiting-external",');
 
 /** `_conversation_groups`: unclaimed alerts by owner, then by claim key. */
 function groupAlerts(

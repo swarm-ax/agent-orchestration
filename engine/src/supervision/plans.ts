@@ -180,6 +180,34 @@ interface ReadPlans {
  * whose Items table cannot be parsed in full becomes a note and an `unparsed` slug; a plan with
  * a partly read table still contributes the rows that were read.
  */
+/** Unsettled item IDs from `<planPath>.dispatch.json`, matching Python `_unsettled_dispatch`. */
+export function reservedItems(path: string): string[] {
+  const dispatch = `${path}.dispatch.json`;
+  const read = (() => {
+    try {
+      return readRegular(dispatch, MAX_PLAN_BYTES);
+    } catch {
+      return undefined;
+    }
+  })();
+  if (read === undefined || "skip" in read) return [];
+  let data: unknown;
+  try {
+    data = JSON.parse(read.bytes.toString("utf8"));
+  } catch {
+    return [];
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+  const ids = new Set<string>();
+  for (const record of Object.values(data as Record<string, unknown>)) {
+    if (typeof record !== "object" || record === null || Array.isArray(record)) continue;
+    if (Object.hasOwn(record, "thread") || Object.hasOwn(record, "retired")) continue;
+    const item = (record as Record<string, unknown>).item;
+    if (typeof item === "string" && item !== "") ids.add(item);
+  }
+  return [...ids];
+}
+
 export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
   const read: ReadPlans = { plans: [], notes: [], unparsed: [] };
   for (const slug of planSlugs(readdirSync(dir))) {
@@ -187,7 +215,10 @@ export function readPlans(dir: string, maxChars: number, home: string): ReadPlan
     const file = planLabel(path, home);
     const got = planBytes(path, file);
     const plan = "bytes" in got ? readPlan(got.bytes, slug, maxChars, file) : got;
-    if (plan.plan !== undefined) read.plans.push(plan.plan);
+    if (plan.plan !== undefined) {
+      const reserved = reservedItems(path);
+      read.plans.push(reserved.length === 0 ? plan.plan : { ...plan.plan, reserved });
+    }
     if (plan.note === undefined) continue;
     read.unparsed.push(slug);
     read.notes.push(plan.note);

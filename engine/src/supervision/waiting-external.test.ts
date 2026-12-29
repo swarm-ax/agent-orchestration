@@ -316,7 +316,7 @@ void test("waiting-external: deduped once per (thread, last_activity_at), re-fir
   const firstAlert = first.alerts[0];
   assert.ok(firstAlert !== undefined);
   const key = claimKey(firstAlert);
-  assert.equal(key, '["waiting-external", "owner-a", "2026-12-29T01:00:00Z"]');
+  assert.equal(key, '[null, "waiting-external", "owner-a", "2026-12-29T01:00:00Z"]');
   assert.equal(first.days[key], "2026-12-29");
 
   const second = evaluate(
@@ -334,7 +334,10 @@ void test("waiting-external: deduped once per (thread, last_activity_at), re-fir
   const thirdAlert = third.alerts[0];
   assert.equal(third.wake, true);
   assert.ok(thirdAlert !== undefined);
-  assert.equal(claimKey(thirdAlert), '["waiting-external", "owner-a", "2026-12-29T01:30:00Z"]');
+  assert.equal(
+    claimKey(thirdAlert),
+    '[null, "waiting-external", "owner-a", "2026-12-29T01:30:00Z"]',
+  );
 });
 
 void test("waiting-external: clock moving backwards emits no notice", () => {
@@ -367,7 +370,7 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
     page([
       {
         threadId: "t-mon-only",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         blockedOnThreadWait: false,
         pendingBackgroundTasks: [
@@ -377,7 +380,7 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
       },
       {
         threadId: "t-mixed",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         blockedOnThreadWait: false,
         pendingBackgroundTasks: [
@@ -387,25 +390,25 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
       },
       {
         threadId: "t-child-id",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         pendingBackgroundTasks: [{ kind: "monitor", awaited: true, childThreadId: "child-2" }],
       },
       {
         threadId: "t-with-null",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         pendingBackgroundTasks: [{ kind: "monitor", awaited: true }, null],
       },
       {
         threadId: "t-command",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         pendingBackgroundTasks: [{ kind: "command", awaited: true }],
       },
       {
         threadId: "t-mon-and-command",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         pendingBackgroundTasks: [
           { kind: "monitor", awaited: true },
@@ -414,7 +417,7 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
       },
       {
         threadId: "t-mon-cmd-subagent",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         pendingBackgroundTasks: [
           { kind: "monitor", awaited: true },
@@ -424,7 +427,7 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
       },
       {
         threadId: "t-other-kind",
-        status: "idle",
+        status: "waiting",
         updatedAt: AT_00,
         pendingBackgroundTasks: [{ kind: "build", awaited: true }],
       },

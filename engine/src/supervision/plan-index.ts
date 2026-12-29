@@ -15,7 +15,15 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { PlanInput, PlanItemInput } from "./model.ts";
-import { planBytes, planLabel, planSlugs, readPlan, readRegular, type PlanFile } from "./plans.ts";
+import {
+  planBytes,
+  planLabel,
+  planSlugs,
+  readPlan,
+  readRegular,
+  reservedItems,
+  type PlanFile,
+} from "./plans.ts";
 import { writeAtomic } from "./state.ts";
 import { parseInstant } from "./text.ts";
 
@@ -276,7 +284,12 @@ export function indexPlans(dir: string, options: IndexOptions): PlanIndex {
     if (found === undefined) continue;
     entries.set(`${slug}.md`, found.entry);
     dirty ||= found.changed;
-    if (found.entry.plan !== undefined) result.plans.push(found.entry.plan);
+    if (found.entry.plan !== undefined) {
+      const reserved = reservedItems(join(dir, `${slug}.md`));
+      result.plans.push(
+        reserved.length === 0 ? found.entry.plan : { ...found.entry.plan, reserved },
+      );
+    }
     if (found.entry.note === undefined) continue;
     result.unparsed.push(slug);
     if (found.entry.hash === null) result.unreadable.push(slug);

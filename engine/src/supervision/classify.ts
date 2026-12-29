@@ -23,16 +23,44 @@ function isPlanHeld(plan: PlanInput): boolean {
   return plan.planHeld === true;
 }
 
+const PR_ISSUE_URL = pythonRegex(
+  String.raw`^[a-z][a-z0-9+.-]*://[^/\s]+/([^/\s]+)/([^/\s]+)/(?:pull|issues)/([0-9]+)\Z`,
+  "i",
+);
+const QUALIFIED_REF = pythonRegex(String.raw`^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)#([0-9]+)\Z`, "i");
+const BARE_NUM_REF = pythonRegex(String.raw`^#([0-9]+)\Z`);
+const REF_SPLIT = pythonRegex(String.raw`[\s,]+`);
+
+function canonicalRef(raw: string, repo?: string | null): string {
+  let token = raw.trim();
+  while (token.startsWith("`") && token.endsWith("`") && token.length >= 2)
+    token = token.slice(1, -1).trim();
+  while (token.endsWith("/")) token = token.slice(0, -1);
+  const url = PR_ISSUE_URL.exec(token);
+  if (url !== null) return `${url[1]}/${url[2]}#${url[3]}`.toLowerCase();
+  const qual = QUALIFIED_REF.exec(token);
+  if (qual !== null) return `${qual[1]}#${qual[2]}`.toLowerCase();
+  const bare = BARE_NUM_REF.exec(token);
+  if (bare !== null && filled(repo)) return `${repo.toLowerCase()}#${bare[1]}`;
+  return token;
+}
+
 function hasResumeFollowup(
   refs: ReadonlySet<string> | undefined,
   candidates: readonly (string | undefined)[],
+  repo?: string | null,
 ): boolean {
   if (refs === undefined || refs.size === 0) return false;
+  const canonical = new Set<string>();
+  for (const ref of refs) {
+    const c = canonicalRef(ref, repo);
+    if (c !== "") canonical.add(c);
+  }
   for (const raw of candidates) {
     if (raw === undefined || raw === "") continue;
-    if (refs.has(raw)) return true;
-    for (const ref of refs) {
-      if (ref !== "" && raw.includes(ref)) return true;
+    for (const part of raw.split(REF_SPLIT)) {
+      const c = canonicalRef(part, repo);
+      if (c !== "" && canonical.has(c)) return true;
     }
   }
   return false;
@@ -71,6 +99,7 @@ function isBlockedLocally(item: PlanItemInput | undefined, deps: readonly string
 /** Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`. */
 function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
   const { after, dependents, waiting, byId } = buildDepGraph(plan.items);
+  const reserved = new Set(plan.reserved ?? []);
   const queue = plan.items.filter((row) => (waiting.get(row.id) ?? 0) === 0).map((row) => row.id);
   const finished = new Set<string>();
   const ready = new Set<string>();
@@ -80,7 +109,7 @@ function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
     const kind = item === undefined ? undefined : stateKind(item.state, prefixes);
     if (!isBlockedLocally(item, deps, kind) && deps.every((dep) => finished.has(dep))) {
       if (kind === "done") finished.add(id);
-      else if (kind === "pending" && item?.held !== true) ready.add(id);
+      else if (kind === "pending" && item?.held !== true && !reserved.has(id)) ready.add(id);
     }
     for (const next of dependents.get(id) ?? []) {
       const left = (waiting.get(next) ?? 1) - 1;
@@ -114,10 +143,18 @@ function ownPlanExternalWaits(
     if (!filled(plan.owner)) continue;
     owned.add(plan.owner);
     if (isPlanHeld(plan) || seen.has(plan.owner)) continue;
-    if (hasResumeFollowup(resumeRefs, [plan.owner, plan.slug])) continue;
+    if (hasResumeFollowup(resumeRefs, [plan.owner, plan.slug], plan.repo)) continue;
     const row = context.threads.get(plan.owner);
     if (row === undefined || !isWaitingExternal(row, context.now, baseMinutes)) continue;
-    const firstReady = readyItemIds(plan, context.prefixes)[0];
+    const byId = new Map(plan.items.map((item) => [item.id, item]));
+    const firstReady = readyItemIds(plan, context.prefixes).find(
+      (id) =>
+        !hasResumeFollowup(
+          resumeRefs,
+          [id, `${plan.slug}/${id}`, byId.get(id)?.prIssue],
+          plan.repo,
+        ),
+    );
     if (firstReady === undefined) continue;
     seen.add(plan.owner);
     observations.push({
@@ -153,18 +190,16 @@ function linkedExternalWaits(
   const observations: Observation[] = [];
   const resumeRefs = context.input.resumeRefs;
   for (const [tid, rows] of Array.from(linked)) {
-    const first = rows[0];
+    const first = rows.find((r) => filled(r.plan.owner)) ?? rows[0];
     if (seen.has(tid) || first === undefined) continue;
-    const matchValues = [
-      tid,
-      ...rows.flatMap((r) => [
-        r.plan.slug,
-        r.item.id,
-        `${r.plan.slug}/${r.item.id}`,
-        r.item.prIssue,
-      ]),
-    ];
-    if (hasResumeFollowup(resumeRefs, matchValues)) continue;
+    const resumed = rows.some((r) =>
+      hasResumeFollowup(
+        resumeRefs,
+        [tid, r.plan.slug, r.item.id, `${r.plan.slug}/${r.item.id}`, r.item.prIssue],
+        r.plan.repo,
+      ),
+    );
+    if (resumed) continue;
     const threshold =
       rows.length === 1 ? Math.max(baseMinutes, SINGLE_ROW_EXTERNAL_WAIT_MINUTES) : baseMinutes;
     const row = context.threads.get(tid);

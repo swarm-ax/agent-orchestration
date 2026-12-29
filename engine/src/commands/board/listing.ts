@@ -96,7 +96,7 @@ function adapt(thread: Json): Json {
   };
   if (Array.isArray(tasks)) {
     row.pending_background_work = tasks.length > 0;
-    if (row.status === "waiting" && !blockedWait && tasks.length > 0) {
+    if (status === "waiting" && !blockedWait && tasks.length > 0) {
       const allTyped = tasks.every((task) => {
         if (!isMap(task)) return false;
         const k = own(task, "kind");

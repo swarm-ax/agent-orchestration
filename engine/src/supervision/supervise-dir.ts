@@ -191,5 +191,11 @@ export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
       else if (ctx.run.errors.length === failures) ctx.run.errors.push(repair);
     }
   }
+  const seenIds = new Set<string>();
+  ctx.run.envelopes = ctx.run.envelopes.filter((envelope) => {
+    if (seenIds.has(envelope.id)) return false;
+    seenIds.add(envelope.id);
+    return true;
+  });
   return ctx.run;
 }
