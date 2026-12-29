@@ -24,6 +24,7 @@ export type ContextBudgetConfig = {
   readonly minCallsImplicitCache?: number | undefined;
   readonly fallbackTurns?: number | undefined;
   readonly fallbackBytes?: number | undefined;
+  readonly cacheWriteProviders?: readonly string[] | undefined;
 };
 
 export type ContextBudgetInput = {
@@ -47,7 +48,13 @@ export type ContextBudgetDecision = {
   readonly telemetry: boolean;
 };
 
-const CACHE_WRITE_PROVIDERS = new Set(["claude", "anthropic"]);
+const DEFAULT_CACHE_WRITE_PROVIDERS: readonly string[] = [
+  "claude",
+  "anthropic",
+  "claudeagent",
+  "claude_code",
+  "claude-code",
+];
 
 function isNonNegFinite(value: number | undefined): value is number {
   return value !== undefined && Number.isFinite(value) && value >= 0;
@@ -67,9 +74,16 @@ function resolveFraction(value: number | undefined): number {
     : DEFAULT_WINDOW_FRACTION;
 }
 
-export function cacheProfileForProvider(provider: string | undefined): CacheProfile {
+export function cacheProfileForProvider(
+  provider: string | undefined,
+  cacheWriteProviders?: readonly string[],
+): CacheProfile {
   const normalized = provider?.trim().toLowerCase() ?? "";
-  return CACHE_WRITE_PROVIDERS.has(normalized) ? "cache_write" : "implicit_cache";
+  if (normalized.length === 0) return "implicit_cache";
+  const list = cacheWriteProviders ?? DEFAULT_CACHE_WRITE_PROVIDERS;
+  return list.some((entry) => entry.trim().toLowerCase() === normalized)
+    ? "cache_write"
+    : "implicit_cache";
 }
 
 export function computeRefreshThreshold(
@@ -88,13 +102,13 @@ export function computeMinCalls(
   provider: string | undefined,
   config?: ContextBudgetConfig,
 ): number {
-  return cacheProfileForProvider(provider) === "cache_write"
+  return cacheProfileForProvider(provider, config?.cacheWriteProviders) === "cache_write"
     ? nonNegIntOr(config?.minCallsCacheWrite, DEFAULT_MIN_CALLS_CACHE_WRITE)
     : nonNegIntOr(config?.minCallsImplicitCache, DEFAULT_MIN_CALLS_IMPLICIT_CACHE);
 }
 
 export function evaluateContextBudget(input: ContextBudgetInput): ContextBudgetDecision {
-  const cacheProfile = cacheProfileForProvider(input.provider);
+  const cacheProfile = cacheProfileForProvider(input.provider, input.config?.cacheWriteProviders);
   const threshold = computeRefreshThreshold(input.contextWindow, input.config);
   const minCalls = computeMinCalls(input.provider, input.config);
   const telemetry = isNonNegFinite(input.contextTokens);

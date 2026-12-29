@@ -271,12 +271,164 @@ void test("drops truncated first line in bounded tail read and handles missing/e
   const metrics = readAntigravityTranscriptMetrics(file, { tailBytes: 120 });
   assert.ok(metrics !== undefined);
   assert.equal(metrics.contextTokens, 100);
-  assert.equal(metrics.callsSinceRefresh, 1);
+  assert.equal(metrics.callsSinceRefresh, undefined);
 
   assert.equal(readClaudeTranscriptMetrics(join(dir, "missing.jsonl")), undefined);
   const empty = writeJsonl(dir, "empty.jsonl", []);
   writeFileSync(empty, "", "utf8");
   assert.equal(readCodexTranscriptMetrics(empty), undefined);
+});
+
+void test("F1: truncated tail omits callsSinceRefresh so policy cannot stall in hysteresis_wait", () => {
+  const dir = makeTempDir();
+  const pad = "x".repeat(8_192);
+  const lines: string[] = [];
+  for (let i = 0; i < 12; i += 1) {
+    lines.push(
+      JSON.stringify({
+        type: "assistant",
+        requestId: `req-${i}`,
+        message: { model: "claude-test-1", usage: { input_tokens: 360_000 } },
+        pad,
+      }),
+    );
+  }
+  const file = writeJsonl(dir, "claude-large.jsonl", lines);
+  const metrics = readClaudeTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.contextTokens, 360_000);
+  assert.equal(metrics.callsSinceRefresh, undefined);
+  const decision = evaluateContextBudget({
+    provider: "claude",
+    contextTokens: metrics.contextTokens,
+    contextWindow: 1_000_000,
+    callsSinceRefresh: metrics.callsSinceRefresh,
+    atBoundary: true,
+  });
+  assert.equal(decision.action, "refresh");
+  assert.equal(decision.reason, "threshold_reached");
+});
+
+void test("F2a: deduplicates Claude assistant rows sharing requestId or message.id", () => {
+  const dir = makeTempDir();
+  const lines: string[] = [];
+  for (let i = 0; i < 9; i += 1) {
+    for (let block = 0; block < 3; block += 1) {
+      lines.push(
+        JSON.stringify({
+          type: "assistant",
+          ...(i % 2 === 0 ? { requestId: `req-${i}` } : {}),
+          message: {
+            id: `msg-${i}`,
+            model: "claude-test-1",
+            usage: { input_tokens: 180_000 },
+          },
+        }),
+      );
+    }
+  }
+  const file = writeJsonl(dir, "claude-dedup.jsonl", lines);
+  const metrics = readClaudeTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.callsSinceRefresh, 9);
+  const decision = evaluateContextBudget({
+    provider: "claude",
+    contextTokens: metrics.contextTokens,
+    callsSinceRefresh: metrics.callsSinceRefresh,
+  });
+  assert.equal(decision.action, "keep");
+  assert.equal(decision.reason, "hysteresis_wait");
+});
+
+void test("F2b: counts only one Codex usage shape when both are present", () => {
+  const dir = makeTempDir();
+  const lines: string[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    lines.push(
+      JSON.stringify({
+        type: "token_usage_record",
+        payload: { usage: { input_tokens: 180_000, cached_input_tokens: 100_000 } },
+      }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: { last_token_usage: { input_tokens: 180_000, cached_input_tokens: 100_000 } },
+        },
+      }),
+    );
+  }
+  const file = writeJsonl(dir, "codex-both.jsonl", lines);
+  const metrics = readCodexTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.callsSinceRefresh, 5);
+  const decision = evaluateContextBudget({
+    provider: "codex",
+    contextTokens: metrics.contextTokens,
+    callsSinceRefresh: metrics.callsSinceRefresh,
+  });
+  assert.equal(decision.action, "keep");
+  assert.equal(decision.reason, "hysteresis_wait");
+});
+
+void test("F3: ignores Claude synthetic and sidechain rows", () => {
+  const dir = makeTempDir();
+  const file = writeJsonl(dir, "claude-filter.jsonl", [
+    JSON.stringify({
+      type: "assistant",
+      requestId: "req-main",
+      message: { model: "claude-test-1", usage: { input_tokens: 360_000 } },
+    }),
+    JSON.stringify({
+      type: "assistant",
+      requestId: "req-synth",
+      message: { model: "<synthetic>", usage: { input_tokens: 0 } },
+    }),
+    JSON.stringify({
+      type: "assistant",
+      isSidechain: true,
+      requestId: "req-side",
+      message: { model: "claude-test-1", usage: { input_tokens: 9_000 } },
+    }),
+  ]);
+  const metrics = readClaudeTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.contextTokens, 360_000);
+  assert.equal(metrics.callsSinceRefresh, 1);
+});
+
+void test("F4: returns transcriptBytes when tail contains no parseable token sample", () => {
+  const dir = makeTempDir();
+  const hugeLine = JSON.stringify({ type: "user", pad: "z".repeat(70_000) });
+  const file = writeJsonl(dir, "no-sample.jsonl", [hugeLine]);
+  const metrics = readClaudeTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.contextTokens, undefined);
+  assert.ok((metrics.transcriptBytes ?? 0) > 65_536);
+  const decision = evaluateContextBudget({
+    provider: "claude",
+    contextTokens: metrics.contextTokens,
+    transcriptBytes: DEFAULT_FALLBACK_BYTES,
+  });
+  assert.equal(decision.action, "refresh");
+  assert.equal(decision.reason, "fallback_bytes");
+});
+
+void test("F5: treats claudeAgent, claude_code, and custom cacheWriteProviders as cache_write", () => {
+  assert.equal(cacheProfileForProvider("claudeAgent"), "cache_write");
+  assert.equal(cacheProfileForProvider("claude_code"), "cache_write");
+  assert.equal(computeMinCalls("claudeAgent"), DEFAULT_MIN_CALLS_CACHE_WRITE);
+  assert.equal(computeMinCalls("claude_code"), DEFAULT_MIN_CALLS_CACHE_WRITE);
+  const custom = evaluateContextBudget({
+    provider: "vendor-x",
+    contextTokens: 200_000,
+    callsSinceRefresh: 15,
+    config: { cacheWriteProviders: ["vendor-x"] },
+  });
+  assert.equal(custom.cacheProfile, "cache_write");
+  assert.equal(custom.minCalls, 25);
+  assert.equal(custom.action, "keep");
+  assert.equal(custom.reason, "hysteresis_wait");
 });
 
 void test("reads generic env metrics and ignores invalid values", () => {
