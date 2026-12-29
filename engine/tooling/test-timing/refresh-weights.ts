@@ -4,19 +4,25 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { isShardedProcessTest } from "../run-tests.ts";
-import { loadProcessWeights } from "./process-weights.ts";
+import {
+  MAX_OBSERVED_WEIGHT_SECONDS,
+  MAX_WEIGHT_OVERRIDES_BYTES,
+  loadProcessWeights,
+} from "./process-weights.ts";
 
 const DURATION_LINE = /\bprocess-file-duration\s+(\S+)\s+(\d+)ms(?:\s|$)/u;
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-function medianSeconds(samples: readonly number[]): number {
+function median(samples: readonly number[]): number {
   const sorted = [...samples].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
-  const medianMs =
-    sorted.length % 2 === 1
-      ? (sorted[mid] ?? 0)
-      : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
-  return Math.max(0.1, Math.round(medianMs / 100) / 10);
+  return sorted.length % 2 === 1
+    ? (sorted[mid] ?? 0)
+    : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+}
+
+function medianSeconds(samples: readonly number[]): number {
+  return Math.max(0.1, Math.round(median(samples) / 100) / 10);
 }
 
 export function parseDurationLines(text: string): Map<string, number[]> {
@@ -57,6 +63,40 @@ export function computeRefreshedWeights(options: {
     if (value !== undefined) refreshed[key] = value;
   }
   return refreshed;
+}
+
+export function computeLandWeightOverrides(
+  logs: readonly string[],
+  weights: ReadonlyMap<string, number>,
+  existingFiles: ReadonlySet<string>,
+): Record<string, number> {
+  const observed = new Map<string, number[]>();
+  for (const log of logs) {
+    for (const [file, samples] of parseDurationLines(log)) {
+      const duration = median(samples);
+      if (duration > MAX_OBSERVED_WEIGHT_SECONDS * 1000 || !existingFiles.has(file)) continue;
+      const bucket = observed.get(file) ?? [];
+      bucket.push(duration);
+      observed.set(file, bucket);
+    }
+  }
+  const overrides = new Map<string, readonly number[]>();
+  for (const [file, samples] of observed) {
+    const old = weights.get(file);
+    const next = medianSeconds(samples);
+    const delta = Math.abs(old === undefined ? 0 : next - old);
+    if (
+      old === undefined ||
+      (samples.length >= 2 &&
+        delta >= 10 &&
+        (Math.max(old, next) >= 2 * Math.min(old, next) ||
+          (old < 60 && next >= 60) ||
+          (Math.max(old, next) >= 120 && delta >= 20)))
+    ) {
+      overrides.set(file, samples);
+    }
+  }
+  return computeRefreshedWeights({ observed: overrides, existingFiles, snapshot: new Map() });
 }
 
 export function findAbsorbedFragments(options: {
@@ -104,6 +144,7 @@ function runCli(): void {
     options: {
       log: { type: "string", multiple: true, default: [] },
       write: { type: "boolean", default: false },
+      "github-output": { type: "string" },
     },
   });
   const timingDir = import.meta.dirname;
@@ -113,15 +154,27 @@ function runCli(): void {
       isShardedProcessTest,
     ),
   );
+  const loaded = loadProcessWeights(timingDir);
+  const logs = values.log.map((path) => readFileSync(path, "utf8"));
+  if (values["github-output"] !== undefined) {
+    const overrides = computeLandWeightOverrides(logs, loaded.weights, existingFiles);
+    const payload = JSON.stringify(overrides);
+    if (Buffer.byteLength(payload) > MAX_WEIGHT_OVERRIDES_BYTES) {
+      console.warn("warning: land process weights exceed the size limit; using checked-in weights");
+      return;
+    }
+    console.log(`refresh-weights: ${Object.keys(overrides).length} land weight overrides`);
+    writeFileSync(values["github-output"], `weights=${payload}\n`, { flag: "a" });
+    return;
+  }
   const observed = new Map<string, number[]>();
-  for (const logPath of values.log) {
-    for (const [file, samples] of parseDurationLines(readFileSync(logPath, "utf8"))) {
+  for (const log of logs) {
+    for (const [file, samples] of parseDurationLines(log)) {
       const bucket = observed.get(file);
       if (bucket === undefined) observed.set(file, [...samples]);
       else bucket.push(...samples);
     }
   }
-  const loaded = loadProcessWeights(timingDir);
   const refreshed = computeRefreshedWeights({
     observed,
     snapshot: loaded.snapshot,

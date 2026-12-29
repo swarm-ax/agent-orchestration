@@ -95,16 +95,17 @@ def refresh_release_weights(checkout, run, state):
             "--workflow", "validate.yml", "--event", "merge_group", "--status", "success", "--limit", "100",
             "--json", "databaseId,headSha"]))
         selected = next((candidate["databaseId"] for candidate in runs if candidate.get("headSha") == state["head"]), None)
-        if type(selected) is not int or selected < 1:
-            raise ValueError("no green merge-group run found for the release base")
         record = [sys.executable, "-I", "tools/performance.py", "--record-weights-from-ci"]
-        try:
-            _step(checkout, run, [*record, str(selected)])
-        except ValueError as exc:
-            if not _incomplete_ci_timings(exc):
-                raise
-            if not path.is_file() or path.read_bytes() != original:
-                path.write_bytes(original)
+        if type(selected) is int and selected >= 1:
+            try:
+                _step(checkout, run, [*record, str(selected)])
+            except ValueError as exc:
+                if not _incomplete_ci_timings(exc):
+                    raise
+                if not path.is_file() or path.read_bytes() != original:
+                    path.write_bytes(original)
+                selected = None
+        if type(selected) is not int or selected < 1:
             selected = _select_nightly_run(checkout, run, state)
             _step(checkout, run, [*record, str(selected)])
         new_weights = json.loads(path.read_bytes())

@@ -511,6 +511,7 @@ function loadSelectionWeights(
     if (!inspectDisk) return { ok: true, weights: new Map(processWeights) };
     const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"), {
       isAllowedKey: isShardedProcessTest,
+      observed: process.env["AO_PROCESS_WEIGHT_OVERRIDES"],
     });
     const invalid = findInvalidFragmentKey(loaded.fragments, candidateSet);
     if (invalid !== undefined) {

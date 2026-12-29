@@ -3,6 +3,9 @@ import { join } from "node:path";
 
 export const WEIGHTS_FRAGMENT_PREFIX = "engine/tooling/test-timing/weights.d/";
 
+export const MAX_WEIGHT_OVERRIDES_BYTES = 64 * 1024;
+export const MAX_OBSERVED_WEIGHT_SECONDS = 600;
+
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -96,7 +99,26 @@ export function parseWeightFragment(text: string, source: string): Map<string, n
   return result;
 }
 
+export function readObservedProcessWeights(
+  source = process.env["AO_PROCESS_WEIGHT_OVERRIDES"],
+): ReadonlyMap<string, number> {
+  if (source === undefined || source === "") return new Map();
+  try {
+    if (Buffer.byteLength(source) <= MAX_WEIGHT_OVERRIDES_BYTES) {
+      const weights = parseWeightFragment(source, "green land runs");
+      if ([...weights.values()].every((seconds) => seconds <= MAX_OBSERVED_WEIGHT_SECONDS)) {
+        return weights;
+      }
+    }
+  } catch {
+    // Optional CI timing evidence can always fall back to the checked-in data.
+  }
+  console.warn("warning: invalid land process weights; using checked-in weights");
+  return new Map();
+}
+
 export type LoadProcessWeightsOptions = {
+  observed?: string | undefined;
   isAllowedKey?: ((key: string) => boolean) | undefined;
 };
 
@@ -144,6 +166,11 @@ export function loadProcessWeights(
       weights.set(key, value);
     }
     fragments.set(name, fragment);
+  }
+  if (options?.observed !== undefined) {
+    for (const [file, weight] of readObservedProcessWeights(options.observed)) {
+      if (options.isAllowedKey?.(file) !== false) weights.set(file, weight);
+    }
   }
   return { weights, snapshot, fragments };
 }
