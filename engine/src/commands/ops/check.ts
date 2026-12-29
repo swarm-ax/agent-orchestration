@@ -1,6 +1,6 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { plainAssets, rejected } from "./check-data.ts";
+import { escalationPreferences, plainAssets, rejected } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
@@ -48,6 +48,7 @@ export function checkedAssets(
   preloaded?: Yaml,
   hasOffers = false,
   catalogPath = skillFile("catalog.yaml"),
+  validateEscalation = false,
 ): Checked {
   const assets =
     preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, true, read);
@@ -60,7 +61,8 @@ export function checkedAssets(
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, now)) deferNow("the catalog needs Python's report");
-  if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
+  const safe = validateEscalation ? escalationPreferences(checked).assets : checked;
+  if (!plainAssets(safe, example, catalog)) deferNow("the assets file needs the full check");
   if (local === undefined && !catalogFresh(shipped, now)) deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }
@@ -86,7 +88,14 @@ function cleanCheck(
     preloaded,
     (pairs?.length ?? 0) > 0,
     catalogPath,
+    true,
   );
+  const errors = escalationPreferences(assets).errors;
+  if (errors.length > 0)
+    return handled(1, [
+      ...errors.map((error) => `error: ${error}`),
+      `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`,
+    ]);
   const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
