@@ -140,7 +140,7 @@ const cases: Case[] = [
   board("non-ASCII owner id", ["--mine", "caf\u00e9"], { defers: true }),
   board("owner id that starts with a dash", ["--mine", "-x"], { defers: true }),
   board("owner id missing", ["--mine"], { defers: true }),
-  board("publish alone writes a file", ["--publish", "board.json"], { defers: true }),
+  board("publish alone writes a file", ["--publish", "board.json"]),
   board("empty publish path", ["--nudge", "--publish", ""], { defers: true }),
   board("empty plans path", ["--plans-dir", ""], { defers: true }),
   board("tilde plans path", ["--plans-dir", "~/plans"], { defers: true }),

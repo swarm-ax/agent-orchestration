@@ -13,7 +13,7 @@ import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
 export { boardBacklog } from "./board-backlog.ts";
-export { publishBoard } from "./board-publish.ts";
+export { publishBoard, publishError } from "./board-publish.ts";
 export { withProposal } from "./board-proposal.ts";
 export { noAlerts } from "./board-alerts.ts";
 export { boardFlow } from "./board-flow.ts";

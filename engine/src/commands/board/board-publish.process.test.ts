@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -115,6 +124,182 @@ void test("board --publish writes indented JSON matching Python", () => {
     assert.equal(ts.stdout, py.stdout);
     assert.equal(ts.stderr, py.stderr);
     assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+function runPy(args: string[], box: string, env: Record<string, string>) {
+  return runOrchPython(["board", ...args], {
+    cwd: box,
+    input: "",
+    env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+    timeoutMs: 30_000,
+    isolated: false,
+  });
+}
+
+void test("board --publish defers instead of swallowing Decisions cell deferral", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const text = [
+      "# Plan",
+      "",
+      "## Current state",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | Updated | Decisions |",
+      "|---|---|---|---|---|---|---|",
+      "| p1 | Item p1 | pending | #12 | no | | 2026-03-01: keep |",
+      "",
+    ].join("\n");
+    writeFileSync(join(pdir, "p.md"), text);
+    const target = join(box, "out.json");
+    const ts = runBoard(["--publish", target, "--plans-dir", pdir, "--now", NOW], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    assert.equal(ts.status, "defer", JSON.stringify(ts));
+    assert.equal(existsSync(target), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("board --publish populates thread_harnesses matching Python", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const text = [
+      "# Plan",
+      "",
+      "## Current state",
+      "",
+      "Owner thread: owner-1",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | Threads | Thread harnesses |",
+      "|---|---|---|---|---|---|---|",
+      '| p1 | Item p1 | running | #12 | no | t-abc | {"t-abc":"codex"} |',
+      "",
+    ].join("\n");
+    writeFileSync(join(pdir, "p.md"), text);
+    const tsTarget = join(box, "ts-board.json");
+    const pyTarget = join(box, "py-board.json");
+    const baseArgs = ["--plans-dir", pdir, "--now", NOW];
+    const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0);
+    assert.equal(py.status, 0);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    const tsText = readFileSync(tsTarget, "utf8");
+    const pyText = readFileSync(pyTarget, "utf8");
+    assert.equal(tsText, pyText);
+    assert.ok(tsText.includes('"thread_harnesses"'), tsText);
+    assert.ok(tsText.includes('"t-abc": "codex"'), tsText);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("board --publish --reconcile defers without writing", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const target = join(box, "out.json");
+    const ts = runBoard(["--publish", target, "--reconcile", "--plans-dir", pdir, "--now", NOW], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    assert.equal(ts.status, "defer", JSON.stringify(ts));
+    assert.equal(existsSync(target), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("board --publish defers before writing for an unowned overdue plan >= 10,000h", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const planPath = join(pdir, "p.md");
+    writeFileSync(planPath, plan([row("p1", "pending", "#12")]));
+    const oldTime = new Date("2025-01-01T00:00:00Z");
+    utimesSync(planPath, oldTime, oldTime);
+    const target = join(box, "out.json");
+    const ts = runBoard(["--publish", target, "--plans-dir", pdir, "--now", NOW], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    assert.equal(ts.status, "defer", JSON.stringify(ts));
+    assert.equal(existsSync(target), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+for (const rel of ["new.md", ".items.lock.sqlite"] as const) {
+  void test(`board --publish refuses dangling symlink targeting plans/${rel} in parity with Python`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const linkPath = join(box, "ln.json");
+      symlinkSync(join(pdir, rel), linkPath);
+      const args = ["--publish", linkPath, "--plans-dir", pdir, "--now", NOW];
+      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      const py = runPy(args, box, env);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 1);
+      assert.equal(py.status, 1);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.equal(existsSync(join(pdir, rel)), false);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const name of ["it's.md", "a\\b.md"] as const) {
+  void test(`board --publish matches Python quoting for ${name}`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const target = join(pdir, name);
+      const args = ["--publish", target, "--plans-dir", pdir, "--now", NOW];
+      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      const py = runPy(args, box, env);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 1);
+      assert.equal(py.status, 1);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.equal(existsSync(target), false);
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}
+
+void test("board --publish matches Python 120-char path truncation when plans dir is missing", () => {
+  const { box, assets, env } = makeBox();
+  try {
+    const missing = join(box, "no-such-plans");
+    const target = join(box, "x".repeat(130) + ".json");
+    const args = ["--publish", target, "--plans-dir", missing, "--now", NOW];
+    const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+    const py = runPy(args, box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 1);
+    assert.equal(py.status, 1);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
   } finally {
     rmSync(box, { recursive: true, force: true });
   }

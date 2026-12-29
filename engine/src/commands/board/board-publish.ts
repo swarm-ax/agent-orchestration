@@ -1,9 +1,9 @@
 // `--publish FILE` for `orch.py board`: refuses protected plan-state paths and writes Python's
 // `_board_json` payload atomically (mode 0600, 1-space indent, trailing newline).
-import { realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 
-import { pythonRegex } from "../../parity/regex.ts";
+import { pyRepr } from "../../core/entry.ts";
 import { shown } from "../../supervision/text.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
@@ -11,8 +11,6 @@ import { boardItem } from "./board-json.ts";
 import type { BoardProjection } from "./board-view.ts";
 import { writeAtomicText } from "./owner-lock.ts";
 import { safePath, type BoardEnv } from "./sandbox.ts";
-
-const AGE_INT = pythonRegex(String.raw`("age_hours": -?\d+)(,?\n)`, "g");
 
 const LOCK_SIDECARS = ["", "-journal", "-wal", "-shm"] as const;
 const LOCK_BASES = [
@@ -43,18 +41,47 @@ const FORGE_CACHE_NAMES = new Set<string>([
   ...LOCK_SIDECARS.map((suffix) => ".forge-states.json.lock.sqlite" + suffix),
 ]);
 
-function realOrSelf(path: string): string {
+function realPath(input: string): string {
   try {
-    return realpathSync(path);
+    return realpathSync(input);
   } catch {
-    return path;
+    // Follow dangling or chained symlinks component-by-component like Python's os.path.realpath.
   }
+  let current: string = sep;
+  const parts = resolve(input).split(sep).filter(Boolean);
+  const seen = new Set<string>();
+  while (parts.length > 0 && seen.size < 64) {
+    const part = parts.shift();
+    if (part === undefined || part === ".") continue;
+    if (part === "..") {
+      current = dirname(current);
+      continue;
+    }
+    const next = join(current, part);
+    let linkTarget: string | undefined;
+    try {
+      if (lstatSync(next).isSymbolicLink() && !seen.has(next)) {
+        seen.add(next);
+        linkTarget = readlinkSync(next);
+      }
+    } catch {
+      current = next;
+      continue;
+    }
+    if (linkTarget === undefined) {
+      current = next;
+      continue;
+    }
+    if (linkTarget.startsWith(sep)) current = sep;
+    parts.unshift(...linkTarget.split(sep).filter(Boolean));
+  }
+  return parts.length === 0 ? current : join(current, ...parts);
 }
 
 function isProtectedPublishTarget(target: string, pdir: string): boolean {
-  const realPdir = realOrSelf(pdir);
-  const local = join(realOrSelf(dirname(target)), basename(target));
-  const candidates = [local, realOrSelf(target)];
+  const realPdir = realPath(pdir);
+  const local = join(realPath(dirname(target)), basename(target));
+  const candidates = [local, realPath(target)];
   return candidates.some(
     (path) =>
       (dirname(path) === realPdir && PROTECTED_SUFFIXES.some((suffix) => path.endsWith(suffix))) ||
@@ -62,10 +89,38 @@ function isProtectedPublishTarget(target: string, pdir: string): boolean {
   );
 }
 
+function isIntegerToken(text: string): boolean {
+  const start = text.startsWith("-") ? 1 : 0;
+  if (start === text.length) return false;
+  for (let i = start; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
 function formatPublishJson(data: Record<string, unknown>): string {
   // Python emits integral `age_hours` floats with `.0`.
-  const raw = JSON.stringify(data, null, 1) + "\n";
-  return raw.replaceAll(AGE_INT, "$1.0$2");
+  const key = '"age_hours": ';
+  return (
+    JSON.stringify(data, null, 1)
+      .split("\n")
+      .map((line) => {
+        if (!line.trimStart().startsWith(key)) return line;
+        const comma = line.endsWith(",") ? "," : "";
+        const value = line.slice(line.indexOf(key) + key.length, comma ? -1 : undefined);
+        return isIntegerToken(value)
+          ? line.slice(0, line.length - comma.length) + ".0" + comma
+          : line;
+      })
+      .join("\n") + "\n"
+  );
+}
+
+export function publishError(publish: string): SelectionResult {
+  return handled(1, [
+    `error: 1 problem(s); action: restore plan access and pass a writable board --publish file (got ${pyRepr(shown(publish, 120))})`,
+  ]);
 }
 
 export function publishBoard(
@@ -77,46 +132,46 @@ export function publishBoard(
   projection: BoardProjection,
 ): SelectionResult | undefined {
   const { views, skipped, needsOwner, asked, close, decision, advisory, backlog } = projection;
+  // Build the payload outside the filesystem try/catch so Deferral propagates instead of becoming rc=1.
+  const notes = [
+    ...(advisory === undefined ? [] : [advisory]),
+    ...(views.length === 0 ? [] : reviewAdvisories(env, assetsFlag)),
+  ];
+  const data: Record<string, unknown> = {
+    plans_dir: safePath(env, pdir),
+    skipped,
+    unreadable: [],
+    needs_owner: needsOwner,
+    stale_plans: views.filter((view) => view.stale).map((view) => view.plan.slug),
+    language,
+    decision,
+    notes,
+    plans: views.map((view) => ({
+      plan: view.plan.slug,
+      has_items: view.plan.rows !== undefined,
+      last_updated_at:
+        new Date(Math.floor(view.plan.mtime) * 1000).toISOString().slice(0, 19) + "+00:00",
+      age_hours: view.age,
+      stale: view.stale,
+      lag_count: 0,
+      owning_thread: view.plan.owner,
+      forge_incomplete: false,
+      nudge: null,
+      ...(view.plan.holds.length === 0 ? {} : { holds: view.plan.holds }),
+      items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
+      threads: [],
+    })),
+    stalled_conversations: [],
+    ...(backlog.length === 0 ? {} : { backlog }),
+    ...(close.length === 0 ? {} : { close_due: close }),
+  };
+  const payload = formatPublishJson(data);
   try {
     const target = resolve(env.cwd, publish);
     if (isProtectedPublishTarget(target, pdir)) throw new Error("target overlaps plan state");
-    const notes = [
-      ...(advisory === undefined ? [] : [advisory]),
-      ...(views.length === 0 ? [] : reviewAdvisories(env, assetsFlag)),
-    ];
-    const data: Record<string, unknown> = {
-      plans_dir: safePath(env, pdir),
-      skipped,
-      unreadable: [],
-      needs_owner: needsOwner,
-      stale_plans: views.filter((view) => view.stale).map((view) => view.plan.slug),
-      language,
-      decision,
-      notes,
-      plans: views.map((view) => ({
-        plan: view.plan.slug,
-        has_items: view.plan.rows !== undefined,
-        last_updated_at:
-          new Date(Math.floor(view.plan.mtime) * 1000).toISOString().slice(0, 19) + "+00:00",
-        age_hours: view.age,
-        stale: view.stale,
-        lag_count: 0,
-        owning_thread: view.plan.owner,
-        forge_incomplete: false,
-        nudge: null,
-        ...(view.plan.holds.length === 0 ? {} : { holds: view.plan.holds }),
-        items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
-        threads: [],
-      })),
-      stalled_conversations: [],
-      ...(backlog.length === 0 ? {} : { backlog }),
-      ...(close.length === 0 ? {} : { close_due: close }),
-    };
-    writeAtomicText(target, formatPublishJson(data));
+    writeAtomicText(target, payload);
     return undefined;
   } catch {
-    return handled(1, [
-      `error: 1 problem(s); action: restore plan access and pass a writable board --publish file (got '${shown(publish, 120)}')`,
-    ]);
+    return publishError(publish);
   }
 }
