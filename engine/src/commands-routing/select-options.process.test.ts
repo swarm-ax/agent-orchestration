@@ -26,6 +26,7 @@ const bad = Array.from({ length: 12 }, (_, i) => "broken" + i).join(",");
 
 await compare(
   [
+    row("full detail for a dispatch", [...work, "--full"], "implementer: "),
     {
       ...row("full removes the malformed offer cap", ["--full"], "broken11"),
       args: ["--available", bad, "--full"],
@@ -70,7 +71,6 @@ await compare(
     row("ambiguous spelling with another option", ["--full", "--fa"]),
   ],
   [
-    row("full detail for a dispatch", [...work, "--full"], "implementer: "),
     { ...row("full detail without assets", ["--full"], "[note] no assets file"), assets: null },
     {
       ...row("fail-on-low with a low pool", [...work, "--fail-on-low"], "action:"),

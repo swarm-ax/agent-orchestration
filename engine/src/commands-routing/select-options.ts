@@ -2,7 +2,7 @@ import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
-import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
+import { assetsPresent, requirePlainPolicy, requireReadablePolicy } from "./assets-shape.ts";
 import {
   offeredPairs,
   parseRung,
@@ -124,6 +124,29 @@ export function parseSelectOptions(
   )
     deferNow("--ledger needs Python");
   return { flags, excluded, paths, clock, ledger };
+}
+
+const FULL_OPTIONS = [
+  "--full",
+  "--available",
+  "--role",
+  "--risk",
+  "--complexity",
+  "--implementer",
+  "--assets",
+  "--now",
+];
+
+export function requireFullQuery(flags: Flags, env: RoutingEnv): void {
+  if (
+    !["implementer", "reviewer"].includes(text(flags, "--role")) ||
+    text(flags, "--risk") === "high" ||
+    [...flags.keys()].some((key) => !FULL_OPTIONS.includes(key)) ||
+    env.queryFiles !== undefined ||
+    env.ledgerPath !== undefined
+  )
+    deferNow("flag needs argparse");
+  requirePlainPolicy(env.repoRoot || env.cwd);
 }
 
 function requireExtendedForm(flags: Flags, paths: readonly string[]): void {
