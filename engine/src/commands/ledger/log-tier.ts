@@ -27,14 +27,20 @@ export function tierOf(
   receipt: Receipt,
   flags: Flags,
   assets: LogAssets,
-  target: Target,
-  checked: LogCheckout,
+  source: { target: Target; checked: LogCheckout } | "handback",
   effective: string | undefined,
   cwd: string,
 ): Tier {
   const tier = inheritedTier(row, receipt, flags);
-  if (tier.service_tier === "fast" || row?.get("service_tier") === "fast")
-    safeAttemptTarget(target, checked);
+  // A handback already checked its complete archive stream. Python uses the selected
+  // multiplier directly in this case, even if the current catalog would price it differently.
+  if (source === "handback" && !flags.has("--service-tier") && row?.get("service_tier") === "fast")
+    return tier;
+  if (
+    source !== "handback" &&
+    (tier.service_tier === "fast" || row?.get("service_tier") === "fast")
+  )
+    safeAttemptTarget(source.target, source.checked);
   if (tier.service_tier === "fast") {
     const fromEffective = effective?.split(":")[0] ?? "";
     const given = text(flags, "--provider");

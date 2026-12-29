@@ -18,6 +18,11 @@ const rotated = (archived: string, active = "") => ({
 /*
  * Route                              Answer                        Forbidden effects
  * Numbered archives, proven select   Append one native complete    Rewriting an archive, extra receipt
+ * Proven select with --full          Append with inheritance note An extra read for display
+ * Proven select with --catalog       Resolve rungs and append      Ignoring the supplied catalog
+ * Proven select with explicit fast   Price and append              Creating a lock before pricing
+ * Proven select with inherited fast  Copy the selected tier        Repricing the selection
+ * Other attempts with these options  Keep the existing archive guard Lock creation or ledger writes
  * Same latest outcome for exact run  Already logged                Any row append
  * New outcome for exact run          Append once                   Dedup by outcome anywhere in history
  * Move active to archive before lock Append to new active          Re-reading one selection twice
@@ -102,18 +107,59 @@ await runCases([
   d("a rollup is outside the numbered archive route", [run()], {
     home: { ...rotated(row(SELECT)).home, "ledger.jsonl.rollup": "" },
   }),
-  d("full log retains its archive guard", [run("incomplete", "--full")], rotated(row(SELECT))),
-  d(
-    "catalog log retains its archive guard",
-    [run("incomplete", "--catalog", "other.yaml")],
-    rotated(row(SELECT)),
+  c("full handback reports inheritance after rotation", [run("incomplete", "--full")], {
+    ...rotated(row(SELECT)),
+    has: logged,
+  }),
+  c(
+    "handback resolves its requested rung from a supplied catalog after rotation",
+    [run("incomplete", "--catalog", "other.yaml", "--requested", "openai:short-gpt@low")],
+    {
+      ...rotated(row(SELECT)),
+      work: { "other.yaml": "models:\n  - id: gpt\n    aliases: [short-gpt]\n" },
+      has: rx`"requested":"openai:gpt@low"`,
+    },
+  ),
+  c(
+    "handback prices an explicit fast tier from a supplied catalog after rotation",
+    [run("incomplete", "--service-tier", "fast", "--catalog", "other.yaml")],
+    {
+      ...rotated(row({ ...SELECT, provider: "codex", model: "gpt-5.6-sol" })),
+      work: { "other.yaml": "models: []\nquirks:\n  codex: {fast_quota_multiplier: 2.5}\n" },
+      has: rx`"service_tier":"fast","quota_multiplier":2\.5`,
+    },
+  ),
+  c("handback preserves the archived fast tier and multiplier", [run()], {
+    ...rotated(row({ ...SELECT, service_tier: "fast", quota_multiplier: 2.5 })),
+    has: rx`"service_tier":"fast","quota_multiplier":2\.5`,
+  }),
+  ...[["--full"], ["--catalog", "other.yaml"], ["--service-tier", "fast"]].map((flags) =>
+    d(
+      `a non-handback complete with ${flags[0]} keeps its archive guard`,
+      [fin({ ...NO_CORE, role: "implementer" }, ...ref(), ...flags)],
+      {
+        ...rotated(row(SELECT)),
+      },
+    ),
   ),
   d(
-    "fast log retains its archive guard",
+    "unsupported fast pricing still defers before taking the writer lock",
     [run("incomplete", "--service-tier", "fast")],
     rotated(row(SELECT)),
   ),
+  d(
+    "full handback cannot display inheritance from a malformed archive",
+    [run("incomplete", "--full")],
+    rotated("not JSON\n", row(SELECT)),
+  ),
 ]);
+await checkCli(
+  c(
+    "full handback after rotation needs no Python handoff",
+    [run("incomplete", "--full", "--catalog", "other.yaml")],
+    { ...rotated(row(SELECT)), work: { "other.yaml": "models: []\n" }, has: logged },
+  ),
+);
 
 const empty = ["[]", "{}", '""', "0", "0.0", "null"];
 const withValue = (fields: Record<string, unknown>, key: string, value: string): string =>
@@ -190,18 +236,22 @@ const headProbe = {
   setup: ({ home }: Box) => chmodSync(join(home, "bin/git"), 0o700),
 };
 await runCases([
-  c("rotation between resolving the receipt and taking the lock matches Python", [run()], {
-    home: {
-      ...rotated(row(SELECT), row({ ...SELECT, ref: "other" })).home,
-      ...atCheckoutHead(
-        `mv "$HOME/${ACTIVE}" "$HOME/${ACTIVE}.archive-0000000000000002"
+  c(
+    "rotation between resolving the receipt and taking the lock matches Python",
+    [run("incomplete", "--full")],
+    {
+      home: {
+        ...rotated(row(SELECT), row({ ...SELECT, ref: "other" })).home,
+        ...atCheckoutHead(
+          `mv "$HOME/${ACTIVE}" "$HOME/${ACTIVE}.archive-0000000000000002"
       : > "$HOME/${ACTIVE}"`,
-      ),
+        ),
+      },
+      ...headProbe,
+      has: rx`^\{[^\n]*"event":"complete"[^\n]*\n$`,
     },
-    ...headProbe,
-    has: rx`^\{[^\n]*"event":"complete"[^\n]*\n$`,
-  }),
-  c("a second writer records the same handback before the lock", [run()], {
+  ),
+  c("a second writer records the same handback before the lock", [run("incomplete", "--full")], {
     home: {
       ...rotated(row(SELECT)).home,
       "ledger.jsonl.write.lock.sqlite": "",
