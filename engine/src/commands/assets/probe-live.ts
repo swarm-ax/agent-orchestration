@@ -67,7 +67,6 @@ function accountConfigs(a: YamlMap, r: Pre): Extra {
 }
 
 function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
-  if (!h.approvalsInert(a, r.now.ms)) res.deferNow("defer");
   h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
   if (existed) {
     for (const p of ps) {
@@ -156,14 +155,26 @@ function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
   }
 }
 
-function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
+function refreshApprovals(base: string | undefined, a: YamlMap, st: Pre) {
+  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms);
+  const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso), st.nowIso);
+  return { lines, notices: approvals.notices };
+}
+
+function applyPlan(
+  base: string | undefined,
+  exists: boolean,
+  st: Ctx,
+  prepared?: ReturnType<typeof refreshApprovals>,
+) {
   if (exists !== st.existed) res.deferNow("existence changed");
   const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
   const ps = discovery.visible(a, listP(a), st);
   if (exists) checkDefer(a, ps, st, true);
-  let next = pe.prepareAssetsLines(exists ? base : undefined, st.nowIso);
-  const clr: string[] = [];
+  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st);
+  let next = refreshed.lines;
+  const clr = [...refreshed.notices];
   if (exists)
     for (const p of ps) {
       const id = h.strOf(p, "id");
@@ -254,7 +265,11 @@ function commitLive(
   try {
     tx.editAssetsTransaction(
       st.raw,
-      ({ bytes, exists }) => (out = applyPlan(exists ? dec(bytes) : undefined, exists, st)).bytes,
+      ({ bytes, exists }) => {
+        const base = exists ? dec(bytes) : undefined;
+        out = exists === st.existed && base === st.preText ? dry : applyPlan(base, exists, st);
+        return out.bytes;
+      },
       txOpts,
     );
   } catch (err) {
@@ -277,16 +292,11 @@ function commitLive(
   ]);
 }
 
-function readProbeAssets(
-  raw: string,
-  ops: tx.AssetsFileOps,
-  targeted: boolean,
-  init: boolean,
-): string | undefined {
+function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): string | undefined {
   try {
     const real = tx.resolveAssetsTarget(raw, ops);
     const snap = ops.readFile(real);
-    if (targeted && (init || snap !== undefined)) h.checkProbeAccess(real);
+    if (init || snap !== undefined) h.checkProbeAccess(real);
     return snap === undefined ? undefined : dec(snap.bytes);
   } catch {
     res.deferNow("assets");
@@ -308,7 +318,7 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const given = p.assets ?? assetsPath(env, home);
   const raw = h.callerPath(cwd, given);
   const ledger = p.ledger === undefined ? undefined : h.callerPath(cwd, p.ledger);
-  const preText = readProbeAssets(raw, ops, targeted, p.init);
+  const preText = readProbeAssets(raw, ops, p.init);
   const a = preText === undefined ? new Map<string, YamlValue>() : h.admitProbe(preText, harness);
   return {
     env,
@@ -338,6 +348,7 @@ export function runLiveProbeCommand(
     const { env, p, now, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
     checkDefer(a, ps, pre, existed);
+    const refreshed = refreshApprovals(preText, a, pre);
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
@@ -358,7 +369,7 @@ export function runLiveProbeCommand(
       p.assets === undefined &&
       !h.has(env.AGENT_ORCHESTRATION_ASSETS);
     const st: Ctx = { ...pre, acts, samples };
-    const dry = applyPlan(preText, existed, st);
+    const dry = applyPlan(preText, existed, st, refreshed);
     if (samples.length > 0 && (existed || p.init)) {
       if (skipL) res.deferNow("quota ledger");
       if (!options?.onQuotaSamples)
