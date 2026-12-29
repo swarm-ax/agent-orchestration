@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from tests import test_repo
 from tests._isolation import isolate_module
+from tests._release_forge import lists_pulls
 from tests.test_repo import git, repo, write
 
 setUpModule = isolate_module
@@ -108,8 +109,10 @@ class EnginePins(unittest.TestCase):
             name = Path(argv[3]).name
             ok = self.trusted if name == "engine.txt" else self.node_trusted
             return (0, "") if ok else (1, "untrusted")
-        if argv[1:3] == ["pr", "list"]:
-            return 0, self.url
+        if lists_pulls(argv):
+            pull = {"state": "open", "html_url": self.url, "base": {"ref": "trunk"},
+                    "head": {"ref": "pin/" + TAG, "repo": {"full_name": "acme/widgets"}}}
+            return 0, json.dumps([[pull] if self.url else []])
         if argv[1:3] == ["pr", "create"]:
             self.url = "https://github.com/acme/widgets/pull/42"
             return 0, self.url

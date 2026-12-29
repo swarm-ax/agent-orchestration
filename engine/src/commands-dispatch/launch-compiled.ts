@@ -49,6 +49,7 @@ export type LaunchInput = {
   assets: YamlMap;
   fields: ReadonlyMap<string, string>;
   slug: string;
+  phaseRef?: string | undefined;
   repoDir: string;
   env: DispatchEnv;
   options: BriefOptions;
@@ -56,7 +57,7 @@ export type LaunchInput = {
 };
 
 function launchRepo(
-  { fields, repoDir, env }: LaunchInput,
+  { fields, repoDir, env }: Pick<LaunchInput, "fields" | "repoDir" | "env">,
   aliases: ReturnType<typeof repoAliases>,
 ) {
   const named = fields.get("Repo-name");
@@ -70,6 +71,18 @@ function launchRepo(
   return deferNow("Repo-name needs Python");
 }
 
+export function launchRepoBase(
+  rawBase: string,
+  spec: ParsedLaunchSpec,
+  assets: YamlMap,
+  fields: ReadonlyMap<string, string>,
+  repoDir: string,
+  env: DispatchEnv,
+): string {
+  if (!spec.compiled) return rawBase;
+  return launchRepo({ fields, repoDir, env }, repoAliases(assets)) ?? rawBase;
+}
+
 export function compileLaunch(
   input: LaunchInput,
   header: string[],
@@ -77,7 +90,7 @@ export function compileLaunch(
   now: Date,
 ): Compiled | DispatchResult {
   const { spec, r, assets, fields, env, options, specAbs } = input;
-  const ref = options.ref ?? input.slug;
+  const ref = options.ref ?? input.phaseRef ?? input.slug;
   if (!["t3", "codex"].includes(r.harness)) deferNow("compiled text harness needs Python");
   if ((env.env?.T3CODE_THREAD_ID ?? "") !== "" || (env.env?.CODEX_THREAD_ID ?? "") !== "")
     deferNow("compiled launch needs coordinator identity");

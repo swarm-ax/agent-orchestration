@@ -14,6 +14,7 @@ CONTROL = ("plan", "finalize", "certify-and-land")
 FINAL = CONTROL[1:]
 ENABLED = ("(vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true')", "vars.LAND_QUEUE_PAUSED != 'true'")
 LIVE = "${{ vars.LAND_QUEUE_LIVE == 'true' && 'live' || 'shadow' }}"
+LANE = "${{ inputs.lane == '1' && '1' || '0' }}"
 LEAST = "    permissions: { actions: read, contents: read }\n"
 
 
@@ -46,10 +47,26 @@ class LandQueueWorkflow(unittest.TestCase):
         triggers = self.text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
         self.assertEqual(re.findall(r"(?m)^      (\w+):", triggers), ["batch_id", "pr_numbers", "bisect_depth",
-                                                                      "base_sha", "probe_tree"])
+                                                                      "base_sha", "probe_tree", "lane"])
+        self.assertIn('      lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }\n', triggers)
         self.assertIn('[{ cron: "2-57/5 * * * *" }]', triggers)
-        self.assertIn("\nconcurrency: { group: ao-land-queue-main, cancel-in-progress: false }\n", self.text)
-        self.assertNotIn("cancel-in-progress: true", self.text)
+        self.assertIn(f'\nconcurrency: {{ group: "ao-land-queue-lane-{LANE}", cancel-in-progress: false }}\n', self.text)
+        self.assertEqual(self.text.count("cancel-in-progress: true"), 0)
+
+    def test_only_control_jobs_share_the_state_group(self):
+        """Two lanes with one control job each never evict a waiting certify-and-land; validation stays parallel."""
+        state = "    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }\n"
+        for name, body in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertEqual(body.count("concurrency:"), int(name in CONTROL))
+                self.assertEqual(body.count(state), int(name in CONTROL))
+
+    def test_every_control_job_gets_a_lane_of_zero_or_one(self):
+        self.assertEqual(self.text.count("inputs.lane"), 3)
+        for name in ("plan", "finalize"):
+            self.assertIn(f"          LANE: {LANE}\n", self.jobs[name])
+        for name in CONTROL:
+            self.assertIn('--lane="$LANE"', scripts(self.jobs[name])[0])
 
     def test_job_graph(self):
         self.assertEqual(set(self.jobs), {*CONTROL, *SUITES})

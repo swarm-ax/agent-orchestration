@@ -90,7 +90,7 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
 /** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
 function itemCall(
   flags: Flags,
-  { pairs, discovery, inputs, range, context, paths: resolvedPaths }: Offers,
+  { pairs, discovery, inputs, range, context, excluded, paths: resolvedPaths }: Offers,
 ): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
@@ -98,6 +98,8 @@ function itemCall(
   const call = {
     range,
     explicit: role !== "",
+    role,
+    excluded,
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
     context: { ...context, actionAssets: text(flags, "--assets") || undefined },
@@ -114,12 +116,12 @@ function itemCall(
       : override !== undefined
         ? "auto"
         : undefined,
+    paths: resolvedPaths,
     ...(override === undefined
       ? {}
       : {
           override,
           ...(flags.has("--surface-rule") ? { surfaceRule: text(flags, "--surface-rule") } : {}),
-          paths: resolvedPaths,
         }),
     rubric: flags.has("--rubric") ? text(flags, "--rubric") : undefined,
   };
@@ -172,6 +174,7 @@ type SelectRequest = {
 };
 
 type Offers = {
+  excluded: readonly string[];
   paths: string[];
   range: ReviewerCall["range"];
   pairs: string[];
@@ -181,15 +184,19 @@ type Offers = {
   c6?: CrossFamilyC6Context | undefined;
 };
 
+/** Untracked calls read `--paths` too: the policy's Review-skip rules apply to every reviewer. */
+function offerInputs(flags: Flags, { paths }: SelectRequest, env: RoutingEnv) {
+  if (paths.length > 0) return selectJournal(env.repoRoot || env.cwd);
+  return ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
+}
+
 function resolveSelectOffers(
   flags: Flags,
   request: SelectRequest,
   env: RoutingEnv,
   stagedCache?: Parameters<typeof admitDiscovery>[0]["stagedCache"],
 ): { held: RoutingResult; missingCache: boolean } | Offers {
-  const inputs = ITEM.some((name) => flags.has(name))
-    ? selectJournal(request.paths.length ? env.repoRoot : undefined)
-    : undefined;
+  const inputs = offerInputs(flags, request, env);
   const available = request.available;
   const explicit = available !== undefined;
   const admitted = admitDiscovery({
@@ -237,6 +244,7 @@ function resolveSelectOffers(
       : undefined;
   return {
     pairs,
+    excluded: request.excluded,
     paths: request.paths,
     range,
     discovery,
@@ -283,11 +291,12 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
   return guarded(() => {
     const last = argv.at(-1);
     const wantsHelp = last === "--help" || last === "-h";
-    const { flags, excluded, paths } = parseSelectOptions(wantsHelp ? argv.slice(0, -1) : argv);
+    const parsed = parseSelectOptions(wantsHelp ? argv.slice(0, -1) : argv);
+    const { flags, excluded, paths } = parsed;
     const help = wantsHelp ? helpText("select", [last], host.env) : undefined;
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     if (wantsHelp) deferNow("flag needs argparse");
-    const env = selectEnvironment(flags, host);
+    const env = selectEnvironment(parsed, host);
     if (flags.has("--override") || flags.has("--reason")) {
       const refused = selectOverrideRefusal(flags, env);
       if (refused !== undefined) return refused;
@@ -392,7 +401,7 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
 
 function rankSelection(
   flags: Flags,
-  { pairs, context }: Offers,
+  { pairs, discovery, context }: Offers,
   env: RoutingEnv,
   present: boolean,
   effective: string,
@@ -434,6 +443,7 @@ function rankSelection(
       complexity: text(flags, "--complexity"),
       risk: text(flags, "--risk"),
       pairs,
+      discovery,
     },
     env,
     context.harness,

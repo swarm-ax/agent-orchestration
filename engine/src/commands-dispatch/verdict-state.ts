@@ -54,7 +54,9 @@ function boundCandidate(
   if (accepted.selectCount === 0) return undefined;
   if (accepted.selectCount > 1) deferNow("receipt bound");
   const bound = accepted.bound ?? deferNow("receipt bound");
-  if (isFinal) deferNow("bound final review");
+  const { role, base, head } = accepted.row;
+  if (isFinal && (role !== "reviewer" || bound.row.base !== base || bound.row.head !== head))
+    deferNow("bound final review");
   if (bound.row.exact_run !== true) deferNow("legacy binding");
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
     deferNow("legacy binding");
@@ -355,6 +357,7 @@ export function scanItem(
   allowSameOther = false,
   bound?: BoundGuard,
   acceptsCap?: CapMatcher,
+  numbered?: (row: Record<string, unknown>) => History,
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
@@ -371,6 +374,12 @@ export function scanItem(
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
+    const proven = selecting ? numbered?.(row) : undefined;
+    if (proven !== undefined) {
+      skipped = true;
+      doubts.add(proven);
+      continue;
+    }
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;

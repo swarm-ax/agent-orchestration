@@ -13,6 +13,8 @@ export { rowLine } from "../ledger/note.ts";
 
 const DAY = 86_400_000;
 const CAP = 3;
+const LIST_CAP = 10;
+const MAX_HOLD_DEDUPE_MINUTES = 2 ** 31 - 1;
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
 const DISPATCH_EVENTS = ["dispatch", "dispatch-exempt", "dispatch-hold"];
 const EVENTS = [...DISPATCH_EVENTS, "filing", "friction"];
@@ -116,6 +118,63 @@ function priority(entries: readonly Entry[], filed: readonly Entry[], ask: Ask):
   return SEVERITIES.find((severity) => found.includes(severity)) ?? "P3";
 }
 
+function holdDedupeMs(row: Row): number {
+  const minutes = row.hold_dedupe_minutes;
+  const valid =
+    typeof minutes === "number" &&
+    Number.isInteger(minutes) &&
+    minutes >= 0 &&
+    minutes <= MAX_HOLD_DEDUPE_MINUTES;
+  return valid ? minutes * 60_000 : 0;
+}
+
+function rowPriority(row: Row): string {
+  const severity = row.severity;
+  return typeof severity === "string" && SEVERITIES.includes(severity) ? severity : "P3";
+}
+
+function codepointOrder(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Port of `orch_retro._retro_held_groups`.
+ * Returns `ref (severity)` pairs in priority order (capped at 10 unless `full`), or `""` when < 2.
+ */
+export function heldGroups(
+  events: readonly Row[],
+  recent: Recent,
+  now: number,
+  closed: ReadonlySet<string> = new Set(),
+  full = false,
+): string {
+  const latest = new Map<string, Row>();
+  for (const row of events) {
+    if (!DISPATCH_EVENTS.includes(String(row.event))) continue;
+    const stamp = at(row.ts);
+    if (stamp === undefined) continue;
+    const window = DAY + (row.event === "dispatch-hold" ? holdDedupeMs(row) : 0);
+    if (stamp <= now && now - stamp < window && typeof row.ref === "string")
+      latest.set(row.ref, row);
+  }
+  const held: (readonly [string, string])[] = [];
+  latest.forEach((row, ref) => {
+    if (row.event === "dispatch-hold" && !recent.has(`ref\0${ref}`) && !closed.has(ref))
+      held.push([rowPriority(row), ref]);
+  });
+  if (held.length <= 1) return "";
+  held.sort(
+    (a, b) => SEVERITIES.indexOf(a[0]) - SEVERITIES.indexOf(b[0]) || codepointOrder(a[1], b[1]),
+  );
+  const items = held.map(([severity, ref]) => `${ref} (${severity})`);
+  if (!full && items.length > LIST_CAP)
+    return [
+      ...items.slice(0, LIST_CAP),
+      `… ${items.length - LIST_CAP} more (rerun with --full)`,
+    ].join(", ");
+  return items.join(", ");
+}
+
 function holdRow(events: readonly Row[], hold: Record<string, unknown>, now: number) {
   const prior = events.findLast(
     (row) => row.ref === hold.ref && DISPATCH_EVENTS.includes(String(row.event)),
@@ -173,20 +232,16 @@ function admit(host: Host, ask: Ask, entries: Entry[], recent: Recent, clock: Cl
       row: { ...entry, ...reservation },
     };
   }
-  // Python lists the held groups in priority order once there are two.
-  const others = events.some((row) => {
-    const span = DAY + (Number(row.hold_dedupe_minutes) || 0) * 60_000;
-    return row.event === "dispatch-hold" && row.ref !== ask.ref && (at(row.ts) ?? 0) > now - span;
-  });
-  if (others) deferNow("several held groups need Python's ordering");
   const hold: Record<string, unknown> = { ...entry, event: "dispatch-hold", severity };
   if (ask.claim !== undefined) hold["claim"] = ask.claim;
   const row = holdRow(events, hold, now);
+  const held = heldGroups(row === undefined ? events : [...events, row], recent, now);
+  const tail = held === "" ? "" : `; cap holds in priority order: ${held}`;
   const oldest = [...recent.values()].sort((a, b) => a.ms - b.ms)[recent.size - CAP];
   return {
     lines: [
       `action: hold ${ask.ref} for the next batch; ${retry(ask)} after ` +
-        `${shifted(oldest?.ts, DAY)}; filing is still allowed with retro-check --file`,
+        `${shifted(oldest?.ts, DAY)}; filing is still allowed with retro-check --file${tail}`,
     ],
     row,
   };

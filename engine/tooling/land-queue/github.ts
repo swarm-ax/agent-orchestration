@@ -1,4 +1,5 @@
 import { redact } from "./git-ops.ts";
+import { restReads } from "./rest-reads.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 type Options = Record<"repo" | "token", string> &
   Partial<{
@@ -23,9 +24,10 @@ type Node = Omit<PullSnapshot, "labels"> & {
 };
 const UNSTARTED = ["queued", "pending", "waiting", "requested"];
 const PAGE = "pageInfo{hasNextPage endCursor}";
+const THREADS = `reviewThreads(first:100){${PAGE} nodes{isResolved}}`;
 const FIELDS = `number title body state isDraft isFork:isCrossRepository headSha:headRefOid
 headRef:headRefName baseRef:baseRefName labels(first:100){nodes{name}}
-reviewThreads(first:100){${PAGE} nodes{isResolved}}
+${THREADS}
 timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}`;
 const OPEN = `pullRequests(states:OPEN,first:50,after:$after){${PAGE} nodes{${FIELDS}}}`;
 const inRepo = (vars: string, body: string) =>
@@ -42,6 +44,9 @@ function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): Pull
     queuedAt: Date.parse(queued?.createdAt ?? ""),
   };
 }
+const isRateLimit = (errors: unknown) =>
+  Array.isArray(errors) &&
+  errors.some((e: { type?: unknown } | null) => /^RATE_LIMIT(?:ED)?$/u.test(String(e?.type)));
 function retryHint(response: Response, detail: string, now: number): number | undefined {
   const { status, headers } = response;
   const spent = headers.get("x-ratelimit-remaining") === "0";
@@ -101,7 +106,15 @@ function build(options: Options) {
     type Result = { data?: { repository: T }; errors?: unknown };
     const result = await request<Result>("POST", "/graphql", body, true);
     if (result.errors === undefined && result.data) return result.data.repository;
-    throw new Error(`GitHub GraphQL failed: ${clean(JSON.stringify(result.errors ?? "no data"))}`);
+    const cause = isRateLimit(result.errors) ? "failed (rate limit exhausted)" : "failed";
+    throw new Error(
+      `GitHub GraphQL ${cause}: ${clean(JSON.stringify(result.errors ?? "no data"))}`,
+    );
+  }
+  async function threads(number: number) {
+    const text = inRepo("$number:Int!", `pullRequest(number:$number){${THREADS}}`);
+    type Found = { pullRequest: Pick<Node, "reviewThreads"> };
+    return (await query<Found>(text, { number })).pullRequest.reviewThreads;
   }
   const workflowPath = (file: string, leaf: string) =>
     `${api}/actions/workflows/${encodeURIComponent(file)}/${leaf}`;
@@ -147,6 +160,7 @@ function build(options: Options) {
     };
   const remove = (path: string) => request("DELETE", path).catch(tolerate(404, "does not exist"));
   return {
+    ...restReads({ repo, get: (path) => request("GET", path), threads }),
     findDispatchedRun,
     wakeWorkflow,
     async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {

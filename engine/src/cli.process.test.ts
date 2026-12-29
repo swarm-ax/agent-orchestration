@@ -276,8 +276,10 @@ await test("AO_ALLOW_PYTHON=0 refuses deferred and unported commands without inv
       [fileURLToPath(cli), "review-round", "--definitely-not-a-flag"],
       { env, encoding: "utf8" },
     );
-    assert.equal(deferred.status, 1, deferred.stderr);
-    assert.equal(deferred.stderr, "error: flag needs argparse\n");
+    assert.equal(deferred.status, 2, deferred.stderr);
+    assert.ok(
+      deferred.stderr.startsWith("error: invalid arguments for orch review-round\naction: "),
+    );
     assert.equal(existsSync(logPath), false, "python stub must not run on defer");
 
     const unported = spawnSync(process.execPath, [fileURLToPath(cli), "not-a-ported-command"], {

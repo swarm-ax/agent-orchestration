@@ -22,6 +22,7 @@ const SPEC: Spec = {
   valued: { "--source": null, "--now": null },
   switches: [],
   required: [],
+  lastWins: ["--source", "--now"],
 };
 
 function routeLines(

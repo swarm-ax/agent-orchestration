@@ -132,3 +132,11 @@ export function taken(b: Box, start: string, r: Omit<Answer, "rows">): Answer {
   });
   return { exit: r.exit, stdout: r.stdout, stderr: r.stderr, rows };
 }
+
+/** Takes the follow-up and the pending gate of a quota hold back, so the next call starts alike. */
+export function withdrawHold(b: Box): void {
+  const [text = ""] = readFileSync(b.env.assetsPath, "utf8").split("followups:\n");
+  const lines = text.split("\n").filter((line) => !line.startsWith("updated:"));
+  writeFileSync(b.env.assetsPath, lines.join("\n"));
+  rmSync(b.ledger + ".gates.json", { force: true });
+}

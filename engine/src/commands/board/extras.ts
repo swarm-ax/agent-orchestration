@@ -13,6 +13,7 @@ import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
 export { boardBacklog } from "./board-backlog.ts";
+export { publishBoard, publishError } from "./board-publish.ts";
 export { withProposal } from "./board-proposal.ts";
 export { noAlerts } from "./board-alerts.ts";
 export { boardFlow } from "./board-flow.ts";
@@ -68,8 +69,6 @@ export function requirePortedSections(
   const ledger = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now, reconcile);
   // A reconciliation never ranks: `quietLedger` has deferred on what would show there.
   const evidence = !reconcile && ledger;
-  // The `--mine` view writes, and is not ported with a ranking over ledger rows.
-  if (evidence && args.flags.has("--mine")) deferNow("backlog ranking needs Python");
   return {
     evidence,
     advisory,

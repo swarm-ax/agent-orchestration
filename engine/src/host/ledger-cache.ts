@@ -2,7 +2,6 @@ import { Buffer, isUtf8 } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import process from "node:process";
 
 import { BRACKETS, hasBareCarriageReturn } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";

@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { forgeMatches } from "../../plan-catalog/pauses.ts";
 import { parseInstant, pyDumps } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Row } from "./board-plans.ts";
@@ -31,16 +30,6 @@ const stamped = (v: unknown): number | undefined => {
   const at = parseInstant(v);
   return at?.offset === true ? at.micros / 1e6 : undefined;
 };
-
-export const hasQualifiedRef = (rows: readonly Row[]): boolean =>
-  rows.some(
-    (r) =>
-      r.group !== "done" &&
-      forgeMatches(r.ref).hits.some(
-        ({ m }) =>
-          m[2] !== undefined || (m[1] !== undefined && !m[0].toLowerCase().includes("/pull/")),
-      ),
-  );
 
 function checkState(loaded: unknown, mine: string, path: string) {
   const [r, err] = [lock.pyRepr, (msg: string) => lock.failResult(`${msg} in ${path}`)];

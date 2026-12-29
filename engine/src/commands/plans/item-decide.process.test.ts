@@ -375,6 +375,17 @@ const cases: Case[] = [
   decide("UTC year > 9999 defers", ["p.md", "b", "go", "--now", "9999-12-31T23:59:59-01:00"], {
     defers: true,
   }),
+  decide("duplicate --source uses the last value", [
+    "p.md",
+    "b",
+    "go",
+    "--source",
+    "t-old",
+    "--source",
+    "t-1",
+    ...NOW,
+  ]),
+  decide("duplicate --now uses the last value", ["p.md", "b", "go", "--now", "garbage", ...NOW]),
   // F2: nested bullet under single-line Owner thread defers (records decision-owner hold in Python)
   decide("nested bullet under Owner thread defers", ["p.md", "b", "go", ...NOW], {
     defers: true,

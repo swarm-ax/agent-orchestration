@@ -226,6 +226,7 @@ function checkShorthandScope(
   ref: string,
   accepted: ScopeReceipt,
   env: ScopeEnv,
+  namedCheckout: boolean,
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
@@ -237,10 +238,10 @@ function checkShorthandScope(
   requirePlainGitEnv(vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");
-  const where = { cwd: env.cwd, env: vars };
+  const where = { cwd: namedCheckout ? resolve(env.cwd, env.repoRoot) : env.cwd, env: vars };
   const top = toplevel(where);
   watchCheckout(accepted, env, vars);
-  if (!sameCheckoutPath(top ?? resolve(env.cwd), resolve(env.cwd, env.repoRoot)))
+  if (!sameCheckoutPath(top ?? resolve(where.cwd), resolve(env.cwd, env.repoRoot)))
     defer("checkout root needs Python");
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
@@ -249,11 +250,11 @@ function checkShorthandScope(
   const foreign = foreignShorthand(
     row,
     aliases,
-    { ...where, cwd: top ?? env.cwd },
+    { ...where, cwd: top ?? where.cwd },
     accepted.journal,
   );
   const otherRepo = (entry: Record<string, unknown>): boolean =>
-    top === env.cwd &&
+    top === where.cwd &&
     SHORT_NUMBER.test(ref) &&
     preference(assets, "review.legacy_item_refs") === undefined &&
     inProject() &&
@@ -274,9 +275,10 @@ export function shorthandScope(
   ref: string,
   accepted: ScopeReceipt,
   env: ScopeEnv,
+  namedCheckout = false,
 ): ShorthandScopeDecision {
   try {
-    return checkShorthandScope(ref, accepted, env);
+    return checkShorthandScope(ref, accepted, env, namedCheckout);
   } catch (error) {
     return {
       status: "defer",

@@ -93,7 +93,7 @@ void test("landCheckCmd handles missing/invalid args and queue-confirmation hold
   });
 });
 
-void test("Check #62 / #65: --plan and repo_transfers defer silently with 0 dirs, 0 locks, 0 writes", () => {
+void test("Check #62 / #65: --plan and repo_transfers write nothing with 0 dirs, 0 locks, 0 writes", () => {
   withTmp((dir) => {
     const repo = join(dir, "repo");
     mkdirSync(repo);
@@ -123,7 +123,7 @@ void test("Check #62 / #65: --plan and repo_transfers defer silently with 0 dirs
       ["--plan", "--ref", "item-1", "--risk", "low", "--repo-dir", repo, "--ledger", ledger],
       baseOpts,
     );
-    assert.equal(planRes.status, "defer");
+    assert.equal(planRes.status === "handled" && planRes.exitCode, 1);
     assert.equal(existsSync(stateDir), false);
 
     const trRes = landCheckCmd(

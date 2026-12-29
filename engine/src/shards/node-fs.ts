@@ -137,6 +137,15 @@ export const nodeShardFs: ShardFs = {
       throw error;
     }
   },
+  files(path) {
+    try {
+      const entries = fs.readdirSync(path, { withFileTypes: true });
+      return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+    } catch (error) {
+      if (code(error) === "ENOENT") return [];
+      throw error;
+    }
+  },
   lock(path, expected, settings, critical) {
     const name = guard(path, expected);
     const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;

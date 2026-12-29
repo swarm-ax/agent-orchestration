@@ -251,6 +251,7 @@ ENGINE_INPUTS = {
     "src/slice-router/host-shape/must-answer.json": {"test_native_cross_job"},
     "src/brief-launch.process.test.ts": BRIEF_TESTS,
     "src/brief-ledger-time.ts": BRIEF_TESTS,
+    "src/brief-ledger.test.ts": BRIEF_TESTS,
     "src/brief-ledger.ts": BRIEF_TESTS,
     "src/brief-paths.ts": BRIEF_TESTS,
     "src/brief.ts": BRIEF_TESTS,
@@ -312,7 +313,8 @@ ENGINE_ENTRY_READERS = {
 
 ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
-    "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/land-queue/", "tooling/parity/",
+    "tooling/concurrency/", "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/land-queue/", "tooling/parity/",
+    "tooling/golden-write.ts", "tooling/python-oracle.test.ts", "tooling/python-oracle.ts", "tooling/regen-golden.ts",
     *{f"src/{name}/" for name in (
         "backlog", "circuit", "commands", "commands-dispatch", "commands-ledger", "commands-plans", "commands-retro",
         "commands-routing", "core", "decision-projection", "escrow", "fleet", "forge-auth", "host",

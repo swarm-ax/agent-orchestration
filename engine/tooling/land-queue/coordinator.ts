@@ -9,10 +9,10 @@ import * as live from "./live.ts";
 import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import { planBatch } from "./planner.ts";
 import * as state from "./state.ts";
-import type { ActiveWal, QueueWal, WalPull } from "./state.ts";
+import type { ActiveWal, Lane, QueueWal, SaveBatch, WalPull } from "./state.ts";
 import { DEFAULT_CONFIG as CONFIG, type AdmittedPull, type PullSnapshot } from "./types.ts";
 const FLAGS =
-  "mode batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree";
+  "mode lane batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
@@ -22,7 +22,12 @@ export type Deps = {
 };
 type Ids = "batchId" | "candidateSha" | "expectedBaseSha" | "expectedProbeTree";
 export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
-  Record<Ids, string> & { command: "plan" | "finalize"; prNumbers: number[]; results: Results };
+  Record<Ids, string> & {
+    command: "plan" | "finalize";
+    lane: Lane;
+    prNumbers: number[];
+    results: Results;
+  };
 export type Plan = { outputs: Record<string, string>; lines: string[] };
 type Sha = string | null;
 type State = { wal: (QueueWal & { shadowJudged?: string[] }) | null; refSha: Sha };
@@ -116,6 +121,7 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const { runId, prNumbers, expectedBaseSha, expectedProbeTree } = input;
   const none = (...lines: string[]): Plan => ({ outputs: { has_batch: "false" }, lines });
   let { wal, refSha }: State = state.readWal(repo, REMOTE);
+  if (wal?.version === 2) return none("live bisection probes are still active");
   if (wal !== null && wal.batchId !== null) {
     const wait = await recover(deps, wal, runId);
     if (wait !== undefined) return none(wait);
@@ -147,10 +153,12 @@ type Draft = State &
   Pick<Plan, "lines"> & { prefix: string; pulls: PullSnapshot[] } & {
     batch: ReturnType<typeof planBatch>;
     extra?: { shadowJudged: string[] };
+    save?: SaveBatch;
   };
 function launch({ repo, now }: Pick<Deps, "repo" | "now">, input: Input, draft: Draft): Plan {
   const { runId, runAttempt, batchId } = input;
   const { prefix, wal, pulls, lines, extra } = draft;
+  const { save = state.batchWriter(repo, REMOTE, { siblings: [] }) } = draft;
   const { baseSha, entries, tipSha } = draft.batch;
   const open = new Map(pulls.map((pull) => [judgedKey(baseSha, pull), pull.baseRef]));
   const tempBranch = `${prefix}${batchId}`;
@@ -164,10 +172,10 @@ function launch({ repo, now }: Pick<Deps, "repo" | "now">, input: Input, draft: 
   const counts = { attempt: runAttempt, infraRetries: 0, updatedAt: now(), ...extra };
   const requeueCounts = wal?.requeueCounts ?? {};
   const next: ActiveWal = { version: 1, ...ids, ...counts, pulls: walPulls, requeueCounts };
-  const refSha = state.writeWalCas(repo, REMOTE, next, draft.refSha);
+  const { refSha } = save(next, draft.refSha);
   const pushed = pushRef(repo, `${tipSha}:${ref}`, `${ref}:`, /^!\t.*\t\[(?:remote )?rejected\]/mu);
   if (!/^\*\t/mu.test(pushed)) {
-    state.writeWalCas(repo, REMOTE, Object.assign(state.idleWal(next), extra), refSha);
+    save(Object.assign(state.idleWal(next), extra), refSha);
     throw new Error(`${tempBranch} already exists or was refused: ${pushed}`);
   }
   const outputs = { batch_id: batchId, base_sha: baseSha, candidate_sha: tipSha };
@@ -287,6 +295,7 @@ export function parseCommand(
   const results = CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]);
   return {
     command,
+    lane: read("lane", /^[01]$/u, "0") === "1" ? 1 : 0,
     runId,
     runAttempt: Number(attempt),
     batchId: read("batch-id", BATCH_ID_RE, `${runId}-${attempt}`),
