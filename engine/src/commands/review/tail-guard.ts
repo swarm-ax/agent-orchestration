@@ -183,7 +183,7 @@ function planTailRead(
   return plan ?? "unchanged";
 }
 export function parseDeltaRows(chunk: Buffer): TailRow[] | null {
-  if (chunk[chunk.length - 1] !== 0x0a || !isUtf8(chunk)) return null;
+  if (chunk.length === 0 || chunk[chunk.length - 1] !== 0x0a || !isUtf8(chunk)) return null;
   const text = chunk.toString("utf8").replaceAll("\r\n", "\n");
   if (text.includes("\r")) return null;
   const rows: TailRow[] = [];

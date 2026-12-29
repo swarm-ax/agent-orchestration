@@ -153,8 +153,9 @@ function checkSigner(
   );
   // A BIT STRING: the count of unused bits, then the bits. The first one is digitalSignature.
   const usage = extensions.get(KEY_USAGE);
+  const bits = usage === undefined ? undefined : onlyValue(usage, 0x03);
   need(
-    usage !== undefined && ((onlyValue(usage, 0x03)[1] ?? 0) & 0x80) !== 0,
+    bits !== undefined && bits.length >= 2 && ((bits[1] ?? 0) & 0x80) !== 0,
     "The key usage of the signing certificate is not digital signature",
   );
   need(

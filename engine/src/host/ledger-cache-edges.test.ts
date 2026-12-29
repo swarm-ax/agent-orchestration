@@ -170,6 +170,17 @@ void test("rotated archive summaries count CRLF across a read boundary", () => {
   });
 });
 
+void test("rotated archive summaries count an empty first line", () => {
+  withSandbox((_root, ledgerDir, env) => {
+    const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");
+    writeFileSync(archive, '\n{"event":"select"}\r\n');
+    const { summary } = loadArchiveSummary(archive, SPEC, env, SETTLED);
+    assert.equal(summary.strict_invalid, false);
+    assert.equal(summary.line_count, 2);
+    assert.deepEqual(summary.rows, [{ event: "select" }]);
+  });
+});
+
 void test("a BOM in a rotated CRLF archive marks line 1 malformed", () => {
   withSandbox((_root, ledgerDir, env) => {
     const archive = join(ledgerDir, "ledger.jsonl.archive-0000000000000001");

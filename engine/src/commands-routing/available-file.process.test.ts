@@ -335,6 +335,23 @@ const deferred: Case[] = [
 
 await compare(ranked, deferred);
 
+void test("discovery files shorter than a UTF-8 BOM still parse or refuse normally", () => {
+  const env: RoutingEnv = { cwd: "/", assetsPath: "/assets.yaml", repoRoot: "/", env: {} };
+  for (const text of ["", " ", "# "])
+    assert.deepEqual(
+      offeredPairs("@short", env, "select", () => Buffer.from(text)),
+      [],
+    );
+  for (const bytes of [[0xef], [0xef, 0xbb]]) {
+    const result = guarded(() => {
+      offeredPairs("@short", env, "select", () => Buffer.from(bytes));
+      return handled(0, []);
+    });
+    assert.equal(result.kind, "handled");
+    assert.equal(result.exitCode, 1);
+  }
+});
+
 void test("unsafe discovery files refuse before creating state", () => {
   const root = mkdtempSync(join(tmpdir(), "unsafe-offers-"));
   try {

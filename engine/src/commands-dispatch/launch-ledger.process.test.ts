@@ -20,6 +20,7 @@ import test from "node:test";
 
 import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
 import { skillFile } from "../skill-dir.ts";
+import { createReadJournal, loadDispatchLedger } from "./dispatch-ledger.ts";
 import { runLaunch } from "./launch.ts";
 
 const HAND_BRIEF =
@@ -82,6 +83,18 @@ function box(t: test.TestContext, spec: string) {
     payload: join(cwd, "task.payload.json"),
   };
 }
+
+void test("dispatch skips a blank first ledger row and preserves row positions", (t) => {
+  const ctx = box(t, HAND_SPEC);
+  writeFileSync(ctx.defaultLedger, '\n{"event":"select"}\r\n');
+  const view = loadDispatchLedger(createReadJournal(), ctx.defaultLedger, ctx.env);
+  assert.equal(view.lineCount, 2);
+  assert.equal(view.malformed, 0);
+  assert.deepEqual(
+    view.entries.map(({ pos }) => pos),
+    [1],
+  );
+});
 
 const text = (path: string): string | undefined =>
   existsSync(path) ? readFileSync(path, "utf8") : undefined;

@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { deferNow } from "../shared/result.ts";
-import { anchorRepoDir, Defer, direct, held, pyInt } from "./report-text.ts";
+import { anchorRepoDir, Defer, direct, held, pyInt, textLines } from "./report-text.ts";
+
+void test("text lines handle empty buffers and short lines ending in carriage returns", () => {
+  assert.deepEqual([...textLines(Buffer.alloc(0))], []);
+  assert.deepEqual([...textLines(Buffer.from("\r"))], ["\n"]);
+  assert.deepEqual([...textLines(Buffer.from("a\r"))], ["a\n"]);
+});
 
 void test("pyInt strips only the spaces int() strips: \\x1c to \\x1f are a ValueError", () => {
   assert.equal(pyInt(" \t\n\v\f\r12\r\f\v\n\t "), 12);

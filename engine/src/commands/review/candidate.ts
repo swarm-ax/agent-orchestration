@@ -82,7 +82,7 @@ function readBlob(out: Buffer, at: number, oid: Buffer, digest: Hash): number {
   // A negative size reads to the end of the stream in Python and then fails as truncated.
   const length = SIZE.test(size) ? Number(size.replaceAll("_", "")) : -1;
   const start = at + line.length;
-  if (length < 0 || start + length > out.length || out[start + length] !== 10)
+  if (length < 0 || start + length >= out.length || out[start + length] !== 10)
     throw new Unreadable();
   digest.update(out.subarray(start, start + length));
   return start + length + 1;
