@@ -1,14 +1,10 @@
 // The usage summary from orch_ledger_reports._usage_history and orch_usage_reports.report.
 import { entriesOf, retention, type Row } from "../host/ledger.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { text, type Flags } from "./argv.ts";
+import { MODEL, formatGeneral, needsTierActionCheck } from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts";
 
-const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
-const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z`);
-const PROVIDER_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
-const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
 const MODEL_FIELDS = ["input_tokens", "output_tokens", "usd"];
 const FIELDS = [
   "input_tokens",
@@ -55,47 +51,17 @@ function amount(raw: unknown, usd: boolean): number | undefined {
   return value;
 }
 
-/** Is the binary64 value exactly halfway below the six-digit significand JavaScript chose? */
-function halfway(value: number, digits: number, exponent: number): boolean {
-  const midpoint = digits * 10 - 5;
-  const power = exponent - 6;
-  if (power >= 0) return value === midpoint * 10 ** power;
-  // A decimal fraction can be binary-exact only after every factor of five cancels.
-  const fives = 5 ** -power;
-  return midpoint % fives === 0 && value === midpoint / fives / 2 ** -power;
-}
-
-const TRAILING_ZEROES = pythonRegex(String.raw`\.?0+\Z`);
-const trim = (part: string): string => part.replace(TRAILING_ZEROES, "");
-
-/** Python's ".6g" uses ties to even; toExponential rounds halfway cases up. */
-function general(value: number): string {
-  if (value === 0) return "0";
-  const [mantissa = "", power = ""] = value.toExponential(5).split("e");
-  const exponent = Number(power);
-  let digits = Number(mantissa.replace(".", ""));
-  if (digits % 2 === 1 && halfway(value, digits, exponent)) digits--;
-  const six = String(digits);
-  if (exponent < -4 || exponent >= 6) {
-    const suffix = String(Math.abs(exponent)).padStart(2, "0");
-    return `${trim(`${six.slice(0, 1)}.${six.slice(1)}`)}e${exponent < 0 ? "-" : "+"}${suffix}`;
-  }
-  if (exponent < 0) return trim(`0.${"0".repeat(-exponent - 1)}${six}`);
-  if (exponent === 5) return six;
-  return trim(`${six.slice(0, exponent + 1)}.${six.slice(exponent + 1)}`);
-}
-
 function mean(total: number, count: number, fractional: boolean): string {
   if (total > Number.MAX_SAFE_INTEGER) deferNow("large metric sum");
   const average = total / count;
-  const rendered = general(average);
+  const rendered = formatGeneral(average);
   if (fractional && count > 1) {
     // CPython versions use either naive or compensated float sums. Round the whole error
     // interval to one answer, accounting for every addition and the final division.
     const error = total * Number.EPSILON * (count + 2);
     if (
-      general(Math.max(0, total - error) / count) !== rendered ||
-      general((total + error) / count) !== rendered
+      formatGeneral(Math.max(0, total - error) / count) !== rendered ||
+      formatGeneral((total + error) / count) !== rendered
     )
       deferNow("metric differs between Python sum versions");
   }
@@ -152,17 +118,6 @@ function byModel(rows: readonly Row[], hide: boolean): string[] {
     });
     return [`${name || "unknown model"}: ${usages.length} run(s)`, ...parts].join("; ");
   });
-}
-
-function needsTierActionCheck(row: Row): boolean {
-  const thread = row.tier_thread;
-  const tier = row.service_tier;
-  if (typeof thread !== "string" || !RUN_ID.test(thread)) return false;
-  if (typeof tier !== "string" || tier.trim() === "") return false;
-  if (STANDARD_TIERS.has(tier.trim().toLowerCase())) return false;
-  const provider = row.provider;
-  const hasProvider = typeof provider === "string" && PROVIDER_ID.test(provider);
-  return hasProvider || row.source === "codex" || row.source === "claude";
 }
 
 export function usageView(

@@ -5,10 +5,10 @@ import { dirname, resolve } from "node:path";
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { openCatalog } from "../host/catalog.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { resolver, type CatalogModel, type Resolve } from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import * as ev from "./history-context-evidence.ts";
+import { MODEL, ODD_WINDOW, formatGeneral } from "./history-shared.ts";
 import {
   deferNow,
   handled,
@@ -19,36 +19,13 @@ import {
 } from "./types.ts";
 
 const [MINIMUM, UNKNOWN_RATIO, MAX_LOCAL] = [5, 0.5, 1024 * 1024];
-const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
-const ODD_WINDOW = pythonRegex(
-  String.raw`context_window(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?:[,}\]#\r\n]|\Z))`,
-);
-const TRIM = pythonRegex(String.raw`\.?0+\Z`);
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
-
-/** Python `format(x, ".6g")` of a mean of counters: ties on the exact value go to even. */
-function general(value: number): string {
-  if (value === 0) return "0";
-  const [mantissa = "", power = ""] = value.toExponential(20).split("e");
-  const digits = mantissa.replace(".", "");
-  const rest = digits.slice(6);
-  let head = Number(digits.slice(0, 6));
-  if (rest === "5".padEnd(rest.length, "0") ? head % 2 === 1 : rest >= "5") head++;
-  let exp = Number(power);
-  if (head === 1_000_000) [head, exp] = [100_000, exp + 1];
-  const six = String(head);
-  const trim = (s: string): string => s.replace(TRIM, "");
-  if (exp >= 6)
-    return `${trim(`${six.slice(0, 1)}.${six.slice(1)}`)}e+${String(exp).padStart(2, "0")}`;
-  if (exp < -4)
-    return `${trim(`${six.slice(0, 1)}.${six.slice(1)}`)}e-${String(-exp).padStart(2, "0")}`;
-  if (exp < 0) return trim(`0.${"0".repeat(-exp - 1)}${six}`);
-  return exp === 5 ? six : trim(`${six.slice(0, exp + 1)}.${six.slice(exp + 1)}`);
-}
 
 const average = (values: readonly number[]): string => {
   const sum = values.reduce((a, b) => a + b, 0);
-  return sum <= Number.MAX_SAFE_INTEGER ? general(sum / values.length) : deferNow("sum past 2**53");
+  return sum <= Number.MAX_SAFE_INTEGER
+    ? formatGeneral(sum / values.length)
+    : deferNow("sum past 2**53");
 };
 
 function modelLookup(env: LedgerEnv): (model: string) => CatalogModel | undefined {
