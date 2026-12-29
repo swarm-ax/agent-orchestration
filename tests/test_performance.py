@@ -335,6 +335,16 @@ class PerformanceGuard(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "command not ported"):
                 performance.measure_cli(entry, tree, tree, "test", ["unported-command"])
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("git"), "requires Node.js and Git")
+    def test_commands_include_and_measure_check_tick_and_item_sync(self):
+        matrix = performance.commands()
+        self.assertLessEqual({"check", "tick", "item sync"}, matrix.keys())
+        entry = ROOT / performance.ENGINE_ENTRY
+        inputs = ROOT / "tests/fixtures/golden/input"
+        for name in ("check", "tick", "item sync"):
+            with self.subTest(command=name):
+                self.assertGreater(performance.measure_sample(entry, inputs, name, matrix[name]), 0)
+
     def test_tighter_of_absolute_and_relative_limits_wins(self):
         lines = []
         self.assertTrue(performance.compare({"relative": 121, "absolute": 151, "boundary": 120},
