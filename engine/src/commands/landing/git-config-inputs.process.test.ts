@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { landCheckCmd } from "./entry-p9b.ts";
-import { admissionReader } from "./node-facts.ts";
 import { appendRow, cleanRow, git, makeRepoFixture } from "./node-compositor-fixture.test.ts";
+import { admissionReader } from "./node-facts.ts";
 
 const POLICY = "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n";
 const OTHER = '[branch "other-worktree"]\n\tremote = origin\n\tmerge = refs/heads/other-worktree\n';
