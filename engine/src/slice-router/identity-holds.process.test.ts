@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { cleanRow, makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
 import { makeBox, makeRepo, NOW } from "../commands/review/cra5a-fixtures.process.test.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { identityAction } from "./identity-holds.ts";
+import { holdingIdentity } from "./identity-holds.ts";
 import { runNodePorted } from "./wire-node.ts";
 
 type Row = Record<string, unknown>;
@@ -339,11 +339,13 @@ void test("select without Python passes over an identity correction", async () =
 });
 
 void test("each identity defer maps to a hold and nothing else does", () => {
-  const action = (command: string, reason: string) =>
-    identityAction([command, "--ref", "x", "--risk", "low"], reason, undefined, {
-      cwd: "/",
-      env: {},
-    });
+  const route = { assets: {}, env: {}, allowPython: false };
+  const ctx = { route: { ...route, nativeAvailable: false, nodeAvailable: true }, cwd: "/" };
+  const action = (command: string, reason: string): string | undefined => {
+    const dispatch = holdingIdentity(() => ({ status: "defer", reason }));
+    const result = dispatch(command, ["--ref", "x", "--risk", "low"], ctx);
+    return result.status === "handled" ? result.stdout : undefined;
+  };
   for (const reason of ["review-cap label", "complex ref", "unnamed landing spend limit"])
     says(action("land-check", reason), ...AFFIRM);
   for (const reason of ["a local plan may move its rounds here"])
