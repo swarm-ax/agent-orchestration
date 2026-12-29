@@ -6,6 +6,7 @@ import {
   fixture,
   pythonSelect,
   taken,
+  type Answer,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -13,26 +14,34 @@ import { runSelect } from "./entry.ts";
 
 const SELECTION_HEX = pythonRegex(String.raw`(?<=--selection )[0-9a-f]{32}\b`, "g");
 const OFFERS = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
-const NOW = "2026-12-20T12:00:00+00:00";
+
+function isoOffset(baseMs: number, minutes: number): string {
+  return new Date(baseMs + minutes * 60_000).toISOString().replace(/\.\d{3}Z$/, "+00:00");
+}
 
 function normalizeStdout(text: string): string {
   return text.replace(SELECTION_HEX, "<sel>");
 }
 
+type ReceiptRow = {
+  candidates?: string[];
+  quota_reason_mask?: Record<string, number>;
+  score_breakdown?: Record<string, { calibration_replay?: { hard?: number[] } }>;
+};
+
 function assertDifferential(
   assetsYaml: string,
   args: string[],
   label: string,
-  extraEnv?: Record<string, string>,
+  check?: (native: Answer) => void,
 ) {
   fixture((b: Box) => {
     writeFileSync(b.env.assetsPath, assetsYaml);
-    const env = extraEnv ? { ...b.env, env: { ...b.env.env, ...extraEnv } } : b.env;
     const before = readFileSync(b.ledger, "utf8");
-    const pyRun = pythonSelect({ ...b, env }, args);
+    const pyRun = pythonSelect(b, args);
     const py = taken(b, before, { exit: pyRun.status, stdout: pyRun.stdout, stderr: pyRun.stderr });
 
-    const n = runSelect(args, env);
+    const n = runSelect(args, b.env);
     assert.equal(n.kind, "handled", `${label}: expected handled, got ${JSON.stringify(n)}`);
     const native = taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr });
 
@@ -48,6 +57,7 @@ function assertDifferential(
     );
     assert.equal(native.stderr, py.stderr, `${label}: stderr mismatch`);
     assert.deepEqual(native.rows, py.rows, `${label}: ledger rows mismatch`);
+    check?.(native);
   });
 }
 
@@ -82,7 +92,6 @@ function assets(providersYaml: string, prefsYaml = ""): string {
 }
 
 test("tracked implementer quota status: ok and omitted default match Python", () => {
-  const env = { AO_NOW: NOW };
   for (const [label, statusLine] of [
     ["explicit ok", "    status: ok"],
     ["omitted status", ""],
@@ -95,58 +104,80 @@ test("tracked implementer quota status: ok and omitted default match Python", ()
       ),
       trackedArgs("hard", "low", "item-ok"),
       label,
-      env,
     );
   }
 });
 
 test("tracked implementer quota status: low (paced, unpaced, single pool) matches Python", () => {
-  const env = { AO_NOW: NOW };
   const lowAndOk = assets(
     ["  - id: claude", "    status: low", "  - id: codex", "    status: ok"].join("\n"),
   );
-  assertDifferential(
-    lowAndOk,
-    trackedArgs("standard", "low", "item-low-t2"),
-    "low unpaced T2",
-    env,
-  );
-  assertDifferential(lowAndOk, trackedArgs("hard", "low", "item-low-t3"), "low paced T3", env);
+  assertDifferential(lowAndOk, trackedArgs("standard", "low", "item-low-t2"), "low unpaced T2");
+  assertDifferential(lowAndOk, trackedArgs("hard", "low", "item-low-t3"), "low paced T3", (res) => {
+    const row = res.rows[0] as ReceiptRow;
+    assert.equal(
+      row.score_breakdown?.["claude:claude-opus-5-5@high"]?.calibration_replay?.hard?.[3],
+      1,
+    );
+  });
 
   const singleLow = assets(["  - id: claude", "    status: low"].join("\n"));
   assertDifferential(
     singleLow,
     trackedArgs("hard", "low", "item-single-low", "claude:claude-opus-5-5"),
     "single low pool T3",
-    env,
   );
 });
 
-test("tracked implementer quota status: low suppresses flat over-pace note", () => {
-  const env = { AO_NOW: NOW };
-  const yaml = assets(
-    [
-      "  - id: claude",
-      "    status: low",
-      "    windows:",
-      "      - window: 5h",
-      "        used_percent: 80",
-      "        observed_at: 2026-12-20T11:55:00+00:00",
-      "        resets_at: 2026-12-20T14:30:00+00:00",
-      "  - id: codex",
-      "    status: ok",
-    ].join("\n"),
+test("tracked implementer quota status: low suppresses flat over-pace note while ok emits it", () => {
+  const nowMs = Date.now();
+  const observed = isoOffset(nowMs, -5);
+  const resets = isoOffset(nowMs, 150);
+  const makeYaml = (status: string) =>
+    assets(
+      [
+        "  - id: claude",
+        `    status: ${status}`,
+        "    windows:",
+        "      - window: 5h",
+        "        used_percent: 80",
+        `        observed_at: ${observed}`,
+        `        resets_at: ${resets}`,
+        "  - id: codex",
+        "    status: ok",
+      ].join("\n"),
+    );
+
+  assertDifferential(
+    makeYaml("ok"),
+    trackedArgs("hard", "low", "item-ok-pace"),
+    "ok + over pace",
+    (res) => {
+      assert.match(res.stdout, /note: over pace:/);
+      const row = res.rows[0] as ReceiptRow;
+      assert.equal(row.quota_reason_mask?.over_pace, 1);
+    },
   );
-  assertDifferential(yaml, trackedArgs("hard", "low", "item-low-pace"), "low + over pace", env);
+
+  assertDifferential(
+    makeYaml("low"),
+    trackedArgs("hard", "low", "item-low-pace"),
+    "low + over pace",
+    (res) => {
+      assert.doesNotMatch(res.stdout, /over pace:/);
+      const row = res.rows[0] as ReceiptRow;
+      assert.equal(row.quota_reason_mask?.over_pace, 1);
+    },
+  );
 });
 
 test("tracked implementer quota status: exhausted active and expired (-> ok, -> low) match Python", () => {
-  const env = { AO_NOW: NOW };
+  const nowMs = Date.now();
   const activeExhausted = assets(
     [
       "  - id: claude",
       "    status: exhausted",
-      "    exhausted_until: 2026-12-20T18:00:00+00:00",
+      `    exhausted_until: ${isoOffset(nowMs, 360)}`,
       "  - id: codex",
       "    status: ok",
     ].join("\n"),
@@ -155,14 +186,19 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
     activeExhausted,
     trackedArgs("hard", "low", "item-exh-active"),
     "exhausted active",
-    env,
+    (res) => {
+      assert.match(res.stdout, /note: provider exhausted: claude/);
+      const row = res.rows[0] as ReceiptRow;
+      assert.equal(row.quota_reason_mask?.exhausted, 1);
+      assert.deepEqual(row.candidates, ["codex:gpt-6-2-sol@medium"]);
+    },
   );
 
   const expiredToOk = assets(
     [
       "  - id: claude",
       "    status: exhausted",
-      "    exhausted_until: 2026-12-20T10:00:00+00:00",
+      `    exhausted_until: ${isoOffset(nowMs, -120)}`,
       "  - id: codex",
       "    status: ok",
     ].join("\n"),
@@ -171,18 +207,22 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
     expiredToOk,
     trackedArgs("hard", "low", "item-exh-ok"),
     "exhausted expired to ok",
-    env,
+    (res) => {
+      assert.match(res.stdout, /previous exhaustion expired -> treating provider as ok/);
+      const row = res.rows[0] as ReceiptRow;
+      assert.equal(row.quota_reason_mask?.exhausted, 0);
+    },
   );
 
   const expiredToLow = assets(
     [
       "  - id: claude",
       "    status: exhausted",
-      "    exhausted_until: 2026-12-20T10:00:00+00:00",
+      `    exhausted_until: ${isoOffset(nowMs, -120)}`,
       "    windows:",
       "      - window: 5h",
       "        status: low",
-      "        resets_at: 2026-12-20T15:00:00+00:00",
+      `        resets_at: ${isoOffset(nowMs, 180)}`,
       "  - id: codex",
       "    status: ok",
     ].join("\n"),
@@ -191,22 +231,26 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
     expiredToLow,
     trackedArgs("hard", "low", "item-exh-low"),
     "exhausted expired to low",
-    env,
+    (res) => {
+      assert.match(res.stdout, /previous exhaustion expired -> treating provider as low/);
+      const row = res.rows[0] as ReceiptRow;
+      assert.equal(row.quota_reason_mask?.exhausted, 0);
+      assert.equal(
+        row.score_breakdown?.["claude:claude-opus-5-5@high"]?.calibration_replay?.hard?.[3],
+        1,
+      );
+    },
   );
 });
 
 test("tracked implementer quota status: non-standard statuses fail closed at assets validation", () => {
-  const env = { AO_NOW: NOW };
   for (const status of ["unknown", "stale", "capped", "preserve"]) {
     const yaml = assets(
       ["  - id: claude", `    status: ${status}`, "  - id: codex", "    status: ok"].join("\n"),
     );
     fixture((b: Box) => {
       writeFileSync(b.env.assetsPath, yaml);
-      const n = runSelect(trackedArgs("hard", "low", `item-${status}`), {
-        ...b.env,
-        env: { ...b.env.env, ...env },
-      });
+      const n = runSelect(trackedArgs("hard", "low", `item-${status}`), b.env);
       assert.deepEqual(
         n,
         { kind: "defer", reason: "the assets file needs the full check" },
@@ -217,7 +261,6 @@ test("tracked implementer quota status: non-standard statuses fail closed at ass
 });
 
 test("tracked implementer quota status: group-level low and expired exhaustion match Python", () => {
-  const env = { AO_NOW: NOW };
   const yaml = assets(
     [
       "  - id: claude",
@@ -231,11 +274,21 @@ test("tracked implementer quota status: group-level low and expired exhaustion m
       "    status: ok",
     ].join("\n"),
   );
-  assertDifferential(yaml, trackedArgs("hard", "low", "item-grp-low"), "group status low", env);
+  assertDifferential(
+    yaml,
+    trackedArgs("hard", "low", "item-grp-low"),
+    "group status low",
+    (res) => {
+      const row = res.rows[0] as ReceiptRow;
+      assert.equal(
+        row.score_breakdown?.["claude:claude-opus-5-5@high"]?.calibration_replay?.hard?.[3],
+        1,
+      );
+    },
+  );
 });
 
 test("untracked implementer and tracked reviewer with low status match Python", () => {
-  const env = { AO_NOW: NOW };
   const yaml = assets(
     ["  - id: claude", "    status: low", "  - id: codex", "    status: ok"].join("\n"),
   );
@@ -263,7 +316,6 @@ test("untracked implementer and tracked reviewer with low status match Python", 
       "stacked",
     ],
     "untracked stacked low+ok",
-    env,
   );
   assertDifferential(
     yaml,
@@ -284,12 +336,10 @@ test("untracked implementer and tracked reviewer with low status match Python", 
       "run-rev",
     ],
     "tracked reviewer low+ok",
-    env,
   );
 });
 
 test("untracked implementer preferenceNote includes non-ok status", () => {
-  const env = { AO_NOW: NOW };
   const yaml = assets(
     ["  - id: claude", "    status: low", "  - id: codex", "    status: ok"].join("\n"),
   );
@@ -307,6 +357,8 @@ test("untracked implementer preferenceNote includes non-ok status", () => {
       "codex",
     ],
     "untracked preferenceNote with low status",
-    env,
+    (res) => {
+      assert.match(res.stdout, /, status low\)/);
+    },
   );
 });
