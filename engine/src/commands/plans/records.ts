@@ -182,7 +182,7 @@ export function readPauseSnapshot(planPath: string): PauseSnapshot {
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(utf8.decode(readFileSync(path)));
+    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
   } catch {
     return deferNow("a pause lists child threads");
   }
