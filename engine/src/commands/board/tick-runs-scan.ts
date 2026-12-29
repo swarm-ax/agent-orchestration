@@ -231,7 +231,7 @@ const TIER_SPEC: ReducedArchiveSpec<TierSummary> = {
 
 export function loadTierArchive(
   archive: string,
-  env: Readonly<Record<string, string | undefined>> | undefined,
+  env: Readonly<Record<string, string | undefined>>,
   nowNs: (() => bigint) | undefined,
 ): ReducedArchiveResult<TierSummary> {
   try {

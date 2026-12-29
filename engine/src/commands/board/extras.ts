@@ -12,7 +12,7 @@ import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extr
 import type { BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
-export { boardBacklog } from "./board-backlog.ts";
+export { boardBacklog, savingBacklog } from "./board-backlog.ts";
 export { publishBoard, publishError } from "./board-publish.ts";
 export { withProposal } from "./board-proposal.ts";
 export { formatAlertLines, readAlerts } from "./board-alerts.ts";

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import type { Saves } from "../../backlog/ledger-segments.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readBounded } from "../../supervision/plans.ts";
 import { checkoutRoot } from "../selection/io.ts";
@@ -25,6 +26,9 @@ export type BoardEnv = SelectionEnv & {
   /** The caller's environment for git (default: this process's). */
   env?: NodeJS.ProcessEnv;
 };
+
+/** A board run: the ledger read's cache writes wait in `saves` until the board has answered. */
+export type BoardRun = BoardEnv & { saves: Saves };
 
 const SHOWN_MAX = 120;
 const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);

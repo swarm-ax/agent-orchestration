@@ -79,7 +79,7 @@ void test("realistic assets using providers and harnesses match Python", (t) => 
 
 void test("preflight defers invalid flags, assets and Priority before reading the ledger", (t) => {
   const box = fixture(t, assets);
-  const read = t.mock.method(fs, "readFileSync");
+  const read = t.mock.method(fs, "openSync");
   syncBuiltinESMExports();
   try {
     assert.equal(runRetroCommand("backlog", box.argv, box).status, "handled");
@@ -120,4 +120,31 @@ void test("a harness override of backlog preferences defers before evidence", (t
 void test("provider IDs that collide in Python defer", (t) => {
   const box = fixture(t, "providers: [{id: example}, {id: EXAMPLE}]\n");
   assert.equal(runRetroCommand("backlog", box.argv, box).status, "defer");
+});
+
+void test("a backlog that defers after reading the ledger saves no summary", (t) => {
+  const box = fixture(t, assets);
+  // Outside the ledger's folder, where a summary may be written.
+  const caches = fs.mkdtempSync(join(tmpdir(), "backlog-caches-"));
+  t.after(() => fs.rmSync(caches, { recursive: true, force: true }));
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const answer = (ts: string) => {
+    const dated = { event: "friction", repo: "demo", issue: "#8", ts };
+    fs.writeFileSync(box.ledger + ".archive-0000000000000001", JSON.stringify(dated) + "\n");
+    const cache = join(caches, ts.replaceAll(":", ""));
+    const env = { ...box.env, XDG_CACHE_HOME: cache };
+    const { status } = runRetroCommand("backlog", box.argv, { ...box, env });
+    return [status, fs.existsSync(cache)];
+  };
+  assert.deepEqual(answer("20260304T010000Z"), ["defer", false]);
+  assert.deepEqual(answer("2026-03-04T01:00:00Z"), ["handled", true]);
+});
+
+const sizeless = { skip: process.platform !== "linux" };
+void test("assets that hold more than their size says defer", sizeless, (t) => {
+  const box = fixture(t, assets);
+  const argv = ["--repo", "demo", "--assets", "/proc/version", "--now", now];
+  const result = runRetroCommand("backlog", argv, box);
+  assert.equal(result.status, "defer", JSON.stringify(result));
 });

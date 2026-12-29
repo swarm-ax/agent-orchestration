@@ -12,7 +12,28 @@ import { parseEntryLine, retention, RETAINED, type Row } from "../host/ledger.ts
 import type { LedgerEnv } from "./types.ts";
 type Env = NonNullable<LedgerEnv["env"]>;
 
-function cacheAllowed(path: string, env: Env): boolean {
+/**
+ * Ours to write: no link, no checkout around it, and no other user able to replace a component. The
+ * nearest existing folder is our own and private. Above it the sticky bit is enough, as in `/tmp`:
+ * others may add entries there but not rename ours.
+ */
+function ownedDestination(dir: string): boolean {
+  const uid = process.geteuid?.();
+  let nearest = true;
+  for (let part = dir; ; part = dirname(part)) {
+    const info = lstatSync(part, { throwIfNoEntry: false });
+    if (info !== undefined) {
+      const sticky = !nearest && (info.mode & 0o1000) !== 0;
+      if (!info.isDirectory() || (!sticky && (info.mode & 0o022) !== 0)) return false;
+      if (info.uid !== uid && (nearest || info.uid !== 0)) return false;
+      nearest = false;
+      if (lstatSync(join(part, ".git"), { throwIfNoEntry: false }) !== undefined) return false;
+    }
+    if (part === dirname(part)) return true;
+  }
+}
+
+export function cacheAllowed(path: string, env: Env): boolean {
   const dir = ledgerCacheDir(env);
   if (dir === undefined || env.AO_LEDGER_CACHE === "0" || env.PYTHONINTMAXSTRDIGITS !== undefined)
     return false;
@@ -36,10 +57,7 @@ function cacheAllowed(path: string, env: Env): boolean {
   )
     return false;
   try {
-    for (let part = dir; part !== dirname(part); part = dirname(part)) {
-      if (lstatSync(part, { throwIfNoEntry: false })?.isSymbolicLink() === true) return false;
-    }
-    return true;
+    return ownedDestination(dir);
   } catch {
     return false;
   }

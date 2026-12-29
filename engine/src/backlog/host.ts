@@ -4,7 +4,7 @@ import { deferNow } from "../commands/shared/result.ts";
 import { admitBacklogConfig, itemConfig } from "./config.ts";
 import { attributeBacklog } from "./evidence.ts";
 import { decodeForgeCache } from "./forge-cache.ts";
-import { absolute, assetsText, backlogRows, optional } from "./host-files.ts";
+import { absolute, assetsText, backlogRows, optional, type Saves } from "./host-files.ts";
 import { policyContext, policyIdentity } from "./host-policy.ts";
 import { BacklogIdentity } from "./identity.ts";
 import { loadPlanEvidence, PlanReadError } from "./plans.ts";
@@ -20,6 +20,8 @@ type Query = {
   plan: string | undefined;
   ledger: string | undefined;
   now: string | undefined;
+  /** Takes the cache writes of the ledger read, for the caller to run once it has answered. */
+  saves: Saves;
   /** Rows the caller already read, instead of the ledger's. */
   rows?: () => ReturnType<typeof backlogRows>;
 };
@@ -83,13 +85,16 @@ export function loadBacklog(
     global,
   ).enabled;
   if (plans instanceof PlanReadError) onPlanError(plans, priorityEnabled);
-  const evidence = attributeBacklog(query.rows ?? (() => backlogRows(ledger)), {
-    ...config,
-    repo: query.repo,
-    now,
-    cache,
-    policy: { ...binding, config: local },
-    plans,
-  });
+  const evidence = attributeBacklog(
+    query.rows ?? (() => backlogRows(ledger, query.env, query.saves)),
+    {
+      ...config,
+      repo: query.repo,
+      now,
+      cache,
+      policy: { ...binding, config: local },
+      plans,
+    },
+  );
   return { evidence, identity, plan: plans.name, priorityEnabled, prefs, global, now };
 }

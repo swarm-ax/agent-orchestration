@@ -17,6 +17,7 @@ import {
 import { planBoard } from "./board-view.ts";
 import {
   boardBacklog,
+  savingBacklog,
   boardFlow,
   boardNudges,
   clock,
@@ -46,6 +47,7 @@ import {
   safePath,
   stampOf,
   type BoardEnv,
+  type BoardRun,
 } from "./sandbox.ts";
 
 const VALUED =
@@ -69,7 +71,7 @@ export function runBoardCommand(argv: readonly string[], env: BoardEnv): Selecti
   // The router consumes this switch. It does not change the board's host inputs.
   const { AO_ALLOW_PYTHON, ...hostVars } = vars;
   const host = AO_ALLOW_PYTHON === "0" ? { ...env, env: hostVars } : env;
-  const result = withBoardJsonErrors(() => decideSettled(argv, host));
+  const result = savingBacklog(host, (run) => withBoardJsonErrors(() => decideSettled(argv, run)));
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
   return {
     kind: "handled",
@@ -101,7 +103,7 @@ function flagValue(parsed: ReturnType<typeof parseArgs>, flag: string): string |
 
 const LAST_WINS = [...VALUED, ...SWITCHES];
 
-function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
+function boardRequest(argv: readonly string[], defaultEnv: BoardRun) {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS, { lastWins: LAST_WINS });
   if (parsed.positionals.length > 0) deferNow("positional needs argparse");
   const json = parsed.flags.has("--json");
@@ -119,7 +121,7 @@ function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
   return { parsed, env };
 }
 
-function decideSettled(argv: readonly string[], env: BoardEnv): SelectionResult {
+function decideSettled(argv: readonly string[], env: BoardRun): SelectionResult {
   try {
     return decide(argv, env);
   } catch (error) {
@@ -128,7 +130,7 @@ function decideSettled(argv: readonly string[], env: BoardEnv): SelectionResult 
   }
 }
 
-function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult {
+function decide(argv: readonly string[], defaultEnv: BoardRun): SelectionResult {
   const { parsed, env } = boardRequest(argv, defaultEnv);
   if (!parsed.flags.has("--json")) return boardReport(parsed, env);
   if (parsed.flags.has("--all")) {
@@ -142,7 +144,7 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   return boardJsonRefusal(boardReport(parsed, env), parsed.flags);
 }
 
-function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardEnv): SelectionResult {
+function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardRun): SelectionResult {
   const flag = pathFlag(parsed, "--plans-dir");
   const pdir = plansDir(env, flag);
   const assetsFile = resolve(env.cwd, env.assetsPath);
@@ -170,7 +172,7 @@ function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardEnv): Selec
 type Extras = (ReturnType<typeof requirePortedSections> & { assetsSeen: string }) | undefined;
 
 const rankHook = (
-  env: BoardEnv,
+  env: BoardRun,
   parsed: ReturnType<typeof parseArgs>,
   pdir: string,
   assets: ReturnType<typeof requireRealHost> | undefined,
@@ -183,6 +185,7 @@ const rankHook = (
     full: parsed.flags.has("--full"),
     mine: parsed.flags.has("--mine"),
     repo: flagValue(parsed, "--forge-repo"),
+    saves: env.saves,
   });
 
 const nudgeHook = (extras: Extras) => ({
@@ -276,7 +279,7 @@ function structuredOutput(
 }
 
 function showBoard(
-  env: BoardEnv,
+  env: BoardRun,
   parsed: ReturnType<typeof parseArgs>,
   flag: string | undefined,
   pdir: string,
