@@ -282,6 +282,7 @@ function requireSupportedSpec(spec: ParsedLaunchSpec, options: briefs.BriefOptio
     deferNow("only non-plan implementer launch is wired");
   if (!spec.compiled && (options.paths.length || options.ref !== undefined))
     deferNow("manual launch with paths or ref");
+  if (spec.compiled) briefs.requireBriefPaths(options);
   if (spec.repo?.startsWith("~") === true) deferNow("tilde repo path");
 }
 
@@ -303,9 +304,11 @@ export function dispatchLaunch(
   if (assets === undefined) deferNow("probe runs before launch resolution");
   const specAbs = resolve(env.cwd, specPath);
   const repoDir = spec.repo !== undefined ? resolve(dirname(specAbs), spec.repo) : env.cwd;
-  const policy = loadPolicy(repoDir, (f: PolicyFile): Uint8Array | undefined =>
-    existsSync(join(repoDir, f)) ? readFileSync(join(repoDir, f)) : undefined,
-  );
+  const policy = spec.compiled
+    ? briefs.selectedPolicy(repoDir, env)
+    : loadPolicy(repoDir, (f: PolicyFile): Uint8Array | undefined =>
+        existsSync(join(repoDir, f)) ? readFileSync(join(repoDir, f)) : undefined,
+      );
   if (policy.found && policy.errors.length > 0) deferNow("repository policy needs Python");
   if (policy.fields.has("Review-skip")) deferNow("policy review skip");
   const r = resolveLaunchModel({

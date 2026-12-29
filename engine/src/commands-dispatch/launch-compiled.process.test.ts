@@ -104,10 +104,35 @@ function histories() {
     ].join("\n"),
   ];
 }
-for (const variant of ["empty", "findings", "invalid", "no paths", "aged", "codex"]) {
+for (const variant of [
+  "empty",
+  "findings",
+  "invalid",
+  "no paths",
+  "aged",
+  "codex",
+  "subdirectory",
+  "invalid acks",
+]) {
   await test("compiled launch matches Python including payload and receipt: " + variant, (t) => {
     const ctx = box(t);
     const { cwd, env, file, payload } = ctx;
+    if (variant === "subdirectory") {
+      assert.equal(spawnSync("git", ["init", "-q"], { cwd, env }).status, 0);
+      mkdirSync(join(cwd, "sub"));
+      writeFileSync(join(cwd, "task.launch.yaml"), spec.replace("repo: .", "repo: sub"));
+      writeFileSync(
+        join(cwd, ".agents/orchestration.md"),
+        "- Repo-name: orchard\n- Worker-self-review: full\n- Report-acks: true\n",
+      );
+    }
+    if (variant === "invalid acks") {
+      writeFileSync(
+        join(cwd, ".agents/orchestration.md"),
+        "- Repo-name: orchard\n- Report-acks: yes\n",
+      );
+      writeFileSync(ctx.assetsPath, "preferences:\n  report_acks: true\n", { flag: "a" });
+    }
     const seed =
       variant === "aged"
         ? [
@@ -193,4 +218,24 @@ await test("an unsupported ledger timestamp defers without publishing a payload"
   assert.deepEqual(result, { status: "defer", reason: "ledger timestamp needs Python" });
   assert.equal(existsSync(ctx.payload), false);
   assert.equal(readFileSync(ctx.file, "utf8"), seed);
+});
+
+await test("invalid paths precede a missing dispatchable offer", (t) => {
+  const ctx = box(t);
+  const { cwd, env } = ctx;
+  writeFileSync(join(cwd, "task.launch.yaml"), spec.replace("codex:gpt-6-2-sol", "codex:absent"));
+  const args = ["task.launch.yaml", "--paths", "../outside"];
+  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...args], {
+    cwd,
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 1, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("replace the --paths entry"), py.stdout);
+  const result = runLaunch(args, ctx);
+  assert.deepEqual(result, {
+    status: "defer",
+    reason: "compiled launch needs Python path diagnostics",
+  });
+  assert.ok(!existsSync(ctx.payload) && !existsSync(ctx.file));
 });

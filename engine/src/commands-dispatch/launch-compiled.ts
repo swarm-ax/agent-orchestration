@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { briefMatchPaths, launchBriefPaths } from "../brief-paths.ts";
 import { briefStream } from "../brief.ts";
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
-import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
+import { aliasRepo, repoAliases, validRepoName } from "../commands/landing/identity.ts";
+import { checkoutPolicy, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import {
@@ -21,6 +21,18 @@ export type BriefOptions = {
   phase?: string | undefined;
   ref?: string | undefined;
 };
+export function requireBriefPaths(options: BriefOptions): void {
+  try {
+    briefMatchPaths(launchBriefPaths(options.paths));
+  } catch {
+    deferNow("compiled launch needs Python path diagnostics");
+  }
+}
+
+export function selectedPolicy(cwd: string, env: DispatchEnv): ReturnType<typeof checkoutPolicy> {
+  return checkoutPolicy({ cwd, env: env.env ?? {} }, true);
+}
+
 function waitTable(): string {
   try {
     return readFileSync(skillFile("references/harnesses.md"), "utf8")
@@ -43,28 +55,34 @@ export type LaunchInput = {
   specAbs: string;
 };
 
+function launchRepo(
+  { fields, repoDir, env }: LaunchInput,
+  aliases: ReturnType<typeof repoAliases>,
+) {
+  const named = fields.get("Repo-name");
+  const alias = (name: string) => aliasRepo(name, aliases) ?? name;
+  if (named === undefined) return logCheckoutRepo({ cwd: repoDir, env: env.env ?? {} }, alias);
+  try {
+    if (validRepoName(named)) return alias(named);
+  } catch {
+    // Non-ASCII repository names need Python's validation.
+  }
+  return deferNow("Repo-name needs Python");
+}
+
 export function compileLaunch(
   input: LaunchInput,
   header: string[],
   selfReview: string,
   now: Date,
 ): Compiled | DispatchResult {
-  const { spec, r, assets, fields, repoDir, env, options, specAbs } = input;
+  const { spec, r, assets, fields, env, options, specAbs } = input;
   const ref = options.ref ?? input.slug;
   if (!["t3", "codex"].includes(r.harness)) deferNow("compiled text harness needs Python");
   if ((env.env?.T3CODE_THREAD_ID ?? "") !== "" || (env.env?.CODEX_THREAD_ID ?? "") !== "")
     deferNow("compiled launch needs coordinator identity");
-  const paths = launchBriefPaths(options.paths);
-  try {
-    briefMatchPaths(paths);
-  } catch {
-    deferNow("compiled launch needs Python path diagnostics");
-  }
   const aliases = repoAliases(assets);
-  const repo = logCheckoutRepo(
-    { cwd: repoDir, env: env.env ?? {} },
-    (name) => aliasRepo(name, aliases) ?? name,
-  );
+  const repo = launchRepo(input, aliases);
   const fail = (message: string) => failedLaunch(specAbs, r.harness, message);
   if (repo === undefined || repo === "")
     return fail("set Repo-name in repository policy before compiling a dispatch brief");
@@ -78,6 +96,7 @@ export function compileLaunch(
     deferNow("compiled launch needs policy validation");
   const keys = ["Implement", "Review", "PR", "Land", "Evidence", "Checkpoints", "Verification"];
   const policy = Object.fromEntries([...fields].filter(([key]) => keys.includes(key)));
+  const acks = fields.get("Report-acks");
   const request = {
     mode: "compile",
     text: spec.briefText,
@@ -86,9 +105,10 @@ export function compileLaunch(
     harness: r.harness,
     waitTable: waitTable(),
     selection: r.ref,
-    acks: fields.has("Report-acks")
-      ? fields.get("Report-acks") === "true"
-      : preference(assets, "report_acks") === true,
+    acks:
+      acks === "true" || acks === "false"
+        ? acks === "true"
+        : preference(assets, "report_acks") === true,
     ref,
     phase: options.phase,
     reviewRequired: true,
@@ -104,6 +124,17 @@ export function compileLaunch(
   if (!("brief" in result)) deferNow("compiled launch needs a brief");
   return {
     message: result.brief,
-    record: receipt(r, spec, repo, ref, paths, result.brief_sha, now, env, file, specAbs),
+    record: receipt(
+      r,
+      spec,
+      repo,
+      ref,
+      launchBriefPaths(options.paths),
+      result.brief_sha,
+      now,
+      env,
+      file,
+      specAbs,
+    ),
   };
 }
