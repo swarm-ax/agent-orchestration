@@ -281,3 +281,30 @@ void test(".gates.json semantic verification keeps unrelated ref updates and fai
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+void test("dispatch seals dangling and linked plan targets across the lock wait", (t) => {
+  const root = makeTempDir("ao-plan-link-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const plansDir = join(root, "plans");
+  mkdirSync(plansDir);
+  const target = join(root, "target.md");
+  symlinkSync(target, join(plansDir, "alias.md"));
+  const watch = () => {
+    const journal = createReadJournal();
+    watchDispatchInputs(journal, {
+      assetsPath: join(root, "assets.yaml"),
+      cwd: root,
+      repoRoot: root,
+      plansDir,
+    });
+    requireNoPause(plansDir, "cut", undefined, "cut", undefined, journal);
+    return journal;
+  };
+  assert.equal(watch().verify(), true);
+  const dangling = watch();
+  writeFileSync(target, "# Plan\n");
+  assert.equal(dangling.verify(), false);
+  const linked = watch();
+  writeFileSync(target, "# Updated\n");
+  assert.equal(linked.verify(), false);
+});

@@ -167,7 +167,7 @@ export function watchDispatchInputs(
     if (entry.kind === "dangling" || (entry.kind === "file" && entry.symlink))
       deferNow("symlinked observation file needs Python");
   }
-  watchPlansDir(journal, paths.plansDir);
+  watchPlansDir(journal, paths.plansDir, true);
 }
 
 export function watchGatesIndex(

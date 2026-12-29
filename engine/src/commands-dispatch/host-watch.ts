@@ -30,7 +30,7 @@ function decode(folder: string, name: string, file: FileEntry): PlanText {
   }
 }
 
-export function watchPlansDir(journal: ReadJournal, folder: string): Watch {
+export function watchPlansDir(journal: ReadJournal, folder: string, dispatch = false): Watch {
   const prior = watches.get(journal);
   if (prior !== undefined) {
     if (prior.folder !== folder) deferNow("plans folder changed");
@@ -38,25 +38,27 @@ export function watchPlansDir(journal: ReadJournal, folder: string): Watch {
   }
   const dir = probeDir(folder);
   if (dir.kind === "dangling") deferNow("unreadable plans folder");
-  const files = new Map<string, FileEntry>();
+  const files = new Map<string, ReturnType<typeof probeFile>>();
   const watch: Watch = { folder, plans: [], checks: [] };
   for (const name of dir.kind === "dir" ? dir.entries.filter(tracked) : []) {
     const snap = probeFile(join(folder, name));
-    if (snap.kind !== "file") deferNow("plan changed");
     files.set(name, snap);
+    if (dispatch && snap.kind === "dangling") continue;
+    if (snap.kind !== "file") deferNow("plan changed");
     if (planFile(name)) watch.plans.push(decode(folder, name, snap));
   }
   const verifyFile = (name: string, strict: boolean) => {
     const path = join(folder, name);
     const old = files.get(name);
-    if (old && old.meta[1] === undefined && matchesJournalStamp(path, old.meta[0])) return true;
+    if (old?.kind === "file" && old.meta[1] === undefined && matchesJournalStamp(path, old.meta[0]))
+      return true;
     const next = probeFile(path);
     if (next.sig === old?.sig) return true;
     if (
       strict ||
       !watch.checks.length ||
       !planFile(name) ||
-      old?.meta[1] !== undefined ||
+      (old && (old.kind !== "file" || old.meta[1] !== undefined)) ||
       next.kind === "dangling" ||
       (next.kind === "file" && next.meta[1] !== undefined)
     )

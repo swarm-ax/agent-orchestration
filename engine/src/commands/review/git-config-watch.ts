@@ -59,15 +59,18 @@ export function watchGitConfigSemantic(journal: ReadJournal, common: string, git
 
 function packedRefs(file: ReturnType<typeof plain>, targets: ReadonlySet<string>) {
   const result = new Map<string, string>();
-  if (file)
-    for (const line of utf8.decode(file.bytes).split(newline)) {
-      if (!line || line.startsWith("#") || peeled.test(line)) continue;
-      const match = packedLine.exec(line);
-      const ref = match?.[2];
-      if (match === null || ref === undefined || match[1] === undefined || result.has(ref))
-        deferNow("invalid packed refs");
-      if (targets.has(ref)) result.set(ref, match[1]);
-    }
+  if (!file) return result;
+  const lines = utf8.decode(file.bytes).split(newline);
+  if (lines.pop() !== "") deferNow("truncated packed refs");
+  if (lines[0]?.startsWith("# pack-refs with: ") === true) lines.shift();
+  for (const line of lines) {
+    if (peeled.test(line)) continue;
+    const match = packedLine.exec(line);
+    const ref = match?.[2];
+    if (match === null || ref === undefined || match[1] === undefined || result.has(ref))
+      deferNow("invalid packed refs");
+    if (targets.has(ref)) result.set(ref, match[1]);
+  }
   return result;
 }
 
