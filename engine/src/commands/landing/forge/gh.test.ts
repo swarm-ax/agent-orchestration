@@ -84,14 +84,15 @@ void test("Python value operations: subscripts, truthiness, str, repr and order"
   );
   const shown = [undefined, null, true, false, "s", 7, new PyFloat(1), new PyFloat(1e16)];
   assert.deepEqual(shown.map(pyStr), ["None", "None", "True", "False", "s", "7", "1.0", "1e+16"]);
-  assert.throws(() => pyStr([]), Defer);
-  assert.throws(() => pyStr(new Map()), Defer);
+  assert.equal(pyStr([]), "[]");
+  assert.equal(pyStr(new Map()), "{}");
   assert.deepEqual(["x", "a'b", 'q"', 1, true].map(keyRepr), ["'x'", `"a'b"`, `'q"'`, "1", "True"]);
   const safe = [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, -0].map(pyStr);
   assert.deepEqual(safe, ["9007199254740991", "-9007199254740991", "0"]);
   for (const unsafe of [2 ** 53, 2 ** 53 + 2, -(2 ** 53), 1.5, Number.NaN, Infinity])
     assert.throws(() => pyStr(unsafe), Defer, "a number Python's int would print another way");
-  assert.throws(() => keyRepr("\u00e9"), Defer);
+  assert.equal(keyRepr("\u2014"), "'—'");
+  assert.throws(() => keyRepr("\u088f"), Defer);
   const order = ["b", "_", "a", "B", "\u2014", "ab", ""];
   assert.deepEqual(order.sort(byCodePoint), ["", "B", "_", "a", "ab", "b", "\u2014"]);
 });

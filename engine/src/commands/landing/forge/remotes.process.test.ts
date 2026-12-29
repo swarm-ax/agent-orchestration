@@ -122,12 +122,9 @@ void test("the advertised head of real remotes and fake gits is what `_advertise
     assert.deepEqual(advertised(advertisedHead(spawnExec, work, env, remote)), expected, why);
   }
   assert.deepEqual(advertised(advertisedHead(spawnExec, work, ENV, "origin")), ["trunk", tip]);
-  // Python reads stderr strictly as well: invalid bytes there make it None, so the port defers.
+  // Python reads stderr strictly as well: invalid bytes there make it None, even after a successful exit.
   const noisy = `${listing}; printf '\\377' >&2`;
   const env = { ...ENV, PATH: `${fakeGit("bad-err", noisy)}:${ENV.PATH}` };
   assert.deepEqual(python([["ls-remote", work, "origin"]], env), [[null, null]]);
-  assert.equal(
-    ported(() => advertisedHead(spawnExec, work, env, "origin")),
-    DEFERRED,
-  );
+  assert.equal(advertisedHead(spawnExec, work, env, "origin"), null);
 });

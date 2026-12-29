@@ -207,7 +207,13 @@ void test("F9.13: without a unique merge base, a one-call landing names the fetc
 
 void test("F9.14: a supplied --base or --head must be the live range, lowered", () => {
   assert.ok(Array.isArray(prepare({ ...A, base: R.toUpperCase(), head: H.toUpperCase() }).got));
-  for (const extra of [{ base: X }, { head: X }, { base: "" }]) {
+  for (const extra of [
+    { base: X },
+    { head: X },
+    { base: "é" },
+    { head: "Ｆ".repeat(40) },
+    { base: "" },
+  ]) {
     const a: Record<string, unknown> = { ...A, ...extra };
     const { got, observed } = prepare(a);
     const command = landCheckCommand(a, ["--base", R, "--head", H], ["base", "head"]);
@@ -222,7 +228,6 @@ void test("what Python cannot run the same way defers before any git or write", 
     [{ _wait_checks_deadline: "soon" }, null],
     [{ retry_removed: 7 }, null],
     [{ _approved_range: [] }, null],
-    [{ base: "é" }, null],
     [{}, py({ decision: "land", base_tip: 7 })],
     [{}, py({ decision: "land", base: ["x"] })],
   ] as const) {
@@ -235,16 +240,16 @@ void test("what Python cannot run the same way defers before any git or write", 
   assert.ok(head.got instanceof Defer);
 });
 
-void test("a land receipt's astral linked issue defers before the fetch; a TypeError waits for it", () => {
-  // Python sorts astral refs by code point; the receipt check would sort them after the fetch.
+void test("a land receipt checks astral linked issues and raises type errors after fetching", () => {
   const missing = { local: [], fetches: { [`origin ${B}`]: { rc: 0, brings: [B] } } };
   const astral = py({
     decision: "land",
     linked_issues: ["github.com/o/r#5", "github.com/o/r#\u{1F600}"],
   });
-  const deferred = prepare({ ...A }, { saved: astral }, missing);
-  assert.ok(deferred.got instanceof Defer);
-  assert.deepEqual([deferred.calls, [...deferred.local]], [[], []]);
+  const mismatch = prepare({ ...A }, { saved: astral }, missing);
+  assert.ok(mismatch.got instanceof PyValueError);
+  assert.ok(mismatch.got.message.startsWith("receipt linked_issues do not match"));
+  assert.deepEqual([...mismatch.local], [B]);
   // Other receipts never compare the issues, so they fetch.
   const queued = prepare(
     { ...A },

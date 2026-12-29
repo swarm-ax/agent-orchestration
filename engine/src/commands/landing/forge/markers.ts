@@ -9,7 +9,7 @@ import { PyOSError, PyUnicodeError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
 import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
-import { at, pyEq, pyStr, pyTruthy } from "./py-value.ts";
+import { at, byCodePoint, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import type { Out } from "./queue-text.ts";
 import {
   lockFilePath,
@@ -30,18 +30,10 @@ export interface PathContext {
 
 const codePoints = (text: string): number[] => Array.from(text, (char) => char.codePointAt(0) ?? 0);
 
-/** Python's `str` order: code points, so an astral character sorts after U+FFFF. */
-function byCodePoints(left: string, right: string): number {
-  const [a, b] = [codePoints(left), codePoints(right)];
-  for (let index = 0; index < Math.min(a.length, b.length); index++)
-    if (a[index] !== b[index]) return (a[index] ?? 0) - (b[index] ?? 0);
-  return a.length - b.length;
-}
-
 function sortKeys(value: PyJson): PyJson {
   if (isList(value)) return value.map(sortKeys);
   if (!isDict(value)) return value;
-  const keys = [...value.keys()].sort(byCodePoints);
+  const keys = [...value.keys()].sort(byCodePoint);
   return new Map(keys.map((key) => [key, sortKeys(value.get(key) ?? null)]));
 }
 

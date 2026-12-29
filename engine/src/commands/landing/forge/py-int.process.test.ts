@@ -77,6 +77,13 @@ function local([text, others]: Op): unknown {
 void test("str, repr, json.dumps, truthiness and == of ints past 2**53 match Python (B6m)", () => {
   const gen = generator(617_64);
   const ops: Op[] = [
+    ...[
+      '[NaN, {"x":true}]',
+      '[NaN, {"x":1.0}]',
+      '{"b":[1],"a":null}',
+      '{"a":null,"b":[true]}',
+      '[9007199254740993, "ab"]',
+    ].map((text): Op => [text, ['[NaN, {"x":1}]', '{"a":null,"b":[1]}', "[false]", "{}"]]),
     ...SCALARS.map((text): Op => [text, SCALARS]),
     ...Array.from({ length: 1200 }, (): Op => [
       gen.pick(SCALARS),

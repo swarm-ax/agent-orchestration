@@ -150,6 +150,7 @@ void test("the git and check environments keep only what Python copies", () => {
   const env = { HOME: "/h", TEMP: "rel", TMPDIR: "", GIT_INDEX_FILE: "/i", "A=B": "c" };
   const done = run({ env, extra: ["HOME", "GIT_INDEX_FILE", "A=B", "A", "X"], probe: {} });
   assert.ok(done.result instanceof Defer, "no PATH: node and Python search other default paths");
+  assert.deepEqual(done.tree, []);
   const pathless = run({ env: { ...env, PATH: "/bin" }, extra: ["HOME", "GIT_INDEX_FILE", "A"] });
   assert.equal(pathless.tree[0], "make /cwd/rel/orch-merged-result-");
   assert.deepEqual(pathless.gits[0]?.env, {
@@ -199,7 +200,6 @@ void test("what node would pass or order otherwise defers", () => {
     },
     { probe: { "/bin/git": "unsure" } },
     { probe: { "/bin/sh": "unsure" } },
-    { git: { "merge-tree": { kind: "error", message: "spawnSync git EAGAIN" } } },
     { git: { "merge-tree": out(0, `${TREE}\n`, "\xff") } },
     { git: { "merge-tree": out(1, "\xc3") } },
     { git: { "merge-tree": out(NaN) } },
@@ -223,12 +223,13 @@ void test("what node would pass or order otherwise defers", () => {
     const done = run(script);
     assert.ok(done.result instanceof Defer, JSON.stringify(script));
     assert.deepEqual(done.lines, [], JSON.stringify(script));
+    if (script.probe) assert.deepEqual(done.tree, [], "ambiguous program before temporary tree");
     // Once the directory exists, it goes.
     if (done.tree.length > 0 && !script.make) assert.equal(done.tree.at(-1), `remove ${DIR}`);
   }
   // A defer names no path or error text of node's (F3).
   const leaks: Script[] = [
-    { git: { "merge-tree": { kind: "error", message: "spawnSync /secret/git EAGAIN" } } },
+    { git: { "merge-tree": { kind: "error", message: "spawnSync /secret/git ENOBUFS" } } },
     { check: { outcome: { kind: "error" }, output: Buffer.from(""), holders: () => [] } },
   ];
   for (const script of leaks) {
@@ -261,6 +262,10 @@ void test("git conflicts, exits, trees, timeouts and missing programs read as Py
     [{ git: { "merge-tree": out(1, "conflict text") } }, "merged-result: conflict"],
     [{ git: { "merge-tree": out(1, `${TREE}\n`) } }, "merged-result: conflict"],
     [{ git: { "merge-tree": out(2) } }, "merged-result: git exit 2"],
+    [
+      { git: { "merge-tree": { kind: "error", message: "spawnSync git EAGAIN" } } },
+      "merged-result: command not found or could not run",
+    ],
     [{ git: { "merge-tree": out(-15) } }, "merged-result: git exit -15"],
     [{ git: { "merge-tree": out(0, "nothex\n") } }, "merged-result: invalid merge tree"],
     [{ git: { "merge-tree": out(0, `${TREE}\n${TREE}\n`) } }, "merged-result: invalid merge tree"],
