@@ -32,9 +32,11 @@ export type Projection = {
   offsets: Record<string, number>;
   assistants: Assistant[];
   entries: OwnerEntry[];
+  skippedRecords: number;
+  warnings: string[];
 };
 export function emptyProjection(): Projection {
-  return { offsets: {}, assistants: [], entries: [] };
+  return { offsets: {}, assistants: [], entries: [], skippedRecords: 0, warnings: [] };
 }
 
 function outsideGit(path: string): void {
@@ -137,14 +139,47 @@ function tail(text: string, max: number): string {
   const rest = max - questions.length - 1;
   return rest > 0 ? `${questions}\n${text.slice(-rest)}` : end;
 }
-function timestamp(record: RecordValue): number {
+function optionalTimestamp(record: RecordValue): number | undefined {
   const raw = record.timestamp ?? record.ts;
-  const ts = typeof raw === "number" ? raw : Date.parse(String(raw));
-  if (!Number.isFinite(ts))
-    throw new Error(
-      "Transcript record has no valid timestamp.\naction: Supply timestamped transcript records.",
-    );
-  return ts;
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw !== "string" || raw.trim().length === 0) return undefined;
+  const ts = Date.parse(raw);
+  return Number.isFinite(ts) ? ts : undefined;
+}
+
+type PendingUser = { ts: number; untimestamped: boolean; text: string; sender: Sender };
+
+function collectRecord(
+  record: RecordValue,
+  assistants: Assistant[],
+  users: PendingUser[],
+  warnings: string[],
+  lastTs: number,
+): { skipped: boolean; lastTs: number } {
+  if (record.type !== undefined && record.type !== "assistant" && record.type !== "user")
+    return { skipped: true, lastTs };
+  const message = (record.message ?? record) as RecordValue;
+  const role = message.role ?? record.type;
+  if (role !== "assistant" && role !== "user") return { skipped: true, lastTs };
+  const parsedTs = optionalTimestamp(record);
+  const text = contentText(message.content);
+  if (role === "assistant") {
+    if (parsedTs === undefined) return { skipped: true, lastTs };
+    const combined = [text, interactive(message.content)].filter(Boolean).join("\n");
+    if (combined) assistants.push({ ts: parsedTs, text: combined });
+    return { skipped: false, lastTs: Math.max(lastTs, parsedTs) };
+  }
+  const sender = classifySender(record);
+  if (sender !== "owner" && sender !== "unknown") return { skipped: false, lastTs };
+  if (parsedTs !== undefined) {
+    users.push({ ts: parsedTs, untimestamped: false, text, sender });
+    return { skipped: false, lastTs: Math.max(lastTs, parsedTs) };
+  }
+  warnings.push(
+    "warning: retained owner message without timestamp at stream position.\naction: ensure the harness emits timestamps for user turns.",
+  );
+  users.push({ ts: lastTs, untimestamped: true, text, sender });
+  return { skipped: false, lastTs };
 }
 
 export function project(
@@ -160,27 +195,21 @@ export function project(
     records.push(...delta.records);
   }
   const assistants = [...previous.assistants];
-  const users: { ts: number; text: string; sender: Sender }[] = [];
+  const users: PendingUser[] = [];
+  let skippedRecords = previous.skippedRecords;
+  const warnings = [...previous.warnings];
+  let lastTs = Math.max(0, ...assistants.map((a) => a.ts), ...previous.entries.map((e) => e.ts));
   for (const record of records) {
-    const message = (record.message ?? record) as RecordValue;
-    const role = message.role ?? record.type;
-    if (role !== "assistant" && role !== "user") continue;
-    const ts = timestamp(record);
-    const text = contentText(message.content);
-    if (role === "assistant") {
-      const combined = [text, interactive(message.content)].filter(Boolean).join("\n");
-      if (combined) assistants.push({ ts, text: combined });
-    } else {
-      const sender = classifySender(record);
-      if (sender === "owner" || sender === "unknown") users.push({ ts, text, sender });
-    }
+    const step = collectRecord(record, assistants, users, warnings, lastTs);
+    lastTs = step.lastTs;
+    if (step.skipped) skippedRecords += 1;
   }
   assistants.sort((a, b) => a.ts - b.ts);
   const entries = users.map((user): OwnerEntry => {
     const snippet = quoteSnippet(user.text);
     const matches = assistants.filter(
       (a) =>
-        a.ts < user.ts &&
+        (user.untimestamped ? a.ts <= user.ts : a.ts < user.ts) &&
         (snippet === undefined ||
           (normal(snippet) !== "" && normal(a.text).includes(normal(snippet)))),
     );
@@ -190,11 +219,19 @@ export function project(
       : snippet !== undefined
         ? `UNRESOLVED_QUOTE ${snippet}`
         : "";
-    return { ...user, anchor, anchorResolved: Boolean(original) };
+    return {
+      ts: user.ts,
+      text: user.text,
+      sender: user.sender,
+      anchor,
+      anchorResolved: Boolean(original),
+    };
   });
   return {
     offsets,
     assistants,
     entries: [...previous.entries, ...entries].sort((a, b) => a.ts - b.ts),
+    skippedRecords,
+    warnings,
   };
 }

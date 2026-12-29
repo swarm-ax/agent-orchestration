@@ -247,3 +247,30 @@ void test("resolves a middle sentence across sessions", () => {
   assert.match(entry.anchor, pythonRegex("Final question\\?"));
   assert.equal(quoteSnippet("[Assistant-Quote-missing]"), "[Assistant-Quote-missing]");
 });
+
+void test("skips and counts unknown untimestamped records between question and reply; retains untimestamped owner turns with warning", () => {
+  const dir = root();
+  const path = join(dir, "unknown.jsonl");
+  jsonl(path, [
+    msg("assistant", 1, "Synthetic context before reply. Proceed with option B?"),
+    { type: "api-request-blob", message: { role: "user", content: "ignored blob" } },
+    { type: "future-harness-meta", message: { role: "assistant", content: "ignored meta" } },
+    { type: "custom-event", data: { count: 1 } },
+    { type: "user", message: { role: "user", content: "Yes, go ahead" } },
+    msg("user", 2, "[Response: Proceed with option B?; ref=opaque] confirmed"),
+  ]);
+  const res = project([path]);
+  assert.equal(res.skippedRecords, 3);
+  const [first, second] = res.entries;
+  assert.ok(first && second);
+  assert.equal(res.entries.length, 2);
+  assert.equal(first.ts, 1);
+  assert.equal(first.anchorResolved, true);
+  assert.match(first.anchor, pythonRegex("Proceed with option B\\?"));
+  assert.equal(second.anchorResolved, true);
+  assert.match(second.anchor, pythonRegex("Proceed with option B\\?"));
+  const [warning] = res.warnings;
+  assert.notEqual(warning, undefined);
+  assert.equal(res.warnings.length, 1);
+  assert.match(warning ?? "", pythonRegex("action:"));
+});
