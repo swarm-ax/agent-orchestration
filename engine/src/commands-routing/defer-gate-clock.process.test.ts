@@ -98,6 +98,34 @@ const EXISTING_HOLD = JSON.stringify({
   },
 });
 
+await test("capped orchestrator with an exhausted offer defers before writing", () => {
+  const [pyBox, tsBox] = [sandbox(EXHAUSTED_ASSETS), sandbox(EXHAUSTED_ASSETS)];
+  try {
+    const args = [
+      "--ref",
+      "PR-9",
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--available",
+      CLAUDE_ONLY,
+      "--pool-busy",
+      "claude=2",
+      "--now",
+      "2026-12-10T00:00:00+00:00",
+    ];
+    const expected = runPy(pyBox, args);
+    assert.equal(expected.status, 0, expected.stdout + expected.stderr);
+    const actual = runTs(tsBox, args);
+    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    assert.equal(readGates(tsBox.ledgerPath), null);
+  } finally {
+    rmSync(pyBox.base, { recursive: true, force: true });
+    rmSync(tsBox.base, { recursive: true, force: true });
+  }
+});
+
 await test("F1: --now before exhausted_until must not dispatch or delete defer-work hold", () => {
   const [pyBox, tsBox] = [sandbox(EXHAUSTED_ASSETS), sandbox(EXHAUSTED_ASSETS)];
   try {
