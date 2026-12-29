@@ -14,12 +14,14 @@ import { deferNow } from "./result.ts";
 /** Python's `_sqlite_lock` waits the same 30 s and backs off by the same 1 to 10 ms (jitter in µs). */
 const WAIT: Settings = { timeout: 30_000, min: 1_000, max: 10_000 };
 
+export const SIDECARS = ["-journal", "-wal", "-shm"];
+
 /**
  * Python's `_open_lock_db` refusal, read-only: the database and its sidecars must each be a regular
  * 0600 file of ours with one link. A sidecar unlinked while it is read can report no link.
  */
-export function unsafeLock(path: string): boolean {
-  return ["", "-journal", "-wal", "-shm"].some((suffix) => {
+export function unsafeLock(path: string, suffixes = ["", ...SIDECARS]): boolean {
+  return suffixes.some((suffix) => {
     const info = lstatSync(path + suffix, { throwIfNoEntry: false });
     if (info === undefined || (suffix !== "" && info.isFile() && info.nlink === 0)) return false;
     const owned = info.uid === process.getuid?.() && info.nlink === 1;
@@ -28,8 +30,8 @@ export function unsafeLock(path: string): boolean {
 }
 
 /** Call before `mkdirSync` or opening any lock, so that the defer leaves the tree as it was. */
-export function deferOnUnsafeLock(path: string): void {
-  if (unsafeLock(path)) throw new Defer("Python names an unsafe lock sidecar");
+export function deferOnUnsafeLock(path: string, suffixes?: string[]): void {
+  if (unsafeLock(path, suffixes)) throw new Defer("Python names an unsafe lock sidecar");
 }
 
 function requireSafeLock(path: string): void {

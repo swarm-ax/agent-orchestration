@@ -5,7 +5,7 @@ import { gatesLockPath, pySplit, reviewsLockPath } from "../commands/landing/for
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
 import { type ReviewsLockBudget, underReviewsLock } from "../commands/review/reviews-lock.ts";
-import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
+import { deferOnUnsafeLock, SIDECARS } from "../commands/shared/lock-db.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow } from "./result.ts";
@@ -24,7 +24,8 @@ function deferOnUnsafeLocks(real: string, isImp: boolean): void {
   deferOnUnsafeLock(reviewsLockPath(real));
   if (isImp) deferOnUnsafeLock(retroLockPath(real));
   const index = `${real}.gates.json`;
-  if (existsSync(index)) deferOnUnsafeLock(gatesLockPath(index));
+  // Unverified settings never take the gate lock; an unsafe database is refused when it is taken.
+  if (existsSync(index)) deferOnUnsafeLock(gatesLockPath(index), SIDECARS);
 }
 
 export function checkRetroEntries(
