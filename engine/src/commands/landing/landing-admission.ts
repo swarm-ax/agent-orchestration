@@ -1,10 +1,12 @@
+import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { defer } from "../review/node-round-helpers.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import { reviewRow } from "../review/row-types.ts";
 import { given, optStr, orchCommand, type LandArgs } from "./command.ts";
-import { parseForgeItem } from "./forge-item.ts";
+import { opaqueAuthority, parseForgeItem } from "./forge-item.ts";
+import { discover } from "./ledger-witnesses.ts";
 import { HOLD } from "./stop.ts";
 
 type Row = Readonly<Record<string, unknown>>;
@@ -54,18 +56,71 @@ function checkLocal(row: Row, ref: string): void {
     defer("unnamed landing identity evidence");
 }
 
+function telemetry(raw: Entry[1]): boolean {
+  const event = raw.get("event");
+  return (
+    event === "usage" ||
+    event === "gate" ||
+    event === "quota-sample" ||
+    raw.get("component") === "skill:agent-orchestration"
+  );
+}
+
+/** A stored identity that only repeats the row's own local label and project. */
+function selfIdentity(row: Row): boolean {
+  const id = row["ref_identity"] as Row | null | undefined;
+  if (id === undefined) return true;
+  return (
+    id !== null &&
+    Object.keys(id).length === 4 &&
+    id["version"] === 1 &&
+    id["kind"] === "local" &&
+    id["local_id"] === row["ref"] &&
+    id["namespace"] === row["repo"]
+  );
+}
+
+/** Whether a row can name the forge item `raw` under any spelling; unreadable rows count. */
+function witness(raw: Entry[1], forge: string, itemId: string): boolean {
+  if (telemetry(raw) && !raw.has("ref_identity")) return false;
+  if (raw.get("event") === "identity-correction") return true;
+  const row: Row = reviewRow(raw, { allowFloat: true });
+  const links = row["linked_issues"] ?? [];
+  if (!Array.isArray(links) || links.length > 0 || !selfIdentity(row)) return true;
+  const key = row["ref"];
+  return key !== undefined && key !== null && spellsItem(key, forge, itemId);
+}
+
+/** Whether a stored label can name the forge item; a label this reader cannot split counts. */
+function spellsItem(key: unknown, forge: string, itemId: string): boolean {
+  if (typeof key !== "string" || !isAscii(key) || !isPrintable(key)) return true;
+  if (key === "" || key.trim() !== key || key.includes("%") || opaqueAuthority(key)) return true;
+  if (capRefKey(key) === capRefKey(cleanRef(forge))) return true;
+  const { items, spells } = discover(key, {});
+  return items.has(itemId) || spells.has(forge) || spells.has(cleanRef(forge) ?? "");
+}
+
+/**
+ * A numbered forge ref is modelled only for a read-only plan over a ledger that cannot name it.
+ * The local-ref rules of `needsProject` do not read its other spellings.
+ */
+function forgeAdmission(a: LandArgs, raw: string, entries: readonly Entry[]): null {
+  const itemId = parseForgeItem(raw)?.itemId ?? "";
+  // The cap key drops leading zeros, so it repeats only a canonical positive number.
+  const canonical = itemId !== "0" && capRefKey(cleanRef(raw)) === "PR-" + itemId;
+  // `cleanRef` cuts a label at 64 characters.
+  if (!given(a, "plan") || !canonical || raw.length >= 64) return defer("unnamed landing ref");
+  if (entries.some(([, row]) => witness(row, raw.toLowerCase(), itemId)))
+    return defer("unnamed landing forge witness");
+  return null;
+}
+
 function needsProject(entries: readonly Entry[], ref: string, limit: number): boolean {
   let unresolved = false;
   let rounds = 0;
   for (const [, raw] of entries) {
+    if (telemetry(raw)) continue;
     const event = raw.get("event");
-    if (
-      event === "usage" ||
-      event === "gate" ||
-      event === "quota-sample" ||
-      raw.get("component") === "skill:agent-orchestration"
-    )
-      continue;
     if (event === "identity-correction") defer("landing identity correction");
     const key = raw.get("ref");
     if (key === undefined || key === null) continue;
@@ -96,10 +151,8 @@ export function unnamedAdmission(
   const raw = optStr(a, "ref") ?? "";
   const ref = cleanRef(raw);
   if (ref === null || given(a, "plan_ref")) return defer("unnamed landing ref");
-  // A numbered forge ref has another cap key than its cleaned label. Only a read-only plan is
-  // modelled for it: `needsProject` and the plan's identity reads still defer on related rows.
-  if (capRefKey(ref) !== ref && !(given(a, "plan") && parseForgeItem(raw) !== undefined))
-    return defer("unnamed landing ref");
+  // A numbered forge ref has another cap key than its cleaned label.
+  if (capRefKey(ref) !== ref) return forgeAdmission(a, raw, entries);
   if (!needsProject(entries, ref, limit)) return null;
   if (current() !== undefined) return defer("verified landing project");
   const retry = orchCommand(
