@@ -7,9 +7,9 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { FRESH, none, sandbox } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { updateCache } from "./forge-file.ts";
-import { FRESH, none, sandbox } from "./forge-harness.process.test.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const entry = `{"state": "open", "ts": "${FRESH}"}`;

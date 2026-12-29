@@ -15,8 +15,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlanCheck } from "../../commands-plans/entry.ts";
-import { comparable } from "../shared/lock-files.process.test.ts";
 import {
   runPlansDecide,
   runPlansItem,

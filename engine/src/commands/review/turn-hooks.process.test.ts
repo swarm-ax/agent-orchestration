@@ -5,6 +5,7 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { parseAssets } from "../../core/assets.ts";
 import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
 import {
@@ -14,7 +15,6 @@ import {
   validateReviewEvidence,
 } from "./entry.ts";
 import type { ReviewOptions, Row } from "./entry.ts";
-import { scratch } from "./inputs-harness.process.test.ts";
 import { Defer } from "./report-text.ts";
 import { A, B, C, python, root } from "./turn-harness.process.test.ts";
 

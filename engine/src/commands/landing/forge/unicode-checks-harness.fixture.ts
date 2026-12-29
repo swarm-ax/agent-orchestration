@@ -6,7 +6,7 @@ const pending = (name: string): unknown => [{ name, status: "pending", required:
 
 /** Latin, Cyrillic, Greek, CJK, Arabic, Devanagari and emoji names, mixed with ASCII; a zero-width
  * joiner, an ideographic space, a soft hyphen or a line separator makes the last four unprintable. */
-export const STABLE_NAMES = [
+const STABLE_NAMES = [
   "Compilación",
   "Сборка",
   "Δοκιμή",

@@ -1,0 +1,13 @@
+{
+  "jsPlugins": ["./empty-process-rule.ts"],
+  "categories": {
+    "correctness": "off",
+    "suspicious": "off",
+    "pedantic": "off",
+    "perf": "off",
+    "style": "off",
+    "restriction": "off",
+    "nursery": "off"
+  },
+  "rules": { "empty-process/require-test": "error" }
+}

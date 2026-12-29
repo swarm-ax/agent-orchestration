@@ -119,7 +119,7 @@ function normalizeCandidate(raw: string, tracked: ReadonlySet<string>): string |
 }
 
 // The ledger burst path controls scheduling within the TypeScript process shard.
-const RUN_TESTS_EXEMPT_DECLS = new Set(["EXCLUSIVE_TESTS", "processWeights", "ledgerBurstTest"]);
+const RUN_TESTS_EXEMPT_DECLS = new Set(["EXCLUSIVE_TESTS", "processWeights"]);
 
 function shouldSkipPathNode(node: AstNode, filePath: string): boolean {
   if (node.type === "ImportDeclaration") return true;

@@ -24,7 +24,7 @@ export function checkSizes(root: string, write = false): string[] {
   });
   const fragments = new Set(globSync(baseline + "/**/*" + suffix, { cwd: root }));
   for (const file of files) {
-    const limit = /\.test\.[^.]+$/u.test(file) ? limits.test : limits.source;
+    const limit = /\.(?:test|fixture)\.[^.]+$/u.test(file) ? limits.test : limits.source;
     const source = readFileSync(join(root, file), "utf8");
     const count = source.split("\n").length - Number(source.endsWith("\n"));
     if (count <= limit) continue;

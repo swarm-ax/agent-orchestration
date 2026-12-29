@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { back, Failure, plan, type Options } from "./publish.ts";
-import { LOG } from "./scratch-repo.process.test.ts";
-import { GITHUB, ready, release, short, world, type World } from "./world.process.test.ts";
+import { LOG } from "./scratch-repo.fixture.ts";
+import { GITHUB, ready, release, short, world, type World } from "./world.fixture.ts";
 
 const BACK = { backTo: "v1.0.0", reason: "1.1.0 breaks the launcher" };
 

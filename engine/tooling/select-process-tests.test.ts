@@ -311,11 +311,6 @@ void test("weights.d fragments select declared tests plus the selector test, eve
       '{"src/alpha/a.process.test.ts": 95}',
     ],
     [
-      "monolithic snapshot",
-      "engine/tooling/test-timing/process-weights.json",
-      '{"src/alpha/a.process.test.ts": 95}',
-    ],
-    [
       "native test key",
       "engine/tooling/test-timing/weights.d/native.json",
       '{"src/core/policy-native.process.test.ts": 95}',
@@ -471,7 +466,6 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
   }
 
   const unknownPaths = [
-    ".swarmready/config-ratchet/engine/sample.json",
     ".swarmready/oxlint-nested/sample.json",
     "scripts/worktree-setup.sh",
     "tools/validation_key.py",
@@ -911,6 +905,26 @@ void test("a change to any input of the native build selects the test of the nat
     assert.deepEqual(selectWith(importing, [listTest])(`engine/${added}`).files, [listTest]);
     assert.deepEqual(selectWith(importing, [])(`engine/${added}`).files, []);
   }
+});
+
+void test("workflow and timing inputs select only their process coverage", () => {
+  for (const [path, expected] of [
+    [".github/workflows/native-engine.yml", "tooling/engine-source-hash-selection.process.test.ts"],
+    [
+      "engine/tooling/test-timing/process-weights.json",
+      "tooling/select-process-tests.process.test.ts",
+    ],
+  ] as const) {
+    const result = selectReal({ event: "pull_request", changedPaths: [path] });
+    assert.equal(result.full, false, path);
+    assert.deepEqual(result.files, [expected], path);
+  }
+  const ignored = selectReal({
+    event: "pull_request",
+    changedPaths: [".swarmready/config-ratchet/example.json"],
+  });
+  assert.equal(ignored.full, false);
+  assert.deepEqual(ignored.files, []);
 });
 
 void test("shard budget advisory reports only an exceeded budget without blocking selection", () => {

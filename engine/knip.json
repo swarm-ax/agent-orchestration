@@ -43,11 +43,13 @@
     "tooling/**/*-probe.ts",
     "src/commands/shared/identity-sources.ts!",
     "tooling/test-timing/rules.ts",
+    "tooling/empty-process-rule.ts",
     "**/*.test.ts"
   ],
   "project": [
     "src/**/*.ts!",
     "!src/**/*.test.ts!",
+    "!src/**/*.fixture.ts!",
     "!src/index-store/fixture.ts!",
     "!src/supervision/fixtures/*.ts!",
     "!src/slice-router/host-shape/*.ts!",

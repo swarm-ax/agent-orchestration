@@ -9,9 +9,14 @@ import { test } from "node:test";
 
 import fc from "fast-check";
 
+import {
+  answer,
+  git,
+  scratch,
+  valueError,
+} from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { parseAssets } from "../../core/assets.ts";
 import { compatibility, projectOptions, reviewOptions } from "./entry.ts";
-import { answer, git, scratch, valueError } from "./inputs-harness.process.test.ts";
 import { python } from "./turn-harness.process.test.ts";
 
 const body = String.raw`

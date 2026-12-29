@@ -3,6 +3,8 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
+import { runEmptyProcessGuard } from "../empty-process-tests.ts";
+
 type Diagnostic = {
   labels?: Array<{ span?: { line?: number } }>;
   code: string;
@@ -43,7 +45,11 @@ const DEV_SHM_ALLOWLIST = new Set([
   "tooling/tests/scratch-place.test.ts",
 ]);
 
-const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
+const explicitFiles = process.argv.slice(2);
+const files =
+  explicitFiles.length > 0
+    ? explicitFiles
+    : globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 if (files.length) {
   const reportDir = mkdtempSync(join(tmpdir(), "ao-dev-shm-lint-"));
   const reportFile = join(reportDir, "findings.jsonl");
@@ -113,3 +119,6 @@ if (files.length) {
     rmSync(reportDir, { recursive: true, force: true });
   }
 }
+
+if (runEmptyProcessGuard(explicitFiles.length > 0 ? explicitFiles : undefined) !== 0)
+  process.exitCode = 1;

@@ -12,11 +12,6 @@ import {
 import { dirname } from "node:path";
 import test from "node:test";
 
-import type { Exec } from "../../core/git-exec.ts";
-import { pythonRegex } from "../../parity/regex.ts";
-import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
-import { forgeStates } from "./forge-cache.ts";
-import { updateCache } from "./forge-file.ts";
 import {
   Deferral,
   FRESH,
@@ -27,7 +22,12 @@ import {
   OPTIONS,
   reply,
   sandbox,
-} from "./forge-harness.process.test.ts";
+} from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
+import type { Exec } from "../../core/git-exec.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
+import { forgeStates } from "./forge-cache.ts";
+import { updateCache } from "./forge-file.ts";
 
 void test("a fresh entry answers without a forge call, a write or a lock", (t) => {
   const cache = `{"o/r": {"10": {"state": "open", "ts": "${FRESH}"}}}\n`;

@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { answer, scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { spawnExec } from "../../core/entry.ts";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import {
@@ -17,7 +18,6 @@ import {
   repoNameLog,
   reviewGit,
 } from "./entry.ts";
-import { answer, scratch } from "./inputs-harness.process.test.ts";
 import { python } from "./turn-harness.process.test.ts";
 
 const GIT_ENV: Record<string, string> = {
