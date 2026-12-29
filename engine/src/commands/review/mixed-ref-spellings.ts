@@ -1,12 +1,31 @@
-// Closed, additive helper for non-GitHub forge shorthand ref spelling mixes (#618 R4a).
-// Mirrors Python `orch_gate_identity_kind.py:214-244` (`_normalize_spelling_host`,
-// `_matches_shorthand_spellings`, `_has_hash_provenance`) and `classify_row`/`classify_pair`
-// for `KindClass.SHORTHAND`. Every ambiguous, truncated, legacy, or unverified row stays deferred.
+// Closed, additive helper for mixed forge shorthand & GitHub hyphenated ref spellings (#618).
+// Mirrors Python `orch_gate_identity_kind.py:214-244` + `classify_row`/`classify_pair` for
+// `KindClass.SHORTHAND`, delegating GitHub hyphenated/unresolved cases to `mixed-github-hyphen.ts`.
 import type { Decoded, SourceRow } from "../shared/identity-sources.ts";
+import {
+  matchGhShorthand,
+  matchGhUnproven,
+  unprovenStored,
+  type ForgeCoords,
+  type MixedExtra,
+  type MixedForgeEntry,
+  type MixedForgeReq,
+  type MixedRes,
+} from "./mixed-github-hyphen.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
 
 export { rawClaim };
+export {
+  allowRow,
+  mixedBudget,
+  summarizeUnresolved,
+  type MixedBudget,
+  type MixedForgeEntry,
+  type MixedForgeReq,
+  type MixedRes,
+  type UnresolvedSummary,
+} from "./mixed-github-hyphen.ts";
 
 const NUM = ad.pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const CLEAN = ad.pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`, "g");
@@ -19,20 +38,6 @@ const FORBIDDEN_SHAPES = ["web", "flattened", "candidate", "transport", "pr", "s
 export function cleanSpelling(value: string): string {
   return ad.strip(value).replaceAll(CLEAN, "-").replaceAll(DASH, "").slice(0, 64) || "item";
 }
-
-export type MixedForgeEntry = {
-  readonly rv: string | undefined;
-  readonly row: ad.PyObject;
-  readonly decoded: Decoded | undefined;
-  readonly source: SourceRow;
-  readonly hit: readonly [boolean, boolean];
-};
-
-export type MixedForgeReq = {
-  readonly raw: string;
-  readonly trimmed: string;
-  readonly label: string;
-};
 
 /**
  * Matches Python `orch_gate_identity_kind._normalize_spelling_host` / `fold` (:214-224):
@@ -79,14 +84,12 @@ function hasHashProvenance(row: SourceRow, authority: string, path: string, item
   return matchesShorthandSpellings(row, authority, path, item, hasLegacyHash && !hasInputHash);
 }
 
-type ForgeCoords = readonly [authority: string, path: string, item: string];
-
-/** Extract proven non-GitHub `KindClass.SHORTHAND` coordinates, or `undefined`. */
+/** Extract proven `KindClass.SHORTHAND` coordinates, or `undefined`. */
 function shorthandCoords(row: SourceRow): ForgeCoords | undefined {
   const d = row.derivation;
   if (!d.project.ok || !d.authority.ok || !d.path.ok || !d.item.ok) return undefined;
   const [authority, path, item] = [d.authority.value, d.path.value, d.item.value];
-  if (authority === "github.com" || !NUM.test(item)) return undefined;
+  if (!NUM.test(item)) return undefined;
   if (d.route.ok || d.route.code !== "missing") return undefined;
   if (d.kind.ok || d.kind.code !== "unverified" || d.kind.safeHint !== undefined) return undefined;
   if (!PROVEN_REPO_SOURCES.has(d.authority.source.shape)) return undefined;
@@ -112,37 +115,60 @@ function isHashRequestForItem(trimmed: string, item: string): boolean {
 }
 
 /**
- * Pre-git guard for `preGitCheck`: admits a stored non-GitHub shorthand row past the pre-check
- * only when it carries a verified `kind: "unknown"` proof and either matches `ownForge` exactly
- * or pairs with a non-URL, non-64-char hash-shaped forge spelling for the same numeric item
- * (with lowercase host when host-qualified, matching Python's `_normalize_spelling_host`).
+ * Pre-git guard for `preGitCheck`: admits a stored shorthand row (non-GitHub or GitHub R1
+ * `kind="unknown"` + `proof.fetch`) or a safe unproven GitHub hyphen/bare `#N` row past the
+ * pre-check; everything else fails closed.
  */
 export function mixedPre(e: MixedForgeEntry, q: MixedForgeReq): boolean {
-  if (e.hit[1] || e.decoded?.[0] !== "unknown" || !isStoredUnknown(e.row)) return false;
-  const [, repo, item] = e.decoded;
-  if (!NUM.test(item)) return false;
-  const typed = `${repo}#${item}`;
-  if (e.rv === typed && q.raw === typed && q.label === typed) return true;
-  return shorthandCoords(e.source) !== undefined && isHashRequestForItem(q.trimmed, item);
+  if (e.hit[1]) return false;
+  if (e.decoded?.[0] === "unknown" && isStoredUnknown(e.row)) {
+    const [, repo, item] = e.decoded;
+    if (!NUM.test(item)) return false;
+    const typed = `${repo}#${item}`;
+    if (e.rv === typed && q.raw === typed && q.label === typed) return true;
+    const sc = shorthandCoords(e.source);
+    if (sc === undefined) return false;
+    const cl = q.trimmed.includes("://") ? rawClaim(q.trimmed) : undefined;
+    return (
+      isHashRequestForItem(q.trimmed, item) ||
+      (sc[0] === "github.com" && cl !== undefined && cl[0] !== "" && cl[2] === item)
+    );
+  }
+  const it = e.source.derivation.item.ok ? e.source.derivation.item.value : undefined;
+  return it !== undefined && isHashRequestForItem(q.trimmed, it) && unprovenStored(e, q, it);
+}
+
+function matchShorthand(
+  reqSrc: SourceRow,
+  e: MixedForgeEntry,
+  reqDec: Decoded | undefined,
+  extra: MixedExtra | undefined,
+): MixedRes | undefined {
+  const cc = shorthandCoords(e.source);
+  if (cc === undefined) return undefined;
+  if (cc[0] === "github.com") return matchGhShorthand(reqSrc, shorthandCoords(reqSrc), cc, extra);
+  const rc = reqDec?.[0] === "unknown" ? shorthandCoords(reqSrc) : undefined;
+  if (rc === undefined || rc[2] !== cc[2]) return undefined;
+  if (rc[0] !== cc[0]) return "distinct";
+  return rc[1] === cc[1] && reqDec?.[1] === e.decoded?.[1] && reqDec?.[2] === e.decoded?.[2]
+    ? "same"
+    : undefined;
 }
 
 /**
- * Post-git proof matcher for `evalOne`: returns `"same"` only when both request and stored entry
- * prove `KindClass.SHORTHAND` for the exact same canonical `(authority, repo_path, item)` in the
- * same canonical project; returns `"distinct"` when both prove independent authorities; otherwise
- * `undefined` (caller defers `"mixed review ref spellings"` with zero writes).
+ * Post-git proof matcher (`orch_gate_identity_kind.py:296-354,391-423`): non-GH shorthand, GH R1
+ * `kind="unknown"` + `proof.fetch` (`SHARED`), and GH `kind="pr"` + `proof.fetch` <-> unproven
+ * `short-hyphen#N` / `#N` (`"unresolved"`). Everything else returns `undefined` (zero-write defer).
  */
 export function matchMixed(
   reqSrc: SourceRow,
   e: MixedForgeEntry,
   sameProject: boolean,
   reqDec: Decoded | undefined,
-): "same" | "distinct" | undefined {
-  if (!sameProject || reqDec?.[0] !== "unknown" || e.decoded?.[0] !== "unknown") return undefined;
-  if (!isStoredUnknown(e.row)) return undefined;
-  const [rc, cc] = [shorthandCoords(reqSrc), shorthandCoords(e.source)];
-  if (rc === undefined || cc === undefined || rc[2] !== cc[2]) return undefined;
-  if (rc[0] !== cc[0]) return "distinct";
-  if (rc[1] !== cc[1]) return undefined;
-  return reqDec[1] === e.decoded[1] && reqDec[2] === e.decoded[2] ? "same" : undefined;
+  extra?: MixedExtra,
+): MixedRes | undefined {
+  if (!sameProject || e.hit[1]) return undefined;
+  if (e.decoded?.[0] === "unknown" && isStoredUnknown(e.row))
+    return matchShorthand(reqSrc, e, reqDec, extra);
+  return extra === undefined ? undefined : matchGhUnproven(reqSrc, e, reqDec, extra);
 }
