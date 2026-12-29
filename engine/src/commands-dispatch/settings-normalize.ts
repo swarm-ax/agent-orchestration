@@ -2,7 +2,7 @@ import type { YamlMap } from "../core/entry.ts";
 import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import type { Catalog } from "../reviewer-selection/catalog.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
-import { modelSnapshotBase } from "../reviewer-selection/text.ts";
+import { modelSnapshotBase, norm } from "../reviewer-selection/text.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { deferNow, effectiveAssets, flagValue, type readArgs } from "./result.ts";
 
@@ -31,6 +31,9 @@ export function tierKey(
 }
 
 export const efforts = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+export const normalizeEffort = (raw: string): string =>
+  ["extra-high", "x-high"].includes(norm(raw)) ? "xhigh" : raw.toLowerCase();
 
 export const fields = ["provider", "model", "effort", "service_tier"] as const;
 export type DispatchField = (typeof fields)[number];

@@ -2,7 +2,7 @@
 import type { ReadJournal } from "../commands/review/read-journal.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { type Catalog, loadCatalog } from "../reviewer-selection/catalog.ts";
+import { type Catalog, loadCatalog, truthy } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
 import { skillFile } from "../skill-dir.ts";
 import { isPrintable, serviceTiers } from "./pycompat.ts";
@@ -26,6 +26,7 @@ import {
   executedModel,
   fields as DISPATCH_FIELDS,
   isStandardTier,
+  normalizeEffort,
   observedFlags,
   optionalValue,
   snapshotResolver,
@@ -130,7 +131,19 @@ function granted(
   });
 }
 
-/** The catalog ID both spellings name, when nothing asks for an approval or avoids the model. */
+const meteredDenied = (chosen: YamlMap | undefined, assets: YamlMap, approved: boolean): boolean =>
+  truthy(chosen?.get("pay_per_use")) && !(approved && preference(assets, "pay_per_use") === "ask");
+
+function requireResolvedAvoid(assets: YamlMap, resolve: ReturnType<typeof snapshotResolver>): void {
+  const raw = preference(assets, "models.avoid");
+  if (
+    Array.isArray(raw) &&
+    raw.some((e) => typeof e !== "string" || resolve(e, true, true)[0] === undefined)
+  )
+    deferNow("unresolved avoided model");
+}
+
+/** The catalog ID both spellings name, or why policy/approvals send the observation to `hold`. */
 function approvedModel(
   [provider, chosen, mid, effort]: readonly [string, YamlMap | undefined, string, string],
   observed: { model: string | null; executed: string | null; requested: string | null },
@@ -138,7 +151,8 @@ function approvedModel(
   catalog: Catalog,
   context: Readonly<Record<string, unknown>>,
   harness?: string,
-): { canonical: string; reportedModel: string | null } {
+  meteredApproved = false,
+): { canonical: string; reportedModel: string | null } | { mismatch: string } {
   const resolveSnapshot = snapshotResolver(catalog);
   const prefixes = observed.model === null || observed.executed !== null;
   const want = resolveSnapshot(mid, prefixes, true)[0];
@@ -148,12 +162,13 @@ function approvedModel(
   if (typeof canonical !== "string") return deferNow("model differs or is not in the catalog");
   if (observed.model !== null && got?.get("id") !== canonical)
     return deferNow("model differs or is not in the catalog");
+  requireResolvedAvoid(assets, resolveSnapshot);
   const avoid = avoidMatch(assets, resolveSnapshot);
   const names = [mid, canonical, observed.model, observed.requested, observed.executed].filter(
     (name): name is string => name !== null,
   );
   if (names.some(avoid) || modelPolicy(chosen, mid, want, undefined, () => false) === "avoid")
-    deferNow("avoided model");
+    return { mismatch: "avoided model" };
   const rawGated = catalog.get("emergency_efforts");
   const gated = Array.isArray(rawGated) ? rawGated : ["max", "ultra"];
   const modelEmergency = want?.get("cost") === "emergency";
@@ -162,12 +177,8 @@ function approvedModel(
     (modelEmergency || effortEmergency) &&
     !granted(assets, provider, canonical, effort, modelEmergency, effortEmergency, context, harness)
   )
-    deferNow("emergency");
-  if (
-    chosen !== undefined &&
-    ![undefined, null, false].includes(chosen.get("pay_per_use") as boolean | null | undefined)
-  )
-    deferNow("metered pool");
+    return { mismatch: "emergency" };
+  if (meteredDenied(chosen, assets, meteredApproved)) return { mismatch: "metered pool" };
   return { canonical, reportedModel: observed.model === null ? null : canonical };
 }
 
@@ -198,7 +209,6 @@ export function observationAdvisory(
   return `advisory: ${valid ? line : "reminder unavailable; retry on the next run"}`;
 }
 
-/** The settings Python records when supplied observations match the receipt's rung and tier. */
 /** The catalog of the call: the one `--catalog` names, or the skill's. */
 export function readDispatchCatalog(
   args: ReturnType<typeof readArgs>,
@@ -229,17 +239,22 @@ function observedTier(raw: string | null, standard: () => unknown): string | nul
     : deferNow("a service tier other than default");
 }
 
-export function verified(
+type SettingsOutcome =
+  | { kind: "verified"; settings: VerifiedSettings }
+  | { kind: "mismatch"; reason: string };
+
+function evaluateSettings(
   receipt: Readonly<Record<string, unknown>>,
   observed: Observed,
   assets: YamlMap,
   assetsPath: string,
   catalog?: Catalog,
   harness?: string,
-): VerifiedSettings {
+  meteredApproved = false,
+): SettingsOutcome {
   requirePlainChecks(assets);
-  const rung = RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
-  const [, rawProvider = "", mid = "", effort = ""] = rung;
+  const [, rawProvider = "", mid = "", effort = ""] =
+    RUNG.exec(String(receipt.rung)) ?? deferNow("rung");
   const [provider, chosen] = canonicalPool(assets, rawProvider, harness);
   const executed = observed.executed === undefined ? null : optionalValue(observed.executed);
   if (receipt.service_tier !== "default") deferNow("a service tier other than default");
@@ -253,24 +268,26 @@ export function verified(
   const ran = executedModel(executed, effort, effective);
   const rawEffort = optionalValue(observed.effort);
   const obsEffort =
-    rawEffort === null ? (ran === executed ? null : effort) : rawEffort.toLowerCase();
+    rawEffort === null ? (ran === executed ? null : effort) : normalizeEffort(rawEffort);
   const obsProvider =
     rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider, harness)[0];
   if (
     (obsProvider !== null && obsProvider !== provider) ||
     (obsEffort !== null && obsEffort !== effort)
   )
-    deferNow("provider or effort differs or needs approval");
+    return { kind: "mismatch", reason: "provider or effort differs or needs approval" };
   const rawModel = optionalValue(observed.model);
-  const spoken = { model: ran ?? rawModel, executed, requested: rawModel };
-  const { canonical, reportedModel } = approvedModel(
+  const modelCheck = approvedModel(
     [provider, chosen, mid, effort],
-    spoken,
+    { model: ran ?? rawModel, executed, requested: rawModel },
     assets,
     effective,
     receipt,
     harness,
+    meteredApproved,
   );
+  if ("mismatch" in modelCheck) return { kind: "mismatch", reason: modelCheck.mismatch };
+  const { canonical, reportedModel } = modelCheck;
   const reported: Record<DispatchField, string | null> = {
     provider: obsProvider,
     model: reportedModel,
@@ -278,8 +295,24 @@ export function verified(
     service_tier: obsTier,
   };
   const missing = DISPATCH_FIELDS.filter((field) => reported[field] === null);
-  const requested = { provider: rawProvider, model: mid, effort };
-  return { provider, model: canonical, effort, executed, requested, reported, missing };
+  return {
+    kind: "verified",
+    settings: {
+      provider,
+      model: canonical,
+      effort,
+      executed,
+      requested: { provider: rawProvider, model: mid, effort },
+      reported,
+      missing,
+    },
+  };
+}
+
+export function verified(...args: Parameters<typeof evaluateSettings>): VerifiedSettings {
+  const outcome = evaluateSettings(...args);
+  if (outcome.kind === "mismatch") deferNow(outcome.reason);
+  return outcome.settings;
 }
 
 const settingsDefers = new Set([
@@ -292,7 +325,7 @@ const settingsDefers = new Set([
   "observed settings need Python: pool policy",
 ]);
 
-export const settingsDeferral = (error: unknown): boolean =>
+export const settingsDeferral = (error: unknown): error is Error =>
   isDeferral(error) && settingsDefers.has(error.message);
 
 export function checkedSettings(
@@ -310,15 +343,41 @@ export function checkedSettings(
   const { assets, assetsPath, catalog, aliasHarness } = scope;
   if (file?.implicitDefaultTier === true && receipt.service_tier !== "default")
     args.flags.delete("--service-tier");
+  const holdFor = (reason: string): CheckedSettings => {
+    const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
+    const tier = receipt.service_tier;
+    if (
+      args.flags.has("--final-review") ||
+      (args.flags.has("--observed") && !args.flags.has("--resumed")) ||
+      typeof tier !== "string" ||
+      !serviceTiers.includes(tier)
+    )
+      deferNow(reason);
+    return {
+      settings: hold(
+        args,
+        { provider, model, effort, service_tier: tier },
+        scope,
+        binding,
+        assetsPath,
+        receipt.candidates,
+        file?.rawWorker,
+      ),
+      fingerprint: undefined,
+    };
+  };
   try {
-    const settings = verified(
+    const outcome = evaluateSettings(
       receipt,
       observedFlags(args),
       assets,
       assetsPath,
       catalog,
       aliasHarness,
+      args.flags.has("--pay-per-use-approved"),
     );
+    if (outcome.kind === "mismatch") return holdFor(outcome.reason);
+    const { settings } = outcome;
     if (settings.missing.length > 0) return { settings: { ...settings }, fingerprint: undefined };
     const { provider, model, effort } = settings.requested;
     return {
@@ -333,26 +392,7 @@ export function checkedSettings(
         ),
     };
   } catch (error) {
-    if (
-      !settingsDeferral(error) ||
-      args.flags.has("--final-review") ||
-      (args.flags.has("--observed") && !args.flags.has("--resumed"))
-    )
-      throw error;
-    const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
-    const tier = receipt.service_tier;
-    if (typeof tier !== "string" || !serviceTiers.includes(tier)) throw error;
-    return {
-      settings: hold(
-        args,
-        { provider, model, effort, service_tier: tier },
-        scope,
-        binding,
-        assetsPath,
-        receipt.candidates,
-        file?.rawWorker,
-      ),
-      fingerprint: undefined,
-    };
+    if (!settingsDeferral(error)) throw error;
+    return holdFor(error.message);
   }
 }
