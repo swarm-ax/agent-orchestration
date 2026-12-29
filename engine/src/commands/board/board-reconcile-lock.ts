@@ -2,8 +2,10 @@ import { lstatSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
+import type { PyObject } from "../landing/forge/py-json.ts";
+import { updateCache } from "../plans/forge-file.ts";
 import { SIDECARS, unsafeLock } from "../shared/lock-db.ts";
-import { deferNow } from "../shared/result.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 
 export function admitForgeLock(path: string): void {
   const reason = "forge cache lock needs Python";
@@ -30,4 +32,17 @@ export function admitForgeLock(path: string): void {
     // A database the engine cannot inspect needs Python's lock and cache fallback.
   }
   deferNow(reason);
+}
+
+/** One locked best-effort cache update; returns false on lock busy or I/O failure. */
+export function saveCacheBestEffort(
+  path: string,
+  change: (latest: PyObject) => PyObject | undefined,
+): boolean {
+  try {
+    return updateCache(path, () => undefined, change);
+  } catch (error) {
+    if (error instanceof Deferral || (error instanceof Error && "code" in error)) return false;
+    throw error;
+  }
 }

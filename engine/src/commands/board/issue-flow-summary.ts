@@ -1,19 +1,15 @@
 // `_priority` and `_summarize_issue_flow`. A summary has the shape the forge cache stores.
 import { issueFields } from "../../backlog/config.ts";
 import { UnsupportedBacklog } from "../../backlog/identity.ts";
-import { backlogMicros } from "../../backlog/timestamp.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { isDict, isList, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
+import { isoMicros } from "../prod-check/time.ts";
 import { deferNow } from "../shared/result.ts";
 
 export const DAY_MICROS = 86_400_000_000;
 export const EPOCH_ORDINAL = 719_163;
 const LABEL = pythonRegex(String.raw`^(?:priority[\s:/_-]+)?(p[0-3])\Z`, "i");
-const HOUR24_REST = pythonRegex(String.raw`^:00(?::00(?:\.0{1,6})?)?(?:Z|[+-]\d{2}:\d{2})\Z`);
-const HOUR24_UNSUPPORTED = pythonRegex(
-  String.raw`(?:,|(?:\.[0-9]{7,})|\.(?:Z|[+-]|\Z)|[+-]\d{2}\Z|[+-]\d{4}\Z|[+-]\d{2}:\d{2}:)`,
-);
 
 function orDefer<T>(read: () => T): T {
   try {
@@ -41,16 +37,8 @@ export function priority(node: PyObject): string | null {
 
 export function stampMicros(value: PyJson | undefined): number | undefined {
   if (typeof value !== "string") return undefined;
-  // Python 3.14 parses `24:00:00` (with optional zero fractional seconds) as the next day's `00:00:00`.
-  if (value.slice(11, 13) === "24") {
-    const rest = value.slice(13);
-    if (HOUR24_UNSUPPORTED.test(rest) || (rest !== "" && !rest.startsWith(":")))
-      return deferNow("timestamp outside the supported ISO form");
-    if (!HOUR24_REST.test(rest)) return undefined;
-    const base = orDefer(() => backlogMicros(`${value.slice(0, 11)}00${rest}`, true));
-    return base === null ? undefined : base + DAY_MICROS;
-  }
-  return orDefer(() => backlogMicros(value, true)) ?? undefined;
+  const micros = isoMicros(value);
+  return micros === null ? undefined : Number(micros);
 }
 
 type Event = "opened" | "closed" | "open";

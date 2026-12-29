@@ -1,10 +1,14 @@
 // `_forge_states` over the shared forge cache (orch_item_refs.py). Whatever Python might decide
 // differently defers before the lock; nothing under it does.
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
 import { isoMicros } from "../prod-check/time.ts";
-import { deferNow } from "../shared/result.ts";
+import { holdingLockDb } from "../shared/lock-db.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 import { cachePath, readCache, updateCache } from "./forge-file.ts";
 import {
   EMPTY,
@@ -31,12 +35,6 @@ export const instantOf = (micro: string, local: string): Instant => ({
 
 const cacheState = (value: PyJson | undefined): ForgeState | undefined =>
   value === "open" || value === "closed" || value === "merged" ? value : undefined;
-
-/** `created_at` as `_ts` reads it, `+0000` and `+00` included; `undefined` when unparseable. */
-export function createdMicros(value: unknown): number | undefined {
-  const micros = isoMicros(value);
-  return micros === null ? undefined : Number(micros);
-}
 
 /** `_ts(entry, require_offset=True)` in microseconds; unparseable timestamps read as `null`. */
 function readStamp(entry: PyJson | undefined): number | null {
@@ -134,33 +132,13 @@ function mergeCache(
   return result;
 }
 
-/** Observe before board output admission. Replay only the observed changes against the locked cache. */
-export function prepareForgeStates(
-  ctx: ForgeContext,
-  wanted: ReadonlyMap<string, ReadonlySet<number>>,
-  options: ForgeOptions,
-  now: Instant,
-  cache: PyObject,
-): {
-  states: Map<string, ForgeState>;
-  merge: (latest: PyObject) => PyObject;
-  lock: boolean;
-} {
-  const cached = options.ttlSeconds > 0;
-  const before = cached ? cache : EMPTY;
-  const { states, updated } = lookup(ctx, options, wanted, before, now);
-  const changed = cached && !sameItem(updated, before);
-  const merge = (latest: PyObject): PyObject =>
-    changed ? mergeCache(latest, before, updated, wanted.keys()) : latest;
-  return { states, merge, lock: cached && wanted.size > 0 };
-}
-
 /** `_forge_states`: the state of each wanted `repo#n` the cache or the forge knows. */
 export function forgeStates(
   ctx: ForgeContext,
   wanted: ReadonlyMap<string, ReadonlySet<number>>,
   options: ForgeOptions,
   now: Instant,
+  bestEffort = false,
 ): Map<string, ForgeState> {
   if (wanted.size === 0) return new Map();
   if (options.ttlSeconds === 0) return lookup(ctx, options, wanted, EMPTY, now).states;
@@ -168,6 +146,41 @@ export function forgeStates(
   if (ctx.env["AO_NO_DAEMON"] !== "1" && observer !== undefined && observer !== "")
     return deferNow("the forge observer cache needs Python");
   const path = cachePath(ctx);
+  if (bestEffort) {
+    const state = { locked: false };
+    let before: PyObject;
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      before = holdingLockDb(`${path}.lock.sqlite`, () => {
+        state.locked = true;
+        return admitCache(path, wanted.keys());
+      });
+    } catch (error) {
+      if (
+        !state.locked &&
+        (error instanceof Deferral || (error instanceof Error && "code" in error))
+      )
+        return lookup(ctx, options, wanted, EMPTY, now).states;
+      throw error;
+    }
+    const { states, updated } = lookup(ctx, options, wanted, before, now);
+    if (!sameItem(updated, before)) {
+      try {
+        updateCache(
+          path,
+          () => admitCache(path, wanted.keys()),
+          (latest) => {
+            const next = mergeCache(latest, before, updated, wanted.keys());
+            return sameItem(next, latest) ? undefined : next;
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error))
+          throw error;
+      }
+    }
+    return states;
+  }
   // Writers replace the file by rename, so this read needs no lock.
   const before = admitCache(path, wanted.keys());
   const { states, updated } = lookup(ctx, options, wanted, before, now);

@@ -5,6 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { isList } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
+import { Deferral } from "../shared/result.ts";
 import { admitCache, lockedStamp, type Instant } from "./forge-cache.ts";
 import { cachePath, updateCache } from "./forge-file.ts";
 import {
@@ -199,14 +200,14 @@ function reconciled(
 }
 
 /** What the signature queries saw, before anything is written. */
-export interface SignatureRead {
+interface SignatureRead {
   incomplete: Set<string>;
   seen: [string, Map<string, PyObject>, boolean][];
 }
 
 /** The forge half of `reconcile_issue_signatures`: the cache is admitted, then every repository is
  * read. Every defer it raises precedes any write. */
-export function readIssueSignatures(
+function readIssueSignatures(
   ctx: ForgeContext,
   options: ForgeOptions,
   repos: Iterable<string>,
@@ -231,22 +232,8 @@ export function readIssueSignatures(
   return { incomplete, seen };
 }
 
-/** Apply the open-issue observations used by board's preference-driven reconciliation. */
-export function mergeOpenIssueSignatures(
-  cache: PyObject,
-  seen: SignatureRead["seen"],
-  now: Instant,
-): PyObject {
-  const next = merged(cache);
-  for (const [repo, issues] of seen) {
-    const entries = reconciled(map(next.get(repo)), issues, undefined, now);
-    if (entries.size > 0 || next.has(repo)) next.set(repo, entries);
-  }
-  return next;
-}
-
-/** One locked write of what was read. Returns the notes for what could not be reconciled. */
-export function writeIssueSignatures(
+/** Per-repo locked write of what was read. Returns the notes for what could not be reconciled. */
+function writeIssueSignatures(
   ctx: ForgeContext,
   { incomplete, seen }: SignatureRead,
   now: Instant,
@@ -254,27 +241,42 @@ export function writeIssueSignatures(
 ): Set<string> {
   if (seen.length === 0) return incomplete;
   const path = cachePath(ctx);
-  let unwritten = seen.map(([repo]) => repo);
-  const stored = updateCache(
-    path,
-    () => undefined,
-    (latest) => {
-      const cache = merged(latest);
-      const changed: string[] = [];
-      for (const [repo, issues, searched] of seen) {
-        const since = oldest !== undefined && oldest !== "";
-        const unverified = since ? !searched : undefined;
-        const next = reconciled(map(cache.get(repo)), issues, unverified, now);
-        if (next.size === 0 && !cache.has(repo)) continue;
-        cache.set(repo, next);
-        changed.push(repo);
-      }
-      unwritten = changed;
-      return changed.length > 0 ? cache : undefined;
-    },
-  );
-  // Python's per-repository `except OSError`.
-  if (!stored)
-    for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
+  const since = oldest !== undefined && oldest !== "";
+  for (const [repo, issues, searched] of seen) {
+    const unverified = since ? !searched : undefined;
+    let stored = false;
+    try {
+      stored = updateCache(
+        path,
+        () => undefined,
+        (latest) => {
+          const next = reconciled(map(latest.get(repo)), issues, unverified, now);
+          if (next.size === 0 && !latest.has(repo)) return undefined;
+          const cache = merged(latest);
+          cache.set(repo, next);
+          return cache;
+        },
+      );
+    } catch (error) {
+      if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error)) throw error;
+    }
+    if (!stored) incomplete.add(`forge reconciliation incomplete for ${repo}`);
+  }
+  return incomplete;
+}
+
+/** Literal `reconcile_issue_signatures`: for each repo in sorted order, query then replace. */
+export function reconcileIssueSignatures(
+  ctx: ForgeContext,
+  options: ForgeOptions,
+  repos: Iterable<string>,
+  now: Instant,
+  oldest?: string,
+): Set<string> {
+  const incomplete = new Set<string>();
+  for (const repo of [...new Set(repos)].sort()) {
+    const read = readIssueSignatures(ctx, options, [repo], oldest);
+    for (const note of writeIssueSignatures(ctx, read, now, oldest)) incomplete.add(note);
+  }
   return incomplete;
 }

@@ -30,21 +30,25 @@ const values = new Map([
 ]);
 
 export function issueFields(body: unknown): Map<string, string> {
-  const result = new Map<string, string>(),
-    seen = new Set<string>();
-  if (typeof body !== "string") return result;
+  const found = new Map<string, string[]>();
+  if (typeof body !== "string") return new Map();
   for (const line of body.split("\n")) {
     const match = field.exec(line.replaceAll("ı", "i").replaceAll("İ", "I"));
     if (match === null) continue;
     const colon = line.indexOf(":");
     const key = strip(line.slice(0, colon)).toLowerCase();
+    const list = found.get(key) ?? [];
+    list.push(strip(line.slice(colon + 1)).toLowerCase());
+    found.set(key, list);
+  }
+  const result = new Map<string, string>();
+  found.forEach((list, key) => {
+    if (list.length !== 1) return;
     const allowed = values.get(key);
     if (allowed === undefined) throw new UnsupportedBacklog("Unicode issue field label");
-    const value = strip(line.slice(colon + 1)).toLowerCase();
-    if (seen.has(key)) result.delete(key);
-    else if (allowed.includes(value)) result.set(key, value);
-    seen.add(key);
-  }
+    const first = list[0];
+    if (first !== undefined && allowed.includes(first)) result.set(key, first);
+  });
   return result;
 }
 

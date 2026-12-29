@@ -4,13 +4,14 @@ import { probeGh } from "../landing/forge/gh-node.ts";
 import { launchOf } from "../landing/forge/gh.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { lockedStamp } from "../plans/forge-cache.ts";
-import { updateCache } from "../plans/forge-file.ts";
+import { readCache } from "../plans/forge-file.ts";
 import { map, merged, type ForgeContext } from "../plans/forge-gh.ts";
 import { Deferral } from "../shared/result.ts";
+import { admitForgeLock, saveCacheBestEffort } from "./board-reconcile-lock.ts";
 import * as flow from "./issue-flow.ts";
 
-export { map, type ForgeContext };
-export { DAY_MICROS, deferNow } from "./issue-flow.ts";
+export { admitForgeLock, type ForgeContext };
+export { deferNow } from "./issue-flow.ts";
 
 const KEY = "_board_issue_flow";
 type Rec = { plain: readonly string[]; span: readonly [number, number] };
@@ -37,7 +38,6 @@ export function forgeOpts(raw: Parameters<typeof preference>[0] | undefined): {
     blockingDays: n("backlog.blocking_window_days", 1, 14),
   };
 }
-export type ForgeOpts = ReturnType<typeof forgeOpts>;
 
 const utcIso = (us: number): string =>
   `${new Date(Math.floor(us / 1000)).toISOString().slice(0, 19)}${us % 1e6 ? `.${String(((us % 1e6) + 1e6) % 1e6).padStart(6, "0")}` : ""}+00:00`;
@@ -61,42 +61,7 @@ function fetchFlow(ctx: ForgeContext, ms: number, repo: string, since: string, n
   }
 }
 
-/** The flow section over the admitted snapshot `pre`, live fetches included. It writes nothing, so
- * every defer it can raise comes before the first write; `writeFlow` stores what it fetched. */
-export function planFlow(
-  ctx: ForgeContext,
-  pre: PyObject,
-  records: readonly Rec[],
-  forgeRepo: string | undefined,
-  now: number,
-  opts: { ttlSeconds: number; timeoutSeconds: number; issueGrowthDays: number },
-): { rendered: flow.BoardFlow; entries: Map<string, PyObject> } {
-  const ts = utcIso(now);
-  const entries = new Map<string, PyObject>();
-  const rendered = flow.boardLines({
-    assetsPath: ctx.assetsPath,
-    cached: map(pre.get(KEY)),
-    records,
-    forgeRepo,
-    now,
-    issueGrowthDays: opts.issueGrowthDays,
-    forgeCacheTtlSeconds: opts.ttlSeconds,
-    reconcile: true,
-    live: (repo, since, days) => {
-      const s = fetchFlow(ctx, opts.timeoutSeconds * 1000, repo, since, now);
-      if (opts.ttlSeconds > 0) {
-        const entry = new Map<string, PyJson>();
-        if (s === undefined) entry.set("failed", true).set("adapter", null);
-        else entry.set("days", days).set("summary", s);
-        entries.set(repo, entry.set("ts", ts));
-      }
-      return s;
-    },
-  });
-  return { rendered, entries };
-}
-
-export function mergeFlow(
+function mergeFlow(
   latest: PyObject,
   entries: ReadonlyMap<string, PyObject>,
   now: number,
@@ -112,19 +77,39 @@ export function mergeFlow(
   return changed.length > 0 ? merged(latest, new Map<string, PyJson>([[KEY, flows]])) : latest;
 }
 
-export function writeFlow(
+/** Phase 4 (`orch_issue_flow.board_lines`): read real disk, save best-effort per repo. */
+export function reconcileFlow(
+  ctx: ForgeContext,
   cachePath: string,
-  entries: ReadonlyMap<string, PyObject>,
+  records: readonly Rec[],
+  forgeRepo: string | undefined,
   now: number,
-): void {
-  entries.forEach((entry, repo) => {
-    updateCache(
-      cachePath,
-      () => undefined,
-      (latest) => {
-        const next = mergeFlow(latest, new Map([[repo, entry]]), now);
-        return next === latest ? undefined : next;
-      },
-    );
+  opts: { ttlSeconds: number; timeoutSeconds: number; issueGrowthDays: number },
+): flow.BoardFlow {
+  const ts = utcIso(now);
+  const current = readCache(cachePath);
+  return flow.boardLines({
+    assetsPath: ctx.assetsPath,
+    cached: map(current.get(KEY)),
+    records,
+    forgeRepo,
+    now,
+    issueGrowthDays: opts.issueGrowthDays,
+    forgeCacheTtlSeconds: opts.ttlSeconds,
+    reconcile: true,
+    live: (repo, since, days) => {
+      const s = fetchFlow(ctx, opts.timeoutSeconds * 1000, repo, since, now);
+      if (opts.ttlSeconds > 0) {
+        const entry = new Map<string, PyJson>();
+        if (s === undefined) entry.set("failed", true).set("adapter", null);
+        else entry.set("days", days).set("summary", s);
+        entry.set("ts", ts);
+        saveCacheBestEffort(cachePath, (latest) => {
+          const next = mergeFlow(latest, new Map([[repo, entry]]), now);
+          return next === latest ? undefined : next;
+        });
+      }
+      return s;
+    },
   });
 }

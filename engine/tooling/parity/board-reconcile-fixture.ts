@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import { type BoardCommandResult, runBoard } from "../../src/commands/board/entry.ts";
 import { tree } from "../../src/slice-router/host-shape/tree.ts";
+import { type Fault, PYTHON, withFault } from "./fixtures/board-reconcile-faults.ts";
 import { guardDefer } from "./write-guard.ts";
 
 const orch = fileURLToPath(
@@ -59,6 +60,8 @@ export type Fixture = {
   gh?: string;
   mtime?: Date;
   env?: Record<string, string>;
+  prepare?: (home: string) => void;
+  fault?: Fault;
 };
 
 type Pair = {
@@ -118,22 +121,30 @@ export function runPair(args: string[], fixture: Fixture): Pair {
       LANG: "C.UTF-8",
       ...fixture.env,
     };
+    fixture.prepare?.(home);
     return { box, home, work, assetsPath, env };
   };
   const tsBox = mk("ts");
   const pyBox = mk("py");
   try {
-    const before = tree(tsBox.box);
-    const tsRes = guardDefer(["board", ...args], () =>
-      runBoard(args, {
-        cwd: tsBox.work,
-        assetsPath: tsBox.assetsPath,
-        home: tsBox.home,
-        env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
-      }),
-    );
+    let before: ReturnType<typeof tree> | undefined;
+    const tsRes = withFault(tsBox.home, fixture.fault, () => {
+      before = tree(tsBox.box);
+      return guardDefer(["board", ...args], () =>
+        runBoard(args, {
+          cwd: tsBox.work,
+          assetsPath: tsBox.assetsPath,
+          home: tsBox.home,
+          env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
+        }),
+      );
+    });
     if (tsRes.status === "defer") assert.deepEqual(tree(tsBox.box), before);
-    const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
+    const pyArgs =
+      fixture.fault === undefined
+        ? ["-I", orch, "board", ...args]
+        : ["-I", "-c", PYTHON, fixture.fault, orch, "board", ...args];
+    const pyRes = spawnSync("python3", pyArgs, {
       cwd: pyBox.work,
       encoding: "utf8",
       env: {
@@ -166,8 +177,14 @@ export function runPair(args: string[], fixture: Fixture): Pair {
       pyHome: pyBox.home,
     };
   } finally {
-    rmSync(tsBox.box, { recursive: true, force: true });
-    rmSync(pyBox.box, { recursive: true, force: true });
+    for (const box of [tsBox.box, pyBox.box]) {
+      try {
+        chmodSync(join(box, "home"), 0o700);
+      } catch {
+        // already removed
+      }
+      rmSync(box, { recursive: true, force: true });
+    }
   }
 }
 
