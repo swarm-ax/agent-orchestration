@@ -200,6 +200,11 @@ harnesses:
     ),
   },
   {
+    name: "a ledger row behind a byte order mark",
+    files: { ...session(request("a")), [LEDGER]: "\ufeff" + recorded(1) },
+  },
+  { name: "a bad ledger row", files: { ...session(request("a")), [LEDGER]: "{bad\n" } },
+  {
     name: "an existing ledger",
     files: { ...session(request("a")), [LEDGER]: recorded(3) },
   },
@@ -341,10 +346,6 @@ const deferred: Scenario[] = [
     name: "a ledger about to rotate",
     files: { ...session(request("a")), [LEDGER]: `{"pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` },
   },
-  {
-    name: "a ledger row behind a byte order mark",
-    files: { ...session(request("a")), [LEDGER]: "\ufeff" + recorded(1) },
-  },
   ...[
     ["a float", "models:\n  - id: claude-opus-5-5\n    context_window: 1234.0\n"],
     ["a float on the next flow line", flow("\n  1234.0")],
@@ -362,7 +363,6 @@ const deferred: Scenario[] = [
       [`${CFG}assets.yaml`]: ENABLED + "    usage_source_bytes: 100000000.0\n",
     },
   },
-  { name: "a bad ledger row", files: { ...session(request("a")), [LEDGER]: "{bad\n" } },
   { name: "a partial ledger row", files: { ...session(request("a")), [LEDGER]: "{" } },
   { name: "a split ledger", files: { ...session(request("a")), [`${LEDGER}.order`]: "S" } },
   { name: "plan files", files: { ...session(request("a")), [`${CFG}plans/a.md`]: "# A\n" } },

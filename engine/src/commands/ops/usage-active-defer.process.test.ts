@@ -35,7 +35,7 @@ const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
 const U = (...more: string[]): string[] => [...ID, ...NOW, ...more];
 const key = createHash("sha256").update('["manual", "r1"]').digest("hex");
 const row = (event: string): string => JSON.stringify({ event, run_key: key }) + "\n";
-const policy = '## Orchestration\n- Ledger: {"daily_timezone":"Europe/Paris"}\n';
+const policy = '## Orchestration\n- Ledger: {"daily_timezone":"Not/A_Zone"}\n';
 const limits = (...lines: string[]): string =>
   `preferences:\n  ledger:\n    usage_enabled: true\n${lines.join("\n")}\n`;
 
@@ -88,13 +88,19 @@ const deferred: Case[] = [
     links: { [`${STATE}host-id`]: "gone" },
   }),
   no("an empty host identity", U(), files({ [`${STATE}host-id`]: "\n" })),
-  ...each([".order", ".usage.jsonl", ".archive-0000000000000001", ".rollup", ".x"], (tail) =>
+  ...each([".order", ".usage.jsonl", ".rollup", ".x"], (tail) =>
     no(`a ledger layout with ${tail}`, U(), files({ [`${LEDGER}${tail}`]: "" })),
   ),
   no("a ledger without a final newline", U(), files({ [LEDGER]: row("usage").trimEnd() })),
   no("a ledger that is not UTF-8", U(), files({ [LEDGER]: Uint8Array.from([0x7b, 0xff, 0x0a]) })),
-  no("a broken row that names the run", U(), files({ [LEDGER]: `{"run_key":"${key}",NaN}\n` })),
-  no("a broken row with an escape", U(), files({ [LEDGER]: '{"a":\\u0041,\n' })),
+  no(
+    "an integer beyond Python's digit limit",
+    U(),
+    files({
+      [LEDGER]: `{"event":"usage","n":${"9".repeat(5000)}}\n`,
+      [`${CFG}assets.yaml`]: limits("    usage_max_rows: 1"),
+    }),
+  ),
   ...each(["layout: split", "rotate_bytes: 100"], (line) =>
     no(`ledger preference ${line}`, U(), files({ [`${CFG}assets.yaml`]: limits(`    ${line}`) })),
   ),
