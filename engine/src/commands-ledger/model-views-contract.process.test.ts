@@ -269,7 +269,7 @@ void test("board --models still defers on steering variables when AO_ALLOW_PYTHO
         cwd: work,
         assetsPath,
         home,
-        env: { ...env, AO_ALLOW_PYTHON: "0", AO_FOO: "1" },
+        env: { ...env, AO_ALLOW_PYTHON: "0", AO_NO_DAEMON: "1" },
       });
       assert.equal(res.status, "defer");
       assert.ok(res.reason.includes("steering variable"), res.reason);

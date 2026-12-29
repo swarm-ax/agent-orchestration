@@ -3,7 +3,6 @@ import { loadBacklog } from "../backlog/host.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
 import { finish } from "../commands/shared/result.ts";
 import { printable, pyPrintable, utf8Io } from "../host/text.ts";
-import { SKILL_DIR_ENV } from "../skill-dir.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
 import { requireNoSteering } from "./sandbox.ts";
@@ -47,17 +46,6 @@ const help = [
 ];
 
 const sources = ["--assets", "--ledger", "--plans-dir", "--now"];
-// Launcher and native build-stamp variables that Python's backlog does not read.
-const ALLOWED_STEERING = new Set([
-  "GIT_EDITOR",
-  "AO_ENGINE",
-  "AO_ALLOW_PYTHON",
-  "AO_PYTHON_CLI",
-  SKILL_DIR_ENV,
-  "AO_BUILD_ENGINE_VERSION",
-  "AO_BUILD_SOURCE_TREE",
-]);
-
 function commandWithFlags(command: string[], flags: Flags, preserve: readonly string[]): string {
   for (const flag of preserve) {
     const value = flagText(flags, flag);
@@ -68,7 +56,7 @@ function commandWithFlags(command: string[], flags: Flags, preserve: readonly st
 
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
-    requireNoSteering(env.env, ALLOWED_STEERING);
+    requireNoSteering(env.env);
     const locale = env.env ?? {};
     utf8Io(locale);
     if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {

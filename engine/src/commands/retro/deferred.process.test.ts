@@ -1221,6 +1221,7 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
       { AO_NATIVE: "1" },
       { AO_PYTHON_CLI: ORACLE },
       { AO_ENGINE_BIN: "/nonexistent/orch" },
+      { ORCH_BIN: "/nonexistent/orch" },
       {
         AO_ENGINE: "ts",
         AO_NATIVE: "1",
@@ -1283,7 +1284,6 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
 
       for (const steering of [
         { AO_LEDGER_CACHE: "0" },
-        { ORCH_BIN: "/nonexistent/orch" },
         { GIT_DIR: "/nonexistent" },
         { AGENT_ORCHESTRATION_HARNESS: "codex" },
       ]) {

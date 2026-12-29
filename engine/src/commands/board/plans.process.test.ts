@@ -317,7 +317,7 @@ const cases: Case[] = [
       : defers({ vars: { TZ: undefined } })),
   }),
   tick("a steering variable", ["--snapshot", "s.json", ...NOW], {
-    ...defers({ vars: { AO_LEDGER_GROUP: "1" } }),
+    ...defers({ vars: { AO_HOST_ID: "h1" } }),
   }),
   tick("a git variable", ["--snapshot", "s.json", ...NOW], {
     ...defers({ vars: { GIT_DIR: "/nonexistent" } }),

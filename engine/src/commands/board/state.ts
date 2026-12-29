@@ -3,12 +3,15 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { PendingReducedWrite } from "../../host/ledger-cache.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { SKILL_DIR_ENV } from "../../skill-dir.ts";
-
-export { SKILL_DIR_ENV };
 import type { Observation, SelectedBlock } from "../../supervision/entry.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import {
+  hasForeignLauncher,
+  hasSteeringEnv,
+  STATE_READS,
+  TICK_READS,
+} from "../shared/steering-env.ts";
 import { lexical, pathFlag, type Parsed } from "./args.ts";
 import { dump, isMap, own } from "./listing.ts";
 
@@ -18,7 +21,6 @@ const MAX_DEPTH = 100;
 const MAX_INT_DIGITS = 4300;
 const NUMBER_CHARS = "0123456789+-.eE";
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 
@@ -57,34 +59,23 @@ export type TickHost = {
 export type Time = { stamp: string; day: string; claim?: Claim };
 
 /** What a caller's environment and path forms may carry for the oracle's own reading to match. */
-export function checkCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
-  if (Object.keys(vars).some((name) => STEERING.test(name))) deferNow("steering variable");
+function checkCaller(
+  vars: NodeJS.ProcessEnv,
+  parsed: Parsed,
+  reads: readonly string[] = STATE_READS,
+): void {
+  if (hasSteeringEnv(vars, reads)) deferNow("steering variable");
   if (lexical.test(pathFlag(parsed, "--plans-dir") ?? "")) deferNow("path form needs Python");
 }
 
-const absolute = (value: string): boolean => value.startsWith("/");
-/** What `bin/orch` and its launcher export, with the values that leave `board_cmd` unchanged. */
-const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
-  AO_ENGINE: (value) => ["", "python", "hybrid", "ts"].includes(value),
-  AO_ENGINE_DIR: absolute,
-  AO_PYTHON_CLI: absolute,
-  [SKILL_DIR_ENV]: absolute,
-  // It only locates the health record, and Python runs no command that opens an editor.
-  AO_BIN_CACHE_DIR: () => true,
-  GIT_EDITOR: () => true,
-  // Native binary build stamps; Python's board and snapshot read neither.
-  AO_BUILD_ENGINE_VERSION: () => true,
-  AO_BUILD_SOURCE_TREE: () => true,
-};
+/** `checkCaller` for the batch tick. */
+export const checkTickCaller = (vars: NodeJS.ProcessEnv, parsed: Parsed): void =>
+  checkCaller(vars, parsed, TICK_READS);
 
-/** `checkCaller` for `board`, without the variables that steer nothing there. */
+/** `checkCaller` for `board`, which also refuses a launcher value it would not export. */
 export function checkBoardCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
-  const steering = Object.entries(vars).filter(
-    ([name, value]) =>
-      !name.startsWith("AO_CONTEXT_") &&
-      !(Object.hasOwn(LAUNCHER, name) && LAUNCHER[name]?.(value ?? "") === true),
-  );
-  checkCaller(Object.fromEntries(steering), parsed);
+  if (hasForeignLauncher(vars)) deferNow("steering variable");
+  checkCaller(vars, parsed);
 }
 
 /** `get_now(--now)` and its claim day in UTC (the default `nudge_timezone`). The wall clock needs the caller's zone. */
