@@ -87,7 +87,7 @@ const cases = [
   ),
 ];
 await runCases(cases);
-for (const spec of cases.filter((item) => item.defers)) {
+for (const spec of cases.filter((item) => item.defers === true)) {
   void test(`observed fallback matches Python for ${spec.name}`, () => {
     const base = mkdtempSync("/tmp/observed-fallback-");
     try {
