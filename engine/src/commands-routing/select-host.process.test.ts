@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { finish as finishCommand, handled as commandHandled } from "../commands/shared/result.ts";
 import { requirePlainPolicy } from "./assets-shape.ts";
 import { loadSelectHost } from "./select-host.ts";
-import { guarded, handled } from "./types.ts";
+import { finish, guarded, handled } from "./types.ts";
 
 const scripts = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
 
@@ -147,6 +148,37 @@ void test("unreadable repository policy refuses without writing", () => {
     });
   }
 });
+
+const refusal = ["error: selection refused", "action: update the plan and rerun select"];
+for (const [source, stop] of [
+  ["routing", () => finish(handled(1, refusal))],
+  ["command", () => finishCommand(commandHandled(1, refusal))],
+] as const) {
+  void test(`an early ${source} refusal is handled without Python, locks or writes`, () => {
+    within({ "assets.yaml": ASSETS, ...LEDGER }, (home) => {
+      const before = snapshot(home);
+      const base = envAt(home);
+      const env = {
+        ...base,
+        env: { ...base.env, AO_ALLOW_PYTHON: "0" },
+        selectHooks: { beforeLock: () => assert.fail("early refusal reached a lock") },
+      };
+      const result = guarded(() => {
+        loadSelectHost(env, "", stop, {
+          afterRead: () => assert.fail("early refusal read the ledger"),
+        });
+        return assert.fail("early refusal returned a host");
+      });
+      assert.deepEqual(result, {
+        kind: "handled",
+        exitCode: 1,
+        stdout: "error: selection refused\naction: update the plan and rerun select\n",
+        stderr: "",
+      });
+      assert.deepEqual(snapshot(home), before);
+    });
+  });
+}
 
 for (const [name, files] of Object.entries({
   "assets, local catalog and ledger": {

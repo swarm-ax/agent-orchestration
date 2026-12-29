@@ -8,7 +8,11 @@ import {
   type LockMeter,
   type ReviewsLockBudget,
 } from "../commands/review/reviews-lock.ts";
-import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import {
+  Deferral as CommandDeferral,
+  deferralReason,
+  finishedResult,
+} from "../commands/shared/result.ts";
 import { selectLockAction } from "./select-lock-action.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
@@ -111,14 +115,27 @@ export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]
   try {
     return run();
   } catch (error) {
-    if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
+    const result = finishedResult(error);
+    const reason =
+      deferralReason(error) ?? (result?.status === "defer" ? result.reason : undefined);
+    if (reason !== undefined) return { kind: "defer", reason };
+    if (result?.status === "handled")
+      return {
+        kind: "handled",
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)
       return handled(1, [action(selectLockAction(error, selectArgv ?? []))]);
     throw error;
   }
 }
+
+export const isFinished = (error: unknown): boolean =>
+  error instanceof Finished || finishedResult(error) !== undefined;
 
 export const handled = (exitCode: number, lines: string[], stderr = ""): RoutingResult => ({
   kind: "handled",
