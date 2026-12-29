@@ -244,7 +244,8 @@ function declaredIn(node: AstNode, from?: AstNode): string[] {
   return [
     ...opaqueIn(node, from),
     ...(node.type === "FunctionExpression" ? boundNames(node["id"]) : []),
-    ...(node.type === "SwitchStatement"
+    // The cases share one scope, which the discriminant is outside of.
+    ...(node.type === "SwitchStatement" && from !== node["discriminant"]
       ? (node["cases"] as AstNode[]).flatMap((item) => declaredIn(item))
       : []),
     ...statements.filter(isNode).flatMap((item) => {

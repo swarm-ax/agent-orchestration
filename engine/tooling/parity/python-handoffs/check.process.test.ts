@@ -311,6 +311,19 @@ void test("the nearest declaration of a primitive's own name decides", () => {
   assert.equal(countHandoffs("x.ts", nearer), 0);
 });
 
+void test("a switch discriminant is outside the scope its cases share", () => {
+  for (const source of [
+    "function f(defer: () => number) { switch (defer()) { case 0: function defer() {} } }",
+    'import type Defer from "./x.ts"; switch (new Defer()) { case 0: class Defer {} }',
+  ])
+    assert.equal(countHandoffs("x.ts", source), 0, source);
+  for (const source of [
+    "function f(defer: any) { switch (x) { case defer(): break; case 1: function defer() {} } }",
+    "function f(defer: any) { switch (x) { case 0: defer(); case 1: function defer() {} } }",
+  ])
+    assert.equal(countHandoffs("x.ts", source), 1, source);
+});
+
 void test("default and namespace type imports are not the primitive", () => {
   for (const source of [
     'import type Defer from "./x.ts"; new Defer();',
