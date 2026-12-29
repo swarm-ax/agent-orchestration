@@ -109,6 +109,7 @@ function runSpecLaunch(
     return emit([action("use --print-brief without --out, --run-id, or Codex execution options")]);
   }
   // `--available` is checked against assets.yaml before the spec is read.
+  if (printing && flags.has("--conversation-language")) deferNow("brief language needs Python");
   if (printing && !flags.has("--available")) {
     return printBrief(spec, flagOf(flags, "--harness"), env);
   }
@@ -123,8 +124,7 @@ function runSpecLaunch(
       `error: 1 problem(s); action: fix ${spec} and rerun launch`,
     ]);
   }
-  // Note from LN-2 review: Python applies Review-skip with --paths also to non-compiled reviewers.
-  if (used.length > 0 || role !== undefined || printing) {
+  if (used.some((flag) => flag !== "--out" && flag !== "--codex-profile") || printing) {
     return deferNow("a launch resolves models and writes state");
   }
   return dispatchLaunch(
@@ -135,6 +135,9 @@ function runSpecLaunch(
     env,
     {
       paths,
+      out: flagOf(flags, "--out"),
+      profile: flagOf(flags, "--codex-profile"),
+      language: flagOf(flags, "--conversation-language"),
       phase: flagOf(flags, "--phase"),
       ref: flagOf(flags, "--ref"),
       clock,

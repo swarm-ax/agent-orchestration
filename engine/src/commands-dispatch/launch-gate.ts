@@ -72,6 +72,11 @@ export function launchGateLedger(
   return { realLedger: target.realLedger, needsRotation: size >= ROTATE_BYTES - RECEIPT_HEADROOM };
 }
 
+/** The static probe in Python opens this lock even if Codex rejects the resolved offer. */
+export function finishStaticProbe(env: GateEnv): void {
+  withAssetsLock(resolve(env.assetsPath), () => undefined);
+}
+
 /** Acquire assets/gates locks and resolve any prior `launch:<repo>/<item-hash>` gate entry.
  * When the gates lock is unusable, leaves `gates.json` untouched instead of writing unlocked. */
 export function finishLaunchLocks(
@@ -80,7 +85,7 @@ export function finishLaunchLocks(
   explicitLedger?: string,
   nowStamp?: string,
 ): void {
-  withAssetsLock(resolve(env.assetsPath), () => undefined);
+  finishStaticProbe(env);
   const target = resolveGateTarget(specAbs, env, explicitLedger);
   if (target === undefined) return;
   const { gatesIndex, realLedger, suffix } = target;

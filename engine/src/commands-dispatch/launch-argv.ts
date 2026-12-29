@@ -19,6 +19,7 @@ const LAUNCH_ARGS: ArgsSpec = {
     "--run-id": null,
     "--resume": null,
     "--codex-profile": null,
+    "--conversation-language": null,
     "--run-resume": null,
     "--available": null,
     "--harness": null,
