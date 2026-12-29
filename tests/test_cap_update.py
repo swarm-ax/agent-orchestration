@@ -630,9 +630,6 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
 
         reject_missing()
         self.cli(*land, rc=3)
-        report.write_text("VERDICT: findings\nFINDINGS: regression-vs-base=1\n")
-        self.assertIn("--close-and-redesign", self.cli(*review, rc=1))
-        self.cli(*land, rc=3)
         report.write_text("VERDICT: findings\nFINDINGS: follow-up=1\n")
         self.assertIn("follow-up", self.cli(*review))
         before = self.ledger.read_bytes()
@@ -640,6 +637,12 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.assertIn("land now", self.cli(*land))
         rows = [json.loads(line) for line in self.ledger.read_bytes().split(b"\n") if line]
         self.assertEqual([row.get("full_rebase") for row in rows if row.get("cap_decision")], [None, True])
+        self.merge_update(False, scope=False, old_base=self.range[1], old_head=self.range[3], upstream="b-main-2")
+        review2, land2 = self.bind_update(run="run-blocking")
+        report2 = self.root / review2[review2.index("--from-report") + 1]
+        report2.write_text("VERDICT: findings\nFINDINGS: regression-vs-base=1\n")
+        self.assertIn("--close-and-redesign", self.cli(*review2, rc=1))
+        self.assertIn("--close-and-redesign", self.cli(*land2, rc=3))
 
     def test_conflict_with_matching_patch_holds_for_redesign(self):
         self.git("checkout", "--detach", self.base)
