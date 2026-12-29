@@ -153,6 +153,8 @@ const cases: Case[] = [
   c("paths glued", retro("--repo", "r", "--paths=a")),
   c("paths glued empty", retro("--repo", "r", "--paths="), later),
   c("paths empty value", retro("--repo", "r", "--paths", ""), later),
+  c("paths glued after repo flag", retro("--repo", "--paths=x", "r"), later),
+  c("paths glued after claim flag", retro("--repo", "r", "--claim", "--paths=x", "c"), later),
   c("paths without repo", retro("--paths", "a")),
   c("paths with dispatch", retro("--repo", "r", "--dispatch", "i", "--paths", "a"), later),
   c(
@@ -206,6 +208,7 @@ const cases: Case[] = [
     ...later,
   }),
   c("ledger flag tilde", retro("--repo", "r", "--ledger", "~l.jsonl"), later),
+  c("ledger flag parent segment", retro("--repo", "r", "--ledger", "link/../l.jsonl"), later),
   c("assets flag", retro("--repo", "r", "--assets", "a.yaml")),
   c("assets flag present", retro("--repo", "r", "--assets", "a.yaml"), {
     files: { "a.yaml": "providers: []\n" },

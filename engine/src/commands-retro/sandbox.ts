@@ -29,9 +29,14 @@ export function requireEmptySandbox(env: RetroEnv): void {
   requireNoCheckout(resolve(env.cwd));
 }
 
+function hasParentSegment(path: string): boolean {
+  return path.replaceAll("\\", "/").split("/").includes("..");
+}
+
 /** Ensure an overridden `--ledger` path and any rotated sibling files are absent. */
 export function requireNoLedgerOverride(cwd: string, ledgerPath: string): void {
   if (ledgerPath === "" || ledgerPath.startsWith("~")) deferNow("ledger path needs expansion");
+  if (hasParentSegment(ledgerPath)) deferNow("ledger path contains parent segment");
   const full = resolve(cwd, ledgerPath);
   if (!isAbsent(full)) deferNow("ledger present or unreadable");
   const dir = dirname(full);
@@ -56,10 +61,12 @@ export function requireNoPathOverrides(
 ): void {
   if (assetsPath !== undefined) {
     if (assetsPath === "" || assetsPath.startsWith("~")) deferNow("assets path needs expansion");
+    if (hasParentSegment(assetsPath)) deferNow("assets path contains parent segment");
     requireNoAssetsOrLedger(resolve(cwd, assetsPath));
   }
   if (plansDir !== undefined) {
     if (plansDir === "" || plansDir.startsWith("~")) deferNow("plans path needs expansion");
+    if (hasParentSegment(plansDir)) deferNow("plans path contains parent segment");
     if (!isAbsent(resolve(cwd, plansDir))) deferNow("plans directory present or unreadable");
   }
 }

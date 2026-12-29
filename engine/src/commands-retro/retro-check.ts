@@ -67,17 +67,19 @@ function stripPathsOption(argv: readonly string[]): { rest: string[]; hasPaths: 
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i] ?? "";
     if (token === "--") deferNow("separator needs argparse");
-    if (token === "--paths") {
-      hasPaths = true;
-      while (i + 1 < argv.length) {
-        const next = argv[i + 1] ?? "";
-        if (next.startsWith("-")) break;
-        if (!isFlagWord(next)) deferNow("paths value needs argparse");
-        i++;
+    if (token === "--paths" || token.startsWith("--paths=")) {
+      if (i > 0 && Object.hasOwn(RETRO_CHECK_VALUED, argv[i - 1] ?? ""))
+        deferNow("paths token follows valued flag");
+      if (token === "--paths") {
+        hasPaths = true;
+        while (i + 1 < argv.length) {
+          const next = argv[i + 1] ?? "";
+          if (next.startsWith("-")) break;
+          if (!isFlagWord(next)) deferNow("paths value needs argparse");
+          i++;
+        }
+        continue;
       }
-      continue;
-    }
-    if (token.startsWith("--paths=")) {
       if (!isFlagWord(token.slice("--paths=".length))) deferNow("paths value needs argparse");
       hasPaths = true;
       continue;
