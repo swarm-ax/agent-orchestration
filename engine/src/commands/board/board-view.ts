@@ -61,6 +61,7 @@ type PublishOutcome = SelectionResult | { readonly notes: readonly string[] } | 
 type PublishFn = (
   projection: BoardProjection,
   beforeWrite?: () => SelectionResult | undefined,
+  afterWrite?: () => SelectionResult | undefined,
 ) => PublishOutcome;
 type RenderPage = (projection: BoardProjection) => SelectionResult;
 type BoardAlert = Record<string, unknown> & {
@@ -656,20 +657,27 @@ function prepareOwnerSection(
     owner,
     ctx.full ? undefined : CAP,
   );
-  if (del.kind === "exit") return { exit: del.result };
+  let vc = ver.preview;
+  let dc = del.kind === "ok" ? del.preview : undefined;
+  const current = () =>
+    dc === undefined ? undefined : { ver: vc, del: dc, ackLine: ackLineOf(ctx.full, vc.ack) };
   return {
-    preview: {
-      ver: ver.preview,
-      del: del.preview,
-      ackLine: ackLineOf(ctx.full, ver.preview.ack),
+    preview: current(),
+    delExit: del.kind === "exit" ? del.result : undefined,
+    commitVersion: (): SelectionResult | undefined => {
+      const res = ver.commit();
+      if (res.kind === "exit") return res.result;
+      vc = res;
+      return undefined;
     },
-    commit: () => {
-      const vc = ver.commit();
-      if (vc.kind === "exit") return { exit: vc.result };
-      const dc = del.commit();
-      if (dc.kind === "exit") return { exit: dc.result };
-      return { ver: vc, del: dc, ackLine: ackLineOf(ctx.full, vc.ack) };
+    commitDelivery: (): SelectionResult | undefined => {
+      if (del.kind === "exit") return del.result;
+      const res = del.commit();
+      if (res.kind === "exit") return res.result;
+      dc = res;
+      return undefined;
     },
+    outcome: current,
   };
 }
 
@@ -694,7 +702,12 @@ function ownerSection(
     preVer,
   );
   if (prepared === undefined) return undefined;
-  return "exit" in prepared ? { exit: prepared.exit } : prepared.commit();
+  if ("exit" in prepared) return { exit: prepared.exit };
+  const verStop = prepared.commitVersion();
+  if (verStop !== undefined) return { exit: verStop };
+  const delStop = prepared.commitDelivery();
+  if (delStop !== undefined) return { exit: delStop };
+  return prepared.outcome();
 }
 
 const boardTail = (
@@ -773,10 +786,11 @@ function emitPageOrPublish(
   projection: BoardProjection,
   publish: PublishFn | undefined,
   beforeWrite?: () => SelectionResult | undefined,
+  afterWrite?: () => SelectionResult | undefined,
 ): PublishOutcome {
   let notes: readonly string[] = [];
   if (publish !== undefined) {
-    const published = publish(projection, beforeWrite);
+    const published = publish(projection, beforeWrite, afterWrite);
     if (published !== undefined && "kind" in published) return published;
     notes = published?.notes ?? [];
   }
@@ -993,14 +1007,25 @@ function report(
       extraNotes,
     },
   );
-  const commitPrepared =
+  const beforeWrite =
     preparedOwner === undefined
       ? undefined
       : () => {
-          ov = preparedOwner.commit();
-          return "exit" in ov ? ov.exit : undefined;
+          const stop = preparedOwner.commitVersion();
+          if (stop !== undefined) return stop;
+          ov = preparedOwner.outcome();
+          return preparedOwner.delExit;
         };
-  const exported = emitPageOrPublish(ctx, projection, publish, commitPrepared);
+  const afterWrite =
+    preparedOwner === undefined
+      ? undefined
+      : () => {
+          const stop = preparedOwner.commitDelivery();
+          if (stop !== undefined) return stop;
+          ov = preparedOwner.outcome();
+          return undefined;
+        };
+  const exported = emitPageOrPublish(ctx, projection, publish, beforeWrite, afterWrite);
   if (exported !== undefined && "kind" in exported) return exported;
   if (!skipOwnerSideEffects && !runOwnerEarly) {
     ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer);

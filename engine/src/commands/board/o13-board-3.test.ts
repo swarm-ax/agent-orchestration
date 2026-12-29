@@ -181,6 +181,101 @@ void test("publish --mine --ack-version leaves owner state untouched when publis
   }
 });
 
+void test("publish --mine --ack-version saves version ack on resolved errors and skips delivery on write failure", () => {
+  const skillPath = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url);
+  const version = readFileSync(skillPath, "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.startsWith("version:"))
+    ?.slice("version:".length)
+    .trim()
+    .replaceAll('"', "");
+  assert.ok(version !== undefined && version !== "");
+  const now = "2026-03-04T05:06:07+00:00";
+  const cases = [
+    { name: "missing parent dir", targetRel: "nodir/x.json", nudges: undefined },
+    { name: "directory target", targetRel: "plans", nudges: undefined },
+    { name: "protected target", targetRel: "plans/x.md", nudges: undefined },
+    { name: "invalid board nudges", targetRel: "out.json", nudges: '{"days":{"a":1}}' },
+  ];
+  for (const tc of cases) {
+    const box = mkdtempSync(join(tmpdir(), "publish-ack-err-"));
+    try {
+      const pdir = join(box, "plans");
+      const cfg = join(box, ".config", "agent-orchestration");
+      mkdirSync(pdir);
+      mkdirSync(cfg, { recursive: true });
+      const assets = join(cfg, "assets.yaml");
+      writeFileSync(assets, "version: 1\n");
+      const pf = join(pdir, "p.md");
+      writeFileSync(
+        pf,
+        [
+          "# Plan",
+          "",
+          "Owner thread: owner-1",
+          "",
+          "## Current state",
+          "",
+          "| ID | Item | State | PR / issue | Needs owner | Threads | Thread harnesses | X | Decisions |",
+          "|---|---|---|---|---|---|---|---|---|",
+          "| p1 | Item p1 | pending | #12 | yes: ship? |  |  |  |  |",
+          "",
+        ].join("\n"),
+      );
+      const t = new Date(Date.parse(now) - 36e5);
+      utimesSync(pf, t, t);
+      const nudgesPath = join(pdir, ".board-nudges.json");
+      if (tc.nudges !== undefined) writeFileSync(nudgesPath, tc.nudges);
+      const target = join(box, tc.targetRel);
+      const result = runBoard(
+        [
+          "--mine",
+          "owner-1",
+          "--ack-version",
+          version,
+          "--plans-dir",
+          pdir,
+          "--now",
+          now,
+          "--publish",
+          target,
+        ],
+        {
+          cwd: box,
+          assetsPath: assets,
+          home: box,
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: box,
+            XDG_CONFIG_HOME: join(box, ".config"),
+            LANG: "C.UTF-8",
+          },
+        },
+      );
+      assert.equal(result.status, "handled", `${tc.name}: ${JSON.stringify(result)}`);
+      assert.equal(result.exitCode, 1, tc.name);
+      const verPath = join(pdir, ".skill-versions.json");
+      assert.equal(existsSync(verPath), true, `${tc.name}: .skill-versions.json should be written`);
+      assert.deepEqual(JSON.parse(readFileSync(verPath, "utf8")), { "owner-1": version }, tc.name);
+      if (tc.nudges === undefined) {
+        assert.equal(
+          existsSync(nudgesPath),
+          false,
+          `${tc.name}: .board-nudges.json should not be written`,
+        );
+      } else {
+        assert.equal(readFileSync(nudgesPath, "utf8"), tc.nudges, tc.name);
+      }
+      if (tc.targetRel !== "plans") {
+        assert.equal(existsSync(target), false, `${tc.name}: publish target should not exist`);
+      }
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  }
+});
+
 void test("appendSignal writes a JSONL row and rethrows Deferral on non-plain target", () => {
   const box = mkdtempSync(join(tmpdir(), "friction-signal-"));
   try {

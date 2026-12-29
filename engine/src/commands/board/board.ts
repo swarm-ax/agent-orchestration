@@ -185,6 +185,7 @@ function makePublish(
   return (
     projection: Parameters<typeof publishBoard>[5],
     beforeWrite?: Parameters<typeof publishBoard>[6],
+    afterWrite?: Parameters<typeof publishBoard>[7],
   ) =>
     publishBoard(
       env,
@@ -194,6 +195,7 @@ function makePublish(
       typeof assetsFlag === "string" ? assetsFlag : undefined,
       projection,
       beforeWrite,
+      afterWrite,
     );
 }
 
