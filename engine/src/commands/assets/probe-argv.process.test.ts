@@ -290,10 +290,10 @@ void test("the final invalid clock defers before reading assets or calling a sam
   assert.deepEqual(snapshot(ts), before);
 });
 
-void test("probe argv handling leaves the leading harness admission guard in place", async (t) => {
+void test("a global harness does not admit a keyed probe", async (t) => {
   const { ts } = copies(t);
   const effect = t.mock.fn(noIO);
-  const argv = ["--harness=demo", "probe", "--provider=codex", "--low=95"];
+  const argv = ["--harness=demo", "probe", "--provider=codex", "--idempotency-key=fixture"];
   for (const allowPython of [true, false]) {
     let stderr = "";
     assert.equal(
@@ -314,7 +314,7 @@ void test("probe argv handling leaves the leading harness admission guard in pla
       stderr,
       allowPython
         ? ""
-        : "error: --harness\naction: this orch probe call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+        : "error: probe --idempotency-key needs Python\naction: this orch probe call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
     );
   }
   assert.equal(effect.mock.callCount(), 0);

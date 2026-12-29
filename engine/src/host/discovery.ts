@@ -32,7 +32,13 @@ export type DiscoveryCache = {
   pairs: string[];
 };
 export type ParsedAvailableFile =
-  | { ok: true; pairs: string[]; providers: DiscoveryProvider[] | undefined; capabilities: boolean }
+  | {
+      ok: true;
+      pairs: string[];
+      providers: DiscoveryProvider[] | undefined;
+      capabilities: boolean;
+      cacheHarness?: string;
+    }
   | { ok: false; reason: string; defer?: boolean };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -209,6 +215,12 @@ export function extractDiscoveryProviders(
   return { providers, pairs, odd };
 }
 
+function cacheScope(data: Record<string, unknown>, strict: boolean): { cacheHarness?: string } {
+  return strict && data.schema === 1 && typeof data.harness === "string"
+    ? { cacheHarness: data.harness }
+    : {};
+}
+
 /** Parse `--available @file` payload as orch.py `_expand_available` / `_t3_available_pairs` does. */
 export function parseAvailableFileContent(
   pathLabel: string,
@@ -237,7 +249,7 @@ export function parseAvailableFileContent(
           ok: false,
           reason: `${pathLabel} (capabilities JSON lists no provider that can run a child task)`,
         }
-      : { ok: true, pairs, providers, capabilities: true };
+      : { ok: true, pairs, providers, capabilities: true, ...cacheScope(data, strict) };
   }
   if (strict && (looksJson || text.startsWith("\ufeff")))
     return { ok: false, reason: "unsupported discovery file format", defer: true };

@@ -4,6 +4,23 @@ import test from "node:test";
 
 import { rolldown } from "rolldown";
 
+import { orchCommand, orchCommandWords } from "../src/commands/shared/orch-command.ts";
+
+await test("one builder supports exact CLI retry words and the RPC harness value", () => {
+  const cli = ["--ha=first", "--har", "caller name", "probe", "--assets", "my file"];
+  assert.deepEqual(orchCommandWords(undefined, cli), ["orch.py", ...cli]);
+  assert.equal(
+    orchCommand(undefined, cli),
+    "orch.py --ha=first --har 'caller name' probe --assets 'my file'",
+  );
+  assert.deepEqual(orchCommandWords("caller name", ["probe"]), [
+    "orch.py",
+    "--harness",
+    "caller name",
+    "probe",
+  ]);
+});
+
 // A newly merged hold may have no process example yet. Follow the live imports of all
 // selection handlers, including their shared helpers, excluding only the command builder.
 await test("selection suggestions cannot bypass orchCommand", async (t) => {

@@ -8,6 +8,7 @@ import type { Env, EnvProbes, ProbeSamplers } from "./probe-live-args.ts";
 import { probeCodex } from "./probe-sampler-codex.ts";
 
 export * from "./probe-capabilities.ts";
+export { orchCommandWords } from "../shared/orch-command.ts";
 export { rotateAt } from "../ledger/log-assets.ts";
 export { prepareTargets } from "./probe-targets.ts";
 export { fastTierLines, fastTierReport } from "./probe-fast-report.ts";

@@ -1,7 +1,7 @@
 import { isRpcResponse, record } from "../contracts.ts";
 import { utf8Prefix } from "../review-pack/distill.ts";
 import { isLocal, localOps, runLocal } from "./local.ts";
-import { allowed, buildArgv, findOp, kindOf, ops, ToolInputError, type ToolName } from "./ops.ts";
+import { allowed, buildParams, findOp, kindOf, ops, ToolInputError, type ToolName } from "./ops.ts";
 import { bounded } from "./output.ts";
 
 export interface ToolResult {
@@ -52,6 +52,8 @@ function properties(tool: ToolName): Record<string, unknown> {
         enum: [...Object.keys(ops).filter((key) => ops[key]?.tool === tool), ...inline],
       };
     else if (name === "extra") schema.extra = { type: "array", items: { type: "string" } };
+    else if (name === "harness")
+      schema.harness = { type: "string", description: "Caller harness for probe." };
     else schema[name] = { type: kindOf(name) };
   }
   return schema;
@@ -181,12 +183,11 @@ async function single(tool: ToolName, args: unknown, deps: ToolDeps): Promise<To
     if (tool === "orch_query" && record(args) && isLocal(args.op))
       return await runLocalOp(args.op, args, deps);
     const { name, op, args: input } = findOp(tool, args);
-    const argv = buildArgv(name, op, input);
     const reply = await deps.send({
       jsonrpc: "2.0",
       id: 1,
       method: op.rpc,
-      params: { command: op.command, argv },
+      params: buildParams(name, op, input),
     });
     return shape(name, reply, deps);
   } catch (error) {

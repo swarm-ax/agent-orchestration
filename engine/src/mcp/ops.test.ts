@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildArgv, findOp, ToolInputError, type ToolName } from "./ops.ts";
+import { buildParams, findOp, ToolInputError, type ToolName } from "./ops.ts";
 
 function argvFor(tool: ToolName, args: Record<string, unknown>): string[] {
   const { name, op } = findOp(tool, args);
-  return buildArgv(name, op, args);
+  return buildParams(name, op, args).argv;
 }
 
 function rejects(tool: ToolName, args: Record<string, unknown>, message: RegExp | string): void {

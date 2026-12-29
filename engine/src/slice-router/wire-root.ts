@@ -65,7 +65,7 @@ options:
 `;
 
 /**
- * Only selection commands using the shared suggestion builder accept a prefix. Any other
+ * Only commands using the shared suggestion builder accept a prefix. Any other
  * command called with one is Python's: add it here only after checking every command it prints.
  */
 const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
@@ -73,6 +73,7 @@ const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
   "surface",
   "severity",
   "policy",
+  "probe",
 ]);
 
 type Invocation = ReturnType<typeof splitLeadingHarness> & {
@@ -81,15 +82,18 @@ type Invocation = ReturnType<typeof splitLeadingHarness> & {
 };
 
 export function invocation(original: readonly string[], base: Env): Invocation {
-  const { cmd, subArgv, globalHarness } = splitLeadingHarness(original);
+  const prefix = splitLeadingHarness(original);
+  const { cmd, subArgv, globalHarness } = prefix;
   const harness = strip(globalHarness ?? "");
   const env = harness !== "" ? { ...base, AGENT_ORCHESTRATION_HARNESS: harness } : base;
-  const argv = cmd === undefined ? [] : [cmd, ...subArgv];
-  return { cmd, subArgv, argv, env, globalHarness };
+  const command = prefix.deferredProbe === true ? "probe" : cmd;
+  const argv = command === undefined ? [] : [command, ...subArgv];
+  return { ...prefix, argv, env };
 }
 
 export function allowsPrefix({ cmd, globalHarness, subArgv }: Invocation): boolean {
   if (globalHarness === undefined) return true;
+  if (cmd === "probe") return true; // The probe parser distinguishes --init from keyed calls.
   // These handlers do not own keyed receipts, even for an abbreviated key flag.
   return PREFIXED_COMMANDS.has(cmd ?? "") && !subArgv.some((arg) => arg.startsWith("--i"));
 }
@@ -99,6 +103,7 @@ export function hasRoutableCommand(call: Invocation): call is Invocation & { cmd
 }
 
 export function rootAnswer({
+  argv,
   cmd,
   globalHarness,
 }: Invocation):
@@ -108,7 +113,7 @@ export function rootAnswer({
     return { status: "handled", exitCode: 0, stdout: ROOT_HELP, stderr: "" };
   let problem: string;
   if (cmd === "--harness") problem = "argument --harness: expected one argument";
-  else if (cmd === undefined && globalHarness !== undefined)
+  else if (argv.length === 0 && globalHarness !== undefined)
     problem = "the following arguments are required: <command>";
   else return undefined;
   return {

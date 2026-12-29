@@ -1,4 +1,3 @@
-// Top-level live `probe` runner + `probe --init` under lock K (AC-16d3a, #618).
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
@@ -221,7 +220,7 @@ function commitLive(
   if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
   if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
     return discovery.renderProbe(dry, dry.emits, evidence(), options);
-  const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
+  const rerun = o?.rerunArgv ?? defaults.orchCommandWords(undefined, ["probe", ...argv]);
   const txOpts: tx.AssetsTransactionOptions = {
     ...o,
     argv: rerun,

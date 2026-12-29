@@ -2,8 +2,11 @@ import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
+import { orchCommandWords } from "./commands/shared/orch-command.ts";
 import { record } from "./contracts.ts";
+import { strip } from "./core/yaml.ts";
 import { directory } from "./rpc-process-state.ts";
+import { encodingProblem } from "./slice-router/wire-assets.ts";
 
 export type RpcReply = {
   jsonrpc: string;
@@ -87,6 +90,7 @@ export function parserReply<T>(
   argv: string[],
   id: unknown,
   caller: BasicCaller,
+  method: string,
   deferToken: T,
 ): RpcReply | T | undefined {
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -97,6 +101,12 @@ export function parserReply<T>(
   }
   const flags: readonly string[] = cli.orch[command as keyof typeof cli.orch];
   if (argv.some((arg) => arg.startsWith("--") && !flags.includes(arg.split("=")[0] ?? "")))
+    return deferToken;
+  if (
+    command === "probe" &&
+    method === "mutate" &&
+    blankPathOption(argv, ["--assets", "--catalog", "--ledger"])
+  )
     return deferToken;
   if (argv.length === 0 && (command === "item" || command === "plan-check")) {
     const usage =
@@ -146,6 +156,22 @@ export function resolveCaller(context: unknown): BasicCaller | undefined {
   )
     return undefined;
   return { cwd, env: env as NodeJS.ProcessEnv, mask };
+}
+
+export function probeRpcScope(
+  env: NodeJS.ProcessEnv,
+  harness: string,
+  argv: readonly string[],
+):
+  | { env: NodeJS.ProcessEnv; probeBridge: { original: string[]; snapshot: undefined } }
+  | undefined {
+  if (encodingProblem([harness, ...argv], env) !== undefined || harness.includes("\0")) return;
+  const explicit = strip(harness);
+  const original = orchCommandWords(harness, ["probe", ...argv]).slice(1);
+  return {
+    env: explicit === "" ? env : { ...env, AGENT_ORCHESTRATION_HARNESS: explicit },
+    probeBridge: { original, snapshot: undefined },
+  };
 }
 
 export const notRunReply = (id: unknown): RpcReply => ({

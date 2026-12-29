@@ -1,5 +1,5 @@
 import { record } from "../../src/contracts.ts";
-import { buildArgv, findOp, type ToolName } from "../../src/mcp/ops.ts";
+import { buildParams, findOp, type ToolName } from "../../src/mcp/ops.ts";
 
 export type Call =
   | { kind: "cli"; argv: string[] }
@@ -147,9 +147,10 @@ function fromMcp(tool: string, args: Record<string, unknown>): Run {
   if (!toolNames.has(tool)) return { steps: [], rejected: false };
   const op = typeof args.op === "string" ? args.op : "";
   try {
-    const found = findOp(tool as ToolName, args);
+    const { name, op: operation, args: input } = findOp(tool as ToolName, args);
+    const { command, argv } = buildParams(name, operation, input);
     return {
-      steps: [step(found.op.command, buildArgv(found.name, found.op, found.args))],
+      steps: [step(command, argv)],
       rejected: false,
     };
   } catch {
