@@ -182,7 +182,10 @@ function makePublish(
 ) {
   if (publishTarget === undefined) return undefined;
   const assetsFlag = parsed.flags.get("--assets");
-  return (projection: Parameters<typeof publishBoard>[5]) =>
+  return (
+    projection: Parameters<typeof publishBoard>[5],
+    beforeWrite?: Parameters<typeof publishBoard>[6],
+  ) =>
     publishBoard(
       env,
       publishTarget,
@@ -190,6 +193,7 @@ function makePublish(
       language ?? "en",
       typeof assetsFlag === "string" ? assetsFlag : undefined,
       projection,
+      beforeWrite,
     );
 }
 

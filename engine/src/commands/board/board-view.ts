@@ -58,7 +58,10 @@ export type BoardProjection = {
   extraNotes?: readonly string[] | undefined;
 };
 type PublishOutcome = SelectionResult | { readonly notes: readonly string[] } | undefined;
-type PublishFn = (projection: BoardProjection) => PublishOutcome;
+type PublishFn = (
+  projection: BoardProjection,
+  beforeWrite?: () => SelectionResult | undefined,
+) => PublishOutcome;
 type RenderPage = (projection: BoardProjection) => SelectionResult;
 type BoardAlert = Record<string, unknown> & {
   plan: string;
@@ -622,7 +625,14 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
   return `ok: ${lines.length} item(s) across ${views.length} plan(s); none needs the owner`;
 }
 
-function ownerSection(
+function ackLineOf(full: boolean, ack: string | undefined): string[] {
+  if (ack === undefined) return [];
+  const line = "acknowledge: " + ack;
+  const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
+  return [!full && width(line) > PLAN_LINE_MAX ? hint : line];
+}
+
+function prepareOwnerSection(
   ctx: Ctx,
   vars: NodeJS.ProcessEnv,
   pdir: string,
@@ -638,17 +648,53 @@ function ownerSection(
   const pending = needsOwner
     .filter((l) => !commands.has(`${l.row.id} ${l.view.plan.slug}`))
     .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
-  const cap = ctx.full ? undefined : CAP;
-  const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
-  const vc = ver.commit();
-  if (vc.kind === "exit") return { exit: vc.result };
+  const del = prepareDelivery(
+    pdir,
+    pending,
+    ctx.now,
+    ctx.nowIso,
+    owner,
+    ctx.full ? undefined : CAP,
+  );
   if (del.kind === "exit") return { exit: del.result };
-  const dc = del.commit();
-  if (dc.kind === "exit") return { exit: dc.result };
-  const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
-  const ack = vc.ack === undefined ? undefined : "acknowledge: " + vc.ack;
-  const ackLine = ack === undefined ? [] : [!ctx.full && width(ack) > PLAN_LINE_MAX ? hint : ack];
-  return { ver: vc, del: dc, ackLine };
+  return {
+    preview: {
+      ver: ver.preview,
+      del: del.preview,
+      ackLine: ackLineOf(ctx.full, ver.preview.ack),
+    },
+    commit: () => {
+      const vc = ver.commit();
+      if (vc.kind === "exit") return { exit: vc.result };
+      const dc = del.commit();
+      if (dc.kind === "exit") return { exit: dc.result };
+      return { ver: vc, del: dc, ackLine: ackLineOf(ctx.full, vc.ack) };
+    },
+  };
+}
+
+function ownerSection(
+  ctx: Ctx,
+  vars: NodeJS.ProcessEnv,
+  pdir: string,
+  owner: OwnerOpts | undefined,
+  tracked: boolean,
+  needsOwner: readonly Line[],
+  commands: ReadonlyMap<string, string>,
+  preVer?: ReturnType<typeof skillVersionNotes>,
+) {
+  const prepared = prepareOwnerSection(
+    ctx,
+    vars,
+    pdir,
+    owner,
+    tracked,
+    needsOwner,
+    commands,
+    preVer,
+  );
+  if (prepared === undefined) return undefined;
+  return "exit" in prepared ? { exit: prepared.exit } : prepared.commit();
 }
 
 const boardTail = (
@@ -726,10 +772,11 @@ function emitPageOrPublish(
   ctx: Ctx,
   projection: BoardProjection,
   publish: PublishFn | undefined,
+  beforeWrite?: () => SelectionResult | undefined,
 ): PublishOutcome {
   let notes: readonly string[] = [];
   if (publish !== undefined) {
-    const published = publish(projection);
+    const published = publish(projection, beforeWrite);
     if (published !== undefined && "kind" in published) return published;
     notes = published?.notes ?? [];
   }
@@ -916,10 +963,11 @@ function report(
   const ageLines = prepareTextReport(ctx, views, rows);
   const skipOwnerSideEffects = publish !== undefined && owner?.ackVersion === undefined;
   const runOwnerEarly = publish !== undefined && !skipOwnerSideEffects;
-  let ov: OwnerOutcome | undefined = runOwnerEarly
-    ? ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer)
+  const preparedOwner = runOwnerEarly
+    ? prepareOwnerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer)
     : undefined;
-  if (ov !== undefined && "exit" in ov) return ov.exit;
+  if (preparedOwner !== undefined && "exit" in preparedOwner) return preparedOwner.exit;
+  let ov: OwnerOutcome | undefined = preparedOwner?.preview;
   const countsForProjection = buildReportCounts(
     nOwner,
     commands.size,
@@ -945,7 +993,14 @@ function report(
       extraNotes,
     },
   );
-  const exported = emitPageOrPublish(ctx, projection, publish);
+  const commitPrepared =
+    preparedOwner === undefined
+      ? undefined
+      : () => {
+          ov = preparedOwner.commit();
+          return "exit" in ov ? ov.exit : undefined;
+        };
+  const exported = emitPageOrPublish(ctx, projection, publish, commitPrepared);
   if (exported !== undefined && "kind" in exported) return exported;
   if (!skipOwnerSideEffects && !runOwnerEarly) {
     ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer);

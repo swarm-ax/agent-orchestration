@@ -5,7 +5,14 @@ import { join } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant, CAP, more, shown } from "../../supervision/text.ts";
 import { deferNow, deferralReason } from "../selection/types.ts";
-import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
+import {
+  harnessesOf,
+  seconds,
+  stateKind,
+  type Plan,
+  type Row,
+  type StatePrefixes,
+} from "./board-plans.ts";
 import { isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
 import { absent } from "./sandbox.ts";
@@ -128,7 +135,13 @@ function matchAlertRecord(
   const threadMatches =
     fields.tid === null ? row.threads.length === 0 : row.threads.includes(fields.tid);
   if (!threadMatches) return { kind: "ok", record: undefined };
-  const assigned = fields.tid === null ? undefined : row.harnesses[fields.tid];
+  const harnesses =
+    fields.tid === null
+      ? undefined
+      : row.harnessesRaw !== undefined
+        ? harnessesOf(row.harnessesRaw, row.threads)
+        : row.harnesses;
+  const assigned = fields.tid === null ? undefined : harnesses?.[fields.tid];
   if (!harnessMatches(fields.kind, assigned, own(fields.raw, "harness"))) {
     return { kind: "ok", record: undefined };
   }

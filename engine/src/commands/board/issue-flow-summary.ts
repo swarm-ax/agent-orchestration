@@ -11,7 +11,9 @@ export const DAY_MICROS = 86_400_000_000;
 export const EPOCH_ORDINAL = 719_163;
 const LABEL = pythonRegex(String.raw`^(?:priority[\s:/_-]+)?(p[0-3])\Z`, "i");
 const HOUR24_REST = pythonRegex(String.raw`^:00(?::00(?:\.0{1,6})?)?(?:Z|[+-]\d{2}:\d{2})\Z`);
-const HOUR24_UNSUPPORTED = pythonRegex(String.raw`(?:,|(?:\.[0-9]{7,})|[+-]\d{4}\Z)`);
+const HOUR24_UNSUPPORTED = pythonRegex(
+  String.raw`(?:,|(?:\.[0-9]{7,})|\.(?:Z|[+-]|\Z)|[+-]\d{2}\Z|[+-]\d{4}\Z|[+-]\d{2}:\d{2}:)`,
+);
 
 function orDefer<T>(read: () => T): T {
   try {

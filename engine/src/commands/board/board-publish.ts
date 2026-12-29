@@ -132,6 +132,7 @@ export function publishBoard(
   language: string,
   assetsFlag: string | undefined,
   projection: BoardProjection,
+  beforeWrite?: () => SelectionResult | undefined,
 ): PublishOutcome {
   const {
     views,
@@ -184,9 +185,15 @@ export function publishBoard(
     ...(close.length === 0 ? {} : { close_due: close }),
   };
   const payload = formatPublishJson(data);
+  const target = resolve(env.cwd, publish);
   try {
-    const target = resolve(env.cwd, publish);
     if (isProtectedPublishTarget(target, pdir)) throw new Error("target overlaps plan state");
+  } catch {
+    return publishError(publish);
+  }
+  const stop = beforeWrite?.();
+  if (stop !== undefined) return stop;
+  try {
     writeAtomicText(target, payload);
     return { notes: reviewNotes };
   } catch {

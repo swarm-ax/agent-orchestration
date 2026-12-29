@@ -92,6 +92,8 @@ export type Row = {
   askedCol: boolean;
   /** `thread_harnesses`: the valid tag of each of the row's threads that has one. */
   harnesses: Record<string, string>;
+  /** Raw `Thread harnesses` cell kept unparsed in `board` mode until an alert matches. */
+  harnessesRaw?: string;
 };
 export type Use = "board" | "board-json" | "tick" | "backlog";
 export type Plan = {
@@ -139,7 +141,7 @@ function cells(line: string): string[] {
 const list = (value: string): string[] => (value === "" ? [] : value.split(",").map(trimNoBom));
 
 /** `_items_layout`'s thread harnesses: a JSON object's valid tags for the row's own threads. */
-function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
+export function harnessesOf(raw: string, threads: readonly string[]): Record<string, string> {
   if (raw === "") return {};
   let stored: unknown;
   try {
@@ -165,6 +167,7 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
   const owned = OWNER_CELL.exec(cell("owner"));
   const id = cell("id");
   const threads = list(cell("threads"));
+  const rawHarnesses = cell("harnesses");
   return {
     id,
     item: cell("item") || id,
@@ -185,7 +188,8 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     decisionsCol: columns.has("decisions"),
     askedCol: columns.has("asked"),
     threads,
-    harnesses: use === "backlog" ? {} : harnessesOf(cell("harnesses"), threads),
+    harnesses: use === "backlog" || use === "board" ? {} : harnessesOf(rawHarnesses, threads),
+    ...(use === "board" && rawHarnesses !== "" ? { harnessesRaw: rawHarnesses } : {}),
   };
 }
 

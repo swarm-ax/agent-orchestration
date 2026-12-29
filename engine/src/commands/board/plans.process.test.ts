@@ -63,7 +63,6 @@ const cases: Case[] = [
   }),
   board("folder holding conversation state", [], {
     home: { ["plans/" + STATE]: "{}" },
-    defers: true,
   }),
   board("folder holding a dangling state link", [], {
     homeLinks: { ["plans/" + STATE]: "gone" },

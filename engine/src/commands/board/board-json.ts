@@ -186,7 +186,7 @@ type Data = {
   needs_owner: number;
   stale_plans: string[];
   language: string;
-  stalled_conversations: readonly unknown[];
+  stalled_conversations: NonNullable<BoardProjection["stalledConversations"]>;
   backlog?: readonly string[];
 };
 
@@ -338,7 +338,7 @@ export function boardPage(
           view.rows.some((row) => row.readiness === "blocked"),
       )
     : views;
-  const data = {
+  const data: Data = {
     plans_dir: safePath(env, pdir),
     skipped,
     unreadable: [],
