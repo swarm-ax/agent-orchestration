@@ -44,11 +44,11 @@ const cwd = "/caller";
 for (const [path, expected] of [
   [undefined, ["/bin/agy", "/usr/bin/agy"]],
   ["", []],
-  [":bin:/unused", ["/caller/agy", "/caller/bin/agy"]],
+  [":bin:/unused", ["/caller/agy", "/caller/bin/agy", "/unused/agy"]],
   ["bin:", ["/caller/bin/agy", "/caller/agy"]],
   ["link/../bin", ["/caller/link/../bin/agy"]],
 ] as const) {
-  void test("caller PATH " + String(path) + " selects one agy without spawning", () => {
+  void test("caller PATH " + String(path) + " lists each agy without spawning", () => {
     const seen: string[] = [];
     const env = Object.freeze({ PATH: path, HOME: "/caller/home" });
     const plan = resolveAgy({ cwd, env, home: "~/other" }, (p) => {
@@ -61,13 +61,12 @@ for (const [path, expected] of [
       return;
     }
     assert.deepEqual(plan, {
-      command: expected.at(-1),
+      commands: [expected.at(-1)],
       args: ["-p", "/usage", "--output-format", "json"],
       options: {
         cwd,
         env: { ...env, HOME: "/caller/home/other" },
         timeout: 20000,
-        stdio: ["ignore", "pipe", "pipe"],
       },
     });
   });

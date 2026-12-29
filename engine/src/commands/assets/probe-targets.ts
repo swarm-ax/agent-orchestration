@@ -1,8 +1,10 @@
 import type { YamlMap } from "../../core/yaml.ts";
+import { markWrite } from "../../slice-router/wrote.ts";
 import { deferNow } from "../shared/result.ts";
 import type { ProbeSample, ProbeTarget } from "./probe-barrier.ts";
 import * as h from "./probe-live-args.ts";
 import type { ProbeNow } from "./probe-sample-helpers.ts";
+import { prepareAntigravity } from "./probe-sampler-antigravity.ts";
 import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 type Context = h.ProbeSamplerContext & {
@@ -11,6 +13,8 @@ type Context = h.ProbeSamplerContext & {
   env: h.Env;
   now: ProbeNow;
   ops: AssetsFileOps;
+  catalog: YamlMap;
+  p: h.ParsedLiveProbe;
 };
 
 function identity(kind: string, cfg: h.ProbeRecord, c: Context): string {
@@ -35,10 +39,12 @@ function identity(kind: string, cfg: h.ProbeRecord, c: Context): string {
 export function prepareTargets(
   targets: readonly YamlMap[],
   c: Context,
-  supplied: h.ProbeSamplers,
+  /** Injected samplers; `undefined` on the public route, the only one that may run agy. */
+  supplied: h.ProbeSamplers | undefined,
   local: h.ProbeSamplers,
 ): ProbeTarget[] {
   const accounts = new Set<string>();
+  const { cwd, cacheDir, cacheTtl, fresh } = c;
   const plans = targets.map((row): (() => ProbeTarget) => {
     const pid = h.strOf(row, "id");
     if (!h.has(pid)) deferNow("missing probe id");
@@ -47,7 +53,13 @@ export function prepareTargets(
     const kind = cfg["kind"];
     if (typeof kind !== "string") deferNow("invalid probe kind");
     const fn = Object.hasOwn(local, kind) ? local[kind] : undefined;
-    if (fn === undefined) {
+    const agy =
+      kind === "antigravity" && supplied === undefined && !c.p.capabilities
+        ? prepareAntigravity(cfg, { cwd: c.cwd, env: c.env, catalog: h.yamlToPlain(c.catalog) })
+        : undefined;
+    const sample =
+      agy?.sample ?? (fn && ((now) => fn(cfg, now, { cwd, cacheDir, cacheTtl, fresh })));
+    if (sample === undefined) {
       if (h.BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
       return () => ({
         kind: "local",
@@ -55,22 +67,22 @@ export function prepareTargets(
       });
     }
     const run = (): ProbeSample => {
-      const out = fn(cfg, c.now, {
-        cwd: c.cwd,
-        cacheDir: c.cacheDir,
-        cacheTtl: c.cacheTtl,
-        fresh: c.fresh,
-      });
+      const out = sample(c.now);
       return out.ok
         ? { kind: "verified", pid, cfg, result: out.result }
         : { kind: "unverified", pid, text: out.error };
     };
-    if (kind === "codex" || !Object.hasOwn(supplied, kind))
+    if (agy ? !agy.installed : kind === "codex" || !Object.hasOwn(supplied ?? {}, kind))
       return () => ({ kind: "local", sample: run() });
     const key = identity(kind, cfg, c);
     if (accounts.has(key)) deferNow("overlapping probe accounts");
     accounts.add(key);
-    return () => ({ kind: "live", pid, identity: { kind: "known", key }, run });
+    const attempt = () => {
+      // Marked before the request: from here the write guard bars Python and a second sampler.
+      markWrite();
+      return run();
+    };
+    return () => ({ kind: "live", pid, identity: { kind: "known", key }, run: attempt });
   });
   return plans.map((plan) => plan());
 }

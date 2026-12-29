@@ -333,7 +333,7 @@ export function runLiveProbeCommand(
       parsed ?? h.parseLiveProbeArgv(argv, options?.cwd ?? process.cwd()),
       options,
     );
-    const { env, p, now, raw, preText, existed, a } = pre;
+    const { env, p, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
     const fast = checkDefer(a, ps, pre, existed);
     const samplable = targets.filter((x) => h.inferProbe(x) !== undefined);
@@ -357,8 +357,8 @@ export function runLiveProbeCommand(
       : samplers;
     const plans = defaults.prepareTargets(
       targets,
-      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd, home: pre.home, env, now, ops: pre.ops },
-      samplers,
+      { ...pre, cacheDir, fresh: p.fresh, cacheTtl },
+      options?.samplers,
       local,
     );
     const known = defaults.collectProbeResults(

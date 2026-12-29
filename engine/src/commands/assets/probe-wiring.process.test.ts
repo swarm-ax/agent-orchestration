@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import {
   runLiveProbeCommand,
-  probeAntigravity,
+  prepareAntigravity,
   probeCodex,
   type ProbeSamplers,
 } from "./entry-probe-live.ts";
@@ -41,7 +41,8 @@ function fixture(t: TestContext, yaml = LIVE) {
   const args = ["--assets", file, "--now", NOW];
   const samplers: ProbeSamplers = {
     codex: (cfg, now, ctx) => probeCodex(cfg, now, ctx, env),
-    antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env }),
+    antigravity: (cfg, now) =>
+      prepareAntigravity(cfg, { cwd: home, env, catalog: undefined }).sample(now),
     claude: (cfg, now, ctx) =>
       assets.probeClaude(cfg, now, ctx, { env, request: () => assert.fail("unexpected request") }),
   };

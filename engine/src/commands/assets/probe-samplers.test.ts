@@ -170,11 +170,11 @@ function agy(env: ReturnType<typeof sandbox>, script: string) {
 
 void test("Antigravity invokes agy with the account HOME and maps CLI failures", async (t) => {
   const env = sandbox(t);
-  const { probeAntigravity } = await import("./probe-sampler-antigravity.ts");
+  const { prepareAntigravity } = await import("./probe-sampler-antigravity.ts");
   const cfg = { home: "~/account", group: "plan" };
-  const opts = { env, catalog: CATALOG };
+  const caller = { cwd: env.HOME, env, catalog: CATALOG };
   const compare = () =>
-    assert.deepEqual(probeAntigravity(cfg, NOW, CONTEXT, opts), oracle(env, "agy", cfg));
+    assert.deepEqual(prepareAntigravity(cfg, caller).sample(NOW), oracle(env, "agy", cfg));
   compare();
   agy(
     env,
@@ -188,16 +188,25 @@ printf '%s' '${JSON.stringify({ groups: [{ name: "Plan", models: ["First"], buck
   compare();
   agy(env, "printf '%s' '{bad'");
   compare();
-  assert.deepEqual(
-    probeAntigravity(cfg, NOW, CONTEXT, {
-      ...opts,
-      run: (_command, _args, options) => {
-        assert.equal(options.timeout, 20_000);
-        return { status: null, stdout: "", error: { code: "ETIMEDOUT" } };
-      },
-    }),
-    oracle(env, "timeout", cfg),
-  );
+  agy(env, "printf '%s\\377' '[]'");
+  compare();
+  agy(env, "printf '\\377' >&2; printf '%s' '[]'");
+  compare();
+  const timed = prepareAntigravity(cfg, {
+    ...caller,
+    run: ({ options }) => {
+      assert.equal(options.timeout, 20_000);
+      const error = { code: "ETIMEDOUT" };
+      return {
+        status: null,
+        signal: null,
+        stdout: Buffer.from(""),
+        stderr: Buffer.from(""),
+        error,
+      };
+    },
+  });
+  assert.deepEqual(timed.sample(NOW), oracle(env, "timeout", cfg));
 });
 
 void test("probe samples preserve Python's serialized field order", async (t) => {
@@ -211,33 +220,21 @@ void test("probe samples preserve Python's serialized field order", async (t) =>
   assert.deepEqual(Object.keys(got.result), [...keys, "windows"]);
 });
 
-void test("Antigravity ignores empty PATH entries even with an executable in CWD", (t) => {
+void test("Antigravity resolves empty PATH entries from the caller folder as Python does", async (t) => {
   const env = sandbox(t);
+  const { prepareAntigravity } = await import("./probe-sampler-antigravity.ts");
   const cwd = join(env.HOME, "cwd");
   mkdirSync(cwd);
   agy({ ...env, PATH: cwd }, "exit 17");
   agy(env, "exit 23");
-  const source = `
-    import { probeAntigravity } from ${JSON.stringify(new URL("./probe-sampler-antigravity.ts", import.meta.url).href)};
-    const now = ${JSON.stringify(NOW)};
-    const context = ${JSON.stringify(CONTEXT)};
-    for (const PATH of ["", ${JSON.stringify(`:${env.PATH}:`)}]) {
-      console.log(JSON.stringify(probeAntigravity({}, now, context, { env: { PATH } })));
-    }
-  `;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
-    cwd,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const errors = result.stdout
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as unknown);
-  assert.deepEqual(errors, [
-    { ok: false, error: "unverified (agy CLI not installed)" },
-    { ok: false, error: "unverified (agy exited 23)" },
-  ]);
+  for (const [PATH, error] of [
+    ["", "unverified (agy CLI not installed)"],
+    [`:${env.PATH}:`, "unverified (agy exited 17)"],
+    [`missing:..:${env.PATH}`, "unverified (agy exited 23)"],
+  ] as const) {
+    const plan = prepareAntigravity({}, { cwd, env: { ...env, PATH }, catalog: undefined });
+    assert.deepEqual(plan.sample(NOW), { ok: false, error });
+  }
 });
 
 void test("Codex rejects timestamps and resets outside Python's UTC range", async (t) => {

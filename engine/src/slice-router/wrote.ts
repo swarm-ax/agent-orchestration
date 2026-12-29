@@ -196,6 +196,8 @@ function checkCommand(command: string, argv: readonly string[]): string {
     return `cat ${quote(target)}`;
   }
   if (LEDGER_COMMANDS.has(command)) return "orch.py history --last 5";
+  // A provider request leaves no path to name; `check` reads the assets it would have updated.
+  if (command === "probe") return `${SKILL_COMMAND} check`;
   return `orch.py ${command} --help`;
 }
 

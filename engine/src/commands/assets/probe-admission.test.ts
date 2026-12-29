@@ -71,8 +71,8 @@ for (const run of [runLiveProbeCommand, runProbeCommand]) {
     });
   }
 }
-void test("direct entry cannot construct a live sampler", (t) => {
-  const f = fixture(t);
+void test("direct entry cannot construct a network sampler", (t) => {
+  const f = fixture(t, "providers:\n  - id: claude\n    probe: {kind: claude, config_dir: .}\n");
   assert.equal(runLiveProbeCommand(f.args, { env: f.options.env ?? {} }).status, "defer");
   assert.deepEqual(fs.readdirSync(f.home), ["assets.yaml"]);
 });
@@ -225,3 +225,94 @@ void test("local save failure gives local recovery without private details", (t)
   assert.ok(!r.stdout.includes("private") && !r.stdout.includes("accounts"));
   assert.deepEqual(f.calls, ["sample"]);
 });
+
+// Each adapter runs once per account, in document order. A failed reading saves no history.
+// A 429 stays a reading failure (exit 0). A thrown adapter ends the call natively (exit 1).
+const limited = { ok: false, error: "unverified (HTTP 429, retry later)" } as const;
+const CLAUDE = "  - id: claude\n";
+const AGY = "  - id: antigravity\n";
+for (const [name, rows, expected] of [
+  ["alone", CLAUDE, ["claude"]],
+  ["after a good reading", AGY + CLAUDE, ["antigravity", "claude"]],
+  ["before a good reading", CLAUDE + AGY, ["claude", "antigravity"]],
+] as const) {
+  for (const edit of [false, true]) {
+    void test(`a 429 ${name} calls each adapter once${edit ? " across a save retry" : ""}`, (t) => {
+      const f = fixture(t, "providers:\n" + rows);
+      const adapter = (id: string, out: typeof good | typeof limited) => () => {
+        f.calls.push(id);
+        return out;
+      };
+      const { ops, onQuotaSamples, env } = f.options;
+      assert.ok(ops && onQuotaSamples && env);
+      const result = runProbeCommand(f.args, {
+        env,
+        ops,
+        onQuotaSamples,
+        samplers: {
+          antigravity: adapter("antigravity", good),
+          claude: adapter("claude", limited),
+        },
+        hooks: {
+          afterStage: ({ attempt }) => {
+            if (edit && attempt === 1) fs.appendFileSync(f.file, "# independent edit\n");
+          },
+        },
+      });
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 0);
+      assert.ok(result.stdout.includes("claude: unverified (HTTP 429, retry later)\n"));
+      const saved = expected.length > 1;
+      assert.deepEqual(f.calls, [...expected, ...(saved ? ["rename", "publish"] : [])]);
+      const text = fs.readFileSync(f.file, "utf8");
+      assert.equal(text.includes("used_percent"), saved);
+      assert.equal(text.includes("independent edit"), edit && saved);
+    });
+  }
+}
+
+void test("a second adapter that throws ends the call without repeating either", (t) => {
+  const f = fixture(t, "providers:\n" + AGY + CLAUDE);
+  const before = fs.readFileSync(f.file, "utf8");
+  const result = runProbeCommand(f.args, {
+    ...f.options,
+    samplers: {
+      ...f.options.samplers,
+      claude: () => {
+        f.calls.push("claude");
+        throw new Error("private");
+      },
+    },
+  });
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.stdout.includes("provider accounts before manually retrying probe"));
+  assert.ok(!result.stdout.includes("private"));
+  assert.deepEqual(f.calls, ["sample", "claude"]);
+  assert.equal(fs.readFileSync(f.file, "utf8"), before);
+  assert.deepEqual(fs.readdirSync(f.home), ["assets.yaml"]);
+});
+
+void test("an admission rehearsal stops before the first provider request", (t) => {
+  const f = fixture(t);
+  assert.equal(
+    beforeEffects(() => runProbeCommand(f.args, f.options)),
+    undefined,
+  );
+  assert.deepEqual(f.calls, []);
+});
+
+for (const [name, second] of [
+  ["another group of the same account", "group: other"],
+  ["a parent segment in home", "home: ~/x/../y"],
+  ["a trailing slash in home", "home: ~/y/"],
+] as const) {
+  void test(`${name} defers before any request`, (t) => {
+    const f = fixture(t, `${initial}  - id: other\n    probe: {kind: antigravity, ${second}}\n`);
+    fs.mkdirSync(join(f.home, "x"));
+    const before = fs.readdirSync(f.home);
+    assert.equal(runProbeCommand(f.args, f.options).status, "defer");
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(fs.readdirSync(f.home), before);
+  });
+}

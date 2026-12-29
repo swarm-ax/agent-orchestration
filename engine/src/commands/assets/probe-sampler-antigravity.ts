@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { resolve } from "node:path";
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { norm } from "../../reviewer-selection/text.ts";
+import { deferNow } from "../shared/result.ts";
+import { certainlyStarts } from "./probe-agy-launch.ts";
+import { resolveAgy, type AgyCaller, type AgyPlan } from "./probe-agy.ts";
 import * as sampler from "./probe-sampler-common.ts";
 
 function windowAlias(win: string): string {
@@ -111,40 +112,28 @@ export function parseAntigravityUsage(
 
 type AgyRun = {
   status: number | null;
-  stdout: string | null;
-  signal?: NodeJS.Signals | null;
+  stdout: Buffer;
+  stderr: Buffer;
+  signal: NodeJS.Signals | null;
   error?: unknown;
 };
 
-type RunOptions = { env: sampler.Env; timeout: number };
-type AntigravityOptions = {
-  readonly env?: sampler.Env;
-  readonly catalog?: unknown;
-  readonly run?: (command: string, args: string[], opts: RunOptions) => AgyRun;
-};
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-function runAgy(command: string, args: string[], opts: RunOptions): AgyRun {
-  return spawnSync(command, args, {
-    env: opts.env,
-    stdio: ["ignore", "pipe", "pipe"],
-    encoding: "utf8",
-    timeout: opts.timeout,
-    killSignal: "SIGKILL",
-    maxBuffer: Infinity,
-  });
-}
-
-function findAgy(env: sampler.Env): string | undefined {
-  for (const dir of (env.PATH ?? "/bin:/usr/bin").split(":").filter(Boolean)) {
-    try {
-      const path = resolve(dir, "agy");
-      accessSync(path, constants.X_OK);
-      if (!statSync(path).isDirectory()) return path;
-    } catch {
-      // Unusable PATH entry.
-    }
+function runAgy({ commands, args, options }: AgyPlan): AgyRun {
+  for (const command of commands) {
+    const res = spawnSync(command, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: options.timeout,
+      killSignal: "SIGKILL",
+      maxBuffer: Infinity,
+    });
+    // Without a pid no process started, so no request was made and the next agy may run.
+    if (res.pid !== 0) return res;
   }
-  return undefined;
+  throw new Error("no agy started");
 }
 
 function agyFailure(error: unknown): sampler.ProbeSampleOutcome {
@@ -153,34 +142,50 @@ function agyFailure(error: unknown): sampler.ProbeSampleOutcome {
     : sampler.unverified("agy invocation failed");
 }
 
-export function probeAntigravity(
-  cfg: sampler.ProbeConfig,
+function readUsage(
+  plan: AgyPlan,
   now: sampler.ProbeNow,
-  _context: sampler.ProbeSamplerContext,
-  options: AntigravityOptions = {},
+  catalog: unknown,
+  group: string,
+  run: (plan: AgyPlan) => AgyRun,
 ): sampler.ProbeSampleOutcome {
-  const env = options.env ?? process.env;
-  const command = findAgy(env);
-  if (command === undefined) return sampler.unverified("agy CLI not installed");
-  const home = cfg.home;
-  if (typeof home !== "string" && sampler.truthy(home))
-    return sampler.unverified("agy invocation failed");
   let res: AgyRun;
+  let stdout: string;
   try {
-    const childEnv: Record<string, string | undefined> = {};
-    for (const [key, value] of Object.entries(env)) childEnv[key] = value;
-    if (typeof home === "string" && home) childEnv.HOME = sampler.expandHome(home, env);
-    const args = ["-p", "/usage", "--output-format", "json"];
-    res = (options.run ?? runAgy)(command, args, { env: childEnv, timeout: 20_000 });
+    res = run(plan);
+    if (res.error !== undefined) return agyFailure(res.error);
+    // Python decodes both streams before it reads the exit status.
+    UTF8.decode(res.stderr);
+    stdout = UTF8.decode(res.stdout);
   } catch {
     return sampler.unverified("agy invocation failed");
   }
-  if (res.error !== undefined) return agyFailure(res.error);
   const status = res.status ?? -osConstants.signals[res.signal ?? "SIGKILL"];
-  const stdout = res.stdout ?? "";
   if (status !== 0 || !strip(stdout)) return sampler.unverified(`agy exited ${status}`);
   const data = sampler.readJson(stdout);
   if (data === undefined) return sampler.unverified("agy output is not JSON");
+  return parseAntigravityUsage(data, now, catalog, group);
+}
+
+type AntigravityCaller = AgyCaller & {
+  readonly catalog: unknown;
+  readonly run?: (plan: AgyPlan) => AgyRun;
+};
+type PreparedAntigravity = {
+  readonly installed: boolean;
+  readonly sample: (now: sampler.ProbeNow) => sampler.ProbeSampleOutcome;
+};
+
+/** Finds agy in the caller's context without running it. `sample` is one provider request. */
+export function prepareAntigravity(
+  cfg: sampler.ProbeConfig,
+  caller: AntigravityCaller,
+): PreparedAntigravity {
+  const { cwd, env, catalog, run = runAgy } = caller;
+  const plan = resolveAgy({ cwd, env, home: cfg.home });
+  if (plan === undefined)
+    return { installed: false, sample: () => sampler.unverified("agy CLI not installed") };
+  if (!plan.commands.every((command) => certainlyStarts(command))) deferNow("agy may not start");
   const group = typeof cfg.group === "string" ? cfg.group : "";
-  return parseAntigravityUsage(data, now, options.catalog, group);
+  return { installed: true, sample: (now) => readUsage(plan, now, catalog, group, run) };
 }

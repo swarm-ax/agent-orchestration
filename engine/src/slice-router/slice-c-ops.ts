@@ -1,6 +1,5 @@
 import { realpathSync } from "node:fs";
 
-import { probeCodex } from "../commands/assets/entry-probe-live.ts";
 import { runFollowups, runProbeCommand } from "../commands/assets/entry.ts";
 import { runStatusCommand, statusLockTimeoutMs } from "../commands/assets/status.ts";
 import { landCheckCmd } from "../commands/landing/entry-p9b.ts";
@@ -64,9 +63,5 @@ export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
     cwd,
     home,
     env: vars,
-    // Only local rollout logs. Missing built-in samplers defer before the transaction.
-    samplers: {
-      codex: (cfg, now, context) => probeCodex(cfg, now, context, { ...vars, HOME: home }),
-    },
   });
 };

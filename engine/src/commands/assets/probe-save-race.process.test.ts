@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { runLiveProbeCommand, type LiveProbeOptions } from "./entry-probe-live.ts";
-import { probeAntigravity } from "./probe-sampler-antigravity.ts";
+import { prepareAntigravity } from "./probe-sampler-antigravity.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
 
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -169,7 +169,8 @@ function native(f: Fixture, hooks?: LiveProbeOptions["hooks"]) {
   return runLiveProbeCommand(f.args, {
     env: f.env,
     samplers: {
-      antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env: f.env }),
+      antigravity: (cfg, now) =>
+        prepareAntigravity(cfg, { cwd: f.cwd, env: f.env, catalog: undefined }).sample(now),
       claude: (cfg, now, ctx) =>
         probeClaude(cfg, now, ctx, {
           env: f.env,
