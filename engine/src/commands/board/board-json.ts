@@ -4,7 +4,7 @@ import { preference } from "../../core/assets.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import type { Parsed } from "./args.ts";
+import { blake2b8Hex } from "./blake2b8.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
 import type { Asked } from "./board-answers.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
@@ -12,6 +12,100 @@ import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
 
 const LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DEFAULT_BUDGET = 16_384;
+const OMIT_HINT = "rerun with --fields or a larger --limit for omitted data";
+
+type Envelope = {
+  schema: 1;
+  ok: true;
+  decision: { kind: string; code: number; summary: string; next: string | null };
+  warnings: string[];
+  data: Record<string, unknown>;
+  truncated: boolean;
+  next_cursor: string | null;
+};
+
+type PlanEntry = { slug: string; json: string };
+
+const byteLength = (text: string): number => Buffer.byteLength(text, "utf8");
+
+function makeEnvelope(
+  data: Record<string, unknown>,
+  decision: string,
+  warnings: string[],
+  truncated = false,
+  nextCursor: string | null = null,
+): Envelope {
+  const kind = decision.startsWith("action: ") ? "action" : "ok";
+  const summary = decision.slice(kind.length + 2);
+  return {
+    schema: 1,
+    ok: true,
+    decision: { kind, code: 0, summary, next: kind === "action" ? summary : null },
+    warnings,
+    data,
+    truncated,
+    next_cursor: nextCursor,
+  };
+}
+
+function omitData(data: Record<string, unknown>, decision: string, budget: number): Envelope {
+  const withWarning = makeEnvelope(data, decision, [OMIT_HINT], true);
+  if (byteLength(JSON.stringify(withWarning) + "\n") <= budget) return withWarning;
+  return makeEnvelope(data, `action: ${OMIT_HINT}`, [], true);
+}
+
+/** `orch_json.board_output` for offset 0 and the default byte budget. */
+function page(
+  data: Data,
+  decision: string,
+  warnings: string[],
+  plans: readonly PlanEntry[],
+  close: string[],
+) {
+  const signature = blake2b8Hex(JSON.stringify(plans.map((plan) => plan.slug)) + "\n");
+  const fullData: Record<string, unknown> = {
+    ...data,
+    ...(close.length === 0 ? {} : { close_due: close }),
+    plans: [],
+  };
+  let env = makeEnvelope(fullData, decision, warnings);
+  const metadataBudget = plans.length > 0 ? Math.floor(DEFAULT_BUDGET / 2) : DEFAULT_BUDGET;
+  if (byteLength(JSON.stringify(env) + "\n") > metadataBudget) {
+    env = omitData({ plans: [] }, decision, metadataBudget);
+  }
+  if (plans.length === 0) return handled(0, [JSON.stringify(env)]);
+  let truncated = env.truncated;
+  env.truncated = true;
+  env.next_cursor = `p${plans.length}-${signature}`;
+  const head = JSON.stringify(env);
+  const marker = '"plans":[]';
+  const splitAt = head.lastIndexOf(marker);
+  const prefix = head.slice(0, splitAt + '"plans":['.length);
+  const suffix = head.slice(splitAt + marker.length - 1);
+  let size = byteLength(head) + 1;
+  const rows: string[] = [];
+  for (const plan of plans) {
+    let row = plan.json;
+    let rowSize = byteLength(row) + (rows.length > 0 ? 1 : 0);
+    if (size + rowSize > DEFAULT_BUDGET) {
+      if (rows.length > 0) break;
+      row = JSON.stringify({ plan: plan.slug, omitted: true });
+      rowSize = byteLength(row);
+      truncated = true;
+    }
+    if (size + rowSize > DEFAULT_BUDGET) {
+      return handled(1, ["error: use a larger board --limit to fit the plan identifier"]);
+    }
+    rows.push(row);
+    size += rowSize;
+  }
+  const hasMore = rows.length < plans.length;
+  const nextCursor = hasMore ? `"p${rows.length}-${signature}"` : "null";
+  const tail = suffix
+    .replace('"truncated":true', `"truncated":${String(truncated || hasMore)}`)
+    .replace(`"next_cursor":"p${plans.length}-${signature}"`, `"next_cursor":${nextCursor}`);
+  return handled(0, [prefix + rows.join(",") + tail]);
+}
 
 type Row = BoardStatus["rows"][number];
 type Data = {
@@ -107,38 +201,9 @@ function planJson(view: BoardStatus, asked: ReadonlyMap<Row, Asked>): string {
   return head.slice(0, -1) + ',"age_hours":' + age + "," + tail.slice(1);
 }
 
-/** The default page from orch_json.board_output. A page requiring a cursor defers in full. */
-function page(data: Data, decision: string, warnings: string[], plans: string[], close: string[]) {
-  const kind = decision.startsWith("action: ") ? "action" : "ok";
-  const summary = decision.slice(kind.length + 2);
-  const head = JSON.stringify({
-    schema: 1,
-    ok: true,
-    decision: { kind, code: 0, summary, next: kind === "action" ? summary : null },
-    warnings,
-    data: { ...data, ...(close.length === 0 ? {} : { close_due: close }) },
-  });
-  const start = head.slice(0, -2) + ',"plans":[';
-  const end = ']},"truncated":false,"next_cursor":null}';
-  // Python reserves the cursor before deciding which plans fit, even on the last page.
-  const budgetEnd =
-    plans.length === 0
-      ? end
-      : `]},"truncated":true,"next_cursor":"p${plans.length}-0000000000000000"}`;
-  const metadata = start + end;
-  const result = start + plans.join(",") + end;
-  if (
-    Buffer.byteLength(metadata) + 1 > (plans.length === 0 ? DEFAULT_BUDGET : DEFAULT_BUDGET / 2) ||
-    Buffer.byteLength(result) + Buffer.byteLength(budgetEnd) - Buffer.byteLength(end) + 1 >
-      DEFAULT_BUDGET
-  )
-    deferNow("board JSON pagination needs Python");
-  return handled(0, [result]);
-}
-
 export function boardPage(
   env: BoardEnv,
-  parsed: Parsed,
+  parsed: { flags: ReadonlyMap<string, string | true> },
   pdir: string,
   language: string,
   projection: BoardProjection,
@@ -172,14 +237,14 @@ export function boardPage(
       // Python reads them for the repositories of the listed plans, so none without a plan.
       ...(views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))),
     ],
-    plans.map((view) => planJson(view, asked)),
+    plans.map((view) => ({ slug: view.plan.slug, json: planJson(view, asked) })),
     close,
   );
 }
 
 export function emptyPage(
   env: BoardEnv,
-  parsed: Parsed,
+  parsed: { flags: ReadonlyMap<string, string | true> },
   pdir: string,
   language: string,
   advisory: string | undefined,
