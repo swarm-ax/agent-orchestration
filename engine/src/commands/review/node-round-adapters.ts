@@ -59,4 +59,5 @@ export { reviewCheckoutRef } from "./round-ref.ts";
 export { reviewRow } from "./row-types.ts";
 export { lookup, validBinding } from "./selection-receipt.ts";
 export { pyEquals } from "./values.ts";
-export { declaredNames, disjointFrom, isolatedProject } from "./foreign-rows.ts";
+export { declaredNames, disjointFrom, isolatedProject, sharedCommit } from "./foreign-rows.ts";
+export { readReviewLines, type PrepareReview } from "./record-snapshot.ts";

@@ -47,11 +47,26 @@ const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";
 
-export function deferCapFlags(a: rev.Row): void {
+export function deferCapFlags(a: rev.Row, admitted = false): void {
   h.deferKey(a);
   if (h.isStr(a.available)) h.checkInlineAvailable(a.available);
   if (a.land === true && validateLandArgs(a) !== undefined) return;
-  for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
+  for (const k of DEFER_CAP) {
+    if (
+      k === "dirty" &&
+      admitted &&
+      !h.isSet(a.selection) &&
+      // Python resolves prior-round advisories and the implementer rung for escalation.
+      (a.self_review === true || a.result === "clean") &&
+      !h.isSet(a.merge_from) &&
+      resList(a).length === 0 &&
+      a.cap !== true &&
+      a.close_and_redesign !== true &&
+      a.land !== true
+    )
+      continue;
+    if (h.isSet(a[k])) h.defer(`${k} is not ported`);
+  }
   if (a.land === true && a.merge_from !== undefined && a.merge_from !== null)
     h.defer("--merge-from with --land is not ported");
 }
@@ -259,7 +274,7 @@ export function capFlow(
 
 /** Real `RoundPorts<Gate>` with P5 `--cap`, `--resolves` / `#1117`, and linked-issue support. */
 export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
-  const base = nodeRoundPorts(a, o, deferCapFlags);
+  const base = nodeRoundPorts(a, o, (args) => deferCapFlags(args, o.admission !== undefined));
   return {
     ...base,
     cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),

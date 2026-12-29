@@ -46,6 +46,15 @@ export function nodeRoundPorts(
   const ap = () => explicitAssets ?? ad.assetsPath(env, env.HOME ?? "");
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
+  const gatePorts = (path: string) =>
+    io.nodeGatePorts(
+      path,
+      last,
+      env,
+      cwd,
+      print,
+      a.dirty === true ? admission?.differences : undefined,
+    );
   let last: h.RoundAssets = { map: new Map(), text: "" };
   let lastGateReason: string | undefined;
   const recordGateSafe = (
@@ -103,8 +112,8 @@ export function nodeRoundPorts(
       selected
         ? boundRepo
         : h.wrapDefer(() => ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
-    admissionHold: (repo, path) => {
-      if (admission) return admission.admissionHold(repo, print);
+    admissionHold: (repo, path, held) => {
+      if (admission) return admission.admissionHold(repo, print, held);
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
       const clean = ad.cleanRef(raw.trim());
@@ -160,7 +169,7 @@ export function nodeRoundPorts(
     }),
     hold: (gate, reason) => {
       lastGateReason = reason;
-      recordGateSafe(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason });
+      recordGateSafe(gatePorts(ledger()), gate, { reason });
     },
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
@@ -190,7 +199,7 @@ export function nodeRoundPorts(
     },
     reportStore: ad.evidenceStore({ path: env.PATH }),
     finish: (input, gate, retries, out) => {
-      const gates = io.nodeGatePorts(input.path, last, env, cwd, print);
+      const gates = gatePorts(input.path);
       const g = (inputs: unknown, manual?: string) => ({
         ...gate,
         inputs: () => io.forge.toPy(inputs as never),

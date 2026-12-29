@@ -74,7 +74,7 @@ export function runReviewRoundCommand(
       });
       if ("status" in offered) return offered;
       const { env } = offered;
-      deferCapFlags(parsed.namespace);
+      deferCapFlags(parsed.namespace, true);
       let admission;
       try {
         admission = admitRound(parsed.namespace, ctx.cwd, env, typedDir);

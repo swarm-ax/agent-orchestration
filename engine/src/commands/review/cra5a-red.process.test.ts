@@ -182,7 +182,7 @@ void test("ID5: early defer cases run zero git spawns", () => {
         "",
         badLedger,
       ],
-      ["dirty-no-dir", ["--ref", "feat-x", "--self", "--run-id", "r1", "--dirty"], "", ""],
+      ["dirty-cap-no-dir", ["--ref", "feat-x", "--cap", "--dirty"], "", ""],
     ];
   for (const [label, args, aBuf, lBuf] of cases) {
     const { env, assets, tsLedger, gitCalls } = makeBox(aBuf, lBuf);

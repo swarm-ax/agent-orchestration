@@ -4,6 +4,7 @@ import { isPrintableText } from "../landing/forge/forge-text.ts";
 import { sortedCompactDigest } from "../landing/forge/markers.ts";
 import { repository } from "../ledger/forge-ref.ts";
 import { complete, derive, type Decoded, type SourceRow } from "../shared/identity-sources.ts";
+import { foreignEvidence, recordedCommits, type Evidence } from "./foreign-rows.ts";
 import { localPr, ownLabel } from "./identity-witnesses.ts";
 import * as ad from "./round-adapters.ts";
 import { rawClaim } from "./round-claim.ts";
@@ -11,13 +12,11 @@ import { rawClaim } from "./round-claim.ts";
 const R = ad.pythonRegex;
 const ITEM = R(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const NUM = R(String.raw`^[1-9][0-9]*\Z`);
-const SHA = R(String.raw`^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z`);
 const CLEAN = R(String.raw`[^A-Za-z0-9._#:-]+`, "g");
 const DASH = R(String.raw`^-+|-+\Z`, "g");
 const LPATH = R(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[/\\])`);
 const PR_RT = ["pull", "pulls", "pull-requests", "merge_requests"];
 const PARENTS = ["parent_digest", "parent_row_id", "amendment_of", "amends"];
-const COMMITS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
 const ne = (v: unknown): v is string => typeof v === "string" && v !== "";
 const str = (r: Py, k: string) => (typeof r.get(k) === "string" ? (r.get(k) as string) : undefined);
 const valid = (v: unknown): v is string => ne(v) && ad.strip(v) !== "" && isPrintableText(v);
@@ -32,12 +31,11 @@ type Row = Py | Readonly<Record<string, unknown>>;
 type Names = ReadonlySet<string>;
 type Mark = Readonly<Record<"reader" | "current" | "shadow", string>>;
 type Req = Record<"raw" | "trimmed" | "label" | "repo", string> & Record<"cap" | "self", boolean>;
-type Deps = {
+type Deps = Evidence & {
   aliases: ad.Aliases;
   reqId: (r: string) => ad.PyObject | undefined;
   fetched: () => Names;
   isDisjoint: (o: string | undefined, r: string) => boolean;
-  defer: (r: string) => never;
 };
 export type RoundScope = {
   /** The request as `derive` reads it, for the local-plan overlap. */
@@ -46,6 +44,8 @@ export type RoundScope = {
   isSame: (r: Row) => boolean;
   differences: readonly Mark[];
   resetShadow: () => void;
+  conflict: boolean;
+  recheck: () => boolean;
   hasMixed: boolean;
 };
 const toPy = (v: unknown): ad.PyJson => {
@@ -294,7 +294,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const ns = ad.isDict(ri) ? str(ri, "namespace") : undefined;
     const cCo = normEp(ad.isDict(pr) ? str(pr, "fetch") : undefined);
     const okC = (cCo !== undefined && d.fetched().has(cCo)) || (rEp !== undefined && rEp === cEp);
-    if (okC || COMMITS.some((f) => SHA.test(str(e.row, f) ?? ""))) return true;
+    if (okC || recordedCommits(e.row).length > 0) return true;
     return !d.isDisjoint(e.proj ?? cc, q.repo) || (ns !== undefined && !d.isDisjoint(ns, q.repo));
   };
   const checkTransfer = (cAuth?: string, cEp?: string) => {
@@ -308,12 +308,13 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     if (!d.fetched().has(rEp) || !d.fetched().has(cEp)) d.defer("repo_transfers needs Python");
     return true;
   };
+  const foreign = foreignEvidence(q, d, claim !== undefined);
   const evalOne = (e: Entry) => {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
     const [cAuth, cPath] = epOf(e.source);
     const [cEp, same] = [epKey(cAuth, cPath), cc === q.repo];
     if (cc !== undefined && !same) {
-      if (isTied(e, cEp, cc)) d.defer("cross-project ref requires Python admission");
+      if (isTied(e, cEp, cc)) foreign.add(e.row, e.digest);
       return "distinct" as const;
     }
     // The pre-check passed over this entry, so nothing short of the proof may answer for it.
@@ -332,7 +333,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     byDig.set(e.digest, res);
     if (res === "same") sameRefs.add(e.rv ?? "");
   }
-  return { byDig, sameRefs, reqDec, reqSrc, hasMixed };
+  return { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign };
 }
 const isSkip = (r: ad.PyObject) =>
   (!ad.pyTruthy(r.get("ref")) && !r.has("ref_identity")) ||
@@ -352,7 +353,7 @@ function advisoryLabel(raw: string, claim?: Claim): string {
 }
 export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
   const claim = q.trimmed === "" ? undefined : rawClaim(q.trimmed);
-  const { byDig, sameRefs, reqDec, reqSrc, hasMixed } = evalScope(q, d, scan, claim);
+  const { byDig, sameRefs, reqDec, reqSrc, hasMixed, foreign } = evalScope(q, d, scan, claim);
   let reported = false;
   const differences: Mark[] = [];
   const sameRow = (r: Py) =>
@@ -362,7 +363,9 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     const r = asPyRow(raw);
     if (isSkip(r)) return false;
     const allowed = sameRow(r);
-    if (reader === "rounds" || reader === "finding_total") return allowed;
+    if (["rounds", "finding_total"].includes(reader)) return allowed;
+    // #618: reconcile missing checkout advisories on newly admitted foreign rows.
+    if (reader === "checkout" && foreign.has(() => rowDigest(r))) return allowed;
     const prior = decodeRow(r);
     const ans = compareRefs(prior, reqDec, mergeAliases(d.aliases, prior, reqDec, ns));
     const [old, item] = [ok ? "same" : "distinct", claim?.[2]];
@@ -380,5 +383,14 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     return allowed;
   };
   const resetShadow = () => ((reported = false), (differences.length = 0));
-  return { request: reqSrc, shadowMatch, isSame, differences, resetShadow, hasMixed };
+  return {
+    request: reqSrc,
+    shadowMatch,
+    isSame,
+    differences,
+    resetShadow,
+    hasMixed,
+    conflict: foreign.conflict(),
+    recheck: () => foreign.conflict(),
+  };
 }

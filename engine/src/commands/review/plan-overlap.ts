@@ -212,7 +212,8 @@ type HoldAt = {
 export type PlanHold = { readonly data: readonly string[]; readonly action: string };
 
 /** `format_refsw_hold_action`, or `format_label_conflict_hold` when no single plan can be named. */
-export function planHold({ plan, base, head }: Overlap, a: Args, at: HoldAt): PlanHold {
+export function planHold(found: Overlap | { plan: undefined }, a: Args, at: HoldAt): PlanHold {
+  const { plan } = found;
   const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
   const ref = ad.shellQuote(text(a.ref) ?? "");
   const ledger = text(a.ledger) ?? join(dirname(resolve(at.cwd, at.assets)), "ledger.jsonl");
@@ -223,6 +224,7 @@ export function planHold({ plan, base, head }: Overlap, a: Args, at: HoldAt): Pl
   const cap = (dir: string, target: string) =>
     `run orch.py review-round --cap --repo-dir ${ad.shellQuote(dir)} --repo-name "$CANONICAL_PROJECT" --ref ${target}`;
   if (plan !== undefined) {
+    const { base, head } = found;
     const label = ad.shellQuote(plan.localId);
     const command = `${cap(expandUser(typed, at.env.HOME), label)} --base ${base} --head ${head} ${files}`;
     return { data: [], action: `hold review; local plan ${label} overlaps ${ref}; ${command}` };

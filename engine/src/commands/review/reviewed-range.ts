@@ -148,6 +148,17 @@ function dirtyState(git: Git, a: Row, head: string): boolean {
   throw new PyValueError(GIT_DIR_CHECK);
 }
 
+function checkTree(git: Git, a: Row): void {
+  const kind = git(["cat-file", "-t", lower(a.head)]);
+  if (kind.code === 0 && kind.text === "tree\n") {
+    if (a.dirty === true)
+      throw new PyValueError(
+        "use a tree SHA only for a full clean review; otherwise commit and rerun review-round with --head COMMIT_SHA",
+      );
+    throw new Defer("a tree SHA is a candidate");
+  }
+}
+
 function missing(git: Git, flag: string, value: unknown): never {
   if (promisor(git)) throw new Defer("Python's git fetches the commit from the promisor remote");
   throw new PyValueError(
@@ -175,8 +186,7 @@ export function reviewedRange(
   const base = reviewCommit(git, a.base);
   const head = reviewCommit(git, a.head);
   if (base !== undefined && head === undefined) {
-    const kind = git(["cat-file", "-t", lower(a.head)]);
-    if (kind.code === 0 && kind.text === "tree\n") throw new Defer("a tree SHA is a candidate");
+    checkTree(git, a);
   }
   if (base === undefined) return missing(git, "base", a.base);
   if (head === undefined) return missing(git, "head", a.head);

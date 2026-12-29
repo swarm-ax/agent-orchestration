@@ -97,7 +97,9 @@ for (const value of [
         repo: field === "namespace" ? "widget" : value,
         ref_identity: field === "forge" ? proof : local(value),
       };
+      // Exact local identity in the foreign namespace proves a distinct case-sensitive alias.
       const defer =
+        !(field === "local" && value === "WIDGET") &&
         value !== "widget" &&
         value !== "canon" &&
         (field !== "namespace" || typeof value !== "string" || value === "");
@@ -116,6 +118,12 @@ for (const value of [
     });
   }
 }
+
+void test("a case variant cannot claim the checkout namespace", (t) => {
+  const { compare } = setup(t);
+  const row = { ...prior, ref: "feat-x", repo: "WIDGET", ref_identity: local("widget") };
+  for (const mode of [self, ["--cap"]]) compare([row], "feat-x", mode, true, true);
+});
 
 for (const length of [63, 64, 65, 128]) {
   void test("legacy plan length " + length, (t) => {
