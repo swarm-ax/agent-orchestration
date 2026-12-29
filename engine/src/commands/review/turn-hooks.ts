@@ -10,6 +10,7 @@ import {
   type ReviewOptions,
 } from "./merge-evidence.ts";
 import { truthy, type Row } from "./projection.ts";
+import { validateRangeEvidence, type RangeEvidenceContext } from "./range-evidence.ts";
 import type { TailHooks } from "./record-review.ts";
 import type { ReaderShadowMatch } from "./ref-rows.ts";
 import { Defer } from "./report-text.ts";
@@ -28,6 +29,7 @@ export type EvidenceInput = {
   explicit: readonly string[];
   options: ReviewOptions;
   retry: Retry;
+  context?: RangeEvidenceContext;
   merge?: MergeEvidenceContext | undefined;
 };
 const defer = (msg: string): never => {
@@ -74,6 +76,7 @@ export function validateReviewEvidence(i: EvidenceInput): string | undefined {
   const { effective: e, n, rows, explicit, options, retry } = i;
   if (e.scope === "merge-resolution" && i.merge !== undefined)
     return validateMergeEvidence(e, n, rows, explicit, options, retry, i.merge);
+  if (i.context !== undefined) return validateRangeEvidence(i.context, i);
   if (["scope", "old_base", "old_head"].some((k) => Object.hasOwn(e, k)))
     defer("range-diff evidence verification is not ported");
   if (!explicit.length) return undefined;

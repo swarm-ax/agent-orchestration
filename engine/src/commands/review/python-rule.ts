@@ -51,7 +51,7 @@ function checkedPrototype(value: unknown, depth: number): unknown {
 // int sets `inexact`. A ROW list holds rows, whose FIELDS are EXACT. A mode walks a value once; a
 // proxy is never read, and a getter reads as its slot's undefined value.
 let inexact = false;
-function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth: number): void {
+function walk(value: unknown, seen: Map<object, number>, mode: number, depth: number): void {
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new Defer("not JSON");
     if (mode !== LOOSE && (!Number.isSafeInteger(value) || Object.is(value, -0))) inexact = true;
@@ -90,7 +90,8 @@ function wrapPython(
     while (args.length > 0 && args[args.length - 1] === undefined) args.pop();
     const given = args.slice(0, json).map((arg) => arg ?? null);
     inexact = false;
-    walk(given, new WeakMap(), ROW, -1);
+    // Per-call traversal only. Native row objects cannot always serve as weak keys.
+    walk(given, new Map(), ROW, -1);
     const found = inexact as boolean; // walk sets it
     const run = found ? args.map((arg, at) => (at < json ? arg : unhooked(arg))) : args;
     try {
