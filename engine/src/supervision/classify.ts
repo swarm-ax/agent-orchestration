@@ -94,7 +94,7 @@ function linkedExternalWaits(
     }
   }
   const observations: Observation[] = [];
-  for (const [tid, rows] of [...linked]) {
+  for (const [tid, rows] of Array.from(linked)) {
     const first = rows[0];
     if (seen.has(tid) || first === undefined) continue;
     const threshold =
