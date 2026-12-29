@@ -85,7 +85,7 @@ for (const { code, over, args = [], comments, human, json } of cases) {
         asJson ? JSON.parse(waiter.lines[0] ?? "") : waiter.lines[0],
         asJson ? json : human,
       );
-      const expectedSleeps = code === 4 ? [3000] : code === 8 ? [1000] : [];
+      const expectedSleeps = code === 4 ? [3000] : code === 8 ? [750] : [];
       assert.deepEqual(waiter.sleeps, expectedSleeps);
     });
   }
@@ -123,7 +123,7 @@ void test("wait rechecks comments once after the label is removed, within the ti
         : pull(5, unqueued),
   );
   assert.equal(await waiter.run("5", "--timeout", "2"), 1);
-  assert.deepEqual(waiter.sleeps, [2000]);
+  assert.deepEqual(waiter.sleeps, [1500]);
   assert.deepEqual(
     waiter.reads.map(([path]) => path),
     ["/pulls/5", events(), COMMENTS, "/pulls/5", events(), COMMENTS],
@@ -261,15 +261,16 @@ void test("same-head re-enqueue discards old comments and waits for a new ejecti
 });
 
 void test("withdrawal requires a complete grace period and ignores ejections without a queue event", async () => {
-  for (const [time, code] of [
-    ["1", 8],
-    ["3", 4],
+  for (const [time, code, sleep] of [
+    ["1", 8, 750],
+    ["3", 8, 2250],
+    ["4", 4, 3000],
   ] as const) {
     const waiter = setup((path) =>
       path === events() ? [] : path === COMMENTS ? [failure()] : pull(5, unqueued),
     );
     assert.equal(await waiter.run("5", "--timeout", time), code);
-    assert.deepEqual(waiter.sleeps, [Number(time) * 1000]);
+    assert.deepEqual(waiter.sleeps, [sleep]);
   }
 });
 

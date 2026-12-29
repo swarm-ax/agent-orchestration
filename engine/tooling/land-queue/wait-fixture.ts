@@ -70,6 +70,7 @@ export function setup(
   const sleeps: number[] = [];
   const reads: [string, string | null][] = [];
   let now = 0;
+  let deadline = Infinity;
   const sleep = (ms: number) => {
     sleeps.push(ms);
     now += ms;
@@ -81,6 +82,8 @@ export function setup(
     sleep,
     now: () => now,
     transport: (url, init) => {
+      init.signal?.throwIfAborted();
+      assert.ok(now < deadline, "transport invoked with an expired wait deadline");
       assert.equal(init.method, "GET");
       const { pathname, search } = new URL(url);
       const path = pathname.replace(/^\/repos\/o\/r/u, "") + search;
@@ -95,7 +98,13 @@ export function setup(
   const run = (...args: string[]) =>
     runCli(["wait", ...args], {
       repo: "o/r",
-      github,
+      github: {
+        ...github,
+        pullStatusRest: (pr, window) => {
+          deadline = window?.deadline ?? Infinity;
+          return github.pullStatusRest(pr, window);
+        },
+      },
       out: (line) => void lines.push(line),
       sleep,
       now: () => now,

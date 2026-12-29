@@ -36,6 +36,7 @@ type Result = {
   prs?: number[];
 };
 type Status = Awaited<ReturnType<GitHub["pullStatusRest"]>>;
+type WaitWindow = RestWindow & { reserveMs: number };
 
 const integer = (value: string) => (/^[1-9]\d*$/u.test(value) ? Number(value) : NaN);
 
@@ -117,15 +118,17 @@ async function departure(
   { github, sleep = setTimeout, now = Date.now, graceMs = 3000 }: WaitDeps,
   pull: Status,
   expectedHead: string | undefined,
-  window: RestWindow,
+  window: WaitWindow,
 ): Promise<Result | undefined> {
   const result = pullResult(pull, expectedHead);
   if (result?.outcome !== "withdrawn") return result;
   const comment = await ejection(github, result, window);
   if (comment !== undefined) return comment;
 
-  const delay = Math.min(graceMs, window.deadline - now());
-  if (delay < 0 || (delay === 0 && graceMs > 0)) throw new WaitDeadlineError();
+  const available = window.deadline - now() - window.reserveMs;
+  if (available <= 0) throw new WaitDeadlineError();
+  const complete = available >= graceMs;
+  const delay = Math.min(graceMs, available);
   if (delay > 0) await sleep(delay);
   const refreshed = await github.pullStatusRest(pull.number, window);
   const next = pullResult(refreshed, expectedHead);
@@ -134,7 +137,7 @@ async function departure(
 
   const confirmed = await ejection(github, next, window);
   if (confirmed !== undefined) return confirmed;
-  if (delay < graceMs) throw new WaitDeadlineError();
+  if (!complete) throw new WaitDeadlineError();
   return next;
 }
 
@@ -142,7 +145,7 @@ async function poll(
   deps: WaitDeps,
   prs: number[],
   head: string | undefined,
-  window: RestWindow,
+  window: WaitWindow,
 ): Promise<Result | undefined> {
   const pulls = await Promise.all(prs.map((pr) => deps.github.pullStatusRest(pr, window)));
   for (const pull of pulls) {
@@ -159,21 +162,26 @@ export async function waitForQueue(
 ): Promise<number> {
   const { prs, head, json, interval, timeout } = parseWait(args, usage);
   const { out, sleep = setTimeout, now = Date.now } = deps;
-  const deadline = now() + timeout * 1000;
+  const timeoutMs = timeout * 1000;
+  const deadline = now() + timeoutMs;
+  const reserveMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(2_000, Math.max(1, Math.floor(timeoutMs / 4)))
+      : 0;
   const finish = (result: Result) => {
     out(json === true ? JSON.stringify(result) : describe(result));
     return EXIT_CODES[result.outcome];
   };
   const delays = [Math.min(15, interval), Math.min(22, interval), interval];
   const controller = new AbortController();
-  const window = { deadline, signal: controller.signal };
+  const window = { deadline, reserveMs, signal: controller.signal };
   try {
     for (let tick = 0; ; tick++) {
       const result = await poll(deps, prs, head, window);
       if (result !== undefined) return finish(result);
-      const delay = Math.min((delays[tick] ?? interval) * 1000, deadline - now());
-      if (delay <= 0) break;
-      await sleep(delay);
+      const available = deadline - now() - reserveMs;
+      if (available <= 0) break;
+      await sleep(Math.min((delays[tick] ?? interval) * 1000, available));
     }
   } catch (error) {
     if (!(error instanceof WaitDeadlineError)) throw error;

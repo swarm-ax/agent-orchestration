@@ -72,6 +72,11 @@ function retryHint(response: Response, detail: string, now: number): number | un
   if (spent) return Number(headers.get("x-ratelimit-reset")) * 1000 - now || 0;
   return /secondary rate/iu.test(detail) ? 60_000 : 0;
 }
+function requestTimeoutMs(timeLeft: number, retryLeft: number): number {
+  if (timeLeft <= 0) throw new WaitDeadlineError();
+  return Math.max(0, Math.min(30_000, timeLeft, retryLeft));
+}
+
 function build(options: Options) {
   const { repo, token, transport = fetch, retryBudgetMs = 240_000, baseDelayMs = 1000 } = options;
   const { now = Date.now } = options;
@@ -98,8 +103,9 @@ function build(options: Options) {
     let attemptDeadline = deadline;
     for (let delay = baseDelayMs; ; delay = Math.min(2 * delay, 30_000)) {
       window?.signal.throwIfAborted();
-      const timeLeft = readDeadline - now();
-      const left = Math.max(0, Math.min(30_000, timeLeft, attemptDeadline - now()));
+      const current = now();
+      const timeLeft = readDeadline - current;
+      const left = requestTimeoutMs(timeLeft, attemptDeadline - current);
       const timeout = AbortSignal.timeout(left);
       const signal = window === undefined ? timeout : AbortSignal.any([timeout, window.signal]);
       const init = { method: verb, headers, body: body ? JSON.stringify(body) : null, signal };
