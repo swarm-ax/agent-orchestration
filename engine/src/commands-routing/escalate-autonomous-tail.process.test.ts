@@ -316,6 +316,11 @@ const modelSteps = new Set([
   "unrated-effort",
   "capacity-only",
   "grant",
+  "suffix",
+  "case-approved",
+  "role-input",
+  "missing-findings",
+  "cap",
 ]);
 
 const outOfScope: Record<string, string> = {
@@ -327,16 +332,11 @@ const outOfScope: Record<string, string> = {
 };
 
 const reasons: Record<string, string> = {
-  "orchestrator-ladder": "escalation role inputs need Python",
+  "orchestrator-ladder": "the next model or unrated rung needs Python",
   "orchestrator-cross": "the next model or unrated rung needs Python",
   "orchestrator-cap": "the next model or unrated rung needs Python",
   "unrated-orchestrator": "escalation model route needs Python",
   case: "escalation model route needs Python",
-  "case-approved": "escalation model route needs Python",
-  suffix: "approved escalation route needs Python",
-  "role-input": "escalation role inputs need Python",
-  "missing-findings": "escalation role inputs need Python",
-  cap: "the escalation cap records a friction signal",
   "offer-route": "escalation model route needs Python",
 };
 
