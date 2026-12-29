@@ -1,3 +1,4 @@
+import { refuseInput } from "../commands/shared/result.ts";
 import { strip } from "../core/yaml.ts";
 // `Dataset.fit`, `Fit` and `Counts` of orch_calibration.py: how often a rung's work passes review,
 // measured against its tier and shrunk towards it.
@@ -128,9 +129,7 @@ export function modelsById(catalog: Catalog): Map<ModelId, CatalogModel> {
   for (const model of catalogModels(catalog)) {
     const id = model.get("id");
     if (id === undefined || (id !== null && typeof id === "object"))
-      throw new Error(
-        "invalid model ID\naction: give every model in the catalog a text id and rerun",
-      );
+      return refuseInput("invalid model ID", "give every model in the catalog a text id and rerun");
     models.set(typeof id === "boolean" ? Number(id) : id, model);
   }
   return models;

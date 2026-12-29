@@ -827,7 +827,7 @@ const wireCases: WireCase[] = [
   ...["prior_weight", "half_life_days", "scale_per_pct"].map((key): WireCase => ({
     name: `overflowing calibration ${key}`,
     rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
-    refusal: `action: set selection.calibration_${key} to a finite positive number in assets.yaml and rerun\n`,
+    refusal: `error: selection.calibration_${key} exceeds the supported numeric range\naction: set selection.calibration_${key} to a finite positive number in assets.yaml and rerun\n`,
     setup: (_cwd, assets) =>
       writeFileSync(assets, `preferences:\n  selection:\n    calibration_${key}: ${huge}\n`),
   })),

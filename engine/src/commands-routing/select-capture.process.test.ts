@@ -277,3 +277,31 @@ void test("native select refreshes a fresh T3 ACP capture when its export change
     assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, [`codex:${model}`]);
   }
 });
+
+void test("a refused cooldown group publishes no captured snapshot", (t) => {
+  const box = sandbox(t, adapter);
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const row = {
+    event: "capacity",
+    ts: new Date(Date.now() - 60_000).toISOString(),
+    provider: "codex",
+    model: "gpt-6-2-sol",
+    until: later,
+  };
+  writeFileSync(join(box.options.cwd, "ledger.jsonl"), JSON.stringify(row) + "\n");
+  const yaml = "version: 1\nproviders: [{id: codex, status: ok, groups: broken}]\n";
+  writeFileSync(box.assetsFile, yaml);
+  const actual = runNative(args, box.options);
+  assert.deepEqual(
+    [actual.status, actual.stdout, actual.stderr],
+    [1, "error: groups must be a list\naction: make groups a list in assets.yaml and rerun\n", ""],
+  );
+  assert.equal(existsSync(box.cache), false);
+  const expected = spawnSync(
+    "python3",
+    ["-I", oracle.pathname, ...args, "--available", "codex:gpt-6-2-sol"],
+    { ...box.options, env: { ...box.options.env, _AO_HANDED_OFF: "1" } },
+  );
+  assert.equal(expected.status, 1, expected.stdout + expected.stderr);
+  assert.equal(expected.stdout, "");
+});

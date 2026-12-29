@@ -43,7 +43,9 @@ void test("outcome dates handle basic and extended ISO weeks across calendar yea
   assert.equal(stampOf("2026-W49"), Date.parse("2026-11-30") * 1000);
   for (const invalid of ["2021-W53-7", "2020-W53-0", "2020-W53-7T24:01", "9999-W52-7", [], 7])
     assert.equal(stampOf(invalid), undefined, String(invalid));
-  assert.throws(() => stampOf(20261201), pythonRegex("action: .*quote"));
+  assert.equal(stampOf(20261201), Date.parse("2026-12-01") * 1000);
+  assert.equal(stampOf(20261201, true), undefined);
+  assert.equal(stampOf({ "\u0000float": 20261201 }), undefined);
 });
 
 void test("calibration settings honor integer minima and use defaults for invalid numbers", () => {

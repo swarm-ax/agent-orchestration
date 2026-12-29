@@ -1,5 +1,5 @@
 import { attach, bands, compareOffers, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
-export { spareAdvisory, paceAdvice, bands };
+export { spareAdvisory, paceAdvice, bands, penalize };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
 

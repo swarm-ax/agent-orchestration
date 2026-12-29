@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
+import { guarded, handled } from "../commands/shared/result.ts";
 import { rowsOf } from "../host/ledger.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import {
   calibrationDataset,
   calibrationFit,
@@ -171,6 +171,17 @@ void test("catalog IDs keep scalar key types and refuse missing or unhashable ID
   assert.equal(found.get(1)?.get("name"), "same numeric key");
   assert.equal(found.get("1")?.get("name"), "textual");
   assert.equal(found.get(null)?.get("name"), "null");
-  for (const model of [{}, { id: [] }, { id: {} }])
-    assert.throws(() => modelsById(asYaml({ models: [model] })), pythonRegex("action: .*catalog"));
+  for (const model of [{}, { id: [] }, { id: {} }]) {
+    const result = guarded(() => {
+      modelsById(asYaml({ models: [model] }));
+      return handled(0, []);
+    });
+    assert.deepEqual(
+      result,
+      handled(1, [
+        "error: invalid model ID",
+        "action: give every model in the catalog a text id and rerun",
+      ]),
+    );
+  }
 });

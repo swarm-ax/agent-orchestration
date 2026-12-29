@@ -2,7 +2,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import { rankLadder, type Ladder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { untrackedQuotaHold } from "./quota-hold.ts";
-import { noteLines, REPORT_CONTRACT, type Selection } from "./rank.ts";
+import { NO_USABLE_MODEL, noteLines, REPORT_CONTRACT, type Selection } from "./rank.ts";
 import { rankReviewer, type RankCall } from "./reviewer-rank.ts";
 import { fastTiers, hasConditionalFastApproval } from "./select-fast-tier.ts";
 import {
@@ -72,13 +72,7 @@ export function selectRanked(
       ) {
         if (!host.journal.verify()) deferNow("the host changed meanwhile");
         finish(
-          handled(3, [
-            ...noteLines(notes),
-            ...ledgerLines(host),
-            action(
-              "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)",
-            ),
-          ]),
+          handled(3, [...noteLines(notes), ...ledgerLines(host, true), action(NO_USABLE_MODEL)]),
         );
       }
       const hold = untrackedQuotaHold(offers, asked, host, env);
@@ -100,7 +94,7 @@ export function selectRanked(
       return handled(0, [
         ...(given.explicit ? REPORT_CONTRACT : []),
         ...pick.notes,
-        ...ledgerLines(host),
+        ...ledgerLines(host, true),
         action(pick.action),
       ]);
     }
@@ -128,7 +122,7 @@ export function selectLadder(
       serviceTier,
       unreadableOffer,
     });
-    return handled(0, [...lines, ...ledgerLines(host), action(act)]);
+    return handled(0, [...lines, ...ledgerLines(host, true), action(act)]);
   });
 }
 

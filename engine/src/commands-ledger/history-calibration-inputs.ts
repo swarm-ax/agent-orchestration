@@ -80,7 +80,10 @@ function refuseOverflow(assets: YamlMap): void {
   ];
   for (const key of keys)
     if (preference(assets, key) === Infinity)
-      refuse(`set ${key} to a finite positive number in assets.yaml and rerun`);
+      refuse(
+        `set ${key} to a finite positive number in assets.yaml and rerun`,
+        `error: ${key} exceeds the supported numeric range`,
+      );
 }
 
 export function calibrationInputs(

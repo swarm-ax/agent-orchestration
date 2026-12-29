@@ -1,9 +1,9 @@
-import { stamped } from "../commands/ops/check-followups.ts";
 import { readQueue } from "../commands/plans/item-ready.ts";
 import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import { HARNESS_ID } from "../host/text.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
+import { projectFollowups } from "./select-followups.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
@@ -64,18 +64,6 @@ export function projectSelectionAssets(assets: YamlMap): YamlMap {
   return checked;
 }
 
-function requireQuietFollowups(host: SelectHost): void {
-  const entries = host.assets.get("followups");
-  for (const entry of Array.isArray(entries) ? entries : []) {
-    if (!(entry instanceof Map)) deferNow("invalid follow-up");
-    const value = entry.get("after");
-    const after = typeof value === "string" && stamped(value) ? Date.parse(value) : Number.NaN;
-    if (entry.get("kind") === "resume" && entry.get("on_recovery") !== true && after > host.now.ms)
-      continue;
-    deferNow("a follow-up may be due");
-  }
-}
-
 function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string): () => void {
   const queue = readQueue(plan, [], { ...env, home: env.env.HOME ?? "" }, []);
   if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1)
@@ -115,13 +103,16 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   };
 }
 
+export { requireQuietFollowups } from "./select-followups.ts";
+
 export function implementerHost(
   env: RoutingEnv,
   plan: string,
   ref: string,
 ): SelectHost & { passed: () => void } {
-  const host = loadSelectHost(env, "", undefined, { project: projectSelectionAssets });
-  requireQuietFollowups(host);
+  const host = loadSelectHost(env, "", undefined, {
+    project: (assets) => projectFollowups(projectSelectionAssets(assets)),
+  });
   if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");
   const grants = preference(host.assets, "approved_emergency");
   if (Array.isArray(grants) && grants.length > 0) deferNow("implementer emergency grants");

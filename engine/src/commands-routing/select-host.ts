@@ -2,9 +2,8 @@
 // reads, the ledger rows Python parses, and the clock. Read only.
 import { dirname, join, resolve as absolute } from "node:path";
 
-import { stamped } from "../commands/ops/check-followups.ts";
 import { checkedAssets } from "../commands/ops/check.ts";
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import {
@@ -16,6 +15,7 @@ import {
   requireRankScalars,
 } from "./assets-shape.ts";
 export { unreadableOffer } from "./assets-shape.ts";
+import { datedFollowups, projectFollowups } from "./select-followups.ts";
 import {
   checkSelectPolicies,
   selectJournal,
@@ -47,16 +47,6 @@ export type SelectHost = {
   pendingDefer?: string | undefined;
 };
 
-/** Python writes a date onto a follow-up that has none. */
-function dated(followups: YamlValue | undefined): boolean {
-  if (!Array.isArray(followups)) return true;
-  return followups.every(
-    (entry) =>
-      entry instanceof Map &&
-      ["recorded_at", "after", "seen_at"].some((key) => stamped(entry.get(key) ?? null)),
-  );
-}
-
 /** A stop the call can decide before the ledger is read, which costs most of the load. */
 export type Early = (
   host: Pick<SelectHost, "assets" | "plansDir" | "journal">,
@@ -78,7 +68,7 @@ function untrackedAssets(
       path,
       0,
       false,
-      (assets) => requireRankScalars(assets, harness, env, selectParity),
+      (assets) => projectFollowups(requireRankScalars(assets, harness, env, selectParity)),
       inputs.read,
     );
     return { ...host, assets: rankAliases(host.assets, harness) };
@@ -95,7 +85,7 @@ function untrackedAssets(
     const source = inputs.read(path, 1 << 20);
     if (source === undefined) throw error;
     const assets = assetsDocument(source);
-    requireClosedAssets(assets);
+    requireClosedAssets(projectFollowups(assets));
     const catalog = models.loadCatalog(skillFile("catalog.yaml"), path, (file) =>
       inputs.read(file, 1 << 20),
     );
@@ -118,7 +108,7 @@ function loadCheckedAssets(
       path,
       0,
       false,
-      (assets) => projectScopedAliases(assets, harness),
+      (assets) => projectFollowups(projectScopedAliases(assets, harness)),
       inputs.read,
     );
     return { ...checked, assets: rankAliases(checked.assets, harness) };
@@ -152,7 +142,7 @@ function read(
   const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
   const watchDefer =
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
-  if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
+  if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
     local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);

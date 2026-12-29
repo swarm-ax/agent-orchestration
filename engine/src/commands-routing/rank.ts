@@ -388,6 +388,9 @@ export function dispatchRef(row: Row): string {
   return `${candRef(row)} (service_tier=${row.serviceTier?.name ?? "default"}${multiplier}${catalogId})`;
 }
 
+export const NO_USABLE_MODEL =
+  "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)";
+
 /** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */
 export function pickable(scan: Scan): Row {
   const row = scan.rows[0] ?? deferNow("no offer meets the tier");

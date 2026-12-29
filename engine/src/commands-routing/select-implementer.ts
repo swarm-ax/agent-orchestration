@@ -2,10 +2,18 @@ import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
-import { implementerHost } from "./implementer-host.ts";
-import { penalize, paceAdvice, bands } from "./pace-order.ts";
+import { implementerHost, requireQuietFollowups } from "./implementer-host.ts";
+import { implementerStop, STACKED } from "./implementer-stop.ts";
 import { dispatchRef, noteLines, pickable, POLICIES, type Row } from "./rank.ts";
-import { consider, orderOffers, spareAdvisory, type Scanned } from "./reviewer-rank.ts";
+import {
+  bands,
+  consider,
+  orderOffers,
+  paceAdvice,
+  penalize,
+  spareAdvisory,
+  type Scanned,
+} from "./reviewer-rank.ts";
 import { requireDefaults, viewed } from "./reviewer-view.ts";
 import {
   action,
@@ -76,6 +84,8 @@ function ranked(
   };
   for (const pair of pairs) consider({ context, grants, shared, poolId, highRisk }, scan, pair);
   if (scan.granted.size) deferNow("skipped implementer offers");
+  const stop = implementerStop(scan, host, surface, ui);
+  if (stop !== undefined) return stop;
   if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
     deferNow("two routes to one model");
   if (family) applyFamilyKeys(scan.rows, family);
@@ -97,13 +107,15 @@ function ranked(
   const providers = scan.rows.map((row) => row.provider);
   const advisory = capabilityLine(evidence, providers, pick.provider, harness);
   if (advisory !== undefined) lines.push(advisory);
-  if (surface) lines.unshift("surface: conversation (stacked)");
+  if (surface) lines.unshift(STACKED);
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
   lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
   if (scan.notes.length > 0) lines.push(...noteLines(scan.notes));
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
   );
+  // Python reads the follow-ups only for an offer it dispatches.
+  requireQuietFollowups(host);
   host.passed();
   lines.push(dispatch);
   return handled(0, lines);
