@@ -269,6 +269,47 @@ void test("AFTER_EMPTY_DEP: empty After entries match real orch.py item ready --
   }
 });
 
+void test("AFTER_FEFF: After cell preserves U+FEFF and trims Unicode spaces like orch.py item ready --json", () => {
+  const cases: [string, string, boolean][] = [
+    ["trailing-feff", "B\uFEFF", false],
+    ["leading-feff", "\uFEFFB", false],
+    ["nbsp", "B\u00A0", true],
+    ["em-space", "B\u2003", true],
+  ];
+  for (const [label, afterCell, expectReady] of cases) {
+    withDir((dir) => {
+      put(dir, {
+        "own.md": [
+          "# own",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: owner-a",
+          "",
+          "### Items",
+          "| ID | Item | State | Needs owner | After | Threads |",
+          "| --- | --- | --- | --- | --- | --- |",
+          `| A | target | pending | no | ${afterCell} | |`,
+          "| B | dep b | merged | no | | |",
+          "",
+        ].join("\n"),
+      });
+
+      const py = orchReady(dir, "own.md");
+      assert.equal(py.status, 0, py.stderr);
+      const pyReady = (
+        JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }
+      ).data.ready.map((r) => r.id);
+      assert.equal(pyReady.includes("A"), expectReady, `orch.py for ${label}`);
+
+      const indexed = indexPlans(dir, { maxChars: 200, home: dir });
+      const direct = readPlans(dir, 200, dir);
+      assert.deepEqual(indexed.plans, direct.plans, `index vs direct for ${label}`);
+      assert.deepEqual(callReadyItemIds(indexed.plans[0]), pyReady, `TS vs orch.py for ${label}`);
+    });
+  }
+});
+
 void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior match orch.py item ready --json", () => {
   const planText = [
     "# own",
