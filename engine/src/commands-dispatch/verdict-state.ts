@@ -38,6 +38,11 @@ export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
 export type BoundGuard = { workerRun: string; worker?: string };
 
+function isAsciiWorker(text: string): boolean {
+  for (let at = 0; at < text.length; at++) if (text.charCodeAt(at) > 0x7f) return false;
+  return true;
+}
+
 function boundCandidate(
   accepted: Accepted,
   ref: string,
@@ -54,7 +59,7 @@ function boundCandidate(
   if (
     Object.hasOwn(bound.row, "worker") &&
     bound.row.worker !== null &&
-    typeof bound.row.worker !== "string"
+    (typeof bound.row.worker !== "string" || !isAsciiWorker(bound.row.worker))
   )
     deferNow("bound receipt carries worker");
   if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)

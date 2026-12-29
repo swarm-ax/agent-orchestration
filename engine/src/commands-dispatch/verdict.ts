@@ -75,9 +75,12 @@ function checkDispatchHistory(
 function boundWorkerMismatch(
   bound: ReturnType<typeof requireAttempt>["bound"],
   file: FileObservation | undefined,
+  advice: string[],
 ): DispatchResult | undefined {
-  return bound?.worker && file?.worker && file.worker !== bound.worker
-    ? handled(1, [action("use an observation for the recorded worker and run")])
+  const boundWorker = bound?.worker ?? "";
+  const fileWorker = file?.worker ?? "";
+  return boundWorker !== "" && fileWorker !== "" && fileWorker !== boundWorker
+    ? handled(1, [...advice, action("use an observation for the recorded worker and run")])
     : undefined;
 }
 
@@ -89,7 +92,8 @@ function advisoryFor(
   fileWorker: string | undefined,
 ): string | undefined {
   if (harness !== "t3" || settings.missing.length === 0) return undefined;
-  const worker = fileWorker ? fileWorker : (boundWorker ?? fileWorker);
+  const worker =
+    fileWorker !== undefined && fileWorker !== "" ? fileWorker : (boundWorker ?? fileWorker);
   return observationAdvisory(settings, run, worker);
 }
 
@@ -114,8 +118,6 @@ function decide(
   };
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   const settings = verified(row, observed, assets, assetsPath, file?.catalog, aliasHarness);
-  const workerMismatch = boundWorkerMismatch(checked.bound, file);
-  if (workerMismatch !== undefined) return workerMismatch;
   const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real, {
@@ -132,6 +134,12 @@ function decide(
   // Python reports identity differences before comparing the context flags.
   if (mismatch !== undefined)
     return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(mismatch)]);
+  const workerMismatch = boundWorkerMismatch(
+    checked.bound,
+    file,
+    adviceOf({ shadow, subject: checked.subject }),
+  );
+  if (workerMismatch !== undefined) return workerMismatch;
   const worker = file?.worker;
   const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
   const plan: ReadyAttempt["plan"] = {

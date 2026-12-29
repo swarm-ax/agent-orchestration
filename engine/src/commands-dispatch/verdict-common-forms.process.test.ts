@@ -526,6 +526,51 @@ const cases: Case[] = [
     ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
   },
   {
+    name: "F2: bound worker mismatch reports --risk context mismatch first",
+    args: flags({ ...noSettings, "--risk": "high", "--observed": "obs.json" }),
+    prepare: ({ work }) =>
+      writeFileSync(
+        join(work, "obs.json"),
+        JSON.stringify({
+          childRunId: "run-1",
+          childThreadId: "thread-2",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          serviceTier: "default",
+        }),
+      ),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+  },
+  {
+    name: "F2: bound worker mismatch with shadowed round defers before refusing",
+    args: flags({ ...noSettings, "--observed": "obs.json" }),
+    prepare: ({ work }) =>
+      writeFileSync(
+        join(work, "obs.json"),
+        JSON.stringify({
+          childRunId: "run-1",
+          childThreadId: "thread-2",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          serviceTier: "default",
+        }),
+      ),
+    ledger: lines(
+      receipt(),
+      boundSelect({ worker: "thread-1" }),
+      round({ repo: "s", ref: "PR-12", ref_identity: undefined }),
+    ),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying non-ASCII worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "équipe-1" })),
+    defers: true,
+  },
+  {
     name: "F2: bound receipt carrying non-string worker defers",
     args: t3(noSettings),
     ledger: lines(receipt(), boundSelect({ worker: 123 })),
