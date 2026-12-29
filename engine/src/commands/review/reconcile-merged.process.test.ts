@@ -1,8 +1,8 @@
-// reconcileMergedLineage (CRA P2-A.3) over real git and a real v4 store: every merge style an
-// external queue produces closes the merged PR's lineage, and nothing unproven ever does.
+// reconcileMergedLineage (CRA P2-A.3) over real git and a real v4 store: a head that is an ancestor
+// of the target closes its PR's lineage, and rewritten or unproven heads stay pending.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -33,10 +33,16 @@ function fixture(name: string) {
     return head;
   };
   /** A recorded round; a clean one certifies `path` at its head. */
-  const round = (ref: string, from: string | undefined, head: string, result = "clean") => {
+  const round = (
+    ref: string,
+    from: string | undefined,
+    head: string,
+    result = "clean",
+    repo = REPO,
+  ) => {
     const row = new Map<string, unknown>([
       ["event", "review-round"],
-      ["repo", REPO],
+      ["repo", repo],
       ["ref", ref],
       ["run_id", `r${entries.length}`],
       ["result", result],
@@ -109,9 +115,6 @@ const sealed = (f: Fixture, ref: string, head: string) => {
   const [mark = ""] = marks(f, ref);
   return mark.startsWith(`${head}~`);
 };
-const objects = (f: Fixture) =>
-  readdirSync(join(f.cwd, ".git/objects"), { recursive: true }).map(String).toSorted();
-
 /** Runs `work` and returns what it wrote to stdout and stderr. */
 function output(t: TestContext, work: () => void): string {
   const written: string[] = [];
@@ -158,47 +161,36 @@ void test("a fast-forward closes from the ledger's base, the PR's own and not a 
   assert.equal(files, '["src/a.ts","src/b.ts"]');
 });
 
-void test("squash and rebase merges close through merge-tree, in a checkout and a worktree, writing no objects", () => {
-  const f = fixture("squash");
+void test("external squash and rebase merges rewrite the head, so both PRs stay pending", () => {
+  const f = fixture("rewritten");
   const squash = f.branch("pr1", f.base, "src/a.ts", f.lines("one"));
-  f.git("checkout", "-q", "-B", "pr2", f.base);
-  f.write("src/b.ts", "export const b = 1;\n");
-  f.commit("b1");
-  f.write("src/b.ts", "export const b = 2;\n");
-  const rebased = f.commit("b2");
-  f.git("checkout", "-q", "main");
+  const rebased = f.branch("pr2", f.base, "src/b.ts", "b\n");
+  f.reviewed("1", f.base, squash);
+  f.reviewed("2", f.base, rebased, "src/b.ts");
   f.write("src/c.ts", "unrelated\n");
   f.commit("other work");
   f.git("merge", "-q", "--squash", "pr1");
   f.commit("squash pr1");
-  f.git("cherry-pick", `${f.base}..pr2`);
-  f.write("src/a.ts", f.lines("one", "later"));
-  f.commit("another line later");
-  // A delta round: its base is the earlier head, not the PR's base.
-  f.reviewed("1", f.base, squash);
-  const first = f.git("rev-parse", `${rebased}^`);
-  f.round("2", f.base, first, "findings");
-  f.reviewed("2", first, rebased, "src/b.ts");
-  const linked = join(temp, "squash-worktree");
-  f.git("worktree", "add", "-q", "--detach", linked, "main");
-  const before = objects(f);
-  reconcile(f, { repoDir: linked });
-  assert.deepEqual(objects(f), before);
-  assert.deepEqual(closed(f), [`1 ${squash}`, `2 ${rebased}`]);
-  assert.ok(sealed(f, "1", squash) && sealed(f, "2", rebased));
-  const [files = ""] = rows(f.stateDb, "SELECT prod_files_json FROM pr_lineage WHERE pr_ref='2'");
-  assert.equal(files, '["src/b.ts"]');
-  f.git("worktree", "remove", "--force", linked);
-  // The same proof in the main checkout.
-  const third = f.branch("pr3", "main", "src/d.ts", "export const d = 1;\n");
-  f.reviewed("3", f.git("rev-parse", "main"), third, "src/d.ts");
-  f.git("merge", "-q", "--squash", "pr3");
-  f.commit("squash pr3");
+  f.git("cherry-pick", rebased);
   reconcile(f);
-  assert.equal(closed(f).length, 3);
+  assert.deepEqual(closed(f), []);
+  assert.deepEqual(marks(f, "1"), [`${squash}?`]);
+  assert.deepEqual(marks(f, "2"), [`${rebased}?`]);
 });
 
-void test("nothing unproven closes: open, stacked, empty, no tip, overwritten, old git, hostile merge driver", () => {
+void test("an independent commit with the same change does not close the open PR", () => {
+  const f = fixture("sibling");
+  const open = f.branch("pr", f.base, "src/a.ts", f.lines("same"));
+  f.reviewed("1", f.base, open);
+  f.write("src/a.ts", f.lines("same"));
+  f.commit("the same change, another commit");
+  assert.equal(f.git("rev-parse", "main^{tree}"), f.git("rev-parse", `${open}^{tree}`));
+  reconcile(f);
+  assert.deepEqual(closed(f), []);
+  assert.deepEqual(marks(f, "1"), [`${open}?`]);
+});
+
+void test("nothing unproven closes: open, stacked, empty, no tip", () => {
   const f = fixture("negative");
   const open = f.branch("open", f.base, "src/a.ts", f.lines("open"));
   f.reviewed("open", f.base, open);
@@ -207,33 +199,17 @@ void test("nothing unproven closes: open, stacked, empty, no tip, overwritten, o
   f.reviewed("child", open, child, "src/child.ts");
   const empty = f.git("commit-tree", `${f.base}^{tree}`, "-p", f.base, "-m", "empty");
   f.reviewed("empty", f.base, empty);
-  f.write("src/other.ts", "other\n");
-  f.commit("main moves");
+  f.git("merge", "-q", "--no-ff", "-m", "empty", empty);
   reconcile(f);
   assert.deepEqual(closed(f), []);
 
-  const squashed = f.branch("pr", f.base, "src/a.ts", f.lines("mine"));
-  f.reviewed("pr", f.base, squashed);
-  f.git("merge", "-q", "--squash", "pr");
-  f.commit("squash");
+  const merged = f.branch("pr", f.base, "src/b.ts", "b\n");
+  f.reviewed("pr", f.base, merged, "src/b.ts");
+  f.git("merge", "-q", "--no-ff", "-m", "merge", "pr");
   reconcile(f, { tip: undefined });
   reconcile(f, { tip: "origin/main" });
-  // Git before 2.38 has no `merge-tree --write-tree`: it exits 129.
-  const old: Exec = (request) =>
-    request.args.includes("merge-tree")
-      ? { kind: "exit", status: 129, stdout: new Uint8Array(), stderr: new Uint8Array() }
-      : spawnTextExec(request);
-  reconcile(f, { exec: old });
   assert.deepEqual(closed(f), []);
-  f.write("src/a.ts", f.lines("theirs"));
-  f.commit("the same line, overwritten");
-  // An in-tree driver that keeps the target's side would make any PR look merged.
-  f.git("config", "merge.keep.driver", "true");
-  f.write(".gitattributes", "* merge=keep\n");
-  f.commit("hostile attributes");
-  reconcile(f);
-  assert.deepEqual(closed(f), []);
-  assert.deepEqual(marks(f, "pr"), [`${squashed}?`]);
+  assert.deepEqual(marks(f, "pr"), [`${merged}?`]);
 });
 
 void test("the newest reviewed head decides: findings at H2 keep the PR open until H2 lands", () => {
@@ -253,6 +229,29 @@ void test("the newest reviewed head decides: findings at H2 keep the PR open unt
   reconcile(f);
   assert.deepEqual(closed(f), [`1 ${second}`]);
   assert.deepEqual(marks(f, "1"), [`${first}!`]);
+});
+
+void test("an H2 findings round recorded under a repository alias keeps the PR open at H1", () => {
+  const f = fixture("alias");
+  const first = f.branch("pr", f.base, "src/a.ts", f.lines("one"));
+  const second = f.branch("pr", first, "src/a.ts", f.lines("two"));
+  f.reviewed("1", f.base, first);
+  f.round("1", first, second, "findings", "o/old-r");
+  f.git("merge", "-q", "--no-ff", "-m", "H1", first);
+  const aliases = () => new Map([["old-r", "r"]]);
+  reconcile(f, { aliases });
+  assert.deepEqual(closed(f), []);
+  f.git("merge", "-q", "--no-ff", "-m", "H2", second);
+  reconcile(f, { aliases });
+  assert.deepEqual(closed(f), [`1 ${second}`]);
+});
+
+void test("an existing empty store with no sidecars gets none from a no-pending read", () => {
+  const f = fixture("sidecars");
+  const sidecars = () => ["-wal", "-shm"].filter((suffix) => existsSync(f.stateDb + suffix));
+  assert.deepEqual(sidecars(), []);
+  reconcile(f);
+  assert.deepEqual(sidecars(), []);
 });
 
 void test("a PR already closed at another head keeps its lineage id", () => {

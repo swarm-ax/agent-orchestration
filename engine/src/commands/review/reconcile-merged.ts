@@ -7,7 +7,7 @@ import { runGit, spawnTextExec } from "../../core/entry.ts";
 import { hermeticRange } from "../../review-pack/hermetic-git.ts";
 import { collectMetrics } from "../../review-pack/lineage-section.ts";
 import * as ss from "../../state-store/entry.ts";
-import { replayObjects } from "../landing/admission-io.ts";
+import { aliasRepo, repoKey, type Aliases } from "../landing/identity.ts";
 import type { Entry } from "./ledger-read.ts";
 import type { RecordedTurn } from "./record-review.ts";
 import type { RoundLineageTarget } from "./round-lineage.ts";
@@ -15,17 +15,6 @@ import type { RoundLineageTarget } from "./round-lineage.ts";
 const PENDING_LIMIT = 32;
 const PR_LIMIT = 16;
 const SPINE = "--max-count=500";
-/** No replace objects, programs or merge drivers can change what a merge proof reads. */
-const PINNED = [
-  "--no-replace-objects",
-  ...[
-    "core.fsmonitor=false",
-    "core.hooksPath=/dev/null",
-    "core.attributesFile=/dev/null",
-    "merge.default=text",
-    "merge.renormalize=false",
-  ].flatMap((pair) => ["-c", pair]),
-];
 const NO_FETCH = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
 
 export interface ReconcileInput {
@@ -40,6 +29,8 @@ export interface ReconcileInput {
   readonly target: RoundLineageTarget;
   /** The review ledger's rows, as the dry pass loaded them: a second read costs as much again. */
   readonly entries: () => readonly Entry[];
+  /** The configured `ledger.repo_aliases`; a throw leaves every PR open. */
+  readonly aliases?: () => Aliases;
   readonly nowMs?: number;
   readonly exec?: Exec;
 }
@@ -52,11 +43,17 @@ type Git = (...args: string[]) => { readonly code: number; readonly out: string 
 
 /** The PR's newest reviewed head and its full-range bases, newest first; an amend keeps its
  *  run's position, and a delta round's base (an earlier head) is not the PR's base. */
-function reviewed(entries: readonly Entry[], repo: string, prRef: string) {
+function reviewed(entries: readonly Entry[], repo: string, prRef: string, aliases: Aliases) {
+  const target = aliasRepo(repo, aliases) ?? repo;
+  // `aliasRepo`, as review selection reads it; an alias hit yields the bare repo key.
+  const sameRepo = (raw: unknown) => {
+    const name = aliasRepo(raw, aliases);
+    return name === target || (name !== raw && name === repoKey(target));
+  };
   const rounds = new Map<unknown, Entry[1]>();
   for (const [pos, row] of entries) {
     if (row.get("event") !== "review-round") continue;
-    if (row.get("repo") === repo && row.get("ref") === prRef)
+    if (row.get("ref") === prRef && sameRepo(row.get("repo")))
       rounds.set(row.get("run_id") ?? pos, row);
   }
   const rows = [...rounds.values()];
@@ -82,8 +79,9 @@ function mergeBaseFromGit(git: Git, head: string, tip: string): string | undefin
 }
 
 /**
- * The range to close `head` with when git proves it is in `tip`: an ancestor of it, or (squash and
- * rebase merges) a change whose three-way merge onto `tip` leaves `tip`'s tree as it is.
+ * The closure rule (§6.2), alone: the range to close `head` with when `head` is an ancestor of
+ * `tip` and changes its base's tree. Content equivalence proves nothing (an independent commit
+ * can make the same change), so squashed and rebased heads stay pending until the prune.
  */
 function mergedRange(
   git: Git,
@@ -91,54 +89,45 @@ function mergedRange(
   tip: string,
   bases: readonly string[] | undefined,
 ): Range | undefined {
-  const ancestry = git("merge-base", "--is-ancestor", head, tip).code;
-  if (ancestry !== 0 && ancestry !== 1) return undefined;
-  let base = bases?.find((from) => git("merge-base", "--is-ancestor", from, tip).code === 0);
-  if (base === undefined && ancestry === 0) base = mergeBaseFromGit(git, head, tip);
+  if (git("merge-base", "--is-ancestor", head, tip).code !== 0) return undefined;
+  const base =
+    bases?.find((from) => git("merge-base", "--is-ancestor", from, tip).code === 0) ??
+    mergeBaseFromGit(git, head, tip);
   if (base === undefined) return undefined;
-  const trees = git("rev-parse", `${base}^{tree}`, `${head}^{tree}`, `${tip}^{tree}`);
-  const [from, to, at] = trees.out.split("\n");
-  if (trees.code !== 0 || from === to) return undefined; // An empty PR proves nothing.
-  if (ancestry === 0) return { base, head };
-  // In-tree attributes could name a merge driver that keeps the tip's side (git >= 2.41).
-  const empty = git("hash-object", "-t", "tree", "/dev/null").out;
-  const merge = ["merge-tree", "--write-tree", `--merge-base=${base}`, tip, head];
-  const result = git(`--attr-source=${empty}`, ...merge);
-  return result.code === 0 && result.out === at ? { base, head } : undefined;
+  const trees = git("rev-parse", `${base}^{tree}`, `${head}^{tree}`);
+  const [from, to] = trees.out.split("\n");
+  return trees.code !== 0 || from === to ? undefined : { base, head }; // An empty PR proves nothing.
 }
 
-/** The pending PRs other than the round's own, read without a write lock. */
+/** The pending PRs other than the round's own, from an in-memory snapshot: no lock, no sidecar. */
 function pending(path: string, repo: string, prRef: string): ss.PendingLineagePr[] {
-  const access = ss.openSafeLineageReader(path);
-  if (access.kind !== "ok") return [];
+  if (ss.validateSnapshotFiles(path) !== "ok") return [];
+  const store = ss.openStateSnapshot(path);
   try {
-    return ss.listPendingLineagePrs(access.store, repo, prRef, PENDING_LIMIT).slice(0, PR_LIMIT);
+    return ss.listPendingLineagePrs(store, repo, prRef, PENDING_LIMIT).slice(0, PR_LIMIT);
   } finally {
-    access.store.close();
+    store.close();
   }
 }
 
 function proven(input: ReconcileInput, tip: string, repo: string, open: ss.PendingLineagePr[]) {
-  const replay = replayObjects(input.exec ?? spawnTextExec);
-  const env = { ...input.env, ...NO_FETCH, GIT_ATTR_NOSYSTEM: "1" };
+  const exec = input.exec ?? spawnTextExec;
+  const env = { ...input.env, ...NO_FETCH };
   const options = { cwd: input.repoDir, env, keepEnv: Object.keys(env) };
   const git: Git = (...args) => {
-    const result = runGit(replay.exec, [...PINNED, ...args], options);
+    const result = runGit(exec, ["--no-replace-objects", ...args], options);
     return { code: result.code, out: result.stdout.trim() };
   };
-  try {
-    const entries = input.entries();
-    return open.flatMap(({ prRef, head }) => {
-      const ledger = reviewed(entries, repo, prRef);
-      // A newer round than the certified head decides which head must have landed.
-      const at = ledger === undefined ? head : ledger.head;
-      if (!ss.isFullOid(at)) return [];
-      const range = mergedRange(git, at, tip, ledger?.bases);
-      return range === undefined ? [] : [{ prRef, ...range }];
-    });
-  } finally {
-    replay.close();
-  }
+  const entries = input.entries();
+  const aliases = input.aliases?.() ?? new Map<string, string>();
+  return open.flatMap(({ prRef, head }) => {
+    const ledger = reviewed(entries, repo, prRef, aliases);
+    // A newer round than the certified head decides which head must have landed.
+    const at = ledger === undefined ? head : ledger.head;
+    if (!ss.isFullOid(at)) return [];
+    const range = mergedRange(git, at, tip, ledger?.bases);
+    return range === undefined ? [] : [{ prRef, ...range }];
+  });
 }
 
 /** Metrics outside SQLite, then one writer for the batch. */
