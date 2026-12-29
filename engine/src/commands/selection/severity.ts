@@ -114,7 +114,7 @@ export function harnessView(raw: YamlMap, env: SelectionEnv): { overlay: YamlMap
 }
 
 /** `_valid_severity_scale`. */
-function validScale(value: YamlValue | undefined): boolean {
+export function validScale(value: YamlValue | undefined): boolean {
   if (!(value instanceof Map) || value.size !== SCALE.size) return false;
   return [...SCALE.keys()].every((level) => {
     const text = value.get(level);

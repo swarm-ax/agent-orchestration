@@ -39,7 +39,7 @@ function parsed(text: string): Record<string, unknown> | undefined {
 const JSON_KEYS: Record<string, string> = {
   Retro:
     "advise_on_land advise_on_item_done gate_manual_clear_ratio gate_min_resolved " +
-    "max_groups_per_day min_gap_hours bypass_severity reservation_hours",
+    "max_groups_per_day min_gap_hours bypass_severity reservation_hours cap_exempt_severity",
   Priority: "enabled default_reach skill_reach",
   "Review-options":
     "max_rounds stop_on_regression post_cap_fix_review round_counting on_cap " +
@@ -101,18 +101,26 @@ function checkoutRoot(ctx: OpsContext): string {
   return git.code === 0 && existsSync(git.stdout.trim()) ? git.stdout.trim() : ctx.cwd;
 }
 
-export function plainPolicy(ctx: OpsContext): boolean {
+export function checkPolicy(ctx: OpsContext): { root: string; source: string } | undefined {
   const root = checkoutRoot(ctx);
   const policy = loadPolicy(root, (file) => {
     const found = readIfPresent(`${root}/${file}`, MAX);
     return found === undefined ? undefined : Buffer.from(found);
   });
-  if (policy.errors.length > 0 || policy.invalidFields.size > 0) return false;
-  if (policy.fields.has("Skill-version")) return false;
-  if (str(policy.fields.get("High risk")).includes("auto-activating")) return false;
-  return (
-    plainGlobs(policy.fields) && [...policy.fields].every(([key, value]) => knownKeys(key, value))
-  );
+  if (
+    policy.errors.length > 0 ||
+    policy.invalidFields.size > 0 ||
+    policy.fields.has("Skill-version") ||
+    str(policy.fields.get("High risk")).includes("auto-activating") ||
+    !plainGlobs(policy.fields) ||
+    ![...policy.fields].every(([key, value]) => knownKeys(key, value))
+  )
+    deferNow("host report");
+  const retro = parsed(policy.fields.get("Retro") ?? "{}");
+  if (!retro || !Object.hasOwn(retro, "cap_exempt_severity")) return undefined;
+  if (["off", "critical", "high"].includes(str(retro.cap_exempt_severity))) return undefined;
+  if (Object.keys(retro).length !== 1 || policy.source === undefined) deferNow("host report");
+  return { root, source: policy.source };
 }
 
 function expanded(ctx: OpsContext, path: string): string {

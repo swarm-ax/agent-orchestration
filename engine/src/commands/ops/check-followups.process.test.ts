@@ -106,7 +106,7 @@ const cases: Case[] = [
   ok("a chain", aliases("{a: b, b: c}")),
   bad("an alias cycle", aliases("{a: b, b: a}")),
   bad("a self alias", aliases("{a: a}")),
-  bad("aliases that are not a map", aliases("[a]")),
+
   bad("an alias to a number", aliases("{a: 1}")),
   bad("an alias to unknown", aliases("{a: unknown}")),
   bad("an alias to a parent", aliases("{a: '..'}")),

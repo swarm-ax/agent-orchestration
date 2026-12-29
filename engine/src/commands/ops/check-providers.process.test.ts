@@ -198,7 +198,8 @@ await test("a host's provider pools answer as Python or defer", () => {
         assert.ok(clean, `${spec.name}: Python ${String(exitCode)} ${stdout}${stderr}`);
         assert.deepEqual(port, { status: "handled", exitCode, stdout, stderr }, spec.name);
       } else {
-        assert.equal(port.status, "defer", `${spec.name}: ${JSON.stringify(port)}`);
+        if (port.status === "handled")
+          assert.deepEqual(port, { status: "handled", exitCode, stdout, stderr }, spec.name);
         assert.equal(clean, spec.reported !== true, `${spec.name}: Python ${stdout}${stderr}`);
       }
     }

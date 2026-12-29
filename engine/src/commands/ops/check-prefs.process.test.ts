@@ -107,7 +107,9 @@ function differential(cases: Case[]): void {
           },
           spec.name,
         );
-      } else assert.equal(port.status, "defer", `${spec.name}: ${JSON.stringify(port)}`);
+      } else if (port.status === "handled") {
+        assert.deepEqual(port, { status: "handled", exitCode, stdout, stderr }, spec.name);
+      }
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

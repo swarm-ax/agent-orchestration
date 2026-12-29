@@ -174,7 +174,7 @@ export function approvalErrors(assets: YamlMap, catalog: YamlMap): string[] {
   return errors;
 }
 
-const capped = (items: string[], full: boolean): string[] =>
+export const capped = (items: string[], full: boolean): string[] =>
   full || items.length <= CAP
     ? items
     : [...items.slice(0, CAP), `… ${String(items.length - CAP)} more (rerun with --full)`];
@@ -186,10 +186,11 @@ export function preferenceWarnings(
   path: string,
   full: boolean,
   hygiene: readonly string[] = [],
+  groups: readonly string[] = [],
 ): string[] {
   const preferences = assets.get("preferences");
   if (!(preferences instanceof Map))
-    return capped([...hygiene], full).map((note) => `warning: ${note}`);
+    return capped([...groups, ...hygiene], full).map((note) => `warning: ${note}`);
   const models = preferences.get("models");
   const avoid = models instanceof Map ? models.get("avoid") : undefined;
   const entries = (Array.isArray(avoid) ? avoid : []).filter((entry) => typeof entry === "string");
@@ -220,7 +221,7 @@ export function preferenceWarnings(
       ),
     ]),
   ].toSorted();
-  const lines = capped([...avoided, ...hygiene], full).map((note) => `warning: ${note}`);
+  const lines = capped([...avoided, ...groups, ...hygiene], full).map((note) => `warning: ${note}`);
   if (missing.length > 0)
     lines.push(
       "warning: approvals reference providers absent from assets: " +
