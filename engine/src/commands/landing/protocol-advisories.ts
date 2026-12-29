@@ -107,7 +107,8 @@ function blocking(row: Row) {
   return n;
 }
 function reviewActions(a: Args, policy: Policy, entries: Entries) {
-  const { lp: p, ledgerPath: ledger } = policy;
+  const { lp: p } = policy;
+  const ledger = value(a.ledger) ?? policy.ledgerPath;
   const key = rev.capRefKey(ledgerRefKey(p.ref));
   const repo = value(p.repo);
   if (repo === undefined || key === undefined) return [];
@@ -139,13 +140,20 @@ function reviewActions(a: Args, policy: Policy, entries: Entries) {
     }
     return actions;
   }
-  return ordinaryActions(a, policy, repo, h, numbers);
+  return ordinaryActions(a, policy, ledger, repo, h, numbers);
 }
 type History = ReturnType<typeof history>;
-function ordinaryActions(a: Args, policy: Policy, repo: string, h: History, numbers: number[]) {
+function ordinaryActions(
+  a: Args,
+  policy: Policy,
+  ledger: string,
+  repo: string,
+  h: History,
+  numbers: number[],
+) {
   const options = policy.lp.options as unknown as rev.ReviewOptions;
   const { rounds, selections, notes, last } = h;
-  const { ledgerPath: ledger, assets } = policy;
+  const { assets } = policy;
   const actions: string[] = [];
   const totals = new Map<string, Total>();
   let i = 0;
