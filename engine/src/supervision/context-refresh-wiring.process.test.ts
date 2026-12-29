@@ -5,7 +5,14 @@ import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
-import { makeEnv, NATIVE_ENTRY } from "./fixtures/stop-hook.ts";
+import {
+  assetsYaml,
+  contractJson,
+  makeEnv,
+  NATIVE_ENTRY,
+  OWN_PLAN_READY,
+  writeStubSnapshot,
+} from "./fixtures/stop-hook.ts";
 
 const PRIVATE_PLAN = "synthetic-private-decision";
 const PRIVATE_TRANSCRIPT = "synthetic-private-transcript";
@@ -38,6 +45,7 @@ function fixture(t: TestContext, optOut = false) {
       XDG_STATE_HOME: box.stateDir,
       T3CODE_THREAD_ID: "t-owner-1",
       AO_ENGINE: "ts",
+      AO_CONTEXT_AUTO_REFRESH: "on",
       ...vars,
     };
     const result = spawnSync(process.execPath, [NATIVE_ENTRY, ...args], {
@@ -159,4 +167,47 @@ void test("board respects refresh opt-out until the harness warns", (t) => {
   assert.ok(marker !== undefined);
   const capsule = JSON.parse(readFileSync(marker, "utf8")) as { reason: string };
   assert.equal(capsule.reason, "harness_warning");
+});
+
+const OFF_VALUES = [undefined, "off"];
+
+void test("board requests no refresh unless opted in", (t) => {
+  const box = fixture(t);
+  for (const value of OFF_VALUES) {
+    const vars = {
+      ...BOARD_SIGNALS,
+      AO_CONTEXT_TOKENS: "500000",
+      AO_CONTEXT_WARNING: "1",
+      AO_CONTEXT_AUTO_REFRESH: value,
+    };
+    const result = box.run(["board"], vars);
+    assert.equal((result.stdout + result.stderr).includes("context"), false, result.stdout);
+  }
+  assert.equal(existsSync(box.caps), false);
+});
+
+void test("hook stop keeps the ready-work alert and requests no refresh unless opted in", (t) => {
+  for (const value of OFF_VALUES) {
+    const box = fixture(t);
+    const snapshot = writeStubSnapshot(
+      box.dir,
+      `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
+    );
+    writeFileSync(join(box.configDir, "assets.yaml"), assetsYaml(box.plansDir, snapshot));
+    writeFileSync(join(box.plansDir, "p-one.md"), OWN_PLAN_READY);
+    const transcript = join(box.dir, "session.jsonl");
+    overBudgetTranscript(transcript);
+
+    const result = box.run(
+      ["hook", "stop"],
+      { AO_CONTEXT_AUTO_REFRESH: value },
+      { transcript_path: transcript, harness_warning: true },
+    );
+    assert.deepEqual(JSON.parse(result.stdout), {
+      decision: "block",
+      reason: "Ready work remains: I2. Continue with it before waiting.",
+    });
+    assert.equal(result.stderr, "");
+    assert.equal(existsSync(box.caps), false);
+  }
 });
