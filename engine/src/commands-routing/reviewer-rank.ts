@@ -242,7 +242,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const worker = implementing && call.coordination === undefined;
-  const task = { complexity: call.complexity, risk: call.risk };
+  const task = { complexity: call.complexity, risk: call.risk, now };
   const grants = requireDefaults(given, catalog, task, call.untracked, worker);
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;

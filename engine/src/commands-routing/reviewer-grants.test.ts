@@ -8,7 +8,7 @@ import { emergencyGrants } from "./reviewer-grants.ts";
 import { guarded, handled } from "./types.ts";
 
 const catalog = new Map([["models", [new Map([["id", "big"]])]]]);
-const call = { complexity: "standard", risk: "low" };
+const call = { complexity: "standard", risk: "low", now: { ms: 0, offsetMinutes: 0 } };
 const when = (name: string, listed: YamlValue) => new Map([[name, listed]]);
 
 function refusal(entry: Map<string, YamlValue>): string | undefined {

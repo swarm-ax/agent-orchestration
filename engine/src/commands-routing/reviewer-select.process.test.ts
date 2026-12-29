@@ -344,6 +344,7 @@ export const answered: readonly Case[] = [
     ["for one of its efforts", granting("claude-fable-5-2@max")],
     ["for a pool's models", granting('"claude:*"')],
     ["for another pool's models", granting('"gm:*"')],
+    ["past its date", granting("{target: claude-fable-5-2, until: 2026-01-01T00:00:00+00:00}")],
     ["on this call", granting("{target: claude-fable-5-2, when: {risk: [low]}}")],
     ["off this call", granting(`{target: claude-fable-5-2, when: ${HARD}}`)],
     ["Python drops", granting("claude-fable-9", "{target: claude-fable-5-2, tier: fast}")],
@@ -518,8 +519,8 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "a local plan may move its rounds here",
   })),
   {
-    name: "an expired approval",
-    assets: granting("{target: claude-fable-5-2, until: 2026-01-01T00:00:00+00:00}"),
+    name: "an approval until a reset",
+    assets: granting("{target: claude-fable-5-2, until: next-reset}"),
     reason: "a pending grant",
   },
   {
