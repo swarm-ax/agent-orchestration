@@ -8,7 +8,7 @@ import { checkBoardCaller } from "./state.ts";
 export function boardModels(env: BoardEnv): SelectionResult {
   const vars = env.env ?? process.env;
   const noPython = vars.AO_ALLOW_PYTHON === "0";
-  const callerVars = noPython ? { ...vars, AO_ALLOW_PYTHON: undefined } : vars;
+  const callerVars = { ...vars };
   if (noPython) delete callerVars.AO_ALLOW_PYTHON;
   checkBoardCaller(callerVars, { flags: new Map([["--models", true]]), positionals: [] });
   if (!noPython && !pythonOutputIsUtf8(vars))

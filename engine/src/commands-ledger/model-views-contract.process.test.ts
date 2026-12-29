@@ -259,3 +259,20 @@ void test("board --models emits honest #533 refusal with AO_ALLOW_PYTHON=0 and d
     );
   }
 });
+
+void test("board --models still defers on steering variables when AO_ALLOW_PYTHON=0", () => {
+  inBox(
+    { pythonCaches: true, home: { "assets.yaml": ASSETS, "ledger.jsonl": STRATUM_LEDGER } },
+    (home, work, assetsPath) => {
+      const env = environment(home, assetsPath);
+      const res = runBoard(["--models"], {
+        cwd: work,
+        assetsPath,
+        home,
+        env: { ...env, AO_ALLOW_PYTHON: "0", AO_FOO: "1" },
+      });
+      assert.equal(res.status, "defer");
+      assert.ok(res.reason.includes("steering variable"), res.reason);
+    },
+  );
+});
