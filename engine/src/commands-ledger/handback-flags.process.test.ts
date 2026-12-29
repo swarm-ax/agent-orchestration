@@ -142,3 +142,76 @@ void test("handback defers on invalid earlier repeated flag and unported flags",
     );
   }
 });
+
+void test("handback defers on blank earlier path flags (differential parity with orch.py)", (t) => {
+  const box = sandbox(t, true);
+  seedReceipt(box.home);
+  const cases: { name: string; args: string[]; pyExit: number }[] = [
+    {
+      name: "blank --report before valid --report",
+      args: ["--ref", "item-1", "--report", " ", "--report", "r.txt"],
+      pyExit: 1,
+    },
+    {
+      name: "blank --receipt before valid --receipt",
+      args: ["--ref", "item-1", "--report", "r.txt", "--receipt", " ", "--receipt", "r.json"],
+      pyExit: 1,
+    },
+    {
+      name: "blank --assets before valid --assets",
+      args: [
+        "--ref",
+        "item-1",
+        "--query",
+        "summary",
+        "--assets",
+        " ",
+        "--assets",
+        box.paths.assetsPath,
+      ],
+      pyExit: 1,
+    },
+  ];
+  for (const tc of cases) {
+    const actual = runLedgerCommand("handback", tc.args, box.paths);
+    assert.equal(
+      actual.status,
+      "defer",
+      `${tc.name}: expected defer, got ${JSON.stringify(actual)}`,
+    );
+    const expected = spawnSync("python3", ["-I", ORCH, "handback", ...tc.args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(
+      expected.status,
+      tc.pyExit,
+      `${tc.name}: unexpected Python exit ${expected.status}: ${expected.stderr}`,
+    );
+  }
+});
+
+void test("handback defers when earlier --ref is a URL (preserves credential advisory)", (t) => {
+  const box = sandbox(t, true);
+  seedReceipt(box.home);
+  const args = [
+    "--ref",
+    "https://u:p@github.com/o/r/issues/1",
+    "--ref",
+    "item-1",
+    "--query",
+    "summary",
+  ];
+  const actual = runLedgerCommand("handback", args, box.paths);
+  assert.equal(actual.status, "defer", JSON.stringify(actual));
+  const expected = spawnSync("python3", ["-I", ORCH, "handback", ...args], {
+    cwd: box.work,
+    env: box.env,
+    encoding: "utf8",
+  });
+  assert.ok(
+    expected.stderr.includes("advisory: removed URL credentials"),
+    `expected credential advisory on stderr, got: ${expected.stderr}`,
+  );
+});

@@ -227,6 +227,38 @@ void test("failure defers when an earlier repeated flag is invalid or empty", (t
       pyExit: 1,
     },
     {
+      name: "ASCII control whitespace \\x1c --ledger before valid --ledger",
+      args: [
+        "--ref",
+        "item-1",
+        "--role",
+        "implementer",
+        "--ledger",
+        "\x1c",
+        "--ledger",
+        box.ledger,
+        "--dry-run",
+        "boom",
+      ],
+      pyExit: 1,
+    },
+    {
+      name: "Unicode whitespace \\u0085 --ledger before valid --ledger",
+      args: [
+        "--ref",
+        "item-1",
+        "--role",
+        "implementer",
+        "--ledger",
+        "\u0085",
+        "--ledger",
+        box.ledger,
+        "--dry-run",
+        "boom",
+      ],
+      pyExit: 1,
+    },
+    {
       name: "empty --assets before valid --assets",
       args: [
         "--ref",
