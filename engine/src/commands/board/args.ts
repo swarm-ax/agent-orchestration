@@ -15,8 +15,17 @@ export const THREAD_ID_MAX = 200;
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
 const unicode = pythonRegex(String.raw`[^\x00-\x7f]`);
 const unfit = pythonRegex(String.raw`[\s,|]`);
+const ascii = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+const negative = pythonRegex(String.raw`^-?(?:[0-9]+|[0-9]*\.[0-9]+)\Z`);
 /** `.` or `..` segments, `//` and a trailing slash: forms Python's path functions treat differently. */
 export const lexical = pythonRegex(String.raw`(^|/)\.\.?(/|$)|//|/$`);
+
+/** Whether argparse treats `token` as an option value or positional rather than a flag. */
+export const isArgparseValue = (token: string): boolean =>
+  !token.startsWith("-") || token === "-" || negative.test(token);
+
+/** Whether `value` contains only printable ASCII characters. */
+export const isAsciiText = (value: string): boolean => ascii.test(value);
 
 type FlagSpec = {
   valued: readonly string[];
