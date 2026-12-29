@@ -16,6 +16,11 @@ const defaultGates = new Map([
   ["engine:marker", "node tooling/engine-marker.ts --check"],
 ]);
 
+/** A passing gate's output is dropped, except its `warning:` lines. */
+function relayWarnings(output: string, logger: Logger): void {
+  for (const line of output.split("\n")) if (line.startsWith("warning: ")) logger.warn(line);
+}
+
 export async function runGates(
   gates: ReadonlyMap<string, string> = defaultGates,
   warningGates: ReadonlySet<string> = new Set(),
@@ -57,6 +62,8 @@ export async function runGates(
     if (failed) {
       logger.error(output);
       exitCode = 1;
+    } else {
+      relayWarnings(output, logger);
     }
   }
   return exitCode;

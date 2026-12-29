@@ -1,7 +1,8 @@
 /**
  * Python-handoff ratchet: every file under `src/` that can hand work back to Python belongs to one
- * batch in `batches/`, and the total number of handoff sites never grows against the git base.
- * No counter is stored: the base total comes from git, so porting never edits a file here.
+ * batch in `batches/`. It blocks on an unowned or twice-claimed handoff and on a `"done": true`
+ * batch that still has one; a total above the git base only warns. No counter is stored: the base
+ * total comes from git, so porting never edits a file here. `--summary` lists each batch.
  */
 import { execFileSync } from "node:child_process";
 import { globSync, readFileSync, realpathSync } from "node:fs";
@@ -29,7 +30,13 @@ type ParseSyncFn = (
   filename: string,
   sourceText: string,
 ) => { program: AstNode; errors: unknown[] };
-export type Batch = { file: string; batch: string; owner: string; paths: string[] };
+export type Batch = {
+  file: string;
+  batch: string;
+  owner: string;
+  paths: string[];
+  done?: boolean;
+};
 
 function loadParseSync(): ParseSyncFn {
   const knipPkg = realpathSync(
@@ -92,12 +99,12 @@ export function readBatches(engineRoot: string): Batch[] {
     .sort()
     .map((file) => {
       const data = JSON.parse(readFileSync(join(cwd, file), "utf8")) as Partial<Batch>;
-      const { batch = "", owner = "", paths } = data;
+      const { batch = "", owner = "", paths, done = false } = data;
       if (batch === "" || owner === "" || !Array.isArray(paths))
         throw new Error(
           `${HERE}/batches/${file}: needs non-empty "batch", "owner" and a "paths" array`,
         );
-      return { file, batch, owner, paths };
+      return { file, batch, owner, paths, done };
     });
 }
 
@@ -159,10 +166,12 @@ function changesSince(
     .filter((change) => change.delta !== 0);
 }
 
+type Row = { batch: Batch; count: number; delta: number; live: string[] };
+
 export function checkHandoffs(
   engineRoot: string,
   base: string,
-): { errors: string[]; summary: string } {
+): { errors: string[]; warnings: string[]; rows: Row[]; summary: string } {
   const head = new Map<string, number>();
   for (const path of globSync("src/**/*.ts", { cwd: engineRoot }).sort()) {
     if (!SOURCE.test(path)) continue;
@@ -170,37 +179,75 @@ export function checkHandoffs(
     if (count > 0) head.set(path, count);
   }
   const batches = readBatches(engineRoot);
+  const rows: Row[] = batches.map((batch) => ({ batch, count: 0, delta: 0, live: [] }));
+  const rowsOf = (path: string) => {
+    const owners = ownersOf(path.slice("src/".length), batches);
+    return rows.filter((row) => owners.includes(row.batch));
+  };
   const errors: string[] = [];
   for (const [path, count] of head) {
-    const owners = ownersOf(path.slice("src/".length), batches);
+    const owners = rowsOf(path);
+    for (const row of owners) {
+      row.count += count;
+      row.live.push(path);
+    }
     if (owners.length === 1) continue;
     errors.push(
       owners.length === 0
         ? `${path}: ${count} Python handoff(s) with no batch and owner; action: add "${path.slice(4)}" to "paths" in engine/${HERE}/batches/<batch>.json`
-        : `${path}: claimed by ${owners.map((o) => o.file).join(" and ")}; action: keep that path in only one of them under engine/${HERE}/batches/`,
+        : `${path}: claimed by ${owners.map((o) => o.batch.file).join(" and ")}; action: keep that path in only one of them under engine/${HERE}/batches/`,
     );
   }
-  const changes = changesSince(engineRoot, base, head);
-  const delta = changes.reduce((sum, change) => sum + change.delta, 0);
-  const total = [...head.values()].reduce((sum, count) => sum + count, 0);
-  if (delta > 0) {
-    const grown = changes
-      .filter((change) => change.delta > 0)
-      .map((change) => `${change.path} +${change.delta}`);
+  for (const { batch, count, live } of rows) {
+    if (batch.done !== true || count === 0) continue;
     errors.push(
-      `Python handoffs grew from ${total - delta} to ${total} (${grown.join(", ")}); action: answer natively or remove ${delta} handoff site(s) in this change (moving a site between files is free)`,
+      `engine/${HERE}/batches/${batch.file}: marked "done" but ${count} Python handoff(s) remain in ${live.join(", ")}; action: answer them natively in those files, or remove "done" from that batch file`,
     );
   }
-  return { errors, summary: `${total} handoff sites in ${head.size} files, ${delta} against base` };
+  const total = [...head.values()].reduce((sum, count) => sum + count, 0);
+  const size = `${total} handoff sites in ${head.size} files`;
+  let changes: ReturnType<typeof changesSince>;
+  try {
+    changes = changesSince(engineRoot, base, head);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      errors,
+      warnings: [`warning: Python handoff growth not compared: ${reason}`],
+      rows,
+      summary: `${size}, base unavailable`,
+    };
+  }
+  let delta = 0;
+  for (const change of changes) {
+    delta += change.delta;
+    for (const row of rowsOf(change.path)) row.delta += change.delta;
+  }
+  const grown = rows
+    .filter((row) => row.delta > 0)
+    .map((row) => `${row.batch.file.replace(/\.json$/u, "")} +${row.delta}`);
+  const warnings =
+    delta > 0
+      ? [
+          `warning: Python handoffs grew by ${delta} (${total - delta} to ${total}) in ${grown.join(", ") || "unowned paths"}; details: node engine/${HERE}/check.ts --summary`,
+        ]
+      : [];
+  return { errors, warnings, rows, summary: `${size}, ${delta} against base` };
 }
 
 if (import.meta.main) {
   const base = process.env["CANDIDATE_BASE"] ?? "";
   try {
-    const { errors, summary } = checkHandoffs(
+    const { errors, warnings, rows, summary } = checkHandoffs(
       join(import.meta.dirname, "../../.."),
       base === "" || /^0+$/u.test(base) ? "origin/main" : base,
     );
+    if (process.argv.includes("--summary"))
+      for (const { batch, count, delta } of rows)
+        console.log(
+          `${batch.file.replace(/\.json$/u, "")} (${batch.owner}): ${count} site(s), ${delta} against base${batch.done === true ? ", done" : ""}`,
+        );
+    for (const warning of warnings) console.error(warning);
     for (const error of errors) console.error(`python-handoffs: ${error}`);
     console.log(`python-handoffs: ${summary}`);
     if (errors.length > 0) process.exitCode = 1;

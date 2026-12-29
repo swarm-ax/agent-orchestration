@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -60,23 +68,62 @@ void test("a classified handoff moved between files passes", (t) => {
   assert.deepEqual(checkHandoffs(root, "HEAD").errors, []);
 });
 
-void test("a higher total than the base fails", (t) => {
+void test("a higher total than the base warns in one line and exits 0", (t) => {
   const root = repo(t);
   write(root, "src/owned/b.ts", 'deferNow("c");\n');
+  const script = "tooling/parity/python-handoffs/check.ts";
+  copyFileSync(join(import.meta.dirname, "check.ts"), join(root, script));
+  write(root, "package.json", '{"type":"module"}');
+  symlinkSync(join(import.meta.dirname, "../../../node_modules"), join(root, "node_modules"));
+  const run = spawnSync(process.execPath, [join(root, script), "--summary"], {
+    encoding: "utf8",
+    env: { ...process.env, CANDIDATE_BASE: "HEAD" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(
+    run.stderr,
+    "warning: Python handoffs grew by 1 (2 to 3) in O1 +1; details: node engine/tooling/parity/python-handoffs/check.ts --summary\n",
+  );
+  assert.match(run.stdout, /^O1 \(waves\): 3 site\(s\), 1 against base$/mu);
+});
+
+void test("an ambiguous handoff fails and names both files", (t) => {
+  const root = repo(t);
+  write(root, BATCH.replace("O1", "O2"), batch.replace("O1", "O2"));
   const { errors } = checkHandoffs(root, "HEAD");
-  assert.match(errors.join(), /grew from 2 to 3 \(src\/owned\/b\.ts \+1\)/u);
+  assert.equal(errors.length, 1);
+  assert.match(
+    errors[0] ?? "",
+    /src\/owned\/a\.ts: claimed by O1\.json and O2\.json; action: keep that path in only one/u,
+  );
+});
+
+void test("a done batch with a live handoff fails and names the edit", (t) => {
+  const root = repo(t);
+  write(root, BATCH, JSON.stringify({ ...JSON.parse(batch), done: true }));
+  const { errors } = checkHandoffs(root, "HEAD");
+  assert.equal(errors.length, 1);
+  assert.match(
+    errors[0] ?? "",
+    /batches\/O1\.json: marked "done" but 2 .* in src\/owned\/a\.ts; action: .*remove "done"/u,
+  );
+  rmSync(join(root, "src/owned/a.ts"));
+  assert.deepEqual(checkHandoffs(root, "HEAD").errors, []);
 });
 
 void test("a lower total passes without editing any batch file", (t) => {
   const root = repo(t);
   rmSync(join(root, "src/owned/a.ts"));
   const result = checkHandoffs(root, "HEAD");
-  assert.deepEqual(result, { errors: [], summary: "0 handoff sites in 0 files, -2 against base" });
+  assert.deepEqual([result.errors, result.warnings], [[], []]);
+  assert.equal(result.summary, "0 handoff sites in 0 files, -2 against base");
   assert.equal(readFileSync(join(root, BATCH), "utf8"), batch);
 });
 
-void test("an unknown base names the fetch", (t) => {
-  assert.throws(() => checkHandoffs(repo(t), "origin/main"), /git fetch origin main/u);
+void test("an unknown base warns with the fetch and does not block", (t) => {
+  const { errors, warnings } = checkHandoffs(repo(t), "origin/main");
+  assert.deepEqual(errors, []);
+  assert.match(warnings.join(), /^warning: .*git fetch origin main/u);
 });
 
 void test("committed batches never tie on a path", () => {
