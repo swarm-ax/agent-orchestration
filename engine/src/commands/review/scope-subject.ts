@@ -51,10 +51,11 @@ function scopeSubject(
     return { ...base, identity, key: undefined };
   }
   const forge = route === undefined ? { ref, name, item } : { ref, name, item, route };
-  const identity = forgeIdentity(forge, remotes(), false);
+  const fetched = remotes();
+  const identity = forgeIdentity(forge, fetched, false);
   if (identity.kind === "unverified") return { ...base, identity, key: undefined };
   const found = `${String(identity.authority)}/${String(identity.repo_path)}`;
-  return { ...base, identity, key: forgeKey(String(identity.kind), found, item, url) };
+  return { ...base, identity, key: forgeKey(String(identity.kind), found, item, url), fetched };
 }
 
 /** The subject of the `--ref` of a receipt written from the checkout at `where`. */

@@ -72,6 +72,8 @@ const ITEM_PAGE = pythonRegex(
 );
 
 function itemUrl(value: string): boolean {
+  // Python reads the scheme case-sensitively, and the route words in any case.
+  if (!value.startsWith("https://") && !value.startsWith("http://")) return false;
   const match = ITEM_URL.exec(value);
   return match !== null && ITEM_PAGE.test(match[1] ?? "");
 }
