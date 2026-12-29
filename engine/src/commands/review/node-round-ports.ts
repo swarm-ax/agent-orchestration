@@ -161,7 +161,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: (_args, root) => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => (last = admission?.assets ?? h.readAssetsFile(ap())).map,
+      assets: () => (last = admission?.assets ?? h.readAssetsFile(ap(), true)).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
       matchesRepo: (binding, receipt, assets) =>

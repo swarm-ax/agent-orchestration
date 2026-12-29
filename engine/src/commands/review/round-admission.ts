@@ -55,7 +55,7 @@ function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
   const file = journal.readFile(path);
   if (file.kind === "dangling") return h.defer("unreadable assets");
   const text = file.kind === "file" ? decoder().decode(file.bytes) : "";
-  const parsed = ad.parseAssets(text, path);
+  const parsed = ad.parseAssets(text, path, undefined, true);
   if (!parsed.ok) return h.defer("invalid assets");
   if (parsed.assets.has("harnesses")) h.defer("harness overlays");
   const map = ad.harnessAliases(parsed.assets, env, named);

@@ -39,7 +39,6 @@ const GATE_DEFERS: readonly string[] = [
   "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high --provider claude --model claude-opus-5-5 --effort high",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
-  "review-round --ref item-7 --selection sel-fixture-1",
   "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",
   "land-check --plan --ref item-7 --risk low",
   "land-check --ref item-7 --risk low --target github.com/maintainers/orchard#7 --adapter github --operation merge --assets absent.yaml",
