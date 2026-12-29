@@ -86,6 +86,7 @@ type Acquisition = {
 export class ReviewsLockBudget implements ReviewsLock, LockWait {
   readonly limitMs: number;
   #spent = 0;
+  #attempts = 0;
   #since: number | undefined;
   #acquisition: Acquisition;
   constructor(limitMs: number, acquisition: Acquisition = {}) {
@@ -100,6 +101,10 @@ export class ReviewsLockBudget implements ReviewsLock, LockWait {
   /** Whole milliseconds waited so far: 0 when no lock was held elsewhere. */
   get lockWaitMs(): number {
     return Math.round(this.#elapsed());
+  }
+  /** Lock acquisitions attempted through this budget. */
+  get lockAttempts(): number {
+    return this.#attempts;
   }
   waiting(path: string): number {
     const now = globalThis.performance.now();
@@ -117,6 +122,7 @@ export class ReviewsLockBudget implements ReviewsLock, LockWait {
     this.#since = undefined;
   }
   lock<T>(path: string, work: () => T): T {
+    this.#attempts += 1;
     return nodeLocks({ sleep }, this.#acquisition.before?.(), this).lock(path, work);
   }
 }
@@ -167,7 +173,10 @@ export function metered<T>(
   try {
     return run();
   } finally {
-    if (meter !== undefined) meter.waitMs = budget.lockWaitMs;
+    if (meter !== undefined) {
+      meter.waitMs = budget.lockWaitMs;
+      if (meter.attempts === 0) meter.attempts = budget.lockAttempts;
+    }
   }
 }
 

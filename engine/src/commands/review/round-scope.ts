@@ -28,7 +28,7 @@ type Row = Py | Readonly<Record<string, unknown>>;
 type Names = ReadonlySet<string>;
 type Mark = Readonly<Record<"reader" | "current" | "shadow", string>>;
 type Req = Record<"raw" | "trimmed" | "label" | "repo", string> &
-  Record<"cap" | "self" | "round", boolean>;
+  Record<"cap" | "self" | "round", boolean> & { noLand?: boolean };
 type Deps = Evidence & {
   aliases: ad.Aliases;
   reqId: (r: string) => ad.PyObject | undefined;
@@ -265,7 +265,7 @@ function isLocalClash(e: Entry, q: Req): boolean {
 function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boolean) {
   for (const p of scan.parents) {
     const h = scan.hits.filter((e) => e.digest === p);
-    if (h.length === 1 && !ad.pyTruthy(h[0]?.row.get("parent_conflict")))
+    if (h.length > 1 || (h.length === 1 && !ad.pyTruthy(h[0]?.row.get("parent_conflict"))))
       d.defer("unported review history");
   }
   for (const e of scan.hits) {
@@ -313,7 +313,8 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const [cAuth, cPath] = epOf(e.source);
     const [cEp, same] = [epKey(cAuth, cPath), cc === q.repo];
     if (cc !== undefined && !same) {
-      if (isTied(e, cEp, cc)) foreign.add(e.row, e.digest);
+      const tied = isTied(e, cEp, cc);
+      if (tied || claim !== undefined) foreign.add(e.row, e.digest, tied, e.decoded);
       return "distinct" as const;
     }
     // The pre-check passed over this entry, so nothing short of the proof may answer for it.

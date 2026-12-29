@@ -19,7 +19,6 @@ import * as rs from "./round-scope.ts";
 export { stripUrlCredentials, unresolvedRetry } from "./round-claim.ts";
 
 type Git = ReturnType<typeof ad.checkoutGit>;
-const ROUND_GIT = { mode: "refs", requireFullHistory: true, semanticConfig: true } as const;
 type RoundRef = ReturnType<typeof classify>;
 
 const decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -86,10 +85,14 @@ function sameParent(path: string, parent: string): boolean {
 }
 
 const unported = () => h.defer("unported review history");
-function outsideScope(row: ad.PyObject) {
+function outsideScope(row: ad.PyObject, corrected?: Set<string>) {
   const event = row.get("event");
   if (event === "identity-correction") {
-    if (typeof row.get("row_digest") === "string" && !h.withoutPython()) unported();
+    const target = row.get("row_digest");
+    if (typeof target === "string" && target !== "") {
+      if (!h.withoutPython() || row.has("identity") || row.has("rehome_from")) unported();
+      corrected?.add(target);
+    }
     return true;
   }
   const skill = row.get("component") === "skill:agent-orchestration";
@@ -123,8 +126,9 @@ function history(
   const plans = po.planRows(aliases);
   const numbered = numberedHistory(ref.raw);
   const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(raw);
+  const corrected = new Set<string>();
   const visit = (row: ad.PyObject) => {
-    if (outsideScope(row)) return;
+    if (outsideScope(row, corrected)) return;
     scopeScan?.visit(row);
     const label = row.get("ref");
     plans.visit(row);
@@ -140,6 +144,8 @@ function history(
     if (ref.raw === "") return h.defer("malformed review ledger");
     hold = "hold review; " + error.message;
   }
+  if (corrected.size > 0 && scopeScan?.hits.some((e) => corrected.has(e.digest)) === true)
+    unported();
   return { hold, scopeScan, plans, verifyLedger, capShadow: numbered.snapshot() };
 }
 
@@ -172,8 +178,8 @@ function declaredProjects(
   return { checkout, verified: given === root ? checkout : declaredIn(given) };
 }
 
-const ordinaryRound = (a: h.Row) =>
-  a.cmd === "review-round" && a.brief !== true && a.land !== true && !h.isSet(a.selection);
+const noLandRound = (a: h.Row) => a.cmd === "review-round" && a.land !== true;
+const ordinaryRound = (a: h.Row) => noLandRound(a) && a.brief !== true && !h.isSet(a.selection);
 
 function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.repo_dir) {
   const ref = classify(a);
@@ -200,21 +206,12 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
   );
   const read = ad.checkoutGit({ cwd: root, env });
   const names = () => io.declaredNames(root, read);
-  let listing: ReturnType<Git> | undefined;
-  const git: Git = (args) =>
-    args.length === 1 && args[0] === "remote" ? (listing ??= read(args)) : read(args);
-  const fetched = new Set<string>();
+  const remotes = ad.createRemoteTracker(journal, topOf, read, env, hold !== undefined);
+  const { git, fetched } = remotes;
   const project = validProject(a, checkout);
   const projCanon = project === undefined ? undefined : (ad.aliasRepo(project, aliases) ?? project);
-  let [gitDone, fetchedDone] = [false, false];
+  let gitDone = false;
   let identity: h.Row | undefined;
-  const loadFetched = () => {
-    if (!fetchedDone) {
-      fetchedDone = true;
-      for (const [, repo] of ad.fetchRepositories(git, ad.remoteNames(git))) fetched.add(repo);
-    }
-    return fetched;
-  };
   function inspectGit() {
     if (gitDone) return identity;
     gitDone = true;
@@ -225,11 +222,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
         a.full === true ||
         po.reviewedPlans(plans).length > 0)
     ) {
-      const top = topOf();
-      if (top !== undefined) {
-        ad.watchPlainGit(journal, top, env, ROUND_GIT);
-        if (ref.forge?.name.includes("/") === true || a.full === true) loadFetched();
-      }
+      remotes.watch();
+      if (ref.forge?.name.includes("/") === true || a.full === true) remotes.load();
     }
     return (identity = resolveRoundRef(ref, fetched, h.isStr(a.repo) && !h.isStr(a.repo_dir)));
   }
@@ -242,6 +236,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     cap: a.cap === true,
     self: a.self_review === true,
     round: ordinaryRound(a),
+    noLand: noLandRound(a),
   };
   const depsFor = (pastNames: () => readonly string[] | undefined) => ({
     aliases,
@@ -249,11 +244,11 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       const id = inspectGit();
       return id && rs.asPyRow(id.kind === "local" ? { ...id, namespace: canon } : id);
     },
-    fetched: () => (inspectGit(), loadFetched()),
+    fetched: () => (inspectGit(), remotes.load()),
     isDisjoint: (other: string | undefined, repo: string) =>
       io.disjointFrom(other, repo, aliases, pastNames),
     shared: (ids: ReadonlySet<string>, projects: ReadonlySet<string>, repo: string) => {
-      if (a.cmd !== "review-round") return undefined;
+      if (!noLandRound(a)) return undefined;
       const past = pastNames();
       if (past === undefined) return undefined;
       const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
@@ -333,6 +328,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     lines: Parameters<io.PrepareReview>[0],
     fresh: () => boolean,
   ): void => {
+    if (!journal.verify()) throw new h.Changed("review inputs changed");
     const [latest, sc] = h.rechecked(() => {
       const seen = history(env, path, a.brief === true, ref, rawRef, aliases, lines);
       if (seen.hold !== undefined || seen.scopeScan === undefined)

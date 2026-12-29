@@ -8,6 +8,7 @@ import { repoNameLog } from "./checkout-identity.ts";
 import {
   crossProjectRequest,
   disjointCrossProject,
+  hasForeignVeto,
   type CrossProjectDeps,
   type CrossProjectRequest,
   type RowFields,
@@ -260,7 +261,7 @@ type ForeignDeps = Evidence & CrossProjectDeps;
 /** Collect formerly deferred foreign rows whose commits can be ruled out locally. Local rows
  * suppress TS-only checkout advisories; PR/unverified rows keep Python's shadow advisories. */
 function collectEvidence(
-  q: { raw: string; label: string; repo: string },
+  q: { raw: string; label: string; repo: string; noLand?: boolean },
   d: ForeignDeps,
   forge: boolean,
 ) {
@@ -277,10 +278,14 @@ function collectEvidence(
     return req;
   };
   return {
-    add(row: RowFields, digest: string) {
+    add(row: RowFields, digest: string, tied = true, decoded?: readonly [string, string, string]) {
+      if (forge && q.noLand !== true) {
+        if (tied || hasForeignVeto(row)) return d.defer(REASON);
+        return;
+      }
       const event = row.get("event");
       const found = forge
-        ? disjointCrossProject(row, q, d, loadReq())
+        ? disjointCrossProject(row, q, d, loadReq(), tied, decoded)
         : q.raw === q.label && (event === "review-round" || event === "self-review")
           ? (() => {
               const project = isolated(row, q.raw, REVIEW_KEYS);
