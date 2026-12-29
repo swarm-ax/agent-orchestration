@@ -14,6 +14,29 @@ manual() {
   exit 1
 }
 
+# A signed engine that cannot be had fails closed: the engine of another
+# fingerprint never runs in its place. No binary is known yet, so the health
+# record's sha256 holds the fingerprint.
+unsigned() {  # reason note action
+  if "$held"; then
+    if [ -n "$id" ]; then version=$(skill_version) target=$host sha=$id; fi
+    outcome "$1"
+  fi
+  printf 'note: %s\naction: %s\n' "$2" "$3" >&2
+  exit 1
+}
+
+rejected() {
+  unsigned provenance "signed engine verification failed for fingerprint $(short_id) (${why:-no usable engine in the signed answer})" \
+    "do not bypass verification; inspect the release attestation or update the skill copy and retry sh \"$scripts/orch\" install"
+}
+
+short_id() { printf '%s' "${id%"${id#????????????}"}"; }
+
+skill_version() {
+  sed -n '1{/^---$/!q;};1d;/^---$/q;s/^  version: *"\([0-9.]*\)" *$/\1/p' "$skill/SKILL.md" 2>/dev/null | sed 1q
+}
+
 # The last outcome of an install that held the lock, as `board` reads it. A
 # failed background install also waits 10 minutes, then 1 hour, and its first
 # failure leaves .told for one later call to report.
@@ -23,8 +46,13 @@ outcome() {
     set -- installed native null
   else
     if "$background" && now=$(date +%s); then
-      printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"${pending:-$entry}/.retry"
-      [ "$count" != 0 ] || : >"${pending:-$entry}/.told"
+      if [ "$1" = not_published ]; then
+        # Publication takes minutes: retry soon, and leave nothing to report.
+        printf '%s %s %s\n' $((now + 300)) "$count" "$1" >"${pending:-$entry}/.retry"
+      else
+        printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"${pending:-$entry}/.retry"
+        [ "$count" != 0 ] || : >"${pending:-$entry}/.told"
+      fi
     fi
     set -- fallback python "\"$1\""
   fi
@@ -265,6 +293,7 @@ try_node_miss() {
           case $reason in
             offline) node_reason=offline ;;
             sandbox) node_reason=sandbox ;;
+            not_published) node_reason=absent ;;
             *) node_reason=blocked ;;
           esac
         fi
@@ -366,6 +395,7 @@ nap() {
 failure() {
   case $reason in
     (node_missing|node_too_old) printf '%s: %s' "$reason" "$node_first" ;;
+    (not_published) printf 'no signed engine is published yet for this skill copy' ;;
     (''|*[!a-z_]*) printf 'the background engine download failed (error)' ;;
     (*) printf 'the background engine download failed (%s)' "$reason" ;;
   esac
@@ -818,7 +848,38 @@ resolve_rows() {
     node_need=
     return 5
   fi
-  answer=$("$node_bin" "$resolver" "$skill" "$id" </dev/null)
+  answered=0
+  ask_resolver || answered=$?
+  # One short retry for a network blip, only where someone waits for the install.
+  if [ "$answered" = 4 ] && ! "$background" && ! legacy_pin && ! cached_signed; then
+    sleep 2
+    answered=0
+    ask_resolver || answered=$?
+  fi
+  return "$answered"
+}
+
+# Whether the record of this folder names a verified engine already here.
+cached_signed() (
+  # shellcheck disable=SC2030 # Only this subshell reads rows without sizes.
+  install=false
+  read_record && signed_row "$host" && verified 2>/dev/null
+)
+
+# Sets answer from the rows of a success, or why from the first line of a failure.
+ask_resolver() {
+  why=
+  said=$("$node_bin" "$resolver" "$skill" "$id" </dev/null 2>&1) || {
+    status=$?
+    case $said in
+      *'orch: engine fingerprint: '*)
+        why=${said#*'orch: engine fingerprint: '}
+        why=${why%%'
+'*} ;;
+    esac
+    return "$status"
+  }
+  answer=$(printf '%s\n' "$said" | grep '^[0-9]') || answer=
 }
 
 no_build() {
@@ -854,6 +915,7 @@ legacy_pin() {
 # Normal calls only read the signed record. On a miss the detached installer
 # resolves it under the same identity lock that the waiter observes.
 signed_engine() {
+  # shellcheck disable=SC2031 # cached_signed changes only its own copy.
   if [ "$install" = false ]; then
     skill_identity || { id=; return 0; }
     run_signed_cached "$@"
@@ -891,18 +953,20 @@ signed_engine() {
       printf 'ok: the signed engine is already installed; the network gave no answer\n'
       exit 0
     fi
-    legacy_pin || unreachable 'the signed engine answer of this skill folder'
+    legacy_pin || unsigned offline "cannot reach GitHub to verify the signed engine (${why:-no detail from the resolver})" \
+      "check network access and run sh \"$scripts/orch\" install (once cached, orch runs offline)"
     printf 'orch: the network gave no signed engine; using engine.txt\n' >&2
     return 0
   fi
   if [ "$resolved" = 3 ]; then
     [ "$host" != node-bundle ] || [ "${AO_ENGINE_FINGERPRINT:-}" = require ] || no_build
-    legacy_pin || manual 'no signed engine is available for this skill folder'
+    legacy_pin || unsigned not_published "no signed engine is published yet for this skill copy (version $(skill_version), fingerprint $(short_id))" \
+      "wait a few minutes for engine publication to finish and run sh \"$scripts/orch\" install, or run npx skills update agent-orchestration to fetch a published copy"
     printf 'orch: no signed engine for this skill folder; using engine.txt\n' >&2
     return 0
   fi
   # shellcheck disable=SC2015 # Either a failed lookup or an invalid row requires the same diagnostic.
-  [ "$resolved" = 0 ] && signed_row "$host" || manual 'the signed engine answer for this skill folder was rejected'
+  [ "$resolved" = 0 ] && signed_row "$host" || rejected
   pending=$cache/signed/$id
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   install_pin
@@ -1089,7 +1153,7 @@ skill_dispatch() {
       break
     done 3<"$scripts/engine.txt"
   fi
-  [ "$install" = false ] || manual 'no engine pin for this host; unset AO_ENGINE_FINGERPRINT to install the signed engine'
+  [ "$install" = false ] || manual 'no engine for this host; unset AO_ENGINE_FINGERPRINT to install the signed engine'
   if [ -n "$pending" ] && ! "$had_pin" && ! "$required"; then engine_miss "$@"; fi
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
   if "$engine_only"; then

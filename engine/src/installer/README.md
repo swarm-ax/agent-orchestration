@@ -107,12 +107,15 @@ record or its verified binary, the call is a miss as described above. A call tha
 the verified Node bundle of the record.
 
 A first install needs the network and Node 18 or later, which verifies the signature. Without that
-Node, without a reply or without an answer, or when a download fails, `install` prints one `action:`
-line, exits 1 and leaves no download and no record. If an `engine.txt` is beside the launcher,
-`install` uses that pin instead when Node, the reply or the answer is missing. An answer that fails a
-check always exits 1 and installs nothing. A host with neither a published binary nor Node 26 exits 0
-and keeps the Python route. When the recorded engine is already installed, `install` without Node or
-without a reply exits 0.
+Node, without a reply or without an answer, or when a download fails, `install` exits 1 and leaves no
+download and no record. It never runs the engine of another fingerprint. A foreground `install` retries
+an unreachable reply once after 2 seconds, then prints one `note:` and one `action:` line for an
+unpublished engine, an unreachable GitHub or a failed verification. A background install records the
+reason in `native.health.json`; an unpublished engine is retried after 5 minutes and reports nothing.
+If an `engine.txt` is beside the launcher, `install` uses that pin instead when Node, the reply or the
+answer is missing. An answer that fails a check always exits 1 and installs nothing. A host with
+neither a published binary nor Node 26 exits 0 and keeps the Python route. When the recorded engine is
+already installed, `install` without Node or without a reply exits 0.
 
 `engine-publish.yml` first creates the immutable `engine-src-<source_hash>` release if it is missing.
 Then it verifies the `manifest.json` of that release and attests the identity with it, also when only

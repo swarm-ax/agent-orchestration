@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -21,6 +22,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { tryLockDb } from "../commands/shared/lock-db.ts";
+import { readHealth } from "./health.ts";
 import { install } from "./install.ts";
 import { hostInfo, detectTarget } from "./manifest.ts";
 
@@ -434,4 +436,154 @@ await test("a content seal is verified before activating or reusing an executabl
   assert.equal(existsSync(first.path), false);
   assert.equal(existsSync(first.path + ".verified"), false);
   assert.equal((await install(sealed, options)).status, "installed");
+});
+
+/** A skill folder with its shipped launcher, a scripted resolver and a mirror served by `curl`. */
+function skillSandbox(t: TestContext) {
+  const { root, cache, shims } = sandbox(t);
+  const skill = join(root, "skill");
+  const scripts = join(skill, "scripts");
+  mkdirSync(join(skill, "engine-changes"), { recursive: true });
+  mkdirSync(scripts);
+  for (const name of ["orch", "orch-launcher.sh"])
+    copyFileSync(
+      new URL(`../../../skills/agent-orchestration/scripts/${name}`, import.meta.url).pathname,
+      join(scripts, name),
+    );
+  writeFileSync(join(skill, "SKILL.md"), '---\nmetadata:\n  version: "1.2.3"\n---\n');
+  writeFileSync(join(scripts, "orch.py"), "");
+  script(join(shims, "python3"), "echo python");
+  script(join(shims, "sleep"), `echo "$1" >>'${join(root, "sleeps")}'`);
+
+  const source = "5".repeat(64);
+  const report = JSON.stringify({ schema: 2, source_hash: source });
+  const mirror = join(root, "mirror");
+  mkdirSync(mirror);
+  const target = process.platform === "darwin" ? "darwin-arm64" : `linux-${process.arch}-musl`;
+  const assets = [
+    [
+      target,
+      `agent-orchestration-${target}`,
+      `#!/bin/sh\n[ "$1" != --self-check ] || { echo '${report}'; exit; }\necho signed\n`,
+    ],
+    ["node-bundle", "agent-orchestration-node.mjs", `console.log('${report}');\n`],
+  ] as const;
+  const rows = assets.map(([name, file, body]) => {
+    writeFileSync(join(mirror, file), body);
+    const sha = createHash("sha256").update(body).digest("hex");
+    return `1.2.3 ${name} ${sha} ${source} ${Buffer.byteLength(body)}`;
+  });
+  script(join(shims, "curl"), `for url; do :; done; exec cat "${mirror}/\${url##*/}"`);
+
+  // Each call takes the next exit code of ANSWERS and keeps the last one.
+  const asked = join(root, "asked");
+  writeFileSync(
+    join(scripts, "engine-resolver.mjs"),
+    `import { appendFileSync, readFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(asked)}, "x");
+const answers = process.env.ANSWERS.split(",");
+const code = Number(answers[readFileSync(${JSON.stringify(asked)}, "utf8").length - 1] ?? answers.at(-1));
+if (code === 0) process.stdout.write(${JSON.stringify(rows.join("\n") + "\n")});
+else console.error("orch: engine fingerprint: reason " + code);
+process.exitCode = code;
+`,
+  );
+  const orch = join(scripts, "orch");
+  const run = (answers: string, ...args: string[]) => {
+    rmSync(asked, { force: true });
+    rmSync(join(root, "sleeps"), { force: true });
+    const result = spawnSync("sh", [orch, ...args], {
+      encoding: "utf8",
+      env: {
+        PATH: `${shims}:/usr/bin:/bin`,
+        HOME: root,
+        AO_BIN_CACHE_DIR: cache,
+        AO_ENGINE_INSTALL: args[0] === "install" ? "auto" : "off",
+        ANSWERS: answers,
+      },
+    });
+    const read = (name: string) =>
+      existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8") : "";
+    return {
+      status: result.status,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      asked: read("asked").length,
+      sleeps: read("sleeps"),
+    };
+  };
+  const version = "1.2.3\n";
+  const fingerprint = createHash("sha256").update(version).digest("hex").slice(0, 12);
+  return { skill, scripts, cache, run, fingerprint };
+}
+
+await test("a foreground install without a signed engine fails closed with its reason", (t) => {
+  const { scripts, cache, run, fingerprint } = skillSandbox(t);
+  const retry = `run sh "${scripts}/orch" install`;
+  const cases = [
+    {
+      answer: "3",
+      asked: 1,
+      sleeps: "",
+      note: `no signed engine is published yet for this skill copy (version 1.2.3, fingerprint ${fingerprint})`,
+      action: `wait a few minutes for engine publication to finish and ${retry}, or run npx skills update agent-orchestration to fetch a published copy`,
+    },
+    {
+      answer: "4",
+      asked: 2,
+      sleeps: "2\n",
+      note: "cannot reach GitHub to verify the signed engine (reason 4)",
+      action: `check network access and ${retry} (once cached, orch runs offline)`,
+    },
+    {
+      answer: "1",
+      asked: 1,
+      sleeps: "",
+      note: `signed engine verification failed for fingerprint ${fingerprint} (reason 1)`,
+      action: `do not bypass verification; inspect the release attestation or update the skill copy and retry sh "${scripts}/orch" install`,
+    },
+  ];
+  for (const { answer, note, action, asked, sleeps } of cases) {
+    const stderr = `note: ${note}\naction: ${action}\n`;
+    assert.deepEqual(run(answer, "install"), { status: 1, stdout: "", stderr, asked, sleeps });
+    assert.equal(existsSync(cache), false);
+  }
+});
+
+await test("the one retry can succeed, and only the current fingerprint's engine ever runs", (t) => {
+  const { skill, cache, run } = skillSandbox(t);
+  const first = run("4,0", "install");
+  assert.deepEqual([first.status, first.asked, first.sleeps], [0, 2, "2\n"], first.stderr);
+  assert.equal(run("4", "check").stdout, "signed\n");
+
+  const offline = run("4", "install");
+  assert.deepEqual([offline.status, offline.asked, offline.sleeps], [0, 1, ""], offline.stderr);
+  assert.match(offline.stdout, /already installed/);
+
+  writeFileSync(join(skill, "engine-changes", "a".repeat(16)), "");
+  for (const answer of ["3", "4", "1"]) {
+    const result = run(answer, "install");
+    assert.deepEqual([result.status, result.stdout], [1, ""], result.stderr);
+  }
+  assert.equal(run("4", "check").stdout, "python\n");
+  assert.equal(existsSync(join(cache, "native.health.json")), true);
+});
+
+await test("a background install records an unpublished engine and stays silent", (t) => {
+  const { cache, run } = skillSandbox(t);
+  const before = Math.floor(Date.now() / 1000);
+  const first = run("3", "install", "--background");
+  assert.deepEqual([first.status, first.stdout, first.stderr, first.sleeps], [1, "", "", ""]);
+  assert.equal(readHealth(cache)?.reason, "not_published");
+  const [pending] = readdirSync(join(cache, "signed"));
+  const state = join(cache, "signed", pending ?? "");
+  const [next, failures, reason] = readFileSync(join(state, ".retry"), "utf8").trim().split(" ");
+  assert.ok(Number(next) >= before + 300 && Number(next) < before + 600, next);
+  assert.deepEqual([failures, reason], ["0", "not_published"]);
+  assert.equal(existsSync(join(state, ".told")), false);
+
+  const again = run("3", "install", "--background");
+  assert.deepEqual([again.status, again.stderr, again.asked], [0, "", 0]);
+  const call = run("3", "check");
+  assert.deepEqual([call.stdout, call.stderr, call.asked], ["python\n", "", 0]);
 });

@@ -123,8 +123,8 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
     def test_without_engine_txt_a_missing_answer_or_node_is_one_action_and_a_clean_cache(self):
         (self.skill / "scripts/engine.txt").unlink()
         cases = {
-            "no answer": ({"ANSWER": "3"}, "no signed engine is available"),
-            "no network": ({"ANSWER": "4"}, "connect to the network"),
+            "no answer": ({"ANSWER": "3"}, "no signed engine is published yet"),
+            "no network": ({"ANSWER": "4"}, "cannot reach GitHub"),
             "old node": ({"NODE_VERSION": "v16.20.2"}, "Node 18+ is required"),
         }
         for name, (env, message) in cases.items():
@@ -257,7 +257,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
             with self.subTest(name):
                 result = self.run_orch("install", AO_ENGINE_FINGERPRINT="1", **change)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("rejected", result.stderr)
+                self.assertIn("signed engine verification failed", result.stderr)
                 self.assertEqual(self.lines("log"), [])
                 self.assertFalse(self.cache.exists())
 
@@ -476,7 +476,7 @@ class SignedNodeBundle(unittest.TestCase):
             with self.subTest(value):
                 result = self.orch("install", ANSWER="4", AO_ENGINE_FINGERPRINT=value)
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
-                self.assertIn(action, result.stderr)
+                self.assertIn(f'action: check network access and run sh "{self.entry}" install', result.stderr)
                 self.assertEqual((result.stderr.count("action:"), self.lines("log")), (1, []))
                 self.assertFalse(self.cache.exists())
         result = self.orch("install", CUT=base.TARGET.rpartition("-")[2])
