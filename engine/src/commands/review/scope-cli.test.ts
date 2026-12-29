@@ -85,11 +85,14 @@ void test("incomplete tasks return the action and unsupported flags defer withou
       stderr: "",
     },
   );
-  expectDefer(
-    ["--base", repo.base, "--ledger", "ledger.jsonl"],
-    repo.dir,
-    "scope implementation receipt needs Python",
-  );
+  const ledgerArgs = Object.freeze(["--base", repo.base, "--ledger", "ledger.jsonl"]);
+  assert.deepEqual(runScopeCommand(ledgerArgs, { cwd: repo.dir, env: cleanEnv(), home: box }), {
+    status: "handled",
+    exitCode: 0,
+    stdout: "action: ok\n",
+    stderr: "",
+  });
+  assert.deepEqual(ledgerArgs, ["--base", repo.base, "--ledger", "ledger.jsonl"]);
   expectDefer(
     ["--base", repo.base, "--idempotency-key", "key-1"],
     repo.dir,

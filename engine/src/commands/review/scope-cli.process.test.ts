@@ -171,8 +171,7 @@ function deferredCase(rng: () => number): Case {
     {
       cwd: cleanRepo.dir,
       argv: ["scope", "--base", cleanRepo.base, "--ledger", join(box, "ledger.jsonl")],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: cleanRepo.dir,
@@ -252,8 +251,7 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     {
       cwd: cleanRepo.dir,
       argv: ["scope", "--base", cleanRepo.base, "--ledger", join(box, "ledger.jsonl")],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: crissCrossRepo.dir,
