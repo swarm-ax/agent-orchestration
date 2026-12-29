@@ -76,11 +76,12 @@ export function createActions(slug: string, token: string, transport: Transport 
 function observeJob(suite: string, job: Job): StepObservation {
   const noted = (pattern: RegExp) => job.notes.some((note) => pattern.test(note));
   const unknown = job.annotationsUnavailable;
-  if (job.conclusion === "timed_out" || noted(/maximum execution time/u))
-    return { suite, role: "suite", conclusion: "timed_out", infrastructure: unknown };
-  if (job.conclusion !== "failure")
-    return { suite, role: "suite", conclusion: "cancelled", infrastructure: unknown };
   const { steps } = job;
+  const timedOut = job.conclusion === "timed_out" || noted(/maximum execution time/u);
+  if (timedOut && steps.length === 0)
+    return { suite, role: "suite", conclusion: "timed_out", infrastructure: unknown };
+  if (!timedOut && job.conclusion !== "failure")
+    return { suite, role: "suite", conclusion: "cancelled", infrastructure: unknown };
   const upload = steps.length > 0 && steps.every(({ name }) => name.startsWith("Upload "));
   return {
     suite,

@@ -315,6 +315,31 @@ void test("exit 137 reruns the failed jobs once and then backs off", async (t) =
   assert.deepEqual(f.active().requeueCounts, {});
 });
 
+void test("a step-less timeout retries and backs off while a failed step bisects", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  await f.plan(10);
+  const notes = [
+    "The job has exceeded the maximum execution time of 15m0s",
+    "The operation was canceled.",
+  ];
+  const hung = { name: "typescript / ts-bridge", conclusion: "cancelled", notes };
+  f.fail(job({ ...hung, steps: [] }));
+  assert.match(await f.finalize(10, RED), /^RETRY.*no pull is blamed/u);
+  f.runs.set(10, DONE);
+  await f.plan(11);
+  assert.match(await f.finalize(10, RED, { runAttempt: 2 }), /^BACKOFF/u);
+  assert.equal(count(f, /^unlabel|^comment/u), 0);
+  assert.deepEqual(f.active().requeueCounts, {});
+  f.runs.set(10, { status: "completed", run_attempt: 2 });
+  f.advance(300_000);
+  assert.equal((await f.plan(12)).outputs["batch_id"], "b12");
+  assert.equal(count(f, /^rerun/u), 1);
+  f.fail(job({ ...hung, steps: [{ name: "Tests", conclusion: "failure" }] }));
+  assert.match(await f.finalize(12, RED), /bisect: probe/u);
+});
+
 void test("a refused rerun is replanned", async (t) => {
   const f = liveFixture(t);
   f.open(1);
