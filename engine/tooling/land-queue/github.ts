@@ -253,6 +253,13 @@ function build(options: Options) {
       getPage: (path, window) => requestPage("GET", path, undefined, true, window),
       threads,
     }),
+    /** The publication reads, with every request, retry and wait bounded by the window. */
+    within: (window: RestWindow): PublicationReads =>
+      restReads({
+        repo,
+        getPage: (path) => requestPage("GET", path, undefined, true, window),
+        threads,
+      }),
     findDispatchedRun,
     wakeWorkflow,
     async dispatchWorkflow(file: string, ref: string, match: Dispatch, inputs: object) {
@@ -304,5 +311,6 @@ function build(options: Options) {
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
   };
 }
+type PublicationReads = Pick<ReturnType<typeof restReads>, "latestPushRunsRest" | "runJobsRest">;
 export type GitHub = ReturnType<typeof build>;
 export const createGitHub: (options: Options) => GitHub = build;

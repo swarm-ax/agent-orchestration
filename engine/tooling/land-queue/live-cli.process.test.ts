@@ -87,6 +87,7 @@ void test("the live command certifies with two separate tokens and lands", (t) =
   assert.deepEqual(
     read().map(({ verb, path }) => `${verb} ${path}`),
     [
+      "GET /repos/o/r/actions/workflows/engine-publish.yml/runs?branch=main&event=push&per_page=30&page=1",
       `GET /repos/o/r/commits/${f.pulls[0]?.headSha}/check-runs?per_page=100&page=1`,
       "DELETE /repos/o/r/issues/2/labels/land",
       "GET /repos/o/r/issues/2/comments?per_page=100&page=1",
