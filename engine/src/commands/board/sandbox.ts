@@ -121,7 +121,9 @@ export function safePath(env: BoardEnv, path: string): string {
  * fraction rounds half to even at the microsecond.
  */
 function pythonMtime(ns: bigint): number {
-  const stamp = Number(ns / 1_000_000_000n) + 1e-9 * Number(ns % 1_000_000_000n);
+  // `st_mtime` adds the nanoseconds to the second below the instant, before the epoch too.
+  const nanos = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
+  const stamp = Number((ns - nanos) / 1_000_000_000n) + 1e-9 * Number(nanos);
   const whole = Math.trunc(stamp);
   const scaled = (stamp - whole) * 1e6;
   let micros = Math.round(scaled);

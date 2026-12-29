@@ -453,6 +453,7 @@ await test("TS board, tick, and retro-check read growing repository fleets", (t)
           event: "friction",
           severity: "P2",
           category: "navigation",
+          signature: "gate:slow:check",
         }) + "\n"
       );
     }).join("");
@@ -470,6 +471,8 @@ await test("TS board, tick, and retro-check read growing repository fleets", (t)
     });
     assert.equal(python.status, 0, python.stderr);
     assert.equal(ranked, python.stdout);
+    assert.ok(ranked.includes(`recurring: gate:slow:check | ${count} occurrence(s)`), ranked);
+    assert.ok(ranked.includes("file an issue for gate:slow:check"), ranked);
     for (let i = 0; i < count; i++) {
       assert.ok(ranked.includes(`fixture-${i}`), `board missing fixture-${i}`);
     }

@@ -60,8 +60,7 @@ export function prepareDelivery(
   limit: number | undefined,
 ):
   | { kind: "ok"; change: lock.Change; done: (error: string | undefined) => DelOut }
-  | { kind: "exit"; result: SelectionResult } {
-  const flock = lock.findFlock();
+  | { kind: "exit"; result: SelectionResult; lock: string } {
   const path = join(pdir, ".board-nudges.json");
   lock.checkLockFile(path + ".lock");
   const raw = readState(path, '{"days": {}}');
@@ -110,7 +109,7 @@ export function prepareDelivery(
     return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return (lock.touchLock(flock, path + ".lock"), first);
+  if (first.kind === "exit") return { ...first, lock: path + ".lock" };
   const err = "Permission denied or write failed";
   let [fresh, last]: [DelOut, DelOk] = [first, first];
   const build = (cur: Json) => (
@@ -134,8 +133,12 @@ export function commitOwner(
   del: ReturnType<typeof prepareDelivery>,
 ): { version: ReturnType<Version["done"]>; delivery: DelOut } {
   const changes = del.kind === "ok" ? [ver.change, del.change] : [ver.change];
-  const failed = lock.casCommitAll(lock.findFlock(), changes);
+  const flock = lock.findFlock();
+  const failed = lock.casCommitAll(flock, changes);
   const version = ver.done(failed?.at === 0 ? failed.message : undefined);
+  // Python creates the delivery lock before it rejects the state. Here it waits for the commit,
+  // which may defer.
+  if (del.kind === "exit" && version.kind !== "exit") lock.touchLock(flock, del.lock);
   const delivery =
     del.kind === "ok" ? del.done(failed?.at === 1 ? failed.message : undefined) : del;
   return { version, delivery };

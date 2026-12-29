@@ -57,6 +57,21 @@ const stamps: Spec[] = [
   })),
 );
 
+// Before the epoch the whole second is below the instant and the nanoseconds are added to it.
+const early: Spec[] = [
+  "1969-12-31 23:59:59.999999500 UTC",
+  "1969-12-31 23:59:58.000000500 UTC",
+  "1969-12-31 23:59:58.999998500 UTC",
+].flatMap((touched) =>
+  [["--json"], ["--full"]].map((args) => ({
+    name: `a plan written ${touched}, ${args.join()}`,
+    plans: PLANS,
+    args,
+    touched,
+    now: "1970-01-01T01:00:00+00:00",
+  })),
+);
+
 const defers: Spec[] = [
   {
     name: "a repository Priority override",
@@ -74,7 +89,7 @@ void test("board ranks ledger friction as Python does", async (t) => {
 });
 
 void test("board dates a plan as Python does", async (t) => {
-  for (const spec of stamps) await t.test(spec.name, () => check(spec));
+  for (const spec of [...stamps, ...early]) await t.test(spec.name, () => check(spec));
 });
 
 void test("board defers a ranking it does not model", async (t) => {

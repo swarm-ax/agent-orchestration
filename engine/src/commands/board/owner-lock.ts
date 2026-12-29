@@ -99,7 +99,6 @@ type Outcome = "ok" | "retry" | "defer" | { failed: number };
 
 /** The nested `flock` call over every target; the temp files it needs are added to `temps`. */
 function lockedArgs(flock: string, targets: readonly Target[], temps: string[]): string[] {
-  const locks: string[] = [];
   const groups: string[] = [];
   for (const { path, raw, text } of targets) {
     const dir = dirname(path);
@@ -107,9 +106,15 @@ function lockedArgs(flock: string, targets: readonly Target[], temps: string[]):
     if (temp !== "") temps.push(temp);
     const expected = raw.exists ? writeTemp(dir, raw.bytes) : "";
     if (expected !== "") temps.push(expected);
-    locks.push(flock, "-x", "-n", path + ".lock");
     groups.push(path, temp, raw.exists ? "match" : "absent", expected);
   }
+  // `flock` creates a missing lock file. The existing ones are taken first, so that one which
+  // cannot be had stops the call before anything is created.
+  const absent = ({ path }: Target): number =>
+    Number(lstatSync(path + ".lock", { throwIfNoEntry: false }) === undefined);
+  const locks = [...targets]
+    .sort((a, b) => absent(a) - absent(b))
+    .flatMap(({ path }) => [flock, "-x", "-n", path + ".lock"]);
   return [...locks.slice(1), SHELL_PATH, "-c", CAS_SCRIPT, "sh", ...groups];
 }
 
