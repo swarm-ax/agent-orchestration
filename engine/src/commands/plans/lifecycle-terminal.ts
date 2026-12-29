@@ -13,10 +13,11 @@ import {
 import * as m from "./item-meta.ts";
 import { advance } from "./item-ready.ts";
 import { itemTarget } from "./item-threads.ts";
+import { decideMilestone } from "./lifecycle-milestone.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { itemsLayout, render, stateKind, type Layout, type Row } from "./table.ts";
 
-export { save, receipts, transition };
+export { decideMilestone, save, receipts, transition };
 export type { Receipt };
 
 /** Read-only check matching `gate.passed()` when `<ledger>.gates.json` exists. */
@@ -132,7 +133,7 @@ function harnessOwner(env: Readonly<Record<string, string | undefined>>): string
   return value !== "" && m.isThreadIdWithin(value, 200) ? value : undefined;
 }
 
-function ownerAction(plan: Plan, env: PlansEnv, written: boolean, decision: string): string {
+export function ownerAction(plan: Plan, env: PlansEnv, written: boolean, decision: string): string {
   if (!written || m.findPlanOwner(plan) !== undefined) return decision;
   const name = plan.path.split("/").pop() ?? plan.path;
   const owner = harnessOwner(env.env) ?? "<owning-thread-id>";
