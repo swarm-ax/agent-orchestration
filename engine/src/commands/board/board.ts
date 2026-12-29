@@ -132,6 +132,16 @@ const rankHook = (
     full: parsed.flags.has("--full"),
   });
 
+const nudgeHook = (extras: Extras) => ({
+  timezone: extras?.nudgeTimezone ?? "UTC",
+  usageLedgerEnabled: extras?.usageLedgerEnabled ?? false,
+  nudgeDay,
+  nudgeCandidates,
+  boardNudges,
+  nudgeDecisionPart,
+  formatNudgeLines,
+});
+
 function showBoard(
   env: BoardEnv,
   parsed: ReturnType<typeof parseArgs>,
@@ -183,15 +193,7 @@ function showBoard(
     boardFlow(env, assets),
     rank,
     rec,
-    {
-      timezone: extras?.nudgeTimezone ?? "UTC",
-      usageLedgerEnabled: extras?.usageLedgerEnabled ?? false,
-      nudgeDay,
-      nudgeCandidates,
-      boardNudges,
-      nudgeDecisionPart,
-      formatNudgeLines,
-    },
+    nudgeHook(extras),
   );
 }
 

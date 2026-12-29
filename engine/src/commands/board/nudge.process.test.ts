@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -623,5 +624,109 @@ void test("board --nudge end-to-end matches Python parity on claim, rerun, and c
     assert.equal(ts3.exitCode, py3.exitCode);
     assert.equal(ts3.stdout, py3.stdout);
     assert.equal(ts3.stderr, py3.stderr);
+  });
+});
+
+void test("board --nudge defers before writing state or lock on report() defers (G1)", () => {
+  const now = "2026-04-01T00:00:00+00:00";
+  const stale = new Date("2026-03-01T00:00:00Z");
+  const ancient = new Date("2024-01-01T00:00:00Z");
+  const planWith = (rows: string, extra = "") =>
+    [
+      "# Plan",
+      "",
+      "## Current state (rewrite in place)",
+      "",
+      "Owner thread: owner-1",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | After | Updated |",
+      "|---|---|---|---|---|---|---|",
+      rows,
+      extra,
+      "",
+    ].join("\n");
+
+  const assertDefersClean = (
+    root: string,
+    name: string,
+    expected: string,
+    setup: (pdir: string) => void,
+  ) => {
+    const base = join(root, name);
+    const home = join(base, "home");
+    const work = join(base, "work");
+    const pdir = join(home, "plans");
+    const assetsPath = join(home, "assets.yaml");
+    mkdirSync(pdir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(assetsPath, "providers: []\n");
+    setup(pdir);
+    assert.throws(
+      () =>
+        runBoardCommand(["--plans-dir", pdir, "--nudge", "--now", now], {
+          home,
+          cwd: work,
+          assetsPath,
+          env: {
+            HOME: home,
+            XDG_CONFIG_HOME: join(home, ".config"),
+            PATH: process.env.PATH ?? "",
+            LANG: "C.UTF-8",
+          },
+        }),
+      { message: expected },
+    );
+    assert.equal(existsSync(join(pdir, NUDGE_STATE)), false);
+    assert.equal(existsSync(join(pdir, NUDGE_STATE + ".lock")), false);
+  };
+
+  withTmp((root) => {
+    // 1. Stale owned plan untouched >= 10,000 h.
+    assertDefersClean(root, "ancient", "age form needs Python", (pdir) => {
+      const p = join(pdir, "n.md");
+      writeFileSync(p, planWith("| n1 | Item n1 | running |  | no | | |"));
+      utimesSync(p, ancient, ancient);
+    });
+
+    // 2. Linked plan (m.md -> n.md) with pending owner decision.
+    assertDefersClean(root, "linked", "linked plans need Python", (pdir) => {
+      const p = join(pdir, "n.md");
+      writeFileSync(p, planWith("| n1 | Item n1 | pending |  | yes: pick one | | |"));
+      utimesSync(p, stale, stale);
+      symlinkSync(p, join(pdir, "m.md"));
+    });
+
+    // 3. needs-owner row with nested value in Decisions.
+    assertDefersClean(root, "nested-decision", "decision entry needs Python", (pdir) => {
+      const p = join(pdir, "n.md");
+      const entry = JSON.stringify([
+        {
+          at: "2026-03-01T10:00:00+00:00",
+          text: "x",
+          question: "pick one",
+          source: "owner-1",
+          n: 1.5,
+        },
+      ]);
+      const rows = [
+        "| ID | Item | State | PR / issue | Needs owner | Updated | Decisions | Asked at | Rejected decisions |",
+        "|---|---|---|---|---|---|---|---|---|",
+        `| n1 | Item n1 | pending |  | yes: pick one | | ${entry} | | |`,
+      ].join("\n");
+      writeFileSync(
+        p,
+        [
+          "# Plan",
+          "",
+          "## Current state (rewrite in place)",
+          "",
+          "Owner thread: owner-1",
+          "",
+          rows,
+          "",
+        ].join("\n"),
+      );
+      utimesSync(p, stale, stale);
+    });
   });
 });

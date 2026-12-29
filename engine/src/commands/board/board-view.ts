@@ -294,6 +294,51 @@ function resolveNudges(
   };
 }
 
+function guardNudges(
+  ctx: Ctx,
+  views: readonly BoardStatus[],
+  owner: OwnerOpts | undefined,
+  nudgeOpts: NudgeOpts | undefined,
+): void {
+  if (!views.some((view) => view.stale && view.plan.owner !== null)) return;
+  if (ctx.page !== undefined || owner !== undefined) deferNow("nudge offers need Python");
+  if (ctx.parsed.flags.has("--nudge") && nudgeOpts?.usageLedgerEnabled === true)
+    deferNow("nudge quality ledger needs Python");
+}
+
+function runPlainSections(
+  ctx: Ctx,
+  env: BoardEnv,
+  pdir: string,
+  all: readonly Plan[],
+  views: readonly BoardStatus[],
+  owner: OwnerOpts | undefined,
+  flow: Flow | undefined,
+  rank: Rank | undefined,
+  nudgeOpts: NudgeOpts | undefined,
+): { flowed: readonly string[]; ranked: ReturnType<Rank> | undefined; early?: SelectionResult } {
+  const flowed =
+    flow?.(
+      views.map((view) => view.plan),
+      ctx.now,
+    ) ?? [];
+  // A plan repository qualifies bare `#N` refs, which the ranking then reads.
+  const ranks = (rows: readonly Row[]) =>
+    hasQualifiedRef(rows) ||
+    (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
+  // The `--mine` view ranks before its writes, which are not ported with a ranking.
+  if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
+    deferNow("backlog ranking needs Python");
+  // A reconciliation has written its caches by now, so it never ranks: nothing may defer then.
+  const ranked = rank?.(all, ctx.nowIso);
+  if (ctx.parsed.flags.has("--nudge") && views.some((v) => v.stale && v.plan.owner !== null))
+    preflightReconcile(ctx, all, views);
+  const nudged = resolveNudges(ctx, env, pdir, views, owner, nudgeOpts);
+  if ("kind" in nudged) return { flowed, ranked, early: nudged };
+  ctx.nudge = nudged;
+  return { flowed, ranked };
+}
+
 export function planBoard(
   env: BoardEnv,
   parsed: Parsed,
@@ -328,42 +373,22 @@ export function planBoard(
       (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
     )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
-  const staleOwned = views.filter((view) => view.stale && view.plan.owner !== null);
-  if (reconcile === undefined && staleOwned.length > 0) {
-    if (ctx.page !== undefined || owner !== undefined) deferNow("nudge offers need Python");
-    if (ctx.parsed.flags.has("--nudge") && nudgeOpts?.usageLedgerEnabled === true)
-      deferNow("nudge quality ledger needs Python");
-  }
+  if (reconcile === undefined) guardNudges(ctx, views, owner, nudgeOpts);
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
-  let flowed: readonly string[];
-  let ranked: ReturnType<Rank> | undefined;
   if (reconcile !== undefined) {
     preflightReconcile(ctx, all, views);
     ctx.rec = reconcile(views, nowIso, all);
-    flowed = ctx.rec.flowLines;
-  } else {
-    flowed =
-      flow?.(
-        views.map((view) => view.plan),
-        now,
-      ) ?? [];
-    // A plan repository qualifies bare `#N` refs, which the ranking then reads.
-    const ranks = (rows: readonly Row[]) =>
-      hasQualifiedRef(rows) ||
-      (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
-    // The `--mine` view ranks before its writes, which are not ported with a ranking.
-    if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
-      deferNow("backlog ranking needs Python");
-    // A reconciliation has written its caches by now, so it never ranks: nothing may defer then.
-    ranked = rank?.(all, nowIso);
-    const nudged = resolveNudges(ctx, env, pdir, views, owner, nudgeOpts);
-    if ("kind" in nudged) return nudged;
-    ctx.nudge = nudged;
+    return report(ctx, pdir, vars, all, views, advisory, owner, {
+      lines: [...ctx.rec.flowLines, ...health.lines],
+      action: health.action,
+    });
   }
+  const plain = runPlainSections(ctx, env, pdir, all, views, owner, flow, rank, nudgeOpts);
+  if (plain.early !== undefined) return plain.early;
   return report(ctx, pdir, vars, all, views, advisory, owner, {
-    lines: [...flowed, ...(ranked?.lines ?? []), ...health.lines],
+    lines: [...plain.flowed, ...(plain.ranked?.lines ?? []), ...health.lines],
     action: health.action,
-    proposal: ranked?.proposal,
+    proposal: plain.ranked?.proposal,
   });
 }
 
