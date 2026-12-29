@@ -273,14 +273,6 @@ const adversarial: Spec[] = [
   },
   { name: "nudge claim without stale plans", plans: PLANS, args: ["--nudge"] },
   {
-    name: "nudge claim with usage ledger",
-    plans: { "n.md": plan([row("n1", "running")], "Owner thread: owner-1") },
-    assets: "preferences: {ledger: {usage_enabled: true}}\n",
-    args: ["--nudge"],
-    now: "2026-04-01T00:00:00+00:00",
-    defers: "nudge quality ledger needs Python",
-  },
-  {
     name: "owner view without plans",
     args: ["--mine", "owner-1"],
     python: "no plans folder",

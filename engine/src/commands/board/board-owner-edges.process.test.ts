@@ -164,11 +164,11 @@ const edges: Spec[] = [
     defers: "owner lock is not a regular file",
   },
   {
-    name: "mine stale owned plan defers before any write",
+    name: "mine stale owned plan reports nudge offer and delivers question",
     args: ["--mine", "owner-1"],
     now: "2026-04-01T00:00:00+00:00",
     plans: OWNED,
-    defers: "nudge offers need Python",
+    stdoutIncludes: "action: nudge owner-1 for alpha (stale plan);",
   },
   {
     name: "mine with forge cache defers before any write",
