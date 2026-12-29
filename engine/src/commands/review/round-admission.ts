@@ -1,14 +1,7 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import {
-  ALWAYS_IRRELEVANT_EVENTS,
-  captureLedgerRevision,
-  createReadJournal,
-  rereadOnce,
-  unaffectedTail,
-  type ReadJournal,
-} from "./entry-e1.ts";
+import * as e1 from "./entry-e1.ts";
 import * as w from "./identity-witnesses.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -59,7 +52,7 @@ function checkOptions(raw: string | undefined) {
 }
 
 const decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
+function load(journal: e1.ReadJournal, path: string, env: h.Env, named: unknown) {
   const file = journal.readFile(path);
   if (file.kind === "dangling") return h.defer("unreadable assets");
   const text = file.kind === "file" ? decoder().decode(file.bytes) : "";
@@ -90,13 +83,13 @@ function scan(
   save: boolean,
   visit: (row: ad.PyObject) => void,
 ): () => boolean {
-  const journal = createReadJournal();
+  const journal = e1.createReadJournal();
   const invalidates = (row: Readonly<Record<string, unknown>>) =>
-    !ALWAYS_IRRELEVANT_EVENTS.has(row.event as string);
+    !e1.ALWAYS_IRRELEVANT_EVENTS.has(row.event as string);
   const captured = journal.scanLedger(
     path,
     (view) => {
-      const before = captureLedgerRevision(view.real);
+      const before = e1.captureLedgerRevision(view.real);
       const read = readReviewLines(view, env, save);
       // The reader folds CRLF into LF; admission still leaves such a ledger to Python.
       if (read.carriage) h.defer("ledger has carriage returns");
@@ -108,7 +101,7 @@ function scan(
   if (!journal.verify({ invalidates })) h.defer("the ledger changed meanwhile");
   if (!save) return () => journal.verify({ invalidates });
   const { before, real } = captured;
-  return () => unaffectedTail(before, captureLedgerRevision(real), real, invalidates);
+  return () => e1.unaffectedTail(before, e1.captureLedgerRevision(real), real, invalidates);
 }
 
 function sameParent(path: string, parent: string): boolean {
@@ -323,7 +316,7 @@ function validProject(a: h.Row, checkout: string | undefined, hold: string | und
 function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const ref = classify(a);
   if (h.isSet(a.now)) h.nowIso(a.now);
-  const journal = createReadJournal();
+  const journal = e1.createReadJournal();
   const ap = resolve(cwd, h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? ""));
   const path = resolve(cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
   const assets = load(journal, ap, env, a.current_harness);
@@ -331,7 +324,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     h.defer("missing review ledger directory");
   const parent = realpathSync.native(dirname(path));
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases, verifyLedger } = rereadOnce(() =>
+  const { hold, admissionHold, bases, verifyLedger } = e1.rereadOnce(() =>
     history(env, path, a, ref, aliases),
   );
   const root = h.isStr(a.repo_dir)

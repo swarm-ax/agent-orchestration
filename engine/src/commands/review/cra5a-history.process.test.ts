@@ -156,26 +156,29 @@ void test("(d) #2129: --resolves amendment under post_cap_fix_review: once match
   const seed = [
     JSON.stringify({
       event: "review-round",
+      role: "reviewer",
       repo: "widget",
       ref: "feat-7",
       run_id: "rev-1",
       result: "findings",
       finding_classes: { security: 1 },
+      dirty: false,
       base,
       head,
-      evidence: "e1",
+      evidence: ["e1"],
       ts: "2026-12-26T09:00:00Z",
     }),
     JSON.stringify({
       event: "review-round",
+      role: "reviewer",
       repo: "widget",
       ref: "feat-7",
       run_id: "rev-2",
-      result: "findings",
-      finding_classes: { security: 1 },
+      result: "clean",
+      dirty: false,
       base,
       head,
-      evidence: "e2",
+      evidence: ["e2"],
       ts: "2026-12-26T09:30:00Z",
     }),
   ].join("\n");
@@ -188,6 +191,14 @@ void test("(d) #2129: --resolves amendment under post_cap_fix_review: once match
     "feat-7",
     "--run-id",
     "rev-2",
+    "--result",
+    "clean",
+    "--base",
+    base,
+    "--head",
+    head,
+    "--evidence",
+    "e2",
     "--resolves",
     "rev-1",
     "--now",
@@ -203,10 +214,17 @@ void test("(d) #2129: --resolves amendment under post_cap_fix_review: once match
     env,
     home: env.HOME,
   });
+  assert.equal(py.rc, 0, py.stdout);
   assert.equal(cli.status, "handled", `expected handled on (d), got ${JSON.stringify(cli)}`);
-  assert.equal(cli.exitCode, py.rc);
+  assert.equal(cli.exitCode, 0, cli.stdout);
   assert.equal(cli.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
   assert.deepEqual(readFileSync(tsLedger), readFileSync(pyLedger));
+  const rows = readFileSync(tsLedger, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[2]?.resolves_added, ["rev-1"]);
 });
 const canonical = "github.com/acme/widget#42";
 const prior = JSON.stringify({
