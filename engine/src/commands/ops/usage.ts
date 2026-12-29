@@ -47,7 +47,7 @@ const SPEC: Spec = {
     "--role": words("implementer reviewer orchestrator"),
   },
   lastWins: words(
-    "--from --run-id --role --ref --input --sessions --since --plans-dir --model --refresh-from --ledger --assets --catalog --now --refresh --skip-incomplete --full",
+    "--from --run-id --role --input --sessions --since --plans-dir --model --refresh-from --ledger --assets --catalog --now --refresh --skip-incomplete --full",
   ),
 };
 /** The only flags a bulk session capture takes here. */

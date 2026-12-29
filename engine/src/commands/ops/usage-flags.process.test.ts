@@ -136,12 +136,6 @@ compareParity("repeated --role uses last value", enabledFiles, U("--role", "impl
   path: LEDGER,
 });
 compareParity(
-  "repeated --ref uses last value",
-  enabledFiles,
-  U("--ref", "first-ref", "--ref", "second-ref"),
-  { path: LEDGER },
-);
-compareParity(
   "repeated --now uses last value",
   enabledFiles,
   [...ID, "--now", "2026-12-20T10:00:00+01:00", "--now", "2026-12-21T10:00:00+01:00"],
@@ -229,3 +223,62 @@ expectDefer(
 );
 expectDefer("unknown --json flag", enabledFiles, U("--json"));
 expectDefer("empty glued --ref=", enabledFiles, [...U(), "--ref="]);
+expectDefer("repeated --ref defers to Python", enabledFiles, U("--ref", "first", "--ref", "ok"));
+
+// ── repeated --ref URL validation defers to Python (F1) ──────────────────────
+
+function expectRefDeferMatchesPython(
+  name: string,
+  files: Record<string, string>,
+  args: string[],
+  expected: { code: number; stderrIncludes: string; ledgerAbsent?: string },
+) {
+  void test(`defer (F1): ${name}`, () => {
+    const pyBox = makeSandbox(files);
+    const tsBox = makeSandbox(files);
+    try {
+      const py = runPython(pyBox, args);
+      assert.equal(py.code, expected.code, `py exit code mismatch: ${py.code}`);
+      assert.ok(
+        py.stderr.includes(expected.stderrIncludes),
+        `expected stderr to include ${JSON.stringify(expected.stderrIncludes)}, got ${JSON.stringify(py.stderr)}`,
+      );
+      if (expected.ledgerAbsent !== undefined) {
+        assert.equal(existsSync(join(pyBox.dir, expected.ledgerAbsent)), false);
+      }
+      const ts = runEngine(tsBox, args);
+      assert.equal(ts.status, "defer", `expected defer, got ${ts.status}`);
+      if (expected.ledgerAbsent !== undefined) {
+        assert.equal(existsSync(join(tsBox.dir, expected.ledgerAbsent)), false);
+      }
+    } finally {
+      rmSync(pyBox.dir, { recursive: true, force: true });
+      rmSync(tsBox.dir, { recursive: true, force: true });
+    }
+  });
+}
+
+expectRefDeferMatchesPython(
+  "invalid earlier --ref URL with active telemetry",
+  enabledFiles,
+  U("--ref", "https://[bad", "--ref", "ok"),
+  { code: 2, stderrIncludes: "invalid --ref URL", ledgerAbsent: LEDGER },
+);
+expectRefDeferMatchesPython(
+  "invalid earlier --ref URL with inactive telemetry",
+  disabledFiles,
+  U("--ref", "https://[bad", "--ref", "ok"),
+  { code: 2, stderrIncludes: "invalid --ref URL", ledgerAbsent: LEDGER },
+);
+expectRefDeferMatchesPython(
+  "credentialed earlier --ref URL with active telemetry",
+  enabledFiles,
+  U("--ref", "https://u:p@h/x", "--ref", "ok"),
+  { code: 0, stderrIncludes: "advisory: removed URL credentials" },
+);
+expectRefDeferMatchesPython(
+  "credentialed earlier --ref URL with inactive telemetry",
+  disabledFiles,
+  U("--ref", "https://u:p@h/x", "--ref", "ok"),
+  { code: 0, stderrIncludes: "advisory: removed URL credentials", ledgerAbsent: LEDGER },
+);
