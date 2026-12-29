@@ -337,6 +337,60 @@ const handled: [string, string[], Setup][] = [
   ["grouping across archives with capping", BY_MODEL, GROUPED],
   ["full grouping", [...BY_MODEL, "--full"], GROUPED],
   ["empty grouping", BY_MODEL, {}],
+  ["grouping with legacy incomplete model fields", BY_MODEL, rich],
+  [
+    "grouping with tiered implementer usage",
+    BY_MODEL,
+    ledger(line({ event: "usage", ref: "old", role: "implementer", service_tier: "fast" })),
+  ],
+  [
+    "grouping with unsafe integer findings and missing fields",
+    BY_MODEL,
+    ledger(
+      select("a", { provider: "", model: "", effort: "" }) +
+        complete("a", { findings: 2 ** 53 }) +
+        complete("b", { findings: 2 ** 53 }) +
+        line({ event: "escalate", ref: "a", from: "Claude:NoEffort" }),
+    ),
+  ],
+  [
+    "grouping preserves vendor route, colon, and slash rungs",
+    BY_MODEL,
+    ledger(
+      select("a", { provider: "openrouter", model: "anthropic/claude-opus-5", effort: "high" }) +
+        select("b", { provider: "claude", model: "m:x", effort: "high" }) +
+        line({ event: "escalate", ref: "a", from: "openrouter/foo/bar@high" }),
+    ),
+  ],
+  [
+    "grouping formats non-string rung parts and cost like Python",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: odd-cost\n    cost: [a]\n",
+        "ledger.jsonl":
+          select("a", { provider: ["x"], model: "m", effort: 1.5 }) +
+          '{"event":"select","ref":"b","provider":"p","model":"m","effort":2.0}\n' +
+          select("c", { provider: "p", model: "odd-cost", effort: "high" }),
+      },
+    },
+  ],
+  [
+    "grouping escalates empty from to row rung and keeps whitespace",
+    BY_MODEL,
+    ledger(
+      line({ event: "escalate", ref: "a", from: "", provider: "q", model: "w", effort: "low" }) +
+        line({
+          event: "escalate",
+          ref: "a",
+          from: "   ",
+          provider: "q",
+          model: "w",
+          effort: "low",
+        }),
+    ),
+  ],
   ["positive limits", [], pool("tpm_limit: 5\n    max_concurrent: 2 # two")],
   ["over the rotation size", [], ledger(select("a").repeat(16_000))],
   ["archives only", [], { home: { [`${ARCHIVE}1`]: RICH } }],
@@ -378,6 +432,70 @@ const deferred: [string, string[], Setup][] = [
   ],
   ["tiers with a broken local catalog", [], tiers(STANDARD, "index_versions: 1\n")],
   [
+    "grouping with local quirks that change the standard tiers",
+    BY_MODEL,
+    tiers(STANDARD, "quirks:\n  codex: {standard_service_tiers: [flex]}\n"),
+  ],
+  [
+    "grouping with tiers and a broken local catalog",
+    BY_MODEL,
+    tiers(STANDARD, "index_versions: 1\n"),
+  ],
+  [
+    "grouping with integer-valued float cost",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: float-cost\n    cost: 2.0\n",
+        "ledger.jsonl": select("c", { provider: "p", model: "float-cost", effort: "high" }),
+      },
+    },
+  ],
+  [
+    "grouping with integer-valued number in cost list",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: list-cost\n    cost: [2.0]\n",
+        "ledger.jsonl": select("c", { provider: "p", model: "list-cost", effort: "high" }),
+      },
+    },
+  ],
+  ...[
+    ["small scientific float", "1e-5"],
+    ["tiny float", "1e-7"],
+    ["decimal small float", "0.00001"],
+    ["large scientific float 1e16", "1e16"],
+    ["large scientific float 1e22", "1e22"],
+    ["negative zero in list", "[-0.0]"],
+    ["unsafe integer", "99999999999999999999"],
+    ["control char in list", JSON.stringify(["\u0001"])],
+    ["del char in list", JSON.stringify(["\u007f"])],
+    ["non-ascii string in list", JSON.stringify(["a\u00a0b"])],
+  ].map(([label, effort]): [string, string[], Setup] => [
+    `grouping with ${label}`,
+    BY_MODEL,
+    ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+  ]),
+  [
+    "grouping with non-ascii escalate from",
+    BY_MODEL,
+    ledger(line({ event: "escalate", ref: "a", from: "p:Vend/módelo@high" })),
+  ],
+  [
+    "grouping with slash alias of non-ascii model id",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: módelo-ñ\n    aliases: [v/trial]\n",
+        "ledger.jsonl": line({ event: "escalate", ref: "a", from: "p:v/trial@high" }),
+      },
+    },
+  ],
+  [
     "a repo alias cycle",
     [],
     { home: { "assets.yaml": "preferences:\n  ledger:\n    repo_aliases: {a: b, b: a}\n" } },
@@ -407,12 +525,6 @@ const deferred: [string, string[], Setup][] = [
   ],
   ["context", ["--context", "--role", "orchestrator"], rich],
   ["usage", ["--usage"], rich],
-  ["grouping with legacy incomplete model fields", BY_MODEL, rich],
-  [
-    "grouping with tiered implementer usage",
-    BY_MODEL,
-    ledger(line({ event: "usage", ref: "old", role: "implementer", service_tier: "fast" })),
-  ],
   ["json", ["--json"], rich],
   ["split usage", [], { home: { "ledger.jsonl": many, "ledger.jsonl.usage.jsonl": "" } }],
   ["ordered", [], { home: { "ledger.jsonl": many, "ledger.jsonl.order": "" } }],
