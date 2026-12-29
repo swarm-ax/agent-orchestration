@@ -252,7 +252,8 @@ export function nodeCompositorPorts(
         return snap.entries() ?? [];
       };
       const pfO = {
-        a: a["plan"] === true ? replay : a,
+        a,
+        admissionArgs: a["plan"] === true ? replay : undefined,
         repoDir,
         assets,
         rawAssets,

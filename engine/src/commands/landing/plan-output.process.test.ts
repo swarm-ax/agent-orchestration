@@ -440,3 +440,10 @@ void test("land-check --plan holds an unnamed project with the arguments as give
     "name the canonical project",
   );
 });
+
+void test("land-check --plan classifies High risk paths over the inferred range", (t) => {
+  const fx = fixture(t, POLICY + "- High risk: *.txt\n");
+  writeFileSync(fx.assets, STRICT);
+  fx.resetWork();
+  assertPlanParity(fx, "high-risk paths", fx.baseArgs("item-7"), 0, "review plan:");
+});
