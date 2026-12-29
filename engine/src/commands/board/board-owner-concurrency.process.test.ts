@@ -472,3 +472,43 @@ void test("Option A: Python board --publish refuses owner .lock.sqlite files and
     rmSync(box, { recursive: true, force: true });
   }
 });
+
+void test("Option A: real orch.py board uses .lock.sqlite (not .lock) at all 3 owner lock sites", () => {
+  const runPy = (args: readonly string[], env: ReturnType<typeof makeFixture>["env"]) =>
+    spawnSync("python3", ["-I", orch, "board", ...args], {
+      cwd: env.cwd,
+      encoding: "utf8",
+      env: {
+        ...env.env,
+        AGENT_ORCHESTRATION_ASSETS: env.assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+      },
+    });
+  // Site 1: _board_nudges(..., claim=True) on a stale plan emitting a nudge.
+  const nudgeFix = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
+  try {
+    const res = runPy(["--nudge", "--now", "2026-04-01T00:00:00+00:00"], nudgeFix.env);
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+    const saved = JSON.parse(readFileSync(join(nudgeFix.pdir, ".board-nudges.json"), "utf8")) as {
+      days: Record<string, string>;
+    };
+    assert.equal(saved.days.alpha, "2026-04-01");
+    assert.equal(existsSync(join(nudgeFix.pdir, ".board-nudges.json.lock.sqlite")), true);
+    assert.equal(existsSync(join(nudgeFix.pdir, ".board-nudges.json.lock")), false);
+  } finally {
+    rmSync(nudgeFix.box, { recursive: true, force: true });
+  }
+  // Sites 2 & 3: _deliver_owner_questions and _skill_version_notes via board --mine.
+  const mineFix = makeFixture(CURRENT_VERSION, CHANGELOG, undefined);
+  try {
+    const res = runPy(["--mine", "owner-1", "--now", NOW], mineFix.env);
+    assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+    assert.equal(existsSync(join(mineFix.pdir, ".skill-versions.json.lock.sqlite")), true);
+    assert.equal(existsSync(join(mineFix.pdir, ".skill-versions.json.lock")), false);
+    assert.equal(existsSync(join(mineFix.pdir, ".board-nudges.json.lock.sqlite")), true);
+    assert.equal(existsSync(join(mineFix.pdir, ".board-nudges.json.lock")), false);
+  } finally {
+    rmSync(mineFix.box, { recursive: true, force: true });
+  }
+});
