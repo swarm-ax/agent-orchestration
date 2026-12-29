@@ -7,10 +7,6 @@ import { unexpired } from "../reviewer-selection/emergency-grants.ts";
 import type { Now } from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
 
-const TIMESTAMP = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
-);
-
 type Condition = "complexity" | "risk" | "role";
 const CONDITIONS: Record<Condition, readonly string[]> = {
   complexity: ["trivial", "standard", "hard", "frontier"],
@@ -51,8 +47,10 @@ function readConditions(raw: YamlValue | undefined): Map<Condition, string[]> | 
   return when;
 }
 
+const YEAR = pythonRegex(String.raw`^[0-9]{4}-`);
+
 function currentGrant(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
-  if (typeof until !== "string" || !TIMESTAMP.test(until)) deferNow("a pending grant");
+  if (typeof until !== "string" || !YEAR.test(until)) deferNow("a pending grant");
   return unexpired(entry, until, now);
 }
 

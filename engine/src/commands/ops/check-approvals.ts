@@ -2,7 +2,7 @@ import { preference, pyRepr, type YamlMap, type YamlValue } from "../../core/ent
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { catalogModels } from "../../reviewer-selection/catalog.ts";
-import { emergencyEfforts } from "../../reviewer-selection/entry.ts";
+import { emergencyEfforts, requirePortableApprovals } from "../../reviewer-selection/entry.ts";
 import { CAP, more, shellQuote, width } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import {
@@ -145,6 +145,7 @@ export function approvalReport(
   assets: YamlMap,
   catalog: YamlMap,
 ): { errors: string[]; missing: string[]; windows: string[] } {
+  requirePortableApprovals(assets);
   const errors: string[] = [];
   const missing = new Set<string>();
   const windows = new Set<string>();

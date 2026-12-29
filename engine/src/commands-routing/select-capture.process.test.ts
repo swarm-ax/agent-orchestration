@@ -322,3 +322,35 @@ void test("a refused cooldown group publishes no captured snapshot", (t) => {
   assert.equal(expected.status, 1, expected.stdout + expected.stderr);
   assert.equal(expected.stdout, "");
 });
+
+for (const [name, until, capture] of [
+  ["compact offset", "2030-01-01T00:00:00+0000", false],
+  ["extended offset", "2030-01-01T00:00:00+00:00", true],
+  ["short fraction", "2030-01-01T00:00:00.1Z", false],
+] as const) {
+  void test(`select discovery with approval using ${name}`, (t) => {
+    const box = sandbox(t, `touch attempts\n${adapter}`);
+    const { cwd, env } = box.options;
+    const yaml = readFileSync(box.assetsFile, "utf8");
+    writeFileSync(
+      box.assetsFile,
+      yaml +
+        `preferences:
+  approved_fast:
+    - target: codex
+      until: "${until}"
+`,
+    );
+    const result = runSelect(args.slice(1), {
+      cwd,
+      repoRoot: cwd,
+      env,
+      assetsPath: box.assetsFile,
+    });
+    assert.equal(existsSync(join(cwd, "attempts")), capture);
+    if (!capture) {
+      assert.deepEqual(result, { kind: "defer", reason: "approval deadline needs Python" });
+      assert.equal(existsSync(box.cache), false);
+    }
+  });
+}

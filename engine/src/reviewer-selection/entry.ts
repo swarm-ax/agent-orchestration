@@ -39,3 +39,4 @@ export { DuplicateProviderId, checkView, pools, providerConfig } from "./exposed
 export { resolver } from "./resolve.ts";
 export { modelSnapshotBase, modelSpellings, norm } from "./text.ts";
 export { standingEmergencyAccess } from "./emergency-grants.ts";
+export { requirePortableApprovals } from "./approval-portability.ts";

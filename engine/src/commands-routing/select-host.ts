@@ -249,6 +249,7 @@ function read(
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env);
+  models.requirePortableApprovals(assets);
   let queryOnly = checkSelectPolicies(
     inputs.journal,
     roots,
