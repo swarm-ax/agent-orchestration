@@ -1,5 +1,15 @@
 # Orchestrator changelog
 
+## 0.152.7
+
+- Include visible Linux slot holders' PIDs, command names, and process ages in the existing local verification, native-build, and replay wait notice.
+- Install the verified musl engine when the GNU binary cannot start. Reject release binaries whose glibc requirements exceed the declared ABI.
+- Hold land-check before writing a receipt if a concurrent fetch changes the target branch, even when the merge base stays the same.
+- Native `dispatch-check` handles unrelated local plans in the ledger and leaves overlapping or uncertain ranges to Python (#3388).
+- Review subject classification treats duplicate parent citations as a conflict for locality propagation and preserves unique parent bindings (Part of #618).
+- Native `select` now shows reusable owner answers before ranking and flags earlier decisions when selection continues.
+- Native `scope` bounds lock waits, checks the ledger path and all segments before writing, and rereads changed history under the reviews lock (#618, #2018).
+
 ## 0.152.6
 
 - Native `land-check` compares merged file contents as bytes, skips signature verification during remerge evidence, and reports cleanup failures without repeating the operation in Python (#3429).
