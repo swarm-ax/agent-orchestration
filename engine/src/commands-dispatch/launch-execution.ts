@@ -1,11 +1,16 @@
 // Execution options that produce a payload or a refusal without invoking the child harness.
 import { accessSync, constants, lstatSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 
-import { assetsLockPath } from "../commands/assets/lock.ts";
+import {
+  AssetsContentionError,
+  AssetsTargetError,
+  assetsLockPath,
+} from "../commands/assets/lock.ts";
 import { inferProbe, UNPROVEN } from "../host/quirks.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { Catalog } from "../reviewer-selection/entry.ts";
+import { finishStaticProbe, finishLaunchLocks, launchGateLedger } from "./launch-gate.ts";
 import {
   cleanupLaunchPayload,
   defaultPayloadPath,
@@ -13,20 +18,26 @@ import {
   safeRealPath,
   validatePayloadTarget,
   type LaunchPayload,
+  type LaunchWorkspace,
 } from "./launch-payload.ts";
 import type { ResolvedOffer } from "./launch-roles.ts";
-import type { LaunchWorkspace } from "./launch-spec.ts";
 import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
-export { finishLaunchLocks, finishStaticProbe, launchGateLedger } from "./launch-gate.ts";
+export { finishLaunchLocks, launchGateLedger };
 
 export type OutputTarget = { path: string; display: string };
 
 const trailingSlash = pythonRegex(String.raw`/+\Z`);
 const languageTag = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 
-export const isLangTag = (value: unknown): value is string =>
+const isLangTag = (value: unknown): value is string =>
   typeof value === "string" && languageTag.test(value);
+
+export function launchLanguage(preferred: unknown, policy?: string, conversation?: string): string {
+  if (isLangTag(preferred)) return preferred;
+  if (isLangTag(policy)) return policy;
+  return conversation ?? "the owner's message language";
+}
 
 export function outputTarget(
   specAbs: string,
@@ -81,6 +92,30 @@ export function checkExplicitOutput(target: OutputTarget, env: DispatchEnv, ledg
   }
 }
 
+/** Reproduce the static probe before cleaning a refused payload. */
+export function finishRefusalProbe(env: DispatchEnv): void {
+  const real = resolve(env.cwd, env.assetsPath);
+  const lock = assetsLockPath(real);
+  const reason = "static probe assets lock needs Python";
+  try {
+    const info = lstatSync(lock, { throwIfNoEntry: false });
+    if (info === undefined) accessSync(dirname(lock), constants.W_OK | constants.X_OK);
+    else {
+      if (!info.isFile()) deferNow(reason);
+      accessSync(lock, constants.W_OK);
+    }
+  } catch {
+    deferNow(reason);
+  }
+  try {
+    finishStaticProbe(env);
+  } catch (error) {
+    if (error instanceof AssetsTargetError || error instanceof AssetsContentionError)
+      deferNow(reason);
+    throw error;
+  }
+}
+
 export function refuseExecution(target: OutputTarget, message: string): DispatchResult {
   return handled(1, [...cleanupLaunchPayload(target.path, target.display), action(message)]);
 }
@@ -103,6 +138,30 @@ function expandPath(path: string, env: DispatchEnv): string {
   if (home === undefined || (path !== "~" && !path.startsWith("~/")))
     deferNow("Codex path needs Python expanduser");
   return home.replace(trailingSlash, "") + path.slice(1) || "/";
+}
+
+function codexHomeIsDirectory(path: string, cwd: string): boolean {
+  // Preserve symlink/.. traversal as open(2) would see it.
+  const fromCwd = isAbsolute(path) ? path : cwd + "/" + path;
+  try {
+    return statSync(fromCwd).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    return deferNow("Codex home discovery needs Python");
+  }
+}
+
+export function hasCodexHome(env: DispatchEnv): boolean {
+  const configured = env.env === undefined ? process.env.CODEX_HOME : env.env.CODEX_HOME;
+  if (
+    configured !== undefined &&
+    configured !== "" &&
+    codexHomeIsDirectory(expandPath(configured, env), env.cwd)
+  )
+    return true;
+  const home = env.env?.HOME ?? process.env.HOME;
+  return home !== undefined && home !== "" && codexHomeIsDirectory(home + "/.codex", env.cwd);
 }
 
 function codexWorkdir(ws: LaunchWorkspace, repoDir: string, env: DispatchEnv): string | undefined {

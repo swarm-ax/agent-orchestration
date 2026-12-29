@@ -74,7 +74,7 @@ export function launchGateLedger(
 
 /** The static probe in Python opens this lock even if Codex rejects the resolved offer. */
 export function finishStaticProbe(env: GateEnv): void {
-  withAssetsLock(resolve(env.assetsPath), () => undefined);
+  withAssetsLock(resolve(env.cwd ?? process.cwd(), env.assetsPath), () => undefined);
 }
 
 /** Acquire assets/gates locks and resolve any prior `launch:<repo>/<item-hash>` gate entry.

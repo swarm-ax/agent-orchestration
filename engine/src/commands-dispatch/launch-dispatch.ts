@@ -1,23 +1,18 @@
 // Wires `launch-spec`, `launch-resolve`, and `launch-payload` for `orch launch` (LN-4/LN-5, #618).
 // Handles implementer, reviewer, and orchestrator dispatches whose assets require no live probe.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 
-import {
-  loadAssets,
-  loadPolicy,
-  preference,
-  type PolicyFile,
-  type YamlMap,
-} from "../core/entry.ts";
+import { loadAssets, preference, type YamlMap } from "../core/entry.ts";
 import * as briefs from "./launch-compiled.ts";
 import {
   buildCodexPayload,
   checkExplicitOutput,
   executionError,
   finishLaunchLocks,
-  finishStaticProbe,
-  isLangTag,
+  finishRefusalProbe,
+  hasCodexHome,
+  launchLanguage,
   launchGateLedger,
   outputTarget,
   refuseExecution,
@@ -61,14 +56,6 @@ function slugOf(title: string): string {
 
 const utcStamp = (now: Date): string =>
   now.toISOString().slice(0, 16).replaceAll("-", "").replace("T", "").replace(":", "");
-const isDir = (p: string): boolean => {
-  try {
-    return statSync(p).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
 function isStaticProvider(item: unknown): boolean {
   if (!(item instanceof Map)) return false;
   const status: unknown = item.get("status");
@@ -83,12 +70,7 @@ function isStaticProvider(item: unknown): boolean {
 }
 
 function canSkipProbe(assetsPath: string, env: DispatchEnv): YamlMap | undefined {
-  const codexHome = env.env?.CODEX_HOME;
-  const home = env.env?.HOME ?? process.env.HOME;
-  const hasCodex =
-    (codexHome !== undefined && codexHome !== "" && isDir(codexHome)) ||
-    (home !== undefined && home !== "" && isDir(join(home, ".codex")));
-  if (!existsSync(assetsPath) || hasCodex) return undefined;
+  if (!existsSync(assetsPath) || hasCodexHome(env)) return undefined;
   const loaded = loadAssets(assetsPath, (file) =>
     existsSync(file) ? readFileSync(file) : undefined,
   );
@@ -187,10 +169,11 @@ function buildPayload(
   const rawSelf =
     policyFields.get("Worker-self-review") ?? preference(assets, "worker_self_review");
   const selfReview = typeof rawSelf === "string" && SELF_REVIEW.has(rawSelf) ? rawSelf : "cheap";
-  const prefLang = preference(assets, "owner_language");
-  const lang = isLangTag(prefLang)
-    ? prefLang
-    : (policyFields.get("Owner-language") ?? options.language ?? "the owner's message language");
+  const lang = launchLanguage(
+    preference(assets, "owner_language"),
+    policyFields.get("Owner-language"),
+    options.language,
+  );
   const now = options.clock !== undefined ? new Date(options.clock.ms) : new Date();
   const clientRequestId = `launch-${slug}-${r.provider}-${r.model}-${r.effort}-${utcStamp(now)}`;
   const rawBase = basename(trimEdge(repoDir, (c) => c === "/" || c === "\\")) || "unknown";
@@ -228,7 +211,7 @@ function buildPayload(
     ? buildCodexPayload(payload, r, spec.workspace, repoDir, env, options.profile)
     : payload;
   if (typeof ready === "string") {
-    finishStaticProbe(env);
+    finishRefusalProbe(env);
     return refuseExecution(target, ready);
   }
   return { payload: ready, compiled, phaseRef, repoBase };
@@ -360,12 +343,7 @@ export function dispatchLaunch(
   const assets = canSkipProbe(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
   const repoDir = spec.repo !== undefined ? resolve(dirname(specAbs), spec.repo) : env.cwd;
-  const policy = spec.compiled
-    ? briefs.selectedPolicy(repoDir, env)
-    : loadPolicy(repoDir, (f: PolicyFile): Uint8Array | undefined =>
-        existsSync(join(repoDir, f)) ? readFileSync(join(repoDir, f)) : undefined,
-      );
-  if (policy.found && policy.errors.length > 0) deferNow("repository policy needs Python");
+  const policy = briefs.selectedPolicy(repoDir, env);
   const excludeProviders = briefs.reviewExclusions(spec, policy.fields, options.paths);
   const r = resolveLaunchModel({
     spec,

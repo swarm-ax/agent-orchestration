@@ -278,3 +278,116 @@ await test("deterministic execution defers leave the complete tree intact", (t) 
   );
   assert.deepEqual(tree(ctx.cwd, true), before);
 });
+
+await test("manual launch from a subdirectory inherits Review-skip and Owner-language", (t) => {
+  const root = box(t, REVIEW_SPEC, REVIEW_ASSETS);
+  const git = spawnSync("git", ["init", "-q"], { cwd: root.cwd, env: root.env, encoding: "utf8" });
+  assert.equal(git.status, 0, git.stderr);
+  mkdirSync(join(root.cwd, ".agents"));
+  writeFileSync(
+    join(root.cwd, ".agents/orchestration.md"),
+    "- Review-skip: claudeAgent -> infra/**\n- Owner-language: es\n",
+  );
+  const cwd = join(root.cwd, "nested");
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, "task.launch.yaml"), REVIEW_SPEC);
+  writeFileSync(join(cwd, "brief.txt"), "GOAL: Fix parser.\n");
+  const payload = join(cwd, "task.payload.json");
+  compare({ ...root, cwd }, ["--paths", "infra/build.ts", "--conversation-language", "fr"], 0, () =>
+    rmSync(payload),
+  );
+  const output = readFileSync(payload, "utf8");
+  assert.ok(output.includes("OWNER_LANGUAGE: es"));
+  assert.ok(output.includes('"instanceId": "codex"'));
+});
+
+await test("invalid policy language falls through to conversation language", (t) => {
+  const ctx = box(t, SPEC);
+  mkdirSync(join(ctx.cwd, ".agents"));
+  writeFileSync(join(ctx.cwd, ".agents/orchestration.md"), "- Owner-language: en_US\n");
+  const payload = join(ctx.cwd, "task.payload.json");
+  compare(ctx, ["--conversation-language", "fr"], 0, () => rmSync(payload));
+  assert.ok(readFileSync(payload, "utf8").includes("OWNER_LANGUAGE: fr"));
+});
+
+function pythonLaunch(ctx: ReturnType<typeof box>, args: readonly string[]) {
+  const result = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...args], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+for (const home of ["~/quota", "./quota"]) {
+  await test(`Codex discovery expands ${home} before deciding to transfer`, (t) => {
+    const ctx = box(t, SPEC);
+    ctx.env.CODEX_HOME = home;
+    const dir = join(ctx.cwd, "quota/sessions/2026/11/26");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "rollout-exhausted.jsonl"),
+      JSON.stringify({
+        timestamp: NOW[1],
+        payload: {
+          type: "token_count",
+          rate_limits: {
+            primary: { used_percent: 100, window_minutes: 300, resets_at: "2026-11-26T14:00:00Z" },
+          },
+        },
+      }) + "\n",
+    );
+    const args = ["task.launch.yaml", ...NOW, "--harness", "codex"];
+    const before = tree(ctx.cwd, true);
+    assert.deepEqual(runLaunch(args, ctx), {
+      status: "defer",
+      reason: "probe runs before launch resolution",
+    });
+    assert.deepEqual(tree(ctx.cwd, true), before);
+    const py = pythonLaunch(ctx, args);
+    assert.equal(py.status, 3, py.stdout + py.stderr);
+  });
+}
+
+for (const flag of ["--out", "--paths"]) {
+  for (const value of [" ", "\t"]) {
+    await test(`${flag} delegates Python's whitespace-only path diagnostic for ${JSON.stringify(value)}`, (t) => {
+      const ctx = box(t, SPEC);
+      const before = tree(ctx.cwd, true);
+      const args = ["task.launch.yaml", ...NOW, flag, value];
+      const py = pythonLaunch(ctx, args);
+      assert.equal(py.status, 1, py.stdout + py.stderr);
+      assert.ok(py.stdout.includes(`error: ${flag} requires a non-empty path`));
+      assert.deepEqual(runLaunch(args, ctx), {
+        status: "defer",
+        reason: "flag value needs argparse",
+      });
+      assert.deepEqual(tree(ctx.cwd, true), before);
+    });
+  }
+}
+
+await test("Codex refusal defers before touching stale payload when the assets lock is unusable", (t) => {
+  const ctx = box(t, SPEC + "workspace: { strategy: worktree, base: main }\n");
+  const directory = join(ctx.cwd, ".config/agent-orchestration");
+  mkdirSync(ctx.assetsPath + ".lock.sqlite"); // Unusable even when the test process runs as root.
+  chmodSync(directory, 0o555);
+  try {
+    const args = ["task.launch.yaml", ...NOW, "--harness", "codex"];
+    const payload = join(ctx.cwd, "task.payload.json");
+    writeFileSync(payload, STALE);
+    const before = tree(ctx.cwd, true);
+    assert.deepEqual(runLaunch(args, ctx), {
+      status: "defer",
+      reason: "static probe assets lock needs Python",
+    });
+    assert.deepEqual(tree(ctx.cwd, true), before);
+    const py = pythonLaunch(ctx, args);
+    assert.equal(py.status, 1, py.stdout + py.stderr);
+    assert.ok(py.stdout.includes("create the requested Git worktree"));
+    assert.ok(py.stdout.includes("note: removed stale payload"));
+  } finally {
+    chmodSync(directory, 0o755);
+  }
+});

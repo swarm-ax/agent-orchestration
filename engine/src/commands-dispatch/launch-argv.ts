@@ -3,9 +3,11 @@ import { flagStamp, stampToNow } from "../commands/ledger/clock.ts";
 import { parseArgsWith, type ArgsSpec, type Flags } from "../commands/shared/argv.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { LaunchClock } from "./launch-compiled.ts";
+import { pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
 const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
+const pathFlags = new Set(["--out", "--paths", "--check-brief", "--ledger"]);
 const missingOptions = ["--available", "--harness", "--phase"];
 const PARENT = pythonRegex(String.raw`(?:^|/)\.\./`);
 
@@ -44,7 +46,7 @@ const plainLedger = (path: string): boolean =>
 
 const LAUNCH_RULES = {
   token: () => {},
-  value: (value: string, name: string): boolean => (name === "--paths" ? value !== "" : true),
+  value: (value: string, name: string): boolean => !pathFlags.has(name) || pyStrip(value) !== "",
 };
 
 export { execution as LAUNCH_EXECUTION_FLAGS, missingOptions as LAUNCH_MISSING_OPTIONS };
