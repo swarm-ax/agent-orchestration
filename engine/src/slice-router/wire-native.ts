@@ -1,3 +1,5 @@
+import process from "node:process";
+
 import type { SelectCapture } from "../commands/ops/discover.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { NODE_SLICES } from "./router.ts";
@@ -31,4 +33,7 @@ export const runNativePorted = (
     load,
     beforeRun: applyDiscoveryBridge,
     selectCapture,
+    ...(process.env.AO_ALLOW_PYTHON === "0"
+      ? { allowPython: false, defaultEngine: "ts" as const }
+      : {}),
   });
