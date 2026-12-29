@@ -200,6 +200,27 @@ const RULES: [string, Values][] = [
   ),
   ...each("supervision.report_progress", oneOf("on-state-change", "always")),
   ...each("release.notify", oneOf("active-only", "all", "none")),
+  ...each("supervision.snapshot_command supervision.delivery_command", [
+    [
+      "null",
+      "[a]",
+      "[a, --json]",
+      '["two words"]',
+      "[a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a]",
+    ],
+    [
+      "a",
+      '"a b"',
+      "[]",
+      "[1]",
+      '[""]',
+      "[a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a, a]",
+      "{a: b}",
+      "false",
+      '["a\tb"]',
+      '["a\u200bb"]',
+    ],
+  ]),
   ...each("new_conversations", oneOf("ask", "allow")),
   ...each("design_checkpoints", oneOf("ask", "delegate")),
   ...each("rebalance", oneOf("auto", "suggest", "off")),
@@ -216,6 +237,18 @@ const RULES: [string, Values][] = [
     ["{nope: [a]}", "{done: []}", "{done: [open]}", "[a]"],
   ]),
 ];
+
+await test("the supervision command keys leave check's answer unchanged", () => {
+  const body = "preferences:\n  supervision:\n    report_progress: always\n";
+  differential([
+    { name: "without the keys", body, accepted: true },
+    {
+      name: "with the keys",
+      body: `${body}    snapshot_command: [snap, --json]\n    delivery_command: [send]\n`,
+      accepted: true,
+    },
+  ]);
+});
 
 await test("worktree advisory path produces identical check output in both engines", () => {
   differential(

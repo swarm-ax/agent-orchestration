@@ -1,6 +1,7 @@
 import { orchCommand } from "../commands/landing/command.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { isAscii, isPrintable } from "./pycompat.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
@@ -13,6 +14,7 @@ import {
 } from "./result.ts";
 import { budgetOptions, capped } from "./verdict-holds.ts";
 import { requireAttempt, scanItem } from "./verdict-state.ts";
+import { ownPolicy } from "./verdict-subject.ts";
 
 type Args = ReturnType<typeof readArgs>;
 const fullSha = pythonRegex(String.raw`^[0-9a-f]{40}\Z`);
@@ -92,12 +94,55 @@ function requireSafeHistory(args: Args, accepted: Accepted, env: DispatchEnv): v
     )
   )
     deferNow("review history needs Python");
+  // Python drops another repository's `Review-options`; this refusal is modelled only for its own.
+  if (!ownPolicy(row.repo, accepted.assets, env, args.flags.has("--repo-dir")))
+    deferNow("the receipt is for another repository");
   // Python validates the rounds, but refuses the range before it reads the cap.
   capped(
     history.rounds,
     { repo: checked.subject.repo, ref: checked.subject.ref },
     budgetOptions(accepted.assets, env),
   );
+}
+
+const FILES = ["repo_dir", "assets", "catalog", "ledger"];
+
+/** The flags of the call as the namespace Python renders its retry commands from. */
+export function callOptions(args: Args): Record<string, unknown> {
+  const value = (name: string) => flagValue(args, `--${name.replaceAll("_", "-")}`);
+  const values = ["ref", ...FILES].map((name) => [name, value(name)] as const);
+  return { ...Object.fromEntries(values), current_harness: flagValue(args, "--harness") };
+}
+
+/** `retry_dispatch`: the call to repeat, with `range` added. */
+function retryDispatch(args: Args, ref: string, range: string[]): DispatchResult {
+  const selection = flagValue(args, "--selection") ?? "";
+  const given = flagValue(args, "--observed") ?? "";
+  const seen = given === "" ? `${selection}.json` : given;
+  const rest = ["--ref", ref, ...range, `--selection=${selection}`, "--observed", seen];
+  const command = orchCommand(callOptions(args), "dispatch-check", rest, FILES);
+  return handled(1, [action(`run ${command}`)]);
+}
+
+/** The answer to a receipt that pins a range the call left out. Python refuses it right
+ * after the lookup, before the role, the binding, the observation and any lock or write. */
+export function rangeRetry(args: Args, { row }: Accepted): DispatchResult | undefined {
+  if (args.flags.has("--final-review")) return undefined;
+  const [base, head] = [row.base ?? null, row.head ?? null];
+  if (base === null && head === null) return undefined;
+  const ref = typeof row.ref === "string" && row.ref !== "" ? row.ref : flagValue(args, "--ref");
+  if (
+    typeof base !== "string" ||
+    typeof head !== "string" ||
+    !fullSha.test(base) ||
+    !fullSha.test(head) ||
+    ref === undefined ||
+    !isAscii(ref) ||
+    !isPrintable(ref)
+  )
+    return deferNow("a final range receipt");
+  if ((flagValue(args, "--repo-name") ?? "") !== "") deferNow("repo name");
+  return retryDispatch(args, ref, ["--final-review", "--base", base, "--head", head]);
 }
 
 export function mismatchedImplementerRange(
@@ -121,24 +166,5 @@ export function mismatchedImplementerRange(
   }
   const ref =
     typeof row.ref === "string" && row.ref !== "" ? row.ref : (flagValue(args, "--ref") ?? "");
-  const selection = flagValue(args, "--selection") ?? "";
-  const options: Record<string, unknown> = {
-    ref: flagValue(args, "--ref"),
-    current_harness: flagValue(args, "--harness"),
-  };
-  for (const name of ["repo_dir", "assets", "catalog", "ledger"])
-    options[name] = flagValue(args, `--${name.replaceAll("_", "-")}`);
-  const command = orchCommand(
-    options,
-    "dispatch-check",
-    [
-      "--ref",
-      ref,
-      `--selection=${selection}`,
-      "--observed",
-      flagValue(args, "--observed") ?? `${selection}.json`,
-    ],
-    ["repo_dir", "assets", "catalog", "ledger"],
-  );
-  return handled(1, [action(`run ${command}`)]);
+  return retryDispatch(args, ref, []);
 }

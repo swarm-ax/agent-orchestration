@@ -257,18 +257,6 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "bound final-review replay defers",
-    prepare: (repo) => void pull(repo),
-    ledger: lines(
-      receipt({ ...range, review_families: ["claude"] }),
-      ...rounds(3),
-      capDecision,
-      boundSelect(range),
-    ),
-    args: [...t3({ "--base": range.base, "--head": range.head }), "--final-review"],
-    defers: true,
-  },
-  {
     name: "bound worker_run conflict defers",
     ledger: lines(receipt(), boundSelect()),
     args: t3({ "--worker-run": "run-2" }),

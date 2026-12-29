@@ -1,7 +1,7 @@
 // `ledger-check` without `--repair` or `--migrate`: the read-only audit of a single ledger and its
 // archives (`ledger_check_cmd` in orch_ledger_reports.py).
 import { lstatSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import {
   auditLines,
@@ -11,7 +11,7 @@ import {
   receiptTtlHours,
   requireDailyDefaults,
 } from "../commands/ledger/audit.ts";
-import { historyAssets } from "../commands/ledger/history-assets.ts";
+import { historyAssets, namedLedger } from "../commands/ledger/history-assets.ts";
 import {
   databaseGuard,
   ensureLockBeforeRotate,
@@ -26,7 +26,7 @@ import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } 
 
 const LEDGER_CHECK: Spec = {
   command: "ledger-check",
-  valued: { "--now": null, "--repo": null },
+  valued: { "--now": null, "--repo": null, "--ledger": null },
   switches: ["--full"],
   required: [],
 };
@@ -42,11 +42,12 @@ function auditedFolder(
   lock: string,
   lockAbsent: boolean,
   repoArg: string,
+  plansDir: string,
 ): { folder: string; real: string; rotateAt: number; needsLock: boolean; options: AuditOptions } {
   if (!lockAbsent) requirePlainLock(lock);
   const folder = dirname(lock);
   const guard = databaseGuard(folder);
-  const history = historyAssets(env.cwd, env.assetsPath, vars, guard, true);
+  const history = historyAssets(env.cwd, env.assetsPath, vars, guard, true, false, false);
   const { assets, rotateAt } = history;
   requireDailyDefaults(assets);
   const ttlHours = receiptTtlHours(assets, history.text);
@@ -56,7 +57,7 @@ function auditedFolder(
       deferNow("repository scope needs Python");
     repo = history.repoKey(repoArg);
   }
-  const real = join(realpathSync(folder), "ledger.jsonl");
+  const real = join(realpathSync(folder), basename(lock).slice(0, -LEDGER_LOCK.length));
   if (hasOddArchive(real)) deferNow("segment name needs Python");
   const needsLock = rotateAt > 0 && !isAbsent(real);
   if (needsLock) {
@@ -73,43 +74,47 @@ function auditedFolder(
     options: {
       repoKey: (name) => history.repoKey(name),
       ttlHours,
-      plansDir: join(folder, "plans"),
+      plansDir,
       ...(repo === undefined ? {} : { repo }),
     },
   };
 }
 
-/**
- * `orch.py ledger-check` with `--now`, `--full`, and `--repo`: the read-only audit. Repair,
- * migration, `--repo-dir`, `--ledger`, and a ledger due to rotate defer. When the writers' lock does
- * not exist yet on an active ledger with rotation enabled, it creates the lock just like Python
- * after confirming the audit itself succeeds.
- */
 export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const flags = parseFlags(LEDGER_CHECK, argv);
     const now = auditTime(text(flags, "--now"));
     const repoArg = text(flags, "--repo");
     const folder = dirname(resolve(env.cwd, env.assetsPath));
-    const lock = join(folder, `ledger.jsonl${LEDGER_LOCK}`);
+    const ledger = namedLedger(text(flags, "--ledger"), env.cwd) ?? join(folder, "ledger.jsonl");
+    const lock = ledger + LEDGER_LOCK;
     const lockAbsent = isAbsent(lock);
+    if (env.env === undefined && text(flags, "--ledger") !== "")
+      deferNow("ledger path needs an environment");
     if (repoArg !== "" && (env.env === undefined || !PLAIN_REPO.test(repoArg)))
       deferNow("repository scope needs Python");
-    if (env.env === undefined || (lockAbsent && isAbsent(join(folder, "ledger.jsonl")))) {
+    if (
+      env.env === undefined ||
+      (ledger === join(folder, "ledger.jsonl") &&
+        lockAbsent &&
+        isAbsent(ledger) &&
+        isAbsent(resolve(env.cwd, env.assetsPath)))
+    ) {
       if (repoArg !== "") deferNow("repository scope needs Python");
       requireEmptySandbox(env);
       return handled(0, ["ok: no ledger gaps found"]);
     }
     // Days are counted in this process's zone, so the caller's `TZ` must match it.
     if (env.env.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
-    const {
-      folder: dir,
-      real,
-      rotateAt,
-      needsLock,
-      options,
-    } = auditedFolder(env, env.env, lock, lockAbsent, repoArg);
-    const lines = auditLines(dir, now, flags.has("--full"), options);
+    const { real, rotateAt, needsLock, options } = auditedFolder(
+      env,
+      env.env,
+      lock,
+      lockAbsent,
+      repoArg,
+      join(folder, "plans"),
+    );
+    const lines = auditLines(real, now, flags.has("--full"), options);
     if (needsLock && lockAbsent) ensureLockBeforeRotate(real, real + LEDGER_LOCK, rotateAt);
     return handled(0, lines);
   });

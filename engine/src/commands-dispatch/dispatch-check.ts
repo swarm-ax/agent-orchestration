@@ -30,7 +30,13 @@ import {
   readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { finalCheckout, finalFlags, mismatchedImplementerRange } from "./verdict-final.ts";
+import {
+  finalCheckout,
+  finalFlags,
+  mismatchedImplementerRange,
+  rangeRetry,
+  unprovenForeignPull,
+} from "./verdict-final.ts";
 import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
@@ -60,6 +66,21 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     !["", "default", "unknown", "unverified"].includes(pyStrip(tier).toLowerCase())
   )
     deferNow("a service tier other than default");
+}
+
+function refusedRef(
+  ref: string,
+  found: Parameters<typeof unprovenForeignPull>[1],
+  checkout: DispatchEnv,
+  repoDir: boolean,
+): DispatchResult | undefined {
+  // `--repo-dir` names the checkout whose remotes would prove the ref.
+  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
+  const unproven = unprovenForeignPull(ref, found, proving);
+  if (unproven !== undefined) return unproven;
+  const scoped = shorthandScope(ref, found, checkout);
+  if (scoped.status === "defer") deferNow(scoped.reason);
+  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
 
 function selectionRefusal(
@@ -121,6 +142,11 @@ function selectionRefusal(
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
     requireBinding(found, file, inferred);
+    const unranged = rangeRetry(attemptArgs, found);
+    if (unranged !== undefined) {
+      if (inferred && found.selectCount !== 0) deferNow("observed binding needs Python");
+      return unranged;
+    }
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
@@ -132,9 +158,8 @@ function selectionRefusal(
         deferNow("the receipt is for another repository");
     }
     if (!attemptArgs.flags.has("--final-review")) {
-      const scoped = shorthandScope(ref, found, checkout);
-      if (scoped.status === "defer") deferNow(scoped.reason);
-      if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
+      const refusal = refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+      if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
   };

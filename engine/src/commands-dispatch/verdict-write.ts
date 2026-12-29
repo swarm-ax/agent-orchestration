@@ -101,7 +101,12 @@ function bind(
   env: WriteEnv,
   hooks: DispatchHooks | undefined,
   beforeVerify?: () => void,
-): Committed | undefined {
+): LoopOutcome | undefined {
+  const { stop } = cur.plan;
+  if (stop !== undefined) {
+    beforeVerify?.();
+    return verifyJournal(cur) ? handled(stop.exitCode, [action(stop.text)]) : undefined;
+  }
   const notes = commitDispatchGate(
     cur,
     env,
@@ -129,7 +134,7 @@ function serialized(
   if (!sameTarget(initial, next)) tailChanged();
   if (next.plan.run === "") return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
-  const box: { out?: Committed | undefined } = {};
+  const box: { out?: LoopOutcome | undefined } = {};
   withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
     requireFastLock(env.lockBudget);
     box.out = bind(next, write, env, hooks, () => {
@@ -183,7 +188,7 @@ function commitLocked(
     const write = makeWriter(cur.accepted, real, env);
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
-    const box: { out?: Committed | undefined } = {};
+    const box: { out?: LoopOutcome | undefined } = {};
     if (cur.plan.receipt === null && cur.plan.slot === undefined) {
       const committed = directCheck(cur, write, env, hooks);
       if (committed !== undefined) return committed;

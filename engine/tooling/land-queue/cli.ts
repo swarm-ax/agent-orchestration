@@ -1,15 +1,23 @@
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 
-import { admit } from "./admission.ts";
+import { admit, withAncestors } from "./admission.ts";
 import { git, isSha, redact } from "./git-ops.ts";
 import { createGitHub, type GitHub } from "./github.ts";
+import type { RestPull } from "./rest-reads.ts";
 import { readWal, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
 export type CliDeps = {
   github: Pick<
     GitHub,
-    "pull" | "openPulls" | "setBody" | "addLabel" | "removeLabel" | "wakeWorkflow"
+    | "pullRest"
+    | "openPullsRest"
+    | "unresolvedThreadCount"
+    | "queuedAtRest"
+    | "setBody"
+    | "addLabel"
+    | "removeLabel"
+    | "wakeWorkflow"
   >;
   repo: string;
   readState?: (() => QueueWal | null) | undefined;
@@ -17,9 +25,9 @@ export type CliDeps = {
 };
 const WORKFLOW = "land-queue.yml";
 const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
-const queueLabels = ({ labels }: PullSnapshot) =>
+const queueLabels = ({ labels }: RestPull) =>
   labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
-const isUrgent = ({ labels }: PullSnapshot) => labels.some((l) => l.toLowerCase() === URGENT);
+const isUrgent = ({ labels }: RestPull) => labels.some((l) => l.toLowerCase() === URGENT);
 const since = ({ queuedAt }: PullSnapshot) => (Number.isNaN(queuedAt) ? Infinity : queuedAt);
 const ghToken = () => {
   const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
@@ -39,10 +47,8 @@ export function parseGitHubRepo(url: string): string {
   const scp = /^git@github\.com:([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1];
   return scp ?? SLUG.exec(path)?.[1] ?? "";
 }
-const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot => ({
-  ...pull,
-  requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
-});
+const requeues = ({ number, headSha }: RestPull, wal?: QueueWal | null) =>
+  wal?.requeueCounts[`${number}:${headSha}`] ?? 0;
 async function wake(
   { github, repo, out }: CliDeps,
   needed = () => Promise.resolve(true),
@@ -59,15 +65,24 @@ async function wake(
 }
 const othersIdle = async ({ github, readState }: CliDeps, number: number) =>
   (readState?.()?.batchId ?? null) === null &&
-  (await github.openPulls()).some((o) => o.number !== number && queueLabels(o).length > 0);
+  (await github.openPullsRest()).some((o) => o.number !== number && queueLabels(o).length > 0);
 async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
   const { github, readState, out } = deps;
-  const pull = withRequeues(await github.pull(n), readState?.());
+  const pull = await github.pullRest(n);
   const rest = pull.body.replaceAll(/<!--\s*ao-land-head\b(?:(?!<!--)[\s\S])*?-->/gu, "").trimEnd();
   const body = `${rest}${rest ? "\n\n" : ""}<!-- ao-land-head: ${head} -->`;
   const candidate = { ...pull, body, labels: [...pull.labels, label] };
-  const others = pull.baseRef === defaultBranch ? [] : await github.openPulls();
-  const stack = [...others.filter((other) => other.number !== n), candidate];
+  const open = pull.baseRef === defaultBranch ? [] : await github.openPullsRest();
+  const others = open.filter((other) => other.number !== n);
+  const wal = readState?.();
+  const stack: PullSnapshot[] = await Promise.all(
+    withAncestors([candidate], [...others, candidate]).map(async (item) => ({
+      ...item,
+      unresolvedThreadCount: await github.unresolvedThreadCount(item.number),
+      requeueCount: requeues(item, wal),
+      queuedAt: NaN,
+    })),
+  );
   const reason = admit(stack).ejected.find((item) => item.number === n)?.reason;
   if (reason !== undefined) {
     out(`rejected: #${n} ${reason}`);
@@ -82,9 +97,23 @@ async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
 }
 async function status({ github, readState, out }: CliDeps, json: boolean) {
   const wal = readState?.();
-  const pulls = (await github.openPulls()).map((pull) => withRequeues(pull, wal));
+  const open = await github.openPullsRest();
+  const labelled = open.filter((pull) => queueLabels(pull).length > 0);
+  const pulls: PullSnapshot[] = await Promise.all(
+    withAncestors(labelled, open).map(async (pull) => ({
+      ...pull,
+      unresolvedThreadCount: await github.unresolvedThreadCount(pull.number).catch(() => NaN),
+      requeueCount: requeues(pull, wal),
+      queuedAt: labelled.includes(pull) ? await github.queuedAtRest(pull.number) : NaN,
+    })),
+  );
   const { waiting, ejected } = admit(pulls);
   const reasons = new Map([...waiting, ...ejected].map((item) => [item.number, item.reason]));
+  const stateOf = ({ number, unresolvedThreadCount }: PullSnapshot) => {
+    const reason = reasons.get(number) ?? "ready";
+    const unverified = reason === "unresolved-threads" && Number.isNaN(unresolvedThreadCount);
+    return unverified ? "unverified-threads" : reason;
+  };
   const rank = (pull: PullSnapshot) => (isUrgent(pull) ? 0 : 1);
   const queued = pulls
     .filter((pull) => queueLabels(pull).length > 0)
@@ -94,7 +123,7 @@ async function status({ github, readState, out }: CliDeps, json: boolean) {
       head: pull.headSha,
       base: pull.baseRef,
       priority: isUrgent(pull) ? "urgent" : "normal",
-      state: reasons.get(pull.number) ?? "ready",
+      state: stateOf(pull),
     }));
   const batch = wal && wal.batchId !== null ? wal : null;
   if (json) {
@@ -124,7 +153,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   if (number !== undefined && command === "enqueue" && isSha(head) && json !== true)
     return enqueue(deps, number, head, urgent === true ? URGENT : LAND);
   if (number !== undefined && command === "withdraw" && flags === "") {
-    for (const label of queueLabels(await deps.github.pull(number)))
+    for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);
     deps.out(`withdrawn: #${number}`);
     return wake(deps, () => othersIdle(deps, number));

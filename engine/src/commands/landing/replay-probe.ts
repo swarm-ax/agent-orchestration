@@ -120,7 +120,28 @@ export function probeReplay(
 type Git = rev.Git;
 const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
-export function preserves(git: Git, old: Range, next: Range, probe = true): boolean {
+// ORT can keep what the probe calls changed (Myers merge-file, add/add under renormalize). Every
+// path that both sides changed reads its merge attribute first: note that the probe met one.
+function probeContent(git: Git, old: Range, next: Range) {
+  const seen = { shared: false };
+  const same = probeReplay(
+    (args, input) => {
+      seen.shared ||= args[0] === "check-attr";
+      return git(args, input);
+    },
+    old,
+    next,
+  );
+  return { same, shared: seen.shared };
+}
+// `unsure` is the probe's answer when only ORT can decide an overlapping change.
+export function preserves(
+  git: Git,
+  old: Range,
+  next: Range,
+  probe = true,
+  unsure = false,
+): boolean {
   if ([old.base, old.head, next.base, next.head].some((s) => rev.reviewCommit(git, s) !== s))
     return false;
   const a = rev.uniqueMergeBase(git, old.base, old.head);
@@ -131,8 +152,9 @@ export function preserves(git: Git, old: Range, next: Range, probe = true): bool
   if (a === b) return git(["rev-parse", old.head + "^{tree}"]).text.trim() === tree;
   if (!ancestor(git, a, b)) return false;
   if (probe) {
-    const same = probeReplay(git, { base: a, head: old.head }, { base: b, head: next.head });
-    if (same !== undefined) return same === true;
+    const from = { base: a, head: old.head };
+    const { same, shared } = probeContent(git, from, { base: b, head: next.head });
+    if (same !== undefined) return same === true || (shared && unsure);
   }
   const args = ["merge-tree", "--write-tree"];
   let replay = git([...args, "--merge-base=" + a, b, old.head]);
@@ -140,19 +162,28 @@ export function preserves(git: Git, old: Range, next: Range, probe = true): bool
     replay = git([...args, b, old.head]);
   return replay.code === 0 && replay.text.trim() === tree;
 }
-export function automatic(git: Git, old: Range, next: Range, probe = true): boolean {
+// The parents and ancestry of an automatic merge, without reading its diff.
+export function mergeUpdate(git: Git, old: Range, next: Range): boolean {
   const parents = git(["rev-list", "--parents", "-n", "1", next.head]).text.trim();
-  if (
-    parents !== [next.head, old.head, next.base].join(" ") ||
-    !ancestor(git, old.base, old.head) ||
-    !ancestor(git, old.base, next.base)
-  )
-    return false;
+  return (
+    parents === [next.head, old.head, next.base].join(" ") &&
+    ancestor(git, old.base, old.head) &&
+    ancestor(git, old.base, next.base)
+  );
+}
+export function automatic(
+  git: Git,
+  old: Range,
+  next: Range,
+  probe = true,
+  unsure = false,
+): boolean {
+  if (!mergeUpdate(git, old, next)) return false;
   if (probe && rev.uniqueMergeBase(git, old.head, next.base) === old.base) {
-    const same = probeReplay(git, old, next);
+    const { same, shared } = probeContent(git, old, next);
     if (same === false)
       git(["diff", "--no-ext-diff", "--no-textconv", "--binary", next.base, next.head, "--"]);
-    if (same !== undefined) return same === true;
+    if (same !== undefined) return same === true || (shared && unsure);
   }
   const flags =
     "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";

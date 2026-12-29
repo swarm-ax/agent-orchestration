@@ -137,7 +137,7 @@ export function scanDirectory(
     if (previous?.stamp === stamp) {
       entries.push({ name, kind: kindOf(previous.kind) });
     } else {
-      const file = readStable(path, readBytes);
+      const file = readStableRetry(path, readBytes);
       const kind = classify(file.bytes);
       store.run(name, file.stamp, kind);
       entries.push({ name, kind });

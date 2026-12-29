@@ -42,3 +42,5 @@ export function finalCheckout(args: Args, env: DispatchEnv): DispatchEnv {
 }
 
 export type Slot = { base: string; head: string; run: string; selection: string };
+/** An answer that is not a pass. A `locked` one is Python's second look, under the reviews lock. */
+export type Stop = { exitCode: number; text: string; locked: boolean };

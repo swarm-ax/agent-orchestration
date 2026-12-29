@@ -46,7 +46,8 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
   const run = args.flags.has("--final-review")
     ? (observed.run ?? deferNow("final review turn"))
     : "";
-  const slot = finalSlot(args, run, assets, env, tip);
+  const final = finalSlot(args, run, { assets, assetsPath }, env, tip);
+  const { slot } = final;
   if (slot !== undefined) requireKeptBase(slot, env);
   const budget = budgetOptions(assets, env);
   const { shadowed, claim, rounds } = shadowOf(
@@ -54,7 +55,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     false,
     subject,
     budget,
-    slot,
+    final,
     now,
   );
   if (slot === undefined) requireUnderCap(rounds, { repo, ref }, budget);

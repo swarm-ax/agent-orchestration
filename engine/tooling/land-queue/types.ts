@@ -7,8 +7,8 @@ export type PullSnapshot = Record<"title" | "body" | "headSha" | "headRef" | "ba
 
 export const DEFAULT_CONFIG = {
   defaultBranch: "main",
-  maxBatch: 10,
-  urgentMaxBatch: 3,
+  maxBatch: 16,
+  urgentMaxBatch: 8,
   maxRequeues: 3,
   maxBisectDepth: 4,
   holdLabels: ["hold", "parked", "on-hold", "do-not-merge"] as readonly string[],

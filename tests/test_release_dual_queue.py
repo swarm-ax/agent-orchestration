@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tests import test_repo
 from tests._isolation import isolate_module
-from tests._release_forge import RULES
+from tests._release_forge import RATE_LIMITED, RULES, lists_pulls, rest_answer
 from tests.test_release_land_queue import CERTIFIED, CLI, NATIVE, VERIFIED, answer, comment, failure, marker, required
 from tests.test_repo import git, repo, write
 
@@ -30,6 +30,7 @@ class Forge:
         self.commit(repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT)
         self.rules, self.prs, self.calls, self.lines = LAND_RULES, {}, [], []
         self.enqueued, self.admitted, self.releases, self.list_fails = [], [], [], False
+        self.graphql_open = False
 
     def pull(self, number):
         pr = self.prs[number]
@@ -63,7 +64,13 @@ class Forge:
         if argv == RULES:
             return self.rules if isinstance(self.rules, tuple) else (0, json.dumps(self.rules))
         if argv[:3] == ["gh", "api", "graphql"]:
-            return self.graphql(argv)
+            return self.graphql(argv) if self.graphql_open or self.rules == NATIVE_RULES else RATE_LIMITED
+        if lists_pulls(argv) and self.list_fails:
+            return 1, "HTTP 502"
+        for number in self.prs:
+            self.pull(number)
+        if (response := rest_answer(argv, self.prs)) is not None:
+            return response
         if CLI in argv:
             self.test.assertEqual((argv[:2], argv[4], argv[6]), (["env", "GITHUB_REPOSITORY=acme/widgets"], "enqueue", "--head"))
             number = int(argv[5])
@@ -72,11 +79,6 @@ class Forge:
             self.enqueued.append((number, argv[7]))
             self.prs[number].update(body=marker(argv[7]), labels={"nodes": [{"name": "land"}]})
             return 0, ""
-        if argv[:3] == ["gh", "pr", "list"]:
-            if self.list_fails:
-                return 1, "HTTP 502"
-            head = argv[argv.index("--head") + 1]
-            return 0, "".join(url(n) for n, pr in self.prs.items() if pr["state"] == "OPEN" and pr["headRefName"] == head)
         if argv[:3] == ["gh", "pr", "create"]:
             return self.create(argv[argv.index("--head") + 1])
         if argv[:3] == ["gh", "pr", "close"]:
@@ -91,12 +93,14 @@ class Forge:
             return 0, ""
         return (0, "") if argv[:2] == ["env", "GOLDEN_UPDATE=1"] else repo.sh(argv, cwd)
 
-    def release(self, *steps, wait=None, root=None, **options):
+    def release(self, *steps, wait=None, root=None, waits=None, **options):
         """Run `release --publish`; each step happens during one poll wait."""
         now, pending, self.lines = [0.0], list(steps), []
 
         def sleep(seconds):
             now[0] += seconds
+            if waits is not None:
+                waits.append(round(seconds))
             if pending:
                 pending.pop(0)()
 

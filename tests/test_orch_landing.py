@@ -41,8 +41,12 @@ class TestLandCheck(unittest.TestCase):
             fixture_git(root, env, "commit", "--allow-empty", "-qm", "Change")
 
     def run_lc(self, ref="PR-37", risk="high", available=AVAIL, now=NOW, assets=None):
-        return _run(orch.land_check_cmd, _Args(ref=ref, risk=risk, available=available, assets=assets or self.assets,
-                                               catalog=CATALOG_PATH, now=now, full=False, repo=self.tmp.name))
+        args = ["land-check", "--ref", ref, "--risk", risk, "--assets", assets or self.assets,
+                "--catalog", CATALOG_PATH, "--now", now, "--repo", self.tmp.name]
+        if available is not None:
+            args += ["--available", available]
+        p = run_cli(ORCH, *args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        return p.returncode, p.stdout
 
     def write_assets(self, providers, followups=FU, prefs=""):
         _write(self.assets, "version: 1\n" + (f"preferences:\n{prefs}" if prefs else "")
