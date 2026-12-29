@@ -7,35 +7,45 @@ import tempfile
 import time
 
 from .repo_common import sh
-from .repo_engine_release import PIN, TARGETS, WORKFLOW, assets_for, engine_step, parse_pins
-from .repo_versions import SEMVER, git_output
+from .repo_engine_release import (PIN, TARGETS, WORKFLOW, assets_for, complete_engine, engine_step, older_engines,
+                                  parse_pins)
+from .repo_versions import git_output
 
 ASSETS = tuple("agent-orchestration-" + target for target in TARGETS)
 
 
-def semver(number):
-    return tuple(map(int, number.split(".")))
-
-
-def engine_tag(root, run, version):
+def engine_tag(root, run, version, repo, deadline=0):
     """The engine tag built from this tree: engine-v<release version> first, then the version of an
-    engine.txt, or without one the newest older engine tag (a release with an unchanged engine/ gets no tag of its own)."""
+    engine.txt, or without one the newest older complete engine release, by the check of the release plan
+    (a release with an unchanged engine/ gets no tag of its own). A failed query is retried until the deadline."""
     tree = git_output(root, run, "rev-parse", "HEAD:engine").strip()
-    candidates = [version]
-    if git_output(root, run, "ls-tree", "HEAD", "--", PIN).strip():
-        candidates.append(parse_pins(git_output(root, run, "show", "HEAD:" + PIN))[0])
-    else:
-        numbers = (tag.removeprefix("engine-v") for tag in
-                   git_output(root, run, "tag", "--list", "engine-v*", "--merged", "HEAD").split())
-        older = [number for number in numbers if SEMVER.fullmatch(number) and semver(number) < semver(version)]
-        candidates += [max(older, key=semver)] if older else []
-    for candidate in dict.fromkeys(candidates):
+
+    def built(candidate):
         rc, commit = run(["git", "rev-list", "-n1", "refs/tags/engine-v" + candidate], root)
-        if not rc and git_output(root, run, "rev-parse", f"{commit.strip()}:engine").strip() == tree:
-            return "engine-v" + candidate, commit.strip()
-    names = " or ".join("engine-v" + candidate for candidate in dict.fromkeys(candidates))
-    raise ValueError(f"no {names} tag was built from this tree's engine/; "
+        same = not rc and git_output(root, run, "rev-parse", f"{commit.strip()}:engine").strip() == tree
+        return ("engine-v" + candidate, commit.strip()) if same else None
+
+    if found := built(version):
+        return found
+    if git_output(root, run, "ls-tree", "HEAD", "--", PIN).strip():
+        pinned = parse_pins(git_output(root, run, "show", "HEAD:" + PIN))[0]
+        if found := built(pinned):
+            return found
+        missing = " or ".join("engine-v" + name for name in dict.fromkeys((version, pinned))) + " tag"
+    else:
+        tags = git_output(root, run, "tag", "--list", "engine-v*", "--merged", "HEAD").split()
+        query = within(run, deadline)
+        for older in older_engines([tag.removeprefix("engine-v") for tag in tags], version):
+            if (found := built(older)) and retry_until(deadline, lambda: complete_engine(root, query, repo, older)):
+                return found
+        missing = f"engine-v{version} tag or complete older engine release"
+    raise ValueError(f"no {missing} was built from this tree's engine/; "
                      "tag the engine for this release first")
+
+
+def within(run, deadline):
+    """`run` with no single command outliving the deadline by more than its own 10 s floor."""
+    return lambda argv, cwd: run(argv, cwd, timeout=max(10, min(300, deadline - time.monotonic())))
 
 
 def attest(root, run, repo, tag, commit, path):
@@ -69,11 +79,7 @@ def complete(root, run, repo, tag):
 
 def fetch(root, run, repo, tag, commit, out, wait_seconds=0):
     deadline = time.monotonic() + wait_seconds
-    plain = run
-
-    def run(argv, cwd):  # no single command may outlive the deadline by more than its own 10 s floor
-        return plain(argv, cwd, timeout=max(10, min(300, deadline - time.monotonic())))
-
+    run = within(run, deadline)
     digests = retry_until(deadline, lambda: complete(root, run, repo, tag))
     with tempfile.TemporaryDirectory() as directory:
         names = (*ASSETS, "engine.txt")
@@ -106,8 +112,10 @@ def main(argv=None, root=Path(".")):
     parser.add_argument("--wait-seconds", type=int, default=0)
     args = parser.parse_args(argv)
     try:
-        tag, commit = engine_tag(root, lambda argv, cwd: sh(argv, cwd, timeout=300), args.release_tag.removeprefix("v"))
-        fetch(root, sh, args.repo, tag, commit, args.out, args.wait_seconds)
+        deadline = time.monotonic() + args.wait_seconds
+        tag, commit = engine_tag(root, lambda argv, cwd, timeout=300: sh(argv, cwd, timeout=timeout),
+                                 args.release_tag.removeprefix("v"), args.repo, deadline)
+        fetch(root, sh, args.repo, tag, commit, args.out, max(0, deadline - time.monotonic()))
     except (OSError, ValueError) as error:
         print(f"action: fix the engine release or tag, then rerun this job | {error}", file=sys.stderr)
         return 1

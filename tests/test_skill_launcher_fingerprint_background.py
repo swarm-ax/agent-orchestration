@@ -128,6 +128,38 @@ class BackgroundSignedEngine(unittest.TestCase):
         call = self.run_orch("probe", entry=self.bundled)
         self.assertEqual((call.returncode, call.stdout), (0, "signed probe\n"), call.stderr)
 
+    def test_an_engine_txt_without_a_usable_row_for_this_host_still_asks_for_node_first(self):
+        (self.skill / "scripts/orch.py").unlink()
+        pin = self.skill / "scripts/engine.txt"
+        good = f"1.2.3 {fingerprint.base.TARGET} {'a' * 64}\n"
+        cases = {
+            "another host": f"1.2.3 other-host {'a' * 64}\n",
+            "empty": "",
+            "bad version": good.replace("1.2.3", "v1"),
+            "short digest": good.replace("a" * 64, "a" * 63),
+            "bad row first": good.replace("a" * 64, "z" * 64) + good,
+        }
+        environments = self.without_node()
+        for name, text in cases.items():
+            pin.write_text(text)
+            for reason, env in environments.items():
+                with self.subTest(name, reason=reason):
+                    result = self.run_orch("probe", entry=self.bundled, **env)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertEqual(result.stderr.count("action:"), 1, result.stderr)
+                    self.assertIn(f"{reason}: Node 18+ is required", result.stderr)
+                    self.assertEqual((self.lines("log"), list(self.cache.rglob(".retry"))), ([], []))
+        call = self.run_orch("probe", entry=self.bundled)
+        self.assertEqual((call.returncode, call.stdout), (0, "signed probe\n"), call.stderr)
+
+    def test_a_usable_engine_txt_row_after_other_hosts_needs_no_node(self):
+        (self.skill / "scripts/orch.py").unlink()
+        pin = self.skill / "scripts/engine.txt"
+        pin.write_text(f"1.2.3 other-host {'a' * 64}\n" + pin.read_text())
+        call = self.run_orch("probe", entry=self.bundled, NODE_VERSION="v16.20.2")
+        self.assertEqual(call.returncode, 0, call.stderr)
+        self.assertTrue(call.stdout.endswith("|probe\n"), call.stdout)
+
     def test_python_answers_while_no_engine_is_cached(self):
         (self.skill / "scripts/engine.txt").unlink()
         (self.skill / "scripts/orch.py").write_text("print('python answered')\n")

@@ -52,8 +52,28 @@ def remote_tag(root, run, tag):
     return remote_release_tag(root, run, tag)
 
 
+def version_key(number):
+    return tuple(map(int, number.split(".")))
+
+
+def older_engines(numbers, version):
+    """The stable engine versions below `version`, newest first."""
+    return sorted((number for number in numbers if SEMVER.fullmatch(number) and version_key(number) < version_key(version)),
+                  key=version_key, reverse=True)
+
+
+def complete_engine(root, run, repo, version):
+    """The SHA-256 of each target in the published release of `version`; None unless it holds all that verified_pins needs."""
+    assets = assets_for(root, run, repo, "engine-v" + version) or {}
+    names = {target: "agent-orchestration-" + target for target in TARGETS}
+    if "engine.txt" not in assets or not all(
+            re.fullmatch("sha256:[0-9a-f]{64}", str(assets.get(name))) for name in (*names.values(), NODE_ASSET)):
+        return None
+    return {target: assets[name].removeprefix("sha256:") for target, name in names.items()}
+
+
 def published_engine(root, run, repo, version):
-    """The newest engine release below `version` that holds every target: its version, commit and digests."""
+    """The newest complete engine release below `version`: its version, commit and digests."""
     if not repo:
         raise ValueError("origin must name the GitHub repository that holds the engine releases")
     commits = {}
@@ -62,12 +82,8 @@ def published_engine(root, run, repo, version):
         name = ref.removeprefix("refs/tags/engine-v")
         if SEMVER.fullmatch(name.removesuffix("^{}")):
             commits[name] = commit
-    limit = tuple(map(int, version.split(".")))
-    older = [name for name in commits if not name.endswith("^{}") and tuple(map(int, name.split("."))) < limit]
-    for previous in sorted(older, key=lambda name: tuple(map(int, name.split("."))), reverse=True):
-        digests = assets_for(root, run, repo, "engine-v" + previous) or {}
-        pins = {target: str(digests.get("agent-orchestration-" + target)).removeprefix("sha256:") for target in TARGETS}
-        if all(re.fullmatch("[0-9a-f]{64}", digest) for digest in pins.values()):
+    for previous in older_engines(commits, version):
+        if pins := complete_engine(root, run, repo, previous):
             return previous, commits.get(previous + "^{}", commits[previous]), pins
     return None
 

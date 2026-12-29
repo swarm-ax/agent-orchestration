@@ -52,6 +52,7 @@ class EnginePins(unittest.TestCase):
         self.trusted = True
         self.node_trusted = True
         self.has_node_asset = True
+        self.incomplete = {}  # by tag: the asset to change and its digest, or None to leave the asset out
         self.node_bytes = NODE_BYTES
         self.node_digest = "sha256:" + hashlib.sha256(self.node_bytes).hexdigest()
         self.content = pins("1.0.1")
@@ -83,8 +84,12 @@ class EnginePins(unittest.TestCase):
                 {"name": "agent-orchestration-" + target, "digest": "sha256:" + str(index) * 64}
                 for index, target in enumerate(TARGETS)
             ]
+            assets.append({"name": "engine.txt", "digest": "sha256:" + "e" * 64})
             if self.has_node_asset:
                 assets.append({"name": NODE_ASSET, "digest": self.node_digest})
+            name, digest = self.incomplete.get(argv[3], (None, None))
+            assets = [dict(asset, digest=digest) if asset["name"] == name else asset
+                      for asset in assets if digest or asset["name"] != name]
             return 0, json.dumps({"isDraft": False, "assets": assets})
         if argv[1:3] == ["release", "download"]:
             pattern = argv[argv.index("--pattern") + 1]
@@ -377,6 +382,19 @@ class EnginePins(unittest.TestCase):
         self.assertIn("unchanged engine tree: keep engine-v1.0.0", self.preview())
         self.publish()
         self.assertFalse(any(c[:2] == ["git", "push"] for c in self.calls))
+
+    def test_without_engine_txt_a_release_without_every_asset_is_not_the_previous_engine(self):
+        self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")
+        self.commit("engine/a", "first")
+        self.drop_pin()
+        git(self.root, "tag", "engine-v0.9.0", "engine-v1.0.0")
+        git(self.root, "push", "origin", "refs/tags/engine-v0.9.0")
+        self.assertIn("keep engine-v1.0.0", self.preview())
+        for name, digest in (("engine.txt", None), (NODE_ASSET, None), (NODE_ASSET, "sha256:bad"),
+                             ("agent-orchestration-darwin-arm64", None), ("agent-orchestration-darwin-arm64", "4" * 64)):
+            with self.subTest(name, digest=digest):
+                self.incomplete = {"engine-v1.0.0": (name, digest)}
+                self.assertIn("unchanged engine tree: keep engine-v0.9.0", self.preview())
 
     def test_without_engine_txt_or_a_published_engine_the_first_one_is_built(self):
         self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")

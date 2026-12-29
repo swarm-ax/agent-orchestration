@@ -832,9 +832,23 @@ run_signed_cached() {
   run_native "$cached" "$@"
 }
 
-# Whether an install without a signed answer may use an engine.txt beside the launcher.
+# Whether $version and $sha of an engine.txt row are well formed.
+valid_pin() {
+  case $version in ''|.|..|*[!0-9.]*) return 1 ;; esac
+  case $sha in *[!a-f0-9]*) return 1 ;; esac
+  [ "${#sha}" = 64 ]
+}
+
+# Whether an install without a signed answer may use an engine.txt beside the
+# launcher: its first row for this host must be usable, as main requires.
 legacy_pin() {
-  [ "${AO_ENGINE_FINGERPRINT:-}" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ]
+  [ "${AO_ENGINE_FINGERPRINT:-}" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ] || return 1
+  (
+    while read -r version target sha; do
+      [ "$target" != "$host" ] || { valid_pin; exit; }
+    done <"$scripts/engine.txt"
+    exit 1
+  )
 }
 
 # Normal calls only read the signed record. On a miss the detached installer
@@ -1048,9 +1062,7 @@ skill_dispatch() {
   if [ "${AO_ENGINE_FINGERPRINT:-}" != require ] && [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
-      case $version in ''|.|..|*[!0-9.]*) break ;; esac
-      case $sha in *[!a-f0-9]*) break ;; esac
-      [ "${#sha}" = 64 ] || break
+      valid_pin || break
       had_pin=true
       entry=$cache/$version/$target-${sha%"${sha#????????????}"}
       native=$entry/orch
