@@ -19,6 +19,8 @@ export interface NodeRoundOptions {
   readonly cwd: string;
   readonly print: h.Print;
   readonly warn?: h.Print;
+  readonly precheckLand?: ad.RoundPorts<io.Gate>["precheckLand"];
+  readonly landCheck?: ad.RoundPorts<io.Gate>["landCheck"];
 }
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
   const { env, cwd, print, admission } = opts;
@@ -32,6 +34,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
+  let lastGateReason: string | undefined;
   const recordGateSafe = (
     gates: ReturnType<typeof io.nodeGatePorts>,
     data: io.Gate,
@@ -126,8 +129,10 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       retryAfter: null,
       grants: new Map(),
     }),
-    hold: (gate, reason) =>
-      recordGateSafe(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason }),
+    hold: (gate, reason) => {
+      lastGateReason = reason;
+      recordGateSafe(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason });
+    },
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
     checkoutRef: (root, ref) =>
@@ -168,11 +173,20 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
           write: out.write,
           fixRetry: retries.fixRetry,
           observe: () => undefined,
-          hold: (reason, inputs) => recordGateSafe(gates, g(inputs), { reason }),
-          passed: (inputs, manual) => recordGateSafe(gates, g(inputs, manual), null),
+          hold: (reason, inputs) => {
+            lastGateReason = reason;
+            recordGateSafe(gates, g(inputs), { reason });
+          },
+          passed: (inputs, manual) => {
+            lastGateReason = undefined;
+            recordGateSafe(gates, g(inputs, manual), null);
+          },
         },
       );
     },
+    gateLastReason: () => lastGateReason,
+    ...(opts.precheckLand === undefined ? {} : { precheckLand: opts.precheckLand }),
+    ...(opts.landCheck === undefined ? {} : { landCheck: opts.landCheck }),
     lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
       ...(ledgerPath === undefined ? {} : { ledgerPath }),
       ...(explicitAssets === undefined ? {} : { assetsPath: explicitAssets }),

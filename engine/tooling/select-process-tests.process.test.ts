@@ -277,3 +277,32 @@ void test("setupTempSelectorRepo isolates temp repo from source engine weight fi
   assert.match(parsed.reason, /weights\.d\/e\.json/u);
   assert.doesNotMatch(parsed.reason, /a-real-src\.json/u);
 });
+
+void test("select-process-tests CLI selects the selector process test when a PR deletes a weights.d fragment", (t) => {
+  const { root, git } = setupTempSelectorRepo(t, "ao-select-deleted-fragment-");
+  const fragment = "engine/tooling/test-timing/weights.d/a.json";
+  writeRepoFile(root, fragment, JSON.stringify({ "src/area/a.process.test.ts": 90 }));
+  git("add", "-A");
+  git("commit", "-qm", "base with fragment");
+  const base = git("rev-parse", "HEAD");
+  git("rm", "-q", fragment);
+  git("commit", "-qm", "delete fragment");
+
+  const proc = spawnSync(
+    process.execPath,
+    [
+      join(root, "engine/tooling/select-process-tests.ts"),
+      "--event",
+      "pull_request",
+      "--base",
+      base,
+      "--json",
+    ],
+    { cwd: join(root, "engine"), encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+  const lines = proc.stdout.trim().split("\n");
+  const parsed = JSON.parse(lines.at(-1) ?? "{}") as { full: boolean; files: string[] };
+  assert.equal(parsed.full, false);
+  assert.deepEqual(parsed.files, ["tooling/select-process-tests.process.test.ts"]);
+});

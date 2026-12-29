@@ -215,7 +215,7 @@ function pythonHolds(b: Box) {
   const before = readFileSync(b.ledger, "utf8");
   const result = spawnSync("python3", ["-I", orch, "select", ...argv], {
     cwd: b.work,
-    env: b.env.env,
+    env: { ...b.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 60_000,
   });

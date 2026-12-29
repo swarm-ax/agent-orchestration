@@ -138,7 +138,11 @@ for (const harness of Object.keys(signals))
                   stderr: native.stderr,
                 })
               : undefined;
-          const p = runOrchPython(bridge.argv, { cwd: b.work, env, timeoutMs: 60_000 });
+          const p = runOrchPython(bridge.argv, {
+            cwd: b.work,
+            env: { ...env, _AO_HANDED_OFF: "1" },
+            timeoutMs: 60_000,
+          });
           assert.equal(p.status, spec.code);
           if (spec.reason !== undefined) return;
           assert.equal(native.kind, "handled", native.kind === "defer" ? native.reason : "");

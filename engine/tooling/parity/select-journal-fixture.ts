@@ -109,7 +109,7 @@ export function pythonSelect(b: Box, args: string[], bridge = false): OrchRun {
   if (prepared) assert.equal(prepared.status, "run");
   const r = runOrchPython(prepared?.argv ?? command, {
     cwd: b.work,
-    env: b.env.env,
+    env: { ...b.env.env, _AO_HANDED_OFF: "1" },
     timeoutMs: 60_000,
   });
   assert.ifError(r.error);

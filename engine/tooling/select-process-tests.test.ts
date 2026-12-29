@@ -21,6 +21,7 @@ import {
   MUST_ANSWER_TEST,
   TARGET_SHARD_WEIGHT,
   computeShardPlan,
+  isIgnoredPath,
   selectProcessTests,
 } from "./select-process-tests.ts";
 
@@ -145,7 +146,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   const ignoredTable = (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
     "engine/README.md engine/.oxfmtrc.json engine/knip.json engine/knip.config.ts " +
-    "engine/knip.d/my-pr.json .github/pull_request_template.md " +
+    "engine/knip.d/README.md .github/pull_request_template.md " +
     ".github/CODEOWNERS docs/note.md changes/sample.md .agents/skills/writing-for-agents/SKILL.md " +
     ".claude-plugin/plugin.json .github/ISSUE_TEMPLATE/bug.md " +
     "tools/added-comments/engine/src/sample.ts.json " +
@@ -220,13 +221,14 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.deepEqual(deletedProcessTest.files, []);
 });
 
-void test("weights.d fragments select only declared tests, ignore deletions, and fail closed when malformed or nested", () => {
+void test("weights.d fragments select declared tests plus the selector test, even on deletion, and fail closed when malformed or nested", () => {
   const allFiles = [
     "src/alpha/a.process.test.ts",
     "src/beta/b.process.test.ts",
     "src/gamma/c.process.test.ts",
     "src/delta/d.process.test.ts",
     "src/epsilon/e.process.test.ts",
+    "tooling/select-process-tests.process.test.ts",
   ];
   const makeReader = (files: Record<string, string>) => (engineRelPath: string) => {
     const content = files[engineRelPath];
@@ -249,7 +251,10 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
     weights: new Map([["src/alpha/a.process.test.ts", 95]]),
   });
   assert.equal(added.full, false);
-  assert.deepEqual(added.files, ["src/alpha/a.process.test.ts"]);
+  assert.deepEqual(added.files, [
+    "src/alpha/a.process.test.ts",
+    "tooling/select-process-tests.process.test.ts",
+  ]);
   assert.deepEqual(added.shards, ["1/1"]);
 
   const deleted = selectProcessTests({
@@ -260,8 +265,28 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
     weights: new Map(),
   });
   assert.equal(deleted.full, false);
-  assert.deepEqual(deleted.files, []);
-  assert.deepEqual(deleted.shards, []);
+  assert.deepEqual(deleted.files, ["tooling/select-process-tests.process.test.ts"]);
+  assert.deepEqual(deleted.shards, ["1/1"]);
+
+  const mixed = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/beta/helper.ts", "engine/tooling/test-timing/weights.d/slow.json"],
+    allFiles,
+    readSource: makeReader({
+      ...Object.fromEntries(allFiles.map((file) => [file, ""])),
+      "tooling/test-timing/weights.d/slow.json": JSON.stringify({
+        "src/alpha/a.process.test.ts": 95,
+        "src/beta/b.process.test.ts": 5,
+      }),
+    }),
+    weights: new Map(),
+  });
+  assert.equal(mixed.full, false);
+  assert.deepEqual(mixed.files, [
+    "src/alpha/a.process.test.ts",
+    "src/beta/b.process.test.ts",
+    "tooling/select-process-tests.process.test.ts",
+  ]);
 
   for (const [label, path, content] of [
     ["invalid json", "engine/tooling/test-timing/weights.d/bad.json", "{nope"],
@@ -273,6 +298,11 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
     [
       "nested subdir",
       "engine/tooling/test-timing/weights.d/sub/slow.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "dotfile",
+      "engine/tooling/test-timing/weights.d/.hidden.json",
       '{"src/alpha/a.process.test.ts": 95}',
     ],
     [
@@ -313,6 +343,46 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
     assert.equal(res.full, true, label);
     assert.equal(res.files.length, allFiles.length, label);
     assert.deepEqual(res.shards, ["1/5", "2/5", "3/5", "4/5", "5/5"], label);
+  }
+});
+
+void test("knip.d fragments are inputs of the knip loader, and malformed knip.d paths fail closed", () => {
+  const fragment = "engine/knip.d/my-pr.json";
+  assert.equal(isIgnoredPath(fragment), false);
+  assert.equal(isIgnoredPath("engine/knip.d/README.md"), true);
+
+  const real = selectReal({ event: "pull_request", changedPaths: [fragment] });
+  assert.equal(real.full, false);
+  assert.deepEqual(real.files, []);
+
+  const unrelated = "tooling/unrelated.process.test.ts";
+  const importer = "tooling/tests/knip-consumer.process.test.ts";
+  const sources = new Map([
+    ["tooling/knip-config.ts", ""],
+    [unrelated, ""],
+    [importer, 'import "../knip-config.ts";\n'],
+  ]);
+  const select = (changedPaths: readonly string[]) =>
+    selectProcessTests({
+      event: "pull_request",
+      changedPaths,
+      allFiles: [...sources.keys()].sort(),
+      readSource: (file) => sources.get(file) ?? "",
+      weights: new Map(),
+    });
+  const consumed = select([fragment]);
+  assert.equal(consumed.full, false);
+  assert.deepEqual(consumed.files, [importer]);
+  assert.deepEqual(select(["engine/knip.d/README.md"]).files, []);
+
+  for (const path of [
+    "engine/knip.d/sub/foo.json",
+    "engine/knip.d/foo.txt",
+    "engine/knip.d/.json",
+    "engine/knip.d/.hidden.json",
+    "engine/knip.d/../knip.d/foo.json",
+  ]) {
+    assert.equal(select([path]).full, true, path);
   }
 });
 
