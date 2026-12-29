@@ -36,6 +36,8 @@ export type RankCall = {
   coordination?: string;
   taskFloor?: number;
   untracked?: boolean;
+  /** Only ranking-context notes survive replacement of the baseline pick. */
+  overrideBaseline?: boolean;
 };
 
 /**
@@ -269,7 +271,10 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const granted = grants.resetNotes(call.available, shared, resolve);
+  const granted =
+    call.overrideBaseline === true
+      ? new Set<string>()
+      : grants.resetNotes(call.available, shared, resolve);
   if (author !== undefined)
     for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
   const previewGrants: PreviewGrant[] = [];
@@ -369,12 +374,15 @@ function rank(call: RankCall, host: SelectHost): Pick {
       scoreBreakdown,
       provisional: false,
       quotaReasonMask: mask,
-      notes: [
-        ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
-        ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
-        ...sameFamily(stage, native, rt),
-        ...scan.granted,
-      ],
+      notes:
+        call.overrideBaseline === true
+          ? [...scan.granted]
+          : [
+              ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
+              ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
+              ...sameFamily(stage, native, rt),
+              ...scan.granted,
+            ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
     };

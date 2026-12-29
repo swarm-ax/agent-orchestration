@@ -245,3 +245,80 @@ await test("review skip and weaker independence defer without a receipt", () =>
       assert.notEqual(oracle.status, 0, oracle.stdout);
     }
   }));
+
+for (const role of ["implementer", "reviewer"]) {
+  await test(role + " override replaces baseline pacing notes and retains skipped grants", () =>
+    fixture((box) => {
+      box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+      const stamp = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+      writeFileSync(
+        box.env.assetsPath,
+        readFileSync(box.env.assetsPath, "utf8") +
+          "  - id: second\n    status: ok\n" +
+          `    windows: [{window: 5h, used_percent: 50, resets_at: "${stamp(4)}", observed_at: "${stamp(-0.1)}"}]\n` +
+          "preferences:\n  approved_emergency:\n" +
+          "    - {target: claude-fable-5-2, when: {risk: [high]}}\n",
+      );
+      const args = [...base, ...(role === "reviewer" ? review : [])];
+      args[7] = "hard";
+      args[1] = "codex:gpt-6-2-sol@high";
+      args[11] = "second:gpt-6-2-sol,claude:claude-fable-5-2,codex:gpt-6-2-sol";
+      const baseline = pythonSelect(box, args.slice(4));
+      assert.ok(baseline.stdout.includes("note: over pace"));
+      assert.ok(baseline.stdout.includes("note: grant for"));
+      writeFileSync(box.ledger, "");
+      const oracle = pythonSelect(box, args);
+      assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+      assert.ok(!oracle.stdout.includes("note: emergency, skipped"));
+      assert.ok(oracle.stdout.includes("note: grant for"));
+      assert.ok(!oracle.stdout.includes("note: over pace"));
+      // Preserve serialization and field order, normalizing only the clock and random UUID.
+      const receipt = () => {
+        const raw = readFileSync(box.ledger, "utf8");
+        const row = JSON.parse(raw) as { ts: string; idempotency_key: string };
+        assert.ok(Number.isFinite(Date.parse(row.ts)));
+        assert.equal(Buffer.from(row.idempotency_key, "hex").length, 16);
+        assert.equal(row.idempotency_key.length, 32);
+        return raw.replace(row.ts, "<time>").replace(row.idempotency_key, "<uuid>");
+      };
+      const expected = receipt();
+      assert.ok(expected.includes('"over_pace":1'));
+      writeFileSync(box.ledger, "");
+      const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+      assert.equal(result.kind, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, oracle.status);
+      assert.equal(result.stdout, oracle.stdout);
+      assert.equal(result.stderr, oracle.stderr);
+      assert.equal(receipt(), expected);
+    }),
+  );
+}
+
+await test("override skips manual reset grants on an avoided pool", () =>
+  fixture((box) => {
+    box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+    writeFileSync(
+      box.env.assetsPath,
+      "version: 1\nproviders:\n" +
+        "  - {id: claude, status: ok, manual_reset: true, policy: avoid}\n" +
+        "  - {id: codex, status: ok}\n" +
+        "preferences:\n  approved_emergency:\n" +
+        "    - {target: claude-fable-5-2, when: {risk: [high]}}\n",
+    );
+    const args = [...base];
+    args[11] = "claude:claude-fable-5-2,codex:gpt-6-2-sol";
+    const oracle = pythonSelect(box, args);
+    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+    assert.ok(!oracle.stdout.includes("note: grant for"));
+    const expected = taken(box, "", {
+      exit: oracle.status,
+      stdout: oracle.stdout,
+      stderr: oracle.stderr,
+    });
+    const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.deepEqual(
+      taken(box, "", { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
+      expected,
+    );
+  }));

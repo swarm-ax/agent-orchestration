@@ -128,7 +128,7 @@ export function rankTracked(call: RankCall, host: SelectHost, harness: string): 
     scoreBreakdown,
     provisional: false,
     quotaReasonMask,
-    notes,
+    notes: call.overrideBaseline === true ? [...scan.granted] : notes,
     hasCooldown,
     followup: undefined,
     action: "dispatch " + dispatchRef(row) + " now; choose the reviewer when its step starts",

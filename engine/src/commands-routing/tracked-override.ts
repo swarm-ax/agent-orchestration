@@ -39,8 +39,13 @@ export function rankOverride(
   )
     deferNow("override target needs Python");
   const reviewing = call.implementer !== "";
-  const baseline = reviewing ? rankReviewer(call, host) : rankTracked(call, host, harness);
-  if (baseline.notes.length > 0) deferNow("override notes need Python");
+  // _override_selection replaces the pick's lines. _eval_select then appends the
+  // ranking context's skipped grants in first-seen order, after the override advisory.
+  const input = { ...call, overrideBaseline: true };
+  const baseline = reviewing ? rankReviewer(input, host) : rankTracked(input, host, harness);
+  const grants = baseline.notes;
+  if (grants.some((line) => !line.startsWith("note: grant for ") || !line.includes(" skipped: ")))
+    deferNow("override notes need Python");
   const { override } = call;
   const pair = matchOverrideOffer(call.available, override);
   const { scan, shared, poolId, floor, assets } = overrideOffers(
@@ -76,7 +81,7 @@ export function rankOverride(
     scoreBreakdown,
     provisional: false,
     quotaReasonMask: baseline.quotaReasonMask,
-    notes: [`advisory: override recorded (${rung})`],
+    notes: [`advisory: override recorded (${rung})`, ...grants],
     ...(baseline.hasCooldown === undefined ? {} : { hasCooldown: baseline.hasCooldown }),
     followup: undefined,
     overrideMetadata: {
