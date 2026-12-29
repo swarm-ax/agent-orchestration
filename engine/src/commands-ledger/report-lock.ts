@@ -5,24 +5,36 @@
  * (`<ledger>.write.lock.sqlite`). A lightweight existence/writable/no-symlink preflight still runs
  * on `<ledger>.reports.lock` until PR 5b removes that compatibility lock file.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { namedLedger } from "../commands/ledger/log-assets.ts";
-import { ledgerLines } from "../commands/ledger/reader.ts";
+import { ledgerLines, linesOf, openSegment, suffixesOf } from "../commands/ledger/reader.ts";
 import {
   AppendFailed,
   appendLocked,
   appendPreflight,
   ledgerPath,
   readExistingHostIdValue,
-  rolledUp,
 } from "../commands/ledger/store.ts";
 import { finish } from "../commands/shared/result.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import { markWrite } from "../slice-router/wrote.ts";
 import { formatReportRow, requireReportVersion } from "./report-row.ts";
 import { deferNow, handled } from "./types.ts";
+
+const RESTORE_LEDGER = "action: restore ledger access to record this reporting event";
+
+function is16Digits(value: string): boolean {
+  if (value.length !== 16) return false;
+  for (let i = 0; i < 16; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+class LedgerReadError extends Error {}
 
 const LOCK_OPEN =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -33,15 +45,84 @@ export function reportLedger(given: string, assets: string, cwd: string): string
   return ledgerPath(namedLedger(given, cwd) ?? join(dirname(assets), "ledger.jsonl"), true);
 }
 
+/** Resolve segment list when `.rollup*` files exist, matching Python `_ledger_archives`. */
+function rollupSegments(ledger: string): string[] | undefined {
+  const dir = dirname(ledger);
+  if (lstatSync(dir, { throwIfNoEntry: false }) === undefined) return undefined;
+  const suffixes = suffixesOf(ledger);
+  if (!suffixes.some((suffix) => suffix.startsWith(".rollup"))) return undefined;
+  const archives = suffixes
+    .filter((suffix) => suffix.startsWith(".archive-") && is16Digits(suffix.slice(9)))
+    .sort()
+    .map((suffix) => ledger + suffix);
+  let raw: string;
+  try {
+    raw = readFileSync(`${ledger}.rollup`, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return archives;
+    throw new LedgerReadError("invalid ledger rollup index");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new LedgerReadError("invalid ledger rollup index");
+  }
+  if (
+    parsed === null ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    (parsed as Record<string, unknown>).version !== 1 ||
+    typeof (parsed as Record<string, unknown>).through !== "string" ||
+    !is16Digits((parsed as Record<string, unknown>).through as string) ||
+    (parsed as Record<string, unknown>).sources === null ||
+    typeof (parsed as Record<string, unknown>).sources !== "object" ||
+    Array.isArray((parsed as Record<string, unknown>).sources)
+  ) {
+    throw new LedgerReadError("unsupported ledger rollup index");
+  }
+  const through = (parsed as Record<string, unknown>).through as string;
+  return [`${ledger}.rollup-${through}`, ...archives.filter((p) => p.slice(-16) > through)];
+}
+
 /** Whether a `report` row for this repository and event is already there. */
 function recordedReport(ledger: string, repo: string, event: string): boolean {
   let found = false;
-  // Exhaust the reader even after a match so it can detect a concurrent rotation.
-  for (const line of ledgerLines(ledger, { stable: true })) {
-    const row = parseEntryLine(line.text, true);
-    if (row?.event === "report" && row.repo === repo && row.ref === event) found = true;
+  let segments: string[] | undefined;
+  try {
+    segments = rollupSegments(ledger);
+    if (segments === undefined) {
+      // Exhaust the reader even after a match so it can detect a concurrent rotation.
+      for (const line of ledgerLines(ledger, { stable: true })) {
+        const row = parseEntryLine(line.text, true);
+        if (row?.event === "report" && row.repo === repo && row.ref === event) found = true;
+      }
+      return found;
+    }
+    const fail = (_kind: string, message: string): never => {
+      throw new LedgerReadError(message);
+    };
+    const seen = { pos: 0 };
+    for (const file of [...segments, ledger]) {
+      const opened = openSegment(file, fail);
+      if (opened === undefined) {
+        if (file === ledger) continue;
+        throw new LedgerReadError("ledger segment is gone");
+      }
+      try {
+        for (const line of linesOf(opened.fd, file, {}, seen)) {
+          const row = parseEntryLine(line.text, true);
+          if (row?.event === "report" && row.repo === repo && row.ref === event) found = true;
+        }
+      } finally {
+        closeSync(opened.fd);
+      }
+    }
+    return found;
+  } catch (error) {
+    if (error instanceof LedgerReadError) finish(handled(1, [RESTORE_LEDGER]));
+    throw error;
   }
-  return found;
 }
 
 /**
@@ -101,10 +182,6 @@ export function recordReport(input: ReportWrite): boolean {
   const lock = `${ledger}.reports.lock`;
   const missingLock = checkReportsLock(lock);
   appendPreflight(ledger);
-  const guard = (): void => {
-    if (rolledUp(ledger)) deferNow("rotated ledger segments");
-  };
-  guard();
   // Fast path for already-recorded events: avoid creating `.write.lock.sqlite` when Python
   // only reads the ledger and holds `.reports.lock`.
   if (recordedReport(ledger, repo, event)) {
@@ -139,7 +216,7 @@ export function recordReport(input: ReportWrite): boolean {
           skillVersion: version,
         });
       },
-      guard,
+      undefined,
       rotateAt,
     );
   } catch (error) {
