@@ -64,7 +64,18 @@ export function prepareNudgeQualityLedger(
       if (plan.kind === "unwritable") return QUALITY_CLAIM_WARNING;
       const ok = appendBestEffort(
         plan.real,
-        () => formatQualityLines(rows, plan.hostId.ensure(), plan.version),
+        () =>
+          formatQualityLines(
+            rows.map((row): Record<string, string> => ({
+              event: row.event,
+              ts: row.ts,
+              thread_key: row.thread_key,
+              claim: row.claim,
+              reason: row.reason,
+            })),
+            plan.hostId.ensure(),
+            plan.version,
+          ),
         plan.limit,
       );
       return ok ? undefined : QUALITY_CLAIM_WARNING;
