@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -8,12 +7,14 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { sweptRecently } from "./idempotency-admission.ts";
-import { fileFlock, isDurableFailure } from "./idempotency-store.ts";
+import { isDurableFailure } from "./idempotency-receipt.ts";
+import { fileFlock } from "./idempotency-store.ts";
 
 // What another process does between the engine's last look at the store and the lock it then takes.
 const home = fs.mkdtempSync(join(tmpdir(), "locks-"));
 after(() => fs.rmSync(home, { recursive: true, force: true }));
-const own = createHash("sha256").update("k").digest("hex");
+// SHA-256 of the fixture key "k".
+const own = "8254c329a92850f6d539dd376f4816ee2764517da5e0235514af433164480d7a";
 const other = "ab".repeat(32);
 const receipt = '{"fingerprint": "f", "result": {"status": 0, "stdout": "stored", "stderr": ""}}';
 

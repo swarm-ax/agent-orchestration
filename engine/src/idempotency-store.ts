@@ -26,9 +26,6 @@ import {
 } from "./idempotency-receipt.ts";
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
 
-export type { Completion, Revalidate } from "./idempotency-receipt.ts";
-export { encode, isDurableFailure } from "./idempotency-receipt.ts";
-
 /** Another process held the lock for the whole wait. */
 class Busy extends Error {}
 

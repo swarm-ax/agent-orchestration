@@ -37,10 +37,11 @@ async function load(command?: string, argv: readonly string[] = []): Promise<Dis
   const { holdingIdentity } = await import("./identity-holds.ts");
   const plain = await slices(command);
   if (!argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return holdingIdentity(plain);
+  const { fileFlock } = await import("../idempotency-store.ts");
   const { runKeyed } = await import("./keyed-cli.ts");
   return holdingIdentity(
     (cmd, args, ctx, policyHarness) =>
-      runKeyed(cmd, args, plain, ctx) ?? plain(cmd, args, ctx, policyHarness),
+      runKeyed(cmd, args, plain, ctx, fileFlock) ?? plain(cmd, args, ctx, policyHarness),
   );
 }
 

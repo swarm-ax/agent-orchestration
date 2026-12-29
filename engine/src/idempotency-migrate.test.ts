@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
-import { migrateReceipts, transition, writtenTick } from "./idempotency-migrate.ts";
+import {
+  migrateReceipts,
+  postCutReceipts,
+  transition,
+  writtenTick,
+} from "./idempotency-migrate.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 void test("unsupported exchange preserves the legacy authority", (t) => {
@@ -223,4 +228,33 @@ void test("sweep uses the current retention and never drops a pending key", (t) 
   assert.deepEqual(flags(), [0, 1]);
   call(1);
   assert.deepEqual(flags(), [0]);
+});
+
+void test("the post-cut backend never defers a migration refusal or reruns a stored result", (t) => {
+  const home = fs.mkdtempSync(join(tmpdir(), "post-cut-"));
+  t.after(() => fs.rmSync(home, { recursive: true }));
+  const root = join(home, ".idempotency");
+  const ledger = join(home, "ledger.jsonl");
+  fs.mkdirSync(root, { mode: 0o700 });
+  const reservation = { fingerprint: "same", ledger };
+  const never = () => assert.fail("unexpected mutation");
+  const blocked = postCutReceipts(root, "key", 7, reservation, never);
+  assert.ok(
+    blocked &&
+      "message" in blocked &&
+      blocked.message.includes("keep the receipt directory intact"),
+  );
+  fs.rmdirSync(root);
+  const result = { status: 0, stdout: "recorded", stderr: "" };
+  const changed = { status: 1, stdout: "gate changed", stderr: "" };
+  const invoke = () => ({ result, streams: [], files: [] });
+  assert.deepEqual(postCutReceipts(root, "key", 7, reservation, invoke), { result });
+  const replay = postCutReceipts(root, "key", 7, reservation, never, {
+    revalidate: (previous) => {
+      assert.deepEqual(previous, result);
+      return changed;
+    },
+  });
+  assert.deepEqual(replay, { result: changed });
+  assert.deepEqual(postCutReceipts(root, "key", 7, reservation, never), { result });
 });

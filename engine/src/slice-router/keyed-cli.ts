@@ -1,4 +1,10 @@
-import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
+import type { IdempotencyBackend } from "../idempotency-receipt.ts";
+import {
+  type KeyedCaller,
+  keyedCommands,
+  keyedMutation,
+  type KeyedRun,
+} from "../rpc-idempotency.ts";
 import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
@@ -37,6 +43,7 @@ export function runKeyed(
   argv: readonly string[],
   dispatch: Dispatch,
   context: Parameters<Dispatch>[2],
+  backend: IdempotencyBackend,
 ): ReturnType<Dispatch> | undefined {
   const { cwd, route } = context;
   const isGate = keyedGates.has(command);
@@ -50,7 +57,7 @@ export function runKeyed(
   const { key, rest } = taken;
   const run: KeyedRun = (name, args, caller) =>
     dispatch(name, args, { ...context, route: { ...route, env: caller.env } });
-  const caller = { cwd, env: route.env };
+  const caller: KeyedCaller = { cwd, env: route.env };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;
   // Without Python a gate's own defer answers a fresh key, before the store writes anything.
@@ -65,7 +72,7 @@ export function runKeyed(
       if (route.allowPython === false) deferred = seen;
       return false;
     });
-  const reply = keyedMutation(command, rest, caller, key, run, gate && { ...gate, admit });
+  const reply = keyedMutation(command, rest, caller, key, backend, run, gate && { ...gate, admit });
   if (reply === undefined) return deferred;
   if (!("result" in reply))
     return { status: "handled", exitCode: 1, stdout: `action: ${reply.message}\n`, stderr: "" };

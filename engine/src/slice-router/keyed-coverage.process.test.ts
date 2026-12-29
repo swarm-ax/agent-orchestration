@@ -3,6 +3,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import contract from "../../contracts/cli-v1.json" with { type: "json" };
+import { fileFlock } from "../idempotency-store.ts";
 import {
   dispatchSliceA,
   dispatchSliceB,
@@ -162,7 +163,7 @@ function checkKeyedForms(choice: EngineChoice) {
     const emptyLabel = `${label} with an empty key`;
     if (label === "select --rubric") {
       checkKeyedRefusal(command, emptyArgv, context, emptyLabel, 2);
-      assert.equal(runKeyed(command, argv, dispatch, context), undefined, label);
+      assert.equal(runKeyed(command, argv, dispatch, context, fileFlock), undefined, label);
       assert.deepEqual(tree(box), before, label);
       checkKeyedRefusal(command, argv, context, label, 2);
       continue;
@@ -174,7 +175,7 @@ function checkKeyedForms(choice: EngineChoice) {
       assert.deepEqual(unlocked(), before, emptyLabel);
     }
     // Without Python a gate's own defer comes back from the keyed flow: still unanswered.
-    const keyed = runKeyed(command, argv, dispatch, context);
+    const keyed = runKeyed(command, argv, dispatch, context, fileFlock);
     if (keyed !== undefined && keyed.status !== "defer") {
       if (!GATES.includes(command)) answered.push(label);
       shas = build();

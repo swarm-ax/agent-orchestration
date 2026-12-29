@@ -44,9 +44,10 @@ export function stands(command: string, ns: Ns, caller: Parameters<KeyedRun>[2])
   const options = budgetOptions(map, at, given(ns.repo_dir) || repo === named(""));
   const ledger = resolve(cwd, text(ns.ledger) ?? join(dirname(assets), "ledger.jsonl"));
   const read = { events: ["review-round", "review-cap"], strict: true, validate: true };
-  const rows = Array.from(ad.reviewEntries(ledger, read), ([, row]) => row).filter(
-    (row) => row.get("ref") === label,
-  );
+  const rows = [];
+  for (const [, row] of ad.reviewEntries(ledger, read)) {
+    if (row.get("ref") === label) rows.push(row);
+  }
   // `historical` reconciles rows that repeat or miss their run.
   const runs = new Set(rows.map((row) => row.get("run_id")).filter(given));
   const plain = runs.size === rows.length;

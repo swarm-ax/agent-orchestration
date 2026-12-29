@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import process from "node:process";
 import { test } from "node:test";
 
+import { fileFlock } from "../idempotency-store.ts";
 import { runKeyed } from "../slice-router/keyed-cli.ts";
 import { executePipe } from "./executor.ts";
 import { cliEntry, pipeFixture } from "./pipe-parity-fixture.fixture.ts";
@@ -232,6 +232,7 @@ void test("R2-F3: keyed gate without admit callback does not invoke generic non-
         return { status: "defer", reason: "fixture handler" };
       },
       ctx,
+      fileFlock,
     );
     assert.equal(out, undefined, JSON.stringify(argv));
     assert.equal(calls, 0, JSON.stringify(argv));
