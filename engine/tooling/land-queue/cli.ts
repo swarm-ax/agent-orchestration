@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { setTimeout } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 import { admit, withAncestors } from "./admission.ts";
 import { git, isSha, redact } from "./git-ops.ts";
 import { createGitHub, type GitHub } from "./github.ts";
+import { computeQueueMetrics, formatQueueMetrics, isMeasured } from "./metrics.ts";
 import {
   DEFAULT_REQUIRED_PR_CHECKS,
   evaluatePrChecks,
@@ -29,16 +29,21 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
     | "removeLabel"
     | "wakeWorkflow"
     | "checkRunsRest"
+    | "workflowRunsRest"
+    | "runJobsRest"
+    | "mergedPullsSinceRest"
   >;
   repo: string;
   readState?: (() => QueueWal | null) | undefined;
   requiredPrChecks?: readonly string[] | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
   "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
 type RestPull = Awaited<ReturnType<GitHub["pullRest"]>>;
 const WORKFLOW = "land-queue.yml";
+const MAX_HOURS = 168;
+const JOB_READS = 6;
 const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
 const queueLabels = ({ labels }: RestPull) =>
   labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
@@ -173,8 +178,37 @@ async function status({ github, readState, out }: CliDeps, json: boolean) {
   for (const q of queued) out(`#${q.number} ${q.priority} base=${q.base} ${q.state}`);
   return 0;
 }
+async function metrics(argv: readonly string[], { github, now = Date.now, out }: CliDeps) {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: { hours: { type: "string" }, json: { type: "boolean" } },
+  });
+  const hours = Number(values.hours ?? 24);
+  if (!(hours > 0 && hours <= MAX_HOURS))
+    throw new Error(`--hours must be a number above 0 and at most ${MAX_HOURS}; ${USAGE}`);
+  const nowMs = now();
+  const startMs = nowMs - hours * 3_600_000;
+  const sinceIso = new Date(startMs).toISOString();
+  const [runs, mergedPulls] = await Promise.all([
+    github.workflowRunsRest(WORKFLOW, sinceIso),
+    github.mergedPullsSinceRest(sinceIso, defaultBranch),
+  ]);
+  const jobsByRunId = new Map<number, Awaited<ReturnType<GitHub["runJobsRest"]>>>();
+  const pending = runs.filter(
+    (run) => isMeasured(run, startMs, nowMs) && run.conclusion !== "skipped",
+  );
+  const read = async () => {
+    for (let run = pending.pop(); run !== undefined; run = pending.pop())
+      jobsByRunId.set(run.id, await github.runJobsRest(run.id));
+  };
+  await Promise.all(Array.from({ length: JOB_READS }, read));
+  const found = computeQueueMetrics({ nowMs, hours, runs, jobsByRunId, mergedPulls });
+  out(values.json === true ? JSON.stringify(found) : formatQueueMetrics(found));
+  return 0;
+}
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
   if (argv[0] === "wait") return waitForQueue(argv.slice(1), deps, USAGE);
+  if (argv[0] === "metrics") return metrics(argv.slice(1), deps);
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
@@ -207,7 +241,7 @@ if (import.meta.main) {
       repo,
       readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
       out: (line) => console.log(line),
-      sleep: setTimeout,
+      sleep: promisify(setTimeout),
       now: Date.now,
     });
   } catch (error) {
