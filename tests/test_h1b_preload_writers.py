@@ -33,12 +33,11 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
             + json.dumps({"event": "review-round", "repo": "other-repo", "ref": "other#9999", "run_id": f"oth-r-{tag}", "result": "clean"}) + "\n"
         ).encode("utf-8")
 
-    def _run_with_lock_mutation(self, ledger_path: Path, mutate, argv, *, every=False, landing=False):
+    def _run_with_lock_mutation(self, ledger_path: Path, mutate, argv, *, every=False):
         base_mod = orch._sibling_module("orch_landing_base")
-        owner, lock_name = (base_mod, "reviews_lock") if landing else (orch, "_reviews_lock")
         snap_mod = orch._sibling_module("orch_ledger_snapshot")
         store_mod = orch._sibling_module("orch_store")
-        orig_lock = getattr(owner, lock_name)
+        orig_lock = base_mod.bounded_file_lock
         orig_append = orch._append_ledger
         orig_ensure = snap_mod.LedgerSnapshot.ensure_loaded
         orig_lines = store_mod.JsonlStore.lines
@@ -65,19 +64,23 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
             return orig_append(path, entry, *args, **kwargs)
 
         @contextmanager
-        def spy_lock(*args):
+        def spy_lock(core, path, *args):
+            if not path.endswith(".reviews.lock.sqlite"):
+                with orig_lock(core, path, *args):
+                    yield
+                return
             if mutate and (every or "lock-enter" not in events):
                 mutate(ledger_path)
             events.append("lock-enter")
             in_lock[0] = True
             try:
-                with orig_lock(*args):
+                with orig_lock(core, path, *args):
                     yield
             finally:
                 in_lock[0] = False
                 events.append("lock-exit")
 
-        with mock.patch.object(owner, lock_name, spy_lock), \
+        with mock.patch.object(base_mod, "bounded_file_lock", spy_lock), \
                 mock.patch.object(orch, "_append_ledger", spy_append), \
                 mock.patch.object(snap_mod.LedgerSnapshot, "ensure_loaded", spy_ensure), \
                 mock.patch.object(store_mod.JsonlStore, "lines", spy_lines):
@@ -212,19 +215,19 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
     def test_land_check_reloads_outside_the_lock_after_a_relevant_append(self):
         row = self._relevant_row()
         rc, out, err, events, counts = self._run_with_lock_mutation(
-            self.ledger, self._append_mutator(row), self._land_argv(self.ledger), landing=True)
+            self.ledger, self._append_mutator(row), self._land_argv(self.ledger))
         self.assertEqual(rc, 0, out + err)
         self.assert_reloaded_outside_lock(events, counts, "land-check")
 
     def test_eight_changed_attempts_hold_with_no_write(self):
         row = self._relevant_row()
-        for command, argv, landing, expect_rc in (
-                ("review-round", self._review_argv(self.ledger, "h1b-exhaust"), False, 1),
-                ("land-check", self._land_argv(self.ledger), True, 3)):
+        for command, argv, expect_rc in (
+                ("review-round", self._review_argv(self.ledger, "h1b-exhaust"), 1),
+                ("land-check", self._land_argv(self.ledger), 3)):
             with self.subTest(command=command):
                 before = self.ledger.read_bytes()
                 rc, out, err, events, counts = self._run_with_lock_mutation(
-                    self.ledger, self._append_mutator(row), argv, every=True, landing=landing)
+                    self.ledger, self._append_mutator(row), argv, every=True)
                 self.assertEqual(rc, expect_rc, out + err)
                 self.assertIn("review ledger changed continuously", out)
                 self.assertNotIn("Traceback", out + err)

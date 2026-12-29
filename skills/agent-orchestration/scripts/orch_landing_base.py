@@ -340,6 +340,8 @@ class LandingLockUnusable(OSError):
 class LandingLockBusy(LandingLockUnusable):
     """No lock within the ceiling, or no unchanged ledger within the attempts; the message is the action."""
 
+    is_action = True
+
 
 def lock_file_path(directory, name):
     """`name` in the real `directory`, or in its nearest ancestor where SQLite can open it (504 bytes: 512 less `-journal`)."""
@@ -378,9 +380,31 @@ def reviews_lock_path(ledger_path):
     return lock_file_path(os.path.dirname(real), f"reviews.{sha256(os.fsencode(real)).hexdigest()}.lock.sqlite")
 
 
-def reviews_lock(core, ledger_path, deadline=None):
-    """The ledger's reviews lock, shared with the engine and waited for as `bounded_file_lock` waits."""
-    return bounded_file_lock(core, reviews_lock_path(ledger_path), deadline)
+def reviews_lock(core, ledger_path, deadline=None, snapshot=None):
+    """The ledger's reviews lock, shared with the engine and waited for as `bounded_file_lock` waits.
+
+    `snapshot`, as `(snap, store, invalidates, reload)`, holds it only on an unchanged ledger."""
+    path = reviews_lock_path(ledger_path)
+    return bounded_file_lock(core, path, deadline) if snapshot is None else _unchanged_lock(core, path, deadline, *snapshot)
+
+
+@contextmanager
+def _unchanged_lock(core, path, deadline, snap, store, invalidates, reload):
+    """A change seen after the wait is reloaded outside the lock. Yields None, or `reload`'s hold code."""
+    for _ in range(8):
+        with ExitStack() as held:
+            held.enter_context(bounded_file_lock(core, path, deadline))
+            inv = invalidates()
+            if (not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv)
+                    and (snap._current_revision(store) == snap._revision or snap.advance_if_unaffected(store, inv))):
+                yield None
+                return
+        snap.invalidate()
+        snap.ensure_loaded(store)
+        if (hold := reload()) is not None:
+            yield hold
+            return
+    raise LandingLockBusy("rerun the command; review ledger changed continuously")
 
 
 @contextmanager
@@ -443,25 +467,6 @@ def clear_attempt_marker(path):
 def ledger_revision(store):
     paths = (store.path, store.usage) if store.ordered() else (store.path,)
     return store.revision(paths)
-
-
-@contextmanager
-def unchanged_reviews_lock(core, lock, snap, store, invalidates, reload):
-    """`lock()` on an unchanged ledger snapshot; a change runs `reload` outside it. Yields None, or `reload`'s hold code."""
-    for _ in range(8):
-        with ExitStack() as held:
-            held.enter_context(lock())
-            inv = invalidates()
-            if (not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv)
-                    and (snap._current_revision(store) == snap._revision or snap.advance_if_unaffected(store, inv))):
-                yield None
-                return
-        snap.invalidate()
-        snap.ensure_loaded(store)
-        if (hold := reload()) is not None:
-            yield hold
-            return
-    raise LandingLockBusy("rerun the command; review ledger changed continuously")
 
 
 def landing_invalidates(core, a, preflight, policy, snap):

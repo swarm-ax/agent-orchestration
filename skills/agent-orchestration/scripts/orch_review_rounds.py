@@ -248,8 +248,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
     with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path) as snap:
         snap.ensure_loaded(store)
         configure = core._sibling_module("orch_identity_shadow_router").configure_context
-        with core._landing_base.unchanged_reviews_lock(core, lambda: core._reviews_lock(path), snap, store, lambda: inv,
-                                                       lambda: configure(core, force_refresh=True, repo_name=record["repo"])):
+        pinned = (snap, store, lambda: inv, lambda: configure(core, force_refresh=True, repo_name=record["repo"]))
+        with core._reviews_lock(path, None, pinned):
             core._repo_identity.ref_rows(core, path, record["ref"], names, repo_dir, None, strict=True)
             names.update(core._alias_repo(name, aliases) for name in tuple(names))
             peers = {}
@@ -707,8 +707,7 @@ def _review_round(core, a):
                 core._range_diff_catalog(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap),
             )
         except (OSError, UnicodeError) as exc:
-            busy = core._sibling_module("orch_landing_base").LandingLockBusy
-            core._action(str(exc) if isinstance(exc, busy) else "restore ledger access before recording the review round")
+            core._action(str(exc) if getattr(exc, "is_action", False) else "restore ledger access before recording the review round")
             return 1
         except ValueError as exc:
             return _report_review_record_error(core, exc)

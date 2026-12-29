@@ -116,8 +116,8 @@ def _check_landing(core, a):
                         a._last_hold_reason = "review-identity"
                         return core._sibling_module("orch_projection_reporting").stop(core, hold)
                     a._landing_invalidates = a._refresh_landing_invalidates()
-                lock = lambda: landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline"))  # noqa: E731
-                with landing_base.unchanged_reviews_lock(core, lock, snap, store, lambda: a._landing_invalidates, reload) as rc:
+                pinned = (snap, store, lambda: a._landing_invalidates, reload)
+                with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline"), pinned) as rc:
                     a._landing_evidence_revision = snap._revision
                 if rc is not None:
                     return rc

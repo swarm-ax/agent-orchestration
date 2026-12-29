@@ -203,7 +203,8 @@ class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
         self.set_forge(merge_queue=True)
         lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
         env = {**self.env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05", "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
-               "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.3"}
+               # Wide enough for the adapter calls before the lock on a loaded host, far below the 60 s lock ceiling.
+               "AO_WAIT_CHECKS_BUDGET_SECONDS": "5"}
         args = ("--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", str(self.adapter),
                 "--target", self.ref, "--operation", "merge", "--wait-checks", "--catalog", str(self.catalog))
         with orch._sqlite_lock(lock):
@@ -214,7 +215,8 @@ class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("held: wait-checks budget expired", result.stdout)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
-        self.assertLess(elapsed, 5, f"the reviews lock outlived the --wait-checks budget: {elapsed:.2f}s")
+        self.assertGreaterEqual(elapsed, 5, "the hold came before the budget ended")
+        self.assertLess(elapsed, 30, f"the reviews lock outlived the --wait-checks budget: {elapsed:.2f}s")
         self.assertNotIn("merge", self.operations() if self.calls.exists() else [])
 
 if __name__ == "__main__":
