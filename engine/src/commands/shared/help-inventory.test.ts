@@ -19,7 +19,6 @@ void test("all outstanding contract help has an explicit owner or deferral", () 
       !retired.has(command) && helpText(command, ["--help"], { LC_ALL: "C" }) === undefined,
   );
   assert.deepEqual(missing, [
-    // Value-taking aliases render differently across Python versions; defer until modelled.
     "board",
     "decide",
     "failure",
@@ -27,7 +26,6 @@ void test("all outstanding contract help has an explicit owner or deferral", () 
     "policy",
     "prod-check",
     "report",
-    // Value-taking aliases render differently across Python versions; defer until modelled.
     "scope",
     "usage",
     "worktrees",

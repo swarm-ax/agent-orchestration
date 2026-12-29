@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import test, { after } from "node:test";
 
 import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
@@ -12,14 +12,20 @@ import { runPlansItem } from "../plans/entry.ts";
 
 const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");
 
-// Differential parity for the static help texts: the real orch.py says what `--help` prints, so an
-// edit to a Python flag or help string fails here until `help.ts` follows it.
+// Compare with orch.py where the format is stable across supported Python versions.
+// Value-taking aliases in native help use the pinned Python 3.14 compact format.
 const root = new URL("../../../../", import.meta.url).pathname;
 const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [`${root}skills/agent-orchestration/scripts/orch.py`] };
+const landCheckHelp = {
+  status: "handled",
+  exitCode: 0,
+  stdout: readFileSync(new URL("./land-check-help.fixture.txt", import.meta.url), "utf8"),
+  stderr: "",
+};
 
 const box = mkdtempSync(`${process.env.TMPDIR ?? "/tmp"}/help-`);
 after(() => rmSync(box, { recursive: true, force: true }));
@@ -114,21 +120,21 @@ for (const command of commands) {
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
   });
 
-  void test(`${command} --help without a terminal is answered with the bridge's bytes`, () => {
+  void test(`${command} --help without a terminal prints native help`, () => {
     for (const vars of [{}, { TERM: "xterm-256color" }])
       assert.deepEqual(
         engine(command, ["--help"], vars),
-        bridge(command, vars),
+        command === "land-check" ? landCheckHelp : bridge(command, vars),
         JSON.stringify(vars),
       );
   });
 
-  void test(`${command} --help and -h print Python's bytes`, () => {
+  void test(`${command} --help and -h print the expected help`, () => {
     for (const flag of ["--help", "-h"])
       for (const vars of plain)
         assert.deepEqual(
           engine(command, [flag], vars),
-          python(command, [flag], vars),
+          command === "land-check" ? landCheckHelp : python(command, [flag], vars),
           `${flag} ${JSON.stringify(vars)}`,
         );
   });
@@ -220,9 +226,18 @@ void test("item help beside another flag, or that Python may colour, defers", ()
 });
 
 void test("land-check handles its command prefix and --he, and defers a harness prefix", () => {
-  assert.deepEqual(engine("land-check", ["land-check", "-h"]), python("land-check", ["-h"], {}));
+  assert.deepEqual(engine("land-check", ["land-check", "-h"]), landCheckHelp);
   assert.deepEqual(engine("land-check", ["--he"]), python("land-check", ["--he"], {}));
   assert.equal(engine("land-check", ["--harness", "t3", "land-check", "--help"]).status, "defer");
+});
+
+void test("land-check Python help differs only in the legacy checkout alias", () => {
+  const compact = "  --repo, --repo-dir DIR                checkout governing the landing policy\n";
+  const legacy = "  --repo DIR, --repo-dir DIR            checkout governing the landing policy\n";
+  const result = bridge("land-check", {});
+  assert.ok(landCheckHelp.stdout.includes(compact));
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual({ ...result, stdout: result.stdout.replace(legacy, compact) }, landCheckHelp);
 });
 
 void test("CLI routes land-check help to the native handler", () => {
@@ -234,7 +249,7 @@ void test("CLI routes land-check help to the native handler", () => {
     });
     assert.deepEqual(
       { status: "handled", exitCode: run.status, stdout: run.stdout, stderr: run.stderr },
-      python("land-check", [flag], {}),
+      landCheckHelp,
     );
   }
 });
