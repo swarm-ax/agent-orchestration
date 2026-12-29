@@ -238,6 +238,31 @@ function testPath(path: string | undefined): string | undefined {
     .join(delimiter);
 }
 
+function disableAutoMaintenance(env: NodeJS.ProcessEnv): void {
+  const raw = env["GIT_CONFIG_COUNT"] ?? "";
+  let count = Number(raw);
+  if ((raw !== "" && !/^\s*\+?\d+$/u.test(raw)) || !Number.isSafeInteger(count))
+    throw new Error("Invalid GIT_CONFIG_COUNT; unset it or supply a non-negative integer");
+  const existing = new Map<string, string>();
+  for (let index = 0; index < count; index++) {
+    const key = env[`GIT_CONFIG_KEY_${index}`];
+    const value = env[`GIT_CONFIG_VALUE_${index}`];
+    if (key === undefined || key === "" || value === undefined) {
+      throw new Error(
+        `Set GIT_CONFIG_KEY_${index} and GIT_CONFIG_VALUE_${index} or correct GIT_CONFIG_COUNT`,
+      );
+    }
+    existing.set(key.toLowerCase(), value);
+  }
+  for (const [key, value] of Object.entries({ "maintenance.auto": "false", "gc.auto": "0" })) {
+    if (existing.get(key) === value) continue;
+    env[`GIT_CONFIG_KEY_${count}`] = key;
+    env[`GIT_CONFIG_VALUE_${count}`] = value;
+    count++;
+  }
+  env["GIT_CONFIG_COUNT"] = String(count);
+}
+
 async function withTestSession(
   keepEngineBin: boolean,
   work: (tests: TestFiles) => Promise<void>,
@@ -253,6 +278,7 @@ async function withTestSession(
         NODE_TEST_CONTEXT: undefined,
         AO_OFFLINE: "1",
       };
+      disableAutoMaintenance(env);
       const tests = new TestFiles(env, scratch, fileTimeoutMs);
       const interrupt = (signal: NodeJS.Signals) =>
         tests.stop(signal === "SIGINT" ? 130 : 143, signal);
