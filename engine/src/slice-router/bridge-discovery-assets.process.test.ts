@@ -114,6 +114,9 @@ function isoEnv(
 ): NodeJS.ProcessEnv {
   const out: Record<string, string | undefined> = {
     ...process.env,
+    T3_ACP_MCP_ENDPOINT: undefined,
+    T3_ACP_MCP_NODE: undefined,
+    T3_ACP_MCP_CALL: undefined,
     HOME: dir,
     XDG_STATE_HOME: join(dir, "state"),
     XDG_CONFIG_HOME: join(dir, "config"),
@@ -327,7 +330,11 @@ void test("row 5 (F6): invalid assets file under hybrid and ts returns Python an
         ["bad-dir", fx.badDir],
         ["bad-utf8", fx.badUtf8],
       ] as const) {
-        const env = isoEnv(fx.dir, bad, { AO_ENGINE: engine });
+        const env = isoEnv(fx.dir, bad, {
+          AO_ENGINE: engine,
+          T3_ACP_MCP_ENDPOINT: "http://localhost",
+          T3_ACP_MCP_NODE: "fixture",
+        });
         for (const [eLabel, entry] of ENTRIES) {
           const r = await assertMatchesPython(
             entry,
