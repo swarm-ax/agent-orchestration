@@ -216,6 +216,11 @@ function exercise(b: Box, spec: Example) {
         "",
       ].join("\n"),
     );
+  if (spec.extra?.includes("--assets") === true) {
+    writeFileSync(join(b.work, "alt.yaml"), readFileSync(b.env.assetsPath));
+    b.ledger = join(b.work, "ledger.jsonl");
+    b.env.env = { ...b.env.env, _AO_HANDED_OFF: "1" };
+  }
   const start = initialLedger(spec, base, head);
   writeFileSync(b.ledger, start);
   const args = argumentsFor(b, spec, base, head);
@@ -234,6 +239,18 @@ const correction = '- Review-options: {"post_cap_fix_review":"once"}\n';
 const scoped =
   '- High risk: src/**\n- Review-options: {"by_harness":{"t3":{"cross_family_high_risk":true}}}\n';
 const examples: Example[] = [
+  {
+    name: "explicit assets in final binding",
+    final: "open",
+    extra: ["--assets", "alt.yaml"],
+    marker: "--assets alt.yaml --base",
+  },
+  {
+    name: "explicit assets in cap hold",
+    final: "absent",
+    extra: ["--assets", "alt.yaml"],
+    marker: "--assets alt.yaml",
+  },
   { name: "plan range", extra: ["--plan", "p", "--ref", "seed"] },
   {
     name: "invalid plan ref",

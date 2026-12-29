@@ -8,6 +8,7 @@ import {
 } from "./assets-shape.ts";
 import {
   admitDiscovery,
+  withAssetsFlag,
   trackedForm,
   specialImplementer,
   badPairs,
@@ -34,7 +35,6 @@ import {
   parseSelectOptions,
   selectEnvironment,
   selectAvailable,
-  roleRefusal,
   selectOverrideRefusal,
   trackedOverride,
 } from "./select-options.ts";
@@ -52,6 +52,41 @@ import { selectLadder, selectOrchestratorRef, selectRanked, SELF_REF } from "./u
 
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
 
+/** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
+function roleRefusal(flags: Flags, effective: string): [string, string] | undefined {
+  const role = text(flags, "--role");
+  const implementer = text(flags, "--implementer");
+  if (role === "orchestrator") {
+    if (implementer !== "")
+      return [
+        "error: --implementer cannot be used with --role orchestrator",
+        "fix select arguments (drop --implementer for --role orchestrator) and rerun select",
+      ];
+    if (text(flags, "--coordination") === "")
+      return [
+        "error: --coordination 0|1|2 is required for --role orchestrator",
+        "fix --coordination (0|1|2 required for --role orchestrator) and rerun select",
+      ];
+    return undefined;
+  }
+  if (role === "implementer" && implementer !== "")
+    return [
+      "error: --implementer cannot be used with --role implementer",
+      "fix select arguments (use --role reviewer with --implementer, or drop --implementer) and rerun select",
+    ];
+  if (role === "reviewer" && implementer === "")
+    return [
+      "error: --implementer is required for --role reviewer",
+      "fix --implementer (required for --role reviewer) and rerun select",
+    ];
+  if (text(flags, "--complexity") === "" || text(flags, "--risk") === "")
+    return [
+      `error: --complexity and --risk are required for --role ${effective}`,
+      `fill --complexity and --risk from classify for --role ${effective}, then rerun select`,
+    ];
+  return undefined;
+}
+
 /** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
 function itemCall(
   flags: Flags,
@@ -65,7 +100,7 @@ function itemCall(
     explicit: role !== "",
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
-    context,
+    context: { ...context, actionAssets: text(flags, "--assets") || undefined },
     discovery,
     inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
@@ -171,7 +206,12 @@ function resolveSelectOffers(
   inputs?.check();
   if (admitted.kind === "held")
     return {
-      held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
+      held: {
+        kind: "handled",
+        exitCode: 1,
+        stdout: withAssetsFlag(admitted.stdout, text(flags, "--assets") || undefined),
+        stderr: admitted.stderr,
+      },
       missingCache: admitted.event === "hold_missing_cache",
     };
   if (!explicit && (admitted.kind !== "admitted" || admitted.pairs === undefined))

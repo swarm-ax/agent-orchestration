@@ -190,23 +190,18 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
   const firm = action.replaceAll("; mark it provisional (log --provisional)", "");
   if (call?.range?.final === true) {
     const { base, head } = call.range;
-    const dir =
-      call.repoDir !== undefined && call.repoDir !== "" ? ["--repo-dir", call.repoDir] : [];
     const bind = orchCommand(
-      { ref: call.ref, current_harness: call.context?.actionHarness ?? "" },
-      "dispatch-check",
-      [
-        "--final-review",
-        "--ref",
-        call.ref,
-        "--selection=" + run,
-        ...dir,
-        "--base",
+      {
+        ref: call.ref,
+        current_harness: call.context?.actionHarness ?? "",
+        repo_dir: call.repoDir === "" ? undefined : call.repoDir,
+        assets: call.context?.actionAssets,
         base,
-        "--head",
         head,
-      ],
-      [],
+      },
+      "dispatch-check",
+      ["--final-review", "--ref", call.ref, "--selection=" + run],
+      ["repo_dir", "assets", "base", "head"],
     );
     const prefix = "review-" + head + "-";
     const suffix = run.startsWith(prefix) ? run.slice(prefix.length) : run;

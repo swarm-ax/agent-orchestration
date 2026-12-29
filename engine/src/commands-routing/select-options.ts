@@ -79,7 +79,7 @@ export function parseSelectOptions(args: readonly string[]): {
   excluded: string[];
   paths: string[];
 } {
-  if (blankPathOption(args, ["--assets"])) deferNow("an empty path needs Python");
+  if (blankPathOption(args, ["--assets", "--plan"])) deferNow("an empty path needs Python");
   // Only the trailing nargs="+" form on a reviewer override is modelled.
   const start = args.indexOf("--paths");
   const argv = start < 0 ? args : args.slice(0, start);
@@ -234,41 +234,6 @@ export function selectEnvironment(flags: Flags, host: RoutingEnv): RoutingEnv {
   if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
   if (assetsPath) requirePlainPath(env);
   return env;
-}
-
-/** The role's own refusals, in `_eval_selection`'s order: the error line and the next step. */
-export function roleRefusal(flags: Flags, effective: string): [string, string] | undefined {
-  const role = text(flags, "--role");
-  const implementer = text(flags, "--implementer");
-  if (role === "orchestrator") {
-    if (implementer !== "")
-      return [
-        "error: --implementer cannot be used with --role orchestrator",
-        "fix select arguments (drop --implementer for --role orchestrator) and rerun select",
-      ];
-    if (text(flags, "--coordination") === "")
-      return [
-        "error: --coordination 0|1|2 is required for --role orchestrator",
-        "fix --coordination (0|1|2 required for --role orchestrator) and rerun select",
-      ];
-    return undefined;
-  }
-  if (role === "implementer" && implementer !== "")
-    return [
-      "error: --implementer cannot be used with --role implementer",
-      "fix select arguments (use --role reviewer with --implementer, or drop --implementer) and rerun select",
-    ];
-  if (role === "reviewer" && implementer === "")
-    return [
-      "error: --implementer is required for --role reviewer",
-      "fix --implementer (required for --role reviewer) and rerun select",
-    ];
-  if (text(flags, "--complexity") === "" || text(flags, "--risk") === "")
-    return [
-      `error: --complexity and --risk are required for --role ${effective}`,
-      `fill --complexity and --risk from classify for --role ${effective}, then rerun select`,
-    ];
-  return undefined;
 }
 
 export function selectAvailable(flags: Flags): string | undefined {

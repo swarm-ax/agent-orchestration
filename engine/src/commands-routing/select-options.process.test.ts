@@ -99,6 +99,16 @@ await compare(
     explicit("missing value before help", ["--assets", "--help"]),
   ],
   [
+    ...[
+      ["--plan", "", "--help"],
+      ["--plan=", "--help"],
+      ["--plan", "   ", "--help"],
+      ["--plan", "", "--role", "zzz"],
+      ["--plan=", "-h"],
+    ].map((args) => ({
+      ...explicit("blank plan " + JSON.stringify(args), [], "--plan requires a non-empty path"),
+      args,
+    })),
     explicit("empty assets", ["--assets="], "requires a non-empty path"),
     explicit("invalid surface before help", ["--surface-rule=stack", "--help"], "invalid choice"),
     explicit("missing override value", ["--override"], "expected one argument"),

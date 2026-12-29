@@ -9,7 +9,12 @@ import {
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
-export type SelectContext = { harness: string; actionHarness: string; note: string };
+export type SelectContext = {
+  harness: string;
+  actionHarness: string;
+  actionAssets?: string | undefined;
+  note: string;
+};
 
 type SelectHooks = {
   beforeLock?: (attempt: number) => void;
