@@ -125,7 +125,7 @@ scripts/orch land-check --ref ITEM --risk LEVEL --target ITEM --adapter ADAPTER 
 
 Use the canonical `HOST/REPO-PATH#ITEM` for `--target` and record from a checkout whose
 effective fetch URL matches that repository. A fork checkout can use its upstream remote.
-Supply current discovery with `--available`. Use the PR ref for attestation attempt logs.
+Use [captured discovery](harnesses.md#capture-discovery) and the PR ref for attestation attempt logs.
 `scope` and `review-round` can use a forge-confirmed linked issue for the same reviewed range.
 
 Fetch the live target tip and PR head; live adapters auto-fetch missing base or head SHAs
