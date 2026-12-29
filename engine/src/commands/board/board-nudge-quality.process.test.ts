@@ -176,6 +176,44 @@ void test("F2: invalid Ledger policies skip quality ledger matching real orch.py
   }
 });
 
+void test("R2-1: valid float daily_min_ratio policies write 1 quality ledger row matching real orch.py", () => {
+  const validPolicies = [
+    '- Ledger: {"daily_min_ratio": 0.5}\n',
+    '- Ledger: {"daily_min_ratio": 1.0}\n',
+    '- Ledger: {"daily_min_ratio": 0.0}\n',
+    '- Ledger: {"daily_min_ratio": 5e-1}\n',
+  ];
+  const argv = ["--nudge", "--now", "2026-04-01T00:00:00+00:00"];
+  for (const policy of validPolicies) {
+    const tsFx = makeFixture({ policy });
+    const pyFx = makeFixture({ policy });
+    try {
+      const tsRes = runBoardCommand(["--plans-dir", tsFx.plans, ...argv], tsFx.env);
+      const pyRes = runPyBoard(pyFx, argv);
+      assert.equal(tsRes.kind, "handled", policy);
+      assert.equal(tsRes.exitCode, pyRes.exitCode, policy);
+      assert.equal(tsRes.stderr, pyRes.stderr, policy);
+      assert.equal(
+        tsRes.stdout.replaceAll(tsFx.plans, "<PDIR>").replaceAll(tsFx.env.assetsPath, "<ASSETS>"),
+        pyRes.stdout.replaceAll(pyFx.plans, "<PDIR>").replaceAll(pyFx.env.assetsPath, "<ASSETS>"),
+        policy,
+      );
+      assert.equal(existsSync(tsFx.ledgerPath), true, `TS missed ledger for ${policy}`);
+      assert.equal(existsSync(pyFx.ledgerPath), true, `PY missed ledger for ${policy}`);
+      assert.equal(readJsonLines(tsFx.ledgerPath).length, 1, `TS row count for ${policy}`);
+      assert.equal(readJsonLines(pyFx.ledgerPath).length, 1, `PY row count for ${policy}`);
+      assert.equal(
+        readFileSync(tsFx.nudgePath, "utf8"),
+        readFileSync(pyFx.nudgePath, "utf8"),
+        policy,
+      );
+    } finally {
+      tsFx.cleanup();
+      pyFx.cleanup();
+    }
+  }
+});
+
 void test("F1: --mine --nudge rejects bad .skill-versions.json and wrong --ack-version before claiming", () => {
   const cases: { name: string; argv: string[]; versions?: string; expectDefer?: boolean }[] = [
     {

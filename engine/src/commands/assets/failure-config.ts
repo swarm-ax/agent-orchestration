@@ -30,6 +30,12 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const isBool = (v: unknown): boolean => typeof v === "boolean";
 const isPos = (v: unknown): boolean => isInt(v, 1, MAX_INT);
+const asNum = (v: unknown): number | undefined => {
+  if (typeof v === "number") return v;
+  if (isObj(v) && Object.keys(v).length === 1 && typeof v["\u0000float"] === "number")
+    return v["\u0000float"];
+  return undefined;
+};
 
 type Split = { buf: string; p: number; b: number; t: boolean; rx: boolean; s: boolean };
 
@@ -146,8 +152,12 @@ export function parsePolicyRefusal(raw: string | undefined): Record<string, unkn
 export function parsePolicyLedgerMap(raw: string | undefined): Record<string, unknown> | undefined {
   const isTz = (v: unknown) =>
     typeof v === "string" && (v === "local" || v === "UTC" || isValidZone(v));
+  const isRatio = (v: unknown): boolean => {
+    const n = asNum(v);
+    return n !== undefined && n >= 0 && n <= 1;
+  };
   return checkMap(raw, {
-    daily_min_ratio: (v) => typeof v === "number" && v >= 0 && v <= 1,
+    daily_min_ratio: isRatio,
     daily_min_baseline_rows: isPos,
     daily_timezone: isTz,
     friction_default_category: (v) => typeof v === "string" && RETRO_RE.test(v),
