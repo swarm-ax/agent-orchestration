@@ -51,7 +51,8 @@ export function deferCapFlags(a: rev.Row): void {
   if (h.isStr(a.available)) h.checkInlineAvailable(a.available);
   if (a.land === true && validateLandArgs(a) !== undefined) return;
   for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
-  if (a.merge_from !== undefined && a.merge_from !== null) h.defer("--merge-from is not ported");
+  if (a.land === true && a.merge_from !== undefined && a.merge_from !== null)
+    h.defer("--merge-from with --land is not ported");
 }
 
 function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): void {
@@ -150,6 +151,21 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
   });
 }
 
+function precheckEvidence(
+  inp: RI,
+  o: Opts,
+  effective: rev.Row,
+  n: number,
+  rows: readonly rev.Row[],
+  options: rev.ReviewOptions,
+): void {
+  const explicit = resList(inp.record);
+  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
+    checkLinked(inp, effective, explicit, o, emptyRetry);
+  else if (inp.mergeFrom === undefined && effective.scope !== "merge-resolution")
+    h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
+}
+
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
   if (rev.correctionEnabled(inp.options)) once();
@@ -169,11 +185,8 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
       h.defer("selected_review is not ported");
   }
-  const [effective, explicit, rows] = [{ ...prev, ...r }, resList(r), seen.rounds];
-  const n = idx < 0 ? rows.length + 1 : idx + 1;
-  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
-    checkLinked(inp, effective, explicit, o, emptyRetry);
-  else h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
+  const n = idx < 0 ? seen.rounds.length + 1 : idx + 1;
+  precheckEvidence(inp, o, { ...prev, ...r }, n, seen.rounds, options);
 }
 
 export function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {

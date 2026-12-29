@@ -70,6 +70,7 @@ function compare(
   setup?.(py);
   setup?.(en);
   const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
+    cwd: py,
     encoding: "utf8",
     env: {
       PATH: process.env.PATH,
@@ -83,13 +84,14 @@ function compare(
   assert.ifError(oracle.error);
   const result = runFollowups(args(en, mode), {
     home: en,
+    cwd: en,
     env: { HOME: en, AGENT_ORCHESTRATION_HARNESS: harness },
   });
   assert.deepEqual(result, {
     status: "handled",
     exitCode: oracle.status,
-    stdout: oracle.stdout,
-    stderr: oracle.stderr,
+    stdout: oracle.stdout.replaceAll(py, en),
+    stderr: oracle.stderr.replaceAll(py, en),
   });
   for (const name of ["assets.yaml", archive]) assert.deepEqual(bytes(en, name), bytes(py, name));
 }
@@ -222,17 +224,11 @@ await test("R1 F5: listing still shows entries when observation cannot be saved"
   });
 });
 
-const defers = [
-  { name: "F1 available file", mode: ["--available", "@offers.txt"] },
+const defers: { name: string; mode?: string[]; assets?: string; reason?: string }[] = [
   ...["assets", "catalog", "ledger"].map((key) => ({
     name: "F2 empty " + key,
     mode: [`--${key}=`],
   })),
-  {
-    name: "F3 paused forge ref",
-    assets: heading + active.replace("pending-ref", "acme/repo#1"),
-    setup: paused,
-  },
   { name: "F4 harness preferences", assets: heading + active + overlay },
   {
     name: "F6 duplicate partition models",
@@ -246,12 +242,10 @@ const defers = [
     reason: "ambiguous provider alias",
   },
 ];
-for (const { name, mode = [], assets = heading + active, setup, reason } of defers) {
+for (const { name, mode = [], assets = heading + active, reason } of defers) {
   await test(`R1 ${name} leaves fallback to Python before writing`, (t) => {
     const py = seed(t, assets);
     const en = seed(t, assets);
-    setup?.(py);
-    setup?.(en);
     const env = { AGENT_ORCHESTRATION_HARNESS: "codex" };
     const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
       encoding: "utf8",
@@ -454,16 +448,88 @@ void test("ambiguous listing never stamps or locks assets", (t) => {
   assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
 });
 
-void test("a URL ref with aliases defers without echoing or persisting it", (t) => {
-  const yaml = heading.replace("    status:", "    aliases: {t3: route}\n    status:") + active;
-  const home = seed(t, yaml);
-  const before = readdirSync(home);
-  const argv = args(home, ["--add", "--ref", "https://example.invalid/task?private=marker"]);
-  const result = runFollowups(argv, { home, env: { HOME: home, T3CODE_THREAD_ID: "test" } });
-  assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
-  assert.deepEqual(readdirSync(home), before);
-  assert.equal(readFileSync(join(home, "assets.yaml"), "utf8"), yaml);
-});
+for (const [mode, ref] of [
+  [["--add", "--ref"], "https://fixture:secret@github.com/acme/repo/pull/17?token=secret#diff"],
+  [["--rekey", "pending-ref"], "--ref=https://github.com/acme/repo/pull/17?token=secret#diff"],
+  [["--done"], "https://github.com/acme/repo/pull/17"],
+  [["--restore"], "https://github.com/acme/repo/pull/17"],
+] as const) {
+  void test(`URL ref parity for ${mode[0]}`, (t) => {
+    const url = "https://github.com/acme/repo/pull/17";
+    const usesSelector = mode[0] === "--done" || mode[0] === "--restore";
+    const yaml =
+      heading + active.replace("pending-ref", usesSelector ? url : "pending-ref") + recorded;
+    compare(
+      t,
+      [...mode, ref],
+      mode[0] === "--restore" ? heading + active + recorded : yaml,
+      archived.replace("old-ref", url),
+    );
+  });
+}
+
+for (const [name, file] of [
+  ["plain offers", "codex:gpt-5.4 # local offer\n"],
+  [
+    "capabilities",
+    JSON.stringify({
+      providers: [
+        { providerInstanceId: "codex", canRunChildTask: true, models: [{ id: "gpt-5.4" }] },
+      ],
+    }),
+  ],
+  ["empty offers", "# no offers\n"],
+  ["invalid JSON", "{invalid"],
+  ["missing", undefined],
+] as const) {
+  void test(`available file parity for ${name}`, (t) => {
+    compare(t, ["--due", "--available", "@offers"], heading + active, undefined, (home) => {
+      if (file !== undefined) writeFileSync(join(home, "offers"), file);
+    });
+  });
+}
+
+const pauseRows = [
+  "| ID | Item | State | Needs owner | Ref | Threads |",
+  "| --- | --- | --- | --- | --- | --- |",
+  "| one | First | pending | no | acme/repo#17 | row-thread |",
+  "",
+].join("\n");
+for (const [name, ref, thread, snapshot] of [
+  ["qualified URL", "https://github.com/acme/repo/pull/17", "", false],
+  ["another repository", "'other/repo#17'", "", false],
+  ["row thread", "unrelated", "row-thread", false],
+  ["snapshot ref", "alias-ref", "", true],
+  ["snapshot thread", "unrelated", "snapshot-thread", true],
+] as const) {
+  void test(`paused followup uses ${name}`, (t) => {
+    const entry = active.replace("pending-ref", ref) + (thread ? `    thread: ${thread}\n` : "");
+    compare(t, [], heading + entry + recorded, undefined, (home) => {
+      writePausedPlan(home, "p.md", pauseRows);
+      if (snapshot)
+        writeFileSync(
+          join(home, "plans", "p.threads.json"),
+          JSON.stringify({
+            repo: "repo",
+            threads: [
+              { id: "snapshot-thread", ref: "alias-ref", state: "running", role: "implementer" },
+            ],
+          }),
+        );
+    });
+  });
+}
+
+for (const [stamp, now] of [
+  ["2026-12-18T11:20:30+0100", "2026-12-25T10:20:30.000001Z"],
+  ["2026-12-18T10:20:30.000001Z", "2026-12-25T10:20:30.000001Z"],
+  ["2026-12-18T10:20:30.000002Z", "2026-12-25T10:20:30.000001Z"],
+  ["0099-01-01T12:00:00+00:00", "2026-12-25T10:20:30-0000"],
+] as const) {
+  void test(`archive timestamp parity for ${stamp} at ${now}`, (t) => {
+    compare(t, ["--expire", "--now", now], heading + active + `    recorded_at: '${stamp}'\n`);
+  });
+}
 
 for (const aliases of ["[route]", "{t3: route}"]) {
   for (const full of [false, true]) {

@@ -303,13 +303,28 @@ const deferred: Array<[string, string, string, Record<string, string>]> = [
   ["forge-like event", "pr-12", RECORDED, {}],
   ["malformed row", "e1", `bad\n${RECORDED}`, {}],
   ["torn last row", "e1", `${RECORDED}{"eve`, {}],
-  ["repository policy without assets", "e1", RECORDED, POLICY],
 ];
 for (const [name, event, ledger, files] of deferred) {
   await test(`defers without writing: ${name}`, () => {
     inSandbox((box) => defers(box, event, "ack"), ledger, files);
   });
 }
+
+await test("repository policy without assets answers natively like Python", () => {
+  inSandbox(
+    (box) => {
+      const actual = port(box, "e1", "ack");
+      const expected = python(box, "e1", "ack");
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+      );
+    },
+    RECORDED,
+    POLICY,
+  );
+});
 
 await test("defers when the caller's environment is not given", () => {
   inSandbox((box) => {

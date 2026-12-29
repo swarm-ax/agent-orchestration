@@ -5,7 +5,13 @@ import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pyPrintable } from "../../host/text.ts";
 import { more, shown } from "../../supervision/text.ts";
 import { scanPlan } from "../plans/plan-file.ts";
-import { holdOf, itemHolds } from "../plans/records.ts";
+import {
+  holdOf,
+  matchingPauseScope,
+  readPauseSnapshot,
+  readRecords,
+  type PauseSnapshot,
+} from "../plans/records.ts";
 import { itemsLayout } from "../plans/table.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
 
@@ -33,36 +39,42 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
   const names = pauseIO(() => readdirSync(dir), []);
   const plans = names.filter((name) => name.endsWith(".md") && !name.endsWith(".log.md"));
   const stems = plans.map((name) => name.slice(0, -3)).sort();
-  const paused = [];
-  for (const stem of stems) {
+  const paused = stems.flatMap((stem) => {
     const path = join(dir, stem + ".md");
-    const plan = pauseIO(() => scanPlan(realpathSync(path)));
-    if (plan.span === undefined) continue;
+    const plan = pauseIO(() => {
+      const real = realpathSync(path);
+      return { ...scanPlan(real), path };
+    });
+    if (plan.span === undefined) return [];
+    const records = readRecords(plan).records;
+    if (records.size === 0) return [];
     const layout = itemsLayout(plan);
-    const records = itemHolds(plan, layout);
-    if (records.size === 0) continue;
     if (layout?.columns.has("id") === false) deferNow("legacy plan items need Python");
-    if (names.includes(stem + ".threads.json")) deferNow("pause snapshot needs Python");
-    paused.push({ stem, path, layout, records });
-  }
+    let snapshot: PauseSnapshot | undefined;
+    return [
+      {
+        path,
+        match: (ref: string, thread: string) =>
+          matchingPauseScope(plan, layout, records, ref, thread, () => {
+            snapshot ??= pauseIO(() => readPauseSnapshot(path));
+            return snapshot.threads;
+          }),
+      },
+    ];
+  });
   if (paused.length === 0) return holds;
   for (const entry of entries) {
-    const raw = entry.get("ref");
-    const ref = typeof raw === "string" ? raw.trim() : "";
-    if (ref.includes("/") || ref.includes("#")) deferNow("paused forge ref needs Python");
-    if (field(entry, "thread", "") !== "" && entry.get("thread") !== null)
-      deferNow("paused thread matching needs Python");
-    if (ref === "") continue;
-    paused.some(({ stem, path, layout, records }) => {
-      const rows = layout?.rows.filter(
-        (item) => item.id === ref || item.cells[layout.columns.get("ref") ?? -1] === ref,
-      );
-      const row = rows?.find(({ id }) => records.has(`item ${id}`));
-      if (records.has("plan") && ((rows?.length ?? 0) > 0 || raw === stem))
-        holds.set(entry, holdOf(path, "plan"));
-      else if (row !== undefined) holds.set(entry, holdOf(path, `item ${row.id}`));
-      return holds.has(entry);
-    });
+    const rawRef = entry.get("ref");
+    const rawThread = entry.get("thread");
+    const ref = typeof rawRef === "string" ? rawRef : "";
+    const thread = typeof rawThread === "string" ? rawThread : "";
+    if (ref === "" && thread === "") continue;
+    for (const { path, match } of paused) {
+      const scope = match(ref, thread);
+      if (scope === undefined) continue;
+      holds.set(entry, holdOf(path, scope));
+      break;
+    }
   }
   return holds;
 }
