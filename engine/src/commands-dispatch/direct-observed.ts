@@ -1,67 +1,51 @@
 import { directInput } from "./direct-input.ts";
 import { watchGatesIndex } from "./dispatch-ledger.ts";
-import { normalizeObserved } from "./observed.ts";
-import { isRunId, rereadOnce } from "./receipt-lookup.ts";
+import { normalizeObserved, recordedTurn } from "./observed.ts";
+import { rereadOnce } from "./receipt-lookup.ts";
 import {
+  action,
   deferKeepingReason,
   deferNow,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
-  flagValue,
+  handled,
   type readArgs,
 } from "./result.ts";
 import { finalSlot, requireKeptBase, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate, requireUnderCap } from "./verdict-holds.ts";
-import { observationAdvisory, verified, observedFlags } from "./verdict-settings.ts";
+import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import {
+  catalogOf,
+  observationAdvisory,
+  observedFlags,
+  requirePlainChecks,
+  verified,
+} from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { record, type ReadyAttempt } from "./verdict-write.ts";
+import { record, type PreparedAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
 function directRun(
   args: Args,
-  hasObserved: boolean,
   observed: ReturnType<typeof normalizeObserved> | undefined,
 ): { run: string; advisoryRun: string } {
-  const workerRun = hasObserved ? undefined : flagValue(args, "--worker-run");
-  if (workerRun !== undefined && !isRunId(workerRun)) deferNow("worker run");
-  const isFinal = args.flags.has("--final-review");
-  const run = isFinal ? (observed?.run ?? deferNow("final review turn")) : (workerRun ?? "");
-  return { run, advisoryRun: isFinal ? run : "" };
+  if (args.flags.has("--final-review")) {
+    const run = observed?.run ?? deferNow("final review turn");
+    return { run, advisoryRun: run };
+  }
+  return { run: recordedTurn(args), advisoryRun: "" };
 }
 
-function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAttempt {
-  const {
-    args,
-    expected,
-    vars,
-    assets,
-    assetsPath,
-    ref,
-    repo,
-    subject,
-    view,
-    journal,
-    tip,
-    ancestry,
-  } = directInput(input, env, hooks);
-  // `normalizeObserved` populates `--worker-run` from the observation file when `inferred` is true,
-  // which Python only uses for receipts or `--final-review`, not direct `--expected` checks.
-  const hasObserved = args.flags.has("--observed");
-  const observed = hasObserved
-    ? (normalizeObserved(args, env, assets, assetsPath, true) ?? deferNow("observation"))
-    : undefined;
+function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): PreparedAttempt {
+  const loaded = directInput(input, env, hooks);
+  const { args, expected, role, vars, assets, assetsPath, ref, repo, subject, view } = loaded;
+  const { journal, tip, ancestry } = loaded;
+  const use = args.flags.has("--final-review") ? "first" : "direct";
+  const observed =
+    "problem" in expected ? undefined : normalizeObserved(args, env, assets, assetsPath, use);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = verified(
-    expected,
-    observedFlags(args),
-    assets,
-    assetsPath,
-    observed?.catalog,
-    aliasHarness,
-  );
-  const { run, advisoryRun } = directRun(args, hasObserved, observed);
+  const { run, advisoryRun } = directRun(args, observed);
   const final = finalSlot(args, run, { assets, assetsPath }, env, tip);
   const { slot } = final;
   if (slot !== undefined) requireKeptBase(slot, env);
@@ -74,8 +58,24 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     final,
     now,
   );
-  if (slot === undefined) requireUnderCap(rounds, { repo, ref }, budget);
   if (shadowed || (slot !== undefined && claim === undefined)) deferNow("review history");
+  if (slot === undefined && role !== "orchestrator") {
+    const hold = reviewCapHold(args, rounds, { repo, ref }, budget, env);
+    if (hold !== undefined && !ancestry.unchanged())
+      deferNow("Git ancestry changed during dispatch-check");
+    if (hold !== undefined) return hold;
+  }
+  requirePlainChecks(assets);
+  if ("problem" in expected) return handled(1, [action(expected.problem)]);
+  if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
+  const settings = verified(
+    expected,
+    observedFlags(args),
+    assets,
+    assetsPath,
+    catalogOf(observed, args, env.cwd, assetsPath),
+    aliasHarness,
+  );
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });
   precheckDispatchGate(view.real, repo, ref);
@@ -87,7 +87,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     accepted: { assets, assetsPath, journal, view },
     invalidates: () => true,
     plan: {
-      role: expected.role ?? "implementer",
+      role,
       receipt: null,
       subject: { repo, ref, identity: subject.identity },
       settings,
@@ -109,7 +109,8 @@ export function directObserved(
 ): DispatchResult {
   try {
     const load = () => prepare(args, env, hooks);
-    return record(rereadOnce(load), load, env, hooks);
+    const first = rereadOnce(load);
+    return "status" in first ? first : record(first, load, env, hooks);
   } catch (error) {
     return deferKeepingReason(error, "observed dispatch needs Python");
   }

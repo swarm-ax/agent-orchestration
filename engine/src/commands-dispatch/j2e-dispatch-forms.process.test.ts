@@ -339,21 +339,19 @@ void test("J2e form 2: --base/--head without --final-review still defers with 0 
   }
 });
 
-// --- Form 3: distinct static reason suffixes in observed.ts ---
+// --- Form 3: observations Python refuses ---
 
-void test("J2e form 3: observed.ts defer sites emit distinct static reason suffixes", () => {
-  const cases: { name: string; args: string[]; work?: Record<string, string>; reason: string }[] = [
+void test("J2e form 3: observations Python refuses give its whole output", () => {
+  const cases: { name: string; args: string[]; work?: Record<string, string> }[] = [
     {
       name: "invalid json",
       args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "seen.json"],
       work: { "seen.json": "{" },
-      reason: "observed settings need Python: invalid json",
     },
     {
       name: "root not object",
       args: ["--ref", ref, "--selection", "sel-1", "--now", NOW, "--observed", "seen.json"],
       work: { "seen.json": "[]" },
-      reason: "observed settings need Python: root not object",
     },
     {
       name: "exclusive flags",
@@ -370,7 +368,6 @@ void test("J2e form 3: observed.ts defer sites emit distinct static reason suffi
         "claude-opus-5-5",
       ],
       work: { "seen.json": "{}" },
-      reason: "observed settings need Python: exclusive flags",
     },
     {
       name: "raw transcript payload",
@@ -387,26 +384,6 @@ void test("J2e form 3: observed.ts defer sites emit distinct static reason suffi
         "seen.json",
       ],
       work: { "seen.json": JSON.stringify({ type: "turn_context" }) },
-      reason: "observed settings need Python: raw transcript payload",
-    },
-    {
-      name: "missing required field",
-      args: [
-        "--ref",
-        ref,
-        "--selection",
-        "sel-1",
-        "--now",
-        NOW,
-        "--harness",
-        "codex",
-        "--worker-run",
-        "run-1",
-        "--observed",
-        "seen.json",
-      ],
-      work: { "seen.json": JSON.stringify({ provider: "unknown" }) },
-      reason: "observed settings need Python: missing required field",
     },
   ];
   for (const item of cases) {
@@ -417,9 +394,10 @@ void test("J2e form 3: observed.ts defer sites emit distinct static reason suffi
     try {
       const before = tree(box.base);
       const res = box.runTs(item.args);
-      assert.equal(res.status, "defer", item.name);
-      assert.equal(res.reason, item.reason, item.name);
       assert.deepEqual(tree(box.base), before, item.name);
+      const { status: exitCode, stdout, stderr } = box.runPy(item.args);
+      assert.equal(exitCode, 1, item.name);
+      assert.deepEqual(res, { status: "handled", exitCode, stdout, stderr }, item.name);
     } finally {
       box.cleanup();
     }

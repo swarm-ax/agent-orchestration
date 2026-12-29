@@ -25,7 +25,10 @@ export function pristine(env: DispatchEnv): boolean {
   ].every((path) => missing(resolve(env.cwd, path)));
 }
 
-const expectedProblem = "pass --expected P:M@E[,default|fast|ultrafast] or --expected @RECEIPT";
+export const expectedProblem =
+  "pass --expected P:M@E[,default|fast|ultrafast] or --expected @RECEIPT";
+
+export const unreadableReceipt = "pass a readable JSON select receipt with --expected @FILE";
 
 export function expectedRefusal(expected: string, env: DispatchEnv): string | undefined {
   if (!isAscii(expected) || expected.includes("\0")) deferNow("non-ASCII expected");
@@ -33,7 +36,7 @@ export function expectedRefusal(expected: string, env: DispatchEnv): string | un
     const file = expected.slice(1);
     if (file.startsWith("~")) deferNow("home path");
     if (file !== "" && !missing(resolve(env.cwd, file))) deferNow("receipt file exists");
-    return "pass a readable JSON select receipt with --expected @FILE";
+    return unreadableReceipt;
   }
   const comma = expected.indexOf(",");
   const selection = comma < 0 ? expected : expected.slice(0, comma);

@@ -206,7 +206,7 @@ const cases = [
     { childThreadId: "bad id", effort: undefined },
     { defers: true },
   ),
-  observed("missing observed run", { childRunId: undefined }, { defers: true, refused: true }),
+  observed("missing observed run", { childRunId: undefined }, { refused: true }),
   observed("invalid observed run", { childRunId: "bad turn" }, { defers: true, refused: true }),
   observed("different prior turn", {}, { ledger: bound("other", true) }),
   observed("historical decoded turn", {}, { ledger: bound("turn:01", false) }),
@@ -409,19 +409,13 @@ void test("observed without selection", () =>
       {},
       { args: [...direct, "--role", "reviewer"], ledger: lines(...rounds(2)) },
     ),
-    observed(
-      "capped",
-      {},
-      { args: direct, ledger: lines(...rounds(3)), defers: true, refused: true },
-    ),
+    observed("capped", {}, { args: direct, ledger: lines(...rounds(3)) }),
     observed(
       "explicit reviewer at the cap",
       {},
       {
         args: [...direct, "--role", "reviewer"],
         ledger: lines(...rounds(3)),
-        defers: true,
-        refused: true,
       },
     ),
     observed(

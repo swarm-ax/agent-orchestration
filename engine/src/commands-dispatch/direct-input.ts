@@ -1,10 +1,11 @@
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { aliasRepo, repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { loadDispatchLedger, watchDispatchGit } from "./dispatch-ledger.ts";
-import { isAscii, isProviderModelEffort } from "./pycompat.ts";
+import { expectedSettings } from "./expected-settings.ts";
+import { observedFile } from "./observed-input.ts";
 import {
   checkDispatchPause,
   openDispatchJournal,
@@ -21,37 +22,33 @@ import {
 import { selectAncestors, workerSubject } from "./verdict-state.ts";
 type Args = ReturnType<typeof readArgs>;
 
-function expectation(args: Args) {
-  const expected = flagValue(args, "--expected") ?? "";
-  const rung = expected.endsWith(",default") ? expected.slice(0, -8) : expected;
-  if (!isAscii(rung) || rung.includes(",") || !isProviderModelEffort(rung))
-    deferNow("expected settings");
-  const role = flagValue(args, "--role");
-  if (role !== undefined && role !== "implementer" && role !== "reviewer")
+function expectation(args: Args): "implementer" | "reviewer" | "orchestrator" {
+  const role = flagValue(args, "--role") ?? "implementer";
+  if (role !== "implementer" && role !== "reviewer" && role !== "orchestrator")
     deferNow("dispatch role");
   if (args.flags.has("--final-review") && role !== "reviewer") deferNow("final reviewer");
-  return {
-    rung,
-    service_tier: "default",
-    role,
-    complexity: flagValue(args, "--complexity"),
-    risk: flagValue(args, "--risk"),
-  } as const;
+  return role;
+}
+
+/** A named repository that is the checkout's own changes nothing; Python scopes any other by it. */
+function requireOwnRepo(
+  args: Args,
+  ref: string,
+  repo: string,
+  aliases: ReturnType<typeof repoAliases>,
+): void {
+  const name = flagValue(args, "--repo-name") ?? "";
+  if (name === "") return;
+  if (ref.startsWith("#") || aliasRepo(repoKey(name), aliases) !== repo)
+    deferNow("--repo-name names another repository");
 }
 
 function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   const args = { flags: new Map(input.flags), positionals: input.positionals };
   const ref = flagValue(args, "--ref") ?? "";
-  const file = flagValue(args, "--observed");
-  if (
-    args.positionals.length ||
-    !ref ||
-    ref.length > 160 ||
-    (args.flags.has("--observed") && (file === undefined || file === "")) ||
-    args.flags.has("--repo-name")
-  )
-    deferNow("dispatch arguments");
-  const expected = expectation(args);
+  if (args.positionals.length || !ref || ref.length > 160) deferNow("dispatch arguments");
+  const role = expectation(args);
+  const expected = expectedSettings(args, env);
   const vars = env.env ?? deferNow("no environment");
   const prepared = prepareReceiptInput(
     { ref, ledger: flagValue(args, "--ledger"), now: flagValue(args, "--now") },
@@ -61,7 +58,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   const journal = openDispatchJournal(
     prepared,
     env,
-    file === undefined || file === "-" ? undefined : file,
+    observedFile(flagValue(args, "--observed"), env),
   );
   const assets = receiptAssets(env, assetsPath);
   checkDispatchPause(home, ref, journal);
@@ -73,6 +70,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     (name) => aliasRepo(name, aliases) ?? name,
   );
   if (repo === undefined) deferNow("repository identity");
+  requireOwnRepo(args, ref, repo, aliases);
   const tip: { value?: string } = {};
   const ancestry = selectAncestors(
     { cwd: env.repoRoot, env: vars },
@@ -91,6 +89,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     deferNow("dispatch ledger");
   return {
     args,
+    role,
     expected,
     vars,
     assets,

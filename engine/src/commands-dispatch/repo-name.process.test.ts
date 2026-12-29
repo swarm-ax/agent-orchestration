@@ -193,10 +193,9 @@ const cases: RepoNameCase[] = [
     defers: true,
   },
   {
-    name: "expected without selection defers",
+    name: "expected without selection",
     repoName: "r",
     selection: "",
-    defers: true,
   },
 ];
 

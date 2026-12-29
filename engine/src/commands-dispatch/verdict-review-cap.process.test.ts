@@ -192,13 +192,19 @@ const calls: Case[] = [
     defers: true,
     refused: true,
   },
-  ...["--assets", "--catalog"].map((name) => ({
-    name: `${name} on the call`,
-    args: flags({ [name]: "../home/assets.yaml" }),
+  {
+    name: "--assets with a parent directory",
+    args: flags({ "--assets": "../home/assets.yaml" }),
+    ledger: capped,
+    refused: true,
+  },
+  {
+    name: "a --catalog that is no catalog",
+    args: flags({ "--catalog": "../home/assets.yaml" }),
     ledger: capped,
     defers: true,
     refused: true,
-  })),
+  },
 ];
 
 await runCases([...boundary, ...policies, ...histories, ...calls]);
