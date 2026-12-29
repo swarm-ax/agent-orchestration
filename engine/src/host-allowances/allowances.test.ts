@@ -62,8 +62,8 @@ void test("tr=13505: the first published ack pins a sole established host until 
   const newcomer = report("N0", 1, { established: false });
   const first = report("E0", 2, { seen: seen(newcomer) });
   const burst = report("E0", 3, { demand: 1000, seen: seen(newcomer) });
-  const owner = allowance("E0", [newcomer, first, burst]);
   const promoted = allowance("N0", [newcomer, first], { established: false });
+  const owner = allowance("E0", [newcomer, first, burst]);
   assert.equal(owner.remaining, 425);
   assert.deepEqual(promoted, { remaining: 425, reserve: 150, established: true });
   const reply = report("N0", 4, { seen: seen(burst) });
@@ -92,8 +92,14 @@ void test("tr=8266: repeated release and rejoin cannot reset bootstrap spend", (
   const first = allowance("N6", [newcomer], { established: false, options });
   assert.equal(first.remaining, 3.75);
   let reports = [newcomer];
+  let spent = 0;
   for (let cycle = 0; cycle < 8; cycle++) {
-    const spent = first.remaining;
+    spent += allowance("N6", reports, {
+      established: false,
+      unestablishedUsed: spent,
+      options,
+    }).remaining;
+    assert.equal(spent, first.remaining);
     const release = report("N6", 2 * cycle + 2, {
       established: false,
       used: spent,
@@ -151,8 +157,9 @@ void test("Case (c) trace B: a two-host partition never lets either host evict t
     silentInPreviousWindow: [],
   });
   for (const self of frozen) {
-    const peer = self === "H0" ? "H1" : "H0";
-    const local = report(self, 3, { silentInPreviousWindow: [peer] });
+    const previous = reportHistory([report(self, 1), report(self, 2)]);
+    const boundary = membershipAtBoundary(self, frozen, previous);
+    const local = report(self, 3, boundary);
     const evicted = evictedAtBoundary(frozen, reportHistory([local]));
     assert.equal(evicted.size, 0);
     assert.deepEqual(allowance(self, [local], { frozen, evicted }), {
@@ -170,6 +177,19 @@ void test("a newcomer island cannot promote and a missing transitive peer holds 
   const bAck = report("B", 4, { seen: seen(a, c) });
   assert.equal(allowance("A", [a, bAck], { established: false }).established, false);
   assert.equal(allowance("A", [a, bAck]).remaining, 0);
+  const mutual = report("A", 5, { established: false, seen: seen(bAck, c) });
+  const newcomerPeers = [
+    a,
+    c,
+    mutual,
+    { ...bAck, established: false },
+    report("C", 6, { established: false, seen: seen(mutual) }),
+  ];
+  assert.deepEqual(allowance("A", newcomerPeers, { established: false }), {
+    remaining: 3.75,
+    reserve: 150,
+    established: false,
+  });
   assert.equal(
     allowance("A", [a, { ...bAck, established: false }, c], { established: false }).established,
     false,
@@ -471,6 +491,10 @@ function boundaryTrial(size: number, sleeperIndex: number, rounds: number): void
     const next = awake.map((id) => report(id, base + 1, { seen: seen(...first) }));
     previous = reportHistory([...first, ...next]);
     if (window === 1) continue;
+    const duringStart = evictedAtBoundary(frozen, reportHistory(first));
+    for (const self of awake) {
+      assert.equal(allowance(self, first, { frozen, evicted: duringStart }).remaining, 0);
+    }
     const evicted = evictedAtBoundary(frozen, previous);
     assert.ok(first.every((item) => item.established));
     const total = awake.reduce(
@@ -528,4 +552,42 @@ void test("eight hosts sustain 500 dispatch opportunities each with 30–120 sec
     assert.ok(hosts.reduce((sum, host) => sum + host.used, 0) <= 850);
   }
   assert.ok(hosts.reduce((sum, host) => sum + host.used, 0) >= 850 * 0.85);
+});
+
+void test("at the window start, established peers without acknowledgements grant no allowance", () => {
+  const first = [report("A", 1), report("B", 1)];
+  const frozen = new Set(["A", "B"]);
+  assert.deepEqual(
+    [...frozen].map((id) => allowance(id, first, { frozen }).remaining),
+    [0, 0],
+  );
+});
+
+void test("a retired host keeps its reported spend sunk in the current window", () => {
+  fc.assert(
+    fc.property(fc.integer({ min: 1, max: 850 }), (spent) => {
+      const current = [report("A", 1), report("B", 1, { used: spent })];
+      const retired = new Set(["B"]);
+      assert.equal(allowance("A", current, { retired }).remaining, 850 - spent);
+    }),
+    { seed: 631, numRuns: 100 },
+  );
+});
+
+void test("two equal halves of an established fleet cannot evict each other", () => {
+  const frozen = new Set(["A", "B", "C", "D"]);
+  for (const side of [
+    ["A", "B"],
+    ["C", "D"],
+  ]) {
+    const missing = [...frozen].filter((id) => !side.includes(id));
+    const first = side.map((id) => report(id, 3, { silentInPreviousWindow: missing }));
+    const current = [...first, ...side.map((id) => report(id, 4, { seen: seen(...first) }))];
+    const evicted = evictedAtBoundary(frozen, reportHistory(current));
+    assert.equal(evicted.size, 0);
+    assert.deepEqual(
+      side.map((id) => allowance(id, current, { frozen, evicted }).remaining),
+      [0, 0],
+    );
+  }
 });
