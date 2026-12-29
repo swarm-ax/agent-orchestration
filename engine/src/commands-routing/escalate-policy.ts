@@ -108,9 +108,9 @@ export function escalationCapacity(
     const locks = models.modelGroup(pool, mid, model)?.get("_capacity_models");
     if (!(locks instanceof Map)) continue;
     const keys = models.modelKeys(mid, model);
-    for (const [key, value] of locks) {
+    for (const key of locks.keys()) {
       if (!keys.has(models.norm(key))) continue;
-      const end = models.parseTime(value, now) ?? 0;
+      const end = models.parseTime(locks.get(key), now) ?? 0;
       if (end > (ends.get(pair) ?? now.ms)) ends.set(pair, end);
     }
   }
