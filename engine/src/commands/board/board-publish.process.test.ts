@@ -524,46 +524,101 @@ for (const extraArgs of [[], ["--full"]] as const) {
   });
 }
 
-for (const mode of ["--json", "--publish"]) {
-  void test(`board ${mode} matches Python for overflowing decision metadata`, () => {
+function putDecisionPlan(pdir: string, name: string, value: string, text = "Use saved seeds") {
+  const path = join(pdir, `${name}.md`);
+  writeFileSync(
+    path,
+    [
+      "## Current state",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | Decisions |",
+      "|---|---|---|---|---|---|",
+      `| a | First | running | o/r#12 | no | [{"at":"n","text":"${text}","m":{"nested":[${value}]}}] |`,
+      "",
+    ].join("\n"),
+  );
+  utimesSync(path, new Date(NOW), new Date(NOW));
+}
+
+for (const value of ["NaN", "Infinity", "-Infinity", "1e999", "-1e999", '"NaN"']) {
+  void test(`board page and publication handle decision metadata ${value}`, () => {
     const { box, pdir, assets, env } = makeBox();
     try {
-      const path = join(pdir, "p.md");
-      writeFileSync(
-        path,
-        [
-          "## Current state",
-          "",
-          "| ID | Item | State | Needs owner | Decisions |",
-          "|---|---|---|---|---|",
-          '| a | First | running | no | [{"at":"n","text":"b","m":[1e999,-1e999]}] |',
-          "",
-        ].join("\n"),
-      );
-      utimesSync(path, new Date(NOW), new Date(NOW));
-      const target = join(box, "out.json");
-      const args = [
-        mode,
-        ...(mode === "--publish" ? [target] : []),
-        "--plans-dir",
-        pdir,
-        "--now",
-        NOW,
-      ];
-      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      putDecisionPlan(pdir, "p", value);
+      const base = ["--plans-dir", pdir, "--now", NOW];
+      const page = ["--json", "--fields", "needs_owner", ...base];
+      const host = { cwd: box, assetsPath: assets, home: box, env };
+      const ts = runBoard(page, host);
+      const py = runPy(page, box, env);
+      assert.equal(py.status, 0);
+      const projection: unknown = JSON.parse(py.stdout);
+      assert.ok(projection !== null && typeof projection === "object" && "data" in projection);
+      assert.deepEqual(projection.data, { needs_owner: 0 });
       assert.equal(ts.status, "handled", JSON.stringify(ts));
-      const published = mode === "--publish" ? readFileSync(target, "utf8") : undefined;
-      const py = runPy(args, box, env);
-      assert.equal(py.status, mode === "--json" ? 1 : 0);
       assert.equal(ts.stdout, py.stdout);
-      assert.equal(ts.stderr, py.stderr);
-      assert.equal(ts.exitCode, py.status);
-      if (published !== undefined) {
-        assert.ok(published.includes("-Infinity"));
-        assert.equal(published, readFileSync(target, "utf8"));
-      }
+
+      const target = join(box, "out.json");
+      const publish = ["--publish", target, ...base];
+      const published = runBoard(publish, host);
+      assert.equal(published.status, "handled", JSON.stringify(published));
+      const actual = readFileSync(target, "utf8");
+      const expected = runPy(publish, box, env);
+      assert.equal(expected.status, 0);
+      assert.equal(published.exitCode, expected.status);
+      assert.equal(published.stdout, expected.stdout);
+      assert.equal(published.stderr, expected.stderr);
+      assert.equal(actual, readFileSync(target, "utf8"));
+      assert.ok(
+        actual.includes(value.endsWith("e999") ? value.replace("1e999", "Infinity") : value),
+      );
     } finally {
       rmSync(box, { recursive: true, force: true });
     }
   });
 }
+
+void test("board only rejects non-finite decisions when the page encodes them", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    for (const name of ["p", "q", "r"])
+      putDecisionPlan(pdir, name, name === "r" ? "NaN" : "0", "x".repeat(1100));
+    const args = ["--json", "--limit", "3500", "--plans-dir", pdir, "--now", NOW];
+    const target = join(box, "out.json");
+    const calls = join(box, "gh-calls");
+    writeFileSync(join(box, "gh"), `#!/bin/sh\necho called >> '${calls}'\nexit 1\n`, {
+      mode: 0o700,
+    });
+    const vars = { ...env, PATH: `${box}:${env.PATH}` };
+    const host = { cwd: box, assetsPath: assets, home: box, env: vars };
+    const first = runPy(args, box, vars);
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(first.stdout.includes('"plan":"p"'), first.stdout);
+    assert.ok(!first.stdout.includes('"plan":"r"'), first.stdout);
+    const compare = (flags: string[], status: number) => {
+      writeFileSync(calls, "");
+      const ts = runBoard(flags, host);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      const tsCalls = readFileSync(calls, "utf8");
+      const tsFile = existsSync(target) ? readFileSync(target, "utf8") : undefined;
+      writeFileSync(calls, "");
+      const py = runPy(flags, box, vars);
+      assert.equal(py.status, status, py.stdout + py.stderr);
+      assert.deepEqual([ts.exitCode, ts.stdout, ts.stderr], [py.status, py.stdout, py.stderr]);
+      assert.equal(tsCalls, readFileSync(calls, "utf8"));
+      if (flags.includes("--reconcile")) assert.ok(tsCalls.length > 0);
+      if (flags.includes("--publish")) {
+        assert.ok(tsFile?.includes("NaN") === true);
+        assert.equal(tsFile, readFileSync(target, "utf8"));
+      }
+    };
+    compare(args, 0);
+    compare([...args, "--reconcile"], 0);
+
+    putDecisionPlan(pdir, "p", "NaN");
+    const firstPage = ["--json", "--reconcile", "--plans-dir", pdir, "--now", NOW];
+    compare(firstPage, 1);
+    compare([...firstPage, "--publish", target], 1);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});

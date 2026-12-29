@@ -15,7 +15,7 @@ function members(value: object): Pair[] {
   if (!(value instanceof Map))
     return Object.entries(value).filter(([, item]) => item !== undefined);
   const pairs: Pair[] = [];
-  (value as ReadonlyMap<string, unknown>).forEach((item, key) => pairs.push([key, item]));
+  value.forEach((item: unknown, key: string) => pairs.push([key, item]));
   return pairs;
 }
 

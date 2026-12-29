@@ -71,7 +71,7 @@ export function runBoardCommand(argv: readonly string[], env: BoardEnv): Selecti
   // The router consumes this switch. It does not change the board's host inputs.
   const { AO_ALLOW_PYTHON, ...hostVars } = vars;
   const host = AO_ALLOW_PYTHON === "0" ? { ...env, env: hostVars } : env;
-  const result = savingBacklog(host, (run) => withBoardJsonErrors(() => decideSettled(argv, run)));
+  const result = savingBacklog(host, (run) => decideSettled(argv, run));
   if (result.kind !== "handled" || result.exitCode !== 0) return result;
   return {
     kind: "handled",
@@ -264,7 +264,7 @@ function structuredOutput(
   if (!parsed.flags.has("--json") || language === undefined) return { publish: write, admit };
   let rendered: SelectionResult | undefined;
   const page = (projection: Parameters<typeof boardPage>[4]) =>
-    boardPage(env, parsed, pdir, language, projection, notes);
+    withBoardJsonErrors(() => boardPage(env, parsed, pdir, language, projection, notes));
   return {
     admit,
     page: (projection: Parameters<typeof boardPage>[4]) => rendered ?? page(projection),
@@ -277,7 +277,7 @@ function structuredOutput(
             afterWrite?: Parameters<typeof publishBoard>[7],
           ) => {
             // Cursor and budget refusals still follow publication, but suppress delivery.
-            rendered = withBoardJsonErrors(() => page(projection));
+            rendered = page(projection);
             const delivered = rendered.kind === "handled" && rendered.exitCode === 0;
             return write(projection, beforeWrite, delivered ? afterWrite : undefined);
           },
@@ -315,16 +315,7 @@ function showBoard(
   if (!hasBoardPlans(names) && owner === undefined && !hasForgeRepo && publishTarget === undefined)
     return empty(true);
   const output = structuredOutput(env, parsed, pdir, language, publishTarget);
-  const read = boardPlansReader(
-    env,
-    names,
-    pdir,
-    assets,
-    structured,
-    owner?.mine,
-    json && publishTarget === undefined,
-    output.admit,
-  );
+  const read = boardPlansReader(env, names, pdir, assets, structured, owner?.mine, output.admit);
   return planBoard(
     env,
     parsed,
@@ -369,7 +360,6 @@ function boardPlansReader(
   assets: ReturnType<typeof requireRealHost> | undefined,
   structured: boolean,
   mine: string | undefined,
-  pageOnly: boolean,
   admit: (visible: boolean) => void,
 ) {
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
@@ -377,7 +367,7 @@ function boardPlansReader(
     const plans = hasBoardPlans(names)
       ? (openPlans(input, assets, pdir, structured ? "board-json" : "board").plans ?? [])
       : [];
-    if (structured) admit(preflightBoardItems(plans, pageOnly, mine));
+    if (structured) admit(preflightBoardItems(plans, mine));
     return plans;
   };
 }
