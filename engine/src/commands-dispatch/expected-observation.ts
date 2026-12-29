@@ -23,7 +23,7 @@ const REF = pythonRegex(String.raw`^[a-zA-Z][a-zA-Z0-9_-]*\Z`);
 const RUNG = pythonRegex(
   String.raw`^([a-zA-Z0-9._-]+:[a-zA-Z0-9._/-]+@(none|low|medium|high|xhigh|max|ultra))(?:,default|,)?\Z`,
 );
-const flags = ["--ref", "--expected", "--provider", "--model", "--effort", "--now"];
+const flags = ["--ref", "--expected", "--provider", "--model", "--effort", "--now", "--assets"];
 
 export function plainExpected(
   args: Args,

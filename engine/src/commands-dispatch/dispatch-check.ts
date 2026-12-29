@@ -1,8 +1,5 @@
-import { blankPathOption } from "../commands/shared/blank-path.ts";
-import { helpText } from "../commands/shared/help.ts";
+import { parseDispatchArgs, withRefAdvisory } from "./dispatch-argv.ts";
 import {
-  checkContextChoices,
-  contextFlags,
   expectedObservation,
   expectedRefusal,
   plainExpected,
@@ -28,12 +25,11 @@ import {
   flagValue,
   guarded,
   handled,
-  readArgs,
+  type readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
 import {
   finalCheckout,
-  finalFlags,
   mismatchedImplementerRange,
   rangeRetry,
   unprovenForeignPull,
@@ -51,7 +47,6 @@ const observation = [
   "--service-tier",
   "--executed-model",
 ];
-const roles = ["implementer", "reviewer", "orchestrator"];
 
 function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
   const rawRepo = flagValue(args, "--repo-name");
@@ -93,11 +88,7 @@ function selectionRefusal(
   const selection = flagValue(args, "--selection");
   if (args.positionals.length > 0 || ref === undefined || selection === undefined)
     deferNow("argparse decides");
-  if (flagValue(args, "--expected") !== undefined) deferNow("exclusive flags");
   if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
-  const role = flagValue(args, "--role");
-  if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
-  checkContextChoices(args);
   earlyArgDefers(args, ref);
   exclusiveObservation(args);
   const input = {
@@ -169,31 +160,34 @@ function selectionRefusal(
   return runVerdict(first, checkout, loadAttempt, hooks);
 }
 
+function withDispatchOptions(
+  args: ReturnType<typeof readArgs>,
+  defaultEnv: DispatchEnv,
+): DispatchEnv {
+  const assetsPath = flagValue(args, "--assets");
+  if (
+    assetsPath !== undefined &&
+    (assetsPath.startsWith("~") ||
+      assetsPath.includes("\0") ||
+      assetsPath.split("/").includes(".."))
+  )
+    deferNow("dispatch assets path form");
+  if (args.flags.has("--catalog")) deferNow("dispatch uses a custom catalog");
+  if (args.flags.has("--idempotency-key")) deferNow("dispatch idempotency receipt");
+  if (args.flags.has("--pay-per-use-approved")) deferNow("metered dispatch approval");
+  return assetsPath === undefined ? defaultEnv : { ...defaultEnv, assetsPath };
+}
+
 export function runDispatchCheck(
   argv: readonly string[],
-  env: DispatchEnv,
+  defaultEnv: DispatchEnv,
   hooks?: DispatchHooks,
 ): DispatchResult {
-  if (blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"]))
-    return { status: "defer", reason: "blank path needs Python" };
-  const help = helpText("dispatch-check", argv);
-  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  return guarded(() => {
-    const valued = [
-      "--ref",
-      "--expected",
-      "--selection",
-      "--repo-name",
-      "--ledger",
-      "--now",
-      ...observation,
-      ...contextFlags,
-    ];
-    const args = readArgs(
-      argv,
-      [...valued, ...finalFlags],
-      ["--resumed", "--final-review", "--full"],
-    );
+  const parsed = parseDispatchArgs(argv, defaultEnv.env);
+  if ("result" in parsed) return parsed.result;
+  const { args } = parsed;
+  const result = guarded(() => {
+    const env = withDispatchOptions(args, defaultEnv);
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     if (
@@ -201,7 +195,6 @@ export function runDispatchCheck(
       args.flags.has("--expected") &&
       !args.flags.has("--worker-run")
     ) {
-      checkContextChoices(args);
       earlyArgDefers(args, flagValue(args, "--ref") ?? "");
       exclusiveObservation(args);
       return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
@@ -209,7 +202,8 @@ export function runDispatchCheck(
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
     const plain = [...args.flags.keys()].every(
-      (name) => name === "--ref" || name === "--expected" || name === "--full",
+      (name) =>
+        name === "--ref" || name === "--expected" || name === "--full" || name === "--assets",
     );
     const rung = plainExpected(args, ref, expected);
     if (!plain && rung === undefined) deferNow("an observation records a gate");
@@ -227,4 +221,5 @@ export function runDispatchCheck(
     if (refusal === undefined) deferNow("well-formed expected records a gate");
     return handled(1, [action(refusal)]);
   });
+  return parsed.advisory ? withRefAdvisory(result) : result;
 }

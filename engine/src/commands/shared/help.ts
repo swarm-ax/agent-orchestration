@@ -273,6 +273,7 @@ export function helpText(
   if (canonical !== undefined) return canonical;
   const [flag, ...rest] = lone(command, argv);
   if (rest.length > 0 || (flag !== "--help" && flag !== "-h")) return undefined;
+  if (!allowPython && command === "dispatch-check") return TEXTS[command];
   if (
     !Object.hasOwn(TEXTS, command) ||
     mayColourUsage(env) ||

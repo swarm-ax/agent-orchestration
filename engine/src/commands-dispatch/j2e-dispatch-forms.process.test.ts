@@ -15,8 +15,8 @@ import test from "node:test";
 
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
-import { checkContextChoices, contextMismatch } from "./expected-context.ts";
-import { guarded, readArgs } from "./result.ts";
+import { contextMismatch } from "./expected-context.ts";
+import { readArgs } from "./result.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -173,7 +173,6 @@ void test("expected-context: matching role/complexity/risk returns undefined", (
     ["--role", "--complexity", "--risk"],
     [],
   );
-  checkContextChoices(args);
   assert.equal(
     contextMismatch(args, { role: "reviewer", complexity: "standard", risk: "low" }),
     undefined,
@@ -190,16 +189,6 @@ void test("expected-context: differing complexity returns Python refusal text", 
     contextMismatch(args, { role: "reviewer", complexity: "standard", risk: "low" }),
     "match --complexity 'hard' to the receipt complexity 'standard' or omit --complexity",
   );
-});
-
-void test("expected-context: invalid choice defers with argparse choice", () => {
-  const args = readArgs(["--complexity", "bogus"], ["--complexity", "--risk"], []);
-  const res = guarded(() => {
-    checkContextChoices(args);
-    return { status: "handled", exitCode: 0, stdout: "", stderr: "" };
-  });
-  assert.equal(res.status, "defer");
-  assert.equal(res.reason, "argparse choice");
 });
 
 // --- Form 1: --complexity and --risk (with --role) on --selection ---
@@ -278,13 +267,14 @@ void test("J2e form 1: differing --role refuses identically with 0 writes", () =
   }
 });
 
-void test("J2e form 1: invalid --complexity choice defers cleanly with 0 writes", () => {
+void test("J2e form 1: invalid --complexity choice matches argparse with 0 writes", () => {
   const tsBox = makeSandbox({ homeFiles: { "ledger.jsonl": lines(receipt()) } });
   try {
     const before = tree(tsBox.base);
     const ts = tsBox.runTs(baseArgs(["--complexity", "invalid"]));
-    assert.equal(ts.status, "defer");
-    assert.equal(ts.reason, "argparse choice");
+    assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 2);
+    assert.ok(ts.stderr.includes("argument --complexity: invalid choice: 'invalid'"));
     assert.deepEqual(tree(tsBox.base), before);
   } finally {
     tsBox.cleanup();

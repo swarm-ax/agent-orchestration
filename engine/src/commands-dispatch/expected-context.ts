@@ -5,24 +5,7 @@ import { deferNow, flagValue, type readArgs } from "./result.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
-export const contextFlags = ["--complexity", "--risk"];
-const contextChoices = {
-  role: ["implementer", "reviewer", "orchestrator"],
-  complexity: ["trivial", "standard", "hard", "frontier"],
-  risk: ["low", "medium", "high"],
-} as const;
-
 const fields = ["role", "complexity", "risk"] as const;
-
-/** Defer to argparse when `--complexity` or `--risk` is outside its Python choice list. */
-export function checkContextChoices(args: Args): void {
-  for (const field of ["complexity", "risk"] as const) {
-    const value = flagValue(args, `--${field}`);
-    if (value !== undefined && !(contextChoices[field] as readonly string[]).includes(value)) {
-      deferNow("argparse choice");
-    }
-  }
-}
 
 function safeRepr(value: unknown): string {
   if (

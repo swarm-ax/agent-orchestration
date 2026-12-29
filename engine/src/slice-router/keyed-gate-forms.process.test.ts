@@ -222,7 +222,7 @@ void test("a value after the key does not join the option before the key", () =>
   assert.equal(receipts().length, 1);
 });
 
-/** Calls argparse refuses before Python looks at the key. Node may print the same refusal itself. */
+/** Calls both engines refuse before they look at the key. */
 const REFUSED: Record<string, readonly string[]> = {
   "an unknown --surface-rule": [...pick, "--surface-rule", "BOGUS"],
   "a --coordination out of range": [...pick, "--coordination", "9"],
@@ -236,7 +236,15 @@ for (const [label, args] of Object.entries(REFUSED))
       const python = call(true, form);
       assert.equal(python.status, 2, python.stdout);
       assert.match(python.stderr, pythonRegex("^usage: orch.py "));
-      assert.deepEqual(node, args[0] === "select" ? python : DEFERRED, form.join(" "));
+      if (args[0] === "dispatch-check")
+        assert.deepEqual(python, {
+          status: 2,
+          stdout: "",
+          stderr:
+            "usage: orch.py dispatch-check [options] [--repo-dir DIR]\n" +
+            "orch.py dispatch-check: error: one of the arguments --selection --expected is required\n",
+        });
+      assert.deepEqual(node, python, form.join(" "));
       return listed;
     };
     assert.equal(refuse([...args, "--idempotency-key="]), undefined, "no folder, lock or receipt");
