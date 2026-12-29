@@ -16,7 +16,7 @@ import {
   type SleepClock,
   type StateFiles,
 } from "../landing/forge/state-files.ts";
-import { deferNow } from "../shared/result.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 import {
   appendGate,
   gateDigest,
@@ -154,13 +154,14 @@ function withState(
     if (!isDict(entries) || state.size !== entries.size)
       ports.print("note: invalid gate index entries ignored");
     work(state);
-    if (state.size === 0) {
-      try {
-        files.unlink(index);
-      } catch (error) {
-        if (!(error instanceof PyFileNotFoundError)) throw error;
-      }
-    } else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
+    try {
+      if (state.size === 0) files.unlink(index);
+      else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
+    } catch (error) {
+      // The row may be on disk, so an errno `files` would defer on is Python's telemetry warning.
+      if (error instanceof Deferral) throw new PyOSError(error.message);
+      if (state.size > 0 || !(error instanceof PyFileNotFoundError)) throw error;
+    }
     return true;
   });
 }
