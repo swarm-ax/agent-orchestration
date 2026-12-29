@@ -224,6 +224,9 @@ export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): 
   const file = join(dirname(assets), "ledger.jsonl");
   if (!lstatSync(file).isFile()) throw new Error("unreadable ledger");
   const ledger: Ledger = { attempts: new Map(), links: new Map() };
+  // Do not pass `events`: `ledgerLines` filters before JSON parsing, so malformed or non-object
+  // lines without a matching event key (such as a truncated `{"event":` tail) would be skipped
+  // instead of failing closed. Full JSON validation stays intact until archive caching lands.
   for (const { text: line, pos, segment, number } of ledgerLines(file, { stable: true })) {
     if (line.trim() === "") continue;
     const at = `${segment}:${number}`;

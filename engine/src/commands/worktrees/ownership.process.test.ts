@@ -6,7 +6,21 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
-import { printedPath, repository } from "./ownership-source.ts";
+import { printedPath, repository, text } from "./ownership-source.ts";
+
+void test("cached text validator rejects blank, NUL, CR and LF strings across repeated calls", () => {
+  for (let i = 0; i < 3; i++) {
+    assert.equal(text("ok"), true);
+    assert.equal(text("with unicode \u00e9"), true);
+    assert.equal(text(""), false);
+    assert.equal(text("   \t"), false);
+    assert.equal(text("a\0b"), false);
+    assert.equal(text("a\rb"), false);
+    assert.equal(text("a\nb"), false);
+    assert.equal(text(123), false);
+    assert.equal(text(null), false);
+  }
+});
 
 void test("a missing Git path decodes as empty output", () => {
   assert.equal(printedPath(new Uint8Array(0)), "");
@@ -135,6 +149,18 @@ for (const [label, damage, source] of [
     "plans",
   ],
   ["partial ledger", (fx) => writeFileSync(fx.ledger, '{"event":'), "ledger"],
+  [
+    "malformed irrelevant ledger event",
+    (fx) => writeFileSync(fx.ledger, '{"event":"usage", broken\n'),
+    "ledger",
+  ],
+  ["non-object ledger row", (fx) => writeFileSync(fx.ledger, "[1,2,3]\n"), "ledger"],
+  ["missing ledger event", (fx) => writeFileSync(fx.ledger, '{"foo":1}\n'), "ledger"],
+  [
+    "invalid UTF-8 ledger",
+    (fx) => writeFileSync(fx.ledger, Buffer.from([0x7b, 0xff, 0x0a])),
+    "ledger",
+  ],
   ["partial sessions", (fx) => fx.exportSessions([], { complete: false }), "sessions"],
   [
     "stale sessions",

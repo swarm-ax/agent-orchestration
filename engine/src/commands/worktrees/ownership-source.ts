@@ -24,10 +24,9 @@ export function object(value: unknown): Row {
   return value as Row;
 }
 
+const controlLine = pythonRegex(String.raw`[\0\r\n]`, "u");
 export const text = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.trim() !== "" &&
-  !pythonRegex(String.raw`[\0\r\n]`, "u").test(value);
+  typeof value === "string" && value.trim() !== "" && !controlLine.test(value);
 export function bytes(path: string): Buffer {
   const segment = openSegment(path, () => {
     throw new Error("ownership file unreadable");
@@ -59,6 +58,7 @@ export function ownershipAssets(): { file: string; config: AssetsLoad } {
   );
   return { file, config };
 }
+const commitSha = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`, "iu");
 function prClaim(value: unknown, repo: string): PR {
   const { forge, repo: named, id, head_sha } = object(value);
   if (
@@ -67,7 +67,7 @@ function prClaim(value: unknown, repo: string): PR {
     named.toLowerCase() !== repo.toLowerCase() ||
     !(text(id) || (typeof id === "number" && Number.isSafeInteger(id) && id > 0)) ||
     !text(head_sha) ||
-    !pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`, "iu").test(head_sha)
+    !commitSha.test(head_sha)
   )
     throw new Error("invalid ownership PR");
   return { forge, repo, id, head_sha };
@@ -145,6 +145,10 @@ export function printedPath(stdout: Uint8Array): string {
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(stdout.subarray(0, end));
 }
 
+const remoteOrigin = pythonRegex(
+  String.raw`^(?:(?:https?|ssh|git)://(?:[^/@]+@)?([^/]+)/|[^@/]+@([^:/]+):)([^\s?#]+)\Z`,
+);
+const gitSuffix = pythonRegex(String.raw`(?:\.git)?/?\Z`);
 export function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
   const git = (...args: string[]) => runGit(spawnTextExec, args, options);
@@ -155,13 +159,11 @@ export function repository(dir: string): string {
   if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
   if (origin.code !== 0) throw new Error("origin unavailable");
   const remote = origin.stdout.trimEnd();
-  const match = pythonRegex(
-    String.raw`^(?:(?:https?|ssh|git)://(?:[^/@]+@)?([^/]+)/|[^@/]+@([^:/]+):)([^\s?#]+)\Z`,
-  ).exec(remote);
+  const match = remoteOrigin.exec(remote);
   if (match === null && remote.includes(":")) throw new Error("unsupported origin");
   if (match === null) return dirname(common);
   const [, host, scpHost, path] = match;
-  return `${host ?? scpHost}/${path?.replace(pythonRegex(String.raw`(?:\.git)?/?\Z`), "")}`.toLowerCase();
+  return `${host ?? scpHost}/${path?.replace(gitSuffix, "")}`.toLowerCase();
 }
 
 const networkUrl = pythonRegex(String.raw`^(?:https?|ssh|git)://[^/]+/.+\Z`);

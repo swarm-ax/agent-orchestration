@@ -112,15 +112,6 @@ function unconfirmed(answer: Answer, targets: string[]): SwarmreadyRow[] {
     }));
 }
 
-/** `--apply --path` leaves the advisory alone, so an unfiltered preview refreshes it. */
-function refresh(run: Run): void {
-  try {
-    call(run, "retire", []);
-  } catch {
-    // The advisory expires by itself; a failed refresh changes no verdict.
-  }
-}
-
 /**
  * Retires the listed checkouts: one call on Linux, one call each on macOS. A call that fails or
  * does not answer is the last one.
@@ -157,8 +148,6 @@ function automatic(run: Run): Answer {
   if (branch !== undefined) scoped.push("--branch", branch);
   if (detached === true) scoped.push("--detached");
   const answer = mutate(run, scoped);
-  // Unfiltered `--mode auto` refreshes the advisory itself; `--branch` does not.
-  if (branch !== undefined && answer.rows.some(isRetired)) refresh(run);
   const target = branch === undefined ? undefined : run.branches.get(branch);
   if (answer.unanswered !== true || target === undefined) return answer;
   return { ...answer, rows: [...answer.rows, ...unconfirmed(answer, [target])] };
@@ -173,9 +162,7 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
     if (path === undefined) return automatic(run);
   }
   if (path !== undefined) {
-    const answer = apply(run, [path]);
-    if (answer.rows.some(isRetired)) refresh(run);
-    return answer;
+    return apply(run, [path]);
   }
   const listed = preview(run, true);
   // A listing that needs recovery authorizes no retirement.
@@ -183,7 +170,6 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
   const paths = blocked(run) ? [] : candidates(run, listed.rows);
   if (paths.length === 0) return listed;
   const answer = apply(run, paths);
-  if (answer.rows.some(isRetired)) refresh(run);
   const done = new Set<string>();
   for (const row of answer.rows) if (row.path !== undefined) done.add(row.path);
   const kept = listed.rows.filter((row) => row.path === undefined || !done.has(row.path));

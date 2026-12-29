@@ -18,13 +18,12 @@ import {
 import { retireWorktrees } from "./swarmready-adapter.ts";
 import type { SwarmreadyRow } from "./swarmready-call.ts";
 
-void test("a manual bulk retire previews, applies the eligible paths once and refreshes", async (t) => {
+void test("a manual bulk retire previews and applies the eligible paths once without a post-delete refresh", async (t) => {
   const { report, calls, shapes } = await run(t, {}, [
     [eligible("/w/a"), eligible("/w/b"), row("/w/c")],
     [retired("/w/a"), retired("/w/b")],
-    [row("/w/c")],
   ]);
-  assert.deepEqual(shapes, ["retire", "retire --path /w/a --path /w/b --apply", "retire"]);
+  assert.deepEqual(shapes, ["retire", "retire --path /w/a --path /w/b --apply"]);
   assert.equal(report.retired, 2);
   assert.deepEqual(
     report.rows.map((r) => r.reason),
@@ -65,15 +64,15 @@ void test("an assets retire: off never retires, whatever AGENTS.md says", async 
   assert.deepEqual(scoped.shapes, ["inventory --path /w/a"]);
 });
 
-void test("automatic retirement needs retire: auto and does not duplicate the refresh", async (t) => {
+void test("automatic retirement needs retire: auto and skips redundant post-delete refresh", async (t) => {
   const assets = "preferences:\n  worktrees:\n    retire: auto\n";
   const all = await run(t, { mode: "auto" }, [[retired("/w/a")]], assets);
   assert.deepEqual(all.shapes, ["retire --mode auto"]);
   assert.equal(all.calls[0]?.user.autoRetireEnabled, true);
   const one = await run(t, { mode: "auto", branch: "topic" }, [[retired("/w/a")]], assets);
-  assert.deepEqual(one.shapes, ["retire --mode auto --branch topic", "retire"]);
+  assert.deepEqual(one.shapes, ["retire --mode auto --branch topic"]);
   const path = await run(t, { mode: "auto", path: "/w/a" }, [[retired("/w/a")]], assets);
-  assert.deepEqual(path.shapes, ["retire --path /w/a --apply --mode auto", "retire"]);
+  assert.deepEqual(path.shapes, ["retire --path /w/a --apply --mode auto"]);
   const advise = await run(t, { mode: "auto" }, [[eligible("/w/a")]]);
   assert.deepEqual(advise.shapes, ["retire"]);
   assert.match(
@@ -120,8 +119,6 @@ void test("macOS retires one checkout per call with same-UID visibility", async 
     "inventory",
     `retire --path /w/a --apply ${visible}`,
     `retire --path /w/b --apply ${visible}`,
-    // macOS refuses a bulk preview; the call is read-only.
-    "retire",
   ]);
   assert.equal(calls[1]?.user.darwinProcessVisibility, "same-uid-visible");
   assert.equal(report.retired, 1);
@@ -284,7 +281,7 @@ void test("a Linux manual retire by branch discovers candidates in the retire pr
     [topic(eligible("/w/a")), eligible("/w/b")],
     [topic(retired("/w/a"))],
   ]);
-  assert.deepEqual(shapes, ["retire", "retire --path /w/a --apply", "retire"]);
+  assert.deepEqual(shapes, ["retire", "retire --path /w/a --apply"]);
   assert.equal(report.retired, 1);
 });
 
@@ -328,7 +325,6 @@ void test("a later macOS failure keeps the confirmed retirements and stops", asy
     "inventory",
     `retire --path /w/a --apply ${visible}`,
     `retire --path /w/b --apply ${visible}`,
-    "retire",
   ]);
   assert.equal(report.retired, 1);
   assert.deepEqual(
@@ -395,7 +391,6 @@ void test("a structured failure stops the macOS sequence at that checkout", asyn
     "inventory",
     `retire --path /w/a --apply ${visible}`,
     `retire --path /w/b --apply ${visible}`,
-    "retire",
   ]);
   assert.equal(report.retired, 1);
   assert.equal(report.line, "action: Action required. Next: git worktree list");
@@ -479,12 +474,13 @@ void test("a wall-clock rollback cannot stretch the shared budget", async (t) =>
   let wall = 1_000_000;
   t.mock.method(Date, "now", () => (wall -= 1000));
   const limits: number[] = [];
-  const body = Buffer.from(JSON.stringify({ data: [retired("/w/a")], error: null }));
-  const exec: Exec = ({ timeoutMs }) => {
+  const exec: Exec = ({ timeoutMs, args }) => {
     limits.push(timeoutMs ?? Number.NaN);
+    const data = args.includes("--apply") ? [retired("/w/a")] : [eligible("/w/a")];
+    const body = Buffer.from(JSON.stringify({ data, error: null }));
     return { kind: "exit", status: 0, stdout: body, stderr: Buffer.alloc(0) };
   };
-  await run(t, { path: "/w/a", budgetMs: 30_000, exec });
+  await run(t, { budgetMs: 30_000, exec });
   assert.equal(limits.length, 2);
   for (const limit of limits) {
     assert.ok(Number.isInteger(limit) && limit <= 30_000, String(limit));
