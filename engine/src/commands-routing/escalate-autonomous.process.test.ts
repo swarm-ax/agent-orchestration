@@ -150,3 +150,35 @@ for (const [target, problem, fix] of [
     assert.deepEqual(tree(box), before);
   });
 }
+
+void test("approved target with an equal score is refused without a write", (t) => {
+  const { box, run } = fixture(t);
+  const assets = join(box, "home/.config/agent-orchestration/assets.yaml");
+  writeFileSync(
+    assets,
+    readFileSync(assets, "utf8").replace(
+      "followups:",
+      "  - id: antigravity\n    status: ok\nfollowups:",
+    ),
+  );
+  const before = tree(box);
+  assert.deepEqual(
+    run([
+      "--current",
+      "antigravity:gemini-4-argon@high",
+      "--available",
+      "antigravity:gemini-4-argon,antigravity:gemini-4-hydrogen",
+      "--approved",
+      "--to",
+      "antigravity:gemini-4-hydrogen@high",
+    ]),
+    {
+      status: "handled",
+      exitCode: 1,
+      stdout:
+        "error: --to scores 51, not above the current 51\naction: fix --to (a rung scoring above --current) and rerun escalate\n",
+      stderr: "",
+    },
+  );
+  assert.deepEqual(tree(box), before);
+});
