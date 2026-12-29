@@ -1,0 +1,229 @@
+/**
+ * Finds the `swarmready` binary for worktree retirement, and downloads the pinned one when allowed.
+ * Only a caller of `locateSwarmready` reads the disk or the network. A failure is a result, never a
+ * throw: the caller must then keep every worktree and must not remove one by other means.
+ */
+import * as fs from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
+
+import pinned from "../../../contracts/swarmready-tools.json" with { type: "json" };
+import { messageOf, replaceFile, sha256 } from "../../installer/files.ts";
+import {
+  detectTarget,
+  hostInfo,
+  InstallError,
+  isVersion,
+  type Host,
+} from "../../installer/manifest.ts";
+import { TRUST, type Trust } from "../../installer/sigstore-anchors.ts";
+import { at, list, verifyBundle } from "../../installer/sigstore.ts";
+
+type Asset = { name: string; bytes: number; sha256: string };
+export type SwarmreadyPin = {
+  version: string;
+  tag: string;
+  minVersion: string;
+  repository: string;
+  signerWorkflow: string;
+  assets: Record<string, Asset>;
+};
+export type LocateOptions = {
+  /** `manual` answers with an `action:` line, `auto` with a `note:` that does not block. */
+  mode: "manual" | "auto";
+  env?: NodeJS.ProcessEnv;
+  /** Only a test passes `host`, `fetch`, `pin` or `trust`. */
+  host?: Host;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  pin?: SwarmreadyPin;
+  trust?: Trust;
+};
+export type Located =
+  | { ok: true; path: string; source: "env" | "path" | "cache" | "download" }
+  | { ok: false; reason: InstallError["reason"]; message: string };
+
+const PACKAGE = "@swarm-ax/swarmready-tools";
+const SLSA = "https://slsa.dev/provenance/v1";
+
+type Job = { env: NodeJS.ProcessEnv; pin: SwarmreadyPin; asset: Asset; options: LocateOptions };
+
+function isExecutable(path: string): boolean {
+  try {
+    fs.accessSync(path, fs.constants.X_OK);
+    return fs.statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function matchesPin(path: string, asset: Asset): boolean {
+  return fs.statSync(path).size === asset.bytes && sha256(fs.readFileSync(path)) === asset.sha256;
+}
+
+/**
+ * The binary has no version command. A version is known for the pinned bytes and for an npm
+ * install, whose `dist/cli.js` sits one directory below its `package.json`.
+ */
+function versionOf(path: string, { pin, asset }: Job): string | undefined {
+  if (matchesPin(path, asset)) return pin.version;
+  try {
+    const root = dirname(dirname(fs.realpathSync(path)));
+    const found: unknown = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8"));
+    const version = at(found, "version");
+    return at(found, "name") === PACKAGE && isVersion(version) ? version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `version` is `minimum` or newer. A prerelease is older than its release. */
+function atLeast(version: string, minimum: string): boolean {
+  const parts = (text: string) => {
+    const [release = "", pre] = text.split("-");
+    return [...release.split(".").map(Number), pre === undefined ? 1 : 0];
+  };
+  const [have, want] = [parts(version), parts(minimum)];
+  const differs = have.findIndex((part, index) => part !== want[index]);
+  return differs === -1 || (have[differs] ?? 0) > (want[differs] ?? 0);
+}
+
+/** The explicit path. An unknown version passes: the user chose the file. */
+function explicit(path: string, job: Job): Located {
+  if (!isAbsolute(path) || !isExecutable(path))
+    throw new InstallError("error", "AO_SWARMREADY_BIN is not an absolute path to an executable");
+  const version = versionOf(path, job);
+  if (version !== undefined && !atLeast(version, job.pin.minVersion))
+    throw new InstallError("skew", `AO_SWARMREADY_BIN is swarmready ${version}`);
+  return { ok: true, path, source: "env" };
+}
+
+/** The first `swarmready` on `PATH` with a known, recent enough version. */
+function onPath(job: Job): string | undefined {
+  for (const dir of (job.env.PATH ?? "").split(delimiter).filter((entry) => isAbsolute(entry))) {
+    const path = join(dir, "swarmready");
+    if (!isExecutable(path)) continue;
+    const version = versionOf(path, job);
+    if (version !== undefined && atLeast(version, job.pin.minVersion)) return path;
+  }
+  return undefined;
+}
+
+function cacheDir({ env, pin }: Job, target: string): string {
+  const xdg = env.XDG_CACHE_HOME ?? "";
+  const home = env.HOME ?? homedir();
+  const base = isAbsolute(xdg) ? xdg : join(home, ".cache");
+  if (!isAbsolute(base)) throw new InstallError("error", "HOME is not an absolute path");
+  return join(base, "agent-orchestration", "swarmready", pin.version, target);
+}
+
+function isCached(path: string, asset: Asset): boolean {
+  const found = fs.lstatSync(path, { throwIfNoEntry: false });
+  return (
+    found?.isFile() === true &&
+    found.uid === process.getuid?.() &&
+    (found.mode & 0o777) === 0o755 &&
+    matchesPin(path, asset)
+  );
+}
+
+async function reply(url: string, { options }: Job): Promise<Response> {
+  const get = options.fetch ?? fetch;
+  try {
+    const response = await get(url, { signal: AbortSignal.timeout(300_000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response;
+  } catch (error) {
+    throw new InstallError("offline", `Cannot read ${url}: ${messageOf(error)}`);
+  }
+}
+
+async function download(job: Job): Promise<Uint8Array> {
+  const { pin, asset } = job;
+  const url = `https://github.com/${pin.repository}/releases/download/${pin.tag}/${asset.name}`;
+  const response = await reply(url, job);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of response.body ?? []) {
+      size += chunk.length;
+      if (size > asset.bytes) break;
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    throw new InstallError("offline", `Cannot download ${url}: ${messageOf(error)}`);
+  }
+  const bytes = Buffer.concat(chunks);
+  if (size === asset.bytes && sha256(bytes) === asset.sha256) return bytes;
+  throw new InstallError("sha_mismatch", `${url} does not match its pinned size and SHA-256`);
+}
+
+/** The release workflow of the pinned tag must have signed SLSA provenance for these bytes. */
+async function checkProvenance(job: Job): Promise<void> {
+  const { pin, asset, options } = job;
+  const url = `https://api.github.com/repos/${pin.repository}/attestations/sha256:${asset.sha256}`;
+  const response = await reply(url, job);
+  const found: unknown = await response.json();
+  const signer = `https://github.com/${pin.signerWorkflow}@refs/tags/${pin.tag}`;
+  const trust = { ...(options.trust ?? TRUST), signer };
+  const signed = list(at(found, "attestations")).some((entry) => {
+    try {
+      const statement: unknown = JSON.parse(verifyBundle(at(entry, "bundle"), trust).toString());
+      return (
+        at(statement, "predicateType") === SLSA &&
+        list(at(statement, "subject")).some((s) => at(s, "digest", "sha256") === asset.sha256)
+      );
+    } catch {
+      // GitHub also returns its own release attestation, which this trust rejects.
+      return false;
+    }
+  });
+  if (!signed) throw new InstallError("provenance", `No trusted attestation for ${asset.name}`);
+}
+
+async function cached(job: Job, target: string): Promise<Located> {
+  const dir = cacheDir(job, target);
+  const path = join(dir, "swarmready");
+  if (isCached(path, job.asset)) return { ok: true, path, source: "cache" };
+  if (job.env.AO_OFFLINE === "1")
+    throw new InstallError("offline", "AO_OFFLINE=1 forbids downloads");
+  if (job.env.AO_SWARMREADY_AUTO_INSTALL === "0")
+    throw new InstallError("blocked", "AO_SWARMREADY_AUTO_INSTALL=0 forbids downloads");
+  const bytes = await download(job);
+  await checkProvenance(job);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const owner = fs.lstatSync(dir);
+  if (!owner.isDirectory() || owner.uid !== process.getuid?.())
+    throw new InstallError("error", `${dir} is not a directory this user owns`);
+  replaceFile(dir, "swarmready", bytes, 0o755);
+  return { ok: true, path, source: "download" };
+}
+
+function failure(error: unknown, pin: SwarmreadyPin, mode: LocateOptions["mode"]): Located {
+  const reason = error instanceof InstallError ? error.reason : "error";
+  const cause = messageOf(error).replaceAll("\n", " ");
+  const message =
+    mode === "auto"
+      ? `note: swarmready is unavailable (${cause}); every worktree is kept`
+      : `action: set AO_SWARMREADY_BIN to a swarmready >= ${pin.minVersion} executable from https://github.com/${pin.repository}/releases/tag/${pin.tag}, then rerun (${cause}); every worktree is kept`;
+  return { ok: false, reason, message };
+}
+
+/** `AO_SWARMREADY_BIN`, then `PATH`, then the cache, then a download of the pinned release. */
+export async function locateSwarmready(options: LocateOptions): Promise<Located> {
+  const pin: SwarmreadyPin = options.pin ?? pinned;
+  try {
+    const env = options.env ?? process.env;
+    const target = detectTarget(options.host ?? hostInfo());
+    const asset = pin.assets[target];
+    if (asset === undefined)
+      throw new InstallError("unsupported", `No swarmready binary is pinned for ${target}`);
+    const job = { env, pin, asset, options };
+    const chosen = env.AO_SWARMREADY_BIN ?? "";
+    if (chosen !== "") return explicit(chosen, job);
+    const found = onPath(job);
+    if (found !== undefined) return { ok: true, path: found, source: "path" };
+    return await cached(job, target);
+  } catch (error) {
+    return failure(error, pin, options.mode);
+  }
+}
