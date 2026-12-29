@@ -5,7 +5,6 @@ import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { gateLabel, gateRepoLabel, instant, validEntry } from "../commands/ledger/gate-rows.ts";
 import { itemRepo } from "../commands/ledger/log-repo.ts";
-import { deferralReason } from "../commands/review/node-round-helpers.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { readRegularFile, lstatSync } from "../regular-file.ts";
 import {
@@ -15,10 +14,17 @@ import {
   recordGate,
   type Gate,
 } from "./defer-gate-ports.ts";
+import { checkGateWrite } from "./defer-write-checks.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export { precheckStrictGateIndex } from "../commands/ledger/gate-state.ts";
-export { gatePorts, parseGateStamp, recordGate, GATE_RECORD_WARNING } from "./defer-gate-ports.ts";
+export {
+  gatePorts,
+  isSharedDefer,
+  parseGateStamp,
+  recordGate,
+  GATE_RECORD_WARNING,
+} from "./defer-gate-ports.ts";
 
 export function gateRepo(assets: YamlMap | null, env: RoutingEnv): string {
   const aliases = repoAliases(assets ?? new Map());
@@ -36,12 +42,18 @@ type Target = {
   repo: string;
 };
 
-export function precheckGate(t: Target, stamp: string): { stamp: string; micros: number } {
+export function precheckGate(
+  t: Target,
+  stamp: string,
+  checkWrites = true,
+): { stamp: string; micros: number } {
   const now = parseGateStamp(stamp);
   checkDeferWriter(t.ledger, t.assets, t.env);
   gateLabel(t.ref);
   gateRepoLabel(t.repo);
-  const index = `${nodeStateFiles(t.env.cwd).realpath(t.ledger)}.gates.json`;
+  const real = nodeStateFiles(t.env.cwd).realpath(t.ledger);
+  const index = `${real}.gates.json`;
+  if (checkWrites) checkGateWrite(real, index);
   const info = lstatSync(index, { throwIfNoEntry: false });
   if (info === undefined) return now;
   if (!info.isFile()) deferNow("gate index is not a plain file");
@@ -86,7 +98,3 @@ export function recordDeferVerdict(
   recordGate(ports, pass, null);
   recordGate(ports, hold, { reason: queued ? "pool-cap" : "usable-selection" });
 }
-
-export const isSharedDefer = (e: unknown): string | undefined =>
-  deferralReason(e) ??
-  (e instanceof Error && e.constructor.name === "Deferral" ? e.message : undefined);

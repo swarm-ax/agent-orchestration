@@ -369,11 +369,7 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
   ...(
     [
       ["2027-01-05T24:00:00Z", [0, 1]],
-      ["2027-01-05T12:30:00+00:60", [0]],
       ["\uFEFF2027-01-05", [1]],
-      ["20270105", [0]],
-      ["2027-01-05T1230Z", [0]],
-      ["2027-01-05T12:30:00,5Z", [0]],
     ] as const
   ).map(([after, pythonExits]) => ({
     name: `user-hold defers --after ${JSON.stringify(after)}`,
@@ -394,6 +390,10 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     "2027-01-05T12",
     "2027-01-05T12:30Z",
     "2027-01-05T12:30:00",
+    "20270105",
+    "2027-01-05T1230Z",
+    "2027-01-05T12:30:00,5Z",
+    "2027-01-05T12:30:00+00:60",
   ].map((after) => ({
     name: `user-hold handles --after ${after}`,
     args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", after],
@@ -401,13 +401,13 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     exit: 0,
   })),
   {
-    name: "user-hold defers aliased provider in --needs",
+    name: "user-hold records scoped alias in --needs",
     args: ["--ref", "PR-65", "--user-hold", "--needs", "provider:opus/T3"],
     assets:
       "version: 1\nproviders:\n  - id: claude\n    status: ok\n    aliases:\n      claude-local: [opus]\n",
-    defers: true,
+    compareFiles: true,
+    exit: 0,
   },
-  // Must-defer forms (Slice B, Slice C, pool caps, unmodelled)
   {
     name: "--plan defers",
     args: ["--ref", "PR-62", "--plan", "p.md", ...WORKER, "--available", KNOWN],

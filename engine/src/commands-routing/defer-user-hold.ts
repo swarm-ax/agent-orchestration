@@ -6,7 +6,7 @@ import { deferStamp, stampNow } from "./defer-gate-digest.ts";
 import { loadDeferHost } from "./defer-gate-host.ts";
 import { gateRepo, isSharedDefer, precheckGate } from "./defer-gate-io.ts";
 import { GATE_RECORD_WARNING, deferGatePorts, recordGate, type Gate } from "./defer-gate-ports.ts";
-import { isAssetsTargetError, recordResumeFollowup } from "./defer-hold-io.ts";
+import { isAssetsTargetError, prepareResumeFollowup } from "./defer-hold-io.ts";
 import { afterProblem, validateNeeds, yamlStr } from "./defer-needs.ts";
 import { selectionActionLines, type SelectedPlan } from "./defer-plan.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
@@ -57,9 +57,8 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
       badAfter,
       "rerun defer --user-hold with an ISO --after timestamp (e.g. 2026-11-23T08:02:00+00:00)",
     );
-  if (!call.present) deferNow("missing assets file");
   const stamp = deferStamp(call.nowFlag, env);
-  const host = loadDeferHost(true, env, call.ref, stampNow(stamp));
+  const host = loadDeferHost(call.present, env, call.ref, stampNow(stamp));
   const { folder, assetsMap, assetsText, catalog } = host;
   if (hasInstanceCaps(assetsMap)) deferNow("instance caps need Python");
   const hasAfter = call.after !== undefined && call.after !== "";
@@ -80,19 +79,23 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
     { ledger, assets: { map: assetsMap ?? new Map(), text: assetsText }, env, ref: call.ref, repo },
     stamp,
   );
-  const written = recordResumeFollowup(
-    env,
-    assetsMap,
-    assetsText,
-    call.ref,
-    checked.canon,
-    call.after,
-    call.onRecovery,
+  const edit = prepareResumeFollowup(env, assetsMap, assetsText, {
+    ref: call.ref,
+    needs: checked.canon,
+    after: call.after,
+    onRecovery: call.onRecovery,
     stamp,
-    call.argv,
-  );
+    argv: call.argv,
+  });
+  if (!host.journal.verify()) deferNow("the host changed meanwhile");
+  edit.commit();
   const gateNotes: string[] = [];
-  const ports = deferGatePorts(ledger, written.assets, env, gateNotes);
+  const ports = deferGatePorts(
+    ledger,
+    { map: assetsMap ?? new Map(), text: assetsText },
+    env,
+    gateNotes,
+  );
   const base = (name: string): Gate => ({
     gate: name,
     label: call.ref,
@@ -104,19 +107,18 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
   });
   try {
     recordGate(ports, { ...base("defer"), manual: "override" }, null);
-    recordGate(ports, base("defer-work"), { reason: "owner-hold", followups: written.followups });
+    recordGate(ports, base("defer-work"), { reason: "owner-hold", followups: edit.followups });
   } catch (error) {
     if (error instanceof models.Defer || isSharedDefer(error) !== undefined)
       gateNotes.push(GATE_RECORD_WARNING);
     else throw error;
   }
-  const fuMsg =
-    written.status === "in_place"
-      ? "follow-up in place: schedule its wakeup"
-      : "follow-up recorded: schedule its wakeup";
+  const fuMsg = edit.inPlace
+    ? "follow-up in place: schedule its wakeup"
+    : "follow-up recorded: schedule its wakeup";
   return handled(0, [
     ...checked.notes,
-    written.line,
+    edit.line,
     ...gateNotes,
     ...selectionActionLines(call.selected, `hold ${call.ref} as the user asked; ${fuMsg}`, true),
   ]);
