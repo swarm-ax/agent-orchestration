@@ -374,8 +374,13 @@ export function buildHost(box: string, now: string, path: string): { base: strin
   const boardMtime = 1_796_083_200;
   utimesSync(boardPlan, boardMtime, boardMtime);
   const state = join(home, ".config/agent-orchestration");
+  // A page dates each plan by its mtime, so every copy gets one. It is ahead of `now`: the age of
+  // a plan stays 0, as of a fresh copy, whenever each engine runs.
+  const plans = join(state, "plans");
   // Made here: the compiler comparison rejects a committed link among the engine sources.
   symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
+  const ahead = Date.parse(now) / 1000 + 86_400;
+  for (const name of readdirSync(plans)) utimesSync(join(plans, name), ahead, ahead);
   const ledger = join(state, "ledger.jsonl");
   const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
   writeFileSync(ledger, rows);

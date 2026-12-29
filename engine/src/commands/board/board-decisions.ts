@@ -10,6 +10,8 @@ import { deferNow } from "../selection/types.ts";
 import { BATCH, NONFINITE, seconds, type Plan, type Row } from "./board-plans.ts";
 import { dump, isMap, type Json } from "./listing.ts";
 
+export { withProposal, type Proposal } from "./board-proposal.ts";
+
 const SURROGATE = pythonRegex(String.raw`\p{Cs}`, "u");
 
 export type Peer = { plan: Plan; row: Row };

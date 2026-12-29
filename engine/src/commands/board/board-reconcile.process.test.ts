@@ -545,3 +545,21 @@ void test("a dated ledger row that names an issue by ref defers", () => {
       name,
     );
 });
+
+void test("friction naming nothing does not turn a reconciliation into a ranking", () => {
+  const ledger = '{"ts":"2026-03-19T00:00:00+00:00","event":"friction","kind":"x"}\n';
+  for (const [name, plans] of [
+    ["with plans", ALPHA],
+    ["without plans", undefined],
+  ] as const)
+    assertParity(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        ledger,
+        ...(plans === undefined ? {} : { plans }),
+        gh: forge(openStates("2026-03-01T00:00:00Z")),
+      },
+      name,
+    );
+});

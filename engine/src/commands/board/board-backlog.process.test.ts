@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { openPlans } from "../../host/plans.ts";
+import { boardBacklog } from "./board-backlog.ts";
+import { check, PLANS, type Spec } from "./host-harness.process.test.ts";
+import { plan, row } from "./owner-harness.process.test.ts";
+
+// The ranking lines and filing proposal of `board` over ledger friction, against Python's.
+const friction = (signature: string, ref: string, extra: object = {}) =>
+  JSON.stringify({
+    event: "friction",
+    ts: "2026-03-04T01:00:00+00:00",
+    repo: "widgets",
+    signature,
+    ref,
+    ...extra,
+  }) + "\n";
+const unlinked = ["r1", "r2", "r3"].map((ref) => friction("gate:slow:check", ref)).join("");
+const home = { "ledger.jsonl": unlinked };
+const PROPOSAL = "file an issue for gate:slow:check";
+
+const answers: Spec[] = [
+  {
+    name: "configured state prefixes",
+    assets: "preferences: {board: {state_prefixes: {done: [shipped]}}}\n",
+    plans: PLANS,
+    home,
+    python: PROPOSAL,
+  },
+  { name: "a proposal after the other actions", plans: PLANS, home, python: PROPOSAL },
+  { name: "a proposal, full", plans: PLANS, home, args: ["--full"], python: PROPOSAL },
+  { name: "a proposal as JSON", plans: PLANS, home, args: ["--json"], python: PROPOSAL },
+  { name: "a proposal without a plans folder", home, python: PROPOSAL },
+  { name: "a proposal as JSON without a plans folder", home, args: ["--json"], python: PROPOSAL },
+  { name: "a proposal over an empty plans folder", plans: { "a.log.md": "x\n" }, home },
+  {
+    name: "a proposal that does not fit the action line",
+    plans: PLANS,
+    home: {
+      "ledger.jsonl": ["r1", "r2", "r3"]
+        .map((ref) => friction(`gate:${"slow".repeat(28)}:check`, ref))
+        .join(""),
+    },
+    python: "file an issue for ",
+  },
+];
+
+// Python reads `st_mtime` as a float and rounds it to the microsecond before it truncates.
+const stamps: Spec[] = [
+  "2026-03-04 00:00:00.999999800 UTC",
+  "2026-03-04 00:00:00.999999400 UTC",
+  "2026-03-03 23:59:59.999999900 UTC",
+].flatMap((touched) =>
+  [["--json"], ["--full"]].map((args) => ({
+    name: `a plan written ${touched}, ${args.join()}`,
+    plans: PLANS,
+    home,
+    args,
+    touched,
+  })),
+);
+
+// Before the epoch the whole second is below the instant and the nanoseconds are added to it.
+const early: Spec[] = [
+  "1969-12-31 23:59:59.999999500 UTC",
+  "1969-12-31 23:59:58.000000500 UTC",
+  "1969-12-31 23:59:58.999998500 UTC",
+].flatMap((touched) =>
+  [["--json"], ["--full"]].map((args) => ({
+    name: `a plan written ${touched}, ${args.join()}`,
+    plans: PLANS,
+    args,
+    touched,
+    now: "1970-01-01T01:00:00+00:00",
+  })),
+);
+
+const defers: Spec[] = [
+  {
+    name: "a repository Priority override",
+    plans: PLANS,
+    home: {
+      ...home,
+      "../work/.agents/orchestration.md": "# Policy\n\n- Priority: {enabled: true}\n",
+    },
+    defers: "repository policy overrides Priority options",
+  },
+];
+
+void test("board ranks ledger friction as Python does", async (t) => {
+  for (const spec of answers) await t.test(spec.name, () => check(spec));
+});
+
+void test("board dates a plan as Python does", async (t) => {
+  for (const spec of [...stamps, ...early]) await t.test(spec.name, () => check(spec));
+});
+
+void test("board defers a ranking it does not model", async (t) => {
+  for (const spec of defers) await t.test(spec.name, () => check(spec));
+});
+
+// The ranking reads the plans and the ledger again after the board has: a change between defers.
+const ranked = (ref: string): string => plan([row("a1", "running", ref)]);
+const opened = JSON.stringify({ event: "model-open", ts: "2026-03-04T01:00:00+00:00" }) + "\n";
+const raced = [
+  {
+    name: "a plan edit",
+    file: "plans/a.md",
+    text: ranked("acme/widgets#13"),
+    reason: "a plan changed while the board was read",
+  },
+  {
+    name: "a model event",
+    file: "ledger.jsonl",
+    text: unlinked + opened,
+    reason: "model events need Python",
+  },
+];
+
+void test("board defers a change between its two reads", async (t) => {
+  for (const { name, file, text, reason } of raced)
+    await t.test(name, () => {
+      const box = mkdtempSync(join(tmpdir(), "board-raced-"));
+      try {
+        const pdir = join(box, "plans");
+        mkdirSync(pdir);
+        writeFileSync(join(pdir, "a.md"), ranked("acme/widgets#12"));
+        writeFileSync(join(box, "ledger.jsonl"), unlinked);
+        const assetsPath = join(box, "assets.yaml");
+        const vars = { PATH: process.env.PATH ?? "", HOME: box, LANG: "C.UTF-8" };
+        const env = { cwd: box, assetsPath, home: box, env: vars };
+        const rank = boardBacklog(env, undefined, {
+          pdir,
+          evidence: true,
+          assetsSeen: "",
+          full: false,
+        });
+        const plans = openPlans(env, undefined, pdir, "board").plans ?? [];
+        writeFileSync(join(box, file), text);
+        assert.throws(() => rank(plans, "2026-03-04T05:06:07+00:00"), { message: reason });
+      } finally {
+        rmSync(box, { recursive: true, force: true });
+      }
+    });
+});
+
+void test("board leaves a plan it cannot stat to the plan reader", () => {
+  const pdir = mkdtempSync(join(tmpdir(), "board-loop-"));
+  try {
+    symlinkSync("loop.md", join(pdir, "loop.md"));
+    const env = { cwd: pdir, assetsPath: join(pdir, "assets.yaml"), home: pdir, env: {} };
+    assert.doesNotThrow(() =>
+      boardBacklog(env, undefined, { pdir, evidence: true, assetsSeen: "", full: false }),
+    );
+  } finally {
+    rmSync(pdir, { recursive: true, force: true });
+  }
+});

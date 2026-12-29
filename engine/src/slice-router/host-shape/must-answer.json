@@ -933,7 +933,7 @@
   },
   {
     "args": ["board"],
-    "expect": "deferred: backlog ranking needs Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -943,12 +943,12 @@
   },
   {
     "args": ["board", "--json"],
-    "expect": "deferred: backlog ranking needs Python",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["board", "--json", "--exceptions"],
-    "expect": "deferred: backlog ranking needs Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -988,7 +988,7 @@
   },
   {
     "args": ["board", "--publish", "board.md"],
-    "expect": "deferred: backlog ranking needs Python",
+    "expect": "deferred: board publish writes a file",
     "stage": 3
   },
   {
