@@ -14,13 +14,16 @@ sys.path.insert(0, sys.argv[1])
 import orch, orch_cli
 table = {}
 for name, p in orch_cli.build_parser(orch)._command_parsers.items():
-    flags, req, low, high = [], [], 0, 0
+    flags, req, low, high, slots = [], [], 0, 0, []
     for a in p._actions:
         if isinstance(a, argparse._HelpAction):
             continue
         if not a.option_strings:
+            # An index names one positional only while every earlier one takes exactly one token.
+            assert not a.choices or (a.nargs is None and None not in slots), (name, a.dest)
+            slots.append("|".join(a.choices or ()) if a.nargs is None else None)
             low += a.nargs in (None, "+")
-            high += 99 if a.nargs in ("+", "*") else 1
+            high = None if high is None or a.nargs in ("+", "*") else high + 1
             continue
         kind = ("!" if a.nargs == 0 else "+" if a.nargs == "+" else "*" if a.nargs == "*"
                 else "?" if a.nargs == "?" else "#" if a.type is int else "")
@@ -35,7 +38,8 @@ for name, p in orch_cli.build_parser(orch)._command_parsers.items():
              for i, x in enumerate(s for a in g._group_actions for s in a.option_strings)
              for y in [s for a in g._group_actions for s in a.option_strings][i + 1:]]
     table[name] = {"flags": " ".join(sorted(flags)), "req": " ".join(sorted(req)), "mutex": " ".join(mutex),
-                   "min": low, "max": high, "alias": bool(p._has_checkout_alias)}
+                   "min": low, "max": high, "alias": bool(p._has_checkout_alias),
+                   "choices": " ".join(slot or "" for slot in slots) if any(slots) else ""}
 print(json.dumps(table))
 `;
 
@@ -67,6 +71,19 @@ const CASES: [string, "usage" | "unported"][] = [
   ["retro-check --repo r --paths a b", "unported"],
   ["land-check --ref 1 --risk low --retry-removed", "unported"],
   ["snapshot a b c", "unported"],
+  [`snapshot --from t3${" ./page.json".repeat(100)}`, "unported"],
+  [`tick${" ./page.json".repeat(100)}`, "unported"],
+  ["plan bogus foo", "usage"],
+  ["plan bogus", "usage"],
+  ["plan bogus --help", "usage"],
+  ["schedule-codex nope x", "usage"],
+  ["operator-turn nope", "usage"],
+  ["status nope", "usage"],
+  ["status p nope", "usage"],
+  ["status p --full nope", "usage"],
+  ["status p ok", "unported"],
+  ["plan close foo", "unported"],
+  ["plan --help bogus", "unported"],
 ];
 
 await test("argvDefer says usage exactly where argparse rejects the line", () => {
@@ -123,5 +140,31 @@ await test("with Python disallowed a deferral exits 2 for usage errors and 1 oth
   assert.deepEqual(await run(["board", "--mine", "me"]), [
     1,
     "error: flag needs argparse\naction: this orch board call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+  ]);
+});
+
+await test("with Python disallowed, open positionals pass and bad positional choices exit 2", async () => {
+  const dispatch: Dispatch = () => ({ status: "defer", reason: "needs Python" });
+  const run = async (argv: string[]) => {
+    let err = "";
+    const code = await runPorted(argv, {
+      native: true,
+      node: false,
+      allowPython: false,
+      defaultEngine: "ts",
+      env: { HOME: "/nonexistent", PATH: "" },
+      cwd: "/",
+      read: () => undefined,
+      load: () => Promise.resolve(dispatch),
+      stdout: () => {},
+      stderr: (text) => (err += text),
+    });
+    return [code, err];
+  };
+  const pages = Array.from({ length: 100 }, () => "./page.json");
+  assert.equal((await run(["snapshot", "--from", "t3", ...pages]))[0], 1);
+  assert.deepEqual(await run(["plan", "bogus", "foo"]), [
+    2,
+    "error: invalid arguments for orch plan\naction: run orch plan --help and correct the arguments\n",
   ]);
 });

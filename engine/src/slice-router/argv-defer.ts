@@ -7,7 +7,10 @@ import { argparseRejects, buildSpec, type Spec } from "./bridge-argparse.ts";
 export type ArgvDefer = "usage" | "unported";
 
 const specs = new Map<string, Spec>(
-  Object.entries(inventory).map(([command, entry]) => [command, buildSpec(entry)]),
+  Object.entries(inventory).map(([command, { flags, req, mutex, min, max, alias, choices }]) => [
+    command,
+    buildSpec({ flags, req, mutex, min, max, alias, choices }),
+  ]),
 );
 
 export function argvDefer(command: string, argv: readonly string[]): ArgvDefer {

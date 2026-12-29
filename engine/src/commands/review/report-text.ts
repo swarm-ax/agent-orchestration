@@ -4,7 +4,7 @@
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { absPath, expandUser as sharedExpandUser } from "../shared/paths.ts";
+import { absPath, expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
 
 // io.TextIOWrapper decodes 8192 bytes at a time, so an invalid byte only stops the lines of its chunk.
@@ -172,6 +172,13 @@ export function expandUser(path: string, home: string | undefined): string {
   return expanded;
 }
 
+/** `abspath(expanduser(path))` from `cwd`, deferring as `expandUser` does. */
+export function checkoutPath(path: string, cwd: string, home: string | undefined): string {
+  const full = absPath(path, cwd, home);
+  if (full === undefined) throw new Defer("expanduser needs the password database");
+  return full;
+}
+
 /**
  * `--repo-dir` names a directory of the caller. Policy and git readers resolve a relative path
  * against this process, so where the two differ every one of them gets the caller's full path. In
@@ -184,7 +191,7 @@ export function anchorRepoDir(
 ): void {
   if (typeof a.repo_dir !== "string" || a.repo_dir === "") return;
   const dir = expandUser(a.repo_dir, home);
-  // `dir` is expanded, so `absPath` only joins and normalizes it.
-  const theirs = absPath(dir, cwd, home);
-  if (theirs !== absPath(dir, process.cwd(), home)) a.repo_dir = theirs;
+  // `dir` is already expanded: only join and normalize it, so HOME is read once.
+  const theirs = pyNormpath(pyJoin(cwd, dir));
+  if (theirs !== pyNormpath(pyJoin(process.cwd(), dir))) a.repo_dir = theirs;
 }

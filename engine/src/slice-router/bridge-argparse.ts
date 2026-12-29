@@ -8,6 +8,8 @@ export type Spec = {
   minPos: number;
   maxPos: number;
   alias: boolean;
+  /** Each positional's `choices`, by position; empty where it takes any value. */
+  choices?: readonly (readonly string[])[] | undefined;
 };
 const HELP: Flag = { name: "--help", kind: "h" };
 const ROLES = "implementer|reviewer|orchestrator";
@@ -42,13 +44,15 @@ export function buildSpec({
   min,
   max,
   alias,
+  choices,
 }: {
   flags: string;
   req: string;
   mutex: string;
   min: number;
-  max: number;
+  max: number | null;
   alias: boolean;
+  choices?: string;
 }): Spec {
   const flags: Flag[] = [
     { name: "-h", kind: "h" },
@@ -61,8 +65,9 @@ export function buildSpec({
     req: req ? req.split(" ").map((r) => `--${r}`) : [],
     mutex: mutex ? mutex.split(" ") : [],
     minPos: min,
-    maxPos: max,
+    maxPos: max ?? Infinity,
     alias,
+    choices: choices?.split(" ").map((slot) => (slot ? slot.split("|") : [])),
   };
 }
 const spec = (def: string, req = "", mutex = "", max = 0, alias = false): Spec =>
@@ -185,6 +190,8 @@ export function hasProvenArgparseError(
   if (sp === undefined) return false;
   return argparseRejects(sp, sub, forInj && cmd === "escalate" ? "--available" : undefined);
 }
+const badPositional = (kind: Opt["kind"], token: string, choices?: readonly string[]): boolean =>
+  kind === "pos" && choices !== undefined && choices.length > 0 && !choices.includes(token);
 /** `hasProvenArgparseError` over any spec; `waived` names a required flag added later. */
 export function argparseRejects(sp: Spec, sub: readonly string[], waived?: string): boolean {
   const seen = new Set<string>();
@@ -198,7 +205,7 @@ export function argparseRejects(sp: Spec, sub: readonly string[], waived?: strin
     }
     const res = resolveOpt(t, sp);
     if (res.kind !== "flag") {
-      if (res.kind === "ambiguous") return true;
+      if (res.kind === "ambiguous" || badPositional(res.kind, t, sp.choices?.[pos])) return true;
       if (res.kind === "unknown" || ++pos > sp.maxPos) deferred = true;
       continue;
     }
