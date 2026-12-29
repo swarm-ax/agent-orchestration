@@ -10,6 +10,9 @@ metadata:
 # Agent orchestration
 
 Act as the **orchestrator** and keep your own spend low: handle cheap checks yourself (a small diff, one key test) and delegate expensive work (implementation, deep research, large-diff summaries, review, and reading screenshots or large diffs, keeping only the verdict: `references/verification.md`).
+- **Routing (`interrupt`/`digest`)**: wake immediately for `interrupt` (owner, safety/pause, blocker, `needs-owner`); log `digest` (routine updates, unchanged state, acks unless `ACKS` asks) in `scripts/orch item`.
+- **Single terminal wait**: one background blocking wait per active PR/task (reuse child watches) exiting on `merged`/`ready-to-merge`/`failed`/`changes_requested`/`head-changed`/`closed`/`timeout`.
+- **Batch/offload**: batch independent calls; offload read-only audits (`>2` threads/files or `>4 KB`) to a fresh worker; keep verdict.
 
 Use only models exposed by the current harness. Resolve `scripts/orch` relative to the skill directory and keep the project working directory. Python is the default. Without `sh`, use `python3 scripts/orch.py`. If the helper cannot run, use [the manual workflow](references/no-python.md).
 - `~/.config/agent-orchestration/assets.yaml` (or `$AGENT_ORCHESTRATION_ASSETS`): per-user providers, quota status, preferences, and policy (`assets/assets.example.yaml`). When missing, proceed with defaults (`references/selection.md`), note it in one line, and offer to create it (`scripts/orch probe --init`).

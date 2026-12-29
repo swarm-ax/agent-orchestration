@@ -2,4 +2,4 @@
 bump: patch
 ---
 
-- Add concise orchestrator token-cost rules in `references/supervision.md` and `references/orchestrator.md` (quiet notices honoring `ACKS`, background terminal waits, turn batching/bounded reads, and planned target context budget with `context.refresh_tokens` guidance).
+- Add three auto-loaded orchestrator token-cost rules in `SKILL.md` (two-priority `interrupt` vs `digest` routing honoring `ACKS`, single background terminal wait, and batched/offloaded turns) plus the planned target context budget note in `references/supervision.md` with `context.refresh_tokens` guidance.

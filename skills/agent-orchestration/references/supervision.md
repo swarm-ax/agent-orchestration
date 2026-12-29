@@ -4,7 +4,7 @@ Reach this file when coordinating multiple work items, acting on a child's compl
 
 ## Control plane and data plane
 
-Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. As a heuristic guideline (advisory, not an enforced CLI gate), keep inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`. For batching and bounded reads in the control plane, follow [Turn discipline](orchestrator.md#turn-discipline).
+Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. As a heuristic guideline (advisory, not an enforced CLI gate), keep inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`.
 
 *Done when*: coordinator edits stay inside the inline micro-work bounds or dispatch to a worker.
 
@@ -28,9 +28,7 @@ If an item depends on the merge or review, record the prerequisite's item ID und
 in the Items table. Use `scripts/orch item <plan> <dependent-id> --after <prerequisite-ids>`
 with the full comma-separated list. `item ready` and supervision exclude the dependent item until its prerequisites are done.
 
-**Terminal waits.** After dispatching ready work, wait with one background blocking command (the forge's or repo's waiter) that exits when your next action changes: `merged`, `ready-to-merge` (when you merge), `failed/ejected`, `changes_requested`, `head-changed`, `closed`, or `timeout`. Watch only active PRs and read thread lists only when state changed.
-
-*Done when*: prerequisites are recorded, ready independent work is dispatched within available capacity, and active waits block only on terminal outcomes.
+*Done when*: prerequisites are recorded and ready independent work is dispatched within available capacity.
 
 ## Owner pause
 
@@ -164,10 +162,6 @@ For a final implementer report, run [early handback triage](escalation.md#early-
 *Done when*: verified events are recorded, listed actions are handled, and the batch boundary has a current `plan receipt:`.
 
 Before relaying a child's environment or "cannot" blocker to the user (a device reserved, a tool missing, no capacity, access denied), check it against the tool or evidence: run the tool's own status or list command, or read the error. When capacity exists or the tool is at fault, steer the child onto the working path instead of relaying the claim.
-
-### Quiet notices
-
-Record routine progress durably with `scripts/orch item` and message peers or the coordinator only on a blocker, decision, milestone, PR ready/merged, or escalation; omit FYIs and unchanged-state updates, and send acknowledgments only when the brief's `ACKS` asks for them.
 
 ## Supervision loop
 
