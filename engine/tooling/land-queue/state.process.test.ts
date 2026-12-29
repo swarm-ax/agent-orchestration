@@ -310,7 +310,8 @@ const probing = (wal: ActiveWal): ProbingWal => {
 void test("stores one or two probes as version 2 and returns to version 1 when idle", (t) => {
   const { repo, wal } = fixture(t);
   const requeueCounts = { [`1:${wal.candidateSha}`]: 2 };
-  const both = probing({ ...wal, requeueCounts });
+  const pendingBisect = { pulls: [8, 9], depth: 4 };
+  const both = { ...probing({ ...wal, requeueCounts }), pendingBisect };
   let ref = writeWalCas(repo, "origin", both, null);
   assert.deepEqual(readWal(repo, "origin").wal, both);
   const [left, right] = heldBatches(both);
@@ -319,6 +320,7 @@ void test("stores one or two probes as version 2 and returns to version 1 when i
   assert.deepEqual(left.wal.requeueCounts, requeueCounts);
   const one = batchWriter(repo, "origin", left.own)(idleWal(left.wal), ref);
   assert.deepEqual(one.wal.version === 2 && one.wal.probes, [both.probes[1]]);
+  assert.deepEqual(one.wal.version === 2 && one.wal.pendingBisect, pendingBisect);
   const [last] = heldBatches(readWal(repo, "origin").wal);
   assert.ok(last);
   const changed = batchWriter(
@@ -333,6 +335,7 @@ void test("stores one or two probes as version 2 and returns to version 1 when i
   const idle = readWal(repo, "origin");
   assert.deepEqual([idle.refSha, idle.wal?.version, idle.wal?.batchId], [ref, 1, null]);
   assert.deepEqual(idle.wal?.requeueCounts, requeueCounts);
+  assert.ok(!("pendingBisect" in idle.wal));
 });
 
 void test("rejects a version 2 WAL outside the schema", (t) => {
@@ -365,6 +368,23 @@ void test("rejects a version 2 WAL outside the schema", (t) => {
   ];
   const invalid: unknown[] = [
     ...slots.map((probes) => ({ ...valid, probes })),
+    ...[
+      null,
+      [],
+      {},
+      { pulls: [1] },
+      { depth: 1 },
+      { pulls: [], depth: 1 },
+      { pulls: 1, depth: 1 },
+      { pulls: [1, 1], depth: 1 },
+      { pulls: [0], depth: 1 },
+      { pulls: [1.5], depth: 1 },
+      { pulls: ["1"], depth: 1 },
+      { pulls: [1], depth: 0 },
+      { pulls: [1], depth: 5 },
+      { pulls: [1], depth: 1.5 },
+      { pulls: [1], depth: "1" },
+    ].map((pendingBisect) => ({ ...valid, pendingBisect })),
     { ...valid, version: 3 },
     { ...valid, version: 1 },
     { ...valid, batchId: null },

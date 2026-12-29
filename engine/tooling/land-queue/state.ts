@@ -1,4 +1,5 @@
 import { git, hasCommit, isAncestor, isSha, isShallow } from "./git-ops.ts";
+import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 const REF = "refs/ao-queue/state";
 export type WalPull = Record<"headSha" | "originalBase", string> &
   Record<"retargeted", boolean> & { number: number; external?: true };
@@ -11,7 +12,13 @@ export type IdleWal = Ledger &
   Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", null> & { version: 1; pulls: [] };
 export type Lane = 0 | 1;
 export type ProbeSlot = Batch & { lane: Lane };
-export type ProbingWal = Ledger & { version: 2; probes: ProbeSlot[]; batchId?: undefined };
+export type PendingBisect = { pulls: number[]; depth: number };
+export type ProbingWal = Ledger & {
+  version: 2;
+  probes: ProbeSlot[];
+  batchId?: undefined;
+  pendingBisect?: PendingBisect;
+};
 export type QueueWal = ActiveWal | IdleWal | ProbingWal;
 const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 type Sha = string | null;
@@ -48,8 +55,18 @@ const isIdle = (wal: IdleWal) =>
 const isDistinct = (values: unknown[]) => new Set(values).size === values.length;
 const isSlot = (slot: ProbeSlot) =>
   isRecord(slot) && [0, 1].includes(slot.lane) && isBatch(slot) && slot.pulls.length > 0;
-const isProbing = ({ probes, batchId }: ProbingWal) =>
+const isPending = (pending: PendingBisect) =>
+  isRecord(pending) &&
+  Array.isArray(pending.pulls) &&
+  pending.pulls.length > 0 &&
+  pending.pulls.every((number) => isCount(number) && number > 0) &&
+  isDistinct(pending.pulls) &&
+  isCount(pending.depth) &&
+  pending.depth >= 1 &&
+  pending.depth <= CONFIG.maxBisectDepth;
+const isProbing = ({ probes, batchId, pendingBisect }: ProbingWal) =>
   (batchId as unknown) === undefined &&
+  (pendingBisect === undefined || isPending(pendingBisect)) &&
   Array.isArray(probes) &&
   [1, 2].includes(probes.length) &&
   probes.every(isSlot) &&
@@ -104,22 +121,32 @@ export function reconcileWal(repo: string, baseTipSha: string, wal: ActiveWal): 
   if (baseTipSha === wal.baseSha) return { kind: "resume-batch", wal };
   return { kind: "base-moved", wal, retargetsToRestore: wal.pulls.filter((p) => p.retargeted) };
 }
-export type Own = { lane?: Lane | undefined; siblings: ProbeSlot[] };
+export type Own = {
+  lane?: Lane | undefined;
+  siblings: ProbeSlot[];
+  pendingBisect?: PendingBisect | undefined;
+};
 type Held = { wal: ActiveWal; own: Own };
 export function heldBatches(wal: QueueWal | null): Held[] {
   if (wal === null || wal.batchId === null) return [];
   if (wal.version === 1) return [{ wal, own: { siblings: [] } }];
-  const { probes, requeueCounts, updatedAt } = wal;
+  const { probes, requeueCounts, updatedAt, pendingBisect } = wal;
   return probes.map(({ lane, ...batch }) => ({
     wal: { version: 1, ...batch, requeueCounts, updatedAt },
-    own: { lane, siblings: probes.filter((other) => other.lane !== lane) },
+    own: { lane, siblings: probes.filter((other) => other.lane !== lane), pendingBisect },
   }));
 }
 
-function withSiblings({ lane, siblings }: Own, wal: ActiveWal | IdleWal): QueueWal {
+function withSiblings(own: Own, wal: ActiveWal | IdleWal): QueueWal {
+  const { lane, siblings, pendingBisect } = own;
   const { requeueCounts, updatedAt } = wal;
-  if (wal.batchId === null)
-    return siblings.length === 0 ? wal : { version: 2, probes: siblings, requeueCounts, updatedAt };
+  const shared = {
+    version: 2 as const,
+    requeueCounts,
+    updatedAt,
+    ...(pendingBisect === undefined ? {} : { pendingBisect }),
+  };
+  if (wal.batchId === null) return siblings.length === 0 ? wal : { ...shared, probes: siblings };
   if (lane === undefined) return wal;
   const { validationRunId, notBeforeMs, ...rest } = wal;
   const { batchId, baseSha, candidateSha, tempBranch, attempt, infraRetries, pulls } = rest;
@@ -136,7 +163,7 @@ function withSiblings({ lane, siblings }: Own, wal: ActiveWal | IdleWal): QueueW
     ...(notBeforeMs === undefined ? {} : { notBeforeMs }),
   };
   const probes = [...siblings, slot].toSorted((a, b) => a.lane - b.lane);
-  return { version: 2, probes, requeueCounts, updatedAt };
+  return { ...shared, probes };
 }
 
 export type SaveBatch = (

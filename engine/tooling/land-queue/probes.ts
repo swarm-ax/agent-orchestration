@@ -1,6 +1,6 @@
 import { canBisectInParallel } from "./bisect.ts";
 import { planBatch } from "./planner.ts";
-import type { Lane, QueueWal } from "./state.ts";
+import type { Lane, Own, QueueWal } from "./state.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
 type Probe = Extract<BisectStep, { kind: "probe" }>;
@@ -19,6 +19,11 @@ export function canAttach(
   );
 }
 
+export function attachedTo(wal: QueueWal | null, lane: Lane): Own {
+  if (wal?.version !== 2) return { lane, siblings: [] };
+  return { lane, siblings: wal.probes, pendingBisect: wal.pendingBisect };
+}
+
 export const labelOnly = (pulls: PullSnapshot[], numbers: number[]): PullSnapshot[] =>
   pulls.map((pull) => (numbers.includes(pull.number) ? pull : { ...pull, labels: [] }));
 
@@ -35,3 +40,15 @@ export function independentSuffix(
     items.map(({ number, headSha }) => `${number}:${headSha}`).join();
   return names(entries) === names(suffix) ? tipSha : undefined;
 }
+
+export const probeInputs = (
+  lane: Lane,
+  baseSha: string,
+  half: { entries: readonly BatchEntry[]; tree: string; depth: number },
+): Record<string, string> => ({
+  lane: String(lane),
+  pr_numbers: half.entries.map(({ number }) => number).join(),
+  bisect_depth: String(half.depth),
+  base_sha: baseSha,
+  probe_tree: half.tree,
+});

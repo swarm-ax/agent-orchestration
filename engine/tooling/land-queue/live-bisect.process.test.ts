@@ -153,31 +153,192 @@ void test("a blocker in one half ejects only that pull and spares the other half
   assertIdle(f);
 });
 
-void test("a failed half of two yields to its sibling, and the last one bisects again", async (t) => {
+const pendingOf = (f: Fixture) => {
+  const wal = f.wal();
+  return wal?.version === 2 ? wal.pendingBisect : undefined;
+};
+const assertSplitOnMain = (f: Fixture, runId: number, base: string) => {
+  assertIdle(f);
+  assert.ok(!("pendingBisect" in (f.wal() ?? {})));
+  assertBlameless(f);
+  const tree = (branch: string) => f.git("merge-tree", "--write-tree", base, branch);
+  const pins = { bisect_depth: "2", base_sha: base };
+  const id = `n${runId}-1`;
+  const [left, right] = [`${id}-L`, `${id}-R`];
+  assert.deepEqual(f.dispatches.slice(2), [
+    {
+      batchId: left,
+      inputs: { batch_id: left, lane: "0", pr_numbers: "1", ...pins, probe_tree: tree("b1") },
+    },
+    {
+      batchId: right,
+      inputs: { batch_id: right, lane: "1", pr_numbers: "2", ...pins, probe_tree: tree("b2") },
+    },
+  ]);
+};
+
+void test("a half that fails first is split on the new main once its sibling lands", async (t) => {
+  const { f, base, left, right } = await split(t);
+  f.open(5);
+  assert.match(await f.finalize(11, RED, left), /deferred until the sibling probe finishes/u);
+  assert.deepEqual([f.lanes(), pendingOf(f)], [[1], { pulls: [1, 2], depth: 1 }]);
+  assert.deepEqual(f.labelled(), [1, 2, 3, 4, 5]);
+  assert.equal(f.dispatches.length, 2);
+  assertBlameless(f);
+  assert.match(await f.finalize(12, undefined, right), /LANDED [0-9a-f]{40}: #3, #4/u);
+  assert.notEqual(f.tip(), base);
+  assertSplitOnMain(f, 12, f.tip());
+  f.runs.set(13, RUNNING);
+  const culprit = await attach(f, 13, 0);
+  const healthy = await attach(f, 14, 1);
+  await f.finalize(13, RED, culprit);
+  await f.finalize(14, undefined, healthy);
+  assert.deepEqual(f.labelled(), [5]);
+  assert.deepEqual(
+    f.comments.map(({ pr }) => pr),
+    [1],
+  );
+  assert.deepEqual(f.dispatches.at(-1), { batchId: "n14-1", inputs: { batch_id: "n14-1" } });
+});
+
+void test("a half that fails after its sibling landed is split on the new main", async (t) => {
+  const { f, left, right } = await split(t);
+  f.open(5);
+  await f.finalize(12, undefined, right);
+  assert.equal(f.dispatches.length, 2);
+  await f.finalize(11, RED, left);
+  assertSplitOnMain(f, 11, f.tip());
+  assert.deepEqual(f.labelled(), [1, 2, 5]);
+});
+
+void test("a deferred half survives a retry of its sibling and a late probe", async (t) => {
+  const { f, left, right } = await split(t);
+  await f.finalize(11, RED, left);
+  const pending = pendingOf(f);
+  f.fail(OOM);
+  await f.finalize(12, RED, right);
+  assert.deepEqual(pendingOf(f), pending);
+  const again = await attach(f, 15, 0);
+  assert.deepEqual([f.lanes(), pendingOf(f)], [[0, 1], pending]);
+  f.fail(job());
+  await f.finalize(15, RED, again);
+  assert.deepEqual([f.lanes(), pendingOf(f)], [[1], pending]);
+});
+
+void test("a deferred half is split when its sibling ejects a pull instead of landing", async (t) => {
+  const { f, base, left, right } = await split(t);
+  await f.finalize(11, RED, left);
+  f.edit(3, { labels: ["land", "hold"] });
+  await f.finalize(12, undefined, right);
+  assertIdle(f);
+  assert.equal(f.tip(), base);
+  assert.deepEqual(
+    f.comments.map(({ pr }) => pr),
+    [3],
+  );
+  assert.deepEqual(probesOf(f).slice(2), [
+    ["n12-1-L", "0", "1"],
+    ["n12-1-R", "1", "2"],
+  ]);
+});
+
+void test("a deferred half is split when its sibling loses the race to push", async (t) => {
+  const { f, left, right } = await split(t);
+  await f.finalize(11, RED, left);
+  let main = "";
+  const post = f.deps.github.postStatus;
+  f.deps.github.postStatus = (...args) => {
+    main = f.moveMain();
+    return post(...args);
+  };
+  assert.match(await f.finalize(12, undefined, right), /NOT landed: main moved/u);
+  assert.equal(f.tip(), main);
+  assertSplitOnMain(f, 12, main);
+});
+
+void test("a deferred half that cannot be split falls back to the normal queue", async (t) => {
+  for (const gone of [{ state: "CLOSED" as const }, { labels: [] }]) {
+    const { f, left, right } = await split(t);
+    f.open(5);
+    await f.finalize(11, RED, left);
+    f.edit(1, gone);
+    f.edit(2, gone);
+    await f.finalize(12, undefined, right);
+    assertIdle(f);
+    assertBlameless(f);
+    assert.deepEqual(f.dispatches.slice(2), [{ batchId: "n12-1", inputs: { batch_id: "n12-1" } }]);
+  }
+});
+
+void test("a half at the depth cap falls back to the normal queue", async (t) => {
+  for (const loserFirst of [true, false]) {
+    const { f, left, right } = await split(t);
+    const capped = { ...left, bisectDepth: 4 };
+    if (loserFirst) await f.finalize(11, RED, capped);
+    assert.equal(pendingOf(f), undefined);
+    await f.finalize(12, undefined, right);
+    if (!loserFirst) await f.finalize(11, RED, capped);
+    assertIdle(f);
+    assertBlameless(f);
+    assert.deepEqual(f.labelled(), [1, 2]);
+    const batchId = loserFirst ? "n12-1" : "n11-1";
+    assert.deepEqual(f.dispatches.slice(2), [{ batchId, inputs: { batch_id: batchId } }]);
+  }
+});
+
+void test("the only pull left in a failed half is probed alone on the new main", async (t) => {
+  for (const loserFirst of [true, false]) {
+    const { f, left, right } = await split(t);
+    if (loserFirst) await f.finalize(11, RED, left);
+    else await f.finalize(12, undefined, right);
+    f.edit(1, { labels: [] });
+    if (loserFirst) await f.finalize(12, undefined, right);
+    else await f.finalize(11, RED, left);
+    assertIdle(f);
+    assertBlameless(f);
+    assert.deepEqual(f.labelled(), [2]);
+    const batch_id = loserFirst ? "n12-1" : "n11-1";
+    const probe_tree = f.git("merge-tree", "--write-tree", f.tip(), "b2");
+    const pins = { bisect_depth: "2", base_sha: f.tip(), probe_tree };
+    const inputs = { batch_id, lane: "0", pr_numbers: "2", ...pins };
+    assert.deepEqual(f.dispatches.slice(2), [{ batchId: batch_id, inputs }]);
+  }
+});
+
+void test("a stacked half is split serially on the new main", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2, { baseRef: "b1" });
+  f.open(3);
+  f.open(4);
+  await f.plan(10);
+  f.fail(job());
+  await f.finalize(10, RED);
+  f.runs.set(11, RUNNING);
+  const left = await attach(f, 11, 0);
+  const right = await attach(f, 12, 1);
+  await f.finalize(11, RED, left);
+  await f.finalize(12, undefined, right);
+  assert.deepEqual(probesOf(f).slice(2), [["n12-1", "0", "1"]]);
+  assert.equal(f.dispatches.at(-1)?.inputs["base_sha"], f.tip());
+});
+
+void test("recovering the last probe drops the deferred half from the state", async (t) => {
+  const { f, left } = await split(t);
+  await f.finalize(11, RED, left);
+  f.moveMain();
+  f.runs.set(12, DONE);
+  await f.plan(13);
+  assert.equal(f.wal()?.version, 1);
+  assert.ok(!("pendingBisect" in (f.wal() ?? {})));
+});
+
+void test("the last of two failed halves bisects again on the unmoved base", async (t) => {
   const { f, base, left, right } = await split(t);
   await f.finalize(12, RED, right);
   assert.deepEqual([f.lanes(), f.labelled()], [[0], [1, 2, 3, 4]]);
-  assert.equal(f.dispatches.length, 2);
-  assertBlameless(f);
   await f.finalize(11, RED, left);
-  assertIdle(f);
-  assertBlameless(f);
-  assert.deepEqual(probesOf(f).slice(2), [
-    ["n11-1-L", "0", "1"],
-    ["n11-1-R", "1", "2"],
-  ]);
-  assert.equal(f.dispatches.at(-1)?.inputs["bisect_depth"], "2");
-  assert.equal(f.dispatches.at(-1)?.inputs["base_sha"], base);
-});
-
-void test("a failed half of two replans when its sibling has already landed", async (t) => {
-  const { f, left, right } = await split(t);
-  await f.finalize(12, undefined, right);
-  await f.finalize(11, RED, left);
-  assertIdle(f);
-  assertBlameless(f);
-  assert.deepEqual(f.labelled(), [1, 2]);
-  assert.deepEqual(f.dispatches.at(-1), { batchId: "n11-1", inputs: { batch_id: "n11-1" } });
+  assertSplitOnMain(f, 11, base);
 });
 
 void test("a probe that starts after its sibling landed is invalidated without validation", async (t) => {
