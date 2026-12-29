@@ -153,7 +153,7 @@ void test("live retro report matches Python and defers on stale, exempt, or stee
   });
 });
 
-void test("landing-lane matches Python when policy lacks Retro lanes or SHAs are HEAD, defers with Retro lanes", () => {
+void test("landing-lane matches Python when policy lacks Retro lanes, has SHAs as HEAD, or configures Retro lanes", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -174,23 +174,101 @@ void test("landing-lane matches Python when policy lacks Retro lanes or SHAs are
       );
     }
 
-    const withLanes = join(box, "with-lanes");
-    const lanes = gitRepo(withLanes, '- Retro lanes: {"default": "direct"}\n- Retro land: true\n');
-    const deferred = runRetroUpstream(
-      "retro-check",
+    const cases: readonly (readonly [string, string, string])[] = [
       [
+        "direct-literal-command",
+        '- Retro lanes: {"default": "direct"}\n- Retro land: true\n',
+        "direct",
+      ],
+      [
+        "direct-required-checks",
+        '- Retro lanes: {"default": "direct"}\n- Retro land: required-checks\n',
+        "direct",
+      ],
+      [
+        "escalates-to-requested-lane",
+        '- Retro lanes: {"default": "direct"}\n- Retro land: required-checks\n',
+        "reviewed-pr",
+      ],
+      [
+        "high-risk-promotes-direct-to-reviewed-pr",
+        '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: note.txt\n',
+        "direct",
+      ],
+      [
+        "owner-decision-holds-landing",
+        '- Retro lanes: {"default": "owner-decision"}\n- Retro land: true\n',
+        "direct",
+      ],
+      [
+        "invalid-retro-lanes",
+        '- Retro lanes: {"default": "invalid"}\n- Retro land: true\n',
+        "direct",
+      ],
+      ["missing-retro-land", '- Retro lanes: {"default": "direct"}\n', "direct"],
+    ];
+
+    for (const [name, policy, requested] of cases) {
+      const repoDir = join(box, name);
+      const repo = gitRepo(repoDir, policy);
+      const argv = [
         "--repo",
         "demo",
         "--landing-lane",
-        "reviewed-pr",
+        requested,
         "--base",
-        lanes.base,
+        repo.base,
         "--head",
-        lanes.head,
-      ],
-      { cwd: withLanes, assetsPath, env },
+        repo.head,
+      ];
+      const ts = runRetroUpstream("retro-check", argv, { cwd: repoDir, assetsPath, env });
+      assert.equal(ts.status, "handled", name);
+      assert.deepEqual(
+        { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+        py(repoDir, argv, env),
+        name,
+      );
+    }
+  });
+});
+
+void test("landing-lane respects preferences.retro.default_lane and rejects invalid values", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    const work = join(box, "work");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const repo = gitRepo(
+      work,
+      '- Retro lanes: {"other/**": "owner-decision"}\n- Retro land: true\n',
     );
-    assert.equal(deferred.status, "defer");
+    const env = makeEnv(box);
+    const argv = [
+      "--repo",
+      "demo",
+      "--landing-lane",
+      "direct",
+      "--base",
+      repo.base,
+      "--head",
+      repo.head,
+    ];
+
+    writeFileSync(assetsPath, "preferences:\n  retro:\n    default_lane: direct\n");
+    const direct = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+    assert.equal(direct.status, "handled");
+    assert.deepEqual(
+      { exitCode: direct.exitCode, stdout: direct.stdout, stderr: direct.stderr },
+      py(work, argv, env),
+    );
+
+    writeFileSync(assetsPath, "preferences:\n  retro:\n    default_lane: bogus\n");
+    const bad = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+    assert.equal(bad.status, "handled");
+    assert.deepEqual(
+      { exitCode: bad.exitCode, stdout: bad.stdout, stderr: bad.stderr },
+      py(work, argv, env),
+    );
   });
 });
 

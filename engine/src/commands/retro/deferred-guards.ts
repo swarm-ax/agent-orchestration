@@ -61,7 +61,26 @@ function rejectBlockedKey(key: string): void {
     deferNow("assets configures retro, evidence, or repos");
 }
 
-function rejectBlockedAssetKeys(value: YamlValue, repo: string): void {
+function checkPreferences(child: YamlValue, repo: string, allowPreferencesRetro: boolean): void {
+  if (!(child instanceof Map)) deferNow("assets preferences is not a mapping");
+  if (child.has("ledger") && !(child.get("ledger") instanceof Map))
+    deferNow("assets preferences.ledger is not a mapping");
+  if (!allowPreferencesRetro) {
+    rejectBlockedAssetKeys(child, repo, false);
+    return;
+  }
+  for (const [prefKey, prefValue] of Array.from(child)) {
+    if (prefKey === "retro") continue;
+    rejectBlockedKey(prefKey);
+    rejectBlockedAssetKeys(prefValue, repo, false);
+  }
+}
+
+function rejectBlockedAssetKeys(
+  value: YamlValue,
+  repo: string,
+  allowPreferencesRetro = false,
+): void {
   const lowerRepo = repo.toLowerCase();
   if (typeof value === "string") {
     if (value.length > 0 && FLOW_OR_QUOTE_START.has(value[0] ?? ""))
@@ -72,9 +91,8 @@ function rejectBlockedAssetKeys(value: YamlValue, repo: string): void {
     for (const [key, child] of Array.from(value)) {
       rejectBlockedKey(key);
       if (key === "preferences") {
-        if (!(child instanceof Map)) deferNow("assets preferences is not a mapping");
-        if (child.has("ledger") && !(child.get("ledger") instanceof Map))
-          deferNow("assets preferences.ledger is not a mapping");
+        checkPreferences(child, repo, allowPreferencesRetro);
+        continue;
       }
       if (key === "repo_aliases") {
         if (!(child instanceof Map)) deferNow("assets repo_aliases is not a mapping");
@@ -87,16 +105,16 @@ function rejectBlockedAssetKeys(value: YamlValue, repo: string): void {
           )
             deferNow("assets may alias this repo");
           rejectBlockedKey(aliasKey);
-          rejectBlockedAssetKeys(aliasValue, repo);
+          rejectBlockedAssetKeys(aliasValue, repo, false);
         }
         continue;
       }
-      rejectBlockedAssetKeys(child, repo);
+      rejectBlockedAssetKeys(child, repo, false);
     }
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) rejectBlockedAssetKeys(item, repo);
+    for (const item of value) rejectBlockedAssetKeys(item, repo, false);
   }
 }
 
@@ -127,7 +145,11 @@ function hasStrayFlowBracket(text: string): boolean {
 }
 
 /** Reject assets files that configure retro, evidence sinks, or alias/define repos. */
-export function requirePlainAssets(assetsPath: string, repo: string): void {
+export function requirePlainAssets(
+  assetsPath: string,
+  repo: string,
+  allowPreferencesRetro = false,
+): void {
   if (isAbsent(assetsPath)) return;
   if (!lstatSync(assetsPath).isFile()) deferNow("assets is not a regular file");
   const text = decodeAssetsUtf8(assetsPath);
@@ -143,7 +165,7 @@ export function requirePlainAssets(assetsPath: string, repo: string): void {
     deferNow("assets YAML cannot be parsed");
   }
   if (!(parsed instanceof Map)) deferNow("assets YAML is not a mapping");
-  rejectBlockedAssetKeys(parsed, repo);
+  rejectBlockedAssetKeys(parsed, repo, allowPreferencesRetro);
 }
 
 function checkPolicyFields(policy: ReturnType<typeof selectedPolicy>[1]): void {
