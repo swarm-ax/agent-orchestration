@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -47,4 +47,34 @@ void test("revert stores the same redacted note as friction", (t) => {
   assert.doesNotMatch(revert.note, /fake-account|fake-value|fake prompt/);
   assert.equal(revert.pr_head, "a".repeat(40));
   assert.equal(revert.revert_sha, "b".repeat(40));
+});
+
+void test("unsupported revert defers before writing a ledger", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "revert-defer-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const ledger = join(home, "ledger.jsonl");
+  const result = runLogMutation(
+    [
+      "--event",
+      "revert",
+      "--repo",
+      "example",
+      "--ref",
+      "item",
+      "--ledger",
+      ledger,
+      "--note",
+      "API_KEY=fake-value",
+      "--pr-head",
+      "invalid",
+    ],
+    {
+      cwd: home,
+      assetsPath: join(home, "assets.yaml"),
+      env: { HOME: home, AO_HOST_ID: "fixture", PATH: "/usr/bin:/bin" },
+      skillVersion: "unknown",
+    },
+  );
+  assert.equal(result.status, "defer");
+  assert.equal(existsSync(ledger), false);
 });
