@@ -268,9 +268,49 @@ for (const [label, content] of [
   });
 }
 
+for (const [label, content] of [
+  ["a Path cell", "| ID | Path |\n| --- | --- |\n| z | LINK |"],
+  ["a quoted path", "work in `LINK/src` next"],
+  ["a path mid-sentence", "work in LINK/src, then stop."],
+] as const) {
+  void test(`ownership keeps a plan whose ${label} is a symlink with spaces`, (t) => {
+    const fx = remoteFixture(t);
+    mkdirSync(join(fx.repo, "src"));
+    const link = join(fx.root, "different alias with space");
+    symlinkSync(fx.repo, link);
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      `See ${foreign}\n${content.replace("LINK", link)}\n\n${broken}`,
+    );
+    const { output, stderr } = run(fx);
+    assert.equal(output.complete, false, stderr);
+  });
+}
+
+void test("ownership reports ragged, duplicate and semantic row failures together", (t) => {
+  const fx = fixture(t);
+  const plan = join(fx.plans, "p.md");
+  writeFileSync(
+    plan,
+    "## Current state\n| ID | State | Branch | Threads |\n| --- | --- | --- | --- |\n" +
+      "| a | in progress | | |\n| b | in progress |\n| c | in progress | bad..name | |\n| d |\n" +
+      "| e | pending | | |\n| e | pending | | |\n| - | pending | | |\n",
+  );
+  const { output, stderr } = run(fx);
+  assert.equal(output.complete, false);
+  for (const line of [4, 5, 6, 7, 9, 10]) {
+    const found = stderr.split("\n").find((row) => row.includes(`plans: ${plan}:${line}: `));
+    assert.ok(found?.includes("action: ") === true, `${line}: ${stderr}`);
+  }
+});
+
 for (const [label, example] of [
   ["a fenced branch name", "```\nmain\n```"],
   ["an indented local link", "Example:\n\n    https://example.test/owner/repo/pull/1"],
+  ["an indented bullet naming a branch", "Example:\n\n    - merge into main"],
+  ["an indented numbered local link", "Example:\n\n    1. https://example.test/owner/repo/pull/1"],
+  ["a fence indented inside a list", "- a\n  - b\n\n    ```\n    - merge into main\n    ```"],
+  ["indented code inside a list item", "- step\n\n      - merge into main"],
 ] as const) {
   void test(`ownership ignores ${label} when attributing a foreign plan`, (t) => {
     const fx = remoteFixture(t);

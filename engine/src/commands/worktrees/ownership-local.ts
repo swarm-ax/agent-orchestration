@@ -8,6 +8,7 @@ import {
   currentHeading,
   decode,
   endMarker,
+  itemId,
   parseTable,
   startMarker,
   visiblePlanLines,
@@ -16,6 +17,7 @@ import {
 import { readReceipts } from "../../plan-catalog/receipts.ts";
 import { stateKind, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { aliasRepo, repoAliases, type Aliases } from "../landing/identity.ts";
+import { proseLines } from "./ownership-prose.ts";
 import { bytes, locators, planPrefixes, text, type Claim, type Row } from "./ownership-source.ts";
 
 const repoHeader = pythonRegex(
@@ -33,8 +35,6 @@ const receiptSuffix = ".dispatch.json";
 const nextFailure = "\nownership: plans: ";
 // Indented code: its `Repo:` lines, links and markers are examples.
 const indented = pythonRegex(String.raw`^(?: {4}| {0,3}\t)`);
-// An indented list item is more often nested prose than code: it still names what is ours.
-const listItem = pythonRegex(String.raw`^[ \t]*(?:[-*+]|\d+[.)])[ \t]`);
 // A marker comment on its own line, even a malformed one; prose quotes and code blocks are not.
 const standaloneMarker = pythonRegex(String.raw`^ {0,3}<!--\s*orch:items\b`);
 function belongs(value: unknown, repo: string): boolean {
@@ -134,10 +134,43 @@ function tableLine(plan: string, failure: string): number {
   });
   return found + 1 || 1;
 }
-function readTable(path: string, input: Buffer): Table | undefined {
+type RowFailure = { line: number; message: string };
+/** Every data row the strict reader would refuse, not only the first. */
+function rowFailures({ source, start, end, columns }: Table): RowFailure[] {
+  const at = columns.findIndex(({ key }) => key === "id");
+  const lines = source.slice(start, end).split("\n");
+  const header = lines.findIndex((row) => row.trimStart().startsWith("|"));
+  const first = source.slice(0, start).split("\n").length + header + 2;
+  const seen = new Set<string>();
+  const failures: RowFailure[] = [];
+  for (const [i, raw] of lines.slice(header + 2).entries()) {
+    if (!raw.trimStart().startsWith("|")) break;
+    const row = tableCells(raw);
+    const id = decode(row[at] ?? "");
+    let message: string | undefined;
+    if (row.length !== columns.length) message = "row width differs from header";
+    else if (!itemId.test(id)) message = `invalid item ID ${JSON.stringify(id)}`;
+    else if (seen.has(id)) message = `duplicate item ID ${id}`;
+    seen.add(id);
+    if (message !== undefined)
+      failures.push({ line: first + i, message: `Invalid Items table: ${message}` });
+  }
+  return failures;
+}
+/** The table's good rows and every bad one; throws when the table itself cannot be read. */
+function readTable(path: string, input: Buffer): { table?: Table; bad: RowFailure[] } {
   try {
-    return parseTable(input);
+    const table = parseTable(input);
+    return table === undefined ? { bad: [] } : { table, bad: [] };
   } catch (error) {
+    let lenient: Table | undefined;
+    try {
+      lenient = parseTable(input, true);
+    } catch {
+      lenient = undefined;
+    }
+    const bad = lenient === undefined ? [] : rowFailures(lenient);
+    if (lenient !== undefined && bad.length > 0) return { table: lenient, bad };
     const line = tableLine(input.toString("utf8"), reason(error));
     throw new Error(`${path}:${line}: ${reason(error)}`);
   }
@@ -164,7 +197,6 @@ type PlanContext = PlanHost & {
 /** Where a plan without `Repo:` belongs, from its links: `elsewhere` only if nothing names us. */
 function attribution(
   plan: string,
-  visible: string[],
   receipts: string,
   { matches, mentions }: PlanContext,
 ): "here" | "elsewhere" | "ambiguous" {
@@ -172,7 +204,7 @@ function attribution(
     [...content.matchAll(forgeUrl)].map(([, host, project]) => `${host}/${project}`);
   if (!links(`${plan}\n${receipts}`).some((link) => !matches(link))) return "here";
   // Code examples neither move a plan here nor out of here: only its prose and receipts do.
-  const prose = visible.filter((line) => !indented.test(line) || listItem.test(line)).join("\n");
+  const prose = proseLines(plan).join("\n");
   const named = `${prose}\n${receipts}`;
   const elsewhere = links(prose).length > 0 && !links(named).some(matches) && !mentions(named);
   return elsewhere ? "elsewhere" : "ambiguous";
@@ -197,7 +229,7 @@ function planFile(path: string, context: PlanContext): Claim[] {
   if (named === false) return [];
   if (named === true) return itemClaims(path, input, current, context);
   const receipts = receipt?.isFile() === true ? bytes(path + receiptSuffix).toString("utf8") : "";
-  const where = attribution(plan, visible, receipts, context);
+  const where = attribution(plan, receipts, context);
   if (where === "elsewhere") {
     note(`plans: skipped another repository's plan ${path}`);
     return [];
@@ -239,7 +271,7 @@ function unlocated(
 function itemClaims(path: string, input: Buffer, current: boolean, context: PlanContext): Claim[] {
   const { repo, prefixes, matches } = context;
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
-  const table = readTable(path, input);
+  const { table, bad } = readTable(path, input);
   if (table === undefined) {
     if (receipt !== undefined || current) throw new Error("missing Items table");
     return [];
@@ -247,9 +279,14 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
   if (receipt !== undefined && !receipt.isFile()) throw new Error("unreadable plan receipts");
   const receipts = [...readReceipts(path).values()].filter((row) => row.retired === undefined);
   for (const { item } of receipts)
-    if (!text(item) || !table.rows.has(item)) throw new Error("receipt without a plan item");
+    // A bad row may be the receipt's own item: its row failure says what to fix.
+    if (!text(item) || (!table.rows.has(item) && bad.length === 0))
+      throw new Error("receipt without a plan item");
   const fields = table.columns.map(({ key, name }) => key ?? name.toLowerCase());
-  const failures: string[] = [];
+  const failures = bad.map(({ line, message }) => ({
+    line,
+    message: `${message}; action: fix line ${line} of ${path}`,
+  }));
   const claims = [...table.rows].flatMap(([id, cells]) => {
     const field = (key: string) => decode(cells[fields.indexOf(key)] ?? "");
     try {
@@ -278,11 +315,15 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
     } catch (error) {
       const message = reason(error);
       const action = message.includes("action:") ? "" : `; action: fix item ${id} in ${path}`;
-      failures.push(`${path}:${itemLine(table, id)}: ${message}${action}`);
+      failures.push({ line: itemLine(table, id), message: `${message}${action}` });
       return [];
     }
   });
-  if (failures.length > 0) throw new Error(failures.join(nextFailure));
+  if (failures.length > 0) {
+    failures.sort((a, b) => a.line - b.line);
+    const found = failures.map(({ line, message }) => `${path}:${line}: ${message}`);
+    throw new Error(found.join(nextFailure));
+  }
   return claims;
 }
 export function planClaims(

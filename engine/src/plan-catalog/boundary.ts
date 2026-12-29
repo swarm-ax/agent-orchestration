@@ -11,7 +11,7 @@ export const currentHeading = pythonRegex(
 );
 const sectionHeading = pythonRegex(String.raw`^ {0,3}#{1,2}[ 	]`);
 const markerPrefix = pythonRegex(String.raw`<!--\s*orch:items\b`);
-const itemId = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
+export const itemId = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const separatorCell = pythonRegex("^:?-+:?$");
 
 export const startMarker = "<!-- orch:items:start -->";

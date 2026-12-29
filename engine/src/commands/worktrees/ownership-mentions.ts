@@ -7,6 +7,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 
 const separators = pythonRegex("[\\s|`\"'()\\[\\]<>{},;:=*#]+");
 const punctuation = pythonRegex(String.raw`^\.\/|[.!?/]+$`, "g");
+const trailing = pythonRegex(String.raw`[.,;:!?)\]}]+$`);
 const commit = pythonRegex("^[0-9a-f]{7,64}$", "i");
 const refPrefix = pythonRegex("^refs/(?:heads|tags|remotes)/");
 
@@ -47,6 +48,29 @@ function within(path: string, roots: string[]): boolean {
   return roots.some((root) => resolved === root || resolved.startsWith(root + sep));
 }
 
+const quoting = pythonRegex("[|`\"'<>]+");
+// The start of an absolute path: a slash that opens a word and is not a URL's `//`.
+const pathStart = pythonRegex(String.raw`(?<![^\s(\[{=:])/(?!/)`, "g");
+
+/**
+ * Whether an absolute path with spaces leads here: from each path start, every cut at a word end,
+ * up to the end of its cell, quote or line.
+ */
+function namesWithin(content: string, roots: string[]): boolean {
+  return content
+    .split("\n")
+    .flatMap((line) => line.split(quoting))
+    .some((segment) =>
+      [...segment.matchAll(pathStart)].some((start) => {
+        const words = segment.slice(start.index).split(" ");
+        return words.some((_, i) => {
+          const path = words.slice(0, i + 1).join(" ");
+          return within(path.trimEnd().replace(trailing, ""), roots);
+        });
+      }),
+    );
+}
+
 /** A relative file or directory that exists here; a bare word counts only as a directory. */
 function exists(top: string, token: string): boolean {
   if (token === "" || token.split("/").includes("..")) return false;
@@ -69,7 +93,7 @@ export function checkoutMentions(dir: string, repo: string): (content: string) =
       return true;
     }
     const { top, roots, names, tips } = found;
-    if (roots.some((root) => content.includes(root))) return true;
+    if (roots.some((root) => content.includes(root)) || namesWithin(content, roots)) return true;
     return content.split(separators).some((raw) => {
       const token = raw.replace(punctuation, "");
       if (names.has(token) || (slug !== undefined && token.toLowerCase() === slug)) return true;
