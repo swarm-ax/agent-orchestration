@@ -6,6 +6,9 @@ import { text, type Flags } from "./argv.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts";
 
 const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
+const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z`);
+const PROVIDER_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
+const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
 const MODEL_FIELDS = ["input_tokens", "output_tokens", "usd"];
 const FIELDS = [
   "input_tokens",
@@ -151,6 +154,17 @@ function byModel(rows: readonly Row[], hide: boolean): string[] {
   });
 }
 
+function needsTierActionCheck(row: Row): boolean {
+  const thread = row.tier_thread;
+  const tier = row.service_tier;
+  if (typeof thread !== "string" || !RUN_ID.test(thread)) return false;
+  if (typeof tier !== "string" || tier.trim() === "") return false;
+  if (STANDARD_TIERS.has(tier.trim().toLowerCase())) return false;
+  const provider = row.provider;
+  const hasProvider = typeof provider === "string" && PROVIDER_ID.test(provider);
+  return hasProvider || row.source === "codex" || row.source === "claude";
+}
+
 export function usageView(flags: Flags, folder: string): LedgerCommandResult {
   const by = text(flags, "--by");
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
@@ -158,7 +172,7 @@ export function usageView(flags: Flags, folder: string): LedgerCommandResult {
     refuse("use a positive --last and use --by model only with history --usage");
   const rows = usageRows(folder, text(flags, "--role"), text(flags, "--ref"), last);
   if (rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  if (rows.some((row) => Object.hasOwn(row, "service_tier"))) deferNow("service tier needs Python");
+  if (rows.some(needsTierActionCheck)) deferNow("service tier needs Python");
   const hide = flags.has("--hide-amounts");
   const lines =
     by === "model"

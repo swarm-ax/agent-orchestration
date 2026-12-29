@@ -62,6 +62,46 @@ providers:
       },
     },
   ],
+  [
+    "pacing projects a metered pay_per_use pool and ignores its groups",
+    ["--pacing", "--now", "2026-03-11T00:00:00Z"],
+    {
+      home: {
+        "assets.yaml": `providers:
+  - id: openai-api
+    pay_per_use: true
+    budget_usd: 40
+    budget_window: monthly
+    spent_usd: 10
+    observed_at: 2026-03-11T00:00:00Z
+    resets_at: 2026-04-01T00:00:00Z
+    groups:
+      - name: ignored
+        status: ok
+`,
+      },
+    },
+  ],
+  [
+    "pacing rounds exact half-tenth projections with ties to even",
+    ["--pacing", "--now", "2026-03-01T06:00:00Z"],
+    {
+      home: {
+        "assets.yaml": `providers:
+  - id: even-down
+    used_percent: 25
+    window: session
+    observed_at: 2026-03-01T06:00:00Z
+    resets_at: 2026-03-01T07:00:00Z
+  - id: even-up
+    used_percent: 25.4
+    window: session
+    observed_at: 2026-03-01T06:00:00Z
+    resets_at: 2026-03-01T07:00:00Z
+`,
+      },
+    },
+  ],
 ];
 
 for (const [name, args, setup] of cases) {

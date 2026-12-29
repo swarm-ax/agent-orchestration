@@ -337,6 +337,22 @@ const handled: [string, string[], Setup][] = [
   ["grouping across archives with capping", BY_MODEL, GROUPED],
   ["full grouping", [...BY_MODEL, "--full"], GROUPED],
   ["empty grouping", BY_MODEL, {}],
+  ["grouping with legacy incomplete model fields", BY_MODEL, rich],
+  [
+    "grouping with tiered implementer usage",
+    BY_MODEL,
+    ledger(line({ event: "usage", ref: "old", role: "implementer", service_tier: "fast" })),
+  ],
+  [
+    "grouping with unsafe integer findings and missing fields",
+    BY_MODEL,
+    ledger(
+      select("a", { provider: "", model: "", effort: "" }) +
+        complete("a", { findings: 2 ** 53 }) +
+        complete("b", { findings: 2 ** 53 }) +
+        line({ event: "escalate", ref: "a", from: "Claude:NoEffort" }),
+    ),
+  ],
   ["positive limits", [], pool("tpm_limit: 5\n    max_concurrent: 2 # two")],
   ["over the rotation size", [], ledger(select("a").repeat(16_000))],
   ["archives only", [], { home: { [`${ARCHIVE}1`]: RICH } }],
@@ -406,12 +422,6 @@ const deferred: [string, string[], Setup][] = [
   ],
   ["context", ["--context", "--role", "orchestrator"], rich],
   ["usage", ["--usage"], rich],
-  ["grouping with legacy incomplete model fields", BY_MODEL, rich],
-  [
-    "grouping with tiered implementer usage",
-    BY_MODEL,
-    ledger(line({ event: "usage", ref: "old", role: "implementer", service_tier: "fast" })),
-  ],
   ["json", ["--json"], rich],
   ["split usage", [], { home: { "ledger.jsonl": many, "ledger.jsonl.usage.jsonl": "" } }],
   ["ordered", [], { home: { "ledger.jsonl": many, "ledger.jsonl.order": "" } }],
