@@ -29,7 +29,7 @@ import { transportSend } from "./proxy.ts";
 
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
-const isolated = { AO_ENGINE: "ts", PATH: home };
+const isolated = { AO_ENGINE: undefined, PATH: home };
 
 type Json = Record<string, unknown>;
 
@@ -115,6 +115,7 @@ function runSession(
     cwd: workdir,
     env: {
       ...options.env,
+      AO_ENGINE: "python",
       XDG_RUNTIME_DIR: home,
       AO_NO_DAEMON: "1",
       ...env,
@@ -156,7 +157,7 @@ function postJson(
   });
 }
 
-void test("AO_ENGINE=ts answers eligible stdio MCP calls without Python via entry and cli", () => {
+void test("the default engine answers eligible stdio MCP calls without Python via entry and cli", () => {
   const plan = join(state, "plans", "harvest.md");
   const messages = [
     "{",
@@ -187,7 +188,7 @@ void test("AO_ENGINE=ts answers eligible stdio MCP calls without Python via entr
   }
 });
 
-void test("Python stays default and honors caller and per-call runtime pins", () => {
+void test("TS is the default and honors caller and per-call runtime pins", () => {
   const trace = join(home, "trace");
   const plan = join(state, "plans", "harvest.md");
   const planCall = [call(1, "orch_query", { op: "plan_check", plan })];
@@ -208,9 +209,12 @@ void test("Python stays default and honors caller and per-call runtime pins", ()
   checkUnavailable({ AO_ENGINE: "python" });
   checkUnavailable({ AO_ENGINE: "hybrid" });
   checkUnavailable({ AO_ENGINE: "TS" });
-  checkUnavailable({ AO_ENGINE: "ts", PYTHONIOENCODING: "ascii" });
-  writeFileSync(assets, "preferences:\n  runtime:\n    engine: ts\n");
-  checkUnavailable({});
+  for (const AO_ENGINE of [undefined, "ts"]) {
+    checkUnavailable({ AO_ENGINE, PYTHONIOENCODING: "ascii" });
+    checkUnavailable({ AO_ENGINE, AO_DAEMON_BACKEND: "python" });
+  }
+  writeFileSync(assets, "preferences:\n  runtime:\n    engine: hybrid\n");
+  checkUnavailable({ AO_ENGINE: undefined });
 
   const pinYaml = join(cwd, "pin.yaml");
   writeFileSync(pinYaml, "preferences:\n  runtime:\n    engine: python\n");
@@ -448,7 +452,7 @@ void test("enabled daemon keeps query and keyed mutation routing while unkeyed m
   assert.equal(policy.stdout, "ok: no policy found (defaults apply)\n");
 });
 
-void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", async (t) => {
+void test("HTTP MCP runs unkeyed mutations without Python by default", async (t) => {
   const { isolatedCli } = ensureIsolated();
   const plan = join(state, "plans", "harvest.md");
   const pidLog = join(home, "http-worker-pids");
@@ -480,7 +484,6 @@ void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", a
           PATH: home,
           XDG_RUNTIME_DIR: home,
           AO_NO_DAEMON: "0",
-          AO_DAEMON_BACKEND: "ts",
           PID_LOG: pidLog,
           NODE_OPTIONS: `--preserve-symlinks --preserve-symlinks-main ${pidHook}`,
           ...extraEnv,
@@ -549,7 +552,7 @@ void test("HTTP MCP honors AO_ENGINE=ts for unkeyed mutations without Python", a
   assert.deepEqual(safeRes.structuredContent, expected.replies.get(1)?.structuredContent);
   assert.deepEqual(readPids(), []);
   const unkeyedRes = await sendHttp(defaultOnly, 4, { op: "policy", repo: home });
-  assert.equal(unkeyedRes.isError, true);
-  assert.deepEqual(readPids(), []);
+  assert.deepEqual(unkeyedRes.structuredContent, expected.replies.get(2)?.structuredContent);
+  assert.equal(readPids().length, 1);
   await defaultOnly.stop();
 });

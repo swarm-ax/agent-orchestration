@@ -143,6 +143,21 @@ worker PIDs, worker liveness and the approximate fallback count (capped at
 65535). The CLI keeps unkeyed mutations local so a lost reply
 cannot cause a second write.
 
+### Daemon and transport backend
+
+The Node daemon, `orch mcp`, `pipe` and direct `--rpc` run each call in
+TypeScript and hand a call that defers to `bridge.py`. To roll back to Python,
+set `AO_DAEMON_BACKEND=python`, `AO_ENGINE=python` or
+`preferences.runtime.engine: python`. A `python` entry in
+`preferences.runtime.slice_overrides` rolls back one command. Python also
+answers under `AO_ENGINE=hybrid` or a `hybrid` pin. A default daemon checks each
+caller's variables and pins on every call, so they apply without a restart.
+
+`AO_DAEMON_BACKEND=ts` at startup forces the TypeScript daemon. That daemon
+ignores `AO_ENGINE` and the pins. With `preferences.daemon.durability: on`, the
+default daemon runs Python. Both backends share the `.idempotency/` receipts and
+their `flock`, so a key runs once across a rollback.
+
 ### Optional loopback HTTP
 
 Run `node src/cli.ts daemon --foreground --http-port 0` from `engine/` for
@@ -309,7 +324,7 @@ review scope. There is no CLI or RPC registration. A mixed RPC batch always
 runs in order on one Python bridge. No planner, cap or landing decision reads
 the projection.
 
-The default engine is Python. Empty `AO_ENGINE` and `AO_NATIVE` inherit the
+The default CLI engine is Python. Empty `AO_ENGINE` and `AO_NATIVE` inherit the
 assets settings. Either `AO_ENGINE=python` or `preferences.runtime.engine: python`
 forces Python, including when `AO_ENGINE=hybrid` conflicts with that pin.
 Otherwise the environment selects `hybrid` or `ts` ahead of assets. Both use

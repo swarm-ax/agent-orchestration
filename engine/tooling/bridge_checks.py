@@ -58,7 +58,8 @@ class BridgeChecks(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.ledger = self.root / "ledger.jsonl"
         self.calls = self.root / "calls"
-        self.env = {"HOME": str(self.root), "PATH": str(self.root) + os.pathsep + os.environ["PATH"], "LANG": "C.UTF-8"}
+        self.env = {"HOME": str(self.root), "PATH": str(self.root) + os.pathsep + os.environ["PATH"], "LANG": "C.UTF-8",
+                    "AO_DAEMON_BACKEND": "python"}
         shim = self.root / "python3"
         shim.write_text('#!/bin/sh\necho "$1" >> calls\nexec ' + shlex.quote(sys.executable) + ' "$@"\n')
         shim.chmod(0o700)

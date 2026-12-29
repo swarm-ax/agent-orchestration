@@ -25,7 +25,7 @@ function copySources(dir: string) {
     recursive: true,
     filter: (path) => !path.startsWith("src/regex-fixture-"),
   });
-  cpSync("contracts/wire-v1.json", dir + "/engine/contracts/wire-v1.json");
+  cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   cpSync("bridge.py", dir + "/engine/bridge.py");
   cpSync("package.json", dir + "/engine/package.json");
   const skill = "/skills/agent-orchestration/";
@@ -58,6 +58,7 @@ export function isolate(
     AO_NO_DAEMON: "0",
   };
   delete process.env.AO_DAEMON_BACKEND;
+  delete process.env.AO_ENGINE;
   const children: ChildProcess[] = [];
   t.after(async () => {
     for (const child of children) {

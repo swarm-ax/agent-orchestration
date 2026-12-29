@@ -115,7 +115,7 @@ const deferred = (id: number) =>
     "--idempotency-key=k" + id,
   ]);
 
-await test("daemon CLI selects only exact ts at startup, independently of the caller", async (t) => {
+await test("daemon CLI selects its backend at startup, independently of the caller", async (t) => {
   const { dir, start } = isolate(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
@@ -134,8 +134,8 @@ await test("daemon CLI selects only exact ts at startup, independently of the ca
       result: { pid: number; worker_pid: number; ts_backend?: boolean };
     };
     assert.equal(result.pid, child.pid);
-    assert.equal(result.ts_backend, backend === "ts" ? true : undefined);
-    assert.equal(result.worker_pid === child.pid, backend === "ts");
+    assert.equal(result.ts_backend, backend === "TS" ? undefined : true);
+    assert.equal(result.worker_pid === child.pid, backend !== "TS");
     const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
     child.kill();
     await closed;
@@ -162,7 +162,8 @@ await test("fast and slow deferred mutations report missing Python before caller
       id,
       error: {
         code: -32000,
-        message: "Python unavailable for deferred RPC; action: install python3",
+        message:
+          "Python unavailable for deferred RPC; action: install python3 and restart the daemon",
       },
     })),
   );

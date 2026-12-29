@@ -32,8 +32,9 @@ import { settings } from "./daemon-rpc.ts";
 
 const { testCliEntry } = await import("../tooling/test-cli-entry.ts");
 
-async function launchCopy(t: TestContext, edit = false) {
+async function launchCopy(t: TestContext, edit = false, python = false) {
   const { dir, start, cli } = isolate(t);
+  if (python) process.env.AO_DAEMON_BACKEND = "python";
   writeFileSync(
     dir + "/assets.yaml",
     "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
@@ -60,8 +61,8 @@ async function launchCopy(t: TestContext, edit = false) {
   return { dir, cli, child };
 }
 
-async function startCopy(t: TestContext) {
-  const { dir, cli, child } = await launchCopy(t);
+async function startCopy(t: TestContext, python = false) {
+  const { dir, cli, child } = await launchCopy(t, false, python);
   const input = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" });
   const result = spawnSync(process.execPath, [cli, "--rpc"], { input, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
@@ -98,7 +99,7 @@ await test("a matching version in another checkout still falls back locally", as
 
 for (const file of ["/engine/src/cli.ts", "/skills/agent-orchestration/scripts/orch.py"]) {
   await test("editing a loaded source stops the daemon: " + file, async (t) => {
-    const { dir, child } = await startCopy(t);
+    const { dir, child } = await startCopy(t, file.endsWith(".py"));
     const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
     appendFileSync(dir + file, "\n");
     await closed;
@@ -112,7 +113,7 @@ for (const file of ["/engine/src/cli.ts", "/skills/agent-orchestration/scripts/o
 }
 
 await test("metadata-only changes keep the daemon alive, but edits stop it", async (t) => {
-  const { dir, child } = await startCopy(t);
+  const { dir, child } = await startCopy(t, true);
   const file = dir + "/engine/bridge.py";
   const mode = lstatSync(file).mode;
   chmodSync(file, mode);
@@ -139,6 +140,7 @@ await test("a fresh checkout stays up with configured idle time and future mtime
 
 await test("SIGTERM before listening waits for the worker before removing its directory", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const daemon = dir + "/engine/src/daemon.ts";
   writeFileSync(
     daemon,
@@ -363,6 +365,7 @@ PATH="$ORIGINAL_PATH" exec python3 "$@"
 
 await test("worker parses once, invalidates on edits and replacements and handles removal", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   const path = dir + "/assets.yaml";
   const source = dir + "/skills/agent-orchestration/scripts/orch_assets.py";
   const marker = dir + "/parses";

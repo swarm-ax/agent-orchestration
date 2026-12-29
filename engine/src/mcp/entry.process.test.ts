@@ -103,7 +103,11 @@ await test("a call past the timeout fails with the next action and the server ke
     writeFileSync(join(fake, "python3"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
     const { results, status } = session(
       [call(1, "orch_query", { op: "policy" }), { jsonrpc: "2.0", id: 2, method: "ping" }],
-      { AO_MCP_CALL_TIMEOUT_MS: "1000", PATH: `${fake}:${process.env.PATH ?? ""}` },
+      {
+        AO_DAEMON_BACKEND: "python",
+        AO_MCP_CALL_TIMEOUT_MS: "1000",
+        PATH: `${fake}:${process.env.PATH ?? ""}`,
+      },
     );
     assert.equal(status, 0);
     assert.equal(results.get(1)?.isError, true);

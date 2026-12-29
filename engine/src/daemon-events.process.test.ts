@@ -128,6 +128,7 @@ await test("queued writes survive HTTP disconnect and late UDS delivery", async 
   });
   const connection = once(gate, "connection", { signal: AbortSignal.timeout(10000) });
   const { dir, remote, post, data } = await launch(t, (root) => {
+    process.env.AO_DAEMON_BACKEND = "python";
     gate.listen(root + "/gate");
     patch(
       root + "/engine/bridge.py",

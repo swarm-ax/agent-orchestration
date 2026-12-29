@@ -10,8 +10,27 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
+export type Interpreter = { path: string; id: string };
+
+/** Pre-effect refusal of a call that needs Python. */
+export const PYTHON_UNAVAILABLE =
+  "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
+
+/** The interpreter at this path now; a daemon compares it with the one it recorded at startup. */
+export function interpreterAt(path: string): Interpreter | undefined {
+  try {
+    accessSync(path, constants.X_OK);
+    const stat = statSync(path, { bigint: true });
+    if (!stat.isFile()) return undefined;
+    const file = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+    return { path, id: JSON.stringify([path, realpathSync(path), file]) };
+  } catch {
+    return undefined;
+  }
+}
+
 // Keep the path as found: a virtual environment links the binary but loads its own packages.
-export function interpreter(): { path: string; id: string } | undefined {
+export function interpreter(): Interpreter | undefined {
   const search = process.env.PATH;
   if (search === undefined) return undefined;
   for (const dir of search.split(":")) {
@@ -26,24 +45,28 @@ export function interpreter(): { path: string; id: string } | undefined {
       }
       return undefined;
     }
-    const path = resolve(dir, "python3");
-    try {
-      accessSync(path, constants.X_OK);
-      const stat = statSync(path, { bigint: true });
-      if (!stat.isFile()) continue;
-      return {
-        path,
-        id: JSON.stringify([
-          path,
-          realpathSync(path),
-          `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`,
-        ]),
-      };
-    } catch {
-      // Keep searching, as execvp does.
-    }
+    // Keep searching past an unusable entry, as execvp does.
+    const found = interpreterAt(resolve(dir, "python3"));
+    if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** Whether this entry surely has no python3. Any other error than ENOENT leaves it unknown. */
+function lacksPython(dir: string): boolean {
+  if (!dir.startsWith("/") || dir.split("/").includes("..")) return false;
+  try {
+    statSync(resolve(dir, "python3"));
+    return false;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT";
+  }
+}
+
+/** The identity to compare: "" says PATH has no python3, `undefined` that it cannot be known. */
+export function interpreterId(found: Interpreter | undefined): string | undefined {
+  if (found !== undefined) return found.id;
+  return (process.env.PATH ?? "").split(":").every(lacksPython) ? "" : undefined;
 }
 
 export function socketPath(create = true): string {
