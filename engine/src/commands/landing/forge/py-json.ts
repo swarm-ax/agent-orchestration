@@ -117,226 +117,228 @@ const split = (): never => {
   throw new Defer("a surrogate pair split between a literal and an escape");
 };
 
-class Reader {
-  at = 0;
+type Reader = {
+  at: number;
   readonly text: string;
   readonly unique: boolean;
   readonly exact: boolean;
   readonly lenient: boolean;
-  constructor(text: string, unique: boolean, exact: boolean, lenient = false) {
-    this.text = text;
-    this.unique = unique;
-    this.exact = exact;
-    this.lenient = lenient;
-  }
+};
 
-  fail(reason: string): never {
-    throw new JsonDecodeError(`${reason}: char ${this.at}`);
-  }
+function cursor(text: string, unique: boolean, exact: boolean, lenient = false): Reader {
+  return { at: 0, text, unique, exact, lenient };
+}
 
-  peek(): string | undefined {
-    return this.text[this.at];
-  }
+function failRead(reader: Reader, reason: string): never {
+  throw new JsonDecodeError(`${reason}: char ${reader.at}`);
+}
 
-  skip(): void {
-    for (let char = this.peek(); char !== undefined && SPACE.includes(char); char = this.peek())
-      this.at++;
-  }
+function peek(reader: Reader): string | undefined {
+  return reader.text[reader.at];
+}
 
-  value(depth: number): PyJson {
-    const char = this.peek();
-    if ((char === "{" || char === "[") && depth >= DEPTH) {
-      if (this.lenient) return this.deep();
-      throw new Defer("JSON nests too deep to decide Python's RecursionError");
+function skipSpace(reader: Reader): void {
+  for (let char = peek(reader); char !== undefined && SPACE.includes(char); char = peek(reader))
+    reader.at++;
+}
+
+function readValue(reader: Reader, depth: number): PyJson {
+  const char = peek(reader);
+  if ((char === "{" || char === "[") && depth >= DEPTH) {
+    if (reader.lenient) return readDeep(reader);
+    throw new Defer("JSON nests too deep to decide Python's RecursionError");
+  }
+  if (char === "{") return readObject(reader, depth + 1);
+  if (char === "[") return readArray(reader, depth + 1);
+  if (char === '"') return readString(reader);
+  for (const [word, value] of WORDS) {
+    if (!reader.text.startsWith(word, reader.at)) continue;
+    reader.at += word.length;
+    return value;
+  }
+  return char === "-" || isDigit(char) ? readNumber(reader) : failRead(reader, "Expecting value");
+}
+
+function readNumber(reader: Reader): PyJson {
+  const start = reader.at;
+  if (peek(reader) === "-") reader.at++;
+  if (peek(reader) === "0") reader.at++;
+  else if (isDigit(peek(reader))) readDigits(reader);
+  else failRead(reader, "Expecting value");
+  let float = false;
+  if (peek(reader) === "." && isDigit(reader.text[reader.at + 1])) {
+    reader.at++;
+    float = readDigits(reader);
+  }
+  if (peek(reader) === "e" || peek(reader) === "E") {
+    const mark = reader.at++;
+    if (peek(reader) === "+" || peek(reader) === "-") reader.at++;
+    if (isDigit(peek(reader))) float = readDigits(reader);
+    else reader.at = mark;
+  }
+  const text = reader.text.slice(start, reader.at);
+  const value = Number(text);
+  if (float) return new PyFloat(value);
+  if (Number.isSafeInteger(value)) return value === 0 ? 0 : value;
+  if (!reader.exact) throw new Defer("JSON integer beyond 2**53");
+  if (text.replace("-", "").length > (reader.lenient ? LENIENT.digits : DIGITS))
+    throw new Defer("Python's int digit limit decides this");
+  return new PyInt(BigInt(text));
+}
+
+function readDigits(reader: Reader): true {
+  while (isDigit(peek(reader))) reader.at++;
+  return true;
+}
+
+/**
+ * A string. Python joins only an escaped surrogate pair: a literal half next to an escaped half
+ * stays two code points, which a JS string cannot tell from the pair, so that defers. Only a
+ * string built in memory has a lone literal half; decoded bytes never do.
+ */
+function readString(reader: Reader): string {
+  let out = "";
+  const text: string = reader.text;
+  let run = ++reader.at;
+  let escaped = "";
+  for (;;) {
+    let at = run;
+    let code = text.charCodeAt(at);
+    while (code >= 32 && code !== 34 && code !== 92) {
+      at++;
+      code = text.charCodeAt(at);
     }
-    if (char === "{") return this.object(depth + 1);
-    if (char === "[") return this.array(depth + 1);
-    if (char === '"') return this.string();
-    for (const [word, value] of WORDS) {
-      if (!this.text.startsWith(word, this.at)) continue;
-      this.at += word.length;
-      return value;
+    reader.at = at;
+    const char = text[at];
+    if (char === undefined) return failRead(reader, "Unterminated string");
+    const literal = text.slice(run, at);
+    if (isHigh(escaped) && isLow(literal[0])) split();
+    out += literal;
+    if (char === '"') {
+      reader.at++;
+      return out;
     }
-    return char === "-" || isDigit(char) ? this.number() : this.fail("Expecting value");
+    if (char !== "\\") return failRead(reader, "Invalid control character");
+    escaped = readEscape(reader);
+    if (isLow(escaped) && isHigh(literal.at(-1))) split();
+    out += escaped;
+    run = reader.at;
   }
+}
 
-  number(): PyJson {
-    const start = this.at;
-    if (this.peek() === "-") this.at++;
-    if (this.peek() === "0") this.at++;
-    else if (isDigit(this.peek())) this.digits();
-    else this.fail("Expecting value");
-    let float = false;
-    if (this.peek() === "." && isDigit(this.text[this.at + 1])) {
-      this.at++;
-      float = this.digits();
-    }
-    if (this.peek() === "e" || this.peek() === "E") {
-      const mark = this.at++;
-      if (this.peek() === "+" || this.peek() === "-") this.at++;
-      if (isDigit(this.peek())) float = this.digits();
-      else this.at = mark;
-    }
-    const text = this.text.slice(start, this.at);
-    const value = Number(text);
-    if (float) return new PyFloat(value);
-    if (Number.isSafeInteger(value)) return value === 0 ? 0 : value;
-    if (!this.exact) throw new Defer("JSON integer beyond 2**53");
-    if (text.replace("-", "").length > (this.lenient ? LENIENT.digits : DIGITS))
-      throw new Defer("Python's int digit limit decides this");
-    return new PyInt(BigInt(text));
+/**
+ * One escape. `\uXXXX` gives one UTF-16 unit, so an escaped surrogate pair reads as the one code
+ * point Python joins it into, and a lone surrogate stays lone in both.
+ */
+function readEscape(reader: Reader): string {
+  const kind = reader.text[reader.at + 1];
+  if (kind === "u") {
+    const digits = reader.text.slice(reader.at + 2, reader.at + 6);
+    if (!HEX4.test(digits)) return failRead(reader, "Invalid \\uXXXX escape");
+    reader.at += 6;
+    return String.fromCharCode(Number.parseInt(digits, 16));
   }
+  const mapped = kind === undefined ? undefined : ESCAPES.get(kind);
+  if (mapped === undefined) return failRead(reader, "Invalid \\escape");
+  reader.at += 2;
+  return mapped;
+}
 
-  digits(): true {
-    while (isDigit(this.peek())) this.at++;
-    return true;
+function readObject(reader: Reader, depth: number): PyObject {
+  const pairs: [string, PyJson][] = [];
+  reader.at++;
+  skipSpace(reader);
+  if (peek(reader) === "}") {
+    reader.at++;
+    return buildObject(reader, pairs);
   }
+  for (;;) {
+    const key = readKey(reader);
+    pairs.push([key, readValue(reader, depth)]);
+    if (closes(reader, "}")) return buildObject(reader, pairs);
+  }
+}
 
-  /**
-   * A string. Python joins only an escaped surrogate pair: a literal half next to an escaped half
-   * stays two code points, which a JS string cannot tell from the pair, so that defers. Only a
-   * string built in memory has a lone literal half; decoded bytes never do.
-   */
-  string(): string {
-    let out = "";
-    let run = ++this.at;
-    let escaped = "";
-    for (;;) {
-      const char = this.peek();
-      if (char === undefined) return this.fail("Unterminated string");
-      if (char !== '"' && char !== "\\" && char >= " ") {
-        this.at++;
+/** A member's name, its colon and the spaces around it. */
+function readKey(reader: Reader): string {
+  if (peek(reader) !== '"') failRead(reader, "Expecting property name enclosed in double quotes");
+  const key = readString(reader);
+  skipSpace(reader);
+  if (peek(reader) !== ":") failRead(reader, "Expecting ':' delimiter");
+  reader.at++;
+  skipSpace(reader);
+  return key;
+}
+
+/** A container past `DEPTH`, read with a list of the open ones instead of the call stack. */
+function readDeep(reader: Reader): PyJson {
+  const open: { list: boolean; key: string; items: PyJson[]; pairs: [string, PyJson][] }[] = [];
+  for (;;) {
+    const char = peek(reader);
+    let value: PyJson;
+    if (char === "{" || char === "[") {
+      if (open.length >= LENIENT.depth) throw new Defer("JSON nests past Python's limit");
+      const list = char === "[";
+      reader.at++;
+      skipSpace(reader);
+      if (peek(reader) !== (list ? "]" : "}")) {
+        open.push({ list, key: list ? "" : readKey(reader), items: [], pairs: [] });
         continue;
       }
-      const literal = this.text.slice(run, this.at);
-      if (isHigh(escaped) && isLow(literal[0])) split();
-      out += literal;
-      if (char === '"') {
-        this.at++;
-        return out;
+      reader.at++;
+      value = list ? [] : buildObject(reader, []);
+    } else value = readValue(reader, 0);
+    for (;;) {
+      const top = open.at(-1);
+      if (top === undefined) return value;
+      if (top.list) top.items.push(value);
+      else top.pairs.push([top.key, value]);
+      if (!closes(reader, top.list ? "]" : "}")) {
+        if (!top.list) top.key = readKey(reader);
+        break;
       }
-      if (char !== "\\") return this.fail("Invalid control character");
-      escaped = this.escape();
-      if (isLow(escaped) && isHigh(literal.at(-1))) split();
-      out += escaped;
-      run = this.at;
+      open.pop();
+      value = top.list ? top.items : buildObject(reader, top.pairs);
     }
   }
+}
 
-  /**
-   * One escape. `\uXXXX` gives one UTF-16 unit, so an escaped surrogate pair reads as the one code
-   * point Python joins it into, and a lone surrogate stays lone in both.
-   */
-  escape(): string {
-    const kind = this.text[this.at + 1];
-    if (kind === "u") {
-      const digits = this.text.slice(this.at + 2, this.at + 6);
-      if (!HEX4.test(digits)) return this.fail("Invalid \\uXXXX escape");
-      this.at += 6;
-      return String.fromCharCode(Number.parseInt(digits, 16));
-    }
-    const mapped = kind === undefined ? undefined : ESCAPES.get(kind);
-    if (mapped === undefined) return this.fail("Invalid \\escape");
-    this.at += 2;
-    return mapped;
+function readArray(reader: Reader, depth: number): readonly PyJson[] {
+  const items: PyJson[] = [];
+  reader.at++;
+  skipSpace(reader);
+  if (peek(reader) === "]") {
+    reader.at++;
+    return items;
   }
+  for (;;) {
+    items.push(readValue(reader, depth));
+    if (closes(reader, "]")) return items;
+  }
+}
 
-  object(depth: number): PyObject {
-    const pairs: [string, PyJson][] = [];
-    this.at++;
-    this.skip();
-    if (this.peek() === "}") {
-      this.at++;
-      return this.build(pairs);
-    }
-    for (;;) {
-      const key = this.key();
-      pairs.push([key, this.value(depth)]);
-      if (this.closes("}")) return this.build(pairs);
-    }
-  }
+/** After a member: true past the closing bracket, false past a comma and its spaces. */
+function closes(reader: Reader, bracket: string): boolean {
+  skipSpace(reader);
+  const char = peek(reader);
+  reader.at++;
+  if (char === bracket) return true;
+  if (char !== ",") failRead(reader, "Expecting ',' delimiter");
+  skipSpace(reader);
+  return false;
+}
 
-  /** A member's name, its colon and the spaces around it. */
-  key(): string {
-    if (this.peek() !== '"') this.fail("Expecting property name enclosed in double quotes");
-    const key = this.string();
-    this.skip();
-    if (this.peek() !== ":") this.fail("Expecting ':' delimiter");
-    this.at++;
-    this.skip();
-    return key;
-  }
-
-  /** A container past `DEPTH`, read with a list of the open ones instead of the call stack. */
-  deep(): PyJson {
-    const open: { list: boolean; key: string; items: PyJson[]; pairs: [string, PyJson][] }[] = [];
-    for (;;) {
-      const char = this.peek();
-      let value: PyJson;
-      if (char === "{" || char === "[") {
-        if (open.length >= LENIENT.depth) throw new Defer("JSON nests past Python's limit");
-        const list = char === "[";
-        this.at++;
-        this.skip();
-        if (this.peek() !== (list ? "]" : "}")) {
-          open.push({ list, key: list ? "" : this.key(), items: [], pairs: [] });
-          continue;
-        }
-        this.at++;
-        value = list ? [] : this.build([]);
-      } else value = this.value(0);
-      for (;;) {
-        const top = open.at(-1);
-        if (top === undefined) return value;
-        if (top.list) top.items.push(value);
-        else top.pairs.push([top.key, value]);
-        if (!this.closes(top.list ? "]" : "}")) {
-          if (!top.list) top.key = this.key();
-          break;
-        }
-        open.pop();
-        value = top.list ? top.items : this.build(top.pairs);
-      }
-    }
-  }
-
-  array(depth: number): readonly PyJson[] {
-    const items: PyJson[] = [];
-    this.at++;
-    this.skip();
-    if (this.peek() === "]") {
-      this.at++;
-      return items;
-    }
-    for (;;) {
-      items.push(this.value(depth));
-      if (this.closes("]")) return items;
-    }
-  }
-
-  /** After a member: true past the closing bracket, false past a comma and its spaces. */
-  closes(bracket: string): boolean {
-    this.skip();
-    const char = this.peek();
-    this.at++;
-    if (char === bracket) return true;
-    if (char !== ",") this.fail("Expecting ',' delimiter");
-    this.skip();
-    return false;
-  }
-
-  /** The object hook: `_no_dup_pairs` when unique, else a dict (the last value, the first place). */
-  build(pairs: readonly (readonly [string, PyJson])[]): PyObject {
-    const dict = new Map(pairs);
-    if (this.unique && dict.size !== pairs.length) throw new DupKeyError();
-    return dict;
-  }
+/** The object hook: `_no_dup_pairs` when unique, else a dict (the last value, the first place). */
+function buildObject(reader: Reader, pairs: readonly (readonly [string, PyJson])[]): PyObject {
+  const dict = new Map(pairs);
+  if (reader.unique && dict.size !== pairs.length) throw new DupKeyError();
+  return dict;
 }
 
 /** `json.JSONDecoder().raw_decode(text)`: one value at the start of `text`, and where it ends. */
 export function pyJsonRawDecode(text: string): readonly [PyJson, number] {
-  const reader = new Reader(text, false, false);
-  return [reader.value(0), reader.at];
+  const reader = cursor(text, false, false);
+  return [readValue(reader, 0), reader.at];
 }
 
 /**
@@ -345,18 +347,18 @@ export function pyJsonRawDecode(text: string): readonly [PyJson, number] {
  * past 2**53 unless `exact` reads them as `PyInt` (to 640 digits).
  */
 export function pyJsonLoads(text: string, unique = false, exact = false): PyJson {
-  return document(new Reader(text, unique, exact));
+  return document(cursor(text, unique, exact));
 }
 
 /** `json.loads(text)` with Python 3.14's default limits, for data whose unread members must not
  * decide the outcome. Big ints read as `PyInt`. */
 export const pyJsonLoadsLenient = (text: string): PyJson =>
-  document(new Reader(text, false, true, true));
+  document(cursor(text, false, true, true));
 
 function document(reader: Reader): PyJson {
-  reader.skip();
-  const value = reader.value(0);
-  reader.skip();
-  if (reader.at !== reader.text.length) reader.fail("Extra data");
+  skipSpace(reader);
+  const value = readValue(reader, 0);
+  skipSpace(reader);
+  if (reader.at !== reader.text.length) failRead(reader, "Extra data");
   return value;
 }
