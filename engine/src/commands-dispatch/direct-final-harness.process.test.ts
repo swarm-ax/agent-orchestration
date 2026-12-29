@@ -304,16 +304,14 @@ export type Row = Spec & {
   oracle?: RegExp;
   /** orch.py's exit status. */
   exit: number;
-  /** A known divergence: the case still runs, reported as a todo instead of failing. */
-  divergent?: string;
 };
 
 /** One test per row: the differential comparison, then the expected outcome. `AO_DC_TRACE=1`
  * prints each outcome, to classify a new row. */
 export async function runRows(prefix: string, rows: readonly Row[]): Promise<void> {
   for (const row of rows) {
-    const { expect, oracle, exit, divergent, ...spec } = row;
-    await test(`${prefix}: ${row.name}`, divergent === undefined ? {} : { todo: divergent }, () => {
+    const { expect, oracle, exit, ...spec } = row;
+    await test(`${prefix}: ${row.name}`, () => {
       const outcome = compare(spec);
       if (process.env.AO_DC_TRACE === "1")
         console.log(JSON.stringify({ name: row.name, ...outcome }));
