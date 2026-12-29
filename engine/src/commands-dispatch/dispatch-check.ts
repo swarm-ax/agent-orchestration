@@ -25,6 +25,8 @@ import {
   flagValue,
   guarded,
   handled,
+  invalidForgeRef,
+  localRefAdvice,
   readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
@@ -76,6 +78,9 @@ function selectionRefusal(
   checkContextChoices(args);
   earlyArgDefers(args, ref);
   exclusiveObservation(args);
+  const invalidRef = invalidForgeRef(ref);
+  if (invalidRef !== undefined)
+    return handled(1, [action(`rerun select with ${localRefAdvice(invalidRef)}`)]);
   const input = {
     ref,
     selection,
@@ -117,6 +122,10 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
+    const invalidReceiptRef =
+      typeof found.row.ref === "string" ? invalidForgeRef(found.row.ref) : undefined;
+    if (invalidReceiptRef !== undefined)
+      return handled(1, [action(`rerun select with ${localRefAdvice(invalidReceiptRef)}`)]);
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))

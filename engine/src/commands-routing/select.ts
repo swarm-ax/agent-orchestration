@@ -31,6 +31,8 @@ import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
 import {
   ITEM,
+  invalidForgeRef,
+  localRefAdvice,
   SELECT,
   parseSelectOptions,
   selectEnvironment,
@@ -287,6 +289,11 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
     const help = wantsHelp ? helpText("select", [last], host.env) : undefined;
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     if (wantsHelp) deferNow("flag needs argparse");
+    const invalidRef = invalidForgeRef(text(flags, "--ref"));
+    if (invalidRef !== undefined)
+      return handled(1, [
+        action(`use ${localRefAdvice(invalidRef)}, or a numeric forge ref such as '...#618'`),
+      ]);
     const env = selectEnvironment(flags, host);
     if (flags.has("--override") || flags.has("--reason")) {
       const refused = selectOverrideRefusal(flags, env);

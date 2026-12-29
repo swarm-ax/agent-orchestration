@@ -1,6 +1,8 @@
 import type { LockMeter, ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
 
+export { invalidForgeRef, localRefAdvice } from "../commands/shared/forge-ref.ts";
+
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
   beforeGateLock?: () => void;

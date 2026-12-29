@@ -14,6 +14,8 @@ import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
+export { invalidForgeRef, localRefAdvice } from "../commands/shared/forge-ref.ts";
+
 const ROLES = ["implementer", "reviewer", "orchestrator"];
 
 export const SELECT: Spec = {
