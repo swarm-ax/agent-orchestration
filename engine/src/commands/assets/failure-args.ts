@@ -97,8 +97,10 @@ function storeValue(
     deferNow(`flag ${name} needs Python`);
   if (val.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
   if (name === "--ref" && val.includes("://")) deferNow("--ref URL needs Python");
+  if (name === "--role" && !ROLES.has(val)) deferNow(`invalid --role ${val}`);
+  if ((name === "--repo" || name === "--ledger" || name === "--assets") && val.trim() === "")
+    deferNow("empty path is an argparse error");
   if (name === "--known") known.push(val);
-  else if (name !== "--select" && vals.has(name)) deferNow(`repeated flag ${name}`);
   else vals.set(name, val);
 }
 
@@ -126,13 +128,11 @@ export function parseArgs(argv: readonly string[]): Parsed {
   }
   if (pos.length !== 1) deferNow("failure positional args need Python");
   if ((vals.get("--ref") ?? "") === "") deferNow("missing --ref needs Python");
-  const role = vals.get("--role");
-  if (role !== undefined && !ROLES.has(role)) deferNow(`invalid --role ${role}`);
   const select = vals.get("--select");
   return {
     message: pos[0] ?? "",
     ref: vals.get("--ref"),
-    role,
+    role: vals.get("--role"),
     repo: vals.get("--repo"),
     ledger: vals.get("--ledger"),
     assets: vals.get("--assets"),

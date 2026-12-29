@@ -29,6 +29,7 @@ const HANDBACK: Spec = {
   },
   switches: ["--expect-pr", "--design-block"],
   required: ["--ref"],
+  lastWins: ["--ref", "--query", "--report", "--receipt", "--run-id", "--assets"],
 };
 
 /** What `shlex.join` leaves unquoted, so a corrective command shows the value as typed. */
