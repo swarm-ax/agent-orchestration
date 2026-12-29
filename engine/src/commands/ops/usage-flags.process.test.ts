@@ -360,6 +360,23 @@ compareParity("--since with --run-id hits bulk conflict", enabledWithLedger, [
   "2026-01-01T00:00:00Z",
   ...NOW,
 ]);
+compareParity("Claude bulk rejects --input before reading it", enabledWithLedger, [
+  "--from",
+  "claude",
+  "--input",
+  "missing.json",
+  ...NOW,
+]);
+compareParity("Codex mapping rejects --input before loading evidence", enabledWithLedger, [
+  "--from",
+  "codex",
+  "--input",
+  "missing.json",
+  "--map-from",
+  "t3",
+  "missing-map.json",
+  ...NOW,
+]);
 compareParity("--from t3 with --sessions fails cleanly", enabledWithLedger, [
   "--from",
   "t3",
@@ -431,16 +448,7 @@ expectDefer("non-safe --quality still defers", enabledFiles, [
   "--quality",
   "rework=9007199254740993",
 ]);
-expectDefer("valid --since on codex still defers", enabledFiles, [
-  "--from",
-  "codex",
-  "--sessions",
-  ".",
-  "--since",
-  "2026-01-01T00:00:00Z",
-  ...NOW,
-]);
-expectDefer("--skip-incomplete with --map-from claude still defers", enabledFiles, [
+expectDefer("missing mapping file with --skip-incomplete", enabledFiles, [
   "--from",
   "claude",
   "--skip-incomplete",

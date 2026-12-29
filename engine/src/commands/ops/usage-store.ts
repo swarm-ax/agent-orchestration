@@ -459,7 +459,7 @@ function isAbsolutePath(cwd: string): boolean {
   return cwd.startsWith("/") || WINDOWS_ABS.test(cwd);
 }
 
-function stampBeforeOrEq(left: WindowInstant, right: WindowInstant): boolean {
+export function stampBeforeOrEq(left: WindowInstant, right: WindowInstant): boolean {
   return left.ms < right.ms || (left.ms === right.ms && left.micros <= right.micros);
 }
 

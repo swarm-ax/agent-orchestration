@@ -263,6 +263,36 @@ void test("spill followed by malformed ledger defer leaves writeGuard clear and 
 
 const parityScenarios: Scenario[] = [
   {
+    name: "mapped since preserves cutoff and skip flag on replay",
+    files: mappedFiles(
+      claudeRow("req-1", "session-a") +
+        claudeRow("older", "session-a", { timestamp: "2026-12-20T07:00:00Z" }),
+      [baseThread],
+    ),
+    args: [...mapArgs, "--since", "2026-12-20T08:00:00Z", "--skip-incomplete"],
+    runs: 2,
+  },
+  {
+    name: "recentRuns with 1-digit fractional ISO timestamp matches Python",
+    args: mapArgs,
+    files: mappedFiles(
+      claudeRow("req-win", "session-win", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00.5Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+    ),
+  },
+  {
     name: "explicit providerThreadId capture and idempotent replay",
     files: mappedFiles(claudeRow("first"), [
       { id: "thread-a", ref: "PR-1", state: "closed", role: "implementer", harness: "t3" },
