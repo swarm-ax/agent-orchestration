@@ -33,7 +33,7 @@ const writeLedger = (fx: Fixture, rows: object[]) =>
   writeFileSync(fx.ledger, rows.map((row) => JSON.stringify(row) + "\n").join(""));
 const table = (rows: string) =>
   `## Current state\n| ID | State | Branch |\n| --- | --- | --- |\n${rows}`;
-const broken = table("| a | in progress | |\n");
+const broken = table("| a | in progress | bad..name |\n");
 const foreign = "https://example.test/other/shop/pull/4";
 
 for (const [label, content] of [
@@ -119,9 +119,9 @@ void test("ownership lets a complete without run_id end no named run", (t) => {
   const open = { event: "dispatch-check", result: "ok", repo: "repo", ref: "#1", ts: ago(0) };
   const done = { event: "complete", repo: "repo", ref: "#1", outcome: "ok" };
   writeLedger(fx, [{ ...open, run_id: "w" }, done]);
-  assert.equal(run(fx).output.complete, false);
+  assert.equal(run(fx).output.unclaimed, "unknown");
   writeLedger(fx, [open, done]);
-  assert.equal(run(fx).output.complete, true);
+  assert.equal(run(fx).output.unclaimed, "clear");
 });
 
 void test("ownership opens nothing for an unverified select and its check", (t) => {
@@ -161,7 +161,6 @@ void test("ownership omits an unlocated run aged exactly 24 h", (t) => {
   assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), {
     claims: [],
     recentUnlocated: 0,
-    first: undefined,
   });
 });
 
@@ -176,7 +175,7 @@ void test("ownership leaves an unlocated item to a valid export that lists its t
   assert.equal(run(fx).output.complete, false);
   fx.exportSessions(listed);
   const covered = run(fx, "--sessions-file", fx.sessions);
-  assert.equal(covered.output.complete, false, covered.stderr);
+  assert.equal(covered.output.complete, true, covered.stderr);
   assert.deepEqual(covered.output.sources[0], { id: "plans", status: "ok" });
   assert.ok(covered.stderr.includes(`plans: ${plan}:4: active item a has no`), covered.stderr);
   fx.exportSessions(listed, { complete: false });
@@ -199,24 +198,20 @@ void test("ownership takes an item's thread from its dispatch receipt", (t) => {
   assert.equal(run(fx, "--sessions-file", fx.sessions).output.complete, true);
 });
 
-for (const [thread, missing] of [
-  ["", "no thread"],
-  ["gone", "thread gone is not in the sessions export"],
-] as const) {
-  void test(`ownership blocks an unlocated item with ${missing}`, (t) => {
-    const fx = fixture(t);
-    const plan = join(fx.plans, "p.md");
-    writeFileSync(plan, threaded(thread));
-    fx.exportSessions([]);
-    const { output, stderr } = run(fx, "--sessions-file", fx.sessions);
-    assert.equal(output.complete, false);
-    assert.ok(
-      stderr.includes(`plans: ${plan}:4: active item a has no ownership locator and ${missing}`),
-      stderr,
-    );
-    assert.ok(stderr.includes(`action: add a Branch or path to item a in ${plan}`), stderr);
-  });
-}
+void test("ownership blocks an unlocated item whose thread is not in the export", (t) => {
+  const fx = fixture(t);
+  const plan = join(fx.plans, "p.md");
+  writeFileSync(plan, threaded("gone"));
+  fx.exportSessions([]);
+  const { output, stderr } = run(fx, "--sessions-file", fx.sessions);
+  assert.equal(output.complete, false);
+  const missing = "thread gone is not in the sessions export";
+  assert.ok(
+    stderr.includes(`plans: ${plan}:4: active item a has no ownership locator and ${missing}`),
+    stderr,
+  );
+  assert.ok(stderr.includes(`action: add a Branch or path to item a in ${plan}`), stderr);
+});
 
 void test("ownership needs every thread of an unlocated item in the export", (t) => {
   const fx = fixture(t);
@@ -233,7 +228,9 @@ void test("ownership reports every failing row of a plan with its action", (t) =
   const plan = join(fx.plans, "p.md");
   writeFileSync(
     plan,
-    table("| a | in progress | |\n| b | in progress | bad..name |\n| c | in progress | |\n"),
+    table(
+      "| a | in progress | bad..a |\n| b | in progress | bad..b |\n| c | in progress | bad..c |\n",
+    ),
   );
   const { stderr } = run(fx);
   for (const [line, id] of [
@@ -298,7 +295,7 @@ void test("ownership reports ragged, duplicate and semantic row failures togethe
   writeFileSync(
     plan,
     "## Current state\n| ID | State | Branch | Threads |\n| --- | --- | --- | --- |\n" +
-      "| a | in progress | | |\n| b | in progress |\n| c | in progress | bad..name | |\n| d |\n" +
+      "| a | in progress | bad..a | |\n| b | in progress |\n| c | in progress | bad..name | |\n| d |\n" +
       "| e | pending | | |\n| e | pending | | |\n| - | pending | | |\n",
   );
   const { output, stderr } = run(fx);

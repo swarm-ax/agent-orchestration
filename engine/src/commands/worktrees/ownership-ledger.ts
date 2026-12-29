@@ -222,7 +222,7 @@ export function ledgerClaims(
   assets: string,
   repo: string,
   config: AssetsLoad,
-): { claims: Claim[]; recentUnlocated: number; first: string | undefined } {
+): { claims: Claim[]; recentUnlocated: number } {
   if (!config.ok) throw new Error("unreadable assets");
   const context = { repo, matches: repoMatcher(repo, repoAliases(config.assets)) };
   const file = join(dirname(assets), "ledger.jsonl");
@@ -236,7 +236,6 @@ export function ledgerClaims(
   const since = Date.now() - recent;
   let omitted = 0;
   let recentUnlocated = 0;
-  let first: string | undefined;
   const claims = [...ledger.attempts].flatMap(([id, attempt]) => {
     if (attempt.seen === 0) return [];
     const usable = attempt.rows.filter(({ row }) => located([row]).length > 0);
@@ -244,11 +243,10 @@ export function ledgerClaims(
       omitted += 1;
       if (!attempt.ended && attempt.seen > since) {
         recentUnlocated += 1;
-        first ??= `${attempt.at}: open attempt ${id}`;
       }
     }
     return usable.flatMap(({ at, row }) => atLine(at, () => activeClaims([row], id, repo)));
   });
   if (omitted > 0) note(`ledger: unlocated_omitted=${omitted} (recent open: ${recentUnlocated})`);
-  return { claims, recentUnlocated, first };
+  return { claims, recentUnlocated };
 }

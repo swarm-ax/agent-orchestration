@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 export type Snapshot = {
   repo: string;
   complete: boolean;
+  unclaimed: "clear" | "unknown";
   valid_until: string;
   observed_at: string;
   sources: { id: string; status: string }[];
@@ -36,6 +37,10 @@ export function fixture(t: TestContext): Fixture {
     XDG_CONFIG_HOME: join(root, "config"),
     XDG_STATE_HOME: join(root, "state"),
     AO_ENGINE: "node",
+    AO_SWARMREADY_BIN: resolve(
+      import.meta.dirname,
+      "../../../node_modules/@swarm-ax/swarmready-tools/bin/swarmready",
+    ),
     PATH: dirname(process.execPath) + ":" + (process.env.PATH ?? ""),
     AGENT_ORCHESTRATION_ASSETS: join(root, "assets.yaml"),
     GIT_CONFIG_NOSYSTEM: "1",
