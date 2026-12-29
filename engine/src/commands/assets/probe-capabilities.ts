@@ -25,6 +25,38 @@ const LEDGER_ADVISORY =
   "advisory: restore read access to the ledger and rerun probe --capabilities";
 const SWITCHES = new Set(["--capabilities", "--full"]);
 const VALUES = new Set(["--assets", "--ledger", "--now"]);
+const PYTHON_OPTIONS = [
+  ...SWITCHES,
+  ...VALUES,
+  "--catalog",
+  "--init",
+  "--provider",
+  "--low-threshold",
+  "--exhausted-threshold",
+  "--available",
+  "--fresh",
+  "--idempotency-key",
+  "--help",
+];
+
+function refuseArguments(): never {
+  return finish(
+    handled(2, [
+      "error: invalid probe --capabilities arguments",
+      "action: check the arguments and rerun probe --capabilities",
+    ]),
+  );
+}
+
+function unsupportedFlag(name: string, hasValue: boolean): never {
+  if (hasValue && SWITCHES.has(name)) refuseArguments();
+  if (
+    name === "-h" ||
+    (name.startsWith("--") && PYTHON_OPTIONS.some((option) => option.startsWith(name)))
+  )
+    deferNow("probe option needs argparse or the Python probe");
+  return refuseArguments();
+}
 
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const nonempty = (value: string | undefined): string | undefined =>
@@ -48,15 +80,15 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
       flags.set(name, "");
       continue;
     }
-    if (!VALUES.has(name)) deferNow("probe option needs argparse or the Python probe");
+    if (!VALUES.has(name)) unsupportedFlag(name, cut >= 0);
     const value = cut < 0 ? argv[++i] : token.slice(cut + 1);
-    if (value === undefined || (cut < 0 && value.startsWith("-")))
+    if (cut < 0 && value !== undefined && value.startsWith("-"))
       deferNow("probe value needs argparse");
-    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value))
-      deferNow("empty path option");
+    if (value === undefined) refuseArguments();
+    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value)) refuseArguments();
     flags.set(name, value);
   }
-  if (!flags.has("--capabilities")) deferNow("probe needs --capabilities");
+  if (!flags.has("--capabilities")) refuseArguments();
   return flags;
 }
 
