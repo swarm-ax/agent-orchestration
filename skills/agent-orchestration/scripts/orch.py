@@ -62,6 +62,7 @@ def __getattr__(name):
 
 
 if __name__ == "__main__":
+    _implementation._one_shot_projection = sys.argv[1:2] in (["scope"], ["dispatch-check"])
     sys.exit(_implementation.main())
 
 # A regular import exposes the implementation's own globals to Python callers.

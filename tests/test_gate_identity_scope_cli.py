@@ -457,5 +457,42 @@ class CliWrittenOwnRepoAndNegativeControlTests(unittest.TestCase):
             self.assertEqual(b_impl.snapshot.items[1].outcome, scope_mod.ScopeOutcome.SAME)
 
 
+class ProjectionGCTests(unittest.TestCase):
+    def test_gc_is_scoped_to_one_shot_projection(self):
+        import gc
+
+        self.addCleanup(gc.enable if gc.isenabled() else gc.disable)
+        gc.enable()
+        seen = []
+
+        def project():
+            return scope_io.project_ledger_scope(orch, raw_ref="PR-1", ledger_path="unused", fetch_remotes=())
+
+        def read(*args):
+            seen.append(gc.isenabled())
+            return ()
+
+        with mock.patch.object(scope_io, "read_scope_rows", read):
+            project()
+            self.assertEqual(seen, [True])
+            with mock.patch.object(orch, "_one_shot_projection", True, create=True):
+                project()
+                self.assertTrue(gc.isenabled())
+                self.assertEqual(seen, [True, False])
+
+                def fail(*args):
+                    with mock.patch.object(scope_io, "read_scope_rows", read):
+                        project()
+                    self.assertFalse(gc.isenabled())
+                    raise ValueError("broken ledger")
+
+                with mock.patch.object(scope_io, "read_scope_rows", fail):
+                    for enabled in (True, False):
+                        (gc.enable if enabled else gc.disable)()
+                        with self.assertRaisesRegex(ValueError, "broken ledger"):
+                            project()
+                        self.assertEqual(gc.isenabled(), enabled)
+
+
 if __name__ == "__main__":
     unittest.main()

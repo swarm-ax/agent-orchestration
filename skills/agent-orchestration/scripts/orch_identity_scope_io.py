@@ -2,6 +2,8 @@
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import wraps
+import gc
 import os
 
 
@@ -343,6 +345,23 @@ def _gather_evidence_with_remotes(
     )
 
 
+def _defer_projection_gc(project):
+    @wraps(project)
+    def run(core, **kwargs):
+        # Only the standalone CLI owns the process-wide collector. Let the
+        # projection frame drop its temporary ledger rows before resuming it.
+        if not getattr(core, "_one_shot_projection", False) or not gc.isenabled():
+            return project(core, **kwargs)
+        gc.disable()
+        try:
+            return project(core, **kwargs)
+        finally:
+            gc.enable()
+
+    return run
+
+
+@_defer_projection_gc
 def project_ledger_scope(
     core,
     *,
