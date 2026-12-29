@@ -778,7 +778,6 @@ export const STATIC_REASON_LINES = String.raw`
 "directory flag"
 "directory spelling"
 "directory vanished"
-"dirty first-round manifest is not ported"
 "discovery cache cannot be written"
 "discovery file cannot be opened safely"
 "discovery file contains escaped surrogates"
