@@ -92,10 +92,11 @@ export const nodeTailHooks = (i: {
   validateEvidence: TailHooks["evidence"];
   repoDir?: string;
   env?: Readonly<Record<string, string | undefined>>;
+  ci?: TailHooks["ci"];
 }): TailHooks => ({
   adjudications: () => (i.adjudicate ? defer("--adjudicate is not ported") : []),
   evidence: i.validateEvidence,
   manifest: (effective) =>
     i.repoDir === undefined ? {} : attachManifest(i.repoDir, effective, i.env),
-  ci: () => defer("review CI read is not ported"),
+  ci: i.ci ?? (() => defer("review CI read is not ported")),
 });

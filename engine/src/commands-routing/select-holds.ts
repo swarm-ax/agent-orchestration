@@ -76,9 +76,9 @@ function unclaimed(caps: Scan["rounds"]): boolean {
 }
 
 function recordedCap(caps: Scan["rounds"]): Scan["rounds"][number] | undefined {
-  const versioned = caps.findLast((row) => row.has("cap_v1"));
-  if (versioned === undefined) return caps.at(-1);
-  return caps.find((row) => row.get("decision") === "close-and-redesign") ?? versioned;
+  const close = caps.find((row) => row.get("decision") === "close-and-redesign");
+  if (close !== undefined) return close;
+  return caps.findLast((row) => row.has("cap_v1")) ?? caps.at(-1);
 }
 
 type HeldRange = { final: boolean; head?: string | undefined } | undefined;
@@ -96,6 +96,7 @@ function requireLegacyRange(
     return false;
   }
   if (!rounds.some((row) => row.has("cap_decision")) || decision === undefined) return false;
+  if (rounds.some((row) => row.get("cap_decision") === "close-and-redesign")) return true;
   const worker = decision.get("worker_run");
   if (typeof worker !== "string" || worker === "") return false;
   const final = rounds.find(

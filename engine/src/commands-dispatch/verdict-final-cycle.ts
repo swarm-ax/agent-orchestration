@@ -75,6 +75,7 @@ export function recordedCycle(
       undecided();
   const replayed = replayReservations(snapshots, spend, compareTrees(git, spend));
   const final = recordedVerdict(rounds, replayed, options, "");
-  if (final?.head !== slot.head) return undecided();
+  const closed = rounds.some((row) => row.cap_decision === "close-and-redesign");
+  if (final === undefined || (final.head !== slot.head && !closed)) return undecided();
   return { exitCode: 3, text: "rerun land-check for the recorded final verdict", locked: false };
 }

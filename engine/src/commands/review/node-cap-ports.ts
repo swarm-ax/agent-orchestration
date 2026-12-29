@@ -146,21 +146,6 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
   });
 }
 
-function precheckPatch(r: rev.Row, seen: rev.CapHistory, opts: rev.ReviewOptions): void {
-  if (r.event !== "review-round" || rev.truthy(seen.decision)) return;
-  if (r.dirty !== false || !rev.truthy(r.base) || !rev.truthy(r.head)) return;
-  const p = seen.rounds.findLast((x) => !rev.truthy(x.cap_decision));
-  const key = p !== undefined && (rev.truthy(p.patch_id) || rev.truthy(p.budget_key));
-  if (!key || !rev.truthy(p.base) || !rev.truthy(p.head)) return;
-  let capped = false;
-  try {
-    capped = rev.ordinaryBudget(seen.rounds, { ...opts }).capped;
-  } catch {
-    return;
-  }
-  if (!capped) h.defer("patch version comparison");
-}
-
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
   if (rev.correctionEnabled(inp.options)) once();
@@ -176,7 +161,6 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   if (prev === undefined) {
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
-    precheckPatch(r, seen, options);
     const fin = seen.final;
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
       h.defer("selected_review is not ported");
@@ -200,7 +184,6 @@ export function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet):
         ? `run ${cmd}, then report it to the user with the evidence`
         : `run ${cmd}`;
     },
-    history: () => st.nodeCapHistory(inp.path, hc.repo, inp.record.ref, inp.aliases),
     checkCapRebase: (row, fin, rounds) => st.checkCapRebase(hc, row, fin, rounds),
     capRuns: () => h.reviewAuthorRuns(inp.path, inp.record.ref, names, inp.aliases, ar),
   };
@@ -236,7 +219,6 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
         checkoutIdentity: (id) => track(br.checkoutIdentity(id)),
         refRows: (ns) => (track(ns), track(br.refRows(ns))),
         cap: ctx.lineageStart === undefined ? cap : { ...cap, lineageStart: ctx.lineageStart },
-        redesignRounds: () => st.nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
         tail: { ...br.tail, evidence },
       });
     },

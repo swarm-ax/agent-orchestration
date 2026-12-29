@@ -715,6 +715,8 @@ def _review_round(core, a):
         core._action("candidate already recorded for this reviewer run")
         return 0
     _store_imported_report(core, a, assets, aliases, repo, repo_dir, ref, written, path)
+    if recorded.get("full_rebase") is True and recorded.get("cap_decision") == "close-and-redesign":
+        return core._sibling_module("orch_cap_update").report_closed_rebase(core, a, ref, repo, repo_dir)
     if recorded.get("unexecuted"):
         verification = core._sibling_module("orch_review_verification")
         return verification.hold(core, a, gate, repo_dir, repo, ref,
@@ -724,8 +726,7 @@ def _review_round(core, a):
             core, a, path, repo_dir, repo, ref, options, gate, self_limit,
             n, recorded, row, retry, ci, report, fix_round, _finish_recording,
         )
-    return _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit,
-                             n, recorded, row, retry, ci, report, fix_round)
+    return _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit, n, recorded, row, retry, ci, report, fix_round)
 
 
 def _store_imported_report(core, a, assets, aliases, repo, repo_dir, ref, written, ledger_path):
