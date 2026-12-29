@@ -6,6 +6,7 @@ import { createGitHub, GitHubError } from "./github.ts";
 import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
 import type { ActiveWal, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
+import { passingCheckRuns } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -337,6 +338,7 @@ function cli(
     addLabel: (_: number, label: string) => record(`add ${label}`),
     removeLabel: (_: number, label: string) => record(`remove ${label}`),
     wakeWorkflow: () => Promise.resolve("waiting" as const),
+    checkRunsRest: passingCheckRuns,
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
@@ -417,7 +419,7 @@ void test("enqueue writes the head marker then the label", async () => {
   assert.deepEqual(plain.log, [`body text\n\n<!-- ao-land-head: ${HEAD} -->`, "add land"]);
   assert.deepEqual(plain.lines, [
     `enqueued: #5 head=${HEAD} label=land`,
-    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
+    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
   ]);
   const urgent = cli(node({ body: `x\n\n<!-- ao-land-head: ${OLD} -->`, labels: ["land"] }));
   assert.equal(await urgent.run("enqueue", "5", "--head", HEAD, "--urgent"), 0);
