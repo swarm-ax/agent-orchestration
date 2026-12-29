@@ -38,44 +38,49 @@ function hasResumeFollowup(
   return false;
 }
 
-/** Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`. */
-function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
+function buildDepGraph(items: readonly PlanItemInput[]) {
   const after = new Map<string, string[]>();
   const dependents = new Map<string, string[]>();
   const waiting = new Map<string, number>();
   const byId = new Map<string, PlanItemInput>();
-  for (const row of plan.items) {
+  for (const row of items) {
     byId.set(row.id, row);
     after.set(row.id, [...(row.after ?? [])]);
     dependents.set(row.id, []);
     waiting.set(row.id, 0);
   }
-  for (const row of plan.items) {
+  for (const row of items) {
     const known = new Set((row.after ?? []).filter((dep) => after.has(dep)));
     waiting.set(row.id, known.size);
     for (const dep of known) dependents.get(dep)?.push(row.id);
   }
-  const queue: string[] = [];
-  for (const row of plan.items) {
-    if ((waiting.get(row.id) ?? 0) === 0) queue.push(row.id);
-  }
+  return { after, dependents, waiting, byId };
+}
+
+function isBlockedLocally(item: PlanItemInput | undefined, deps: readonly string[], kind?: string) {
+  return (
+    item === undefined ||
+    item.needs ||
+    kind === undefined ||
+    kind === "needs-owner" ||
+    kind === "blocked" ||
+    new Set(deps).size !== deps.length
+  );
+}
+
+/** Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`. */
+function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
+  const { after, dependents, waiting, byId } = buildDepGraph(plan.items);
+  const queue = plan.items.filter((row) => (waiting.get(row.id) ?? 0) === 0).map((row) => row.id);
   const finished = new Set<string>();
   const ready = new Set<string>();
   for (const id of queue) {
     const item = byId.get(id);
     const deps = after.get(id) ?? [];
     const kind = item === undefined ? undefined : stateKind(item.state, prefixes);
-    const dupDeps = new Set(deps).size !== deps.length;
-    const blocked =
-      item === undefined ||
-      item.needs ||
-      kind === undefined ||
-      kind === "needs-owner" ||
-      kind === "blocked" ||
-      dupDeps;
-    if (!blocked && deps.every((dep) => finished.has(dep))) {
+    if (!isBlockedLocally(item, deps, kind) && deps.every((dep) => finished.has(dep))) {
       if (kind === "done") finished.add(id);
-      else if (kind === "pending" && item.held !== true) ready.add(id);
+      else if (kind === "pending" && item?.held !== true) ready.add(id);
     }
     for (const next of dependents.get(id) ?? []) {
       const left = (waiting.get(next) ?? 1) - 1;
