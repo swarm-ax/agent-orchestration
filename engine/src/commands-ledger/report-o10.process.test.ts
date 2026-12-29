@@ -322,6 +322,9 @@ await test("O10 R1: origin URL parsing matches _log_repo and defers on IPv6 / no
     "https://forge.example/org/a/../b",
     "ssh://forge.example/org/x%2Fy/..",
     "file:///C:/..",
+    "file:///C|",
+    "file:///C|/",
+    "file:///c|?q",
     "https://forge.example/omega.git\x01",
   ];
   for (const origin of urlDeferred) {
@@ -445,7 +448,7 @@ await test("O10 R4: duplicate scan stops immediately before later segments or ma
   );
 });
 
-await test("O10 R5: rollup symlink defers, invalid UTF-8 exits 1, bare CR defers before write", () => {
+await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR defer before write", () => {
   const index = JSON.stringify({ version: 1, through: "0000000000000002", sources: {} });
   // Relative symlink to regular file.
   withFixture(
@@ -469,25 +472,103 @@ await test("O10 R5: rollup symlink defers, invalid UTF-8 exits 1, bare CR defers
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
-  // Invalid UTF-8 bytes `ff 0a`.
-  withFixture(
-    {
-      files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" },
-      home: {
+  // Invalid UTF-8 bytes defer pre-write so Python's block decoder decides the outcome.
+  const paddingRows = Array.from(
+    { length: 400 },
+    (_, i) => `{"event":"report","repo":"other","ref":"pad-${i}"}\n`,
+  ).join("");
+  const badUtf8Cases: Array<[string, Record<string, string | Buffer>]> = [
+    [
+      "standalone ff 0a",
+      {
         "assets.yaml": "preferences: {}\n",
         "ledger.jsonl": "",
         "ledger.jsonl.rollup": index,
         "ledger.jsonl.rollup-0000000000000002": Buffer.from([0xff, 0x0a]),
       },
-    },
-    (box) => {
-      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "handled", JSON.stringify(actual));
-      assert.equal(actual.exitCode, 1);
-      assert.equal(actual.stdout, "action: restore ledger access to record this reporting event\n");
-      assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
-    },
-  );
+    ],
+    [
+      "dup + ff tail (no LF)",
+      {
+        "assets.yaml": "preferences: {}\n",
+        "ledger.jsonl": "",
+        "ledger.jsonl.rollup": index,
+        "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+          Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+          Buffer.from([0xff]),
+        ]),
+      },
+    ],
+    [
+      "dup + ff 0a tail (with LF)",
+      {
+        "assets.yaml": "preferences: {}\n",
+        "ledger.jsonl": "",
+        "ledger.jsonl.rollup": index,
+        "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+          Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+          Buffer.from([0xff, 0x0a]),
+        ]),
+      },
+    ],
+    [
+      "dup + incomplete c3 tail (no LF)",
+      {
+        "assets.yaml": "preferences: {}\n",
+        "ledger.jsonl": "",
+        "ledger.jsonl.rollup": index,
+        "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+          Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+          Buffer.from([0xc3]),
+        ]),
+      },
+    ],
+    [
+      "dup + 400 rows (~19 KiB) + ff 0a in rollup",
+      {
+        "assets.yaml": "preferences: {}\n",
+        "ledger.jsonl": "",
+        "ledger.jsonl.rollup": index,
+        "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+          Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n' + paddingRows),
+          Buffer.from([0xff, 0x0a]),
+        ]),
+      },
+    ],
+    [
+      "dup + 400 rows (~19 KiB) + ff 0a in archive-3",
+      {
+        "assets.yaml": "preferences: {}\n",
+        "ledger.jsonl": "",
+        "ledger.jsonl.rollup": index,
+        "ledger.jsonl.rollup-0000000000000002": "",
+        "ledger.jsonl.archive-0000000000000003": Buffer.concat([
+          Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n' + paddingRows),
+          Buffer.from([0xff, 0x0a]),
+        ]),
+      },
+    ],
+    [
+      "dup + 400 rows (~19 KiB) + ff 0a in active ledger with index",
+      {
+        "assets.yaml": "preferences: {}\n",
+        "ledger.jsonl": Buffer.concat([
+          Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n' + paddingRows),
+          Buffer.from([0xff, 0x0a]),
+        ]),
+        "ledger.jsonl.rollup": index,
+        "ledger.jsonl.rollup-0000000000000002": "",
+      },
+    ],
+  ];
+  for (const [label, home] of badUtf8Cases) {
+    withFixture({ origin: "git@github.com:o/proj.git", home }, (box) => {
+      const actual = runNative(box, ["--event", "ev1", "--kind", "update"]);
+      assert.equal(actual.status, "defer", `${label}: ${JSON.stringify(actual)}`);
+      assert.equal(actual.reason, "the ledger is not UTF-8", label);
+      assert.equal(existsSync(`${box.ledger}.reports.lock`), false, label);
+    });
+  }
   // CR-terminated duplicate line.
   withFixture(
     {
@@ -508,33 +589,6 @@ await test("O10 R5: rollup symlink defers, invalid UTF-8 exits 1, bare CR defers
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
-  // Round-2 R5: invalid UTF-8 tail after duplicate (no trailing LF, and with trailing LF).
-  for (const tail of [Buffer.from([0xff]), Buffer.from([0xff, 0x0a])]) {
-    withFixture(
-      {
-        origin: "git@github.com:o/proj.git",
-        home: {
-          "assets.yaml": "preferences: {}\n",
-          "ledger.jsonl": "",
-          "ledger.jsonl.rollup": index,
-          "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
-            Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
-            tail,
-          ]),
-        },
-      },
-      (box) => {
-        const actual = runNative(box, ["--event", "ev1", "--kind", "update"]);
-        assert.equal(actual.status, "handled", JSON.stringify(actual));
-        assert.equal(actual.exitCode, 1);
-        assert.equal(
-          actual.stdout,
-          "action: restore ledger access to record this reporting event\n",
-        );
-        assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
-      },
-    );
-  }
 });
 
 await test("O10 R6: rollup index enforces ASCII-only and defers on boolean version", () => {
@@ -888,46 +942,6 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
         ["--event", "ev1", "--kind", "ack"],
       ],
       [
-        "R5 invalid UTF-8 tail after duplicate (no LF)",
-        {
-          origin: "git@github.com:o/proj.git",
-          home: {
-            "assets.yaml": "preferences: {}\n",
-            "ledger.jsonl": "",
-            "ledger.jsonl.rollup": JSON.stringify({
-              version: 1,
-              through: "0000000000000002",
-              sources: {},
-            }),
-            "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
-              Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
-              Buffer.from([0xff]),
-            ]),
-          },
-        },
-        ["--event", "ev1", "--kind", "update"],
-      ],
-      [
-        "R5 invalid UTF-8 tail after duplicate (with LF)",
-        {
-          origin: "git@github.com:o/proj.git",
-          home: {
-            "assets.yaml": "preferences: {}\n",
-            "ledger.jsonl": "",
-            "ledger.jsonl.rollup": JSON.stringify({
-              version: 1,
-              through: "0000000000000002",
-              sources: {},
-            }),
-            "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
-              Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
-              Buffer.from([0xff, 0x0a]),
-            ]),
-          },
-        },
-        ["--event", "ev1", "--kind", "update"],
-      ],
-      [
         "R2 underscore Repo-name",
         {
           origin: "https://forge.example/org/alpha.git",
@@ -966,23 +980,6 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
               join(box.home, "ledger.jsonl.archive-0000000000000003"),
             );
             return undefined;
-          },
-        },
-        ["--event", "ev1", "--kind", "ack"],
-      ],
-      [
-        "R5 invalid UTF-8 rollup segment",
-        {
-          files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" },
-          home: {
-            "assets.yaml": "preferences: {}\n",
-            "ledger.jsonl": "",
-            "ledger.jsonl.rollup": JSON.stringify({
-              version: 1,
-              through: "0000000000000002",
-              sources: {},
-            }),
-            "ledger.jsonl.rollup-0000000000000002": Buffer.from([0xff, 0x0a]),
           },
         },
         ["--event", "ev1", "--kind", "ack"],
@@ -1083,6 +1080,70 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
         label,
       );
       compareLedgerSnapshots(label, tsSnap, pySnap);
+    }
+    const deferIndex = JSON.stringify({ version: 1, through: "0000000000000002", sources: {} });
+    const padding = Array.from(
+      { length: 400 },
+      (_, i) => `{"event":"report","repo":"other","ref":"pad-${i}"}\n`,
+    ).join("");
+    const deferCases: Array<[string, FixtureOpts, string[]]> = [
+      [
+        "R1 file:///C|",
+        { origin: "file:///C|", workName: "work" },
+        ["--event", "ev1", "--kind", "ack"],
+      ],
+      [
+        "R1 file:///C|/",
+        { origin: "file:///C|/", workName: "work" },
+        ["--event", "ev1", "--kind", "ack"],
+      ],
+      [
+        "R1 file:///c|?q",
+        { origin: "file:///c|?q", workName: "work" },
+        ["--event", "ev1", "--kind", "ack"],
+      ],
+      [
+        "R5 dup + c3 tail (no LF)",
+        {
+          origin: "git@github.com:o/proj.git",
+          home: {
+            "assets.yaml": "preferences: {}\n",
+            "ledger.jsonl": "",
+            "ledger.jsonl.rollup": deferIndex,
+            "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+              Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+              Buffer.from([0xc3]),
+            ]),
+          },
+        },
+        ["--event", "ev1", "--kind", "update"],
+      ],
+      [
+        "R5 dup + 400 rows + ff 0a in rollup",
+        {
+          origin: "git@github.com:o/proj.git",
+          home: {
+            "assets.yaml": "preferences: {}\n",
+            "ledger.jsonl": "",
+            "ledger.jsonl.rollup": deferIndex,
+            "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+              Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n' + padding),
+              Buffer.from([0xff, 0x0a]),
+            ]),
+          },
+        },
+        ["--event", "ev1", "--kind", "update"],
+      ],
+    ];
+    for (const [label, opts, args] of deferCases) {
+      withFixture(opts, (box) => {
+        const before = readdirSync(box.home).sort();
+        const tsRes = runNative(box, args);
+        assert.equal(tsRes.status, "defer", `${label}: ${JSON.stringify(tsRes)}`);
+        assert.deepEqual(readdirSync(box.home).sort(), before, `${label}: no file written`);
+        const pyRes = runPython(box, args);
+        assert.equal(pyRes.status, 0, `${label}: ${pyRes.stdout}${pyRes.stderr}`);
+      });
     }
   });
 }

@@ -76,7 +76,7 @@ function readRollupSegment(fd: number): string {
   try {
     text = UTF8_STRICT.decode(bytes);
   } catch {
-    throw new LedgerReadError("the ledger is not UTF-8");
+    deferNow("the ledger is not UTF-8");
   }
   for (let at = text.indexOf("\r"); at >= 0; at = text.indexOf("\r", at + 2)) {
     if (text[at + 1] !== "\n") deferNow("ledger has carriage returns");

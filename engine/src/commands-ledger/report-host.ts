@@ -87,7 +87,10 @@ function checkUrlAuthority(scheme: string, rest: string): string {
   if (scheme === "file") {
     if (!rest.startsWith("/") || rest.startsWith("//")) deferNow("remote origin needs Python");
     const drive = rest.charCodeAt(1);
-    if (rest[2] === ":" && ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)))
+    if (
+      (rest[2] === ":" || rest[2] === "|") &&
+      ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122))
+    )
       deferNow("remote origin needs Python");
   } else if (rest.startsWith("/")) {
     deferNow("remote origin needs Python");
