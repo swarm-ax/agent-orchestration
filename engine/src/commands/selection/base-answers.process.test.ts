@@ -171,20 +171,14 @@ for (const vars of LOCALES)
 ROWS.push(
   ["CRLF in assets", CHECK, { assets: "version: 1\r\n" }],
   ["a tab in assets", CHECK, { assets: "version:\t1\n" }],
+  ["CRLF in a policy", CHECK, { files: policy("- Implement: a\r\n- Land: b\r\n") }],
+  ["an emoji in a policy", ["policy"], { files: policy("- Land: \u{1f680}\n") }],
+  ["Greek in a policy", ["policy"], { files: policy("- Land: \u03b1\n") }],
 );
 
 // Text and encodings for which the engine still defers to Python.
-const CRLF = "- Implement: a\r\n- Land: b\r\n";
 const LEFT: [name: string, argv: string[], row: Row, reason: string][] = [
   ["an emoji in assets", CHECK, { assets: 'note: "\u{1f680}"\n' }, "text needs Python"],
-  ["CRLF in a policy", CHECK, { files: policy(CRLF) }, "text needs Python"],
-  [
-    "an emoji in a policy",
-    ["policy"],
-    { files: policy("- Land: \u{1f680}\n") },
-    "text needs Python",
-  ],
-  ["Greek in a policy", ["policy"], { files: policy("- Land: \u03b1\n") }, "text needs Python"],
   [
     "PYTHONUTF8=0",
     ["severity"],

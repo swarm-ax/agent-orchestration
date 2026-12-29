@@ -22,6 +22,8 @@ import { deferNow } from "./types.ts";
 
 export type Field = {
   errors: string[];
+  /** The known options of a valid JSON map. */
+  values?: Record<string, unknown>;
   invalidOption?: string;
   /** `[compact items, --full lines]` for the fields Python renders as lists. */
   list?: [string[], string[]];
@@ -149,8 +151,7 @@ function knownFailures(value: string): Field {
   return { errors: [], list: [shown, shown] };
 }
 
-type Check = (value: unknown) => boolean;
-type Drop = (field: string, values: Record<string, unknown>) => Record<string, unknown>;
+export type Check = (value: unknown) => boolean;
 const flag: Check = (value) => typeof value === "boolean";
 const whole: Check = (value) => Number.isInteger(value) && Number(value) >= 0;
 const count: Check = (value) =>
@@ -161,7 +162,6 @@ const oneOf =
   (...choices: string[]): Check =>
   (value) =>
     typeof value === "string" && choices.includes(value);
-const CAP_EXEMPT = oneOf("off", "critical", "high");
 const ratio: Check = (value) => {
   const number = value instanceof Object && "\0float" in value ? value["\0float"] : value;
   return typeof number === "number" && number >= 0 && number <= 1;
@@ -204,7 +204,7 @@ export const SURFACE: Record<string, Check> = {
 };
 
 /** `_PROCESS_MAPS`, without the nested options; an option missing here defers. */
-const MAPS = new Map<string, Record<string, Check>>([
+export const MAPS = new Map<string, Record<string, Check>>([
   [
     "Context",
     {
@@ -331,7 +331,7 @@ const MAPS = new Map<string, Record<string, Check>>([
       bypass_severity: oneOf("off", "critical", "high", "medium", "low"),
       reservation_hours: count,
       hold_dedupe_minutes: nonnegative,
-      cap_exempt_severity: CAP_EXEMPT,
+      cap_exempt_severity: oneOf("off", "critical", "high"),
     },
   ],
 ]);
@@ -403,36 +403,24 @@ function lanes(raw: string, dir: string): Field {
   return { errors: [] };
 }
 
-function mapField(key: string, raw: string, spec: Record<string, Check>, drop?: Drop): Field {
+function mapField(key: string, raw: string, spec: Record<string, Check>): Field {
   if (key === "Retro") uniqueKeys(raw);
   const values = parseJson(raw);
   const object = typeof values === "object" && values !== null && !Array.isArray(values);
-  const parsed = (object ? values : {}) as Record<string, unknown>;
-  const record = drop === undefined ? parsed : drop(key, parsed);
+  const record = (object ? values : {}) as Record<string, unknown>;
   const names = Object.keys(record);
   if (hasUnknownNestedOption(key, record)) deferNow("unknown policy option");
   if (names.some((name) => !Object.hasOwn(spec, name))) deferNow("unknown policy option");
-  const capFix = record.post_cap_fix_review;
-  if (drop !== undefined && key === "Review-options" && capFix !== undefined)
-    if (spec.post_cap_fix_review?.(capFix) !== true)
-      return { errors: ['set Review-options.post_cap_fix_review to "never" or "once"'] };
   const valid = object && names.every((name) => spec[name]?.(record[name]) === true);
-  return valid ? { errors: [] } : invalidMap(key, record, drop !== undefined);
+  if (!valid && (key === "Review-options" || key === "Retro")) deferNow("strict policy options");
+  return { errors: valid ? [] : [invalidField(key)] };
 }
 
-function invalidMap(key: string, record: Record<string, unknown>, typed: boolean): Field {
-  if (key === "Review-options" || (key === "Retro" && !typed)) deferNow("strict policy options");
-  const option = record.cap_exempt_severity;
-  if (key === "Retro" && option !== undefined && !CAP_EXEMPT(option))
-    return {
-      errors: ["Retro.cap_exempt_severity: expected off, critical, or high"],
-      invalidOption: "Retro.cap_exempt_severity",
-    };
-  return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
-}
+export const invalidField = (key: string): string =>
+  `${key}: invalid value (see references/repo-policy.md)`;
 
 /** One field's grammar. */
-export function parseField(key: string, value: string, dir: string, drop?: Drop): Field {
+export function parseField(key: string, value: string, dir: string): Field {
   if (PLAIN.includes(key)) return { errors: [] };
   if (key === "Models") return models(splitItems(value));
   if (key === "High risk") return highRisk(value, dir);
@@ -454,10 +442,10 @@ export function parseField(key: string, value: string, dir: string, drop?: Drop)
             ? re(String.raw`^[A-Za-z_][A-Za-z0-9_]*\Z`).test(item)
             : item !== "" && !item.includes("\0")),
       );
-    return { errors: valid ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
+    return { errors: valid ? [] : [invalidField(key)] };
   }
   const spec = MAPS.get(key);
-  if (spec) return mapField(key, value, spec, drop);
+  if (spec) return mapField(key, value, spec);
   const check = CHOICES.get(key);
   if (check === undefined) return deferNow("typed policy field");
   if (check(value)) return { errors: [] };
@@ -465,7 +453,7 @@ export function parseField(key: string, value: string, dir: string, drop?: Drop)
     return {
       errors: [`${key}: invalid value ${pyRepr(value)} (see references/repo-policy.md)`],
     };
-  return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
+  return { errors: [invalidField(key)] };
 }
 
 // Without character classes, Python's glob compiler only emits escaped literals and fixed

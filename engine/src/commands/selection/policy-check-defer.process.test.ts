@@ -81,11 +81,10 @@ const cases: Case[] = [
     defers: "--repo is not a directory",
   },
   {
-    name: "checkout aliases repeated defer without writes",
+    name: "checkout aliases repeated answer without writes",
     args: ["--repo", ".", "--repo-dir", "."],
     says: "",
     exits: 0,
-    defers: "repeated flag",
   },
   catalog("readable", "models:\n  - id: local-1\n    family: other\n", {
     says: VALID,
@@ -326,7 +325,7 @@ const cases: Case[] = [
         "a\u00f1o \u2192",
         undefined,
       ],
-      ["ideographs", "- Publish-mode: \u914d\u7f6e", "\u914d\u7f6e", TEXT],
+      ["ideographs", "- Publish-mode: \u914d\u7f6e", "\u914d\u7f6e", undefined],
       ["never printable", "- Publish-mode: a\u200bb", "a\\u200bb", TEXT],
     ] as const
   ).map(([name, line, says, defers]) => ({

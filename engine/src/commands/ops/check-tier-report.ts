@@ -89,7 +89,7 @@ function readGrant(entry: YamlValue, now: number): Grant | undefined {
   };
 }
 
-function capped(lines: string[], full: boolean): string[] {
+export function capped(lines: string[], full: boolean): string[] {
   return full || lines.length <= 10
     ? lines
     : [...lines.slice(0, 10), `… ${String(lines.length - 10)} more (rerun with --full)`];

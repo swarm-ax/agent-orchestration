@@ -4,6 +4,7 @@ import { ASSETS_ENV, assetsPath } from "../../core/entry.ts";
 import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
+export type { OpsContext };
 export { readRegularFile } from "../../regular-file.ts";
 export { skillFile } from "../../skill-dir.ts";
 export { checkoutRoot } from "../selection/io.ts";

@@ -9,7 +9,7 @@ import {
   rejected,
   transferring,
 } from "./check-asset-report.ts";
-import { accountTierReport, checkPolicy, ghWarning, recentInstall } from "./check-host.ts";
+import { accountTierReport, checkPolicy, ghWarning, staleInstalls } from "./check-host.ts";
 import {
   baseLineage,
   localCatalog,
@@ -135,6 +135,10 @@ export function checkedAssets(
   return { assets, catalog, local };
 }
 
+/** Python caps these notes together. */
+const noteLines = (notes: string[], whole: boolean): string[] =>
+  whole || notes.length <= 10 ? notes : deferNow("more notes than check lists");
+
 function cleanCheck(
   { flags, on }: Parsed,
   ctx: CheckContext,
@@ -175,25 +179,29 @@ function cleanCheck(
   const driftLines = discoveryDriftLines(drift, every);
   const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
   const tiers = accountTierReport(ctx, assets, catalog, now, every);
-  if (tiers === undefined || !recentInstall(ctx, flags.get("--lockfile"), now))
-    return deferNow("host report");
-  const policy = policyWarning(checkPolicy(ctx));
+  const stale = staleInstalls(ctx, flags.get("--lockfile"), now);
+  if (tiers === undefined) return deferNow("host report");
+  const policy = checkPolicy(ctx, assets, every, tiers.actions.length > 0);
   const gh = ghWarning(ctx);
   const lineage = local?.lineage ?? baseLineage(catalog, every);
   const lines = [
     ...(local?.warnings ?? []),
-    ...policy,
+    ...policy.warnings,
+    ...policyWarning(policy.cap),
     ...vouching,
     ...gh,
-    ...discovery,
-    ...lineage,
+    ...noteLines([...discovery, ...stale, ...lineage], every || stale.length === 0),
     ...driftLines,
     ...warnings,
     ...tiers.notes,
+    ...policy.repairs,
+  ];
+  if (policy.repairs.length > 0) return handled(1, lines);
+  lines.push(
     ...(tiers.actions.length === 0 ? ["ok: catalog and assets valid"] : []),
     ...notes,
     ...tiers.actions,
-  ];
+  );
   return handled(0, lines);
 }
 

@@ -252,7 +252,7 @@ const cases: Case[] = [
   }),
   deferred("engine override", host({}, { env: { AO_ENGINE: "ts" } })),
   deferred("native override", host({}, { env: { AO_NATIVE: "0" } })),
-  deferred("stale install record", host(lock("2001-01-01T00:00:00+00:00"))),
+  handled("stale install record", host(lock("2001-01-01T00:00:00+00:00"))),
   handled("fast codex tier", host({ "home/.codex/config.toml": 'service_tier = "fast"\n' })),
   deferred("fast claude mode", host({ "home/.claude/settings.json": '{"fastMode": true}' })),
   handled("old gh", host({}, { oldGh: true })),
@@ -264,11 +264,11 @@ const cases: Case[] = [
     ...host({}, { oldGh: true }),
     args: ["--assets", example, "--available", "claude:claude-opus-5-5"],
   }),
-  deferred(
+  handled(
     "auto-activating policy",
     host({ "work/AGENTS.md": "## Orchestration\n\n- High risk: class:auto-activating\n" }),
   ),
-  deferred(
+  handled(
     "unknown policy key",
     host({ "work/AGENTS.md": '## Orchestration\n\n- Retro: {"nope": 1}\n' }),
   ),
@@ -314,7 +314,7 @@ const cases: Case[] = [
     host({ "home/.claude/settings.json": '{"fastMode":true,"nested":{"fastMode":false}}' }),
   ),
   deferred("F4 unparseable settings", host({ "home/.claude/settings.json": "{" })),
-  deferred(
+  handled(
     "F5 nested policy map",
     host({ "work/AGENTS.md": '## Orchestration\n\n- Priority: {"thresholds":{"nope":999}}\n' }),
   ),
