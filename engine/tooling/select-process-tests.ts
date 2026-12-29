@@ -1,12 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, globSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
-import { join, posix, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { extractRelativeImports } from "./engine-source-hash.ts";
 import { DEFAULT_PROCESS_WEIGHT, isShardedProcessTest, processWeights } from "./run-tests.ts";
 import { MAX_QUEUE_SHARDS, MIN_QUEUE_SHARDS, readQueueShardBudget } from "./runner-pool-budget.ts";
-import { extractPathLiteralSpecs } from "./select-process-paths.ts";
+import {
+  addCrossDirBarrelGuards,
+  buildProcessImportGraph,
+  expandBarrelParents,
+  reverseClosure,
+  type ProcessImportGraph,
+} from "./select-process-graph.ts";
 import {
   WEIGHTS_FRAGMENT_PREFIX,
   loadProcessWeights,
@@ -32,7 +37,7 @@ const GLOBAL_INPUT_FILES = new Set(
     "engine/src/slice-router/router.ts engine/src/slice-router/wire.ts " +
     "engine/src/slice-router/wire-native.ts engine/src/slice-router/resolve.ts " +
     "engine/src/slice-router/stages.ts engine/tooling/run-tests.ts " +
-    "engine/tooling/select-process-paths.ts engine/tooling/select-process-tests.ts " +
+    "engine/tooling/select-process-ast.ts engine/tooling/select-process-graph.ts engine/tooling/select-process-paths.ts engine/tooling/select-process-tests.ts " +
     "engine/tooling/in-process-bundle-entry.ts engine/tooling/in-process-cli.ts engine/tooling/in-process-eligibility.ts " +
     "engine/tooling/in-process-isolation.ts engine/tooling/test-cli-bundle.ts engine/tooling/test-cli-entry.ts " +
     "skills/agent-orchestration/assets/assets.example.yaml skills/agent-orchestration/catalog.yaml"
@@ -122,43 +127,20 @@ export function isNonScriptToolingPath(repoPath: string): boolean {
   );
 }
 
-function addReverseEdge(reverse: Map<string, Set<string>>, target: string, importer: string): void {
-  const importers = reverse.get(target);
-  if (importers === undefined) reverse.set(target, new Set([importer]));
-  else importers.add(importer);
-}
+const SUBTREE_EXEMPT_TOOLING_FILES = new Set([
+  "tooling/runner-pool-budget.ts",
+  "tooling/tests/rpc-key-preload.ts",
+]);
 
 export function buildReverseImportGraph(
   allFiles: readonly string[],
   readSource: (engineRelPath: string) => string,
 ): Map<string, Set<string>> {
-  const fileSet = new Set(allFiles);
-  const reverse = new Map<string, Set<string>>();
-  for (const file of allFiles) {
-    if (!SOURCE_EXT.test(file)) continue;
-    const source = readSource(file);
-    const dir = posix.dirname(file);
-    for (const spec of extractRelativeImports(source, file)) {
-      const target = posix.normalize(posix.join(dir, spec));
-      addReverseEdge(reverse, target, file);
-      if (target.endsWith(".js") && !fileSet.has(target)) {
-        const tsTarget = target.slice(0, -3) + ".ts";
-        if (fileSet.has(tsTarget)) addReverseEdge(reverse, tsTarget, file);
-      }
-    }
-    const repoDir = posix.dirname(`engine/${file}`);
-    for (const spec of extractPathLiteralSpecs(source, file)) {
-      const resolved = posix.normalize(posix.join(repoDir, spec));
-      if (!resolved.startsWith("engine/")) continue;
-      const target = resolved.slice("engine/".length);
-      if (fileSet.has(target) && !isGlobalInput(resolved)) addReverseEdge(reverse, target, file);
-    }
-  }
-  return reverse;
+  return buildProcessImportGraph(allFiles, readSource, isGlobalInput).runtimeReverse;
 }
 
 export function subtreeTests(engineRelPath: string, candidates: readonly string[]): string[] {
-  if (isTestFile(engineRelPath)) return [];
+  if (isTestFile(engineRelPath) || SUBTREE_EXEMPT_TOOLING_FILES.has(engineRelPath)) return [];
   const parts = engineRelPath.split("/");
   if (parts[0] === "src" && parts[1] === "commands") {
     const prefix = parts.length >= 4 ? `src/commands/${parts[2]}/` : "src/commands/";
@@ -427,25 +409,6 @@ function classifyChangedPaths(
   return { ok: true, engineChanged, weightFragments, loaderInputs: [...loaderInputs] };
 }
 
-function reverseClosure(
-  seeds: readonly string[],
-  reverse: ReadonlyMap<string, ReadonlySet<string>>,
-): Set<string> {
-  const seen = new Set<string>(seeds);
-  const stack = [...seeds];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (node === undefined) continue;
-    for (const importer of reverse.get(node) ?? []) {
-      if (!seen.has(importer)) {
-        seen.add(importer);
-        stack.push(importer);
-      }
-    }
-  }
-  return seen;
-}
-
 // Handoff guards for non-test edits under src/commands* and src/slice-router/: a ported
 // command that leaves a stale handoff test fails here on the PR, not in a queue batch.
 const COMMAND_ROUTER_GUARD_TESTS = [
@@ -458,29 +421,47 @@ function collectSelectedTests(
   engineChanged: readonly string[],
   loaderInputs: readonly string[],
   candidates: readonly string[],
-  reverse: ReadonlyMap<string, ReadonlySet<string>>,
+  graph: ProcessImportGraph,
+  weights: ReadonlyMap<string, number>,
 ): string[] | undefined {
   const candidateSet = new Set(candidates);
-  const visited = reverseClosure([...engineChanged, ...loaderInputs], reverse);
+  const seeds = [...engineChanged, ...loaderInputs];
+  const visited = reverseClosure(
+    expandBarrelParents(seeds, graph.barrelParents),
+    graph.runtimeReverse,
+  );
+  const fullVisited = reverseClosure(seeds, graph.fullReverse);
+  if (fullVisited.has(TEST_RUNNER)) return undefined;
   const selected = new Set<string>();
-  for (const node of visited) {
-    if (candidateSet.has(node)) selected.add(node);
+  for (const node of visited) if (candidateSet.has(node)) selected.add(node);
+  for (const node of fullVisited) {
+    if (graph.scriptcTests.has(node) && candidateSet.has(node)) selected.add(node);
   }
-  if (visited.has(TEST_RUNNER)) return undefined;
-  if (candidateSet.has(BUILD_LIST_TEST) && BUILD_ENTRIES.some((entry) => visited.has(entry)))
+  if (candidateSet.has(BUILD_LIST_TEST) && BUILD_ENTRIES.some((entry) => fullVisited.has(entry)))
     selected.add(BUILD_LIST_TEST);
   for (const rel of engineChanged) {
     for (const file of subtreeTests(rel, candidates)) selected.add(file);
-    const touchesCommandsOrRouter =
-      rel.startsWith("src/commands") || rel.startsWith("src/slice-router/");
-    if (!isTestFile(rel) && touchesCommandsOrRouter) {
+    if (
+      !isTestFile(rel) &&
+      (rel.startsWith("src/commands") || rel.startsWith("src/slice-router/"))
+    ) {
       for (const file of COMMAND_ROUTER_GUARD_TESTS) {
         if (candidateSet.has(file)) selected.add(file);
       }
     }
   }
+  addCrossDirBarrelGuards({
+    visited,
+    candidates,
+    candidateSet,
+    graph,
+    weights,
+    defaultWeight: DEFAULT_PROCESS_WEIGHT,
+    subtreeTests,
+    selected,
+  });
   if (candidateSet.has(UNBUNDLED_SMOKE_TEST) && selected.size > 0) {
-    const bundleConsumers = reverseClosure([TEST_CLI_ENTRY_FILE], reverse);
+    const bundleConsumers = reverseClosure([TEST_CLI_ENTRY_FILE], graph.runtimeReverse);
     if ([...selected].some((file) => bundleConsumers.has(file))) {
       selected.add(UNBUNDLED_SMOKE_TEST);
     }
@@ -571,9 +552,9 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   const readSource =
     options.readSource ??
     ((engineRelPath: string) => readFileSync(join(engineRoot, engineRelPath), "utf8"));
-  let reverse: Map<string, Set<string>>;
+  let graph: ProcessImportGraph;
   try {
-    reverse = buildReverseImportGraph(allFiles, readSource);
+    graph = buildProcessImportGraph(allFiles, readSource, isGlobalInput);
   } catch (error) {
     return failClosed(`import graph failed: ${String(error)}`);
   }
@@ -581,7 +562,8 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
     classified.engineChanged,
     classified.loaderInputs,
     candidates,
-    reverse,
+    graph,
+    weights,
   );
   if (codeFiles === undefined) return failClosed(`input of ${TEST_RUNNER}`);
   const files = [...new Set([...codeFiles, ...fragmentSelection.files])].sort(cmp);
