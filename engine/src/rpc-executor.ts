@@ -145,6 +145,20 @@ function validArgs(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((arg: unknown) => typeof arg === "string");
 }
 
+function skillDirErrorReply(id: unknown, env: NodeJS.ProcessEnv): Reply | undefined {
+  try {
+    slices.assertSkillDirEnv(env);
+    return undefined;
+  } catch (err) {
+    if (!(err instanceof slices.SkillDirError)) throw err;
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { status: 1, stdout: `action: ${err.message}\n`, stderr: "", writes: false },
+    };
+  }
+}
+
 function prepare(
   method: string,
   params: unknown,
@@ -322,7 +336,9 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   if (id !== null && typeof id !== "string" && !JSON.isRawJSON(id)) return bad;
   if (!caller && !method) return bad;
   const action = caller
-    ? prepare(method, params, id, caller, batch)
+    ? ((method === "query" || method === "mutate"
+        ? skillDirErrorReply(id, caller.env)
+        : undefined) ?? prepare(method, params, id, caller, batch))
     : error(id, -32602, "Invalid cwd");
   return { action, notify: !Object.hasOwn(item, "id"), id, mutation: method === "mutate" };
 }

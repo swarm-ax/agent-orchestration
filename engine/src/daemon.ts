@@ -17,6 +17,8 @@ import {
 import * as df from "./daemon-frames.ts";
 import {
   LanePool,
+  SkillDirError,
+  assertSkillDirEnv,
   classifyLane,
   controlFrame,
   frame,
@@ -50,6 +52,37 @@ type Respond = (
 ) => Promise<string>;
 function splitBatch(items: unknown[]) {
   return shouldSplitLaneBatch(items) || items.some(isServiceRpc) || items.some(isLedgerRpc);
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function skillDirReply(line: string, batch: unknown): string | undefined {
+  const tab = line.indexOf("\t");
+  if (tab < 0) return undefined;
+  let env: unknown;
+  try {
+    const parsed = JSON.parse(line.slice(0, tab)) as unknown;
+    env = isObject(parsed) ? parsed.env : undefined;
+  } catch {
+    return undefined;
+  }
+  if (!isObject(env)) return undefined;
+  try {
+    assertSkillDirEnv(env as Readonly<Record<string, string | undefined>>);
+    return undefined;
+  } catch (err) {
+    if (!(err instanceof SkillDirError)) throw err;
+    const item = Array.isArray(batch) ? undefined : batch;
+    if (isObject(item) && !Object.hasOwn(item, "id")) return "";
+    const id = isObject(item) && Object.hasOwn(item, "id") ? item.id : null;
+    return JSON.stringify({
+      jsonrpc: "2.0",
+      id,
+      result: { status: 1, stdout: `action: ${err.message}\n`, stderr: "", writes: false },
+    });
+  }
 }
 
 function responder(
@@ -485,6 +518,8 @@ async function runServer(
     pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
       if (reply !== undefined) return await reply;
+      const badSkill = skillDirReply(line, batch);
+      if (badSkill !== undefined) return badSkill;
       const slow = classifyLane(batch) === "slow-io";
       if (!slow) {
         const primary = await dispatcher.dispatch(line, batch);

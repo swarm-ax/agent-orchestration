@@ -2,13 +2,15 @@ import { Buffer } from "node:buffer";
 import { readSync } from "node:fs";
 import process from "node:process";
 
-import type { SelectCapture } from "./commands/ops/discover.ts";
 import { standaloneHelpText } from "./commands/shared/standalone-help.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { pythonOutputIsUtf8 } from "./host/text.ts";
 import { reviewStream } from "./reviews.ts";
+import { assertSkillDirEnv, SkillDirError } from "./skill-dir.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
+
+type SelectCapture = import("./commands/ops/discover.ts").SelectCapture;
 
 const hookUsage = "usage: python3 -S orch.py hook probe < event.json";
 const probeLimit = 16_384;
@@ -123,6 +125,15 @@ async function runCommand(
     | undefined,
   native: boolean | undefined,
 ): Promise<number | undefined> {
+  try {
+    assertSkillDirEnv(process.env);
+  } catch (error) {
+    if (error instanceof SkillDirError) {
+      process.stdout.write(`action: ${error.message}\n`);
+      return 1;
+    }
+    throw error;
+  }
   const help = standaloneHelpText(argv);
   if (help !== undefined && pythonOutputIsUtf8(process.env)) {
     process.stdout.write(help);

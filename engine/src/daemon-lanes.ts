@@ -6,6 +6,7 @@ import * as df from "./daemon-frames.ts";
 import { assets, settings } from "./daemon-rpc.ts";
 
 export { LanePool, rpcErrorReply } from "./daemon-pool.ts";
+export { assertSkillDirEnv, SkillDirError } from "./skill-dir.ts";
 export { settings };
 
 export type Lane = "query-fast" | "mutate-fast" | "slow-io";

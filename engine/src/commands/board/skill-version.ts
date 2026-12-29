@@ -35,22 +35,29 @@ const ver = (v: unknown): Semver | undefined => {
 };
 const cmp = (a: Semver, b: Semver): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
+function readDirVersion(dir: string): { version: string; dir: string } | undefined {
+  const match = VERSION_LINE.exec(readFileSync(join(dir, "SKILL.md"), "utf8"));
+  return match?.[1] !== undefined ? { version: match[1], dir } : undefined;
+}
+
 function readSkill(vars: NodeJS.ProcessEnv): { version: string; entries: Map<string, string[]> } {
   const explicit = vars[SKILL_DIR_ENV];
   const cli = vars.AO_PYTHON_CLI ?? "";
-  let dir: string;
-  if (explicit !== undefined && explicit !== "") {
-    dir = dirname(skillFile("SKILL.md", vars));
-  } else {
-    dir = cli.startsWith("/") ? dirname(dirname(cli)) : dirname(skillFile("SKILL.md", vars));
-    try {
-      if (cli.startsWith("/")) dir = dirname(dirname(realpathSync(cli)));
-    } catch {
-      /* keep */
-    }
+  let cliDir = cli.startsWith("/") ? dirname(dirname(cli)) : dirname(skillFile("SKILL.md", vars));
+  try {
+    if (cli.startsWith("/")) cliDir = dirname(dirname(realpathSync(cli)));
+  } catch {
+    /* keep */
   }
-  const match = VERSION_LINE.exec(readFileSync(join(dir, "SKILL.md"), "utf8"));
-  if (match?.[1] === undefined) throw new Error("missing-version");
+  let found: { version: string; dir: string } | undefined;
+  if (explicit !== undefined && explicit !== "") {
+    found = readDirVersion(dirname(skillFile("SKILL.md", vars)));
+    if (found === undefined && cli.startsWith("/")) found = readDirVersion(cliDir);
+  } else {
+    found = readDirVersion(cliDir);
+  }
+  if (found === undefined) throw new Error("missing-version");
+  const { version, dir } = found;
   const refs = join(dir, "references");
   const isArc = (n: string) => n.startsWith("changelog-archive-") && n.endsWith(".md");
   const entries = new Map<string, string[]>();
@@ -62,7 +69,7 @@ function readSkill(vars: NodeJS.ProcessEnv): { version: string; entries: Map<str
       else if (last !== undefined && line.startsWith("- ")) last.push(line.slice(2).trim());
     }
   }
-  return { version: match[1], entries };
+  return { version, entries };
 }
 
 export function skillVersionNotes(

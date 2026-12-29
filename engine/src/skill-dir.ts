@@ -60,6 +60,18 @@ function resolveSkillDir(
 }
 
 /**
+ * Validate `AO_SKILL_DIR` when it is set (non-empty). Valid directories without a `version:` line
+ * are accepted (Python records `"unknown"`). Throws `SkillDirError` naming `AO_SKILL_DIR` when
+ * invalid.
+ */
+export function assertSkillDirEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+  const configured = env[SKILL_DIR_ENV];
+  if (configured !== undefined && configured !== "") validateSkillDir(configured);
+}
+
+/**
  * A file of the installed skill. Prefers `AO_SKILL_DIR`, then `AO_PYTHON_CLI`, then this module's
  * checkout path.
  */
