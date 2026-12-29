@@ -509,6 +509,15 @@ export type Request = { key: string; item: string; step: string };
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const isCanonicalIndexKey = (key: string): boolean => {
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n <= 0xfffffffe && String(n) === key;
+};
+
+const isStringMap = (value: unknown): boolean =>
+  isRecord(value) &&
+  Object.entries(value).every(([k, v]) => !isCanonicalIndexKey(k) && typeof v === "string");
+
 function request(key: string, record: unknown): Request | undefined {
   const fields = new Map<string, unknown>(
     isRecord(record) ? Object.entries(record).filter(([, value]) => value !== undefined) : [],
@@ -522,7 +531,7 @@ function request(key: string, record: unknown): Request | undefined {
   const badMilestone =
     key.startsWith("milestone-") &&
     (typeof fields.get("report") !== "boolean" ||
-      !["event", "before", "changes"].every((name) => isRecord(fields.get(name))));
+      !["event", "before", "changes"].every((name) => isStringMap(fields.get(name))));
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||

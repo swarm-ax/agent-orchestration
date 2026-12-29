@@ -308,6 +308,7 @@ type DecideState = {
   current: Plan;
   latestLines?: string[] | undefined;
   written: boolean;
+  receiptBefore?: string | undefined;
   receiptDirty: boolean;
   retro?: string | undefined;
   completed: Set<string>;
@@ -338,6 +339,8 @@ function stepTerminal(
   if (event.kind !== "terminal") deferNow("lifecycle event application needs Python");
   const res = applyTerminal(state.current, layout, extra, hit.row, event, book, host, stamp);
   if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
+  if (state.receiptBefore === undefined && res.before !== undefined)
+    state.receiptBefore = res.before;
   state.receiptDirty ||= res.receiptDirty;
   if (res.lines !== undefined) {
     state.latestLines = res.lines;
@@ -375,7 +378,11 @@ function decide(
   };
   for (const event of events) {
     const refusal = stepTerminal(state, event, env, host, stamp, book, plan.path);
-    if (refusal !== undefined) return { result: refusal };
+    if (refusal !== undefined) {
+      if (state.written || state.receiptDirty)
+        deferNow("lifecycle multi-event partial write needs Python");
+      return { result: refusal };
+    }
   }
   const output = formatTerminalOutput(
     env,
@@ -393,7 +400,12 @@ function decide(
     lines: state.latestLines,
     result: handled(0, output),
     commit: (write) =>
-      save(plan.path + ".dispatch.json", undefined, state.receiptDirty ? [dump(book)] : [], write),
+      save(
+        plan.path + ".dispatch.json",
+        state.receiptBefore,
+        state.receiptDirty ? [dump(book)] : [],
+        write,
+      ),
   };
 }
 

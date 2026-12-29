@@ -1,4 +1,3 @@
-import { runKey } from "../shared/run-id.ts";
 import {
   save,
   dump,
@@ -44,22 +43,17 @@ export function applyTerminal(
   book: Book,
   host: m.Host,
   stamp: string,
-): { lines?: string[] | undefined; receiptDirty: boolean; refusal?: string | undefined } {
+): {
+  lines?: string[] | undefined;
+  before?: string | undefined;
+  receiptDirty: boolean;
+  refusal?: string | undefined;
+} {
   const target = event.state ?? "";
-  const binding = Object.entries(book)
-    .reverse()
-    .find(
-      ([k, v]) =>
-        k.startsWith("launch-") &&
-        v.item === row.id &&
-        v.thread === event.worker &&
-        v.run !== undefined,
-    );
-  if (binding && runKey(binding[1].run) !== runKey(event.run_id))
-    return { receiptDirty: false, refusal: "use the run ID recorded by item --dispatch" };
   let record = book[event.key];
   if (record !== undefined && record.target !== target)
     return { receiptDirty: false, refusal: "reuse the state already recorded for this completion" };
+  let before: string | undefined;
   let receiptDirty = false;
   if (record === undefined) {
     if (!m.afterIds(m.cellOf(row, extra, "threads")).includes(event.worker))
@@ -81,6 +75,7 @@ export function applyTerminal(
       retired: undefined,
     };
     book[event.key] = record;
+    before = dump(book);
     receiptDirty = true;
   }
   const done = (s: string) => stateKind(s, host.folded) === "done";
@@ -101,13 +96,23 @@ export function applyTerminal(
     receiptDirty = true;
   }
   if (done(changes ? target : row.state) && retireOpenDispatches(book, row.id)) receiptDirty = true;
-  return { lines, receiptDirty };
+  return { lines, before, receiptDirty };
 }
 
-function ownerAction(plan: Plan, written: boolean, decision: string): string {
+function harnessOwner(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const explicit = m.pyStrip(env.AGENT_ORCHESTRATION_HARNESS ?? "");
+  const t3 = m.pyStrip(env.T3CODE_THREAD_ID ?? "");
+  const codex = m.pyStrip(env.CODEX_THREAD_ID ?? "");
+  const harness = explicit !== "" ? explicit : t3 !== "" ? "t3" : codex !== "" ? "codex" : "";
+  const value = harness === "t3" ? t3 : harness === "codex" ? codex : "";
+  return value !== "" && m.isThreadId(value) ? value : undefined;
+}
+
+function ownerAction(plan: Plan, env: PlansEnv, written: boolean, decision: string): string {
   if (!written || m.findPlanOwner(plan) !== undefined) return decision;
   const name = plan.path.split("/").pop() ?? plan.path;
-  const prefix = `add Owner thread: <owning-thread-id> as the first field under Current state in ${m.shown(name)}`;
+  const owner = harnessOwner(env.env) ?? "<owning-thread-id>";
+  const prefix = `add Owner thread: ${owner} as the first field under Current state in ${m.shown(name)}`;
   return decision === "none" || decision.startsWith("none;")
     ? prefix
     : `${prefix}; then ${decision}`;
@@ -144,7 +149,7 @@ export function formatTerminalOutput(
   const last = lines[lines.length - 1];
   if (last !== undefined && last.startsWith("action: ")) {
     const base = last.slice("action: ".length);
-    lines[lines.length - 1] = "action: " + ownerAction(current, written, base);
+    lines[lines.length - 1] = "action: " + ownerAction(current, env, written, base);
   }
   output.push(...lines);
   return output;
