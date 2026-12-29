@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -131,7 +131,34 @@ void test("analyzeHotspots uses parent-2 timestamps on deterministic merge commi
   });
 });
 
-void test("CLI --json outputs valid JSON and invalid flags exit 2", () => {
+void test("analyzeHotspots uses the last PR number in revert subjects", () => {
+  withTempDir((root) => {
+    initRepo(root);
+    const ts = 1750000000;
+    writeRel(root, "engine/root.txt", "0\n");
+    git(root, ["add", "."], ts);
+    git(root, ["commit", "-m", "root"], ts);
+
+    writeRel(root, "engine/a.txt", "1\n");
+    git(root, ["add", "."], ts + 10);
+    git(root, ["commit", "-m", 'Revert "x (#1)" (#11)'], ts + 10);
+
+    writeRel(root, "engine/a.txt", "2\n");
+    git(root, ["add", "."], ts + 20);
+    git(root, ["commit", "-m", 'Revert "x (#1)" (#12)'], ts + 20);
+
+    const report = analyzeHotspots(root, {
+      ref: "main",
+      intervalHours: 48,
+      minTouches: 2,
+      limit: 10,
+    });
+    assert.equal(report.hotspots.length, 1);
+    assert.equal(report.hotspots[0]?.distinctPRs, 2);
+  });
+});
+
+void test("CLI --json outputs valid JSON and invalid flags or refs exit 2 cleanly", () => {
   const repoRoot = resolve(import.meta.dirname, "../..");
   const jsonRun = spawnSync(
     process.execPath,
@@ -165,4 +192,22 @@ void test("CLI --json outputs valid JSON and invalid flags exit 2", () => {
     encoding: "utf8",
   });
   assert.equal(unknownRun.status, 2);
+
+  withTempDir((tmp) => {
+    const outFile = join(tmp, "should-not-exist");
+    const injectRun = spawnSync(process.execPath, [scriptPath, "--ref", `--output=${outFile}`], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(injectRun.status, 2);
+    assert.equal(existsSync(outFile), false);
+    assert.doesNotMatch(injectRun.stderr, /\n\s+at /u);
+
+    const missingRun = spawnSync(process.execPath, [scriptPath, "--ref", "nonexistent-ref"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(missingRun.status, 2);
+    assert.doesNotMatch(missingRun.stderr, /\n\s+at /u);
+  });
 });

@@ -71,21 +71,42 @@ function runGit(repoRoot: string, args: string[]): string {
   });
 }
 
-function refExists(repoRoot: string, ref: string): boolean {
-  try {
-    runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-    return true;
-  } catch {
-    return false;
+class InvalidRefError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidRefError";
   }
 }
 
-function resolveRef(repoRoot: string, explicitRef?: string): string {
-  if (explicitRef !== undefined) return explicitRef;
-  for (const candidate of DEFAULT_REFS) {
-    if (refExists(repoRoot, candidate)) return candidate;
+function resolveCommitSha(repoRoot: string, ref: string): string | null {
+  if (ref.length === 0 || ref.startsWith("-")) return null;
+  try {
+    const sha = runGit(repoRoot, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    ]).trim();
+    return /^[0-9a-f]{40,64}$/u.test(sha) ? sha : null;
+  } catch {
+    return null;
   }
-  return "HEAD";
+}
+
+function resolveRef(repoRoot: string, explicitRef?: string): { ref: string; commitSha: string } {
+  if (explicitRef !== undefined) {
+    const commitSha = resolveCommitSha(repoRoot, explicitRef);
+    if (commitSha === null) {
+      throw new InvalidRefError(`Invalid or unresolvable ref: ${explicitRef}`);
+    }
+    return { ref: explicitRef, commitSha };
+  }
+  for (const candidate of DEFAULT_REFS) {
+    const commitSha = resolveCommitSha(repoRoot, candidate);
+    if (commitSha !== null) return { ref: candidate, commitSha };
+  }
+  throw new InvalidRefError("Could not resolve a default ref (origin/main, main, or HEAD)");
 }
 
 function parseNumstatRecords(raw: string): Array<{ path: string; added: number; deleted: number }> {
@@ -155,15 +176,16 @@ function fetchParent2Timestamps(repoRoot: string, commits: ParsedCommit[]): Map<
 }
 
 function extractPrKey(commit: ParsedCommit): string {
-  const match = /\(#(\d+)\)/u.exec(commit.subject);
-  return match !== null ? `#${match[1]}` : commit.sha;
+  const matches = [...commit.subject.matchAll(/\(#(\d+)\)/gu)];
+  const last = matches.at(-1);
+  return last?.[1] !== undefined ? `#${last[1]}` : commit.sha;
 }
 
 export function analyzeHotspots(
   repoRoot: string,
   options: AnalyzeHotspotsOptions = {},
 ): HotspotReport {
-  const ref = resolveRef(repoRoot, options.ref);
+  const { ref, commitSha } = resolveRef(repoRoot, options.ref);
   const limit = options.limit ?? DEFAULT_LIMIT;
   const intervalHours = options.intervalHours ?? DEFAULT_INTERVAL_HOURS;
   const minTouches = options.minTouches ?? DEFAULT_MIN_TOUCHES;
@@ -176,7 +198,9 @@ export function analyzeHotspots(
     "-z",
     `-n${limit}`,
     "--format=%x1e%H%x1f%P%x1f%ct%x1f%at%x1f%s%x00",
-    ref,
+    "--end-of-options",
+    commitSha,
+    "--",
   ]);
   const commits = parseGitLog(logOutput);
   if (commits.length === 0) {
@@ -342,13 +366,22 @@ if (import.meta.main) {
       printUsage();
     } else {
       const repoRoot = resolve(import.meta.dirname, "../..");
-      const report = analyzeHotspots(repoRoot, {
-        ref: cli.ref,
-        limit: cli.limit,
-        intervalHours: cli.intervalHours,
-        minTouches: cli.minTouches,
-      });
-      console.log(cli.json ? JSON.stringify(report, null, 2) : formatTable(report));
+      try {
+        const report = analyzeHotspots(repoRoot, {
+          ref: cli.ref,
+          limit: cli.limit,
+          intervalHours: cli.intervalHours,
+          minTouches: cli.minTouches,
+        });
+        console.log(cli.json ? JSON.stringify(report, null, 2) : formatTable(report));
+      } catch (error) {
+        if (error instanceof InvalidRefError) {
+          console.error(`hotspots: ${error.message}`);
+          process.exitCode = 2;
+        } else {
+          throw error;
+        }
+      }
     }
   }
 }

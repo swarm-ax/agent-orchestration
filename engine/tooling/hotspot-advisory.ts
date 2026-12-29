@@ -139,9 +139,11 @@ function parseNumstatAdditions(output: string): Array<{ file: string; addedLines
     const secondTab = record.indexOf("\t", firstTab + 1);
     if (secondTab < 0) continue;
     const addedRaw = record.slice(0, firstTab);
-    if (!/^\d+$/u.test(addedRaw)) continue;
+    const deletedRaw = record.slice(firstTab + 1, secondTab);
+    if (!/^\d+$/u.test(addedRaw) || !/^\d+$/u.test(deletedRaw)) continue;
     const addedLines = Number(addedRaw);
-    if (addedLines <= 0) continue;
+    const deletedLines = Number(deletedRaw);
+    if (addedLines <= deletedLines) continue;
     const file = record.slice(secondTab + 1);
     if (file.length === 0) continue;
     results.push({ file, addedLines });
@@ -181,9 +183,19 @@ export function checkHotspotAdvisories(
   }
 }
 
+function parseCliRepoRoot(argv: string[]): string {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--repo-root") {
+      const value = argv[i + 1];
+      if (value !== undefined && value.length > 0) return resolve(value);
+    }
+  }
+  return resolve(import.meta.dirname, "../..");
+}
+
 if (import.meta.main) {
   try {
-    const repoRoot = resolve(import.meta.dirname, "../..");
+    const repoRoot = parseCliRepoRoot(process.argv.slice(2));
     for (const advisory of checkHotspotAdvisories(repoRoot)) {
       console.log(
         `advisory: ${advisory.file} adds ${advisory.addedLines} line(s); prefer a per-PR fragment at ${advisory.suggestedPath} instead of editing the shared file`,

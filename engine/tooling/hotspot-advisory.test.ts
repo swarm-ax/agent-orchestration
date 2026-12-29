@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -148,7 +148,7 @@ void test("checkHotspotAdvisories flags additions only and ignores deletions and
     git(root, "checkout", "--", "engine/knip.json");
     git(root, "checkout", "main");
     git(root, "checkout", "-b", "feature/delete-only");
-    writeRel(root, "engine/knip.json", '{\n  "a": 1,\n}\n');
+    writeRel(root, "engine/knip.json", '{\n  "a": 1\n}\n');
     git(root, "add", ".");
     git(root, "commit", "-m", "prune line");
 
@@ -156,7 +156,53 @@ void test("checkHotspotAdvisories flags additions only and ignores deletions and
   });
 });
 
-void test("checkHotspotAdvisories fails open on missing base ref and shallow repo without merge-base", () => {
+void test("checkHotspotAdvisories uses merge-base on diverged branch and fails open on shallow clone", () => {
+  withTempDir((base) => {
+    const origin = join(base, "origin");
+    const shallow = join(base, "shallow");
+    mkdirSync(origin, { recursive: true });
+    initRepo(origin);
+    mkdirSync(join(origin, "engine/knip.d"), { recursive: true });
+    writeRel(origin, "engine/knip.d/base.json", '{"entry": []}\n');
+    writeRel(origin, "engine/knip.json", '{\n  "a": 1\n}\n');
+    writeRel(origin, "engine/other.txt", "v1\n");
+    git(origin, "add", ".");
+    git(origin, "commit", "-m", "c1");
+
+    git(origin, "checkout", "-b", "feature/unrelated");
+    writeRel(origin, "engine/other.txt", "v2\n");
+    git(origin, "add", ".");
+    git(origin, "commit", "-m", "unrelated change");
+
+    git(origin, "checkout", "main");
+    writeRel(origin, "engine/knip.json", '{\n  "a": 1,\n  "b": 2\n}\n');
+    git(origin, "add", ".");
+    git(origin, "commit", "-m", "upstream knip change");
+
+    git(origin, "checkout", "feature/unrelated");
+    assert.deepEqual(checkHotspotAdvisories(origin, { includeWorkingTree: false }), []);
+
+    git(origin, "checkout", "main");
+    git(base, "clone", "--depth", "1", `file://${origin}`, shallow);
+    git(shallow, "checkout", "-b", "feature/shallow");
+    writeRel(shallow, "engine/knip.json", '{\n  "a": 1,\n  "b": 2,\n  "c": 3\n}\n');
+    git(shallow, "add", ".");
+    git(shallow, "commit", "-m", "shallow add");
+    writeRel(origin, "engine/other.txt", "v3\n");
+    git(origin, "add", ".");
+    git(origin, "commit", "-m", "advance origin");
+    git(shallow, "fetch", "--depth", "1", "origin", "main");
+    assert.deepEqual(checkHotspotAdvisories(shallow, { includeWorkingTree: false }), []);
+
+    const cliShallow = spawnSync(process.execPath, [scriptPath, "--repo-root", shallow], {
+      encoding: "utf8",
+    });
+    assert.equal(cliShallow.status, 0);
+    assert.equal(cliShallow.stdout, "");
+  });
+});
+
+void test("checkHotspotAdvisories fails open on missing base ref and non-git dir", () => {
   withTempDir((root) => {
     initRepo(root);
     mkdirSync(join(root, "engine/knip.d"), { recursive: true });
@@ -172,10 +218,32 @@ void test("checkHotspotAdvisories fails open on missing base ref and shallow rep
   });
 });
 
-void test("CLI always exits 0 and prints advisory line format", () => {
-  const output = execFileSync(process.execPath, [scriptPath], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+void test("CLI always exits 0 and prints exact advisory line or empty stdout", () => {
+  withTempDir((root) => {
+    initRepo(root);
+    mkdirSync(join(root, "engine/knip.d"), { recursive: true });
+    writeRel(root, "engine/knip.json", '{\n  "a": 1\n}\n');
+    git(root, "add", ".");
+    git(root, "commit", "-m", "initial");
+
+    const cleanRun = spawnSync(process.execPath, [scriptPath, "--repo-root", root], {
+      encoding: "utf8",
+    });
+    assert.equal(cleanRun.status, 0);
+    assert.equal(cleanRun.stdout, "");
+
+    git(root, "checkout", "-b", "feature/cli-add");
+    writeRel(root, "engine/knip.json", '{\n  "a": 1,\n  "b": 2\n}\n');
+    git(root, "add", ".");
+    git(root, "commit", "-m", "add b");
+
+    const dirtyRun = spawnSync(process.execPath, [scriptPath, "--repo-root", root], {
+      encoding: "utf8",
+    });
+    assert.equal(dirtyRun.status, 0);
+    assert.equal(
+      dirtyRun.stdout,
+      "advisory: engine/knip.json adds 2 line(s); prefer a per-PR fragment at engine/knip.d/<slug>.json instead of editing the shared file\n",
+    );
   });
-  assert.equal(typeof output, "string");
 });
