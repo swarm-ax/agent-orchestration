@@ -82,10 +82,10 @@ function toScope(entry: YamlMap): Scope {
   const exhaustedUntil = str("exhausted_until");
   const resetsAt = str("resets_at");
   const rawWindows = entry.get("windows");
-  const windows = Array.isArray(rawWindows)
+  const windows: NonNullable<Scope["windows"]> | undefined = Array.isArray(rawWindows)
     ? rawWindows
         .filter((w): w is YamlMap => w instanceof Map)
-        .map((w) => {
+        .map((w): NonNullable<Scope["windows"]>[number] => {
           const wStatus = w.get("status");
           const wResetsAt = w.get("resets_at");
           return {
