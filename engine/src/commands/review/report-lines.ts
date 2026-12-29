@@ -115,13 +115,19 @@ export function redesignAction(a: LandArgs, ref: string): string {
 }
 
 /** The implementer escalation `_report_review_round` appends after rework or blocking findings. */
-export function escalateStep(ref: string, rung: unknown, total: number, threshold: number): string {
+export function escalateStep(
+  ref: string,
+  rung: unknown,
+  total: number,
+  threshold: number,
+  dirs: readonly unknown[] = [],
+): string {
   if (typeof rung !== "string")
     throw new PythonRaises("the rung is not a string", "AttributeError");
   const current = rung.startsWith("<") ? rung : shellQuote(rung);
   const cause = total >= threshold ? `findings --findings ${total}` : "rework";
   return (
-    `; run orch.py escalate --role implementer --ref ${shellQuote(safeRef(ref))} --current ${current} ` +
+    `; run orch.py escalate --role implementer --ref ${shellQuote(safeRef(ref, dirs))} --current ${current} ` +
     `--cause ${cause} --available <provider:model,...> --complexity <complexity> --risk <risk>`
   );
 }

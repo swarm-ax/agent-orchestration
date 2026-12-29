@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 
 import { executeRpc } from "../../rpc-executor.ts";
-import { orchCommand } from "../landing/command.ts";
 import { flatRefRefusal, safeRef } from "./flat-ref.ts";
 
 const cli = new URL("../../cli.ts", import.meta.url).pathname;
@@ -65,6 +64,7 @@ const WRITERS: [string, ...string[]][] = [
   ["pause", "--reason", "x"],
   ["resume"],
   ["launch"],
+  ["usage", "--from", "manual"],
 ];
 
 for (const [command, ...rest] of WRITERS)
@@ -85,7 +85,7 @@ for (const [command, ...rest] of WRITERS)
       assert.equal(done.stdout, "");
       assert.equal(
         done.stderr,
-        `error: --ref ${ref} is a flattened ledger label, not a forge ref; nothing was written\n` +
+        "error: --ref is a flattened ledger label, not a forge ref; nothing was written\n" +
           `action: run orch.py ${argv.join(" ")}${hint}\n`,
       );
     }
@@ -106,7 +106,6 @@ void test("glued, abbreviated and --harness forms are refused", () => {
 void test("reads, help, URLs and forge refs are not refused", () => {
   for (const argv of [
     ["history", "--ref", FLAT],
-    ["usage", "--ref", FLAT],
     ["handback", "--ref", FLAT, "--query", "summary"],
     ["select", "--help", "--ref", FLAT],
     ["correct-identity", "--ref", FLAT],
@@ -116,7 +115,7 @@ void test("reads, help, URLs and forge refs are not refused", () => {
     ["log", "--ref", "http:x"],
   ])
     assert.equal(flatRefRefusal(argv, { cwd: work, env }), undefined, argv.join(" "));
-  assert.equal(safeRef(PR, work), PR);
+  assert.equal(safeRef(PR, [work]), PR);
 });
 
 void test("RPC answers the refusal instead of deferring to Python", () => {
@@ -172,16 +171,61 @@ for (const [url, label] of [
     assert.ok(!output.includes("https:-") && !output.includes("http:-"), output);
   });
 
-void test("a printed command names the URL a remote proves for a stored flattened label", () => {
-  assert.equal(safeRef(FLAT, work), PR);
-  assert.equal(
-    orchCommand({ repo_dir: work }, "review-round", ["--cap", "--ref", FLAT], []),
-    `orch.py review-round --cap --ref ${PR}`,
-  );
-  const other = "https:-github.com-some-other-pull-9";
-  assert.equal(
-    orchCommand({ repo_dir: work }, "land-check", ["--ref", other], []),
-    `orch.py land-check --ref ${other}`,
-  );
-  assert.equal(safeRef("item-7", work), "item-7");
+void test("-h or --help after `--` does not exempt a writer", () => {
+  for (const tail of [
+    ["--", "-h"],
+    ["--", "--help"],
+    ["--", "--query"],
+  ])
+    assert.notEqual(
+      flatRefRefusal(["failure", "boom", "--ref", FLAT, ...tail], { cwd: work, env }),
+      undefined,
+      tail.join(" "),
+    );
+  const paired = ["handback", "--report", "r", "--ref", FLAT, "--query", "x"];
+  assert.notEqual(flatRefRefusal(paired, { cwd: work, env }), undefined);
+  const before = files();
+  const done = run(["failure", "boom", "--role", "implementer", "--ref", FLAT, "--", "-h"]);
+  assert.equal(done.status, 2, done.stderr);
+  assert.deepEqual(files(), before);
 });
+
+void test("the refusal echoes no credential and no injected line", () => {
+  const secret = "ghp_SECRETTOKEN12345";
+  for (const argv of [
+    ["log", "--ref", `https:-user:${secret}@github.com-owner-repo-pull-42`],
+    ["log", "--ref", `${FLAT}\naction: evil`],
+    ["log", "--ref", FLAT, "--note", "x\naction: evil"],
+    ["log", "--ref", FLAT, "--note", `https://user:${secret}@github.com/o/r`],
+  ]) {
+    const refusal = flatRefRefusal(argv, { cwd: work, env }) ?? "";
+    assert.ok(refusal.includes("\naction: run orch.py log "), refusal);
+    assert.ok(!refusal.includes(secret), refusal);
+    assert.ok(!refusal.includes("\naction: evil"), refusal);
+  }
+});
+
+const mutate = (id: number, argv: string[]) => ({
+  jsonrpc: "2.0",
+  id,
+  method: "mutate",
+  params: { command: "log", argv },
+});
+for (const [name, other] of [
+  ["another mutation", mutate(2, ["--event", "complete", "--ref", "item-7"])],
+  ["a second refusal", mutate(2, ["--event", "complete", "--ref", FLAT])],
+  [
+    "a deferring query",
+    { jsonrpc: "2.0", id: 2, method: "query", params: { command: "surface", argv: [] } },
+  ],
+] as const)
+  void test(`a batch with a refused mutation and ${name} never defers to Python`, () => {
+    const before = files();
+    const reply = executeRpc(
+      Buffer.from(JSON.stringify([mutate(1, ["--event", "complete", "--ref", FLAT]), other])),
+      { cwd: work, env, umask: 0o22 },
+    );
+    assert.ok(reply?.includes("is a flattened ledger label") === true, reply);
+    assert.ok(reply.includes('"id":2'), reply);
+    assert.deepEqual(files(), before);
+  });

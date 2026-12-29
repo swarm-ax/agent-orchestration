@@ -1,6 +1,8 @@
 // A flattened forge URL (`https:-github.com-o-r-pull-42`) is the ledger's key for a URL `--ref`.
 // Its `/` are gone, so a row written from it names no verified repository. It is refused as input
 // to a writer, and printed commands name the URL it came from instead.
+import { resolve } from "node:path";
+
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
@@ -12,12 +14,15 @@ const WEB = pythonRegex(String.raw`^\s*https?://`, "i");
 const NUMBER = pythonRegex(String.raw`-([0-9]{1,9})$`);
 const ROUTES = ["pull", "issues", "-/merge_requests", "-/issues", "merge_requests"];
 const PLACEHOLDER = "<PR-or-issue-URL>";
+// What an echoed argument may not carry: a line of its own, or the user info of a URL.
+const CONTROL = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
+const CREDENTIAL = pythonRegex(String.raw`https?:(?:-|//)[^\s/]*@`, "i");
 
 /** The commands that write ledger rows under `--ref`. */
 const WRITERS = new Set(
   (
     "defer dispatch-check escalate exhaust failure followups handback land-check launch log " +
-    "pause resume review-round scope select"
+    "pause resume review-round scope select usage"
   ).split(" "),
 );
 
@@ -49,12 +54,17 @@ function originalUrl(ref: string, dirs: readonly Where[]): string | undefined {
 
 /**
  * `ref` as an agent may pass it back: the URL a fetch remote proves for a flattened label, else
- * `ref` itself, which every writer refuses.
+ * `ref` itself, which every writer refuses. The checkouts named by `dirs` are asked before `cwd`.
  */
-export function safeRef(ref: string, dir?: unknown): string {
+export function safeRef(
+  ref: string,
+  dirs: readonly unknown[] = [],
+  { cwd = process.cwd(), env = process.env }: Partial<Where> = {},
+): string {
   if (!isFlatRef(ref)) return ref;
-  const cwd = typeof dir === "string" && dir !== "" ? dir : process.cwd();
-  return originalUrl(ref, [{ cwd, env: process.env }]) ?? ref;
+  const named = dirs.filter((dir): dir is string => typeof dir === "string" && dir !== "");
+  const places = [...named.map((dir) => ({ cwd: resolve(cwd, dir), env })), { cwd, env }];
+  return originalUrl(ref, places) ?? ref;
 }
 
 /** The value of a `--name`, `--name=value` or accepted abbreviation at `argv[at]`. */
@@ -80,10 +90,17 @@ function commandAt(argv: readonly string[]): number {
   return at;
 }
 
-const readOnly = (command: string, argv: readonly string[]): boolean =>
-  argv.includes("--help") ||
-  argv.includes("-h") ||
-  (command === "handback" && argv.some((arg) => arg.split("=")[0] === "--query"));
+/** Help and `handback --query` write nothing; argparse takes nothing after `--` as an option. */
+function readOnly(command: string, argv: readonly string[]): boolean {
+  const end = argv.indexOf("--");
+  const flags = argv.slice(0, end < 0 ? argv.length : end).map((arg) => arg.split("=")[0] ?? "");
+  if (flags.includes("--help") || flags.includes("-h")) return true;
+  const reports = flags.some((flag) => flag.length >= 5 && "--report".startsWith(flag));
+  return command === "handback" && flags.includes("--query") && !reports;
+}
+
+const echoed = (arg: string): string =>
+  CONTROL.test(arg) || CREDENTIAL.test(arg) ? "<redacted-argument>" : shellQuote(arg);
 
 /**
  * The refusal of a ledger writer given a flattened `--ref`, or undefined. It runs before any
@@ -103,10 +120,10 @@ export function flatRefRefusal(
     const ref = valueAt(argv, at, "--ref");
     if (ref !== undefined && isFlatRef(ref.value)) flat.push(ref);
     const dir = valueAt(argv, at, "--repo-dir") ?? valueAt(argv, at, "--repo");
-    if (dir !== undefined && dir.value.includes("/")) dirs.push({ cwd: dir.value, env: where.env });
+    if (dir !== undefined && dir.value.includes("/"))
+      dirs.push({ cwd: resolve(where.cwd, dir.value), env: where.env });
   }
-  const first = flat[0];
-  if (first === undefined) return undefined;
+  if (flat.length === 0) return undefined;
   let known = true;
   for (const ref of flat) {
     const url = originalUrl(ref.value, [...dirs, where]);
@@ -117,8 +134,7 @@ export function flatRefRefusal(
     ? ""
     : ` (replace ${PLACEHOLDER} with the original URL, e.g. https://HOST/OWNER/REPO/pull/N)`;
   return (
-    `error: --ref ${shellQuote(first.value)} is a flattened ledger label, not a forge ref; ` +
-    `nothing was written\n` +
-    `action: run orch.py ${fixed.map(shellQuote).join(" ")}${hint}\n`
+    "error: --ref is a flattened ledger label, not a forge ref; nothing was written\n" +
+    `action: run orch.py ${fixed.map(echoed).join(" ")}${hint}\n`
   );
 }

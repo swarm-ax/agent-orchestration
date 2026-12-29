@@ -48,6 +48,7 @@ export function capActions(
   { rounds, decision }: History,
   options: ReviewOptions,
   command: (label: string) => string,
+  checkout: { cwd: string; env?: NodeJS.ProcessEnv | undefined },
 ): string[] {
   const rows = [...rounds.values()];
   const final = rounds.get(runKey(decision.worker_run) ?? "")?.cap_decision;
@@ -67,7 +68,9 @@ export function capActions(
   ) {
     const status = outcome === "" ? "decision needed" : outcome;
     const label = typeof latest.ref === "string" ? latest.ref : ref;
-    actions.push(`${ref}: review cap ${status}; run ${command(safeRef(label))}`);
+    actions.push(
+      `${ref}: review cap ${status}; run ${command(safeRef(label, [], { cwd: checkout.cwd, env: checkout.env ?? process.env }))}`,
+    );
   }
   return actions;
 }
