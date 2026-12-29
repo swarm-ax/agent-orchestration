@@ -62,6 +62,8 @@ export interface Context {
   /** The clock (`options.clock`) when the run started. */
   started: number;
   run: FleetRun;
+  /** `waiting-external` claim keys already emitted by an earlier dir in this run. */
+  emittedExternal?: Set<string>;
 }
 
 export const sha256 = (text: string): string =>
@@ -100,6 +102,11 @@ function tickDir(dir: string, ctx: Context): string | null {
     run.notes.push(`clock moved back from ${from}; skipping until it catches up`);
     return after;
   }
+  const emitted = ctx.emittedExternal;
+  if (emitted !== undefined && emitted.size > 0) {
+    const day = read.claims.days;
+    for (const key of emitted) if (!Object.hasOwn(day, key)) day[key] = now.iso.slice(0, 10);
+  }
   const result = evaluateDir(read, settings, now, ready.assets);
   if (result === undefined) return after;
   run.notes.push(...read.snapshot.notes, ...read.notes);
@@ -107,6 +114,12 @@ function tickDir(dir: string, ctx: Context): string | null {
   if ("status" in done) {
     run.errors.push(`${dir}: ${done.action}`);
     return after;
+  }
+  if (emitted !== undefined) {
+    for (const block of result.evaluation.selected) {
+      if (block.owner !== null && block.key.startsWith('[null, "waiting-external",'))
+        emitted.add(block.key);
+    }
   }
   run.envelopes.push(...done.sent);
   const rows: CursorRow[] = [];
@@ -175,6 +188,7 @@ function repairOf(error: unknown): string {
 
 /** Supervise each dir once; a dir's first operational failure is `<dir>: <repair>` in `errors`. */
 export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
+  ctx.emittedExternal ??= new Set();
   const seen = new Set<string>();
   for (const dir of dirs) {
     const failures = ctx.run.errors.length;
@@ -191,11 +205,5 @@ export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
       else if (ctx.run.errors.length === failures) ctx.run.errors.push(repair);
     }
   }
-  const seenIds = new Set<string>();
-  ctx.run.envelopes = ctx.run.envelopes.filter((envelope) => {
-    if (seenIds.has(envelope.id)) return false;
-    seenIds.add(envelope.id);
-    return true;
-  });
   return ctx.run;
 }

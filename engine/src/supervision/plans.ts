@@ -181,26 +181,25 @@ interface ReadPlans {
  * a partly read table still contributes the rows that were read.
  */
 /** Unsettled item IDs from `<planPath>.dispatch.json`, matching Python `_unsettled_dispatch`. */
-export function reservedItems(path: string): string[] {
+export function reservedItems(path: string): string[] | "unreadable" {
   const dispatch = `${path}.dispatch.json`;
-  const read = (() => {
-    try {
-      return readRegular(dispatch, MAX_PLAN_BYTES);
-    } catch {
-      return undefined;
-    }
-  })();
-  if (read === undefined || "skip" in read) return [];
+  let read: ReturnType<typeof readRegular>;
+  try {
+    read = readRegular(dispatch, MAX_PLAN_BYTES);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : "unreadable";
+  }
+  if ("skip" in read) return "unreadable";
   let data: unknown;
   try {
     data = JSON.parse(read.bytes.toString("utf8"));
   } catch {
-    return [];
+    return "unreadable";
   }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return [];
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return "unreadable";
   const ids = new Set<string>();
   for (const record of Object.values(data as Record<string, unknown>)) {
-    if (typeof record !== "object" || record === null || Array.isArray(record)) continue;
+    if (typeof record !== "object" || record === null || Array.isArray(record)) return "unreadable";
     if (Object.hasOwn(record, "thread") || Object.hasOwn(record, "retired")) continue;
     const item = (record as Record<string, unknown>).item;
     if (typeof item === "string" && item !== "") ids.add(item);
@@ -209,14 +208,17 @@ export function reservedItems(path: string): string[] {
 }
 
 /** Return `plan` with `reserved` set in `PlanInput`'s declared key order (avoids `SC6014`). */
-export function withReserved(plan: PlanInput, reserved: readonly string[]): PlanInput {
-  if (reserved.length === 0) return plan;
+export function withReserved(
+  plan: PlanInput,
+  reserved: readonly string[] | "unreadable",
+): PlanInput {
+  if (reserved !== "unreadable" && reserved.length === 0) return plan;
   return {
     slug: plan.slug,
     owner: plan.owner,
     ...(plan.holds === undefined ? {} : { holds: plan.holds }),
     ...(plan.planHeld === undefined ? {} : { planHeld: plan.planHeld }),
-    reserved,
+    ...(reserved === "unreadable" ? { dispatchUnreadable: true } : { reserved }),
     items: plan.items,
     ...(plan.repo === undefined ? {} : { repo: plan.repo }),
   };

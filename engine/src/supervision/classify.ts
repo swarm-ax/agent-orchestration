@@ -24,24 +24,42 @@ function isPlanHeld(plan: PlanInput): boolean {
 }
 
 const PR_ISSUE_URL = pythonRegex(
-  String.raw`^[a-z][a-z0-9+.-]*://[^/\s]+/([^/\s]+)/([^/\s]+)/(?:pull|issues)/([0-9]+)\Z`,
+  String.raw`^[a-z][a-z0-9+.-]*://([^/\s?#]+)/([^/\s?#]+)/([^/\s?#]+?)/(pull|issues)/([0-9]+)\Z`,
   "i",
 );
+const MD_LINK_URL = pythonRegex(String.raw`\[[^\]]*\]\(([^)\s]+)\)`);
 const QUALIFIED_REF = pythonRegex(String.raw`^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)#([0-9]+)\Z`, "i");
 const BARE_NUM_REF = pythonRegex(String.raw`^#([0-9]+)\Z`);
 const REF_SPLIT = pythonRegex(String.raw`[\s,]+`);
+const DEFAULT_FORGE_HOST = "github.com";
+
+function stripUrlTail(value: string): string {
+  let clean = value.trim();
+  const q = clean.indexOf("?");
+  if (q !== -1) clean = clean.slice(0, q);
+  const h = clean.indexOf("#");
+  if (h !== -1) clean = clean.slice(0, h);
+  while (clean.endsWith("/")) clean = clean.slice(0, -1);
+  if (clean.toLowerCase().endsWith(".git")) clean = clean.slice(0, -4);
+  return clean;
+}
 
 function canonicalRef(raw: string, repo?: string | null): string {
   let token = raw.trim();
   while (token.startsWith("`") && token.endsWith("`") && token.length >= 2)
     token = token.slice(1, -1).trim();
-  while (token.endsWith("/")) token = token.slice(0, -1);
-  const url = PR_ISSUE_URL.exec(token);
-  if (url !== null) return `${url[1]}/${url[2]}#${url[3]}`.toLowerCase();
+  const md = MD_LINK_URL.exec(token);
+  if (md !== null && md[1] !== undefined) token = md[1];
+  const url = PR_ISSUE_URL.exec(stripUrlTail(token));
+  if (url !== null) {
+    const slug = `${url[2]}/${url[3]}`.toLowerCase();
+    return `${url[1]?.toLowerCase() ?? ""}|${slug}|${url[5]}`;
+  }
   const qual = QUALIFIED_REF.exec(token);
-  if (qual !== null) return `${qual[1]}#${qual[2]}`.toLowerCase();
+  if (qual !== null) return `${DEFAULT_FORGE_HOST}|${qual[1]?.toLowerCase() ?? ""}|${qual[2]}`;
   const bare = BARE_NUM_REF.exec(token);
-  if (bare !== null && filled(repo)) return `${repo.toLowerCase()}#${bare[1]}`;
+  if (bare !== null && filled(repo))
+    return `${DEFAULT_FORGE_HOST}|${repo.toLowerCase()}|${bare[1]}`;
   return token;
 }
 
@@ -58,7 +76,9 @@ function hasResumeFollowup(
   }
   for (const raw of candidates) {
     if (raw === undefined || raw === "") continue;
-    for (const part of raw.split(REF_SPLIT)) {
+    const md = MD_LINK_URL.exec(raw);
+    const tokens = md !== null && md[1] !== undefined ? [md[1]] : raw.split(REF_SPLIT);
+    for (const part of tokens) {
       const c = canonicalRef(part, repo);
       if (c !== "" && canonical.has(c)) return true;
     }
@@ -98,6 +118,7 @@ function isBlockedLocally(item: PlanItemInput | undefined, deps: readonly string
 
 /** Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`. */
 function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
+  if (plan.dispatchUnreadable === true) return [];
   const { after, dependents, waiting, byId } = buildDepGraph(plan.items);
   const reserved = new Set(plan.reserved ?? []);
   const queue = plan.items.filter((row) => (waiting.get(row.id) ?? 0) === 0).map((row) => row.id);
@@ -190,7 +211,7 @@ function linkedExternalWaits(
   const observations: Observation[] = [];
   const resumeRefs = context.input.resumeRefs;
   for (const [tid, rows] of Array.from(linked)) {
-    const first = rows.find((r) => filled(r.plan.owner)) ?? rows[0];
+    const first = rows.find((r) => filled(r.plan.owner));
     if (seen.has(tid) || first === undefined) continue;
     const resumed = rows.some((r) =>
       hasResumeFollowup(

@@ -64,6 +64,8 @@ export interface PlanInput {
   planHeld?: boolean;
   /** Item IDs with unsettled dispatch receipts in `<plan>.dispatch.json`. */
   reserved?: readonly string[];
+  /** True when `<plan>.dispatch.json` exists but is unreadable, corrupt, or non-object. */
+  dispatchUnreadable?: boolean;
   items: readonly PlanItemInput[];
   /** The Current state `Repo:` as owner/name, or null: digest grouping only, never a decision. */
   repo?: string | null;
