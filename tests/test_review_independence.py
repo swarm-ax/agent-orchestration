@@ -391,9 +391,9 @@ class CatalogIdentity(ReceiptFixture, unittest.TestCase):
             if self.rules.review_family(a) == self.rules.review_family(b):
                 self.assertFalse(self.rules.contained(a, b))
             results.append((a["id"], b["id"], self.rules.independent(a, b)))
-        self.assertEqual((len(results), sum(row[2] for row in results)), (240, 182))
+        self.assertEqual((len(results), sum(row[2] for row in results)), (306, 240))
         self.assertEqual(hashlib.sha256(repr(results).encode()).hexdigest(),
-                         "871b2016568d6fb9801d415f6626b90f6a8265e1862cb83d2a248e6ab9d84918")
+                         "1fe17278f4bfd02a8eaa78220d6719e7293476ae3d9452466dbcb90d4fb4a078")
 
     def test_local_route_matrix(self):
         region = "anthropic.engine-a-20260114-v1:0"

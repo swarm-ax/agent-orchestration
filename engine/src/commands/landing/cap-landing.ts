@@ -204,6 +204,12 @@ function undecided(cap: Cap, pending: string, observed: Observed, emit: Emit): O
   return cap.stop(finalReview ? REVIEW_NEEDED : "cap-decision-needed", pending);
 }
 
+const settleVerdict = (cap: Cap, final: Row, observed: Observed): Outcome =>
+  cap.seen.rounds.every((r) => r.cap_decision !== "close-and-redesign") &&
+  final.cap_decision === "land"
+    ? landed({ ...cap, seen: { ...cap.seen, final } }, observed)
+    : cap.stop("final-review-failed", cap.command("--close-and-redesign"));
+
 /** Runs for every ledger snapshot before the lock (`checkCap`), then again for the decision. */
 export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const { lp } = rc.pol;
@@ -244,9 +250,7 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   const git = strict(rc.git);
   const observed: Observed = [rev.reviewCommit(git, rc.a.base), rev.reviewCommit(git, rc.a.head)];
   if (!some(final)) return undecided(cap, pending, observed, emit);
-  return final.cap_decision === "land"
-    ? landed({ ...cap, seen: { ...seen, final } }, observed)
-    : cap.stop("final-review-failed", cap.command("--close-and-redesign"));
+  return settleVerdict(cap, final, observed);
 }
 
 /**

@@ -3,20 +3,11 @@ import { resolve } from "node:path";
 
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { deferNow } from "../commands/shared/result.ts";
-import { mergePreferences, parseAssets, preference } from "../core/assets.ts";
+import { parseAssets, preference } from "../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
-import {
-  admit,
-  ASCII,
-  assetsText,
-  HARNESS_ID,
-  interpreted,
-  plainNode,
-  PROVIDER_ID,
-  SEPARATORS,
-} from "./text.ts";
-import { openThread } from "./thread.ts";
+import { callerLookup } from "./harness-view.ts";
+import { admit, ASCII, assetsText, interpreted, plainNode, SEPARATORS } from "./text.ts";
 import type { AssetsView, HostInput } from "./types.ts";
 
 const MAX_BYTES = 1024 * 1024;
@@ -76,56 +67,6 @@ export function poolsOf(value: YamlValue | undefined): Pool[] {
   return pools;
 }
 
-type Targets = Map<string | undefined, Map<string, Set<string>>>;
-
-/** `_alias_targets`: scope (`undefined` for every harness) to alias to the pools that claim it. */
-function aliasTargets(pools: readonly Pool[]): Targets {
-  const targets: Targets = new Map();
-  const add = (scope: string | undefined, names: YamlValue, pool: string): void => {
-    if (!Array.isArray(names)) return deferNow("invalid provider aliases");
-    for (const name of names) {
-      if (typeof name !== "string" || !PROVIDER_ID.test(name))
-        return deferNow("invalid provider aliases");
-      const byAlias = targets.get(scope) ?? new Map<string, Set<string>>();
-      const key = casefold(name);
-      byAlias.set(key, (byAlias.get(key) ?? new Set()).add(pool));
-      targets.set(scope, byAlias);
-    }
-  };
-  for (const { id, aliases } of pools) {
-    if (aliases === undefined) continue;
-    if (!(aliases instanceof Map)) add(undefined, aliases, id);
-    else
-      for (const [scope, names] of Array.from(aliases)) {
-        if (!HARNESS_ID.test(scope)) deferNow("invalid provider alias scope");
-        add(scope, typeof names === "string" ? [names] : names, id);
-      }
-  }
-  return targets;
-}
-
-function canonical(
-  pools: readonly Pool[],
-  targets: Targets,
-  input: HostInput,
-  provider: string,
-): string {
-  const { harness } = openThread(input);
-  const key = casefold(interpreted(provider));
-  const own = pools.find((pool) => casefold(pool.id) === key)?.id;
-  const found = new Set<string>();
-  const claim = (scope: string | undefined): void => {
-    for (const pool of targets.get(scope)?.get(key) ?? []) found.add(pool);
-  };
-  claim(undefined);
-  if (harness !== undefined) claim(harness);
-  if (found.size > 0 && own !== undefined) found.add(own);
-  if (found.size === 0 && harness === undefined && own === undefined)
-    for (const scope of targets.keys()) claim(scope);
-  if (found.size > 1) deferNow("ambiguous provider alias");
-  return [...found][0] ?? own ?? provider;
-}
-
 export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = false): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
@@ -151,7 +92,8 @@ export function assetView(input: HostInput, assets: YamlMap): AssetsView {
   const pools = poolsOf(assets.get("providers"));
   const followups = assets.get("followups");
   // Validated whole when opened: a bad alias stops Python before any answer.
-  const targets = aliasTargets(pools);
+  const lookup = callerLookup(pools, input);
+  lookup.index();
   return {
     raw: assets,
     followups:
@@ -167,27 +109,9 @@ export function assetView(input: HostInput, assets: YamlMap): AssetsView {
       const key = baseName(name);
       return aliases.get(key) ?? key;
     },
-    canonicalProvider: (id) => canonical(pools, targets, input, id),
+    canonicalProvider: lookup.canonicalProvider,
   };
 }
 
 // Harness preferences affect commands. Storage uses the unscoped file.
-export function effectivePreferences(raw: YamlMap, input: HostInput): YamlMap {
-  const { harness } = openThread(input);
-  const scopes = raw.get("harnesses");
-  const scope = harness !== undefined && scopes instanceof Map ? scopes.get(harness) : undefined;
-  if (!(scope instanceof Map)) return raw;
-  const providers = scope.get("providers");
-  if (providers instanceof Map && providers.size > 0)
-    deferNow("harness provider overrides need Python");
-  const overlay = scope.get("preferences");
-  if (!(overlay instanceof Map) || overlay.size === 0) return raw;
-  const preferences = new Map(overlay);
-  // Python keeps these approvals and the model avoid list shared across harnesses.
-  for (const key of ["models", "approved_emergency", "approved_fast"]) preferences.delete(key);
-  if (preferences.get("retro") === null) preferences.delete("retro");
-  if (!(preferences.get("review") instanceof Map)) preferences.delete("review");
-  const result = new Map(raw);
-  result.set("preferences", mergePreferences(raw.get("preferences"), preferences));
-  return result;
-}
+export { effectivePreferences } from "./harness-view.ts";

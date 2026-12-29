@@ -1,12 +1,13 @@
-// `launch` CLI flag parsing reusing Lane 8's shared `argv.ts` reader and `clock.ts` (P-Select-Now+Tel 1b-A, #618).
-// `--ledger` is intentionally omitted here and defers to Python until PR B (#2966).
+// `launch` CLI flag parsing reusing Lane 8's shared `argv.ts` reader and `clock.ts` (P-Select-Now+Tel 1b, #618).
 import { flagStamp, stampToNow } from "../commands/ledger/clock.ts";
 import { parseArgsWith, type ArgsSpec, type Flags } from "../commands/shared/argv.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import type { LaunchClock } from "./launch-compiled.ts";
 import { deferNow } from "./result.ts";
 
 const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
 const missingOptions = ["--available", "--harness", "--phase"];
+const PARENT = pythonRegex(String.raw`(?:^|/)\.\./`);
 
 const LAUNCH_ARGS: ArgsSpec = {
   command: "launch",
@@ -23,14 +24,22 @@ const LAUNCH_ARGS: ArgsSpec = {
     "--harness": null,
     "--phase": null,
     "--now": null,
+    "--ledger": null,
     "--paths": null,
   },
   switches: ["--print-brief"],
   required: [],
-  lastWins: ["--now"],
+  lastWins: ["--now", "--ledger"],
   repeat: ["--paths"],
   positionals: ["spec"],
 };
+
+/** A ledger path that `expanduser` leaves alone and that names one file for Python and Node. */
+const plainLedger = (path: string): boolean =>
+  !path.startsWith("~") &&
+  !path.includes("\0") &&
+  !["", ".", ".."].includes(path.split("/").at(-1) ?? "") &&
+  !PARENT.test(path);
 
 const LAUNCH_RULES = {
   token: () => {},
@@ -80,14 +89,18 @@ export type ParsedLaunchArgs = {
   paths: readonly string[];
   positionals: readonly string[];
   clock: LaunchClock | undefined;
+  ledger: string | undefined;
 };
 
 export function parseLaunchArgs(argv: readonly string[]): ParsedLaunchArgs {
   const args = parseArgsWith(LAUNCH_RULES, LAUNCH_ARGS, expandPaths(argv));
+  const ledger = launchFlag(args.flags, "--ledger");
+  if (ledger !== undefined && !plainLedger(ledger)) deferNow("flag value needs argparse");
   return {
     flags: args.flags,
     paths: args.repeated.get("--paths") ?? [],
     positionals: args.positionals,
     clock: parseClock(launchFlag(args.flags, "--now")),
+    ledger,
   };
 }

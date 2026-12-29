@@ -1,7 +1,14 @@
+import { reviewPointer } from "../commands/review/reviewed-range.ts";
 import { helpText } from "../commands/shared/help.ts";
+import { pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { flagText, isFlagWord, parseArgs, type ArgsSpec } from "./argv.ts";
-import { requireEmptySandbox, requireNoLedgerOverride, requireNoPathOverrides } from "./sandbox.ts";
+import {
+  checkRepoDir,
+  requireEmptySandbox,
+  requireNoLedgerOverride,
+  requireNoPathOverrides,
+} from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -28,6 +35,7 @@ const RETRO_CHECK_VALUED = {
   "--severity": ["P0", "P1", "P2", "P3"],
   "--rows": null,
   "--issue": null,
+  "--upstream": null,
   "--target-repo": null,
   "--upstream-issue": null,
   "--closed-issue": null,
@@ -47,7 +55,7 @@ const RETRO_CHECK: ArgsSpec = {
   switches: RETRO_CHECK_SWITCHES,
   required: ["--repo"],
   exclusive: [
-    ["--dispatch", "--file"],
+    ["--dispatch", "--file", "--upstream"],
     ["--rows", "--issue", "--release"],
   ],
   repeat: RETRO_CHECK_REPEAT,
@@ -89,6 +97,48 @@ function stripPathsOption(argv: readonly string[]): { rest: string[]; hasPaths: 
   return { rest, hasPaths };
 }
 
+const OWNER_APPROVAL_REF_LIMIT = 256;
+const OWNER_APPROVAL_PLACEHOLDERS = new Set(["evidence", "evidence-ref"]);
+
+function checkOwnerApproval(approval: string, dispatch: string | undefined): void {
+  if (dispatch === undefined) refuse("use --owner-approved with --dispatch ITEM");
+  if (OWNER_APPROVAL_PLACEHOLDERS.has(approval.toLowerCase()))
+    refuse(
+      "replace the --owner-approved placeholder with the owner's approval reference " +
+        "(a result label or HTTP(S) URL)",
+    );
+  if (
+    approval.length > OWNER_APPROVAL_REF_LIMIT ||
+    !pyPrintable(approval) ||
+    !reviewPointer(approval)
+  )
+    refuse(
+      "pass --owner-approved with a result label or HTTP(S) URL without credentials, query or fragment " +
+        `(at most ${OWNER_APPROVAL_REF_LIMIT} characters)`,
+    );
+}
+
+function checkUpstream(
+  get: (name: string) => string | undefined,
+  release: boolean,
+  hasPaths: boolean,
+): string | undefined {
+  const upstream = get("--upstream");
+  if (upstream !== undefined) {
+    if (
+      hasPaths ||
+      get("--issue") !== undefined ||
+      get("--rows") !== undefined ||
+      release ||
+      get("--claim") === undefined
+    )
+      refuse("use --upstream TRACKING-ISSUE with --target-repo OWNER/REPO and the active --claim");
+  } else if (get("--target-repo") !== undefined || get("--upstream-issue") !== undefined) {
+    refuse("use --target-repo and --upstream-issue with --upstream TRACKING-ISSUE");
+  }
+  return upstream;
+}
+
 /** `_retro_mode_valid` for the flags this port reads, in the oracle's order. */
 function checkMode(
   get: (name: string) => string | undefined,
@@ -96,10 +146,8 @@ function checkMode(
   extra: { hasNewPath: boolean; hasDeletedPath: boolean; hasPaths: boolean },
 ): void {
   const dispatch = get("--dispatch");
-  if (get("--owner-approved") !== undefined) {
-    if (dispatch === undefined) refuse("use --owner-approved with --dispatch ITEM");
-    deferNow("owner approval needs the review pointer rules");
-  }
+  const approval = get("--owner-approved");
+  if (approval !== undefined) checkOwnerApproval(approval, dispatch);
   if (
     get("--severity") !== undefined &&
     (get("--file") === undefined || get("--issue") !== undefined || release)
@@ -107,23 +155,39 @@ function checkMode(
     refuse("use --severity when reserving a new --file GROUP");
   if (get("--head") !== undefined || (get("--base") !== undefined && dispatch === undefined))
     refuse("use --landing-lane for --head and --dispatch or --landing-lane for --base");
-  if (get("--target-repo") !== undefined || get("--upstream-issue") !== undefined)
-    refuse("use --target-repo and --upstream-issue with --upstream TRACKING-ISSUE");
+  const upstream = checkUpstream(get, release, extra.hasPaths);
   if (
     dispatch === undefined &&
     (get("--diff-base") !== undefined || extra.hasDeletedPath || extra.hasNewPath)
   )
     refuse("use --dispatch ITEM for --diff-base, --new-path or --deleted-path");
-  if (dispatch === undefined && (extra.hasPaths || get("--issue-body") !== undefined))
+  if (
+    dispatch === undefined &&
+    upstream === undefined &&
+    (extra.hasPaths || get("--issue-body") !== undefined)
+  )
     refuse("use --dispatch ITEM for --paths or --issue-body");
+}
+
+function checkLedgerMode(get: (name: string) => string | undefined, release: boolean): void {
+  const [dispatch, file] = [get("--dispatch"), get("--file")];
+  if (get("--signature") !== undefined && dispatch === undefined)
+    refuse("use --dispatch ITEM with --signature");
+  const filing = get("--issue") !== undefined || get("--rows") !== undefined;
+  if ((filing || (release && dispatch === undefined)) && file === undefined)
+    refuse("use --file GROUP for --rows, --issue, or --release");
+  if (get("--upstream") !== undefined) deferNow("upstream routing writes the ledger");
+  if (dispatch !== undefined || file !== undefined)
+    deferNow("a reservation or dispatch writes the ledger");
 }
 
 /**
  * `orch.py retro-check` in a sandbox without assets, ledger, plans, git or checkout policy:
  * the missing `--repo` usage error, the mode refusals (including `--paths`, `--new-path`,
- * `--deleted-path`, `--issue-body`), `--closed-issue`, `--repo-dir .`, `--assets`, `--ledger`,
- * `--plans-dir`, `--full`, `--now`, repeated flags (`lastWins`), and the empty-ledger report.
- * Reservations, dispatches, landing lanes, upstream filing and every real ledger defer.
+ * `--deleted-path`, `--issue-body`), `--closed-issue`, `--repo-dir` (empty directory or missing
+ * refusal), `--assets`, `--ledger`, `--plans-dir`, `--full`, `--now`, repeated flags (`lastWins`),
+ * and the empty-ledger report. Reservations, dispatches, landing lanes, upstream filing and every
+ * real ledger defer.
  */
 export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const help = helpText("retro-check", argv, env.env);
@@ -133,8 +197,6 @@ export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroComm
     const { flags, repeated } = parseArgs(RETRO_CHECK, rest);
     const get = (name: string): string | undefined => flagText(flags, name);
     requireEmptySandbox(env);
-    const repoDir = get("--repo-dir");
-    if (repoDir !== undefined && repoDir !== ".") deferNow("repo-dir needs checkout lookup");
     requireNoPathOverrides(env.cwd, get("--assets"), get("--plans-dir"));
     const ledger = get("--ledger");
     if (ledger !== undefined) requireNoLedgerOverride(env.cwd, ledger);
@@ -146,14 +208,10 @@ export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroComm
       hasDeletedPath: (repeated.get("--deleted-path")?.length ?? 0) > 0,
       hasPaths,
     });
-    const [dispatch, file] = [get("--dispatch"), get("--file")];
-    if (get("--signature") !== undefined && dispatch === undefined)
-      refuse("use --dispatch ITEM with --signature");
-    const filing = get("--issue") !== undefined || get("--rows") !== undefined;
-    if ((filing || (release && dispatch === undefined)) && file === undefined)
-      refuse("use --file GROUP for --rows, --issue, or --release");
-    if (dispatch !== undefined || file !== undefined)
-      return deferNow("a reservation or dispatch writes the ledger");
+    const repoDir = get("--repo-dir");
+    if (repoDir !== undefined && checkRepoDir(env.cwd, repoDir) === "missing")
+      refuse("pass an existing checkout with --repo-dir");
+    checkLedgerMode(get, release);
     if (get("--claim") !== undefined)
       return refuse("pass the active retro's --claim or start a fresh retro");
     return handled(0, [

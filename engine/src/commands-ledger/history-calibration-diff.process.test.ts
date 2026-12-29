@@ -617,7 +617,7 @@ for (const item of cases) {
       const before = snapshot(folder);
       const expected = spawnSync("python3", ["-I", ORCH.pathname, "history", ...args], {
         cwd: folder,
-        env,
+        env: { ...env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
         timeout: 10_000,
       });

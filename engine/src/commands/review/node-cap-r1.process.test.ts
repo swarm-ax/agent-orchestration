@@ -302,7 +302,7 @@ void test("F2: linkedIssues with --rebase-from + --resolves or range-diff/merge-
   );
 });
 
-void test("F3: Check #62/#64 --delta-from, --rebase-from, and patch_id comparison defer before makedirs/lockfile", () => {
+void test("F3: Check #62/#64 --delta-from/--rebase-from defer before makedirs/lockfile and patch_id compare runs natively", () => {
   const [repo, sb] = [makeRepo("f3"), makeSandbox("f3")];
   const uncreatedCases: readonly [string, readonly string[]][] = [
     [
@@ -373,22 +373,19 @@ void test("F3: Check #62/#64 --delta-from, --rebase-from, and patch_id compariso
     repo.cwd,
     patchSb.home,
   );
-  assert.throws(
-    () =>
-      runReviewRound(
-        ns,
-        p5.nodeRoundCapPorts(ns, { env: patchSb.env, cwd: repo.cwd, print: (l) => out.push(l) }),
-      ),
-    Defer,
+  const rc = runReviewRound(
+    ns,
+    p5.nodeRoundCapPorts(ns, { env: patchSb.env, cwd: repo.cwd, print: (l) => out.push(l) }),
   );
-  assert.deepEqual(
-    [
-      out.length,
-      readFileSync(patchSb.ledger, "utf8") === prior,
-      existsSync(`${patchSb.ledger}.reviews.lock.sqlite`),
-    ],
-    [0, true, false],
-  );
+  assert.equal(rc, 0, out.join("\n"));
+  const written = readFileSync(patchSb.ledger, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Row)
+    .find((row) => row.run_id === "r2");
+  assert.ok(written !== undefined);
+  assert.equal(written.charge_v1, 1);
+  assert.equal(written.preserved_from, undefined);
 });
 
 void test("F4: patchHold changed-base conflict (a.ts + b.ts) and non-ASCII filename defer cleanly before lock matching Python", () => {

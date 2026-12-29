@@ -220,7 +220,8 @@ class PullRequestLifecycle(unittest.TestCase):
         expected_ready_pr = {
             "validate": {"validate"},
             "typescript": {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process", "typescript"},
-            "native-engine": {"native-selection", "native-linux-host", "native"},
+            "native-engine": {"native-selection", "native-linux-host", "native-linux-tests",
+                              "native-linux-must-answer", "native"},
             "concurrency": {"concurrency"},
             "native-engine-macos": {"native"},
             "actionlint": {"actionlint"},

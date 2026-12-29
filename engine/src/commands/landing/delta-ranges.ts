@@ -3,26 +3,14 @@ import { defer } from "./complex-ref.ts";
 import type { RC } from "./node-reviews.ts";
 import { automatic, mergeUpdate, preserves } from "./replay-probe.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
-export { automatic, preserves };
+import { strict } from "./version-observation.ts";
+export { automatic, preserves, strict };
 type Git = rev.Git;
 const { hasFullCoverage } = rev;
 type Row = rev.Row;
 type Rows = readonly Row[];
 type Pair = readonly [number, Row];
 type Options = rev.ReviewOptions;
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-export function strict(git: Git): Git {
-  return (args, input) => {
-    const res = git(args, input);
-    try {
-      utf8.decode(res.stdoutBytes);
-    } catch {
-      return defer("non-utf8 git output");
-    }
-    if (res.stderr.includes("\uFFFD")) return defer("non-utf8 git output");
-    return res;
-  };
-}
 export function hasEvidence(row: Row): boolean {
   return rev.truthy(row.delta_from) || Object.hasOwn(row, "resolves");
 }

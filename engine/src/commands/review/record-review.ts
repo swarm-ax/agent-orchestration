@@ -1,4 +1,5 @@
 import { capStep, type CapHistory, type CapHooks, type Coordinates } from "./cap-flow.ts";
+import { withFindingPaths } from "./finding-paths.ts";
 import { put, truthy, type Row } from "./projection.ts";
 import { withReviewSnapshot, type PrepareReview, type ReviewsLock } from "./record-snapshot.ts";
 import {
@@ -29,6 +30,8 @@ export interface RecordInput {
   readonly adjudicate: boolean;
   /** `--base` and `--head`, which the command always sets. */
   readonly coordinates: Coordinates;
+  /** The reviewed checkout; without it no finding paths are recorded. */
+  readonly repoDir?: string | undefined;
   /** Runs on the row the turn would record, before anything is written: a caller that cannot finish
    *  what follows the write defers here (b4i-r1 F1). */
   readonly writing?: (row: Row) => void;
@@ -207,7 +210,12 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
     { entries: view.report, shadowMatch: ports.shadowMatch, redesignRounds: ports.redesignRounds },
   );
   const written = !pyEquals(effective, previous);
-  const write = written ? append(input, ports, { ...turn, effective }) : () => effective;
+  const write = written
+    ? append(input, ports, {
+        ...turn,
+        effective: withFindingPaths(effective, input.repoDir, ports.env),
+      })
+    : () => effective;
   const last = earlier.at(-1)?.result;
   const repeated = truthy(previous);
   const fixRound = !repeated && (last === "findings" || last === "regression");
