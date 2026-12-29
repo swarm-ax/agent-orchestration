@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 
 import { openPlans } from "../../host/plans.ts";
-import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { deferNow, deferralReason, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { boardPage, boardPageLanguage, emptyPage } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
@@ -39,6 +39,7 @@ import {
 const VALUED = "--mine --plans-dir --publish --now --ack-version --assets --forge-repo".split(" ");
 const SWITCHES = ["--nudge", "--all", "--full", "--json", "--exceptions", "--reconcile"];
 const PATHS = ["--plans-dir", "--publish", "--assets"];
+const PLAN_CHANGED = "a plan changed while the board was read";
 const CONVERSATIONS = ".conversations.tick.json";
 
 /**
@@ -49,7 +50,7 @@ const CONVERSATIONS = ".conversations.tick.json";
  * the native engine install when a health record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const result = decide(argv, env);
+  const result = decideSettled(argv, env);
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
   return {
     kind: "handled",
@@ -87,6 +88,15 @@ function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
   if (lexical.test(assetsFlag ?? "")) deferNow("path form needs Python");
   const env = assetsFlag === undefined ? defaultEnv : { ...defaultEnv, assetsPath: assetsFlag };
   return { parsed, env };
+}
+
+function decideSettled(argv: readonly string[], env: BoardEnv): SelectionResult {
+  try {
+    return decide(argv, env);
+  } catch (error) {
+    if (deferralReason(error) !== PLAN_CHANGED) throw error;
+    return decide(argv, env);
+  }
 }
 
 function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult {

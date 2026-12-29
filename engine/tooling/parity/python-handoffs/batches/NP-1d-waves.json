@@ -1,0 +1,5 @@
+{
+  "batch": "NP-1d",
+  "owner": "waves",
+  "paths": ["commands-routing/select*"]
+}

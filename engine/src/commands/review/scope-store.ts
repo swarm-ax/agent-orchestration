@@ -8,6 +8,7 @@ import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
+import { rereadOnce } from "./read-journal.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
 
@@ -105,7 +106,7 @@ export function recordScope(
     "use the original effective author for this range or reconcile its scope receipt";
   try {
     const real = ledgerPath(path, true);
-    const state = prior(real, row, raw);
+    const state = rereadOnce(() => prior(real, row, raw));
     if (state === "identity") return { status: "defer", reason: "scope receipt identity" };
     if (state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
     const version = h.installedVersion();
@@ -117,7 +118,7 @@ export function recordScope(
     try {
       mkdirSync(dirname(real), { recursive: true });
       return underReviewsLock(real, undefined, () => {
-        const current = prior(real, row, raw);
+        const current = rereadOnce(() => prior(real, row, raw));
         if (current === "repeat") return ok;
         if (current === "conflict") return error(conflict);
         if (current !== "new")
