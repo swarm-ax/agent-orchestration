@@ -74,8 +74,10 @@ function ownerOpts(
   };
 }
 
+const LAST_WINS = [...VALUED, ...SWITCHES];
+
 function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
-  const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
+  const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS, { lastWins: LAST_WINS });
   if (parsed.positionals.length > 0) deferNow("positional needs argparse");
   const json = parsed.flags.has("--json");
   if (json) checkJsonArgs(parsed, defaultEnv.env ?? process.env);
