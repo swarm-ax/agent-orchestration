@@ -236,6 +236,5 @@ await runCases([
   {
     name: "a project's friction signal",
     ledger: lines(receipt(), { event: "friction", repo: "r", ref: "#12", component: "project:x" }),
-    defers: true,
   },
 ]);
