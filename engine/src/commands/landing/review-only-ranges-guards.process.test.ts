@@ -150,3 +150,30 @@ void test("a blocking review that only ORT finds preserved in the delta source",
   assert.equal(py.exitCode, 3, py.stdout + py.stderr);
   assert.ok(py.stdout.includes("review findings: other"), py.stdout);
 });
+
+// Both sides add the path, so the probe conflicts without a content merge; ORT renormalizes.
+void test("a blocking review preserved only after ORT renormalizes both additions", (t) => {
+  const fx = reviewOnly(t, { chain_automatic_merges: false });
+  fx.git("config", "merge.renormalize", "true");
+  const add = (files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(fx.repo + "/" + name, text);
+    fx.git("add", ...Object.keys(files));
+    fx.git("commit", "-qm", "add");
+    return fx.git("rev-parse", "HEAD");
+  };
+  const base = fx.git("rev-parse", "HEAD");
+  const source = add({ "shared.txt": "same\r\n", "feature.txt": "feature\n" });
+  const head = fx.commit("head");
+  fx.git("checkout", "-q", "--detach", base);
+  const upstream = add({ ".gitattributes": "shared.txt text eol=lf\n", "shared.txt": "same\n" });
+  const next = add({ "feature.txt": "feature\n" });
+  const rows = [
+    cleanRow(ref, base, source, "one"),
+    { ...cleanRow(ref, upstream, next, "other"), ...findings },
+    { ...cleanRow(ref, base, head, "two"), delta_from: source },
+  ];
+  fx.defers(rows, "cross-base delta", { base, head });
+  const { py } = fx.run(rows, base);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
+});

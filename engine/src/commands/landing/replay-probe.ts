@@ -107,18 +107,19 @@ export function probeReplay(
 type Git = rev.Git;
 const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
-// merge-file (Myers) can miss what Git's ORT merge keeps: note that the probe needed it.
+// ORT can keep what the probe calls changed (Myers merge-file, add/add under renormalize). Every
+// path that both sides changed reads its merge attribute first: note that the probe met one.
 function probeContent(git: Git, old: Range, next: Range) {
-  const seen = { content: false };
+  const seen = { shared: false };
   const same = probeReplay(
     (args, input) => {
-      seen.content ||= args[0] === "merge-file";
+      seen.shared ||= args[0] === "check-attr";
       return git(args, input);
     },
     old,
     next,
   );
-  return { same, content: seen.content };
+  return { same, shared: seen.shared };
 }
 // `unsure` is the probe's answer when only ORT can decide an overlapping change.
 export function preserves(
@@ -139,8 +140,8 @@ export function preserves(
   if (!ancestor(git, a, b)) return false;
   if (probe) {
     const from = { base: a, head: old.head };
-    const { same, content } = probeContent(git, from, { base: b, head: next.head });
-    if (same !== undefined) return same === true || (content && unsure);
+    const { same, shared } = probeContent(git, from, { base: b, head: next.head });
+    if (same !== undefined) return same === true || (shared && unsure);
   }
   const args = ["merge-tree", "--write-tree"];
   let replay = git([...args, "--merge-base=" + a, b, old.head]);
@@ -166,10 +167,10 @@ export function automatic(
 ): boolean {
   if (!mergeUpdate(git, old, next)) return false;
   if (probe && rev.uniqueMergeBase(git, old.head, next.base) === old.base) {
-    const { same, content } = probeContent(git, old, next);
+    const { same, shared } = probeContent(git, old, next);
     if (same === false)
       git(["diff", "--no-ext-diff", "--no-textconv", "--binary", next.base, next.head, "--"]);
-    if (same !== undefined) return same === true || (content && unsure);
+    if (same !== undefined) return same === true || (shared && unsure);
   }
   const flags =
     "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
