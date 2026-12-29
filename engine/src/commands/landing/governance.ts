@@ -267,8 +267,9 @@ export function watchInputs(
     wrapDefer(() => journal.readFile(path));
   try {
     // Local landings resolve mutable branch and remote refs during preflight.
-    const mode = forgeTarget ? "identity" : "refs";
-    guard.watchPlainGit(journal, root, env, { mode, semanticConfig: true });
+    const semantic = { semanticConfig: true };
+    if (forgeTarget) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
+    else guard.watchPlainGit(journal, root, env, semantic);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");
