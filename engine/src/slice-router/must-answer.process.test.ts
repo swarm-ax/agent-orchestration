@@ -62,7 +62,9 @@ type Form = {
   freshHost?: true;
   /** Stores only the engine keeps: each must be written, and Python writes none. */
   engineFiles?: string[];
+  env?: Record<string, string>;
 };
+const ALLOWED_ROW_ENV = new Set(["AO_PRIVATE_TERMS"]);
 const forms = JSON.parse(readFileSync(join(here, "host-shape/must-answer.json"), "utf8")) as Form[];
 
 const base = mkdtempSync(join(tmpdir(), "must-answer-"));
@@ -122,10 +124,25 @@ function build(freshHost: boolean) {
 
 const within = (names: readonly string[], name: string): boolean => names.includes(name);
 
-function port(command: string, argv: string[]): SliceCResult {
+function resolveRowEnv(rowEnv: Record<string, string> | undefined): Record<string, string> {
+  if (rowEnv === undefined) return env;
+  const merged = { ...env };
+  for (const [name, value] of Object.entries(rowEnv)) {
+    assert.ok(ALLOWED_ROW_ENV.has(name), `row env variable is not allow-listed: ${name}`);
+    merged[name] = value.replaceAll("{box}", box);
+  }
+  return merged;
+}
+
+function setProcessEnv(next: Record<string, string>): void {
+  for (const name of Object.keys(process.env)) delete process.env[name];
+  Object.assign(process.env, next);
+}
+
+function port(command: string, argv: string[], runEnv: Record<string, string>): SliceCResult {
   const route = {
     assets: { preferences: { runtime: { engine: "ts" } } },
-    env,
+    env: runEnv,
     nativeAvailable: true,
     nodeAvailable: true,
   };
@@ -144,13 +161,18 @@ function port(command: string, argv: string[]): SliceCResult {
   }
 }
 
-function python(command: string, argv: string[], freshHost: boolean): Run {
+function python(
+  command: string,
+  argv: string[],
+  freshHost: boolean,
+  runEnv: Record<string, string>,
+): Run {
   build(freshHost);
-  return observe(box, work, env.PATH ?? "", [command, ...argv], () => {
+  return observe(box, work, runEnv.PATH ?? "", [command, ...argv], () => {
     const done = runOrchPython([command, ...argv], {
       cwd: work,
       input: "",
-      env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+      env: { ...runEnv, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
       timeoutMs: 60_000,
       isolated: false,
       oracle,
@@ -198,76 +220,85 @@ void test("the list covers every dispatcher command and every documented form", 
 });
 
 for (const form of forms) {
-  const { args, expect, exitCode, stage, freshHost = false, engineFiles = [] } = form;
+  const { args, expect, exitCode, stage, freshHost = false, engineFiles = [], env: rowEnv } = form;
   void test(args.join(" "), () => {
-    const shas = build(freshHost);
-    const [command = "", ...argv] = args.map((arg) =>
-      arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
-    );
-    const initial = tree(box);
-    let result: SliceCResult | undefined;
-    const engine = observe(box, work, env.PATH ?? "", [command, ...argv], () => {
-      result = port(command, argv);
-      const done = result.status === "defer" ? undefined : result;
-      return {
-        code: done?.exitCode ?? null,
-        stdout: done?.stdout ?? "",
-        stderr: done?.stderr ?? "",
-      };
-    });
-    assert.ok(result);
-    if (stage === 1) assert.deepEqual(tree(box), initial, "a stage 1 form must write nothing");
-    if (result.status === "defer") {
-      const why = result.reason.replaceAll(box, "<box>");
-      assert.ok(
-        expect === "retired" ||
-          (expect.startsWith("deferred: ") && why.includes(expect.slice("deferred: ".length))),
-        `the row says "${expect}" but the engine deferred: ${why}`,
+    const runEnv = resolveRowEnv(rowEnv);
+    if (rowEnv !== undefined) setProcessEnv(runEnv);
+    try {
+      const shas = build(freshHost);
+      const [command = "", ...argv] = args.map((arg) =>
+        arg
+          .replaceAll("{base}", shas.base)
+          .replaceAll("{head}", shas.head)
+          .replaceAll("{box}", box),
       );
-      // Byte for byte, the index too: a deferred form may not even refresh it.
-      assert.deepEqual(tree(box), initial, "a deferred form must leave the host unchanged");
-      return;
-    }
-    if (exitCode !== undefined) assert.equal(result.exitCode, exitCode);
-    const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
-    assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    const actualRun = comparable(engine, true);
-    const expectedRun = comparable(python(command, argv, freshHost), true);
-    if (
-      command === "history" &&
-      argv.includes("--models") &&
-      argv.includes("--json") &&
-      !argv.includes("--now")
-    ) {
-      assert.equal(actualRun.outcome.code, expectedRun.outcome.code);
-      assert.equal(actualRun.outcome.stderr, expectedRun.outcome.stderr);
-      assert.deepEqual(actualRun.files, expectedRun.files);
-      const got = JSON.parse(actualRun.outcome.stdout) as {
-        strata: Array<Record<string, unknown>>;
-      } & Record<string, unknown>;
-      const want = JSON.parse(expectedRun.outcome.stdout) as {
-        strata: Array<Record<string, unknown>>;
-      } & Record<string, unknown>;
-      assert.equal(got.strata.length, want.strata.length);
-      for (const [index, row] of got.strata.entries()) {
-        const ref = want.strata[index];
-        assert.ok(ref !== undefined);
-        assert.equal(typeof row.n_eff, "number");
-        assert.equal(typeof ref.n_eff, "number");
+      const initial = tree(box);
+      let result: SliceCResult | undefined;
+      const engine = observe(box, work, runEnv.PATH ?? "", [command, ...argv], () => {
+        result = port(command, argv, runEnv);
+        const done = result.status === "defer" ? undefined : result;
+        return {
+          code: done?.exitCode ?? null,
+          stdout: done?.stdout ?? "",
+          stderr: done?.stderr ?? "",
+        };
+      });
+      assert.ok(result);
+      if (stage === 1) assert.deepEqual(tree(box), initial, "a stage 1 form must write nothing");
+      if (result.status === "defer") {
+        const why = result.reason.replaceAll(box, "<box>");
         assert.ok(
-          Math.abs((row.n_eff as number) - (ref.n_eff as number)) <= 1e-4,
-          `n_eff drift ${String(row.n_eff)} vs ${String(ref.n_eff)}`,
+          expect === "retired" ||
+            (expect.startsWith("deferred: ") && why.includes(expect.slice("deferred: ".length))),
+          `the row says "${expect}" but the engine deferred: ${why}`,
         );
-        row.n_eff = ref.n_eff;
+        // Byte for byte, the index too: a deferred form may not even refresh it.
+        assert.deepEqual(tree(box), initial, "a deferred form must leave the host unchanged");
+        return;
       }
-      assert.deepEqual(got, want);
-      return;
+      if (exitCode !== undefined) assert.equal(result.exitCode, exitCode);
+      const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
+      assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
+      const actualRun = comparable(engine, true);
+      const expectedRun = comparable(python(command, argv, freshHost, runEnv), true);
+      if (
+        command === "history" &&
+        argv.includes("--models") &&
+        argv.includes("--json") &&
+        !argv.includes("--now")
+      ) {
+        assert.equal(actualRun.outcome.code, expectedRun.outcome.code);
+        assert.equal(actualRun.outcome.stderr, expectedRun.outcome.stderr);
+        assert.deepEqual(actualRun.files, expectedRun.files);
+        const got = JSON.parse(actualRun.outcome.stdout) as {
+          strata: Array<Record<string, unknown>>;
+        } & Record<string, unknown>;
+        const want = JSON.parse(expectedRun.outcome.stdout) as {
+          strata: Array<Record<string, unknown>>;
+        } & Record<string, unknown>;
+        assert.equal(got.strata.length, want.strata.length);
+        for (const [index, row] of got.strata.entries()) {
+          const ref = want.strata[index];
+          assert.ok(ref !== undefined);
+          assert.equal(typeof row.n_eff, "number");
+          assert.equal(typeof ref.n_eff, "number");
+          assert.ok(
+            Math.abs((row.n_eff as number) - (ref.n_eff as number)) <= 1e-4,
+            `n_eff drift ${String(row.n_eff)} vs ${String(ref.n_eff)}`,
+          );
+          row.n_eff = ref.n_eff;
+        }
+        assert.deepEqual(got, want);
+        return;
+      }
+      for (const name of engineFiles) {
+        assert.ok(name in actualRun.files && !(name in expectedRun.files), `engine-only ${name}`);
+        delete actualRun.files[name];
+      }
+      assert.deepEqual(actualRun, expectedRun);
+    } finally {
+      if (rowEnv !== undefined) setProcessEnv(env);
     }
-    for (const name of engineFiles) {
-      assert.ok(name in actualRun.files && !(name in expectedRun.files), `engine-only ${name}`);
-      delete actualRun.files[name];
-    }
-    assert.deepEqual(actualRun, expectedRun);
   });
 }
 
