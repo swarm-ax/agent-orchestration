@@ -35,6 +35,7 @@ export const nodeClock = (o?: Pick<NodeLandingEnv, "clock" | "sleep">): f.SleepC
 export function minimalIdentityRouter(
   assets: YamlMap,
   proj: string | null = null,
+  unnamed?: () => string | null,
 ): ld.IdentityRouter {
   const tr = preference(assets, "review.repo_transfers");
   const emptyMap = tr instanceof Map && tr.size === 0;
@@ -42,7 +43,10 @@ export function minimalIdentityRouter(
     throw new Defer("preferences.review.repo_transfers requires Python");
   const b: ReturnType<ld.IdentityRouter["bundle"]> =
     proj !== null && proj !== "" ? { resolvedProject: proj, labelConflict: false } : null;
-  return { admissionHold: () => null, bundle: () => b };
+  return {
+    admissionHold: (repo) => (repo === null && unnamed ? unnamed() : null),
+    bundle: () => b,
+  };
 }
 
 /** Real Node `GhContext`; `onGhLaunch` fires strictly after `exec` launches `gh`. */

@@ -39,6 +39,8 @@ export type CompositorPolicy = {
   readonly assets: YamlMap;
   readonly repo: Str;
   readonly ledgerPath: string;
+  readonly fixedRepo?: boolean;
+  readonly router?: ld.IdentityRouter;
 };
 export type SnapshotHandle = Record<"invalidate" | "ensureLoaded", () => void> & {
   readonly refreshIfChanged: () => boolean;
@@ -112,6 +114,12 @@ export function decideReviews<E, A>(ctx: Ctx, p: Ports<E, A>, emit: Emit): numbe
   return p.approvedLanding(ctx, ev, app, [capR, capF], emit);
 }
 
+function admissionHold<E, A>(pol: Pol, p: Ports<E, A>): Str {
+  return pol.fixedRepo === false && pol.router
+    ? pol.router.admissionHold(null)
+    : p.admissionHold(pol.repo, pol.ledgerPath);
+}
+
 /** `orch_landing_check._revalidate_ledger_decision` (Architect #52 point 3). */
 export function revalidateLedgerDecision<E, A>(
   ctx: Ctx,
@@ -119,7 +127,7 @@ export function revalidateLedgerDecision<E, A>(
   emit: Emit = p.out,
 ): ld.LandingStop | null {
   const [a, pre, pol] = ctx;
-  const msg = p.admissionHold(pol.repo, pol.ledgerPath);
+  const msg = admissionHold(pol, p);
   if (msg !== null && msg !== "") {
     emit(`action: ${msg}`);
     return heldStop(noteHold(a, "review-identity", 3), "review-identity");
@@ -184,7 +192,7 @@ function lockSnap<E, A>(
       if (stable) return null;
       if (reloadUnlocked) reloadUnlocked();
       else snap.invalidate();
-      const msg = p.admissionHold(pol.repo, pol.ledgerPath);
+      const msg = admissionHold(pol, p);
       if (msg !== null && msg !== "")
         return (p.out(`action: ${msg}`), noteHold(a, "review-identity", 3));
       if (!reloadUnlocked) {

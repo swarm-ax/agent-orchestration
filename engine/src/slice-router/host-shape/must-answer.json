@@ -1285,7 +1285,7 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: scope event",
+    "expect": "handled: refusal",
     "stage": 4
   },
   {

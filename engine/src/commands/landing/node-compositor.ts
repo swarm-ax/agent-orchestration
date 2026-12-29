@@ -226,15 +226,8 @@ export function nodeCompositorPorts(
       const assets = as.map;
       const m1 = { owners, gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
-      const result: NodePre = {
-        ...m1,
-        ...m2,
-        closing,
-        landingPreflight: captured.value,
-        grants,
-        gateInputs: {},
-        followups: {},
-      };
+      const m3 = { closing, landingPreflight: captured.value, grants };
+      const result: NodePre = { ...m1, ...m2, ...m3, gateInputs: {}, followups: {} };
       return Object.assign({}, result);
     },
     landingPolicy(a, basePre, output) {
@@ -243,13 +236,16 @@ export function nodeCompositorPorts(
       const { replay, repoDir, assets, li, prepared, ledgerPath } = pre;
       const [policy, rawAssets] = [li.loaded.parsed, assets];
       const adapter = prepared ? nf.p9a.nodeLandingAdapter(env, a) : null;
+      const load = () => {
+        snap.ensureLoaded();
+        return snap.entries() ?? [];
+      };
       const pfO = { a, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
-        snap.ensureLoaded();
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
-        const names = nr.ledgerNames(snap.entries() ?? [], claim, git, emit);
+        const names = nr.ledgerNames(load(), claim, git, emit);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
@@ -258,40 +254,26 @@ export function nodeCompositorPorts(
         return names;
       };
       const facts: ld.PolicyFacts = {
-        ...nf.nodePolicyFacts(env, pfO),
+        ...nf.nodePolicyFacts(env, { ...pfO, entries: load }),
         ledgerRepos,
         legacyItemRefs: () => pre.owners,
       };
-      const p1 = {
-        a,
-        replay,
-        assets,
-        rawAssets,
-        policy,
-        prepared: prepared ? { item: prepared.item, state: prepared.state } : null,
-        adapter,
-        readJson,
-        emit,
-      };
-      const p2 = {
-        receiptMode: li.receiptMode,
-        localTip: li.localTip,
-        loaded: { invalid: li.loaded.invalid, identity: li.loaded.identity },
-        facts,
-      };
-      const res = ld.landingPolicy({ ...p1, ...p2 });
+      const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
+      const { invalid, identity: namePolicy } = li.loaded;
+      const loaded = { invalid, identity: namePolicy };
+      const res = ld.landingPolicy({ ...li, ...inputs, loaded });
       if ("rc" in res) {
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
           rh.defer("plan transfer ledger identity");
         return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       }
       Object.assign(pre.gate, { repo: res.repo });
-      const result: NodePol = { assets, repo: res.repo, ledgerPath, lp: res, parsed: policy };
+      const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router: facts.router };
+      const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };
       if (ld.optStr(a, "plan_ref") !== undefined) {
         if (prepared && ld.given(prepared.state, "linked_issues"))
           rh.defer("plan transfer live identity");
-        snap.ensureLoaded();
-        const binding = ld.planBinding(a, res, snap.entries() ?? [], replay);
+        const binding = ld.planBinding(a, res, load(), replay);
         if (typeof binding === "string") {
           emit(`action: ${binding}`);
           return 3;
