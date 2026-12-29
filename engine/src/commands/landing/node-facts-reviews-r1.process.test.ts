@@ -442,7 +442,7 @@ void test("F4: nested revalidation inside nodeApprovedLanding writes merges:['NE
   }
 });
 
-void test("F5 & F6 differential: live attestation, unresolvable base, missing --head with prior review, and chain_plan: advisory Defer pre-lock", () => {
+void test("F5 & F6 differential: live attestation, unresolvable base, missing --head with prior review, and local chain_plan advisory", () => {
   const fx = makeFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const assetsPath = join(fx.dir, "state/assets-f56.yaml");
@@ -511,7 +511,7 @@ void test("F5 & F6 differential: live attestation, unresolvable base, missing --
     assert.ok(pyAdv.stdout.includes("review plan:"));
     const aAdv: ld.LandArgs = { ...aLive, assets: advAssets };
     const builtAdv = buildPolicy(fx, advAssets, tsL, aAdv);
-    assert.throws(() => precheckEntries(tsL, aAdv, builtAdv.lp, builtAdv.git), Defer);
+    assert.doesNotThrow(() => precheckEntries(tsL, aAdv, builtAdv.lp, builtAdv.git));
     assert.deepEqual(readdirSync(tsDir), ["ledger.jsonl"]);
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });

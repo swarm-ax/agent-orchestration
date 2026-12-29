@@ -9,7 +9,7 @@ import {
   namesSubject,
   githubLabel,
   precheckPolicy,
-  chainAdv,
+  chainAdvice,
   reviewOnlyForgeRef,
   checkIdentity,
   checkMixedEvidence,
@@ -195,7 +195,7 @@ export const defaultClosing = (o: p9a.NodeLandingEnv, lp: string, cwd: string): 
 export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | number {
   const rc = { ...context, git: p6b.rangeSnapshot(context.git) };
   const [{ lp: p, ledgerPath: lp }, pre, { a, planRef }] = [rc.pol, rc.pre, rc];
-  if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
+  const advice = chainAdvice(rc);
   const opts = p.options as unknown as p6b.VerificationOptions;
   let snapshot = rc.entries;
   const entries = (strict = true, validate = p.required) =>
@@ -253,13 +253,14 @@ export function nodeReviewEvidence(context: RC, cr: Str, em: Emit): RevEv | numb
           p6b
             .recoveryCommands(rc, { ...q })
             .map(({ text }): { text: string; steps?: string[] } => ({ text })),
-        ...(rc.pre.gate.planAdvice ? { reviewAdvisory: rc.pre.gate.planAdvice } : {}),
+        ...advice.callbacks,
       },
     },
   });
   pre.gate.inputs = pre.gateInputs = res.gateInputs;
   pre.gate.setInputs?.(res.gateInputs);
   for (const l of res.lines) em(l);
+  advice.flush();
   return res.kind !== "hold" ? res.evidence : stopHold(a, pre.gate, res.stop, "review", em);
 }
 
