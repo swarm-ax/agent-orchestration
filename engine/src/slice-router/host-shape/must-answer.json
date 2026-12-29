@@ -1285,7 +1285,8 @@
   },
   {
     "args": ["land-check", "--ref", "item-7", "--risk", "low"],
-    "expect": "handled: refusal",
+    "expect": "handled",
+    "exitCode": 3,
     "stage": 4
   },
   {

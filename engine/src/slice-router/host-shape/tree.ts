@@ -313,11 +313,6 @@ const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
  * words no subcommand takes.
  */
 export function refusal({ code, stdout, stderr }: Outcome): boolean {
-  if (code === 3 && stderr === "")
-    return (
-      stdout.startsWith("action: hold landing; name the canonical project and run ") &&
-      stdout.endsWith(' --repo-name "$CANONICAL_PROJECT"\n')
-    );
   if (code !== 1 && code !== 2) return false;
   if (isWriteGuardOutput(stderr)) return false;
   return `${stdout}${stderr}`
