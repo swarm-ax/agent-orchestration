@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { runBoard } from "./entry.ts";
 import {
   CURRENT_VERSION,
   fp,
@@ -306,6 +310,34 @@ void test("board owner edge and defer parity cases", async (t) => {
 
 void test("board owner real-shape parity cases", async (t) => {
   for (const spec of realShape) await t.test(spec.name, () => runPair(spec));
+});
+
+void test("F2: unsafe nudges lock defers before writing skill-versions", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-owner-f2-"));
+  try {
+    const [home, work] = [join(box, "home"), join(box, "work")];
+    const pdir = join(home, "plans");
+    mkdirSync(pdir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFile(join(home, "assets.yaml"), "providers: []\n");
+    writeFile(join(pdir, "alpha.md"), OWNED["alpha.md"]);
+    const nudgesLock = join(pdir, ".board-nudges.json.lock.sqlite");
+    writeFileSync(nudgesLock, "");
+    chmodSync(nudgesLock, 0o644);
+    const out = guardDefer(["board", "--mine", "owner-1", "--now", NOW], () =>
+      runBoard(["--mine", "owner-1", "--now", NOW], {
+        cwd: work,
+        assetsPath: join(home, "assets.yaml"),
+        home,
+        env: { PATH: process.env.PATH ?? "", HOME: home, LANG: "C.UTF-8" },
+      }),
+    );
+    assert.equal(out.status, "defer", JSON.stringify(out));
+    assert.equal(out.reason, "owner lock is unsafe");
+    assert.equal(existsSync(join(pdir, ".skill-versions.json")), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
 });
 
 void test("board owner waits for a concurrent SQLite lock and merges both owners", async () => {

@@ -32,9 +32,22 @@ export const failResult = (msg: string): { kind: "exit"; result: SelectionResult
   result: handled(1, [action(msg)]),
 });
 
+const LOCK_SIDECARS = ["", "-journal", "-wal", "-shm"] as const;
+
 export function checkLockFile(lock: string): void {
-  const info = lstatSync(lock, { throwIfNoEntry: false });
-  if (info !== undefined && !info.isFile()) deferNow("owner lock is not a regular file");
+  for (const suffix of LOCK_SIDECARS) {
+    const info = lstatSync(lock + suffix, { throwIfNoEntry: false });
+    if (info === undefined) continue;
+    if (!info.isFile()) deferNow("owner lock is not a regular file");
+    const badLink = suffix === "" ? info.nlink !== 1 : info.nlink > 1;
+    if (
+      badLink ||
+      (info.mode & 0o077) !== 0 ||
+      (info.mode & 0o600) !== 0o600 ||
+      info.uid !== process.getuid?.()
+    )
+      deferNow("owner lock is unsafe");
+  }
 }
 
 export function touchLock(lock: string): void {
@@ -80,6 +93,7 @@ export function casWrite(
   path: string,
   raw: RawState,
   text?: string,
+  rename: (from: string, to: string) => void = renameSync,
 ): "ok" | "retry" | "err" | "defer" {
   let temp: string | undefined;
   try {
@@ -105,7 +119,7 @@ export function casWrite(
     if (temp === undefined) return "ok";
     markWrite(path);
     try {
-      renameSync(temp, path);
+      rename(temp, path);
       temp = undefined;
       return "ok";
     } catch {

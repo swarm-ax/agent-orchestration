@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,7 +16,15 @@ import test from "node:test";
 
 import { guarded, handled } from "../selection/types.ts";
 import { runBoard, runSnapshot } from "./entry.ts";
-import { casCommit, casWrite, checkLockFile, LOCK_SUFFIX, pyJson, pyRepr } from "./owner-lock.ts";
+import {
+  casCommit,
+  casWrite,
+  checkLockFile,
+  LOCK_SUFFIX,
+  pyJson,
+  pyRepr,
+  touchLock,
+} from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 // Parity and lock tests for board-1a: AO_BUILD_* build stamps against the checkout's Python,
@@ -213,6 +222,10 @@ void test("owner-lock pyJson, pyRepr, readState, and parseJson", () => {
       defers(() => checkLockFile(fifo)),
       "defer",
     );
+    const touched = join(box, "touched" + LOCK_SUFFIX);
+    assert.equal(existsSync(touched), false);
+    touchLock(touched);
+    assert.equal(existsSync(touched), true);
   } finally {
     rmSync(box, { recursive: true, force: true });
   }

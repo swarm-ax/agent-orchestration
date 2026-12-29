@@ -25,6 +25,7 @@ type BoardOutcome = { status: string; exitCode?: number; stdout?: string; stderr
 type BoardChild = {
   exited: () => boolean;
   ready: Promise<void>;
+  waitForLock: (lockPath: string) => Promise<void>;
   result: Promise<BoardOutcome>;
   kill: () => void;
 };
@@ -103,7 +104,21 @@ function spawnBoard(
   args: readonly string[],
   env: ReturnType<typeof makeFixture>["env"],
 ): BoardChild {
-  const runner = `import { runBoard } from ${JSON.stringify(ENTRY_URL)};
+  const runner = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const counts = new Map();
+const origLstat = fs.lstatSync;
+fs.lstatSync = (target, ...rest) => {
+  const key = String(target);
+  if (key.endsWith(".lock.sqlite")) {
+    const n = (counts.get(key) ?? 0) + 1;
+    counts.set(key, n);
+    if (n === 2) process.stdout.write("LOCK_WAIT:" + key + "\\n");
+  }
+  return origLstat(target, ...rest);
+};
+syncBuiltinESMExports();
+const { runBoard } = await import(${JSON.stringify(ENTRY_URL)});
 process.stdout.write("ready\\n");
 const res = runBoard(${JSON.stringify(args)}, ${JSON.stringify(env)});
 process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
@@ -111,6 +126,17 @@ process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
     stdio: ["ignore", "pipe", "pipe"],
   });
   let [out, err, isExited] = ["", "", false];
+  const lockWaiters: Array<{ lockPath: string; resolve: () => void; reject: (e: Error) => void }> =
+    [];
+  const checkWaiters = () => {
+    for (let i = lockWaiters.length - 1; i >= 0; i--) {
+      const waiter = lockWaiters[i];
+      if (waiter !== undefined && out.includes(`LOCK_WAIT:${waiter.lockPath}\n`)) {
+        lockWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
   child.stderr.on("data", (d: Buffer) => {
     err += d.toString("utf8");
   });
@@ -120,11 +146,14 @@ process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
     child.once("error", rejectReady);
     child.once("exit", (code) => {
       if (!out.includes("ready\n")) rejectReady(new Error(`child exited early: ${code}: ${err}`));
+      for (const waiter of lockWaiters.splice(0))
+        waiter.reject(new Error(`child exited before waiting on ${waiter.lockPath}: ${code}`));
     });
   });
   child.stdout.on("data", (d: Buffer) => {
     out += d.toString("utf8");
     if (out.includes("ready\n")) wakeReady?.();
+    checkWaiters();
   });
   const result = new Promise<BoardOutcome>((resolveRes, rejectRes) => {
     child.once("error", rejectRes);
@@ -142,9 +171,16 @@ process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
       resolveRes(JSON.parse(line.slice("RESULT:".length)) as BoardOutcome);
     });
   });
+  const waitForLock = (lockPath: string) => {
+    if (out.includes(`LOCK_WAIT:${lockPath}\n`)) return Promise.resolve();
+    return new Promise<void>((resolveWait, rejectWait) => {
+      lockWaiters.push({ lockPath, resolve: resolveWait, reject: rejectWait });
+    });
+  };
   return {
     exited: () => isExited,
     ready,
+    waitForLock,
     result,
     kill() {
       if (child.exitCode === null) child.kill("SIGKILL");
@@ -218,39 +254,6 @@ void test("F1: two concurrent board --mine processes deliver an owner question e
   }
 });
 
-async function waitForBlocked(
-  children: readonly BoardChild[],
-  requireFile?: string,
-  freeLock?: string,
-): Promise<void> {
-  if (requireFile !== undefined) {
-    let seen = false;
-    for (let i = 0; i < 200; i++) {
-      for (const c of children) assert.equal(c.exited(), false, "child exited while lock was held");
-      const hasFile = readdirSync(requireFile).length > 0;
-      const lockFree =
-        freeLock === undefined ||
-        (() => {
-          try {
-            const handle = tryLockDb(freeLock);
-            handle?.release();
-            return handle !== undefined;
-          } catch {
-            return false;
-          }
-        })();
-      if (hasFile && lockFree) {
-        seen = true;
-        break;
-      }
-      await pause(20);
-    }
-    assert.ok(seen, `timed out waiting for lock activity in ${requireFile}`);
-  }
-  await pause(200);
-  for (const c of children) assert.equal(c.exited(), false, "child exited while lock was held");
-}
-
 void test("I1: concurrent board --mine delivers once when an already-reported question becomes due under the lock", async () => {
   const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
   const path = join(pdir, ".board-nudges.json");
@@ -264,8 +267,8 @@ void test("I1: concurrent board --mine delivers once when an already-reported qu
     const args = ["--mine", "owner-1", "--now", NOW];
     children.push(spawnBoard(args, env), spawnBoard(args, env));
     await Promise.all(children.map((c) => c.ready));
-    // Wait until both children have passed the skill-version check and blocked on the nudges lock.
-    await waitForBlocked(children, pdir, join(pdir, ".skill-versions.json.lock.sqlite"));
+    // Wait until both children have entered holdLockDb on the nudges lock.
+    await Promise.all(children.map((c) => c.waitForLock(path + ".lock.sqlite")));
     await holder.release([path, nudges({})]);
 
     const results = await Promise.all(children.map((c) => c.result));
@@ -298,7 +301,7 @@ for (const [label, initial] of [
       children.push(reader);
       await reader.ready;
       if (initial === undefined) await waitForTempFiles(pdir, 1, [reader]);
-      else await waitForBlocked([reader]);
+      else await reader.waitForLock(path + ".lock.sqlite");
       // Commit the ack before releasing the lock the reader is waiting on.
       await holder.release([path, ACKNOWLEDGED]);
       const readRes = await reader.result;

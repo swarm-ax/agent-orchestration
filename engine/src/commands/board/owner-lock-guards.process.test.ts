@@ -142,6 +142,31 @@ void test("F1: casWrite defers on unusable SQLite lock without marking write", (
   }
 });
 
+void test("F4: casWrite marks write before rename and returns err on rename failure", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-1a-f4-rename-"));
+  try {
+    resetWrite();
+    const state = join(box, "state.json");
+    writeFileSync(state, '{"a": 1}\n');
+    const raw = readState(state, "{}");
+    let markedBeforeRename = false;
+    assert.equal(
+      casWrite(state, raw, '{"a": 2}\n', () => {
+        markedBeforeRename =
+          writeGuard(["board"])?.includes("engine failed after writing") === true;
+        throw new Error("simulated rename failure");
+      }),
+      "err",
+    );
+    assert.equal(markedBeforeRename, true);
+    assert.equal(writeGuard(["board"])?.includes("engine failed after writing"), true);
+    assert.equal(readFileSync(state, "utf8"), '{"a": 1}\n');
+  } finally {
+    resetWrite();
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
 void test("F2: pyJson defers integer-like keys unsorted and sorts non-BMP keys by code point", () => {
   const py = spawnSync(
     "python3",
