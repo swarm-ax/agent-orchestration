@@ -83,7 +83,9 @@ def make(x):
     if x is None: return None
     x = dict(x); tag = x.pop("tag")
     if tag == "unavailable": return v.Unavailable(x["missing"], tuple(x["endpoints"]), x["recovery"])
-    if tag == "replay": return v.VersionReplay(**x)
+    if tag == "replay":
+        x["union_conflict"] = x.pop("unionConflict")
+        return v.VersionReplay(**x)
     source, target = v.VersionSource(**x.pop("source")), x.pop("target")
     return v.VersionFacts(source=source, target=v.VersionTarget(**target) if target else None, **x)
 out = [attempt(lambda: v.classify_version(*(make(x) for x in case[:3]), allow_rewrite=case[3], allow_union_conflict=case[4])) for case in data]
