@@ -35,6 +35,7 @@ export function nodeCompositorPorts(
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
   let plan: nr.PlanSession | undefined;
+  let direct: nr.DirectSession | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: (final?: boolean) => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
@@ -53,23 +54,24 @@ export function nodeCompositorPorts(
       }),
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
-    advanceIfUnaffected: (cur) => plan?.invalidated() !== true && snap.advanceIfUnaffected(cur),
-    reloadUnlocked: () => {
-      plan?.reloading();
-      return snap.reloadUnlocked();
-    },
+    advanceIfUnaffected: (cur) =>
+      (plan ?? direct)?.invalidated() !== true && snap.advanceIfUnaffected(cur),
+    reloadUnlocked: () => ((plan ?? direct)?.reloading(), snap.reloadUnlocked()),
   };
-  const writer = (lp: string, pre: NodePre) => {
-    const sa = { map: pre.assets, text: pre.decidedAssets.decided };
-    return reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
+  const retryLock = () => (direct?.retrying() === true ? locks.shared : undefined);
+  const writer = (lp: string, pre: NodePre, key?: string) => {
+    const [sa, lk] = [{ map: pre.assets, text: pre.decidedAssets.decided }, retryLock()];
+    const wEnv = { env: o.env, skillVersion: rh.installedVersion(), ...(lk ? { locks: lk } : {}) };
+    return reviewWriter(lp, sa, key === undefined ? { ...wEnv } : { ...wEnv, key: () => key });
   };
   const ctxOf = (c: Ctx): nr.RC => {
     const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
-    const w = writer(pol.ledgerPath, pre);
-    const defMC = (_: string, e: Ns) => {
-      const h = w(e, () => undefined);
+    const defMC = (_: string, e: Ns, _keys: readonly string[], key?: string) => {
+      const h = writer(pol.ledgerPath, pre, key)(e, () => undefined);
       if (h !== undefined) throw new f.PyOSError(h);
     };
+    const rawMC = opts.mergeChainAppend ?? defMC;
+    const appendMC = direct ? direct.append(rawMC, opts.mergeChainAppend === undefined) : rawMC;
     const [git, exec] = [nf.nodeCheckoutGit(envO, pre.repoDir), o.exec ?? spawnUtf8Exec];
     const entries = snap.entries();
     return {
@@ -83,7 +85,8 @@ export function nodeCompositorPorts(
       recheck,
       planRef: pol.binding?.label,
       plan,
-      appendMC: opts.mergeChainAppend ?? defMC,
+      direct,
+      appendMC,
       ...(entries ? { entries } : {}),
     };
   };
@@ -105,25 +108,26 @@ export function nodeCompositorPorts(
       ...recheck,
       lock: (dl, work) => {
         const stable = recheck.lock(dl, work);
-        verifyInputs();
+        verifyInputs(direct?.retrying());
         return stable;
       },
     },
     settle: (c, decide) => {
-      const [a, pre] = [c[0], c[1] as NodePre];
-      if (plan === undefined) return decide();
-      const hold = (reason: string, action: string) => {
+      const [a, pre, session] = [c[0], c[1] as NodePre, plan ?? direct];
+      if (session === undefined) return decide();
+      const hold = (reason: string, action: string, rec = true) => {
         a["_last_hold_reason"] = reason;
-        return pre.gate.hold(reason, action);
+        return pre.gate.hold(reason, action, rec);
       };
       // Inline, because a compiled build would pass a copy of the gate.
       const reset = () => {
         pre.grants.clear();
-        pre.gate.landingDecision = null;
+        [pre.gate.landingDecision, pre.gate.lastReason, pre.gateInputs] = [null, null, {}];
         pre.gate.setInputs?.(undefined);
+        nr.clearDecisionKeys(a);
       };
       const retry = () => ld.landCheckCommand(pre.replay);
-      return plan.settle({ hold, reset, retry, onTimeout: opts.onLockTimeout }, decide);
+      return session.settle({ hold, reset, retry, onTimeout: opts.onLockTimeout }, decide);
     },
     withGitDeadline: (dl, work) => {
       const prev = gitDl;
@@ -138,7 +142,7 @@ export function nodeCompositorPorts(
       locks.reset();
       precheckChanges = undefined;
       activeLedger = path;
-      plan = undefined;
+      [plan, direct] = [undefined, undefined];
       snap = nr.governanceSnapshot(path, o.env);
       const result = work(snap);
       snap.persist();
@@ -187,15 +191,8 @@ export function nodeCompositorPorts(
         existsSync(ap) ? readRegularFile(ap, "utf8") : "",
       );
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
-      const { gate, grants } = makeLandingGate(
-        o,
-        a,
-        lp,
-        as,
-        () => repoDir,
-        emit,
-        opts.reportReason,
-      );
+      const g = makeLandingGate(o, a, lp, as, () => repoDir, emit, opts.reportReason, retryLock);
+      const { gate, grants } = g;
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);
@@ -206,22 +203,23 @@ export function nodeCompositorPorts(
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
       const catalog = { assetsPath: ap, catalogPath };
-      plan = nr.planSession(a, {
+      const sessions = nr.receiptSessions(a, lr, {
         locks,
         stage: files.stageText,
         realpath: () => files.realpath(activeLedger),
-        current: () => snap.advanceIfUnaffected(snap.revision()),
-        inputs: () => verifyInputs(),
-        finalInputs: () => verifyInputs(true),
+        inputs: (final) => verifyInputs(final),
         checkDeadline: () => nf.checkReceiptDeadline(env),
         deadline: () => env.gitDeadline?.() ?? undefined,
+        realpathOf: (p) => files.realpath(f.expandUser(p, o.env)),
+        snap: { ...snap },
       });
+      [plan, direct] = sessions;
       const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared, plan };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
       if ("rc" in res) return nr.stopHold<NodeGate>(a, gate, res, "preflight", emit);
-      plan?.pin(nf.receiptProbe(env, repoDir, res.target));
+      sessions[2](nf.receiptProbe(env, repoDir, res.target));
       // A plan's holds replay the arguments as given, before the range is inferred into `a`.
       const replay = a["plan"] === true ? { ...res.replay } : res.replay;
       Object.assign(a, res.a);
@@ -285,7 +283,7 @@ export function nodeCompositorPorts(
         return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       }
       Object.assign(pre.gate, { repo: res.repo });
-      if (plan) pre.gate.pinPlanRepo(res.repo);
+      if (plan || direct) pre.gate.pinPlanRepo(res.repo);
       const router = plan?.route(facts.router) ?? facts.router;
       const identity = { repo: res.repo, fixedRepo: res.fixedRepo, router };
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };

@@ -34,9 +34,11 @@ export function makeLandingGate(
   root: () => string,
   out: Env["out"],
   reportReason?: (reason: string | null) => void,
+  shared?: () => f.Locks | undefined,
 ): { gate: NodeGate; grants: Map<string, f.PyJson> } {
   const grants = new Map<string, f.PyJson>();
-  const [{ id, ref }, ports] = [gateKey(a), nodeGatePorts(lp, as, o.env, o.cwd, out)];
+  const { id, ref } = gateKey(a);
+  const ports = nodeGatePorts(lp, as, o.env, o.cwd, out, undefined, shared);
   let checkoutRef: string | undefined;
   // A native review may receive a narrower gate. Update the state used by the recorder.
   const setCheckoutRef = (label: string) => (checkoutRef = label);

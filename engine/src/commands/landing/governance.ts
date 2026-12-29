@@ -193,6 +193,7 @@ type Snapshot = {
   refreshIfChanged: () => boolean;
   precheckChanges: () => void;
   advanceIfUnaffected: (current: unknown) => boolean;
+  setOwnChain: (match: ((row: guard.TailRow) => boolean) | undefined) => void;
   reloadUnlocked: () => number;
   revision: () => number;
   entries: () => Entry[] | undefined;
@@ -200,8 +201,10 @@ type Snapshot = {
 export function governanceSnapshot(path: string, env: Env): Snapshot {
   let view: View | undefined;
   let scope: Scope | undefined;
+  let ownChain: ((row: guard.TailRow) => boolean) | undefined;
   const invalidate = () => {
     view = undefined;
+    ownChain = undefined;
   };
   // recheckLedger skips verification for equal tokens. Even identical stamps can hide a rewrite.
   let sequence = 0;
@@ -242,8 +245,16 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     if (view) view.invalidates = predicate(target, view.entries);
     else reloadUnlocked();
   };
-  const advanceIfUnaffected = () =>
-    view !== undefined && view.journal.verify({ invalidates: view.invalidates });
+  const advanceIfUnaffected = () => {
+    if (view === undefined) return false;
+    let [used, { invalidates }] = [false, view];
+    const match = ownChain;
+    const check = match
+      ? (row: Readonly<Record<string, unknown>>) =>
+          !used && match(row) ? ((used = true), false) : invalidates(row)
+      : invalidates;
+    return view.journal.verify({ invalidates: check });
+  };
   const refreshIfChanged = () => view !== undefined && !advanceIfUnaffected();
   return {
     // Run pre-lock checks without advancing the approved revision. The locked
@@ -266,6 +277,7 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     configure,
     refreshIfChanged,
     advanceIfUnaffected,
+    setOwnChain: (match) => void (ownChain = match),
     reloadUnlocked,
     revision,
     entries: () => view?.entries,

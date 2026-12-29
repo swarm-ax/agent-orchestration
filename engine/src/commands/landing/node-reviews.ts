@@ -329,8 +329,10 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   if (a["_revalidate_only"] !== true) delete a["_revalidated_chain_state"];
   const readRev = (v = a["_revalidated_chain_state"]): CS | null =>
     tr.revalidatedChainState() ?? (Array.isArray(v) ? (v as unknown as CS) : null);
-  const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock, out: em };
-  const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
+  const m0 = { exec: rc.exec, runCheck: f.nodeRunCheck, tree: f.nodeTempTree, clock };
+  const m1 = { ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh };
+  const merged = (out: Emit) => f.mergedResult({ ...m1, out });
+  const mr = rc.direct?.check(merged, em, o.env, o.cwd) ?? merged(em);
   const harness = ld.effectiveHarness(o.env, a["current_harness"]);
   const p0 = { ...p, parsed, assets, harness };
   const policy = { ...p0, ledgerPath: lp, targetPolicy: parsed };
@@ -388,7 +390,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       );
       const f1 = { repo: c.repo, inputs: c.inputs as JO, evidence: c.evidence as JO };
       const f2 = { ...f1, action: c.action, attestation: c.adapterAttestation, admission };
-      return f.finishLanding(rc.plan ? { ...fp, publish: rc.plan.publish } : fp, c.a, pf, f2);
+      const publish = (rc.plan ?? rc.direct)?.publish;
+      return f.finishLanding(publish ? { ...fp, publish } : fp, c.a, pf, f2);
     },
   });
   const s = res.stop;
