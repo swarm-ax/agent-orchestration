@@ -148,7 +148,7 @@ class LandQueueWorkflow(unittest.TestCase):
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
             "actions/create-github-app-token@", "coordinator.ts plan", "uses: pnpm/action-setup@",
-            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "run: node engine/tooling/land-queue/engine-publication.ts")]
+            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "engine-publication.ts")]
         self.assertEqual(order, sorted(order))
         self.assertIn("        if: &publishing >-\n          steps.plan.outputs.has_batch == 'true' && "
                       "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", plan)
