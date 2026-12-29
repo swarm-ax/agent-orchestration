@@ -140,7 +140,7 @@ await test("the assets reach the router as plain objects that keep every key, __
   assert.deepEqual(Object.keys(runtime), ["engine", "__proto__", "list"]);
   assert.equal(Object.hasOwn(runtime, "__proto__"), true);
   assert.deepEqual(runtime.list, ["a"]);
-  assert.equal(Object.getPrototypeOf(runtime), Object.prototype);
+  assert.ok(Object.getPrototypeOf(runtime) === Object.prototype);
 });
 
 await test("a followed command runs its hook under an opted-in engine; unported skips handlers, ported falls back on defer (L3, #617)", async () => {

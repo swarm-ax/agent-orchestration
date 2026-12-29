@@ -61,7 +61,7 @@ void test("tolerates missing and empty files and rejects unreadable or non-mappi
 void test("keeps mapping keys such as __proto__ as data", () => {
   const assets = mapping("__proto__: 1\nconstructor: {a: 2}\n");
   assert.deepEqual([...assets.keys()], ["__proto__", "constructor"]);
-  assert.equal(Object.getPrototypeOf({}), Object.prototype);
+  assert.ok(Object.getPrototypeOf({}) === Object.prototype);
 });
 
 void test("an integer preference outside Python's bounds takes the fallback", () => {

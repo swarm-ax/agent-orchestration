@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { appendFileSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import { LINEAGE_ACTIONS, openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
@@ -432,11 +433,8 @@ void test("a store error whose text throws keeps the round, its row and stdout, 
   ];
   const without = run(plain, state, range);
   const stateDb = v4("e2e-hostile.sqlite");
-  // node:sqlite's connections, reached through a store's own handle; only the state store's fail.
-  const store = openStateStore(stateDb, { nowMs: 1 });
   type Connection = { exec: (sql: string) => void; location: () => string | null };
-  const sqlite = Object.getPrototypeOf(store.db) as Connection;
-  store.close();
+  const sqlite: Connection = DatabaseSync.prototype;
   const thrown = Object.defineProperty(new Error(), "message", {
     get: () => {
       throw new Error("MARKER\n\u001b[31m");

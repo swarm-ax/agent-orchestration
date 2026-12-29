@@ -219,7 +219,7 @@ void test("snapshotSummary and readSnapshot preserve event __proto__ in byKind",
   assert.equal(Object.hasOwn(snap.byKind, "__proto__"), true);
   assert.equal(snap.byKind["__proto__"], 1);
   assert.equal(snap.byKind.scope, 1);
-  assert.equal(Object.getPrototypeOf(snap.byKind), Object.prototype);
+  assert.ok(Object.getPrototypeOf(snap.byKind) === Object.prototype);
 
   const check = verifySnapshot(fs, snapshotPath(root, shard, "2026-01"));
   assert.equal(check.ok, true);

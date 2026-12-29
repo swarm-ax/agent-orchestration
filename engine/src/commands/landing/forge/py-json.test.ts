@@ -188,7 +188,7 @@ void test("object keys follow Python dict rules, whatever JS objects do with the
     else assert.deepEqual(entries(pyJsonLoads(text, true)), want, text);
   }
   const proto = dict(pyJsonLoads('{"__proto__": {"polluted": 1}}', true));
-  assert.equal(Object.getPrototypeOf(proto), Map.prototype);
+  assert.ok(Object.getPrototypeOf(proto) === Map.prototype);
   assert.deepEqual(entries(get(proto, "__proto__")), [["polluted", 1]]);
   assert.ok(!("polluted" in {}));
   const empty = dict(pyJsonLoads("{}"));
@@ -412,7 +412,7 @@ void test("each exception class extends the class its Python counterpart extends
     [PyKeyError, Error],
     [PyTypeError, Error],
   ];
-  for (const [child, base] of bases) assert.equal(Object.getPrototypeOf(child), base, child.name);
+  for (const [child, base] of bases) assert.ok(Object.getPrototypeOf(child) === base, child.name);
 });
 
 void test("the lenient reader reads past the shared depth like the recursive one", () => {

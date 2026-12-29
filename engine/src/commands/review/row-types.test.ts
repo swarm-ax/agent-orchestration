@@ -98,7 +98,7 @@ void test("keys keep Python's order; an integer-like key defers; __proto__ stays
   );
   const proto = row(with_(`"__proto__":{"polluted":true}`));
   assert.ok(Object.hasOwn(proto, "__proto__"));
-  assert.equal(Object.getPrototypeOf(proto), Object.prototype);
+  assert.ok(Object.getPrototypeOf(proto) === Object.prototype);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
 

@@ -30,20 +30,19 @@ function parsedSlot(
   return slot.value;
 }
 
-function checkedPrototype(value: unknown, depth: number): unknown {
+function checkJsonValue(value: unknown, depth: number): void {
   if (Object.hasOwn(NOT_JSON, typeof value) || types.isProxy(value))
     throw new TypeError("expected a parsed JSON value");
-  // Only inspect the immediate prototype. An inherited proxy must never see a trap.
-  const proto: unknown =
-    typeof value === "object" && value !== null ? Object.getPrototypeOf(value) : null;
+  // Only compare immediate prototype identities. An inherited proxy must never see a trap.
   if (
     depth > 100 ||
     typeof value === "bigint" ||
-    proto === PyFloat.prototype ||
-    proto === PyInt.prototype
+    (typeof value === "object" &&
+      value !== null &&
+      (Object.getPrototypeOf(value) === PyFloat.prototype ||
+        Object.getPrototypeOf(value) === PyInt.prototype))
   )
     throw new Defer("not JSON");
-  return proto;
 }
 
 // Rejects runtime objects outside JSON. Accepts null, booleans, finite numbers, strings, dense lists and
@@ -56,11 +55,13 @@ function walk(value: unknown, seen: Map<object, number>, mode: number, depth: nu
     if (!Number.isFinite(value)) throw new Defer("not JSON");
     if (mode !== LOOSE && (!Number.isSafeInteger(value) || Object.is(value, -0))) inexact = true;
   }
-  const proto = checkedPrototype(value, depth);
+  checkJsonValue(value, depth);
   if (typeof value !== "object" || value === null || (seen.get(value) ?? 0) >= mode) return;
   const list = Array.isArray(value);
   const keys = Reflect.ownKeys(value);
-  const plain = list ? proto === Array.prototype : proto === Object.prototype || proto === null;
+  const plain = list
+    ? Object.getPrototypeOf(value) === Array.prototype
+    : Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null;
   if (!plain) throw new TypeError("expected a JSON list or map");
   for (let at = 0; at < keys.length; at++) {
     const field = list || mode !== ROW ? mode : FIELDS.has(keys[at] as string) ? EXACT : LOOSE;
