@@ -29,6 +29,13 @@ function waitMs(): number {
   return parsed <= MAX_WAIT_MS ? parsed : DEFAULT_WAIT_MS;
 }
 
+let rpcNoStdin = false;
+export function setRpcNoStdin(value: boolean): boolean {
+  const prior = rpcNoStdin;
+  rpcNoStdin = value;
+  return prior;
+}
+
 let taken: Buffer[] | undefined;
 let input = 0;
 let size = 0;
@@ -96,6 +103,7 @@ function pull(fd: number, chunks: Buffer[], limit: number, deadline: number): vo
  * cannot be read without blocking (it is then left unread). A repeated call gives the same answer.
  */
 export function readStdin(limit: number): Buffer | undefined {
+  if (rpcNoStdin) return undefined;
   if (taken === undefined) {
     const fd = openInput();
     if (fd === undefined) return undefined;

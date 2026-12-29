@@ -7,6 +7,7 @@ import process from "node:process";
 import { after, test } from "node:test";
 
 import { executeRpc } from "./rpc-executor.ts";
+import { readStdin } from "./stdin-handover.ts";
 
 const root = mkdtempSync(join(tmpdir(), "executor-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -117,5 +118,89 @@ void test("keyed surface batches defer before severity reads assets in either or
   } finally {
     reads.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+const gateFrame = (argv: string[]) =>
+  Buffer.from(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mutate",
+      params: { command: "dispatch-check", argv: [...argv, "--idempotency-key", "once"] },
+    }),
+  );
+void test("caller scope restores all process state after an exception", (t) => {
+  const cwd = process.cwd(),
+    env = { ...process.env },
+    mask = process.umask(0o027),
+    code = process.exitCode;
+  t.after(() => {
+    process.umask(mask);
+  });
+  const context = { ...caller, env: { ...caller.env, TZ: "Pacific/Auckland", TMPDIR: root } };
+  assert.throws(
+    () =>
+      executeRpc(gateFrame([]), context, () => {
+        assert.equal(process.cwd(), root);
+        assert.equal(process.env.TZ, context.env.TZ);
+        assert.equal(tmpdir(), root);
+        assert.equal(process.env.LC_CTYPE, env.LC_CTYPE);
+        assert.equal(process.umask(caller.umask), caller.umask);
+        process.exitCode = 9;
+        throw new Error("gate threw");
+      }),
+    { message: "gate threw" },
+  );
+  assert.deepEqual(
+    [process.cwd(), { ...process.env }, process.umask(mask), process.exitCode],
+    [cwd, env, 0o027, code],
+  );
+});
+void test("caller scope falls back to root after original cwd disappears", () => {
+  const before = process.cwd(),
+    dir = mkdtempSync(join(root, "gone-"));
+  try {
+    process.chdir(dir);
+    executeRpc(gateFrame([]), caller, () => {
+      rmSync(dir, { recursive: true });
+      return false;
+    });
+    assert.equal(process.cwd(), "/");
+  } finally {
+    process.chdir(before);
+  }
+});
+void test("caller scope rejects a failed chdir before permit", (t) => {
+  t.mock.method(process, "chdir", () => {
+    throw new Error("ENOENT");
+  });
+  const result = executeRpc(gateFrame([]), caller, () => assert.fail("gate ran"));
+  assert.partialDeepStrictEqual(JSON.parse(result ?? "null") as unknown, {
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+});
+void test("RPC observed stdin never probes fd zero or hands over frames", (t) => {
+  const probe = t.mock.method(fs, "fstatSync", () => {
+    throw new Error("unexpected probe");
+  });
+  syncBuiltinESMExports();
+  try {
+    executeRpc(gateFrame(["--observed", "-"]), caller, () => {
+      assert.equal(readStdin(32), undefined);
+      return false;
+    });
+    assert.equal(probe.mock.callCount(), 0);
+  } finally {
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
+  for (const path of ["/dev/stdin", "/proc/self/fd/0", "/dev/fd/0"]) {
+    const reply = executeRpc(gateFrame(["--observed=" + path]), caller, () =>
+      assert.fail("stdin reached permit"),
+    );
+    assert.partialDeepStrictEqual(JSON.parse(reply ?? "null") as unknown, {
+      error: { code: -32602 },
+    });
   }
 });

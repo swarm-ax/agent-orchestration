@@ -3,7 +3,13 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { mock } from "node:test";
-const target = process.env.TEST_RECEIPT;
+// Test hooks belong to the worker. A frame temporarily replaces its entire environment.
+const {
+  TEST_RECEIPT: target,
+  TEST_PHASE: phase,
+  TEST_LEDGER: ledger,
+  TEST_FAIL: fail,
+} = process.env;
 const journal = process.env.TEST_FSYNC;
 const phase = process.env.TEST_SQLITE_PHASE;
 if (phase !== undefined) {
@@ -42,7 +48,7 @@ if (phase !== undefined) {
   });
   mock.method(fs, "fsyncSync", (fd: number) => {
     const name = names.get(fd) ?? "";
-    if (name === process.env.TEST_FAIL) throw Object.assign(new Error("disk"), { code: "EIO" });
+    if (name === fail) throw Object.assign(new Error("disk"), { code: "EIO" });
     fsync(fd);
     fs.appendFileSync(journal, name + "\n");
   });
@@ -54,8 +60,8 @@ if (phase !== undefined) {
   };
   const open = fs.openSync;
   mock.method(fs, "openSync", (path: fs.PathLike, ...args: unknown[]) => {
-    if (path === process.env.TEST_LEDGER) {
-      if (process.env.TEST_PHASE !== "create") pause();
+    if (path === ledger) {
+      if (phase !== "create") pause();
       else if (typeof args[0] === "number" && (args[0] & fs.constants.O_CREAT) !== 0)
         throw new Error("creation failed after reservation");
     }
@@ -64,9 +70,9 @@ if (phase !== undefined) {
   mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
     const match = to === target;
     const final = match && fs.existsSync(target);
-    if (final && process.env.TEST_PHASE === "after") pause();
+    if (final && phase === "after") pause();
     rename(from, to);
-    if (match && !final && process.env.TEST_PHASE === "before") pause();
+    if (match && !final && phase === "before") pause();
   });
 } else {
   const absent = (path: unknown) => path === "/usr/bin/flock" || path === "/bin/flock";
