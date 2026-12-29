@@ -11,7 +11,7 @@ import {
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
-import { runSelect } from "./entry.ts";
+import { loadSelectHost, runSelect, selectHold } from "./entry.ts";
 
 type Row = Record<string, unknown>;
 type Spec = {
@@ -19,7 +19,6 @@ type Spec = {
   rows: readonly Row[];
   ref?: string;
   role?: "implementer" | "reviewer";
-  prefs?: string;
   policy?: string;
   extra?: readonly string[];
   exit?: 0 | 3;
@@ -53,18 +52,15 @@ const local = { version: 1, kind: "local", namespace: "orchard", local_id: "i-42
 const named = { ref: "i-42", ref_identity: local };
 
 function args({ ref = "#42", role = "reviewer", extra = [] }: Partial<Spec>): string[] {
-  return [
-    ...["--role", role, "--complexity", "standard", "--risk", "low"],
-    ...(role === "reviewer" ? ["--implementer", "claude-opus-5-5"] : []),
-    ...["--ref", ref, "--run-id", "turn-1"],
-    ...["--available", "claude:claude-sonnet-5-5,codex:gpt-6-2-sol", ...extra],
-  ];
+  const author = role === "reviewer" ? "--implementer claude-opus-5-5 " : "";
+  const pool = "claude:claude-sonnet-5-5,codex:gpt-6-2-sol";
+  const base = `--role ${role} --complexity standard --risk low ${author}--ref ${ref}`;
+  return [...`${base} --run-id turn-1 --available ${pool}`.split(" "), ...extra];
 }
 
-function seed(b: Box, { rows, prefs = "", policy = "" }: Partial<Spec>): string {
+function seed(b: Box, { rows, policy = "" }: Partial<Spec>): string {
   const text = (rows ?? []).map(jsonLine).join("");
   writeFileSync(b.ledger, text);
-  if (prefs !== "") appendFileSync(b.env.assetsPath, prefs);
   if (policy !== "") appendFileSync(`${b.work}/AGENTS.md`, policy);
   resetWrite();
   return text;
@@ -104,7 +100,6 @@ function defers(spec: Spec, expected: string): void {
   });
 }
 
-const review = (lines: string): string => `preferences:\n  review:\n${lines}`;
 const two = rounds(2);
 const same = "advisory: #42 (cap) current=same shadow=unresolved";
 const work = ["select-receipt", "select", "dispatch-check", "implementation", "escalate"].map(
@@ -132,12 +127,6 @@ const passes: Spec[] = [
     marks: ["same"],
   },
   {
-    name: "a higher limit",
-    rows: rounds(3),
-    prefs: review("    max_rounds: 4\n"),
-    marks: ["same"],
-  },
-  {
     name: "another repository's local label holding the number",
     rows: [
       { event: "friction", repo: "grove", ref: "i-05ef42" },
@@ -149,15 +138,9 @@ const passes: Spec[] = [
 ];
 
 const holds: Spec[] = [
-  { name: "the last round of the limit", rows: rounds(3), says: capped + canonical },
-  { name: "rounds over the limit", rows: rounds(4), says: capped + canonical },
+  { name: "the last round of the limit", rows: rounds(3), says: `${capped}'${canonical}'` },
+  { name: "rounds over the limit", rows: rounds(4), says: `${capped}'${canonical}'` },
   { name: "an implementer at the limit", rows: rounds(3), role: "implementer", says: capped },
-  {
-    name: "a limit of one round",
-    rows: rounds(1),
-    prefs: review("    max_rounds: 1\n"),
-    says: capped,
-  },
   { name: "a URL at the limit", rows: rounds(3, viaUrl), says: inspect },
   { name: "a number without a mark at the limit", rows: rounds(3), ref: "42", says: inspect },
   { name: "one spelling below the limit", rows: [...two, round(2, viaUrl)], says: inspect },
@@ -169,12 +152,6 @@ const holds: Spec[] = [
   {
     name: "each round charged",
     rows: rounds(3, patched("p", { charge_v1: 1 })),
-    says: capped,
-  },
-  {
-    name: "each review counted",
-    rows: rounds(3, patched("p")),
-    prefs: review("    round_counting: review\n"),
     says: capped,
   },
   {
@@ -252,6 +229,29 @@ for (const spec of passes) await test(`${spec.name} answers as Python does`, () 
 for (const spec of holds)
   await test(`${spec.name} holds as Python does`, () => answers({ ...spec, exit: 3 }));
 
+const preferred: readonly { rows: Row[]; prefs: [string, string | number]; says: string }[] = [
+  { rows: rounds(3), prefs: ["max_rounds", 4], says: same },
+  { rows: rounds(1), prefs: ["max_rounds", 1], says: capped },
+  { rows: rounds(1, viaUrl), prefs: ["max_rounds", 1], says: inspect },
+  { rows: rounds(3, patched("p")), prefs: ["round_counting", "review"], says: capped },
+];
+for (const { rows, prefs, says } of preferred)
+  await test(`${rows.length} rounds with ${prefs.join(" ")} hold as Python does`, () =>
+    fixture((b) => {
+      const before = seed(b, { rows });
+      const host = loadSelectHost(b.env);
+      host.assets.set("preferences", new Map([["review", new Map([prefs])]]));
+      const held = selectHold({ ref: "#42", adjudicated: true }, host, b.env);
+      appendFileSync(b.env.assetsPath, `preferences:\n  review:\n    ${prefs.join(": ")}\n`);
+      const p = pythonSelect(b, args({}));
+      const said = p.stdout.split("\n").filter((line) => line.startsWith("advisory: #42"));
+      if (p.status === 3) said.push(...p.stdout.trimEnd().split("\n").slice(-1));
+      const own = held.hold === undefined ? [] : [`action: ${held.hold}`];
+      assert.deepEqual([...held.advisories, ...own], said);
+      assert.ok(said.join("\n").includes(says), p.stdout);
+      if (p.status === 3) assert.equal(readFileSync(b.ledger, "utf8"), before);
+    }));
+
 const issue = { ...forge, kind: "issue", proof: fetched };
 const elsewhere = { ...proven, repo_path: "acme/grove", proof: { fetch: "github.com/acme/grove" } };
 const foreignRound = round(1, {
@@ -322,6 +322,7 @@ await test("a new round under the lock is read again before the answer", () =>
     const n = runSelect(args({}), b.env);
     assert.equal(added, true);
     assert.equal(readFileSync(b.ledger, "utf8"), start + third);
+    if (n.kind !== "handled") assert.fail(JSON.stringify(n));
     const p = pythonSelect(b, args({}));
     assert.deepEqual([n.exitCode, n.stdout, n.stderr], [p.status, p.stdout, p.stderr]);
     assert.equal(p.status, 3, p.stdout);
