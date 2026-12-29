@@ -200,7 +200,7 @@ void test("read-only diff runs compact and --full with zero budgets respected", 
 void test("unsafe base, invalid --expect glob, and non-UTF-8 diff paths silently defer", () => {
   const repo = makeRepo("edge-defers");
   expectDefer(["--base", "..main"], repo.dir, "scope unsafe base needs Python");
-  expectDefer(["--base=-main"], repo.dir, "flag value needs argparse");
+  expectDefer(["--base=-main"], repo.dir, "scope unsafe base needs Python");
   expectDefer(["--base", "a b"], repo.dir, "scope unsafe base needs Python");
   expectDefer(
     ["--base", repo.base, "--expect", "[z-a]"],

@@ -18,6 +18,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { testCliEntry, UNBUNDLED_CLI_ENTRY } from "../tooling/test-cli-entry.ts";
+import { assertReviewRoundWithoutPython } from "../tooling/test-review-round.ts";
 
 const cli = pathToFileURL(testCliEntry());
 
@@ -271,16 +272,7 @@ await test("AO_ALLOW_PYTHON=0 refuses deferred and unported commands without inv
   withPythonStub((baseEnv, logPath) => {
     const env = { ...baseEnv, AO_ALLOW_PYTHON: "0" };
 
-    const deferred = spawnSync(
-      process.execPath,
-      [fileURLToPath(cli), "review-round", "--definitely-not-a-flag"],
-      { env, encoding: "utf8" },
-    );
-    assert.equal(deferred.status, 2, deferred.stderr);
-    assert.ok(
-      deferred.stderr.startsWith("error: invalid arguments for orch review-round\naction: "),
-    );
-    assert.equal(existsSync(logPath), false, "python stub must not run on defer");
+    assertReviewRoundWithoutPython(process.execPath, [fileURLToPath(cli)], env, logPath);
 
     const unported = spawnSync(process.execPath, [fileURLToPath(cli), "not-a-ported-command"], {
       env,

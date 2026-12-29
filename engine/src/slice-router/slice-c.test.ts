@@ -112,11 +112,14 @@ void test("the 28 Slice C commands are unique, ported and disjoint from Slice A"
 const landArgs = ["--ref", "item-7", "--risk", "low"];
 const invalidAssets = { status: "defer", reason: "assets could not be parsed" };
 
-void test("land-check leaves a repeated command name for argparse", () => {
+void test("land-check rejects a repeated command name like argparse", () => {
   withSandbox((_, ctx) => {
     assert.deepEqual(dispatchSliceC("land-check", ["land-check", ...landArgs], ctx()), {
-      status: "defer",
-      reason: "flag needs argparse",
+      status: "handled",
+      exitCode: 2,
+      stdout: "",
+      stderr:
+        "usage: orch.py [-h] <command> ...\norch.py: error: unrecognized arguments: land-check\n",
     });
   });
 });

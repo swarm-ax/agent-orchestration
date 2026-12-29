@@ -7,6 +7,8 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { assertReviewRoundWithoutPython } from "../../tooling/test-review-round.ts";
+
 const nativeEntry = fileURLToPath(new URL("../native.ts", import.meta.url));
 const nativeBin = process.env.AO_TEST_NATIVE_BIN;
 
@@ -44,30 +46,7 @@ function assertRefusesWithoutPython(file: string, lead: readonly string[]): void
   withPythonStub((baseEnv, logPath) => {
     const env = { ...baseEnv, AO_ALLOW_PYTHON: "0" };
 
-    const invalid = spawnSync(file, [...lead, "review-round", "--definitely-not-a-flag"], {
-      env,
-      encoding: "utf8",
-    });
-    assert.equal(invalid.status, 2, invalid.stderr);
-    assert.ok(
-      invalid.stderr.startsWith("error: invalid arguments for orch review-round\n"),
-      invalid.stderr,
-    );
-    assert.equal(existsSync(logPath), false, "python stub must not run on invalid arguments");
-
-    const deferred = spawnSync(file, [...lead, "review-round", "--ref", "item-1", "--land"], {
-      env,
-      encoding: "utf8",
-    });
-    assert.equal(deferred.status, 1, deferred.stderr);
-    assert.ok(
-      deferred.stderr.startsWith("error: ") &&
-        deferred.stderr.includes(
-          "\naction: this orch review-round call is not ported to the engine;",
-        ),
-      deferred.stderr,
-    );
-    assert.equal(existsSync(logPath), false, "python stub must not run on deferred command");
+    assertReviewRoundWithoutPython(file, lead, env, logPath);
 
     const unported = spawnSync(file, [...lead, "not-a-ported-command"], {
       env,

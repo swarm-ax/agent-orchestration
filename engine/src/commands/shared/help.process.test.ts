@@ -145,7 +145,9 @@ for (const command of commands) {
       ...(command === "log" || command === "retro-check" ? [] : [["--help", "--full"]]),
       ...(command === "item" || command === "retro-check" ? [] : [["--help", "extra"]]),
       ...(command === "retro-check" ? [] : [["--help", "--help"]]),
-      ...(command === "select" || command === "retro-check" ? [] : [["--he"]]),
+      ...(command === "select" || command === "retro-check" || command === "land-check"
+        ? []
+        : [["--he"]]),
       ...(command === "retro-check" ? [] : [["--help=1"]]),
     ])
       if (command === "dispatch-check") {
@@ -217,8 +219,9 @@ void test("item help beside another flag, or that Python may colour, defers", ()
   assert.equal(engine("item", ["p", "a", "--help"], {}, true).status, "defer", "terminal");
 });
 
-void test("land-check accepts its command prefix and defers a harness prefix", () => {
+void test("land-check handles its command prefix and --he, and defers a harness prefix", () => {
   assert.deepEqual(engine("land-check", ["land-check", "-h"]), python("land-check", ["-h"], {}));
+  assert.deepEqual(engine("land-check", ["--he"]), python("land-check", ["--he"], {}));
   assert.equal(engine("land-check", ["--harness", "t3", "land-check", "--help"]).status, "defer");
 });
 

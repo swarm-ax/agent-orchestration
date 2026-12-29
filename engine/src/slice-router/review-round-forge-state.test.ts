@@ -26,7 +26,14 @@ void test("native review-round refuses forge state without a run ID after checki
   assert.deepEqual(run(args), refusal);
   assert.deepEqual(run(["--ref=item-42", "--forge-state", "missing.json"]), refusal);
   assert.equal(run([...args, "--run-id", "review-42"]).status, "defer");
-  assert.equal(run(["--ref", "--forge-state", "missing.json"]).status, "defer");
+  assert.deepEqual(run(["--ref", "--forge-state", "missing.json"]), {
+    status: "handled",
+    exitCode: 2,
+    stdout: "",
+    stderr:
+      "usage: orch.py review-round [options] [--assets FILE]\n" +
+      "orch.py review-round: error: argument --ref: expected one argument\n",
+  });
   writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Skill-version: >=999.0.0\n");
   assert.equal(run(args).status, "defer");
 });
