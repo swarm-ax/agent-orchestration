@@ -74,6 +74,7 @@ const VAR_SCOPES = new Set([
   "FunctionExpression",
   "Program",
   "StaticBlock",
+  "TSModuleDeclaration",
 ]);
 
 type Visit = { node: AstNode; up: Visit | undefined };
@@ -224,23 +225,31 @@ function hoisted(value: unknown): string[] {
   return [...own, ...Object.values(value).flatMap(hoisted)];
 }
 
-/** The names `node` binds at run time whatever their value: parameters, `catch` and `var`. */
-function opaqueIn(node: AstNode): string[] {
+/**
+ * The names `node` binds at run time whatever their value, as seen from its child `from`:
+ * parameters, `catch` and `var`. A function's body `var` is invisible to its parameter defaults.
+ */
+function opaqueIn(node: AstNode, from?: AstNode): string[] {
+  const inBody = !("params" in node) || from === node["body"];
   return [
     ...boundNames(node["params"]),
     ...boundNames(node["param"]),
-    ...(VAR_SCOPES.has(node.type) ? hoisted(node["body"]) : []),
+    ...(VAR_SCOPES.has(node.type) && inBody ? hoisted(node["body"]) : []),
   ];
 }
 
-/** Every name `node` itself declares for the code inside it. */
-function declaredIn(node: AstNode): string[] {
+/** Every name `node` itself declares for the code inside its child `from`. */
+function declaredIn(node: AstNode, from?: AstNode): string[] {
   const statements = [node["body"], node["consequent"], node["init"], node["left"]].flat();
   return [
-    ...opaqueIn(node),
+    ...opaqueIn(node, from),
     ...(node.type === "FunctionExpression" ? boundNames(node["id"]) : []),
-    ...(node.type === "SwitchStatement" ? (node["cases"] as AstNode[]).flatMap(declaredIn) : []),
-    ...statements.filter(isNode).flatMap((statement) => {
+    ...(node.type === "SwitchStatement"
+      ? (node["cases"] as AstNode[]).flatMap((item) => declaredIn(item))
+      : []),
+    ...statements.filter(isNode).flatMap((item) => {
+      const exported = item.type === "ExportNamedDeclaration" ? item["declaration"] : undefined;
+      const statement = isNode(exported) ? exported : item;
       if (statement.type === "VariableDeclaration")
         return statement["kind"] === "var" ? [] : declaredNames(statement);
       const named = ["ClassDeclaration", "FunctionDeclaration"].includes(statement.type);
@@ -251,8 +260,8 @@ function declaredIn(node: AstNode): string[] {
 
 /** The nearest ancestor whose `names` include `name`. */
 function scopeOf(name: string, visit: Visit, names = declaredIn): AstNode | undefined {
-  for (let above = visit.up; above !== undefined; above = above.up)
-    if (names(above.node).includes(name)) return above.node;
+  for (let from = visit, above = visit.up; above !== undefined; from = above, above = above.up)
+    if (names(above.node, from.node).includes(name)) return above.node;
   return undefined;
 }
 
@@ -263,9 +272,11 @@ type Imports = { aliases: ReadonlySet<string>; typeOnly: ReadonlySet<string> };
  * own name is that module's helper and counts; an alias counts only when nothing local shadows it.
  */
 function isPrimitive(name: string, visit: Visit, { aliases, typeOnly }: Imports): boolean {
-  if (HANDOFF_CALLS.has(name))
-    return !typeOnly.has(name) && scopeOf(name, visit, opaqueIn) === undefined;
-  return aliases.has(name) && scopeOf(name, visit) === undefined;
+  const scope = scopeOf(name, visit);
+  if (!HANDOFF_CALLS.has(name)) return aliases.has(name) && scope === undefined;
+  // Only the nearest declaration decides; a `type` import matters when none is nearer.
+  if (scope === undefined) return !typeOnly.has(name);
+  return scopeOf(name, visit, opaqueIn) !== scope;
 }
 
 function isSite(visit: Visit, imports: Imports): boolean {
@@ -312,7 +323,8 @@ export function countHandoffs(file: string, source: string): number {
   const passed = new Map<string, Set<AstNode | undefined>>();
   for (const visit of all) {
     const { node, up } = visit;
-    if (node.type === "ImportSpecifier") {
+    if (node.type.startsWith("Import") && node.type.endsWith("Specifier")) {
+      // Only a named specifier has `imported`; default and namespace ones are never aliases.
       const imported = nameOf(node["imported"], false);
       const local = isNode(node["local"]) ? String(node["local"]["name"]) : "";
       if (node["importKind"] === "type" || up?.node["importKind"] === "type") typeOnly.add(local);

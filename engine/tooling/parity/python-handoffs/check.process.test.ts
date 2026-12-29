@@ -281,6 +281,45 @@ void test("a primitive's own name is checked for type-only imports and runtime b
   for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
 });
 
+void test("a body or namespace var binds only the code inside it", () => {
+  const value = 'import { Defer } from "./x.ts";';
+  const counted = [
+    `${value} function f(x = new Defer()) { var Defer = Other; }`,
+    `${value} const f = (x = new Defer()) => { var Defer = Other; };`,
+    'const s = { command: "python3" }; function f(x = spawn(s.command, [])) { var s = Other; }',
+    `${value} namespace N { var Defer = Other; } new Defer();`,
+  ];
+  for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
+  const ignored = [
+    `${value} namespace N { var Defer = Other; new Defer(); }`,
+    `${value} namespace N { if (x) { var Defer = Other; } const f = () => new Defer(); }`,
+  ];
+  for (const source of ignored) assert.equal(countHandoffs("x.ts", source), 0, source);
+});
+
+void test("the nearest declaration of a primitive's own name decides", () => {
+  const helper = "function inner() { function defer() {} defer(); }";
+  const counted = [
+    `function outer(defer: () => void) { ${helper} }`,
+    `try {} catch (defer) { ${helper} }`,
+    `var defer = Other; ${helper}`,
+    `import type { defer } from "./x.ts"; ${helper}`,
+    `function outer(defer: any) { namespace N { export function defer() {} defer(); } }`,
+  ];
+  for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
+  const nearer = "function f() { function defer() {} return (defer: any) => defer(); }";
+  assert.equal(countHandoffs("x.ts", nearer), 0);
+});
+
+void test("default and namespace type imports are not the primitive", () => {
+  for (const source of [
+    'import type Defer from "./x.ts"; new Defer();',
+    'import type * as Defer from "./x.ts"; new Defer();',
+  ])
+    assert.equal(countHandoffs("x.ts", source), 0, source);
+  assert.equal(countHandoffs("x.ts", 'import Defer from "./x.ts"; new Defer();'), 1);
+});
+
 void test("displayed values are not transports and bindings keep their scope", () => {
   const ignored = [
     'console.log({ runtime: "python3" });',
