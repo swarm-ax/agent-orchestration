@@ -11,6 +11,7 @@ import {
   highRiskRules,
   riskPathMatcher,
   type ChangedPath,
+  type HighRiskRule,
   type RiskMatcher,
 } from "../review/risk-paths.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -26,9 +27,9 @@ const RETRO_LANES: readonly string[] = ["direct", "reviewed-pr", "owner-decision
 const RETRO_DEFAULT_LANE: RetroLane = "reviewed-pr";
 
 const OUTER_TICKS = pythonRegex("^`([^`]+)`\\Z");
-const UNSAFE_LANE_GLOB = pythonRegex(String.raw`[\s,{}:\[\]]|\*\*\*|//|^[/~!]|(^|/)\.\.?(/|$)`);
 const MD_LINK = pythonRegex(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
-const PREFIXED_RULE = pythonRegex(String.raw`^(source|class):`, "s");
+const BRACE_GROUP = pythonRegex(String.raw`\{[^}]*\}`);
+const WHITESPACE = pythonRegex(String.raw`\s`);
 const JSON_KEY = pythonRegex(String.raw`("(?:[^"\\]|\\.)*")(?=\s*:)`);
 
 function isRetroLane(value: unknown): value is RetroLane {
@@ -52,15 +53,161 @@ function hasDuplicateJsonKeys(raw: string): boolean {
   }
 }
 
+function splitPolicyItems(text: string): string[] {
+  const items: string[] = [];
+  let buf = "";
+  let paren = 0;
+  let bracket = 0;
+  let inTick = false;
+  for (const ch of text) {
+    if (inTick) {
+      buf += ch;
+      if (ch === "`") inTick = false;
+      continue;
+    }
+    if (ch === "`") inTick = true;
+    else if (ch === "(") paren += 1;
+    else if (ch === ")" && paren > 0) paren -= 1;
+    else if (ch === "[") bracket += 1;
+    else if (ch === "]" && bracket > 0) bracket -= 1;
+    else if (ch === ";" && paren === 0 && bracket === 0) {
+      const item = strip(buf);
+      if (item !== "") items.push(item);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  const tail = strip(buf);
+  if (tail !== "") items.push(tail);
+  return items;
+}
+
+function countChar(text: string, target: string): number {
+  let count = 0;
+  for (const ch of text) if (ch === target) count += 1;
+  return count;
+}
+
+function parseSourceItem(raw: string): HighRiskRule | undefined {
+  const path = strip(raw);
+  if (path === "" || MD_LINK.test(path)) return undefined;
+  const badChars =
+    path.startsWith("/") ||
+    path.startsWith("~") ||
+    path.includes("\\") ||
+    WHITESPACE.test(path) ||
+    path.includes("*") ||
+    path.includes("?") ||
+    path.split("/").includes("..");
+  return badChars ? undefined : { kind: "source", value: path };
+}
+
+function parseGlobItem(item: string): HighRiskRule | undefined {
+  if (item.includes("{") || item.includes("}")) return undefined;
+  if (MD_LINK.test(item) || item.replace(BRACE_GROUP, "").includes(",") || WHITESPACE.test(item))
+    return undefined;
+  const badGlob =
+    item.startsWith("/") ||
+    item.startsWith("~") ||
+    item.split("/").includes("..") ||
+    item.includes("***") ||
+    item.includes(":") ||
+    countChar(item, "[") !== countChar(item, "]") ||
+    item.includes("[]");
+  return badGlob ? undefined : { kind: "glob", value: item };
+}
+
+function parseHighRiskItem(item: string): HighRiskRule | undefined {
+  if (item.startsWith("source:")) return parseSourceItem(item.slice(7));
+  if (item.startsWith("class:")) {
+    const phrase = strip(item.slice(6));
+    return phrase === "" ? undefined : { kind: "class", value: phrase };
+  }
+  return parseGlobItem(item);
+}
+
+/** Port of `orch_policy_parser._parse_high_risk_field(..., check_fs=False)`. */
+function parseHighRiskField(raw: string): HighRiskRule[] | undefined {
+  const rules: HighRiskRule[] = [];
+  for (const item of splitPolicyItems(raw)) {
+    const rule = parseHighRiskItem(item);
+    if (rule === undefined) return undefined;
+    rules.push(rule);
+  }
+  return rules;
+}
+
+export function isValidHighRiskField(raw: string): boolean {
+  return parseHighRiskField(raw) !== undefined;
+}
+
+function hasNegatedGlobClass(glob: string): boolean {
+  for (let i = 0; i < glob.length; i++) {
+    if (glob[i] !== "[") continue;
+    const end = glob.indexOf("]", i + 1);
+    if (end <= i + 1) continue;
+    if (glob[i + 1] === "!" || glob[i + 1] === "^") return true;
+    if (!glob.slice(i + 1, end).includes("/")) i = end;
+  }
+  return false;
+}
+
+function hasPathGlobError(glob: string): boolean {
+  if (hasNegatedGlobClass(glob)) return true;
+  const normalized = glob.startsWith("./") ? glob.slice(2) : glob;
+  return (
+    normalized === "" ||
+    glob.startsWith("!") ||
+    glob.includes("//") ||
+    normalized.split("/").includes(".")
+  );
+}
+
 function isSafeLaneGlob(glob: string): boolean {
   if (glob === "" || glob.includes("\\") || !pyPrintable(glob)) return false;
-  if (PREFIXED_RULE.test(glob) || UNSAFE_LANE_GLOB.test(glob) || MD_LINK.test(glob)) return false;
+  const parsed = parseHighRiskField(glob);
+  if (
+    parsed === undefined ||
+    parsed.length !== 1 ||
+    parsed[0]?.kind !== "glob" ||
+    parsed[0].value !== glob
+  )
+    return false;
   try {
     globRegExp(glob.startsWith("./") ? glob.slice(2) : glob);
     return true;
   } catch {
     return false;
   }
+}
+
+function isValidAutoActivatingExclude(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  for (const glob of value) {
+    if (
+      typeof glob !== "string" ||
+      glob.startsWith("./") ||
+      glob.includes("\\") ||
+      !pyPrintable(glob) ||
+      hasPathGlobError(glob)
+    )
+      return false;
+    const parsed = parseHighRiskField(glob);
+    if (
+      parsed === undefined ||
+      parsed.length !== 1 ||
+      parsed[0]?.kind !== "glob" ||
+      parsed[0].value !== glob
+    )
+      return false;
+    try {
+      globRegExp(glob);
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Port of `orch_policy_schema.parse_retro_policy` for `Retro lanes`. */
@@ -105,7 +252,7 @@ export function retroDefaultLane(assetsPath: string): RetroLane | undefined {
     return undefined;
   }
   const retro = yamlObjectField(yamlObjectField(parsed, "preferences"), "retro");
-  if (retro === undefined) return RETRO_DEFAULT_LANE;
+  if (retro === undefined || retro === null) return RETRO_DEFAULT_LANE;
   if (!(retro instanceof Map)) return undefined;
   const raw = retro.get("default_lane");
   if (raw === undefined) return RETRO_DEFAULT_LANE;
@@ -122,8 +269,7 @@ export function retroRiskMatcher(fields: ReadonlyMap<string, string>): RiskMatch
     try {
       const parsed = JSON.parse(rawOptions) as Record<string, unknown>;
       const list = parsed.auto_activating_exclude;
-      if (Array.isArray(list) && list.every((item) => typeof item === "string"))
-        autoActivatingExclude = list;
+      if (isValidAutoActivatingExclude(list)) autoActivatingExclude = list;
     } catch {
       autoActivatingExclude = undefined;
     }
@@ -151,23 +297,21 @@ function classifyRetroPaths(
   const subtreePatterns = patterns.filter(
     ({ glob }) => glob.endsWith("/") || glob.endsWith("**") || !hasGlobMagic(glob),
   );
-  let result = defaultLane;
+  let result: RetroLane | undefined;
   for (const path of paths) {
     const isSubtree = subtrees.has(path);
     const matches: RetroLane[] = [];
     for (const rule of patterns) {
       if (rule.pattern.test(path)) matches.push(rule.lane);
-      else if (isSubtree && gitlinkIsHighRisk(path, [rule.glob], new Set()))
-        matches.push(rule.lane);
+      if (isSubtree && gitlinkIsHighRisk(path, [rule.glob], new Set())) matches.push(rule.lane);
     }
     if (isSubtree && !subtreePatterns.some((rule) => rule.pattern.test(`${path}/`)))
       matches.push(defaultLane);
-    let lane = defaultLane;
-    for (const match of matches) lane = maxLane(lane, match);
+    let lane = matches.length === 0 ? defaultLane : matches.reduce(maxLane);
     if (risk !== undefined && risk(path, isSubtree)) lane = maxLane(lane, "reviewed-pr");
-    result = maxLane(result, lane);
+    result = result === undefined ? lane : maxLane(result, lane);
   }
-  return result;
+  return result ?? defaultLane;
 }
 
 /** Classifies committed diff changes, including gitlink entry-level promotion. */

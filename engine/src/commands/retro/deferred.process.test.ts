@@ -272,6 +272,239 @@ void test("landing-lane respects preferences.retro.default_lane and rejects inva
   });
 });
 
+void test("r1 differential parity regressions for F1-F8 against orch.py", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const env = makeEnv(box);
+
+    const makeRepoWithFile = (
+      name: string,
+      policy: string,
+      relPath: string,
+      assets?: string,
+    ): { dir: string; base: string; head: string } => {
+      const dir = join(box, name);
+      mkdirSync(join(dir, ".agents"), { recursive: true });
+      writeFileSync(join(dir, ".agents/orchestration.md"), policy);
+      const gitEnv = {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+      };
+      const g = (...args: string[]) =>
+        execFileSync("git", args, { cwd: dir, env: gitEnv, encoding: "utf8" }).trim();
+      g("init", "-q", "-b", "main", "--template=");
+      g("add", ".agents");
+      g("commit", "-qm", "base");
+      const base = g("rev-parse", "HEAD");
+      const full = join(dir, relPath);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, "change\n");
+      g("add", relPath);
+      g("commit", "-qm", "head");
+      if (assets !== undefined) writeFileSync(assetsPath, assets);
+      else rmSync(assetsPath, { force: true });
+      return { dir, base, head: g("rev-parse", "HEAD") };
+    };
+
+    const scenarios: {
+      name: string;
+      policy: string;
+      file: string;
+      requested?: string;
+      assets?: string;
+      expectedExit?: number;
+    }[] = [
+      {
+        name: "F1: lower-tier glob overrides reviewed-pr default",
+        policy:
+          '- Retro lanes: {"default": "reviewed-pr", "docs/**": "direct"}\n- Retro land: true\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "F2: invalid High risk free text holds with exit 3",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: auth code, payments\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 3,
+      },
+      {
+        name: "F2: invalid High risk leading slash holds with exit 3",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: /src/auth/**\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 3,
+      },
+      {
+        name: "F2: invalid High risk braces holds with exit 3",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: src/{auth,pay}/**\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 3,
+      },
+      {
+        name: "F3: unrelated unknown policy key does not block landing-lane",
+        policy: '- Unknown-key: foo\n- Retro lanes: {"default": "direct"}\n- Retro land: true\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "F3: unrelated invalid Repo-name does not block landing-lane",
+        policy:
+          '- Repo-name: invalid name!\n- Retro lanes: {"default": "direct"}\n- Retro land: true\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "F4: character class glob src/[ab]/** accepted",
+        policy:
+          '- Retro lanes: {"default": "reviewed-pr", "src/[ab]/**": "direct"}\n- Retro land: true\n',
+        file: "src/a/x.ts",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "F4: leading ./ glob accepted",
+        policy:
+          '- Retro lanes: {"default": "reviewed-pr", "./src/**": "direct"}\n- Retro land: true\n',
+        file: "src/x.ts",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "F5: invalid preferences.retro.default_lane ignored when policy defines default",
+        policy: '- Retro lanes: {"default": "direct"}\n- Retro land: true\n',
+        file: "docs/a.md",
+        requested: "direct",
+        assets: "preferences:\n  retro:\n    default_lane: bogus\n",
+        expectedExit: 0,
+      },
+      {
+        name: "F5: preferences.retro: null defaults to reviewed-pr",
+        policy: '- Retro lanes: {"other/**": "owner-decision"}\n- Retro land: true\n',
+        file: "docs/a.md",
+        requested: "direct",
+        assets: "preferences:\n  retro: null\n",
+        expectedExit: 0,
+      },
+      {
+        name: "F6: invalid Retro lanes with missing Retro land reports invalid policy",
+        policy: '- Retro lanes: {"default": "bogus"}\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 3,
+      },
+      {
+        name: "F7: invalid auto_activating_exclude does not suppress .github/**",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n' +
+          "- High risk: class:auto-activating\n" +
+          '- Review-options: {"auto_activating_exclude": ["./.github/**", ".github/**"]}\n',
+        file: ".github/workflows/ci.yml",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "F8: semicolon in lane glob rejected",
+        policy: '- Retro lanes: {"a;b": "direct"}\n- Retro land: true\n',
+        file: "docs/a.md",
+        requested: "direct",
+        expectedExit: 3,
+      },
+    ];
+
+    for (const [idx, s] of scenarios.entries()) {
+      const repo = makeRepoWithFile(`r1-${idx}`, s.policy, s.file, s.assets);
+      const argv = [
+        "--repo",
+        "demo",
+        "--landing-lane",
+        s.requested ?? "reviewed-pr",
+        "--base",
+        repo.base,
+        "--head",
+        repo.head,
+      ];
+      const ts = runRetroUpstream("retro-check", argv, { cwd: repo.dir, assetsPath, env });
+      const oracle = py(repo.dir, argv, env);
+      assert.equal(ts.status, "handled", s.name);
+      if (s.expectedExit !== undefined) assert.equal(ts.exitCode, s.expectedExit, s.name);
+      assert.deepEqual(
+        { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
+        oracle,
+        s.name,
+      );
+    }
+
+    // F5: merge-base is resolved before validating preferences.retro.default_lane.
+    const orphan = join(box, "r1-orphan");
+    mkdirSync(join(orphan, ".agents"), { recursive: true });
+    writeFileSync(
+      join(orphan, ".agents/orchestration.md"),
+      '- Retro lanes: {"other/**": "owner-decision"}\n- Retro land: true\n',
+    );
+    const gitEnv = {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.invalid",
+      GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.invalid",
+      GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
+    };
+    const og = (...args: string[]) =>
+      execFileSync("git", args, { cwd: orphan, env: gitEnv, encoding: "utf8" }).trim();
+    og("init", "-q", "-b", "main", "--template=");
+    og("add", ".agents");
+    og("commit", "-qm", "base");
+    const base = og("rev-parse", "HEAD");
+    og("checkout", "-q", "--orphan", "other");
+    writeFileSync(join(orphan, "b.txt"), "hi\n");
+    og("add", "b.txt");
+    og("commit", "-qm", "other");
+    const head = og("rev-parse", "HEAD");
+    writeFileSync(assetsPath, "preferences:\n  retro:\n    default_lane: bogus\n");
+    const orphanArgv = [
+      "--repo",
+      "demo",
+      "--landing-lane",
+      "direct",
+      "--base",
+      base,
+      "--head",
+      head,
+    ];
+    const orphanTs = runRetroUpstream("retro-check", orphanArgv, {
+      cwd: orphan,
+      assetsPath,
+      env,
+    });
+    assert.equal(orphanTs.status, "handled", "F5: orphan merge-base");
+    assert.deepEqual(
+      { exitCode: orphanTs.exitCode, stdout: orphanTs.stdout, stderr: orphanTs.stderr },
+      py(orphan, orphanArgv, env),
+      "F5: merge-base checked before default_lane",
+    );
+  });
+});
+
 void test("dispatch release matches Python when missing and defers with zero writes when present", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");

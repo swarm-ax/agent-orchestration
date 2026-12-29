@@ -12,6 +12,7 @@ import { hasSteeringEnv, requirePlainAssets } from "./deferred-guards.ts";
 import {
   changedPaths,
   classifyLandingChanges,
+  isValidHighRiskField,
   landingMergeBase,
   maxLane,
   parseRetroLand,
@@ -91,6 +92,24 @@ type LoadedLanding =
       land: string;
     };
 
+function invalidLandingFields(
+  policy: ReturnType<typeof policyAtCommit>,
+  rules: ReadonlyMap<string, RetroLane> | undefined,
+  land: string | undefined,
+): Set<string> {
+  const hasLanes = policy.fields.has("Retro lanes");
+  const invalid = new Set<string>();
+  for (const key of ["Retro lanes", "Retro land"]) {
+    if (policy.invalidFields.has(key) && (key !== "Retro land" || hasLanes)) invalid.add(key);
+  }
+  if (hasLanes && policy.invalidFields.has("High risk")) invalid.add("High risk");
+  if (policy.fields.has("Retro lanes") && rules === undefined) invalid.add("Retro lanes");
+  if (hasLanes && policy.fields.has("Retro land") && land === undefined) invalid.add("Retro land");
+  const rawRisk = policy.fields.get("High risk");
+  if (hasLanes && rawRisk !== undefined && !isValidHighRiskField(rawRisk)) invalid.add("High risk");
+  return invalid;
+}
+
 function loadLandingPolicy(git: Git, root: string, base: string): LoadedLanding {
   let policy: ReturnType<typeof policyAtCommit>;
   try {
@@ -99,25 +118,17 @@ function loadLandingPolicy(git: Git, root: string, base: string): LoadedLanding 
     if (err instanceof PyValueError) return { error: holdVerify(err.message) };
     throw err;
   }
-  const hasLanes = policy.fields.has("Retro lanes");
-  const invalid = new Set<string>();
-  for (const key of ["Retro lanes", "Retro land"]) {
-    if (policy.invalidFields.has(key) && (key !== "Retro land" || hasLanes)) invalid.add(key);
-  }
-  if (hasLanes && policy.invalidFields.has("High risk")) invalid.add("High risk");
-  const source = policy.source ?? ".agents/orchestration.md";
-  if (invalid.size > 0 || policy.errors.length > 0)
-    return { error: invalidPolicy(source, [...invalid], root) };
   const rawLanes = policy.fields.get("Retro lanes");
   const rawLand = policy.fields.get("Retro land");
-  if (rawLanes === undefined || rawLand === undefined)
-    return { error: handled(3, [LANDING_NO_POLICY]) };
-  const rules = parseRetroLanes(rawLanes);
-  if (rules === undefined) invalid.add("Retro lanes");
-  const land = parseRetroLand(rawLand);
-  if (land === undefined) invalid.add("Retro land");
-  if (rules === undefined || land === undefined)
-    return { error: invalidPolicy(source, [...invalid], root) };
+  const rules = rawLanes === undefined ? undefined : parseRetroLanes(rawLanes);
+  const land = rawLand === undefined ? undefined : parseRetroLand(rawLand);
+  const invalid = invalidLandingFields(policy, rules, land);
+  const readError = policy.errors.some((err) => err.startsWith("cannot read "));
+  if (invalid.size > 0 || readError)
+    return {
+      error: invalidPolicy(policy.source ?? ".agents/orchestration.md", [...invalid], root),
+    };
+  if (rules === undefined || land === undefined) return { error: handled(3, [LANDING_NO_POLICY]) };
   return { policy, rules, land };
 }
 
@@ -150,8 +161,6 @@ function evaluateLane(
 ): CommandResult {
   const loaded = loadLandingPolicy(git, root, base);
   if ("error" in loaded) return loaded.error;
-  const fallback = retroDefaultLane(assetsPath);
-  if (fallback === undefined) return holdVerify("invalid preferences.retro.default_lane in assets");
   const fork = landingMergeBase(git, base, head);
   if (fork === undefined) return holdVerify(LANDING_NO_MERGE_BASE);
   let changes: ReturnType<typeof changedPaths>;
@@ -167,6 +176,10 @@ function evaluateLane(
   }
   if (changes.some((entry) => !pyPrintable(entry.path)))
     return holdVerify("ask the owner to review the diff with non-printable paths");
+  const fallback = loaded.rules.has("default")
+    ? (loaded.rules.get("default") as RetroLane)
+    : retroDefaultLane(assetsPath);
+  if (fallback === undefined) return holdVerify("invalid preferences.retro.default_lane in assets");
   const risk = retroRiskMatcher(loaded.policy.fields);
   const lane = maxLane(requested, classifyLandingChanges(loaded.rules, fallback, risk, changes));
   return renderLanding(lane, loaded.land, base, head, repoDir);
