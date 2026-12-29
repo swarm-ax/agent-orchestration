@@ -42,7 +42,14 @@ void test("the default pipe runs help without Python and keeps keyed help on Pyt
   for (const pin of [{ AO_ENGINE: "python" }, { AO_DAEMON_BACKEND: "python" }])
     assert.equal(executePipe(spec, { env: { ...isolated, ...pin } }).exitCode, 1);
 
-  const keyed = { env, idempotencyKey: "pipe-test" };
+  const refuseWorker = 'if (process.argv[2] === "--rpc-worker") process.exit(99);';
+  const keyed = {
+    env: {
+      ...env,
+      NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(refuseWorker),
+    },
+    idempotencyKey: "pipe-test",
+  };
   const fallback = executePipe(spec, { ...keyed, backend: "python" });
   assert.equal(fallback.exitCode, 0);
   assert.deepEqual(executePipe(spec, keyed), fallback);

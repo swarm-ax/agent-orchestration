@@ -353,7 +353,14 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still admits partial lists (i
       assert.equal(existsSync(logFile), true, `F1 ${eLabel} launch must reach Python`);
     }
 
-    // F2: AO_ENGINE=ts AO_OFFLINE=1 + expired cache + deferring TS handler (`board`) runs bridge ONCE (note printed once)
+    // Force the board handler to defer after the expired-cache discovery step.
+    const deferBoard = `import { registerHooks } from "node:module";
+      registerHooks({ load(url, context, next) {
+        if (!url.endsWith("/commands/board/read-entry.ts")) return next(url, context);
+        return { format: "module", shortCircuit: true, source:
+          'export * from ' + JSON.stringify(url + '?fixture') +
+          '; export const runBoard = () => ({ status: "defer", reason: "fixture" });' };
+      }});`;
     writeDiscoveryCache(
       relCache,
       buildDiscoveryCache({
@@ -376,6 +383,7 @@ void test("X13 & X15(a)(b)(c): invalid harness/env still admits partial lists (i
         T3CODE_THREAD_ID: "t-f2",
         AO_ENGINE: "ts",
         AO_OFFLINE: "1",
+        NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(deferBoard),
       }),
     });
     assert.equal(rBoard.status, 0, `F2 board: stdout=${rBoard.stdout} stderr=${rBoard.stderr}`);

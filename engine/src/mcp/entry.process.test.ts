@@ -90,7 +90,11 @@ await test("restricted stdio MCP admits TypeScript and refuses invalid selection
     assert.equal(existsSync(trace), false);
     assert.equal(existsSync(remoteTrace), false);
   };
-  denied(call(1, "orch_query", { op: "board" }), { AO_ENGINE: "hybrid" }, "unset AO_ALLOW_PYTHON");
+  denied(
+    call(1, "orch_query", { op: "policy", repo: repository, extra: ["--fixture-force-python"] }),
+    { AO_ENGINE: "hybrid" },
+    "unset AO_ALLOW_PYTHON",
+  );
   denied(policy, { AO_ENGINE: "python" }, "remove the Python engine pin");
   denied(policy, { AO_ENGINE: "future", AO_ALLOW_PYTHON: undefined }, "unset AO_ENGINE");
   for (const [engine, action] of [
@@ -99,7 +103,11 @@ await test("restricted stdio MCP admits TypeScript and refuses invalid selection
   ] as const) {
     const override = join(home, "override.yaml");
     writeFileSync(override, "preferences:\n  runtime:\n    engine: " + engine + "\n");
-    denied(call(1, "orch_query", { op: "policy", extra: ["--assets", override] }), {}, action);
+    denied(
+      call(1, "orch_query", { op: "policy", repo: repository, extra: ["--assets", override] }),
+      {},
+      action,
+    );
   }
 });
 
