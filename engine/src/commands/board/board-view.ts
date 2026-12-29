@@ -373,7 +373,12 @@ export function planBoard(
       (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
     )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
-  if (reconcile === undefined) guardNudges(ctx, views, owner, nudgeOpts);
+  if (reconcile !== undefined) {
+    if (views.some((view) => view.stale && view.plan.owner !== null))
+      deferNow("nudge offers need Python");
+  } else {
+    guardNudges(ctx, views, owner, nudgeOpts);
+  }
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   if (reconcile !== undefined) {
     preflightReconcile(ctx, all, views);
