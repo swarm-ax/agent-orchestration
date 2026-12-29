@@ -123,6 +123,8 @@ export function publishError(publish: string): SelectionResult {
   ]);
 }
 
+type PublishOutcome = SelectionResult | { readonly notes: readonly string[] };
+
 export function publishBoard(
   env: BoardEnv,
   publish: string,
@@ -130,13 +132,11 @@ export function publishBoard(
   language: string,
   assetsFlag: string | undefined,
   projection: BoardProjection,
-): SelectionResult | undefined {
+): PublishOutcome {
   const { views, skipped, needsOwner, asked, close, decision, advisory, backlog } = projection;
   // Build the payload outside the filesystem try/catch so Deferral propagates instead of becoming rc=1.
-  const notes = [
-    ...(advisory === undefined ? [] : [advisory]),
-    ...(views.length === 0 ? [] : reviewAdvisories(env, assetsFlag)),
-  ];
+  const reviewNotes = views.length === 0 ? [] : reviewAdvisories(env, assetsFlag);
+  const notes = [...(advisory === undefined ? [] : [advisory]), ...reviewNotes];
   const data: Record<string, unknown> = {
     plans_dir: safePath(env, pdir),
     skipped,
@@ -170,7 +170,7 @@ export function publishBoard(
     const target = resolve(env.cwd, publish);
     if (isProtectedPublishTarget(target, pdir)) throw new Error("target overlaps plan state");
     writeAtomicText(target, payload);
-    return undefined;
+    return { notes: reviewNotes };
   } catch {
     return publishError(publish);
   }

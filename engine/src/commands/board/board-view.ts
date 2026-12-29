@@ -43,6 +43,8 @@ export type BoardProjection = {
   advisory: string | undefined;
   backlog: readonly string[];
 };
+type PublishOutcome = SelectionResult | { readonly notes: readonly string[] } | undefined;
+type PublishFn = (projection: BoardProjection) => PublishOutcome;
 type RenderPage = (projection: BoardProjection) => SelectionResult;
 export type NudgeOpts = {
   timezone: string;
@@ -346,7 +348,7 @@ export function planBoard(
     all: readonly Plan[],
   ) => ReconcileResult,
   nudgeOpts?: NudgeOpts,
-  publish?: (projection: BoardProjection) => SelectionResult | undefined,
+  publish?: PublishFn,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -509,10 +511,15 @@ function ownerSection(
   return { ver: vc, del: dc, ackLine };
 }
 
-const boardTail = (ctx: Ctx, advisory: string | undefined): string[] => [
+const boardTail = (
+  ctx: Ctx,
+  advisory: string | undefined,
+  reviewNotes: readonly string[] = [],
+): string[] => [
   ...(ctx.rec?.notes ?? []).map((n) => "note: " + n),
   ...(ctx.nudge?.note === undefined ? [] : ["note: " + ctx.nudge.note]),
   ...(advisory === undefined ? [] : ["note: " + advisory]),
+  ...reviewNotes.map((n) => "note: " + n),
   ...(ctx.rec?.nudges?.lines ?? []),
   ...(ctx.nudge?.lines ?? []),
 ];
@@ -563,13 +570,15 @@ function buildProjection(
 function emitPageOrPublish(
   ctx: Ctx,
   projection: BoardProjection,
-  publish: ((projection: BoardProjection) => SelectionResult | undefined) | undefined,
-): SelectionResult | undefined {
+  publish: PublishFn | undefined,
+): PublishOutcome {
+  let notes: readonly string[] = [];
   if (publish !== undefined) {
-    const failed = publish(projection);
-    if (failed !== undefined) return failed;
+    const published = publish(projection);
+    if (published !== undefined && "kind" in published) return published;
+    notes = published?.notes ?? [];
   }
-  return ctx.page?.(projection);
+  return ctx.page?.(projection) ?? (notes.length === 0 ? undefined : { notes });
 }
 
 function prepareTextReport(
@@ -592,7 +601,7 @@ function report(
   advisory: string | undefined,
   owner: OwnerOpts | undefined,
   health: Health & { proposal?: Proposal | null | undefined },
-  publish?: (projection: BoardProjection) => SelectionResult | undefined,
+  publish?: PublishFn,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -623,7 +632,8 @@ function report(
   // Compute deferrable report text before emitting or publishing so no write precedes a deferral.
   const ageLines = prepareTextReport(ctx, views, rows);
   const exported = emitPageOrPublish(ctx, projection, publish);
-  if (exported !== undefined) return exported;
+  if (exported !== undefined && "kind" in exported) return exported;
+  const reviewNotes = exported?.notes ?? [];
   const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
   if (ov !== undefined && "exit" in ov) return ov.exit;
   const rank = (l: Line) =>
@@ -658,7 +668,7 @@ function report(
     ...capped(ctx, lines),
     ...capped(ctx, ageLines),
     ...health.lines,
-    ...boardTail(ctx, advisory),
+    ...boardTail(ctx, advisory, reviewNotes),
     decision(ctx, views, rows, {
       due: ov?.del.due ?? nOwner,
       unchanged: ov?.del.unchanged ?? 0,

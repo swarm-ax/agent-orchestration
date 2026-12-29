@@ -337,3 +337,52 @@ void test("board --publish matches Python 120-char path truncation when plans di
     rmSync(box, { recursive: true, force: true });
   }
 });
+
+for (const extraArgs of [[], ["--full"]] as const) {
+  const mode = extraArgs.length === 0 ? "default" : "--full";
+  void test(`board --publish (${mode}) prints review advisories in parity with Python`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const ledgerRows = Array.from({ length: 4 }, (_, i) =>
+        JSON.stringify({
+          event: "review-round",
+          ts: "2026-03-04T01:00:00+00:00",
+          ref: "#12",
+          run_id: `run-${i}`,
+          result: "findings",
+          finding_classes: { regression: 1 },
+        }),
+      );
+      writeFileSync(
+        join(box, ".config", "agent-orchestration", "ledger.jsonl"),
+        ledgerRows.join("\n") + "\n",
+      );
+      const tsTarget = join(box, "ts-board.json");
+      const pyTarget = join(box, "py-board.json");
+      const baseArgs = [...extraArgs, "--plans-dir", pdir, "--now", NOW];
+      const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
+        cwd: box,
+        assetsPath: assets,
+        home: box,
+        env,
+      });
+      const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 0);
+      assert.equal(py.status, 0);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
+      assert.ok(
+        ts.stdout.includes("note: advisory: PR-12: 4 review rounds exceed cap 3"),
+        ts.stdout,
+      );
+      assert.ok(
+        ts.stdout.includes("note: advisory: PR-12: review cap decision needed;"),
+        ts.stdout,
+      );
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}
