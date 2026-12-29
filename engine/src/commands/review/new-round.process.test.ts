@@ -61,7 +61,7 @@ class Observation:
         return types.SimpleNamespace(target=target, source=types.SimpleNamespace(kind=seen["source"]),
                                      supplied=seen["supplied"])
 
-    def compare(self, prior, new):
+    def compare(self, prior, new, *, allow_rewrite=False):
         note("compare", None, prior)
         seen = state["compared"]
         return types.SimpleNamespace(kind=seen["kind"], error=seen["error"] and unavailable(seen["error"]))

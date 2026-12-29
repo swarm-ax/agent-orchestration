@@ -55,7 +55,9 @@ void test("every classification of two versions matches Python", (t) => {
   ];
   const cases = olds.flatMap((old) =>
     [...news, facts({ subject: "else" }), lost].flatMap((now) =>
-      replays.map((proof) => ({ old, now, proof })),
+      replays.flatMap((proof) =>
+        [false, true].map((allowRewrite) => ({ old, now, proof, allowRewrite })),
+      ),
     ),
   );
   const python = oracle(
@@ -68,11 +70,14 @@ def make(x):
     if tag == "replay": return v.VersionReplay(**x)
     source, target = v.VersionSource(**x.pop("source")), x.pop("target")
     return v.VersionFacts(source=source, target=v.VersionTarget(**target) if target else None, **x)
-out = [attempt(lambda: v.classify_version(*(make(x) for x in case))) for case in data]
+out = [attempt(lambda: v.classify_version(*(make(x) for x in case[:3]), allow_rewrite=case[3])) for case in data]
 `,
-    cases.map(({ old, now, proof }) => [old, now, proof]),
+    cases.map(({ old, now, proof, allowRewrite }) => [old, now, proof, allowRewrite]),
     env,
   ) as unknown[];
   for (const [i, item] of cases.entries())
-    assert.deepEqual(plain(classifyVersion(item.old, item.now, item.proof)), python[i]);
+    assert.deepEqual(
+      plain(classifyVersion(item.old, item.now, item.proof, item.allowRewrite)),
+      python[i],
+    );
 });

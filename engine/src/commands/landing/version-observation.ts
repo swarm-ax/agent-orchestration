@@ -33,7 +33,12 @@ export type Unavailable = Readonly<{ tag: "unavailable"; missing: string }> &
 export type VersionReplay = Readonly<{ tag: "replay"; forward: boolean }> &
   Readonly<{ tree: string | null; conflict: boolean }>;
 export type VersionComparison = Readonly<{
-  kind: "unknown" | "identical" | "patch-changed" | "base-update-preserving-patch";
+  kind:
+    | "unknown"
+    | "identical"
+    | "patch-changed"
+    | "base-update-preserving-patch"
+    | "base-rewrite-preserving-patch";
   exact: boolean;
   headMoved: boolean;
   targetMoved: boolean;
@@ -85,11 +90,23 @@ function endpoint(value: unknown): string {
   return typeof value === "string" ? value : defer("non-string version endpoint");
 }
 
+function replayKind(
+  replay: VersionReplay,
+  tree: string,
+  changedTarget: boolean,
+  allowRewrite: boolean,
+): VersionComparison["kind"] {
+  if (replay.tree !== tree || replay.conflict) return "patch-changed";
+  if (replay.forward && !changedTarget) return "base-update-preserving-patch";
+  return allowRewrite ? "base-rewrite-preserving-patch" : "patch-changed";
+}
+
 /** `classify_version`: `replay` is the proof for two different bases. */
 export function classifyVersion(
   old: VersionFacts | Unavailable,
   now: VersionFacts | Unavailable,
   replay: VersionReplay | Unavailable | null = null,
+  allowRewrite = false,
 ): VersionComparison {
   if (old.tag === "unavailable") return unknown(old);
   if (now.tag === "unavailable") return unknown(now);
@@ -115,11 +132,11 @@ export function classifyVersion(
   if (old.subject !== now.subject || (sameHead && old.tree !== now.tree))
     return problem("consistent version evidence");
   if (sameBase) return facts(old.tree === now.tree ? "identical" : "patch-changed");
-  if (retargeted(old, now)) return facts("patch-changed");
+  const changedTarget = retargeted(old, now);
+  if (changedTarget && !allowRewrite) return facts("patch-changed");
   if (replay?.tag === "unavailable") return facts("unknown", null, replay);
   if (replay === null || !decided(replay)) return problem("verified replay");
-  const preserved = replay.forward && replay.tree === now.tree;
-  return facts(preserved ? "base-update-preserving-patch" : "patch-changed", replay);
+  return facts(replayKind(replay, now.tree, changedTarget, allowRewrite), replay);
 }
 
 export class VersionObservation {
@@ -207,20 +224,57 @@ export class VersionObservation {
     return { tag: "facts", subject: this.subject, ...range };
   }
 
-  /** Replay the old change on the new base; only Git's own merge result proves it is preserved. */
-  private replay(old: VersionFacts, now: VersionFacts): VersionReplay | Unavailable {
-    const ends = [old.base, old.head, now.base, now.head];
-    const ancestry = this.git(["merge-base", "--is-ancestor", old.base, now.base]);
-    if (ancestry.code === 1) return { tag: "replay", forward: false, tree: null, conflict: false };
-    if (ancestry.code !== 0) return this.unknown("base ancestry", ...ends);
+  /** Reject base rollbacks and disjoint histories before running a non-ancestor replay. */
+  private checkRewrite(
+    oldBase: string,
+    newBase: string,
+    ends: readonly string[],
+  ): VersionReplay | Unavailable | undefined {
+    const back = this.git(["merge-base", "--is-ancestor", newBase, oldBase]);
+    if (back.code === 0) return { tag: "replay", forward: false, tree: null, conflict: false };
+    if (back.code !== 1) return this.unknown("base ancestry", ...ends);
+    const common = this.git(["merge-base", oldBase, newBase]);
+    if (common.code === 1) return { tag: "replay", forward: false, tree: null, conflict: false };
+    if (common.code !== 0) return this.unknown("base ancestry", ...ends);
+    return undefined;
+  }
+
+  /** Run `git merge-tree --write-tree`, falling back to implicit base only on forward replays. */
+  private runMergeTree(
+    old: VersionFacts,
+    now: VersionFacts,
+    forward: boolean,
+    ends: readonly string[],
+  ) {
     const merge = ["merge-tree", "--write-tree"];
     let result = this.git([...merge, "--merge-base=" + old.base, now.base, old.head]);
     if (result.code === 129) {
-      if (uniqueMergeBase(this.git, now.base, old.head) !== old.base)
+      if (!forward || uniqueMergeBase(this.git, now.base, old.head) !== old.base)
         return unavailable("explicit merge-base replay", ends, UPGRADE + " --merge-base");
       result = this.git([...merge, now.base, old.head]);
     }
     if (result.code === 129) return unavailable("ort replay", ends, UPGRADE);
+    return result;
+  }
+
+  /** Replay the old change on the new base; only Git's own merge result proves it is preserved. */
+  private replay(
+    old: VersionFacts,
+    now: VersionFacts,
+    allowRewrite = false,
+  ): VersionReplay | Unavailable {
+    const ends = [old.base, old.head, now.base, now.head];
+    const ancestry = this.git(["merge-base", "--is-ancestor", old.base, now.base]);
+    if (ancestry.code === 1 && !allowRewrite)
+      return { tag: "replay", forward: false, tree: null, conflict: false };
+    if (ancestry.code !== 0 && ancestry.code !== 1) return this.unknown("base ancestry", ...ends);
+    const forward = ancestry.code === 0;
+    if (!forward) {
+      const rejected = this.checkRewrite(old.base, now.base, ends);
+      if (rejected !== undefined) return rejected;
+    }
+    const result = this.runMergeTree(old, now, forward, ends);
+    if ("tag" in result) return result;
     const tree = result.text.split("\n")[0] ?? "";
     const isTree = () => {
       const kind = this.git(["cat-file", "-t", tree]);
@@ -234,7 +288,7 @@ export class VersionObservation {
       (tree !== now.tree && !isTree())
     )
       return this.unknown("ort replay tree", ...ends);
-    return { tag: "replay", forward: true, tree: conflict ? null : tree, conflict };
+    return { tag: "replay", forward, tree: conflict ? null : tree, conflict };
   }
 
   /** `adapter_range` and `current` name the range review-round records; land-check has no such row. */
@@ -246,7 +300,12 @@ export class VersionObservation {
   }
 
   /** `compare`: the change from the round `prior` to `now`. */
-  compare(prior: Row, now: VersionFacts): VersionComparison {
+  compare(
+    prior: Row,
+    now: VersionFacts,
+    options: Readonly<{ allowRewrite?: boolean }> = {},
+  ): VersionComparison {
+    const allowRewrite = options.allowRewrite === true;
     const target = recordedTarget(prior.version_target);
     if (target === undefined) {
       const recovery = "restore version_target from the original review receipt";
@@ -254,8 +313,14 @@ export class VersionObservation {
     }
     const identifier = text(field(prior, "run_id"));
     const old = this.read(prior, { kind: "historical", identifier }, target);
-    const moved = old.tag === "facts" && old.base !== now.base && !retargeted(old, now);
-    return classifyVersion(old, now, moved ? this.replay(old, now) : null);
+    const moved =
+      old.tag === "facts" && old.base !== now.base && (allowRewrite || !retargeted(old, now));
+    return classifyVersion(
+      old,
+      now,
+      moved ? this.replay(old, now, allowRewrite) : null,
+      allowRewrite,
+    );
   }
 
   /** `transition`: the change from the range `prior` to `base..head`. */
