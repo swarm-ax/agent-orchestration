@@ -269,7 +269,12 @@ void test("PlanCatalog commit holds cooperative lock at renameSync and fails clo
       const status = withCatalog(state, (catalog) =>
         catalog.commit("plan.md", baseDigest, PLAN_COMMIT),
       );
-      return { status, disk: readFileSync(state.plan, "utf8") };
+      const disk = readFileSync(state.plan, "utf8");
+      const persisted = withCatalog(
+        state,
+        (catalog) => catalog.state("plan.md")?.a?.fields.state?.value,
+      );
+      return { status, disk, persisted };
     },
     ({ plan }) => {
       mutatePlanAtomicRewrite(plan, PLAN_V2_TABLE);
@@ -303,12 +308,19 @@ void test("PlanCatalog commit holds cooperative lock at renameSync and fails clo
   const commitAtRename = report.runs[renameIdx];
   assert.ok(commitAtRename !== undefined && commitAtRename.fired && commitAtRename.outcome.ok);
   assert.equal(commitAtRename.outcome.value.status.status, "synced");
+  assert.equal(commitAtRename.outcome.value.persisted, "done");
   assert.equal(commitAtRename.outcome.value.disk, PLAN_COMMIT);
 
-  const afterCommitReadIdx = report.cutPoints.length - 1;
-  assert.equal(report.cutPoints[afterCommitReadIdx]?.op, "readFileSync");
+  const afterCommitReadIdx = report.cutPoints.findIndex(
+    (c, i) =>
+      i > renameIdx &&
+      c.op === "readFileSync" &&
+      c.target.endsWith("/plan.md") &&
+      i === report.cutPoints.findLastIndex((x) => x.op === "readFileSync"),
+  );
+  assert.ok(afterCommitReadIdx > renameIdx);
   const checkedRuns = report.runs.filter(
-    (r) => r.cutPoint.index !== renameIdx && r.cutPoint.index !== afterCommitReadIdx,
+    (r) => r.cutPoint.index !== renameIdx && r.cutPoint.index < afterCommitReadIdx,
   );
   const checkedReport = { ...report, runs: checkedRuns };
   assertSafety(checkedReport, (outcome) => {
@@ -342,8 +354,16 @@ void test("PlanCatalog commit holds cooperative lock at renameSync and fails clo
     );
     assert.equal(disk, PLAN_V2_TABLE);
   }
-  const postReturnRun = report.runs[afterCommitReadIdx];
-  assert.ok(postReturnRun !== undefined && postReturnRun.fired && postReturnRun.outcome.ok);
-  assert.equal(postReturnRun.outcome.value.status.status, "synced");
-  assert.equal(postReturnRun.outcome.value.disk, PLAN_V2_TABLE);
+  const postReturnRuns = report.runs.filter((r) => r.cutPoint.index >= afterCommitReadIdx);
+  assert.ok(postReturnRuns.length >= 1);
+  for (const run of postReturnRuns) {
+    assert.equal(run.fired, true);
+    assert.equal(run.outcome.ok, true);
+    assert.equal(run.outcome.value.status.status, "synced");
+    assert.equal(run.outcome.value.persisted, "done");
+    assert.equal(
+      run.outcome.value.disk,
+      run.cutPoint.index === afterCommitReadIdx ? PLAN_V2_TABLE : PLAN_COMMIT,
+    );
+  }
 });

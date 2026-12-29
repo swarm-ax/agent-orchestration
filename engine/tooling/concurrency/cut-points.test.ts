@@ -4,6 +4,7 @@ import fs, {
   closeSync,
   constants,
   existsSync,
+  mkdirSync,
   openSync,
   readFileSync,
   readSync,
@@ -74,29 +75,44 @@ void test("discoverCutPoints records fs ops including existsSync/accessSync, ded
   assert.ok(ops.indexOf("sqlite.exec:before") < ops.indexOf("sqlite.exec:after"));
 });
 
-void test("discoverCutPoints excludes live and dangling symlinks pointing outside sandbox", () => {
+void test("discoverCutPoints excludes live, dangling, and parent-traversing symlinks pointing outside sandbox", () => {
   const outside = makeCutPointTempDir("ao-cut-outside-");
   try {
     const secret = join(outside.root, "secret.txt");
     writeFileSync(secret, "outside", "utf8");
+    const externalDir = join(outside.root, "dir");
+    mkdirSync(externalDir);
+    const marker = join(outside.root, "marker");
+    writeFileSync(marker, "external-marker", "utf8");
     const missingOutside = join(outside.root, "does-not-exist.txt");
     const result = discoverCutPoints(
       () => {
         const box = makeCutPointTempDir("ao-cut-escape-");
         const liveLink = join(box.root, "escape.txt");
         const danglingLink = join(box.root, "dangling.txt");
+        const dirLink = join(box.root, "link");
         symlinkSync(secret, liveLink);
         symlinkSync(missingOutside, danglingLink);
-        return { root: box.root, state: { liveLink, danglingLink }, cleanup: box.cleanup };
+        symlinkSync(externalDir, dirLink);
+        return {
+          root: box.root,
+          state: { liveLink, danglingLink, traversedMarker: `${dirLink}/../marker` },
+          cleanup: box.cleanup,
+        };
       },
-      ({ liveLink, danglingLink }) => {
+      ({ liveLink, danglingLink, traversedMarker }) => {
         const text = readFileSync(liveLink, "utf8");
         const present = existsSync(danglingLink);
-        return { text, present };
+        const viaParent = readFileSync(traversedMarker, "utf8");
+        return { text, present, viaParent };
       },
     );
     assert.equal(result.outcome.ok, true);
-    assert.deepEqual(result.outcome.value, { text: "outside", present: false });
+    assert.deepEqual(result.outcome.value, {
+      text: "outside",
+      present: false,
+      viaParent: "external-marker",
+    });
     assert.deepEqual(result.cutPoints, []);
   } finally {
     outside.cleanup();
@@ -325,14 +341,28 @@ void test("async mutex releases on throwing setup, rejects nested async re-entry
   assert.equal(nestedAsync.before.ok, false);
   assert.match(nestedAsync.before.message, /Concurrent cut-point interceptor already active/u);
 
-  const [first, second] = await Promise.all([
+  const makeSqliteSetup = () => {
+    const box = makeCutPointTempDir("ao-cut-sqlite-async-");
+    const dbPath = join(box.root, "state.sqlite");
+    const plan = join(box.root, "plan.md");
+    writeFileSync(plan, "a", "utf8");
+    return { root: box.root, state: { dbPath, plan }, cleanup: box.cleanup };
+  };
+  const [first, second, third] = await Promise.all([
     runCutPointMatrixAsync(
-      makeSetup,
-      async (plan) => {
+      makeSqliteSetup,
+      async ({ dbPath, plan }) => {
         await Promise.resolve();
+        const db = new DatabaseSync(dbPath);
+        try {
+          db.exec("BEGIN IMMEDIATE");
+          db.exec("COMMIT");
+        } finally {
+          db.close();
+        }
         return readFileSync(plan, "utf8");
       },
-      (plan) => mutatePlanAtomicRewrite(plan, "b"),
+      ({ plan }) => mutatePlanAtomicRewrite(plan, "b"),
     ),
     runPersistentMutationAsync(
       makeSetup,
@@ -342,13 +372,23 @@ void test("async mutex releases on throwing setup, rejects nested async re-entry
         return readFileSync(plan, "utf8");
       },
       (plan, _root, iteration) => mutatePlanAtomicRewrite(plan, `v${iteration}`),
-      4,
+      2,
+    ),
+    runCutPointMatrixAsync(
+      makeSetup,
+      async (plan) => {
+        await Promise.resolve();
+        return readFileSync(plan, "utf8");
+      },
+      (plan) => mutatePlanAtomicRewrite(plan, "b"),
     ),
   ]);
   assertLiveness(first);
   assertLinearizable(first);
   assert.equal(second.mutations, 2);
   assert.equal(second.outcome.ok, true);
+  assertLiveness(third);
+  assertLinearizable(third);
   assert.equal(fs.readFileSync, originalReadFileSync);
 
   const nestedSync = runCutPointMatrix(

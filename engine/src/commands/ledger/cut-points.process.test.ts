@@ -178,11 +178,13 @@ void test("requireNoFastRuns defers when both active ledger and archive appear f
     ({ ledger }) => mutateLedgerRotate(ledger, ARCHIVE_ROW, ACTIVE_ROW, 1),
   );
   assert.ok(report.cutPoints.length >= 3);
-  const preNamed = report.runs.find((r) => r.cutPoint.op === "lstatSync");
-  assert.ok(preNamed !== undefined, "expected pre-named lstatSync cut point");
-  assert.equal(preNamed.fired, true);
-  assert.equal(preNamed.outcome.ok, false);
-  assert.ok(preNamed.outcome.message.includes("ledger rotated while reading"));
+  const lstatRuns = report.runs.filter((r) => r.cutPoint.op === "lstatSync");
+  assert.ok(lstatRuns.length >= 2, "expected pre-named and final lstatSync cut points");
+  for (const run of lstatRuns) {
+    assert.equal(run.fired, true);
+    assert.equal(run.outcome.ok, false);
+    assert.ok(run.outcome.message.includes("ledger rotated while reading"));
+  }
   for (const run of report.runs) {
     assert.equal(run.fired, true);
     if (!run.outcome.ok) {

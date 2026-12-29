@@ -1,7 +1,7 @@
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -32,32 +32,45 @@ function pathText(raw: unknown): string | undefined {
   return raw instanceof URL ? fileURLToPath(raw) : undefined;
 }
 
+function errnoCode(error: unknown): string | undefined {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
 function resolveFollowingDangling(rawPath: string): string | undefined {
-  let probe = resolve(rawPath);
-  const suffix: string[] = [];
+  const full = isAbsolute(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`;
+  const queue = full.split("/").filter((s) => s !== "" && s !== ".");
+  let current = "/";
   let hops = 0;
-  for (;;) {
-    try {
-      const base = fs.realpathSync(probe);
-      return suffix.length === 0 ? base : join(base, ...suffix.reverse());
-    } catch {
-      let linked: string | undefined;
-      try {
-        if (fs.lstatSync(probe).isSymbolicLink()) linked = fs.readlinkSync(probe);
-      } catch {
-        linked = undefined;
-      }
-      if (linked !== undefined) {
-        if (++hops > MAX_SYMLINK_HOPS) return undefined;
-        probe = resolve(dirname(probe), linked);
-        continue;
-      }
-      const parent = dirname(probe);
-      if (parent === probe) return undefined;
-      suffix.push(basename(probe));
-      probe = parent;
+  while (queue.length > 0) {
+    const seg = queue.shift();
+    if (seg === undefined) break;
+    if (seg === "..") {
+      current = dirname(current);
+      continue;
     }
+    const next = current === "/" ? `/${seg}` : `${current}/${seg}`;
+    let linked: string | undefined;
+    try {
+      if (fs.lstatSync(next).isSymbolicLink()) linked = fs.readlinkSync(next);
+    } catch (error) {
+      const code = errnoCode(error);
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+    }
+    if (linked !== undefined) {
+      if (++hops > MAX_SYMLINK_HOPS) return undefined;
+      const targetParts = linked.split("/").filter((s) => s !== "" && s !== ".");
+      if (isAbsolute(linked)) current = "/";
+      queue.unshift(...targetParts);
+      continue;
+    }
+    current = next;
   }
+  return current;
 }
 
 function insideRoot(raw: unknown, realRoot: string): string | undefined {

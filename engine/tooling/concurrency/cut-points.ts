@@ -97,11 +97,7 @@ const execSyncHook = <S, T>(
   hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
 ): CutPointOutcome<T> => withBox(setup, hook, (b) => captureSync(() => run(b.state, b.root)));
 
-async function execAsyncHook<S, T>(
-  setup: SandboxSetup<S>,
-  run: (s: S, r: string) => Promise<T>,
-  hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
-): Promise<CutPointOutcome<T>> {
+async function withAsyncMutex<T>(fn: () => Promise<T>): Promise<T> {
   if (activeOwner === "sync" || asyncContext.getStore() === true)
     throw new Error("Concurrent cut-point interceptor already active");
   const prev = asyncTail;
@@ -110,26 +106,32 @@ async function execAsyncHook<S, T>(
     release = resolve;
   }).catch(() => {});
   await prev;
+  activeOwner = "async";
+  try {
+    return await asyncContext.run(true, fn);
+  } finally {
+    activeOwner = "none";
+    release?.();
+  }
+}
+
+async function execAsyncHookLocked<S, T>(
+  setup: SandboxSetup<S>,
+  run: (s: S, r: string) => Promise<T>,
+  hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
+): Promise<CutPointOutcome<T>> {
   let box: ReturnType<SandboxSetup<S>> | undefined;
   let off: (() => void) | undefined;
-  activeOwner = "async";
   try {
     box = setup();
     const activeBox = box;
     off = installInterceptors(activeBox.root, (cut) => hook(activeBox, cut));
-    return await asyncContext.run(true, () =>
-      captureAsync(() => run(activeBox.state, activeBox.root)),
-    );
+    return await captureAsync(() => run(activeBox.state, activeBox.root));
   } finally {
     try {
       off?.();
     } finally {
-      activeOwner = "none";
-      try {
-        box?.cleanup();
-      } finally {
-        release?.();
-      }
+      box?.cleanup();
     }
   }
 }
@@ -180,28 +182,30 @@ export function runCutPointMatrix<S, T>(
   return { cutPoints, before, after, runs };
 }
 
-export async function runCutPointMatrixAsync<S, T>(
+export function runCutPointMatrixAsync<S, T>(
   setup: SandboxSetup<S>,
   run: (state: S, root: string) => Promise<T>,
   mutate: (state: S, root: string) => void,
 ): Promise<CutPointReport<T>> {
-  const cutPoints: CutPoint[] = [];
-  const before = await execAsyncHook(setup, run, (_b, cut) => cutPoints.push(cut));
-  const afterBox = setup();
-  let after: CutPointOutcome<T>;
-  try {
-    mutate(afterBox.state, afterBox.root);
-    after = await captureAsync(() => run(afterBox.state, afterBox.root));
-  } finally {
-    afterBox.cleanup();
-  }
-  const runs: CutPointRunResult<T>[] = [];
-  for (const cutPoint of cutPoints) {
-    const s = shot(cutPoint.index, mutate);
-    const outcome = await execAsyncHook(setup, run, s.hook);
-    runs.push({ cutPoint, fired: s.didFire(), outcome });
-  }
-  return { cutPoints, before, after, runs };
+  return withAsyncMutex(async () => {
+    const cutPoints: CutPoint[] = [];
+    const before = await execAsyncHookLocked(setup, run, (_b, cut) => cutPoints.push(cut));
+    const afterBox = setup();
+    let after: CutPointOutcome<T>;
+    try {
+      mutate(afterBox.state, afterBox.root);
+      after = await captureAsync(() => run(afterBox.state, afterBox.root));
+    } finally {
+      afterBox.cleanup();
+    }
+    const runs: CutPointRunResult<T>[] = [];
+    for (const cutPoint of cutPoints) {
+      const s = shot(cutPoint.index, mutate);
+      const outcome = await execAsyncHookLocked(setup, run, s.hook);
+      runs.push({ cutPoint, fired: s.didFire(), outcome });
+    }
+    return { cutPoints, before, after, runs };
+  });
 }
 
 export function runPersistentMutation<S, T>(
@@ -223,23 +227,25 @@ export function runPersistentMutation<S, T>(
   return { mutations, outcome };
 }
 
-export async function runPersistentMutationAsync<S, T>(
+export function runPersistentMutationAsync<S, T>(
   setup: SandboxSetup<S>,
   run: (state: S, root: string) => Promise<T>,
   mutate: (state: S, root: string, iteration: number) => void,
   maxMutations = 16,
 ): Promise<PersistentResult<T>> {
-  let mutations = 0;
-  let budgetExceeded: MutationBudgetExceededError | undefined;
-  const outcome = await execAsyncHook(setup, run, (box) => {
-    if (mutations >= maxMutations) {
-      budgetExceeded = new MutationBudgetExceededError(maxMutations);
-      throw budgetExceeded;
-    }
-    mutate(box.state, box.root, ++mutations);
+  return withAsyncMutex(async () => {
+    let mutations = 0;
+    let budgetExceeded: MutationBudgetExceededError | undefined;
+    const outcome = await execAsyncHookLocked(setup, run, (box) => {
+      if (mutations >= maxMutations) {
+        budgetExceeded = new MutationBudgetExceededError(maxMutations);
+        throw budgetExceeded;
+      }
+      mutate(box.state, box.root, ++mutations);
+    });
+    if (budgetExceeded !== undefined) throw budgetExceeded;
+    return { mutations, outcome };
   });
-  if (budgetExceeded !== undefined) throw budgetExceeded;
-  return { mutations, outcome };
 }
 
 function writeAtomic(targetPath: string, content: string): void {
