@@ -650,6 +650,7 @@
   "src/slice-router/keyed-cli.process.test.ts": 100,
   "src/slice-router/keyed-coverage.process.test.ts": 7,
   "src/slice-router/keyed-gate-forms.process.test.ts": 110,
+  "src/slice-router/keyed-gates-sqlite.process.test.ts": 45,
   "src/slice-router/keyed-gates.process.test.ts": 120,
   "src/slice-router/keyed-sqlite.process.test.ts": 45,
   "src/slice-router/large-ledger.process.test.ts": 15.8,

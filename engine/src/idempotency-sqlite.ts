@@ -74,7 +74,11 @@ function openReceipts(path: string): DatabaseSync {
   });
 }
 
-function slotOf(db: DatabaseSync, path: string, name: string, reached: { write: boolean }) {
+/** How far a call got. A stop at any of them wrote nothing, and each needs another next step. */
+type Progress = { step: "lock" | "store" | "stored result" | "write" | "deferral" };
+const wrote = ({ step }: Progress): boolean => step === "write";
+
+function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress) {
   let writtenMs = 0;
   return {
     path,
@@ -86,14 +90,15 @@ function slotOf(db: DatabaseSync, path: string, name: string, reached: { write: 
       const { body, finished, written_ms: written } = row;
       if (typeof body !== "string" || typeof written !== "number") throw new Error("invalid row");
       writtenMs = written;
-      const { fingerprint, ledger, result, outputs } = parseReceipt(body);
+      const { fingerprint, ledger, result, outputs, range } = parseReceipt(body);
       // A damaged row whose flag and body disagree may hide an effect: treat it as interrupted.
       const whole = finished === 1 ? result : undefined;
-      return { fingerprint, ledger, result: whole, outputs };
+      if (whole !== undefined) reached.step = "stored result";
+      return { fingerprint, ledger, result: whole, outputs, range };
     },
     written: () => writtenMs,
     write: (text: string, finished: boolean) => {
-      reached.write = true;
+      reached.step = "write";
       const insert = db.prepare(
         "INSERT OR REPLACE INTO receipts (name, body, finished, written_ms) VALUES (?, ?, ?, ?)",
       );
@@ -138,15 +143,16 @@ export const sqliteReceipts: IdempotencyBackend = (
   const name = createHash("sha256").update(key).digest("hex");
   const expiry = Date.now() - days * 86400000;
   const lock = `${root}.lock.sqlite`;
-  const reached = { store: false, write: false, deferral: false };
+  const reached: Progress = { step: "lock" };
   const outcome = attempt((state) =>
     locked(lock, deadline(LOCK_WAIT), () => {
-      reached.store = true;
+      reached.step = "store";
       const db = openReceipts(root);
       const run = () => {
+        reached.step = "store";
         const output = invoke();
         // A handler can swallow a failed reservation and defer: that is the store's failure.
-        reached.deferral = output === undefined && !reached.write;
+        if (output === undefined && !wrote(reached)) reached.step = "deferral";
         return output;
       };
       try {
@@ -160,13 +166,15 @@ export const sqliteReceipts: IdempotencyBackend = (
     }),
   );
   if (outcome !== undefined) return outcome;
-  if (!reached.store)
+  if (reached.step === "lock")
     return refused(`check ${lock} and retry with the same idempotency key: it is busy or unusable`);
-  if (!reached.deferral)
+  if (reached.step === "stored result")
     return refused(
-      `inspect ${root} before retrying the mutation: it is not a usable receipt store`,
+      "inspect the recorded result and the current gate state, then decide again with a new --idempotency-key: only Python can check whether this stored success still stands, and it cannot use SQLite receipts",
     );
-  return refused(
-    `run this command without --idempotency-key: nothing was written, and only Python runs this form, which cannot use ${root}`,
-  );
+  if (reached.step === "deferral")
+    return refused(
+      `run this command without --idempotency-key: nothing was written, and only Python runs this form, which cannot use ${root}`,
+    );
+  return refused(`inspect ${root} before retrying the mutation: it is not a usable receipt store`);
 };

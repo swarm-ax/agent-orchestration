@@ -73,9 +73,7 @@ export function rangeOf(read: PyObject): ForgeRange {
   const range: Record<string, Json> = Object.fromEntries(fields);
   for (const key of ["draft", "checks", "merge_queue", "linked_issues"]) {
     const value = read.get(key) ?? null;
-    // Before the key is known to be present: an index key defers either way.
-    const json = toJson(value);
-    if (read.has(key)) range[key] = json;
+    if (read.has(key)) range[key] = toJson(value);
   }
   const body = read.get("body");
   if (body !== undefined && typeof body !== "string") throw new Defer("a body that is not text");
