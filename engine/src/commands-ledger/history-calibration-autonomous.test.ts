@@ -13,6 +13,7 @@ import {
   type Row,
   type Sample,
 } from "../outcomes/entry.ts";
+import { Evidence } from "../outcomes/fit.ts";
 import { asYaml } from "../outcomes/synthetic.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkCalibration } from "./history-calibration-check.ts";
@@ -424,23 +425,20 @@ void test("out-of-order replay receipts and skipped inputs match a quadratic ref
     ),
   );
 });
-void test("walk-forward evaluates 5000 attempts within one second", { timeout: 1000 }, async () => {
+void test("walk-forward evaluates 5000 attempts with linear evidence updates", (t) => {
   const rows = rowsFor(551, 5000).map((row) =>
     row.risk === "high" ? { ...row, risk: "low" } : row,
   );
   const data = inputs(),
     set = dataset(rows);
-  const result = checkCalibration(
-    data,
-    set,
-    rows,
-    NOW,
-    calibrationFit(set, data.catalog, data.settings, NOW).covered,
-    [],
-  );
+  const covered = calibrationFit(set, data.catalog, data.settings, NOW).covered;
+  const addMock = t.mock.method(Evidence.prototype, "add");
+  const replaceMock = t.mock.method(Evidence.prototype, "replace");
+  const result = checkCalibration(data, set, rows, NOW, covered, []);
   assert.equal(result.status, "handled");
   assert.equal(result.exitCode, 0);
   assert.match(result.stdout, pythonRegex("walk-forward: 5000 predictions"));
   assert.match(result.stdout, pythonRegex("invariant violations: 0"));
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(addMock.mock.callCount() > 0 && addMock.mock.callCount() <= set.samples.length);
+  assert.ok(replaceMock.mock.callCount() <= 2 * set.samples.length);
 });

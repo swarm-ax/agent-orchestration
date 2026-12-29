@@ -28,6 +28,7 @@ print("RELEASED", flush=True)
 
 function spawnPythonLock(path: string): {
   ready: Promise<string>;
+  exited: Promise<number | null>;
   release: () => Promise<string>;
 } {
   const child = spawn("python3", ["-c", PY_HOLDER, SCRIPTS_DIR, path], {
@@ -35,30 +36,47 @@ function spawnPythonLock(path: string): {
   });
   let out = "";
   let err = "";
+  let readyState: string | undefined;
   child.stderr.on("data", (d: Buffer) => {
     err += d.toString("utf8");
+  });
+  const exited = new Promise<number | null>((resolveExit, rejectExit) => {
+    child.once("error", rejectExit);
+    child.once("exit", (code) => resolveExit(code));
   });
   const ready = new Promise<string>((resolveReady, rejectReady) => {
     child.stdout.on("data", (d: Buffer) => {
       out += d.toString("utf8");
       const line = out.split("\n")[0];
-      if (line === "HELD" || line === "BUSY") resolveReady(line);
+      if ((line === "HELD" || line === "BUSY") && readyState === undefined) {
+        readyState = line;
+        resolveReady(line);
+      }
     });
-    child.once("error", rejectReady);
-    child.once("exit", (code) => {
+    exited.then((code) => {
       if (!out.includes("\n")) rejectReady(new Error(`python exited ${code}: ${err}`));
-    });
+    }, rejectReady);
   });
-  const release = () =>
-    new Promise<string>((resolveDone, rejectDone) => {
-      child.once("error", rejectDone);
-      child.once("exit", (code) => {
-        if (code !== 0) rejectDone(new Error(`python exited ${code}: ${err}`));
-        else resolveDone(out.trim());
-      });
-      child.stdin.end("\n");
+  const release = async (): Promise<string> => {
+    const state = await ready;
+    if (state === "BUSY") {
+      const code = await exited;
+      if (code !== 0) throw new Error(`python exited ${code}: ${err}`);
+      return out.trim();
+    }
+    const stdinError = new Promise<never>((_, rejectStdin) => {
+      child.stdin.once("error", rejectStdin);
     });
-  return { ready, release };
+    child.stdin.end("\n");
+    const code = await Promise.race([exited, stdinError]);
+    const trimmed = out.trim();
+    if (code !== 0) throw new Error(`python exited ${code}: ${err}`);
+    if (!trimmed.split("\n").includes("RELEASED")) {
+      throw new Error(`python exited without RELEASED: ${trimmed}`);
+    }
+    return trimmed;
+  };
+  return { ready, exited, release };
 }
 
 void test("interop: new acquireLockDb (DELETE) shares lock files with Python orch_ledger._sqlite_lock", async (t) => {
@@ -91,6 +109,16 @@ void test("interop: new acquireLockDb (DELETE) shares lock files with Python orc
   assert.equal(await pyProbe.ready, "BUSY");
   await pyProbe.release();
   tsAfterPy.release();
+
+  const tsExited = acquireLockDb(pyFirst, {
+    limit: deadline({ timeout: 5000, min: 5, max: 20 }),
+    election: true,
+  });
+  const pyExitedProbe = spawnPythonLock(pyFirst);
+  assert.equal(await pyExitedProbe.ready, "BUSY");
+  assert.equal(await pyExitedProbe.exited, 0);
+  assert.equal(await pyExitedProbe.release(), "BUSY");
+  tsExited.release();
 
   // 2. New TS creates and holds a fresh lock; Python must see BUSY, then acquire and read guard after release.
   const tsFirst = join(root, "ts-first.lock.sqlite");
