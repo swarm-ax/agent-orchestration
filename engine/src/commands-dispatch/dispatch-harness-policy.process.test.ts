@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { assets, flags, ref, runCases, type Case } from "./verdict-harness.process.test.ts";
 
 // Harness overlays, per-harness aliases and the repository's `Skill-version`: engine against
@@ -40,7 +41,8 @@ const overlayCases: Case[] = [
     name: "overlay of another harness",
     files: overlay(`harnesses:\n  codex:\n    ${offText}\n`),
     args: other,
-    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(model, effort\)`),
   },
   { name: "overlay turns verification off", files: own(offText), args: other },
   {
@@ -52,7 +54,8 @@ const overlayCases: Case[] = [
     name: "overlay the flag leaves unused",
     files: own(offText),
     args: [...other, "--harness", "codex"],
-    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(model, effort\)`),
   },
   {
     name: "overlay turns verification back on",
@@ -62,7 +65,8 @@ const overlayCases: Case[] = [
         "harnesses:\n  t3:\n    preferences:\n      dispatch:\n        verify: check\n",
     },
     args: other,
-    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(model, effort\)`),
   },
   {
     name: "overlay pool settings",
@@ -150,14 +154,16 @@ const aliasCases: Case[] = [
     name: "alias of another harness",
     files: scoped("{codex: [claude_alt]}"),
     args: flags({ "--provider": "claude_alt" }),
-    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(provider\)`),
   },
   { name: "one alias in two scopes", files: twoScopes, args: flags({ "--provider": "shared" }) },
   {
     name: "one alias in two scopes under the other harness",
     files: twoScopes,
     args: [...flags({ "--provider": "shared" }), "--harness", "codex"],
-    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(provider\)`),
   },
   {
     name: "ambiguous alias",
@@ -172,6 +178,12 @@ const aliasCases: Case[] = [
 const invalid = "Skill-version: 1.2";
 const policyCases: Case[] = [
   { name: "malformed Skill-version holds", policy: invalid },
+  {
+    name: "malformed Skill-version takes precedence over a settings mismatch",
+    policy: invalid,
+    args: other,
+    oracleExitCode: 3,
+  },
   {
     name: "malformed Skill-version holds before the ref is read",
     policy: invalid,

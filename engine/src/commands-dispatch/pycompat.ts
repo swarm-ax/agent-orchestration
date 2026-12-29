@@ -1,3 +1,5 @@
+export { pyRepr } from "../core/policy-text.ts";
+
 // Python text rules the commands depend on. Non-ASCII text defers, so the Unicode tables of the
 // running Node never decide what Python's `str` methods would.
 const pySpace = " \t\n\v\f\r\x1c\x1d\x1e\x1f";

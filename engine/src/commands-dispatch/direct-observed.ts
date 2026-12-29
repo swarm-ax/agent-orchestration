@@ -17,11 +17,11 @@ import { finalSlot, requireClaimLocks, requireKeptBase, shadowOf } from "./verdi
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
+  checkedSettings,
+  type DispatchSettings,
   observationAdvisory,
-  observedFlags,
   offSettings,
   requirePlainChecks,
-  verified,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import { record, type PreparedAttempt } from "./verdict-write.ts";
@@ -92,18 +92,12 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       deferNow("Git ancestry changed during dispatch-check");
     if (hold !== undefined) return hold;
   }
-  const compared = (): ReturnType<typeof verified> | DispatchResult => {
+  const compared = (): DispatchSettings | DispatchResult => {
     requirePlainChecks(assets);
     if ("problem" in expected) return handled(1, [action(expected.problem)]);
     if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
-    return verified(
-      expected,
-      observedFlags(args),
-      assets,
-      assetsPath,
-      catalogOf(observed, args, env.cwd, assetsPath),
-      aliasHarness,
-    );
+    const catalog = catalogOf(observed, args, env.cwd, assetsPath, journal);
+    return checkedSettings(args, expected, { assets, assetsPath, catalog, aliasHarness });
   };
   // Verification off bypasses the settings comparison.
   const settings = off ? offSettings("none:none@none", undefined) : compared();

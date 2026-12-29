@@ -4,6 +4,7 @@ import {
   parseGateStamp,
   recordGate,
 } from "../commands-routing/defer-gate-io.ts";
+import { checkGateWrite } from "../commands-routing/defer-write-checks.ts";
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import type { Gate } from "../commands/ledger/gate-state.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
@@ -22,7 +23,10 @@ export function commitDispatchGate(
   const { assets, assetsPath, view } = accepted;
   const { repo, ref } = plan.subject;
   const exists = precheckDispatchGate(view.real, repo, ref);
-  if (!exists || plan.settings.missing.length > 0) return bind() ? [] : undefined;
+  const { hold } = plan.settings;
+  if (hold === undefined && (!exists || plan.settings.missing.length > 0))
+    return bind() ? [] : undefined;
+  if (hold !== undefined) checkGateWrite(view.real, `${view.real}.gates.json`);
 
   const now = parseGateStamp(plan.now);
   const notes: string[] = [];
@@ -49,7 +53,7 @@ export function commitDispatchGate(
     repo: () => repo,
     now: () => now,
     inputs: () => null,
-    inputDigest: undefined,
+    inputDigest: hold?.digest,
     retryAfter: null,
     grants: new Map<string, PyJson>(),
     manual: undefined,
@@ -58,7 +62,7 @@ export function commitDispatchGate(
     recordGate(
       { ...ports, checkIndex: (index) => requireNoHold(index, repo, ref) },
       gate,
-      null,
+      hold === undefined ? null : { reason: hold.reason },
       () => (state.bound = bind()),
     );
   } catch (error) {
