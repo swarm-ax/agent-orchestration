@@ -156,6 +156,8 @@ function clearOfRef(path: string, text: string, keys: readonly string[], ref: st
     if (utf8.decode(plan.base.bytes) !== text) return false;
     const layout = itemsLayout(plan);
     if (layout?.columns.has("id") !== true) return false;
+    // The header picks the columns by word boundaries, which the two Unicode versions may not share.
+    if (!layout.head.every((cell) => PRINTABLE.test(cell))) return false;
     const found = new Set([ref]);
     for (const row of layout.rows) {
       // A label equal to the ref is spelled in the row's line.
