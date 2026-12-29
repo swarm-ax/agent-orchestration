@@ -412,9 +412,11 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertNotIn("native-linux-cross", jobs)
         self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
         self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
-        self.assertIn("needs: [native-selection, native-linux-host]", aggregate)
+        self.assertIn("needs: [native-selection, native-linux-host, native-linux-tests, native-linux-must-answer]",
+                      aggregate)
         self.assertIn("if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}", aggregate)
-        self.assertEqual(workflow.count("name: Upload validation marker"), 2)
+        self.assertEqual(workflow.count("name: Upload validation marker"), 1)
+        self.assertEqual(workflow.count("name: Upload host validation marker"), 1)
         self.assertIn("steps.results.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
         steps = workflow.split("\n      - ")
         restores = [step for step in steps if "uses: actions/cache/restore@" in step]
@@ -437,6 +439,8 @@ class ValidationReuseWiring(unittest.TestCase):
             self.assertIn("env.NATIVE_CACHE_WRITE == 'true'", step)
             self.assertIn("outputs.cache-hit != 'true'", step)
         self.assertIn("sha256sum --check", host)
+        self.assertIn("inputs.base_sha != '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'",
+                      guard)
 
     @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")
     def test_native_required_check_rejects_incomplete_results(self):
@@ -444,11 +448,12 @@ class ValidationReuseWiring(unittest.TestCase):
         command = aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(command)
         for host, suite in (("true", "true"), ("false", "true"), ("true", "false"), ("false", "false")):
+            ran = "success" if host == "true" else "skipped"
             complete = {"RUN_SUITE": suite, "RUN_HOST": host, "SELECTION": "success",
-                        "HOST": "success" if host == "true" else "skipped"}
+                        "HOST": ran, "TESTS": ran, "MUST_ANSWER": ran}
             outcomes = [(complete, True), (complete | {"RUN_HOST": ""}, False),
                         (complete | {"RUN_SUITE": ""}, False)]
-            for name in ("SELECTION", "HOST"):
+            for name in ("SELECTION", "HOST", "TESTS", "MUST_ANSWER"):
                 for bad in {"", "success", "skipped", "failure", "cancelled"} - {complete[name]}:
                     outcomes.append((complete | {name: bad}, False))
             for env, allowed in outcomes:
