@@ -47,14 +47,17 @@ export {
   certifiedHeads,
   isFullOid,
   lineageAccess,
+  listPendingLineagePrs,
   openLineageReader,
   recordInferredLineage,
+  recordMergedLineage,
   resolveLineageStart,
 } from "./lineage-start.ts";
 export type {
   LineageAccess,
   LineageStart,
   NoLineageReason,
+  PendingLineagePr,
   RecordInferredLineageInput,
   ScopeRatchetOptions,
 } from "./lineage-start.ts";
