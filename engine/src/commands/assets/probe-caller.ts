@@ -11,7 +11,8 @@ import type { ProbeSamplers } from "./probe-live-args.ts";
 import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
-export { approvalsInert, checkFollowups, stampUndated } from "./probe-inert.ts";
+export { planProbeApprovals } from "./probe-approvals.ts";
+export { checkFollowups, stampUndated } from "./probe-inert.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 export function callerPath(cwd: string, path: string): string {

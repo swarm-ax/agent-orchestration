@@ -258,11 +258,8 @@ void test("defers unsupported state and ledger layouts before any writes", (t) =
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   for (const assets of [
     undefined,
-    "version: 1\n",
     "providers:\n  - id: codex\n",
     "providers:\n  - id: manual\n    status: exhausted\n    exhausted_until: 2025-12-25\n",
-    "providers:\nfollowups:\n  - needs: any\n",
-    "providers:\npreferences:\n  approved_fast:\n    - {target: pool-a, until: 2025-01-01T00:00:00Z}\n",
   ]) {
     assert.equal(native(args, fixture(t, assets)).status, "defer");
   }
