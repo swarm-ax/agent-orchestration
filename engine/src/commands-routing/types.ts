@@ -154,4 +154,4 @@ export const handled = (exitCode: number, lines: string[], stderr = ""): Routing
 });
 
 export const action = (text: string): string => "action: " + text;
-export { localPlan, transfersSet, withoutPython } from "../commands/shared/standalone.ts";
+export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";

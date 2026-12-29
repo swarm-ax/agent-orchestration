@@ -270,7 +270,13 @@ for (const spec of acceptedCases) {
   });
 }
 
-await test("F1: same-repo select row naming another GitHub repo still holds without Python", () => {
+/** Python holds these; the unported route defers without it: never a hold, a pass or a write. */
+function assertDefers(ts: ReturnType<typeof runCli>): void {
+  assert.deepEqual([ts.status, ts.stdout], [1, ""], ts.stderr);
+  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+}
+
+await test("F1: same-repo select row naming another GitHub repo defers without Python", () => {
   const rows = [
     {
       event: "select",
@@ -281,13 +287,11 @@ await test("F1: same-repo select row naming another GitHub repo still holds with
     },
   ];
   const ts = runCli("ts", "github.com/acme/orchard#7", rows);
-  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-  assert.ok(ts.stdout.startsWith("action: hold selection; "), ts.stdout);
-  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  assertDefers(ts);
 });
 
 for (const label of ["#7-task", "pr-7-fix"]) {
-  await test(`F2: 3 review rounds beside ${label} select row still hold without Python`, () => {
+  await test(`F2: 3 review rounds beside ${label} select row defer without Python`, () => {
     const rows = [
       ...rounds(3, "github.com/acme/orchard#7", PR7),
       { event: "select", repo: "orchard", ref: label, ts: "2026-03-01T13:00:00+00:00" },
@@ -295,22 +299,20 @@ for (const label of ["#7-task", "pr-7-fix"]) {
     const py = runCli("python", "github.com/acme/orchard#7", rows);
     const ts = runCli("ts", "github.com/acme/orchard#7", rows);
     assert.equal(py.status, 3, py.stdout + py.stderr);
-    assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-    assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+    assertDefers(ts);
   });
 }
 
-await test("F3: filing row with \\u00e9 still holds without Python", () => {
+await test("F3: filing row with \\u00e9 defers without Python", () => {
   const rawLine =
     '{"event":"filing","repo":"grove","ref":"github.com/acme/orchard#7","note":"caf\\u00e9","ts":"2026-03-01T10:00:00+00:00"}';
   const py = runCli("python", "github.com/acme/orchard#7", [rawLine]);
   const ts = runCli("ts", "github.com/acme/orchard#7", [rawLine]);
   assert.equal(py.status, 3, py.stdout + py.stderr);
-  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  assertDefers(ts);
 });
 
-await test("cross-repo forge select row still holds without Python", () => {
+await test("cross-repo forge select row defers without Python", () => {
   const rows = [
     {
       event: "select",
@@ -322,11 +324,10 @@ await test("cross-repo forge select row still holds without Python", () => {
   const py = runCli("python", "github.com/acme/orchard#7", rows);
   const ts = runCli("ts", "github.com/acme/orchard#7", rows);
   assert.equal(py.status, 3, py.stdout + py.stderr);
-  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  assertDefers(ts);
 });
 
-await test("claim ref with review-round still holds without Python", () => {
+await test("claim ref with review-round defers without Python", () => {
   const rows = [
     {
       event: "review-round",
@@ -345,9 +346,7 @@ await test("claim ref with review-round still holds without Python", () => {
     },
   ];
   const ts = runCli("ts", "#fc-2", rows);
-  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-  assert.ok(ts.stdout.startsWith("action: hold selection; "), ts.stdout);
-  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  assertDefers(ts);
 });
 
 for (const [name, ref, rows] of [
@@ -417,15 +416,14 @@ const heldBeside: Array<[string, readonly Row[]]> = [
 ];
 for (const ref of [PR_REF, PR_LINK])
   for (const [name, rows] of heldBeside)
-    await test(`${ref} still holds without Python beside ${name}`, () => {
+    await test(`${ref} defers without Python beside ${name}`, () => {
       const py = runCli("python", ref, rows, false);
       const ts = runCli("ts", ref, rows, false);
       assert.equal(py.status, 3, py.stdout + py.stderr);
-      assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-      assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+      assertDefers(ts);
     });
 
-await test("another mark on a pick beside an aliased round still holds without Python", () => {
+await test("another mark on a pick beside an aliased round defers without Python", () => {
   const mark = [{ reader: "cap", current: "distinct", shadow: "unresolved" }];
   const pick = {
     event: "select-floor",
@@ -436,6 +434,5 @@ await test("another mark on a pick beside an aliased round still holds without P
     ts: "2026-03-01T12:00:00+00:00",
   };
   const ts = runCli("ts", PR_REF, [...aliased, pick]);
-  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
-  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  assertDefers(ts);
 });

@@ -222,6 +222,25 @@ const isExact = (e: Entry, q: Req, al: ad.Aliases) => {
   const okK = x !== undefined && (x[0] === "local" || (x[0] === "legacy" && e.rv === q.trimmed));
   return okK && x[2] === q.raw && canonProj(x[1], al) === q.repo;
 };
+/**
+ * A numbered item on a non-GitHub forge, stored without a kind, so it never completes a derivation.
+ * Request, row and label must all be typed as `authority/path#item`: any other spelling is counted
+ * differently by Python, so it defers. Admitted once the request proves the identical identity.
+ */
+const ownForge = (e: Entry, q: Req) => {
+  const [kind, repo, item] = e.decoded ?? [];
+  const stored = e.row.get("ref_identity");
+  const typed = `${repo}#${item}`;
+  return (
+    kind === "unknown" &&
+    ad.isDict(stored) &&
+    str(stored, "kind") === "unknown" &&
+    NUM.test(item ?? "") &&
+    [e.rv, q.raw, q.label].every((spelling) => spelling === typed)
+  );
+};
+const sameDecoded = (a?: Decoded, b?: Decoded) =>
+  a !== undefined && b !== undefined && a.every((v, i) => v === b[i]);
 const deferWhy = (q: Req, raw: string | undefined, forge: boolean) => {
   if (raw !== q.label)
     return q.raw.includes("://") ? "--ref URL needs argparse" : "mixed review ref spellings";
@@ -247,7 +266,7 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
   for (const e of scan.hits) {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
     if (isPr) checkLocalPr(e, cc, q, d);
-    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases)) {
+    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases) && !ownForge(e, q)) {
       if (e.hit[1] || !complete(e.source.derivation) || routeBad(e.source) || isLocalClash(e, q))
         d.defer(deferWhy(q, e.rv, forge));
     }
@@ -295,8 +314,11 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
       if (isTied(e, cEp, cc)) d.defer("cross-project ref requires Python admission");
       return "distinct" as const;
     }
+    // The pre-check passed over this entry, so nothing short of the proof may answer for it.
+    const own = ownForge(e, q);
+    if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = isExact(e, q, d.aliases) || (isPr && q.cap && same);
+    const hitSame = own || isExact(e, q, d.aliases) || (isPr && q.cap && same);
     const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;

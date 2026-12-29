@@ -154,9 +154,8 @@ function withDispatchOptions(
   return assetsPath === undefined ? defaultEnv : { ...defaultEnv, assetsPath };
 }
 
-// `holdingIdentity` converts these defers into exit-3 holds under `AO_ALLOW_PYTHON=0`. On the newly
-// ported flag-based `--expected` path, Python accepts these identity cases (exit 0) and uses its
-// own action text for `repo_transfers`, so keep them as a plain deferral matching base behavior.
+// Python accepts these identity cases on the flag-based `--expected` path (exit 0) and words
+// `repo_transfers` itself, so they all stay one plain deferral, never a `holdingIdentity` hold.
 const DIRECT_FLAGS_IDENTITY_OR_TRANSFER = new Set([
   "repository transfers",
   "repo_transfers needs Python",

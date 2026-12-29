@@ -112,7 +112,7 @@ void test("targetless land-check keeps the review label across conflict recovery
 
   function compare(args: string[], deferReason?: string) {
     const before = readFileSync(ledger, "utf8");
-    const { result: actual } = runWithoutPython(() =>
+    const actual = runWithoutPython(() =>
       landCheckCmd(args, { cwd: repo, env: { ...env, AO_ALLOW_PYTHON: "0" } }),
     );
     let answer: { exitCode: number; stdout: string };

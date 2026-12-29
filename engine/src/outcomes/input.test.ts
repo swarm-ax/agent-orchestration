@@ -12,7 +12,10 @@ import { calibrationSettings } from "./settings.ts";
 void test("identity corrections still require replay when Python is active", () => {
   const row = { event: "identity-correction", ts: "2026-12-01T10:00:00+00:00" };
   assert.throws(() => outcomeRow(row), pythonRegex("identity corrections need Python"));
-  assert.equal(runWithoutPython(() => outcomeRow(row)).result, undefined);
+  assert.equal(
+    runWithoutPython(() => outcomeRow(row)),
+    undefined,
+  );
 });
 
 void test("capability failures retain attribution and malformed evidence keeps its normal projection", () => {
