@@ -8,14 +8,16 @@ import {
   forgeRefNumber,
   isBareRefNumber,
   labels,
+  ownerThreadOf,
   pauseRepoOf,
   refKey,
+  sameRef,
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
-import { unescape, type Layout, type Row } from "./table.ts";
+import { itemsLayout, unescape, type Layout, type Row } from "./table.ts";
 
 const MARKER = "<!-- orch:paused ";
 const END = " -->";
@@ -32,9 +34,15 @@ const ESCAPES = new Map([
 export type Records = Map<string, string>;
 
 // A Ref cell no pause lookup can match to a row ID.
-const TABLE_THREAD = pythonRegex(String.raw`^[\t-\r\x1c-\x20]*\|.*thread`, "i");
 const THREAD = pythonRegex(String.raw`^threads?\Z`);
 const LOCAL_REF = pythonRegex(String.raw`^(?:#[0-9]+|-)?\Z`);
+
+export type SnapshotThread = {
+  id: string;
+  ref: string;
+  harness: string | undefined;
+  state: string | undefined;
+};
 
 /**
  * `orch_pause._records`: the one `<!-- orch:paused {...} -->` line inside Current state. A broken
@@ -100,21 +108,51 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
   };
 }
 
-/** Snapshot state and non-owner children still need Python. */
-export function requireNoChildren(
-  plan: Plan,
-  layout: Layout | undefined,
-  owner: () => string | undefined,
-): void {
-  if (!isAbsent(withoutMd(plan.path) + ".threads.json")) deferNow("a pause lists child threads");
-  const [start, end] = plan.span ?? [0, 0];
-  const beforeItems = plan.plain.slice(start, layout?.start ?? end);
-  if (beforeItems.some((line) => TABLE_THREAD.test(line))) deferNow("a pause lists child threads");
-  const children = layout?.rows.flatMap(threadsOf(layout)) ?? [];
-  if (children.length > 0) {
-    const own = owner();
-    if (children.some((thread) => thread !== own)) deferNow("a pause lists child threads");
+/** Reads `<plan>.threads.json` if present; empty map when absent. */
+export function readPauseSnapshot(planPath: string): Map<string, SnapshotThread> {
+  const path = withoutMd(planPath) + ".threads.json";
+  if (isAbsent(path)) return new Map();
+  const info = lstatSync(path);
+  if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8.decode(readFileSync(path)));
+  } catch {
+    return deferNow("a pause lists child threads");
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return deferNow("a pause lists child threads");
+  const obj = parsed as Record<string, unknown>;
+  const raw = obj.threads;
+  if (typeof obj.repo !== "string" || obj.repo === "" || !Array.isArray(raw))
+    return deferNow("a pause lists child threads");
+  const known = new Map<string, SnapshotThread>();
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+      return deferNow("a pause lists child threads");
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.id !== "string" || rec.id === "" || typeof rec.ref !== "string")
+      return deferNow("a pause lists child threads");
+    const harness = typeof rec.harness === "string" ? rec.harness : undefined;
+    const state = typeof rec.state === "string" ? rec.state : undefined;
+    known.set(rec.id, { id: rec.id, ref: rec.ref, harness, state });
+  }
+  return known;
+}
+
+export function displayKey(key: string): string {
+  return key.startsWith("ref ") ? displayRefKey(key) : key;
+}
+
+/** Existing record keys matching `key` (`orch_pause._matching_keys`). */
+export function matchingKeys(plan: Plan, key: string, records: Records): string[] {
+  if (records.has(key)) return [key];
+  if (!key.startsWith("ref ")) return [];
+  const repo = pauseRepoOf(plan.plain, plan.span);
+  return [...records.keys()].filter(
+    (existing) =>
+      existing.startsWith("ref ") && sameRef(key.slice(4), refKey(existing.slice(4), repo)),
+  );
 }
 
 function displayRefKey(key: string): string {
@@ -258,14 +296,112 @@ export function pauseMatcher(
   };
 }
 
-/** Python `orch_pause.pause_scope(plan, ref=...)` without thread or repository aliases. */
+function rowMatchesRefOrThread(
+  row: Row,
+  refCol: number,
+  query: string,
+  thread: string | undefined,
+  rowThreads: (row: Row) => string[],
+  repo: string | undefined,
+): boolean {
+  if (thread !== undefined && thread !== "" && rowThreads(row).includes(thread)) return true;
+  if (query === "") return false;
+  for (const label of labels(row.id, unescape(row.cells[refCol] ?? ""), repo)) {
+    if (sameRef(query, label)) return true;
+  }
+  return false;
+}
+
+/** Python `orch_pause.pause_scope(plan, ref=..., thread=...)` without repository aliases. */
 export function pauseScope(
   file: Plan,
   layout: Layout | undefined,
   records: Records,
   target: string,
+  thread?: string,
 ): string | undefined {
-  return pauseMatcher(file, layout, records)(target);
+  if (thread === undefined || thread === "") return pauseMatcher(file, layout, records)(target);
+  if (records.size === 0) return undefined;
+  if (records.has("plan")) return "plan";
+  const repo = pauseRepoOf(file.plain, file.span);
+  const query = refKey(target, repo);
+  const refCol = layout?.columns.get("ref") ?? -1;
+  const rowThreads = threadsOf(layout);
+  const matched = (layout?.rows ?? []).filter((row) =>
+    rowMatchesRefOrThread(row, refCol, query, thread, rowThreads, repo),
+  );
+  for (const row of matched) {
+    const key = `item ${row.id}`;
+    if (records.has(key)) return key;
+  }
+  const refs = new Set<string>();
+  for (const row of matched) {
+    for (const label of labels(row.id, unescape(row.cells[refCol] ?? ""), repo)) refs.add(label);
+  }
+  for (const key of records.keys()) {
+    if (!key.startsWith("ref ")) continue;
+    const candidate = refKey(key.slice(4), repo);
+    if (refs.has(candidate) || sameRef(query, candidate)) return key;
+  }
+  return undefined;
+}
+
+export function normalizedRefKey(plan: Plan, trimmed: string): string {
+  return `ref ${refKey(trimmed, pauseRepoOf(plan.plain, plan.span))}`;
+}
+
+export function remainingPauseHold(plan: Plan, records: Records, target: string): string {
+  const space = target.indexOf(" ");
+  const remaining = pauseScope(plan, itemsLayout(plan), records, target.slice(space + 1));
+  return remaining === undefined ? "none" : holdOf(plan.path, remaining);
+}
+
+function planScopeMatches(
+  file: Plan,
+  layout: Layout | undefined,
+  ref: string,
+  query: string,
+  thread: string,
+  repo: string | undefined,
+): boolean {
+  if (ref === basename(withoutMd(file.path))) return true;
+  const owner = file.span === undefined ? undefined : ownerThreadOf(file.plain, file.span);
+  if (thread !== "" && thread === owner) return true;
+  const refCol = layout?.columns.get("ref") ?? -1;
+  const rowThreads = threadsOf(layout);
+  return (layout?.rows ?? []).some((row) =>
+    rowMatchesRefOrThread(row, refCol, query, thread, rowThreads, repo),
+  );
+}
+
+/** Python `orch_pause._matching_scope` over item rows and thread snapshots. */
+export function matchingPauseScope(
+  file: Plan,
+  layout: Layout | undefined,
+  records: Records,
+  ref: string,
+  thread: string,
+  snapshot: ReadonlyMap<string, SnapshotThread>,
+): string | undefined {
+  if (records.size === 0) return undefined;
+  const repo = pauseRepoOf(file.plain, file.span);
+  const query = refKey(ref, repo);
+  const key = pauseScope(file, layout, records, ref, thread);
+  if (
+    key !== undefined &&
+    (key !== "plan" || planScopeMatches(file, layout, ref, query, thread, repo))
+  )
+    return key;
+  if (ref === "" && thread === "") return undefined;
+  for (const child of snapshot.values()) {
+    const matchesChild =
+      (thread !== "" && thread === child.id) ||
+      (query !== "" && sameRef(query, refKey(child.ref, repo)));
+    if (!matchesChild) continue;
+    const scope = pauseScope(file, layout, records, child.ref, child.id);
+    if (scope !== undefined) return scope;
+  }
+  return undefined;
 }
 
 /** The pause records `plan_hold` can apply by item ID alone: plan and item scopes over local refs. */
