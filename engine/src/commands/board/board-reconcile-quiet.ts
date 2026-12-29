@@ -40,6 +40,8 @@ type Candidate = {
   risk: number;
 };
 type Candidates = Map<string, Candidate>;
+/** `plan_blocks` and `plan_owner_blocks`: weight for a cited issue, never a candidate by itself. */
+type Citations = Map<string, { blocked: Set<string>; owners: Set<string> }>;
 
 function candidate(found: Candidates, repo: string, n: number): Candidate {
   const key = `${repo}#${n}`;
@@ -74,7 +76,7 @@ function addNote(item: Candidate, note: string): void {
 }
 
 /** `add_plan`: what each open row blocks, through `After` and through the refs its hold cites. */
-function addPlan(found: Candidates, plan: Plan, batch: number): void {
+function addPlan(found: Candidates, cited: Citations, plan: Plan, batch: number): void {
   const rows = (plan.rows ?? []).filter((row) => row.group !== "done");
   const dependents = new Map<string, string[]>();
   for (const row of rows) {
@@ -83,7 +85,7 @@ function addPlan(found: Candidates, plan: Plan, batch: number): void {
   }
   for (const row of rows) {
     const own = refsOf(row.ref, plan, batch);
-    addCitations(found, plan, row, own, batch);
+    addCitations(cited, plan, row, own, batch);
     const target = JSON.stringify([plan.slug, row.id]);
     for (const ref of own) {
       const [repo = "", n = ""] = ref.split("#");
@@ -99,7 +101,7 @@ function addPlan(found: Candidates, plan: Plan, batch: number): void {
 }
 
 function addCitations(
-  found: Candidates,
+  cited: Citations,
   plan: Plan,
   row: Row,
   own: readonly string[],
@@ -112,10 +114,10 @@ function addCitations(
   for (const source of sources)
     for (const ref of refsOf(source, plan, batch)) {
       if (own.includes(ref)) continue;
-      const [repo = "", n = ""] = ref.split("#");
-      const item = candidate(found, repo, Number(n));
+      const item = cited.get(ref) ?? { blocked: new Set<string>(), owners: new Set<string>() };
       item.blocked.add(target);
-      if (row.group === "needs-owner") item.owners.add(target);
+      if (row.needs === true || row.group === "needs-owner") item.owners.add(target);
+      cited.set(ref, item);
     }
 }
 
@@ -154,6 +156,8 @@ export function admitQuietCandidates(
   const admit = (value: PyJson | undefined): void => {
     if (createdMicros(rf.map(value).get("created_at")) === null)
       rf.deferNow("a cached issue creation time needs Python");
+    // `lockedStamp` reads a stamp only Python understands as the newest.
+    if (lockedStamp(value) === Infinity) rf.deferNow("a cached observation time needs Python");
   };
   for (const view of views)
     for (const row of view.rows)
@@ -213,7 +217,8 @@ export function quietLine(
     return undefined;
   }
   const found: Candidates = new Map();
-  for (const view of views) addPlan(found, view.plan, opts.batchSize);
+  const cited: Citations = new Map();
+  for (const view of views) addPlan(found, cited, view.plan, opts.batchSize);
   // A done row in any plan keeps a signature from reopening its issue.
   const closed = new Set<string>();
   for (const plan of all)
@@ -223,6 +228,10 @@ export function quietLine(
           for (const ref of refsOf(row.ref, plan, opts.batchSize)) closed.add(ref);
   for (const [repo, n] of signatureLinks(cache, now))
     if (!closed.has(`${repo}#${n}`)) candidate(found, repo, n);
+  found.forEach((item, key) => {
+    for (const held of cited.get(key)?.blocked ?? []) item.blocked.add(held);
+    for (const held of cited.get(key)?.owners ?? []) item.owners.add(held);
+  });
   const hits: { repo: string; n: number; level: string; score: number }[] = [];
   for (const item of found.values()) {
     const entry = rf.map(rf.map(cache.get(item.repo)).get(String(item.n)));

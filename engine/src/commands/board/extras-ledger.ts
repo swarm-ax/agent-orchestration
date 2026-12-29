@@ -36,12 +36,17 @@ const MAYBE = pythonRegex(
   String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|\\`,
 );
 const RECONCILE_MAYBE = pythonRegex(
-  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|issue|signature|\\`,
+  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|issue|signature|#|\\`,
 );
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
 const FUTURE_FORM = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+);
+/** The `ref` forms `issue_ref(legacy=True)` reads. */
+const ISSUE_REF = pythonRegex(
+  String.raw`^\s*(?:(?:(?:[\w.-]+/)?[\w.-]+)?#|https://(?:redirect\.)?github\.com/[^/]+/[^/]+/issues/|https:-github\.com-[\w.-]+-issues-)[1-9][0-9]{0,9}/?\s*\Z`,
+  "i",
 );
 const DAY = 86_400;
 
@@ -95,9 +100,17 @@ const attributable = (row: Row): boolean =>
   ["signature", "issue", "group", "cause"].some((k) => Boolean(row[k])) ||
   (typeof row.ref === "string" && (row.ref.includes("#") || row.ref.includes("/issues/")));
 
-/** Python reconciles the signatures of any row, and the issue of any row dated up to now. */
+/** A dated row whose `ref` names an issue adds reach or cost to it in the ranking. */
+const refersToIssue = (row: Row): boolean =>
+  row.unlinked !== true &&
+  row.ts !== undefined &&
+  row.ts !== null &&
+  typeof row.ref === "string" &&
+  ISSUE_REF.test(row.ref);
+
+/** Python reconciles the signatures of any row, and the issue or `ref` of one dated up to now. */
 const reconciles = (row: Row, now: number): boolean =>
-  Boolean(row.signature) || (Boolean(row.issue) && !future(row, now));
+  Boolean(row.signature) || (!future(row, now) && (Boolean(row.issue) || refersToIssue(row)));
 
 function inspect(
   row: Row,

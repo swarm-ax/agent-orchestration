@@ -6,7 +6,16 @@ import test from "node:test";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { LATER, none, NOW, OLD, OPTIONS, reply, sandbox } from "./forge-harness.process.test.ts";
-import { reconcileIssueSignatures } from "./forge-reconcile.ts";
+import { readIssueSignatures, writeIssueSignatures } from "./forge-reconcile.ts";
+
+/** `reconcile_issue_signatures` in the two halves `board --reconcile` runs. */
+const reconcileIssueSignatures = (
+  ctx: Parameters<typeof readIssueSignatures>[0],
+  options: Parameters<typeof readIssueSignatures>[1],
+  now: Parameters<typeof writeIssueSignatures>[2],
+  repos: Iterable<string>,
+  oldest?: string,
+) => writeIssueSignatures(ctx, readIssueSignatures(ctx, options, repos, oldest), now, oldest);
 
 const SIG = "hold:land-check:ci";
 const marker = `<!-- orch:friction-signature ${SIG} -->`;

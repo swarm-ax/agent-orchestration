@@ -467,3 +467,81 @@ void test("quiet leaves out repositories other than --forge-repo", () => {
   );
   assert.ok(out.includes("quiet: acme/widgets#1\n"), out);
 });
+
+const seen = (created: string, ts = "2026-03-20T11:55:00+00:00") => ({
+  state: "open",
+  created_at: created,
+  ts,
+});
+
+void test("a signature issue outside the plans with a stamp only Python reads defers", () => {
+  const cache = JSON.stringify({
+    "other/widgets2": {
+      "2": {
+        ...seen("2026-03-01T00:00:00Z", "20260320T115500Z"),
+        signatures: ["board:review:sample"],
+      },
+    },
+  });
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", cache, plans: ALPHA, gh: forge(openStates("2026-03-01T00:00:00Z")) },
+    "ISO basic observation time",
+  );
+});
+
+void test("a citation in a blocked row weighs an existing candidate and adds none", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": {
+      "1": seen("2026-03-01T00:00:00Z"),
+      "2": seen("2026-03-01T00:00:00Z"),
+    },
+  });
+  const waiting = "| b1 | Item b1 | blocked |  | no |  | Waiting on #2 |";
+  const noted = (rows: string[]) =>
+    plan("acme/widgets", [waiting, ...rows.map((r) => `${r}  |`)])
+      .replace("| Updated |", "| Updated | Note |")
+      .replace("| --- |\n", "| --- | --- |\n");
+  const alone = assertParity(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", cache, plans: { "a.md": noted([]) } },
+    "citation alone",
+  );
+  assert.ok(!alone.includes("quiet:"), alone);
+  const weighed = assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      cache,
+      plans: { "a.md": noted([row("a1", "pending", "#1"), row("a2", "pending", "#2")]) },
+    },
+    "citation of a candidate",
+  );
+  assert.ok(weighed.includes("quiet: acme/widgets#2, acme/widgets#1\n"), weighed);
+});
+
+void test("a dated ledger row that names an issue by ref defers", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": { "1": seen("2026-03-01T00:00:00Z"), "2": seen("2026-03-01T00:00:00Z") },
+  });
+  const plans = {
+    "a.md": plan("acme/widgets", [row("a1", "pending", "#1"), row("a2", "pending", "#2")]),
+  };
+  for (const [name, extra] of [
+    [
+      "review round",
+      '"event":"review-round","ref":"#2","repo":"acme/widgets","thread":"reviewer","run_id":"r","result":"clean"',
+    ],
+    ["escalation", '"event":"escalate","ref":"acme/widgets#2","repo":"acme/widgets"'],
+  ] as const)
+    assertCleanDefer(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        cache,
+        plans,
+        ledger: `{"ts":"2026-03-20T11:55:00+00:00",${extra}}\n`,
+      },
+      name,
+    );
+});

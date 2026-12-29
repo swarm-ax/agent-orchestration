@@ -204,7 +204,8 @@ export interface SignatureRead {
   seen: [string, Map<string, PyObject>, boolean][];
 }
 
-/** The forge half of `reconcile_issue_signatures`: every defer a query or body raises, no write. */
+/** The forge half of `reconcile_issue_signatures`: the cache is admitted, then every repository is
+ * read. Every defer it raises precedes any write. */
 export function readIssueSignatures(
   ctx: ForgeContext,
   options: ForgeOptions,
@@ -213,7 +214,9 @@ export function readIssueSignatures(
 ): SignatureRead {
   const incomplete = new Set<string>();
   const seen: [string, Map<string, PyObject>, boolean][] = [];
-  for (const repo of [...new Set(repos)].sort()) {
+  const wanted = new Set(repos);
+  if (wanted.size > 0) admitCache(cachePath(ctx), wanted);
+  for (const repo of [...wanted].sort()) {
     const found = openIssues(ctx, options, repo, oldest);
     if (found === undefined) {
       incomplete.add(`forge reconciliation incomplete for ${repo}`);
@@ -260,18 +263,4 @@ export function writeIssueSignatures(
   if (!stored)
     for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
   return incomplete;
-}
-
-/** `reconcile_issue_signatures`: the cache is admitted, then every repository is read before one
- * locked write. */
-export function reconcileIssueSignatures(
-  ctx: ForgeContext,
-  options: ForgeOptions,
-  now: Instant,
-  repos: Iterable<string>,
-  oldest?: string,
-): Set<string> {
-  const wanted = new Set(repos);
-  if (wanted.size > 0) admitCache(cachePath(ctx), wanted);
-  return writeIssueSignatures(ctx, readIssueSignatures(ctx, options, wanted, oldest), now, oldest);
 }
