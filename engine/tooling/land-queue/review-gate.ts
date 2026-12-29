@@ -30,8 +30,22 @@ export type GateOptions = Partial<
   "mechanical-release"?: boolean;
 };
 type Pull = { number: number; baseSha: string; headSha: string; baseRef: string };
+/** `land-check` can queue a long time for the review ledger lock; every other command cannot. */
+export function spawnLimits(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+): { timeout: number; env: NodeJS.ProcessEnv } {
+  if (args[0] !== "land-check") return { timeout: 120_000, env };
+  // The lock wait ends first, so orch can say that the ledger was busy.
+  const wait = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
+  return {
+    timeout: 900_000,
+    env: { ...env, AO_REVIEWS_LOCK_TIMEOUT_MS: wait === "" ? "780000" : wait },
+  };
+}
+
 function execute(bin: string, args: string[], cwd: string) {
-  const result = spawnSync(bin, args, { cwd, encoding: "utf8", timeout: 120_000 });
+  const result = spawnSync(bin, args, { cwd, encoding: "utf8", ...spawnLimits(args) });
   if (
     args[0] === "land-check" &&
     (result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
@@ -39,7 +53,12 @@ function execute(bin: string, args: string[], cwd: string) {
     throw new Error(
       "orch unavailable; action: install the agent-orchestration skill or set AO_ORCH_BIN to the installed executable",
     );
-  if (result.status !== 0) {
+  if (
+    args[0] === "land-check" &&
+    (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+  )
+    throw result.error as Error;
+  if (result.status !== 0 || result.error !== undefined || result.signal !== null) {
     const message = [result.stdout, result.stderr, result.error?.message]
       .filter(Boolean)
       .join("\n");

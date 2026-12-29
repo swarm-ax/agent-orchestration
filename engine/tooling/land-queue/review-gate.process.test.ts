@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 
 import { git } from "./git-ops.ts";
 import { counters } from "./review-counters.ts";
-import { reviewGate, reviewGateProblem } from "./review-gate.ts";
+import { reviewGate, reviewGateProblem, spawnLimits } from "./review-gate.ts";
 
 const pull = { number: 5, baseRef: "main", baseSha: "b".repeat(40), headSha: "a".repeat(40) };
 function temp(t: TestContext) {
@@ -238,4 +238,18 @@ void test("successful land-check output supplies conservative review counters", 
     writeFileSync(ledger, JSON.stringify(sample) + "\n");
     assert.deepEqual(counters(equivalent, dir, target), { rounds: 1, xfam: 0 });
   }
+});
+
+void test("only land-check waits for the review ledger", () => {
+  assert.deepEqual(spawnLimits(["merge-base"], {}), { timeout: 120_000, env: {} });
+  assert.deepEqual(spawnLimits(["land-check"], {}), {
+    timeout: 900_000,
+    env: { AO_REVIEWS_LOCK_TIMEOUT_MS: "780000" },
+  });
+  assert.equal(
+    spawnLimits(["land-check"], { AO_REVIEWS_LOCK_TIMEOUT_MS: "7" }).env[
+      "AO_REVIEWS_LOCK_TIMEOUT_MS"
+    ],
+    "7",
+  );
 });
