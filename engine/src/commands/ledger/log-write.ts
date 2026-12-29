@@ -32,8 +32,12 @@ export function writeAttempt(
     return handled(0, [SKIP_NOTE, `ok: skipped ${event} write`]);
   }
   const managed = role === "orchestrator" && MANAGED.test(ref);
-  if (handback !== undefined) writeOnce(target, row, env, handback);
-  else if (!managed) writeWithHost(target, row, env);
+  if (handback !== undefined) {
+    if (!writeOnce(target, row, env, handback))
+      return handled(0, [
+        "action: this handback is already logged; use a new --run-id for a different turn before rerunning escalate",
+      ]);
+  } else if (!managed) writeWithHost(target, row, env);
   else if (!writeOnce(target, row, env, () => alreadyLogged(target.real, keys)))
     return handled(0, [`ok: ${event} already logged for ${ref} (${role})`]);
   const logged = `logged ${event} (${repo}) -> ${text(flags, "--ledger") || target.ledger}`;

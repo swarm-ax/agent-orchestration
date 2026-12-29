@@ -1,81 +1,66 @@
-// Handbacks whose only ledger row is their implementer select. Everything else remains Python's.
-import { preference } from "../../core/assets.ts";
+// Attribute a log completion to one implementer selection, then let log build and append the row.
+import { pyTruthy } from "../landing/forge/py-value.ts";
 import { parsePme } from "../review/ledger-fields.ts";
 import { deferNow } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
-import { rowStampUs } from "./audit-receipts.ts";
-import type { Target } from "./common.ts";
-import type { LogAssets } from "./log-assets.ts";
+import { safeRef, type Attempt, type Row } from "./attempt.ts";
+import { receiptEffective, requireRecentReceipt } from "./log-handback-receipt.ts";
 import { handbackSelection } from "./log-handback-select.ts";
 import type { LogCheckout } from "./log-repo.ts";
+import { checkSelect, CORE, type placeOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 
-const isHandback = (flags: Flags): boolean =>
-  ["incomplete", "blocked-design"].includes(text(flags, "--outcome"));
-
-function recent(row: Record<string, unknown>, assets: LogAssets, now: string): void {
-  const before = rowStampUs(row.ts)?.date.getTime() ?? Number.NaN;
-  const after = rowStampUs(now)?.date.getTime() ?? Number.NaN;
-  const elapsed = after - before;
-  if (
-    assets.assets.has("harnesses") ||
-    preference(assets.assets, "select.early_handback_window_hours") !== undefined ||
-    !Number.isSafeInteger(elapsed) ||
-    elapsed <= 0 ||
-    elapsed >= 86400000
-  )
-    deferNow("handback receipt age needs Python");
+/** The receipt's provider decides whether Python uses it in place of the ordinary log selection. */
+function carriedSelection(
+  attempt: Attempt,
+  receipt: ReturnType<typeof handbackSelection>,
+  own: object,
+): Row {
+  const { select, complete } = attempt;
+  if (select?.line !== receipt.select.line || complete?.line !== receipt.complete?.line)
+    return deferNow("handback attempt changed or uses another ledger key");
+  const override = pyTruthy(receipt.merged.get("provider"));
+  const row = new Map(select.row);
+  if (override && complete !== undefined) {
+    receipt.overrides.forEach((value, key) => {
+      row.set(key, value);
+    });
+    const line = ["rubric", "quota_multiplier"]
+      .map((key) => receipt.sources.get(key) ?? select.line)
+      .join("\n");
+    checkSelect({ row, line }, own);
+  }
+  const source = override ? receipt.merged : receipt.select.row;
+  for (const key of CORE) if (!pyTruthy(source.get(key))) row.delete(key);
+  return row;
 }
 
-function effectiveFrom(row: Record<string, unknown>, assets: LogAssets, now: string): string {
-  recent(row, assets, now);
-  const { effective, provider, model, effort } = row;
-  if (typeof effective === "string" && effective !== "") return effective;
-  if (
-    effective !== undefined &&
-    effective !== null &&
-    effective !== false &&
-    effective !== 0 &&
-    effective !== ""
-  )
-    return deferNow("handback effective rung needs Python");
-  if (
-    typeof provider !== "string" ||
-    provider === "" ||
-    typeof model !== "string" ||
-    model === "" ||
-    typeof effort !== "string" ||
-    effort === ""
-  )
-    return deferNow("handback effective rung needs Python");
-  return `${provider}:${model}@${effort}`;
-}
-
-/** A stable one-row snapshot is checked again under the writers' lock. */
 export function handbackCheck(
   flags: Flags,
   event: string,
-  target: Target,
   checked: LogCheckout,
-  repo: string,
-  ref: string,
-  assets: LogAssets,
-  now: string,
-): { check: () => boolean; effective: string } | undefined {
-  if (!isHandback(flags)) return undefined;
+  { target, repo, item, attempt, assets, ts }: ReturnType<typeof placeOf>,
+): { check: () => boolean; effective: string; prior: Row } | undefined {
+  const outcome = text(flags, "--outcome");
+  if (outcome !== "incomplete" && outcome !== "blocked-design") return undefined;
   const run = text(flags, "--run-id");
+  const ref = item.ref;
   if (
     event !== "complete" ||
     text(flags, "--role") !== "implementer" ||
     !flags.has("--repo") ||
-    ref === "" ||
+    !safeRef(ref) ||
+    text(flags, "--ref") !== ref ||
     runKey(run) === undefined ||
     flags.has("--handback") ||
     flags.has("--failure-class")
   )
     deferNow("handback receipt needs Python");
-  const { row, check } = handbackSelection(target, checked, repo, ref, run);
-  const effective = text(flags, "--effective") || effectiveFrom(row, assets, now);
+  const receipt = handbackSelection(target, checked, { repo, ref, run, outcome });
+  const given = text(flags, "--effective");
+  if (given === "" || receipt.complete !== undefined)
+    requireRecentReceipt(receipt.select.row, assets, ts);
+  const effective = flags.has("--effective") ? given : receiptEffective(receipt.merged);
   if (parsePme(effective) === undefined) deferNow("handback effective rung needs Python");
-  return { check, effective };
+  return { check: receipt.check, effective, prior: carriedSelection(attempt, receipt, item.own) };
 }

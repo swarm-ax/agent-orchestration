@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { stateTree } from "../../slice-router/host-shape/tree.ts";
+import { putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { ledger, NO_CORE, ref, row } from "./builders.process.test.ts";
 import { writeOnce } from "./common.ts";
-import { args, c, d, fin, runCases, rx, type Case } from "./harness.process.test.ts";
+import { args, c, d, fin, runCases, rx, tree, type Case } from "./harness.process.test.ts";
 import { handbackSelection } from "./log-handback-select.ts";
 
 const turn = ["--run-id", "turn-1"];
@@ -77,22 +77,21 @@ await test("a racing ledger change defers under the lock without a domain write"
   mkdirSync(home);
   const real = join(home, "ledger.jsonl");
   writeFileSync(real, row({ role: "implementer", run_id: "turn-1" }));
+  putFile(real + ".write.lock.sqlite", "");
   const target = { ledger: real, real, rotateAt: 0, check: () => undefined };
   const where = { cwd: checkout, env: {} };
   const { check } = handbackSelection(
     target,
     { root: where, input: where },
-    "r",
-    "item-1",
-    "turn-1",
+    { repo: "r", ref: "item-1", run: "turn-1", outcome: "incomplete" },
   );
   let calls = 0;
-  let afterRace: ReturnType<typeof stateTree> = {};
+  let afterRace: ReturnType<typeof tree> = {};
   const raced = (): boolean => {
     const result = check();
     if (++calls === 1) {
       writeFileSync(real, row({ role: "implementer", run_id: "other" }), { flag: "a" });
-      afterRace = stateTree(base);
+      afterRace = tree(base);
     }
     return result;
   };
@@ -108,7 +107,7 @@ await test("a racing ledger change defers under the lock without a domain write"
       rx`handback ledger changed`,
     );
     assert.equal(calls, 1);
-    assert.deepEqual(stateTree(base), afterRace);
+    assert.deepEqual(tree(base), afterRace);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

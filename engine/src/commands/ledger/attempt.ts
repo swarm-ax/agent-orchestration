@@ -16,6 +16,9 @@ const NUMBERED = pythonRegex(String.raw`^(?:#?[0-9]{1,32}|pr-[1-9][0-9]{0,31})\Z
 const ITEM = pythonRegex(String.raw`^(?:pr[-_]+)?[0-9]+\Z`, "i");
 const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 
+export const ledgerRole = (stored: unknown): string =>
+  typeof stored === "string" && ROLES.includes(stored) ? stored : "implementer";
+
 export const safeRef = (ref: string): boolean => REF.test(ref) && !ITEM.test(ref);
 
 const numberedRef = (ref: string): boolean => NUMBERED.test(ref);
@@ -96,7 +99,7 @@ export function priorAttempts(
     if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
     // Judged before the row becomes a `Map`: a large ledger is mostly other items' rows.
     const { event, role: stored, repo: named, ref: item } = row as Record<string, unknown>;
-    const owner = typeof stored === "string" && ROLES.includes(stored) ? stored : "implementer";
+    const owner = ledgerRole(stored);
     if ((event !== "select" && event !== "complete") || owner !== role) continue;
     const current = typeof item === "string" ? found.get(item) : undefined;
     if (current === undefined || typeof named !== "string") continue;
