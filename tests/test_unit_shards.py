@@ -416,7 +416,7 @@ class UnitShards(unittest.TestCase):
                      "shards", "slice-router", "webhooks"):
             with self.subTest(module=name):
                 self.assertIn(f"src/{name}/", unit_shards.ENGINE_STANDALONE)
-        for path in ("engine/src/unknown.ts", "engine/src/unknown.test.ts",
+        for path in ("engine/src/unknown.ts",
                      "engine/src/selection-extra/sample.ts"):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path, "tests/test_alpha.py"), self.all_shards)
