@@ -11,7 +11,6 @@ import { norm, resolver, type Resolve } from "../reviewer-selection/entry.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const EVENTS = ["select", "complete", "escalate", "usage"];
-const PLAIN_NAME = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z`);
 const PROVIDER_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
 const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
@@ -31,11 +30,45 @@ type Group = {
   counted: number;
 };
 
+function floatNumber(value: unknown): number | undefined {
+  if (typeof value !== "object" || value === null || !("\0float" in value)) return undefined;
+  const raw = value["\0float"];
+  return typeof raw === "number" ? raw : undefined;
+}
+
+function pyRepr(value: unknown): string {
+  if (value === undefined || value === null) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "string") {
+    const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
+    const escaped = value
+      .replaceAll("\\", "\\\\")
+      .replaceAll(quote, `\\${quote}`)
+      .replaceAll("\n", "\\n")
+      .replaceAll("\r", "\\r")
+      .replaceAll("\t", "\\t");
+    return `${quote}${escaped}${quote}`;
+  }
+  const f = floatNumber(value);
+  if (f !== undefined) return Number.isInteger(f) && Number.isFinite(f) ? `${f}.0` : String(f);
+  if (typeof value === "number") return String(value);
+  if (Array.isArray(value)) return `[${value.map(pyRepr).join(", ")}]`;
+  deferNow("grouping needs Python");
+}
+
 function pyPart(value: unknown): string {
   if (value === undefined || value === null || value === "" || value === false || value === 0)
     return "?";
   if (value === true) return "True";
-  return typeof value === "string" || typeof value === "number" ? String(value) : "?";
+  if (typeof value === "string") return value;
+  const f = floatNumber(value);
+  if (f !== undefined) {
+    if (f === 0) return "?";
+    return Number.isInteger(f) && Number.isFinite(f) ? `${f}.0` : String(f);
+  }
+  if (typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.length === 0 ? "?" : `[${value.map(pyRepr).join(", ")}]`;
+  deferNow("grouping needs Python");
 }
 
 function rowRung(row: Row): string {
@@ -68,25 +101,45 @@ function isAscii(text: string): boolean {
   return true;
 }
 
-function groupOf(groups: Map<string, Group>, raw: string, lookup: Resolve): Group {
+/** Port of Python's `_canon_pme(raw, catalog, key=True/False)` returning `[key, display, keyMid]`. */
+function canonPme(raw: string, lookup: Resolve): [string, string, string] | undefined {
   const rung = isAscii(raw) ? parsePme(raw) : undefined;
-  let key: string;
-  let display: string;
-  let model: string;
-  if (rung !== undefined && PLAIN_NAME.test(rung[0]) && PLAIN_NAME.test(rung[1])) {
-    const [provider, rawModel, effort] = rung;
-    const [matched, ambiguous] = lookup(rawModel, false, true);
-    const id = matched?.get("id") ?? norm(rawModel);
-    if (!ambiguous && typeof id === "string" && PLAIN_NAME.test(id)) {
-      model = norm(id);
-      key = `${norm(provider)}:${model}@${effort}`;
-      display = `${provider}:${id}@${effort}`;
+  if (rung === undefined) return undefined;
+  const [provider, rawModel, effort] = rung;
+  const [exact] = lookup(rawModel, false, true);
+  let keyMid: string;
+  let dispMid: string;
+  if (exact !== undefined) {
+    const id = exact.get("id");
+    if (typeof id !== "string") return undefined;
+    const aliases = exact.get("aliases");
+    const lowered = rawModel.toLowerCase();
+    const declaredAlias =
+      Array.isArray(aliases) &&
+      aliases.some((alias) => typeof alias === "string" && lowered === alias.toLowerCase());
+    keyMid = norm(id);
+    if (
+      (rawModel.includes("/") || rawModel.includes(":")) &&
+      declaredAlias &&
+      isAscii(id) &&
+      lowered !== id.toLowerCase()
+    ) {
+      dispMid = rawModel;
     } else {
-      [key, display, model] = fallbackGroup(raw, lookup);
+      dispMid = id;
     }
+  } else if (lookup(rawModel, true, true)[0] !== undefined) {
+    keyMid = rawModel;
+    dispMid = rawModel;
   } else {
-    [key, display, model] = fallbackGroup(raw, lookup);
+    keyMid = norm(rawModel);
+    dispMid = rawModel.includes("/") || rawModel.includes(":") ? rawModel : norm(rawModel);
   }
+  return [`${norm(provider)}:${keyMid}@${effort}`, `${provider}:${dispMid}@${effort}`, keyMid];
+}
+
+function groupOf(groups: Map<string, Group>, raw: string, lookup: Resolve): Group {
+  const [key, display, model] = canonPme(raw, lookup) ?? fallbackGroup(raw, lookup);
   let group = groups.get(key);
   if (group === undefined) {
     group = {
@@ -136,20 +189,25 @@ function findingsAverage(group: Group): string {
   return (mean < 0 ? "-" : "") + fixed;
 }
 
-function render(group: Group, lookup: Resolve): string {
-  const rawCost = lookup(group.model, true, true)[0]?.get("cost");
-  const cost =
+function pyCost(rawCost: unknown): string {
+  if (
     rawCost === undefined ||
     rawCost === null ||
     rawCost === "" ||
     rawCost === false ||
     rawCost === 0
-      ? "?"
-      : rawCost === true
-        ? "True"
-        : typeof rawCost === "string" || typeof rawCost === "number"
-          ? String(rawCost)
-          : "?";
+  )
+    return "?";
+  if (rawCost === true) return "True";
+  if (typeof rawCost === "string") return rawCost;
+  if (Array.isArray(rawCost))
+    return rawCost.length === 0 ? "?" : `[${rawCost.map(pyRepr).join(", ")}]`;
+  if (typeof rawCost === "number" && !Number.isInteger(rawCost)) return String(rawCost);
+  deferNow("grouping needs Python");
+}
+
+function render(group: Group, lookup: Resolve): string {
+  const cost = pyCost(lookup(group.model, true, true)[0]?.get("cost"));
   const rework = group.done === 0 ? "n/a" : `${roundHalfEven((100 * group.rework) / group.done)}%`;
   return (
     `${group.display}: ${group.refs.size} item(s); rework ${rework}; ` +
@@ -192,18 +250,28 @@ function needsTierActionCheck(row: Row): boolean {
   return hasProvider || row.source === "codex" || row.source === "claude";
 }
 
-function grouping(ledger: string, lookup: Resolve): Group[] {
+function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Group[] {
   const retain = retention();
   const groups = new Map<string, Group>();
   const open = new Map<string, Attempt>();
   const attempts: Attempt[] = [];
+  let checkedTiers = false;
   for (const { text: line } of ledgerLines(ledger, { stable: true })) {
     const row = parseEntryLine(line, "skipMalformed", (event) =>
       EVENTS.some((kind) => kind === event),
     );
     if (row === undefined) continue;
-    if (row.event === "usage" && row.role === "implementer" && needsTierActionCheck(row))
-      deferNow("grouping needs Python");
+    if (
+      row.event === "usage" &&
+      entryRole(row) === "implementer" &&
+      Object.hasOwn(row, "service_tier")
+    ) {
+      if (!checkedTiers) {
+        checkTiers();
+        checkedTiers = true;
+      }
+      if (needsTierActionCheck(row)) deferNow("grouping needs Python");
+    }
     if (entryRole(row) !== "implementer") continue;
     const ref = ledgerRefKey(row.ref);
     if (ref === null) continue;
@@ -232,9 +300,9 @@ function grouping(ledger: string, lookup: Resolve): Group[] {
 export function historyBy(input: LedgerEnv, full: boolean): LedgerCommandResult {
   const { cwd, assetsPath } = input;
   const env = input.env ?? {};
-  const { folder } = historyAssets(cwd, assetsPath, env, undefined, true, true);
+  const source = historyAssets(cwd, assetsPath, env, undefined, true, true);
   const lookup = resolver(openCatalog({ cwd, assetsPath, env }));
-  const groups = grouping(join(folder, "ledger.jsonl"), lookup);
+  const groups = grouping(join(source.folder, "ledger.jsonl"), lookup, () => source.checkTiers());
   const lines = groups.map((group) => render(group, lookup));
   if (!full && lines.length > CAP) {
     lines.length = CAP;

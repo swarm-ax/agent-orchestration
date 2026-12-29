@@ -165,14 +165,21 @@ function needsTierActionCheck(row: Row): boolean {
   return hasProvider || row.source === "codex" || row.source === "claude";
 }
 
-export function usageView(flags: Flags, folder: string): LedgerCommandResult {
+export function usageView(
+  flags: Flags,
+  folder: string,
+  checkTiers: () => void = () => {},
+): LedgerCommandResult {
   const by = text(flags, "--by");
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if ((by !== "" && by !== "model") || last === 0)
     refuse("use a positive --last and use --by model only with history --usage");
   const rows = usageRows(folder, text(flags, "--role"), text(flags, "--ref"), last);
   if (rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  if (rows.some(needsTierActionCheck)) deferNow("service tier needs Python");
+  if (rows.some((row) => Object.hasOwn(row, "service_tier"))) {
+    checkTiers();
+    if (rows.some(needsTierActionCheck)) deferNow("service tier needs Python");
+  }
   const hide = flags.has("--hide-amounts");
   const lines =
     by === "model"

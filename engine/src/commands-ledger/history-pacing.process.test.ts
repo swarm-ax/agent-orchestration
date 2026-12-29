@@ -102,6 +102,50 @@ providers:
       },
     },
   ],
+  [
+    "pacing rounds near-tie binary floats at 1 and 2 decimal places like Python",
+    ["--pacing", "--now", "2026-03-11T00:00:00Z"],
+    {
+      home: {
+        "assets.yaml": `providers:
+  - id: pct-near-tie
+    used_percent: 78.25
+    window: monthly
+    observed_at: 2026-03-11T00:00:00Z
+    resets_at: 2026-04-01T00:00:00Z
+  - id: usd-near-tie
+    pay_per_use: true
+    budget_usd: 40
+    budget_window: monthly
+    spent_usd: 22.265
+    observed_at: 2026-03-11T00:00:00Z
+    resets_at: 2026-04-01T00:00:00Z
+`,
+      },
+    },
+  ],
+  [
+    "pacing preserves negative zero sign for used_percent and spent_usd",
+    ["--pacing", "--now", "2026-03-11T00:00:00Z"],
+    {
+      home: {
+        "assets.yaml": `providers:
+  - id: pct-neg-zero
+    used_percent: -0.0
+    window: monthly
+    observed_at: 2026-03-11T00:00:00Z
+    resets_at: 2026-04-01T00:00:00Z
+  - id: usd-neg-zero
+    pay_per_use: true
+    budget_usd: 40
+    budget_window: monthly
+    spent_usd: -0.0
+    observed_at: 2026-03-11T00:00:00Z
+    resets_at: 2026-04-01T00:00:00Z
+`,
+      },
+    },
+  ],
 ];
 
 for (const [name, args, setup] of cases) {

@@ -46,17 +46,41 @@ function pyGroupLabel(value: unknown): string {
   return typeof value === "string" || typeof value === "number" ? String(value) : "group";
 }
 
-/** Format a non-negative finite number with Python's ties-to-even fixed decimal rounding. */
+const FLOAT_BUF = new ArrayBuffer(8);
+const FLOAT_VIEW = new DataView(FLOAT_BUF);
+
+/** Format a finite binary64 value with Python's ties-to-even fixed decimal rounding and sign bit. */
 function tiesToEvenFixed(value: number, digits: number): string {
-  const clean = value === 0 ? 0 : value;
-  const scale = 10 ** digits;
-  const size = Math.abs(clean);
-  if (size >= 1e21) return clean.toFixed(digits);
-  const nearest = size.toFixed(digits);
-  const last = Number(nearest.at(-1));
-  const half = (size * scale) % 1 === 0.5;
-  const fixed = half && last % 2 === 1 ? nearest.slice(0, -1) + String(last - 1) : nearest;
-  return (clean < 0 ? "-" : "") + fixed;
+  const neg = value < 0 || Object.is(value, -0);
+  if (value === 0) return (neg ? "-" : "") + (digits > 0 ? `0.${"0".repeat(digits)}` : "0");
+  const size = Math.abs(value);
+  if (!Number.isFinite(size)) return (neg ? "-" : "") + String(size);
+  FLOAT_VIEW.setFloat64(0, size, false);
+  const bits = FLOAT_VIEW.getBigUint64(0, false);
+  const rawExp = Number((bits >> 52n) & 0x7ffn);
+  const frac = bits & ((1n << 52n) - 1n);
+  const mantissa = rawExp === 0 ? frac : (1n << 52n) | frac;
+  const exp = rawExp === 0 ? -1074 : rawExp - 1023 - 52;
+  const scale = 10n ** BigInt(digits);
+  let q: bigint;
+  if (exp >= 0) {
+    q = mantissa * scale * (1n << BigInt(exp));
+  } else {
+    const num = mantissa * scale;
+    const den = 1n << BigInt(-exp);
+    q = num / den;
+    const r = num % den;
+    const twiceR = r << 1n;
+    if (twiceR > den || (twiceR === den && (q & 1n) === 1n)) q += 1n;
+  }
+  const digitsText = q.toString();
+  const body =
+    digits === 0
+      ? digitsText
+      : digitsText.length <= digits
+        ? `0.${"0".repeat(digits - digitsText.length)}${digitsText}`
+        : `${digitsText.slice(0, -digits)}.${digitsText.slice(-digits)}`;
+  return (neg ? "-" : "") + body;
 }
 
 /** Python's `:g` formatting for positive budget amounts. */

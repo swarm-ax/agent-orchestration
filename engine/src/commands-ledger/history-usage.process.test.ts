@@ -90,6 +90,32 @@ const deferred: [string, Record<string, string>][] = [
   ["strict malformed archive", { ...files, [archive]: "[]\n" }],
   ["runtime evidence", { [active]: '{"event":"runtime-evidence"}\n' }],
   ["integers outside the safe range", { [active]: usage({ usage: { usd: { value: 2 ** 53 } } }) }],
+  [
+    "local quirks that change the standard tiers",
+    {
+      "assets.yaml": "providers: []\n",
+      "catalog.local.yaml": "quirks:\n  codex: {standard_service_tiers: [flex]}\n",
+      [active]: usage({
+        role: "implementer",
+        provider: "codex",
+        service_tier: "default",
+        tier_thread: "thread-1",
+      }),
+    },
+  ],
+  [
+    "broken local catalog beside a service_tier row",
+    {
+      "assets.yaml": "providers: []\n",
+      "catalog.local.yaml": "index_versions: 1\n",
+      [active]: usage({
+        role: "implementer",
+        provider: "codex",
+        service_tier: "default",
+        tier_thread: "thread-1",
+      }),
+    },
+  ],
 ];
 
 function withLedger(
