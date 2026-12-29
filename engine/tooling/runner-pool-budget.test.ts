@@ -211,6 +211,33 @@ void test("an unreadable pool gives the static budget and a notice", async (t) =
   }
 });
 
+void test("more than fifteen active runs read cleanly without runs-truncated", async (t) => {
+  const activeRuns = Array.from({ length: 20 }, (_, i) => ({ id: 100 + i }));
+  const { shards, stderr } = await captured(t, () =>
+    readQueueShardBudget(CONFIG_PATH, env, (url) => {
+      if (url.includes(`/repos/${peer}/`)) {
+        return Promise.resolve(
+          Response.json(
+            url.includes("/jobs?")
+              ? { total_count: 0, jobs: [] }
+              : { total_count: 0, workflow_runs: [] },
+          ),
+        );
+      }
+      if (url.includes("/jobs?")) {
+        return Promise.resolve(
+          Response.json({ total_count: 1, jobs: [{ id: 1, status: "in_progress" }] }),
+        );
+      }
+      const rows = url.includes("status=in_progress") ? activeRuns : [];
+      return Promise.resolve(Response.json({ total_count: rows.length, workflow_runs: rows }));
+    }),
+  );
+  assert.doesNotMatch(stderr, /runs-truncated/u);
+  assert.equal(stderr, `runner-pool: own=20 peer=0 max-shards=${MAX_QUEUE_SHARDS}`);
+  assert.equal(shards, MAX_QUEUE_SHARDS);
+});
+
 void test("a stalled API stops at the request timeout", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const stalled = (_url: string, init: RequestInit) =>
