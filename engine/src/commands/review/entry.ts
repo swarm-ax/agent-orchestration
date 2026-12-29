@@ -15,6 +15,7 @@ export * from "./coverage.ts";
 export * from "./evidence-store.ts";
 export * from "./final-review.ts";
 export * from "./glob.ts";
+export * from "./hygiene-delta.ts";
 export * from "./independence.ts";
 export * from "./ledger-read.ts";
 export * from "./lineage-round.ts";

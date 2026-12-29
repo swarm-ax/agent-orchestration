@@ -140,7 +140,13 @@ export const nodeCapHooks = (
     selectedReview: p5,
     updatedRangeAction: p5,
     capRuns: p5,
-    hygieneDelta: () => h.defer("hygiene_paths is not ported"),
+    hygieneDelta: (base, head) =>
+      ad.isHygieneDelta(
+        ad.reviewGit(spawnUtf8Exec, { cwd: dir, env, keepEnv: Object.keys(env), timeoutMs: 5_000 }),
+        base,
+        head,
+        roundPolicy(),
+      ),
     history: () => capHistory(inp.path, repo, inp.record.ref, inp.aliases),
     correctionPolicy: (o) => o,
     unresolvedSlot: () => false,
