@@ -7,7 +7,6 @@ import { test } from "node:test";
 import {
   agyScript,
   assertCleanBaseDefer,
-  assertHandlerFailedDivergence,
   CLAUDE,
   cli,
   CODEX,
@@ -124,7 +123,7 @@ void test("row 1 equivalence and clean base defers (capabilities, l.jsonl/., ini
   });
 });
 
-void test("row 1 known divergences pinned against Python oracle (a.yaml/., ENOTDIR, trailing /)", (t) => {
+void test("row 1 known dot divergence and clean defers for ENOTDIR and trailing /", (t) => {
   // Known divergence 1a: non-capabilities callerPath strips `/.`, editing existing a.yaml instead of treating as absent.
   const dotArgs = ["--assets", "a.yaml/.", "--provider", "codex"];
   const dotPy = fixture(t, { "work/a.yaml": EXPIRED_CODEX });
@@ -144,18 +143,10 @@ void test("row 1 known divergences pinned against Python oracle (a.yaml/., ENOTD
     }
     assert.notEqual(fs.readFileSync(join(box.cwd, "a.yaml"), "utf8"), EXPIRED_CODEX);
   }
-  // Known divergence 1b: resolveAssetsTarget throws AssetsTargetError (handler failed:) -> writes engine-failed marker.
   const manual = () => fixture(t, { "work/a.yaml": MANUAL });
-  const check = (f: Fixture) =>
-    assert.equal(fs.readFileSync(join(f.cwd, "a.yaml"), "utf8"), MANUAL);
-  assertHandlerFailedDivergence(
-    manual,
-    ["--assets", "a.yaml/x.yaml", "--provider", "manual"],
-    0,
-    check,
-  );
-  assertHandlerFailedDivergence(manual, ["--init", "--assets", "a.yaml/n.yaml"], 1, check);
-  assertHandlerFailedDivergence(manual, ["--assets", "a.yaml/", "--provider", "manual"], 0, check);
+  assertCleanBaseDefer(manual, ["--assets", "a.yaml/x.yaml", "--provider", "manual"], "assets", 0);
+  assertCleanBaseDefer(manual, ["--init", "--assets", "a.yaml/n.yaml"], "assets", 1);
+  assertCleanBaseDefer(manual, ["--assets", "a.yaml/", "--provider", "manual"], "assets", 0);
 });
 
 void test("row 2 pin precedence (with Python oracle) and separate absent-HOME check", (t) => {
@@ -224,7 +215,7 @@ void test("row 2 pin precedence (with Python oracle) and separate absent-HOME ch
   assert.deepEqual(tree(f), before);
 });
 
-void test("rows 3 and 8 equivalence, base defers, and known divergence 2 for agy homes", (t) => {
+void test("rows 3 and 8 equivalence and clean defers for agy homes", (t) => {
   const mkAgy = (home: string | undefined) => {
     const setting = home === undefined ? "" : `, home: ${JSON.stringify(home)}`;
     const f = fixture(t, {
@@ -275,24 +266,16 @@ void test("rows 3 and 8 equivalence, base defers, and known divergence 2 for agy
       0,
       idx === 0 ? "agy" : "sliceOnly",
     );
-  // Known divergence 2: probe-targets passes directory/ENOTDIR home paths to resolveAssetsTarget -> handler failed:.
   for (const [home, expectedHome] of [
     ["a.yaml/h", () => "a.yaml/h"],
     ["sub/", () => "sub/"],
     ["~/", (f: Fixture) => `${f.env.HOME}/`],
   ] as const) {
-    assertHandlerFailedDivergence(
-      () => mkAgy(home),
-      P_AGY,
-      0,
-      (f, ran) => {
-        if (ran)
-          assert.equal(
-            fs.readFileSync(join(f.cwd, "agy-calls"), "utf8"),
-            `${f.cwd}|${expectedHome(f)}\n`,
-          );
-        else assert.equal(fs.existsSync(join(f.cwd, "agy-calls")), false);
-      },
+    const f = assertCleanBaseDefer(() => mkAgy(home), P_AGY, "unknown probe identity", 0, "agy");
+    assert.ok(f);
+    assert.equal(
+      fs.readFileSync(join(f.cwd, "agy-calls"), "utf8"),
+      `${f.cwd}|${expectedHome(f)}\n`,
     );
   }
 });

@@ -10,6 +10,7 @@ import { dispatchSliceC } from "../../src/slice-router/entry.ts";
 
 const ORCH = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 const CLI = join(import.meta.dirname, "../../src/cli.ts");
+const BRIDGE = join(import.meta.dirname, "../../bridge.py");
 const SAFE_BIN_DIRS = ["/usr/bin", "/bin"] as const;
 export function systemBin(name: string): string {
   for (const dir of SAFE_BIN_DIRS) {
@@ -194,6 +195,14 @@ export function cli(
   return { exitCode: r.status, stdout: r.stdout, stderr: r.stderr };
 }
 
+function stripBridgeFrames(stderr: string): string {
+  const header = "Traceback (most recent call last):\n";
+  const orch = stderr.indexOf(`  File "${ORCH}",`);
+  return orch >= 0 && stderr.startsWith(`${header}  File "${BRIDGE}",`)
+    ? header + stderr.slice(orch)
+    : stderr;
+}
+
 function sameRun(
   got: { exitCode: number | null; stdout: string; stderr: string },
   expected: { status: number | null; stdout: string; stderr: string },
@@ -202,7 +211,7 @@ function sameRun(
   ignoreCapLock = false,
 ) {
   assert.deepEqual(
-    [got.exitCode, clean(got.stdout, f), clean(got.stderr, f)],
+    [got.exitCode, clean(got.stdout, f), clean(stripBridgeFrames(got.stderr), f)],
     [expected.status, clean(expected.stdout, py), clean(expected.stderr, py)],
   );
   assert.deepEqual(tree(f, ignoreCapLock), tree(py, ignoreCapLock));
@@ -260,7 +269,7 @@ export function assertCleanBaseDefer(
   expectedReason: string,
   expectedPyRc: number,
   mode: "full" | "sliceOnly" | "agy" = "full",
-): void {
+): Fixture | undefined {
   const ts = setup();
   const before = tree(ts);
   assert.deepEqual(native(ts, argv), { status: "defer", reason: expectedReason });
@@ -279,32 +288,5 @@ export function assertCleanBaseDefer(
   const fb = setup();
   sameRun(cli(fb, argv, true), pyOut, fb, py);
   assert.deepEqual(markers(fb), []);
-}
-
-export function assertHandlerFailedDivergence(
-  setup: () => Fixture,
-  argv: string[],
-  pyRc: number,
-  checkFiles?: (f: Fixture, isPyOrFb: boolean) => void,
-): void {
-  const py = setup();
-  const pyOut = oracle(py, argv, pyRc);
-  checkFiles?.(py, true);
-  const ts = setup();
-  const res = native(ts, argv);
-  assert.equal(res.status, "defer");
-  assert.ok(res.reason.startsWith("handler failed:"), res.reason);
-  checkFiles?.(ts, false);
-  const veto = setup();
-  const c0 = cli(veto, argv, false);
-  assert.equal(c0.exitCode, 1);
-  assert.ok(c0.stderr.includes("handler failed:"));
-  assert.deepEqual(markers(veto), []);
-  checkFiles?.(veto, false);
-  const fb = setup();
-  const c1 = cli(fb, argv, true);
-  assert.deepEqual([c1.exitCode, clean(c1.stdout, fb)], [pyOut.status, clean(pyOut.stdout, py)]);
-  assert.ok(c1.stderr.includes("TypeScript engine failed on probe"));
-  assert.equal(markers(fb).length, 1);
-  checkFiles?.(fb, true);
+  return fb;
 }

@@ -301,7 +301,7 @@ function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
   const ledger = p.ledger === undefined ? undefined : readPath(cwd, p.ledger);
   const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
   const kind = p.capabilities ? p.discovery.kind : undefined;
-  const real = tx.resolveAssetsTarget(raw, ops);
+  const real = h.resolveProbeTarget(raw, ops, "assets");
   const snapshot = readProbeAssets(raw, real, ops, p.init, kind === "omitted");
   const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, snapshot !== undefined || p.init);
   if (loadedCatalog === undefined) res.deferNow("catalog");
