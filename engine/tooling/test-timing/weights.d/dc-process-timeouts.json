@@ -1,0 +1,7 @@
+{
+  "src/commands-dispatch/dispatch-trim-matrix.process.test.ts": 200,
+  "src/commands-dispatch/parity.process.test.ts": 200,
+  "src/commands-dispatch/receipt.process.test.ts": 130,
+  "src/commands-dispatch/verdict-common-forms.process.test.ts": 130,
+  "src/commands-dispatch/verdict-local-plan.process.test.ts": 130
+}
