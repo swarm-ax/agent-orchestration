@@ -99,6 +99,11 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(condition(self.jobs["certify-and-land"]), planned + "needs.plan.outputs.mode == 'live' && "
                          "vars.LAND_QUEUE_LIVE == 'true'" + unpaused)
 
+    def test_plan_a_batch_exports_the_engine_seal_flag(self):
+        step = self.jobs["plan"].split("      - name: Plan a batch\n", 1)[1].split("\n      - ", 1)[0]
+        env = step.split("        env:\n", 1)[1].split("        run:", 1)[0]
+        self.assertIn("          LAND_QUEUE_SEAL: ${{ vars.LAND_QUEUE_SEAL }}\n", env)
+
     def test_a_bisection_probe_is_pinned_to_its_base_and_tree(self):
         self.assertIn("          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}\n", self.jobs["plan"])
         self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', coordinator(self.jobs["plan"]))
@@ -188,7 +193,10 @@ class LandQueueWorkflow(unittest.TestCase):
 
     def test_app_token_writes_to_pull_requests_and_statuses_only_in_live_mode(self):
         granted = {name: dict(re.findall(r"permission-([\w-]+): (.+)", self.jobs[name])) for name in CONTROL}
+        self.assertIn("          LAND_QUEUE_REQUIRE_REVIEW_GATE: "
+                      "${{ vars.LAND_QUEUE_REQUIRE_REVIEW_GATE || 'false' }}\n", self.jobs["plan"])
         self.assertEqual(granted["plan"], {
+            "statuses": "read",
             "actions": "write", "contents": "write", "workflows": "write",
             "pull-requests": "${{ vars.LAND_QUEUE_LIVE == 'true' && 'write' || 'read' }}"})
         self.assertEqual(granted["finalize"], {"contents": "write", "pull-requests": "read"})

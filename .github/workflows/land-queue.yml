@@ -61,10 +61,13 @@ jobs:
           permission-actions: write
           permission-contents: write
           permission-pull-requests: ${{ vars.LAND_QUEUE_LIVE == 'true' && 'write' || 'read' }}
+          permission-statuses: read
           permission-workflows: write
       - name: Plan a batch
         id: plan
         env:
+          LAND_QUEUE_SEAL: ${{ vars.LAND_QUEUE_SEAL }}
+          LAND_QUEUE_REQUIRE_REVIEW_GATE: ${{ vars.LAND_QUEUE_REQUIRE_REVIEW_GATE || 'false' }}
           MODE: ${{ vars.LAND_QUEUE_LIVE == 'true' && 'live' || 'shadow' }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}

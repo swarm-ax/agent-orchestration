@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { git } from "./git-ops.ts";
-import { reviewGate } from "./review-gate.ts";
+import { reviewGate, reviewGateProblem } from "./review-gate.ts";
 
 const pull = { number: 5, baseRef: "main", baseSha: "b".repeat(40), headSha: "a".repeat(40) };
 function temp(t: TestContext) {
@@ -145,6 +145,11 @@ void test("release checks the exact detached head and rejects ordinary PRs, fail
   assert.equal(
     status.description,
     `v1 pr=#5 mode=release risk=l rounds=0 xfam=0 base=${baseSha.slice(0, 12)}`,
+  );
+  assert.equal(reviewGateProblem(dir, pr, [status]), undefined);
+  assert.match(
+    reviewGateProblem(dir, { ...pr, headSha: code }, [status]) ?? "",
+    /release files only/u,
   );
   assert.throws(() => reviewGate("o/r", pr, options, () => "ok: ordinary PR"), /regenerate/u);
   assert.throws(
