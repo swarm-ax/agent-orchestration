@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 
@@ -36,7 +36,10 @@ for (const [cwd, note] of [
     );
     const reply = executeRpc(Buffer.from(req), JSON.parse(JSON.stringify({ cwd, env, umask: 63 })));
     if (cwd === "/dev") {
-      assert.equal(reply, undefined);
+      const oracleDir = join(fx.dir, "oracle");
+      const assets = join(oracleDir, "assets.yaml");
+      mkdirSync(oracleDir);
+      writeFileSync(assets, readFileSync(fx.assets));
       const python = spawnSync(
         "python3",
         ["-IB", join(import.meta.dirname, "../../bridge.py"), "--serve"],
@@ -44,16 +47,32 @@ for (const [cwd, note] of [
           encoding: "utf8",
           timeout: 20000,
           input:
-            JSON.stringify({ cwd, env: { ...env, AO_ENGINE: "python" }, umask: 63 }) +
+            JSON.stringify({
+              cwd,
+              env: {
+                ...env,
+                AO_ENGINE: "python",
+                AGENT_ORCHESTRATION_ASSETS: assets,
+                XDG_STATE_HOME: oracleDir,
+              },
+              umask: 63,
+            }) +
             "\t" +
             req +
             "\n",
         },
       );
       assert.equal(python.status, 0, python.stderr);
-      assert.partialDeepStrictEqual(JSON.parse(python.stdout) as unknown, {
-        result: { status: 0 },
-      });
+      assert.deepEqual(JSON.parse(reply ?? "null"), JSON.parse(python.stdout));
+      const row = (dir: string) => {
+        const {
+          idempotency_key: _key,
+          ts: _timestamp,
+          ...entry
+        } = JSON.parse(readFileSync(join(dir, "ledger.jsonl"), "utf8")) as Record<string, unknown>;
+        return entry;
+      };
+      assert.deepEqual(row(join(fx.dir, "state")), row(oracleDir));
       return;
     }
     assert.partialDeepStrictEqual(JSON.parse(reply ?? "null") as unknown, {

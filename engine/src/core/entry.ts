@@ -13,7 +13,7 @@ export {
   preferenceStrings,
 } from "./assets.ts";
 export type { AssetsLoad, ReadBytes } from "./assets.ts";
-export { parseYaml } from "./yaml.ts";
+export { parseYaml, strip } from "./yaml.ts";
 export type { YamlMap, YamlValue } from "./yaml.ts";
 export { POLICY_KEYS, loadPolicy, parsePolicyLines, policyDecision } from "./policy.ts";
 export { pyRepr } from "./policy-text.ts";

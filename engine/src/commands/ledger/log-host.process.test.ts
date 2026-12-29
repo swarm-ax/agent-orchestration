@@ -59,8 +59,6 @@ const revert = (...extra: string[]): string[] => [
 ];
 const derived = (name: string, url: string, has = rx`"repo":"widget"`): Case =>
   c(name, [sel({ repo: null })], { setup: origin(url), has });
-const underivable = (name: string, url: string): Case =>
-  d(name, [sel({ repo: null })], { setup: origin(url) });
 
 const UNICODE_CAP = "providers:\n  - id: openai\n    max_concurrent: \u0662\n";
 
@@ -213,11 +211,15 @@ const cases: Case[] = [
     setup: origin("https://github.com/team/widget.git"),
     has: rx`"repo":"widget"`,
   }),
-  underivable("an origin with a password", "https://u:p@github.com/team/widget.git"),
-  underivable("a worktree-like origin name", "https://github.com/team/t3-0123abcd.git"),
-  underivable("a local origin path", "/srv/git/widget.git"),
-  d("no origin", [sel({ repo: null })], { setup: checkout }),
-  d("no checkout", [sel({ repo: null })]),
+  derived("an origin with userinfo", "https://u:p@example.test/team/widget.git"),
+  derived(
+    "a worktree-like origin name",
+    "https://example.test/team/t3-0123abcd.git",
+    rx`"repo":"work"`,
+  ),
+  derived("a local origin path", "/srv/git/widget.git"),
+  c("no origin", [sel({ repo: null })], { setup: checkout, has: rx`"repo":"work"` }),
+  c("no checkout", [sel({ repo: null })], { has: rx`"repo":"work"` }),
   c("friction with a Ledger policy", [note("--repo", "r")], {
     work: { "AGENTS.md": '## Orchestration\n\n- Ledger: {"friction_default_severity":"P1"}\n' },
     setup: checkout,

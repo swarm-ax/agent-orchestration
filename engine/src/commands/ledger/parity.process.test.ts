@@ -170,6 +170,119 @@ const cases: Case[] = [
   c("a missing checkout", [["log", "--repo-dir", "no/such"]]),
   c("select with an explicit checkout directory", [sel({}, "--repo-dir", ".")]),
   c("select into an alternate ledger", [sel({}, "--ledger", "l.jsonl")]),
+  c("select derives the repository from a plain working directory", [sel({ repo: null })], {
+    has: rx`"repo":"work"`,
+  }),
+  c(
+    "select derives the repository from the Git directory without an origin",
+    [sel({ repo: null })],
+    {
+      setup: checkout,
+      has: rx`"repo":"work"`,
+    },
+  ),
+  c(
+    "select derives the name of the main checkout from a linked worktree",
+    [sel({ repo: null }, "--repo-dir", "../wt-linked")],
+    {
+      setup: (box) => {
+        checkout(box);
+        git(box, "worktree", "add", "-q", "-b", "linked", "../wt-linked");
+      },
+      has: rx`"repo":"work"`,
+    },
+  ),
+  c("select accepts an explicit repository key outside the plain-name grammar", [
+    sel({ repo: "owner/project with spaces" }),
+    sel({ repo: "." }),
+  ]),
+  c(
+    "select falls back to the Git directory for a worktree-like origin name",
+    [sel({ repo: null })],
+    {
+      setup: (box) => {
+        checkout(box);
+        git(box, "remote", "add", "origin", "https://example.test/owner/wt-branch.git");
+      },
+      has: rx`"repo":"work"`,
+    },
+  ),
+  c(
+    "select decodes a URL path without interpreting its query and fragment",
+    [sel({ repo: null })],
+    {
+      setup: (box) => {
+        checkout(box);
+        git(box, "remote", "add", "origin", "ssh://git@host.test:2222/owner/real%2Drepo.git/?x#y");
+      },
+      has: rx`"repo":"real-repo"`,
+    },
+  ),
+  c("select decodes mixed valid, invalid and literal percent escapes", [sel({ repo: null })], {
+    setup: (box) => {
+      checkout(box);
+      git(box, "remote", "add", "origin", "https://host.test/owner/r%2D%FF%ZZ.git");
+    },
+  }),
+  c("select falls back from a remote with a Unicode authority delimiter", [sel({ repo: null })], {
+    setup: (box) => {
+      checkout(box);
+      git(box, "remote", "add", "origin", "https://host：123/owner/remote.git");
+    },
+    has: rx`"repo":"work"`,
+  }),
+  c("select reads the path of a scheme-relative origin", [sel({ repo: null })], {
+    setup: (box) => {
+      checkout(box);
+      git(box, "remote", "add", "origin", "//host://");
+    },
+    has: rx`"repo":"work"`,
+  }),
+  c("select reads a unicode name in the origin path", [sel({ repo: null })], {
+    setup: (box) => {
+      checkout(box);
+      git(box, "remote", "add", "origin", "https://hôtel.test/owner/café.git");
+    },
+  }),
+  c(
+    "select normalizes the explicit repo path before matching aliases",
+    [
+      sel({ repo: "owner//one/../two" }),
+      sel({ repo: "owner\\one" }),
+      sel({ repo: " owner/two/ " }),
+    ],
+    {
+      home: { "assets.yaml": "preferences: {ledger: {repo_aliases: {one: r, two: r}}}\n" },
+      has: rx`"repo":"r"`,
+    },
+  ),
+  c("select recognizes a long typed repo name from policy", [sel({ repo: null })], {
+    work: { ".agents/orchestration.md": `- Repo-name: ${"r".repeat(81)}\n` },
+    setup: checkout,
+  }),
+  c(
+    "select uses Python's spelling for a checkout path starting with two slashes",
+    [(box) => sel({ repo: null }, "--repo-dir", "/" + box.work)],
+    { setup: checkout },
+  ),
+  c(
+    "select expands a checkout path from a relative HOME",
+    [sel({ repo: null }, "--repo-dir", "~/../work")],
+    {
+      env: () => ({ HOME: "../home", AO_HOST_ID: "fixture" }),
+      setup: checkout,
+    },
+  ),
+  c(
+    "select strips the Git root output before testing for a directory",
+    [sel({ repo: null }, "--repo-dir", "space ")],
+    {
+      setup: (box) => {
+        mkdirSync(join(box.work, "space "));
+        git({ ...box, work: join(box.work, "space ") }, "init", "-q", "-b", "main");
+      },
+    },
+  ),
   // fail closed: host identity
   d("a host identity with a space", [sel()], { state: "two words\n" }),
   d("an empty host identity", [sel()], { state: "" }),
@@ -277,17 +390,19 @@ const cases: Case[] = [
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
   c("full on an unreferenced select", [sel({}, "--full")]),
   c("catalog unused by an unreferenced select", [sel({}, "--catalog", "c.yaml")]),
-  d("an event that is not an attempt", [["log", "--event", "revert", "--ref", "x"]]),
+  c("revert derives the repo outside a checkout", [
+    ["log", "--event", "revert", "--ref", "x", "--now", "2026-01-01T00:00:00+00:00"],
+  ]),
   c("a bad choice for --risk", [sel({ risk: "extreme" })]),
   c("a bad choice for --role", [sel({ role: "boss" })]),
   d("a handback outcome", [fin({ outcome: "incomplete" })]),
   c("a failed outcome without a class", [fin({ outcome: "failed" })]),
   c("a quota outcome without a class", [fin({ outcome: "quota" })]),
-  d("no repository", [sel({ repo: null })]),
   c('repository "a/b" names its last segment', [sel({ repo: "a/b" })]),
-  ...[".hidden", "a b", "a".repeat(81), "..", "-r", "r\n"].map((repo) =>
-    d(`repository ${JSON.stringify(repo)}`, [sel({ repo })]),
+  ...[".hidden", "a b", "a".repeat(81), ".."].map((repo) =>
+    c(`repository ${JSON.stringify(repo)}`, [sel({ repo })]),
   ),
+  ...["-r", "r\n"].map((repo) => d(`repository ${JSON.stringify(repo)}`, [sel({ repo })])),
   ...["-1", "+1", "01", "1234567890", " 1"].map((count) =>
     d(`findings ${JSON.stringify(count)}`, [sel({ findings: count })]),
   ),

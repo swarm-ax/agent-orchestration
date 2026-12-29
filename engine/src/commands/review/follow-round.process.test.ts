@@ -23,6 +23,7 @@ import {
   openStateStore,
 } from "../../state-store/entry.ts";
 import { gitEnv, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
+import { runPython } from "./cra5a-fixtures.process.test.ts";
 import type { Row } from "./entry.ts";
 import { followRound } from "./follow-round.ts";
 import { gitIn, pr, v4 } from "./round-e2e-harness.process.test.ts";
@@ -68,7 +69,7 @@ function fixture(name: string, assets = "") {
       store.close();
     }
   };
-  return { ...checkout, home, assetsFile, stateDb, log, ctx, python, closed };
+  return { ...checkout, home, assetsFile, stateDb, env, log, ctx, python, closed };
 }
 
 const round = (repo: string, base: string, head: string): Row => ({
@@ -133,8 +134,6 @@ void test("--repo-name, --ledger and --assets are read as Python reads them", as
 void test("anything Python could read otherwise leaves the round to Python alone", async () => {
   const f = fixture("l3-doubt");
   const aliased = fixture("l3-alias", "preferences:\n  ledger:\n    repo_aliases:\n      old: r\n");
-  const remote = fixture("l3-remote");
-  gitIn(remote.cwd, "remote", "set-url", "origin", "file:///srv/git/r.git");
   const ledger = join(f.home, "ledger.jsonl");
   const plain = ["--ref", "v1", "--run-id", "r1"];
   const argvs: readonly (readonly string[])[] = [
@@ -169,17 +168,33 @@ void test("anything Python could read otherwise leaves the round to Python alone
     { AO_DAEMON_STATE_STORE: "" },
   ])
     assert.equal(await followRound(plain, f.ctx(over), f.python(ledger, [])), undefined);
-  for (const other of [aliased, remote])
-    assert.equal(await followRound(plain, other.ctx(), other.python(ledger, [])), undefined);
+  assert.equal(await followRound(plain, aliased.ctx(), aliased.python(ledger, [])), undefined);
   assert.deepEqual(
-    [f.log, aliased.log, remote.log],
+    [f.log, aliased.log],
     [
-      { calls: [], stderr: "" },
       { calls: [], stderr: "" },
       { calls: [], stderr: "" },
     ],
   );
   assert.equal(existsSync(ledger), false);
+});
+
+void test("a file origin lets the bridge follow the same round as Python", async () => {
+  const f = fixture("l3-file-origin");
+  gitIn(f.cwd, "remote", "set-url", "origin", "file:///srv/git/r.git");
+  const argv = ["--self", "--ref", "v1", "--run-id", "r1", "--now", "2026-01-01T00:00:00+00:00"];
+  const oracle = join(f.home, "oracle.jsonl");
+  const expected = runPython(f.cwd, [...argv, "--ledger", oracle], f.env);
+  assert.equal(expected.rc, 0, expected.stdout + expected.stderr);
+  const seen: ReturnType<typeof runPython>[] = [];
+  const actual = await followRound(argv, f.ctx(), (args) => {
+    const result = runPython(f.cwd, args.slice(1), f.env);
+    seen.push(result);
+    return Promise.resolve(result.rc);
+  });
+  assert.equal(actual, expected.rc);
+  assert.deepEqual(seen, [expected]);
+  assert.equal(readFileSync(join(f.home, "ledger.jsonl"), "utf8"), readFileSync(oracle, "utf8"));
 });
 
 void test("a bridge that cannot record leaves Python's rc and says so on stderr", async () => {

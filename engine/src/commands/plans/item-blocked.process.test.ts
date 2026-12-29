@@ -195,12 +195,12 @@ const cases: Case[] = [
   outside("a worktree-like folder needs no Repo field when the plan has one", WT, {
     files: { "p.md": plan([PENDING], REPO) },
   }),
-  defers("a global origin outside a checkout", [], DERIVE, {
+  blocked("a global origin outside a checkout", [], {
     inside: WT,
     files: { "p.md": plan([PENDING]) },
     gitconfig: '[remote "origin"]\n\turl = https://github.com/o/g.git\n',
   }),
-  defers("a folder inside a git directory", [], DERIVE, {
+  blocked("a folder inside a git directory", [], {
     inside: ".git/hooks",
     files: { "p.md": plan([PENDING]) },
     git: "",
@@ -215,7 +215,7 @@ const cases: Case[] = [
     inside: "my repo",
     files: { "p.md": plan([PENDING]) },
   }),
-  defers("a folder name that is .git alone", [], DERIVE, {
+  blocked("a folder name that is .git alone", [], {
     inside: "x/.git",
     files: { "p.md": plan([PENDING]) },
   }),

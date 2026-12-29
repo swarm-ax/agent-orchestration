@@ -50,7 +50,7 @@ export type Box = { base: string; home: string; work: string; assets: string };
 export type Run = string[];
 export type Case = {
   name: string;
-  runs: Run[];
+  runs: (Run | ((box: Box) => Run))[];
   /** Files below the assets directory (`ledger.jsonl`, `ledger.jsonl.write.lock.sqlite`, ...). */
   home?: Record<string, string>;
   /** Files below the working directory. */
@@ -103,13 +103,20 @@ export const sel = (over: Over = {}, ...extra: string[]): Run =>
   args({ role: "reviewer", ...over }, ...extra);
 export const fin = (over: Over = {}, ...extra: string[]): Run =>
   args({ ...COMPLETE, role: "reviewer", ...over }, ...extra);
-export const c = (name: string, runs: Run[], extra: Partial<Case> = {}): Case => ({
+export const c = (
+  name: string,
+  runs: (Run | ((box: Box) => Run))[],
+  extra: Partial<Case> = {},
+): Case => ({
   name,
   runs,
   ...extra,
 });
-export const d = (name: string, runs: Run[], extra: Partial<Case> = {}): Case =>
-  c(name, runs, { ...extra, defers: true });
+export const d = (
+  name: string,
+  runs: (Run | ((box: Box) => Run))[],
+  extra: Partial<Case> = {},
+): Case => c(name, runs, { ...extra, defers: true });
 export const ledgerRow = JSON.stringify({
   ts: "2025-01-01T00:00:00+00:00",
   event: "select",
@@ -192,6 +199,9 @@ function environment(spec: Case, box: Box): Record<string, string> {
   return env;
 }
 
+const gitIndex = (name: string): boolean =>
+  name.endsWith(".git/index") || rx`\.git/worktrees/[^/]+/index\Z`.test(name);
+
 export function tree(dir: string, bodyOf = comparable): Record<string, string> {
   const found: Record<string, string> = {};
   const visit = (path: string, name: string): void => {
@@ -201,7 +211,7 @@ export function tree(dir: string, bodyOf = comparable): Record<string, string> {
       found[name] = `dir ${mode}`;
       for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
     } else if (info.isSymbolicLink()) found[name] = `link ${readlinkSync(path)}`;
-    else if (info.isFile() && name.endsWith(".git/index")) found[name] = `file ${mode} (stat data)`;
+    else if (info.isFile() && gitIndex(name)) found[name] = `file ${mode} (stat data)`;
     else if (info.isFile())
       found[name] =
         `file ${mode} ${info.mode & 0o444 ? bodyOf(path, readFileSync(path).toString("latin1")) : "(unreadable)"}`;
@@ -250,7 +260,8 @@ export function play(
   const box = build(spec, base);
   const env = environment(spec, box);
   const results: Outcome[] = [];
-  for (const run of spec.runs) {
+  for (const next of spec.runs) {
+    const run = typeof next === "function" ? next(box) : next;
     if (!port) {
       const { file, lead } = options.python?.() ?? orch;
       const done = spawnSync(file, [...lead, ...run], {
@@ -318,7 +329,7 @@ export async function checkCli(spec: Case, { mode, pythonExit }: CliCase = {}): 
   const binary = process.env.AO_TEST_NATIVE_BIN;
   await test(`native-safe: ${spec.name}`, { skip: mode !== undefined && root0 }, () => {
     const argv = spec.runs[0];
-    assert.ok(argv !== undefined);
+    assert.ok(Array.isArray(argv));
     const base = mkdtempSync(join(tmpdir(), "native-safe-"));
     const fixture = join(base, "box");
     const skill = join(base, "skill");

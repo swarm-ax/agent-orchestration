@@ -45,7 +45,7 @@ out, err = io.StringIO(), io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
     try: rc = orch.main(req["argv"])
     except SystemExit as e: rc = e.code if isinstance(e.code, int) else 1
-sys.stdout.write(json.dumps({"rc": rc, "stdout": out.getvalue()}))
+sys.stdout.write(json.dumps({"rc": rc, "stdout": out.getvalue(), "stderr": err.getvalue()}))
 `;
 
 export const TEMP = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-cra5a-red-")));
@@ -155,7 +155,7 @@ export function runPython(
   cwd: string,
   argv: readonly string[],
   env: Record<string, string>,
-): { rc: number; stdout: string } {
+): { rc: number; stdout: string; stderr: string } {
   const py = spawnSync("python3", ["-B", "-c", PY_ORACLE], {
     input: JSON.stringify({ cwd, argv: ["review-round", ...argv], env }),
     encoding: "utf8",
@@ -163,7 +163,7 @@ export function runPython(
     env: { ...env, PATH: BASE_PATH },
   });
   assert.equal(py.status, 0, py.stderr);
-  return JSON.parse(py.stdout) as { rc: number; stdout: string };
+  return JSON.parse(py.stdout) as { rc: number; stdout: string; stderr: string };
 }
 
 export const ALIAS_CANON = "preferences:\n  ledger:\n    repo_aliases:\n      widget: canon\n";

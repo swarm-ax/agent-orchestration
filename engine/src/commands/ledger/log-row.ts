@@ -8,6 +8,7 @@ import { git, type Where } from "./log-repo.ts";
 import type { Rungs } from "./log-rungs.ts";
 import { carried, CORE, rubricOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
+import { rowLine } from "./note.ts";
 
 const SURFACES = ["subagent", "conversation"];
 const COUNT = pythonRegex(String.raw`^(?:0|[1-9][0-9]{0,8})\Z`);
@@ -81,7 +82,7 @@ export function rowOf(
   if (event === "complete" && prior !== undefined)
     row.ref_identity = prior.has("ref_identity") ? item.own : item.inherited(item.ref);
   if (event === "complete" && prior === undefined) row.select_missing = true;
-  return JSON.stringify({ ...row, ...tail }) + "\n";
+  return rowLine({ ...row, ...tail });
 }
 
 /** The row's keys from `role` to the tier: inherited rubric, anchored head, pool and run id. */

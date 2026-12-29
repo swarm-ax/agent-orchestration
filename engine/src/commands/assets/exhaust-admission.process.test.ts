@@ -169,7 +169,7 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       argv: ["claude", "resets in 1h", "--idempotency-key", "abc", "--repo", "demo"],
     },
     {
-      name: "selection with unsupported repository state",
+      name: "selection with an explicit repo outside the plain-name grammar",
       yaml: BASIC,
       argv: [
         "claude",
@@ -179,6 +179,8 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
         "1",
         "--available",
         "codex:gpt-5",
+        "--repo",
+        ".hidden",
       ],
     },
     {
