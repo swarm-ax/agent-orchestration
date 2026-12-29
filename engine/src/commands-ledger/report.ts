@@ -12,7 +12,14 @@ import { parseFlags, text, type Spec } from "./argv.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
 import { recordReport, reportLedger } from "./report-lock.ts";
 import { climbs } from "./sandbox.ts";
-import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+import {
+  deferNow,
+  guarded,
+  handled,
+  refuse,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./types.ts";
 
 const REPORT: Spec = {
   command: "report",
@@ -42,8 +49,15 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");
     const kind = text(flags, "--kind");
-    const caller = env.env ?? deferNow("the caller's environment is unknown");
-    const ctx = isAbsent(assets) ? defaultReportContext(env) : configuredReportContext(env);
+    const caller =
+      env.env ??
+      refuse(
+        "rerun report from the reporting checkout",
+        "error: the caller environment is unavailable",
+      );
+    const ctx = isAbsent(assets)
+      ? defaultReportContext(env)
+      : configuredReportContext({ ...env, env: caller });
     if (ctx.repo === undefined)
       return handled(1, [
         "action: pass a valid --event ID and a checkout with a canonical repo name",
