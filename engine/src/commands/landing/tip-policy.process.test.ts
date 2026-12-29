@@ -131,9 +131,7 @@ void test("tip Surface matches Python for valid options, boundaries, and combine
     '- Surface: {"delegate_high_risk":true,"orchestrator_min_phases":2,"orchestrator_min_children":5,"orchestrator_min_hours":3,"orchestrator_on_stacked":false,"orchestrator_on_other_repo":true,"orchestrator_on_owner_steers":false}',
   );
   compare("- Surface: {}");
-  compare(
-    '- Surface: {"orchestrator_min_phases":1,"orchestrator_min_children":2147483647}',
-  );
+  compare('- Surface: {"orchestrator_min_phases":1,"orchestrator_min_children":2147483647}');
   compare('- Surface: {"delegate_high_risk":false,"delegate_high_risk":true}');
   compare(
     '- Surface: {"delegate_high_risk":true,"orchestrator_min_phases":4}\n- High risk: src/**\n- Land: squash merge\n- Models: interface → family:anthropic',
