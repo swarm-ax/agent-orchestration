@@ -71,7 +71,13 @@ function supportedCells(layout: Layout): boolean {
 }
 
 /** _selection_plan and _selection_owner_answer precede the cap and any receipt lock. */
-export function checkSelectionPlan(host: Host, env: RoutingEnv, name: string, ref: string): void {
+export function checkSelectionPlan(
+  host: Host,
+  env: RoutingEnv,
+  name: string,
+  ref: string,
+  single = false,
+): void {
   if (!ITEM_ID.test(ref)) deferNow("selection plan requires a plain item ID");
   const path = selectedPath(host, env, name);
   const snapshot = host.journal.readFile(path);
@@ -97,6 +103,7 @@ export function checkSelectionPlan(host: Host, env: RoutingEnv, name: string, re
     layout.rows.filter((row) => row.id === ref).length !== 1
   )
     deferNow("open plan and stable item ID required");
+  if (single && layout.rows.length !== 1) deferNow("plan may list independent items");
   if (!supportedCells(layout)) deferNow("selection plan cells need Python");
   for (const sidecar of [path + ".dispatch.json", path.slice(0, -3) + ".threads.json"]) {
     if (host.journal.readFile(sidecar).kind !== "absent")
@@ -104,3 +111,5 @@ export function checkSelectionPlan(host: Host, env: RoutingEnv, name: string, re
   }
   requireNoOwnerDecision(host, ref, file);
 }
+
+export { requireNoOwnerDecision };
