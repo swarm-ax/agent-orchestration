@@ -52,21 +52,22 @@ void test("a rotation after the snapshot reads the segments as they were", () =>
   assert.deepEqual(during("readSync"), ["1", "2"]);
 });
 
-function created(call: "readdirSync" | "lstatSync", stable: boolean): string[] {
+function created(at: "listing" | "end", stable: boolean): [string[], boolean] {
   const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
   const real = join(folder, "ledger.jsonl");
-  const original = fs[call] as (...args: unknown[]) => unknown;
-  let written = false;
-  mock.method(fs, call, (...args: unknown[]) => {
-    if (!written && (call !== "lstatSync" || args[0] === real)) {
-      written = true;
-      fs.writeFileSync(real, "1\n");
-    }
-    return original(...args);
-  });
-  syncBuiltinESMExports();
+  const write = (): void => fs.writeFileSync(real, "1\n");
+  const list = fs.readdirSync as (...args: unknown[]) => unknown;
+  if (at === "listing") {
+    mock.method(fs, "readdirSync", (...args: unknown[]) => {
+      if (!fs.existsSync(real)) write();
+      return list(...args);
+    });
+    syncBuiltinESMExports();
+  }
   try {
-    return [...ledgerLines(real, { stable })].map((line) => line.text);
+    const request = { stable, ...(at === "end" ? { afterRead: write } : {}) };
+    const lines = [...ledgerLines(real, request)].map((line) => line.text);
+    return [lines, fs.existsSync(real)];
   } finally {
     mock.restoreAll();
     syncBuiltinESMExports();
@@ -74,11 +75,15 @@ function created(call: "readdirSync" | "lstatSync", stable: boolean): string[] {
   }
 }
 
-for (const call of ["readdirSync", "lstatSync"] as const)
-  for (const stable of [false, true])
-    void test(`a first write before ${call} reads as empty (stable=${String(stable)})`, () => {
-      assert.deepEqual(created(call, stable), []);
-    });
+const firstWrites = [
+  ["listing", false],
+  ["listing", true],
+  ["end", true],
+] as const;
+for (const [at, stable] of firstWrites)
+  void test(`a first write at the ${at} reads as empty (stable=${String(stable)})`, () => {
+    assert.deepEqual(created(at, stable), [[], true]);
+  });
 
 /** Streams a ledger whose active file holds `content`. */
 function read(content: string | Buffer): string[] {
