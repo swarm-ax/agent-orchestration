@@ -1,7 +1,7 @@
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import type { RC } from "./node-reviews.ts";
-import { automatic, preserves } from "./replay-probe.ts";
+import { automatic, mergeUpdate, preserves } from "./replay-probe.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 export { automatic, preserves };
 type Git = rev.Git;
@@ -319,7 +319,8 @@ function sameBase(
     return [target, ...sources].some(
       (s) =>
         preserves(c.rc.git, old, s, probe) ||
-        (blocks && preserves(c.rc.git, s, old, probe)) ||
+        // Topology alone: a remerge diff would replay before the lock. Python reads it.
+        (blocks && (preserves(c.rc.git, s, old, probe) || mergeUpdate(c.rc.git, s, old))) ||
         automatic(c.rc.git, old, s, probe),
     );
   };

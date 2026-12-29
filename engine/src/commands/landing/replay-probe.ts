@@ -127,14 +127,17 @@ export function preserves(git: Git, old: Range, next: Range, probe = true): bool
     replay = git([...args, b, old.head]);
   return replay.code === 0 && replay.text.trim() === tree;
 }
-export function automatic(git: Git, old: Range, next: Range, probe = true): boolean {
+// The parents and ancestry of an automatic merge, without reading its diff.
+export function mergeUpdate(git: Git, old: Range, next: Range): boolean {
   const parents = git(["rev-list", "--parents", "-n", "1", next.head]).text.trim();
-  if (
-    parents !== [next.head, old.head, next.base].join(" ") ||
-    !ancestor(git, old.base, old.head) ||
-    !ancestor(git, old.base, next.base)
-  )
-    return false;
+  return (
+    parents === [next.head, old.head, next.base].join(" ") &&
+    ancestor(git, old.base, old.head) &&
+    ancestor(git, old.base, next.base)
+  );
+}
+export function automatic(git: Git, old: Range, next: Range, probe = true): boolean {
+  if (!mergeUpdate(git, old, next)) return false;
   if (probe && rev.uniqueMergeBase(git, old.head, next.base) === old.base) {
     const same = probeReplay(git, old, next);
     if (same === false)

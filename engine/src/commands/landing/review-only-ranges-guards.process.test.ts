@@ -1,5 +1,6 @@
 // Reviews that `--ref` without `--target` leaves to Python. Each decision precedes the reviews lock,
 // so the call creates no lock, no replay objects and no ledger row (#617 C1-B5c).
+import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -93,4 +94,33 @@ void test("a supplied base that is not the merge base", (t) => {
   fx.git("checkout", "-q", "--detach", fx.base);
   const base = fx.commit("upstream");
   fx.defers([fx.first], "local review base", { base, head: fx.head });
+});
+
+// Python compares a blocking review with each range in both directions.
+void test("a blocking review that is the automatic merge of the delta source", (t) => {
+  const fx = reviewOnly(t);
+  const edit = (file: string, body: string) => {
+    writeFileSync(fx.repo + "/" + file, body);
+    fx.git("add", file);
+    fx.git("commit", "-qm", "edit " + file);
+    return fx.git("rev-parse", "HEAD");
+  };
+  const base = edit("shared.txt", "base\n");
+  const old = edit("shared.txt", "one\n");
+  const source = edit("shared.txt", "two\n");
+  const head = edit("head.txt", "head\n");
+  fx.git("checkout", "-q", "--detach", old);
+  const upstream = edit("upstream.txt", "upstream\n");
+  fx.git("checkout", "-q", "--detach", source);
+  fx.git("merge", "-q", "--no-ff", upstream, "-m", "merge");
+  const merged = fx.git("rev-parse", "HEAD");
+  const rows = [
+    cleanRow(ref, base, source, "one"),
+    { ...cleanRow(ref, upstream, merged, "other"), ...findings },
+    { ...cleanRow(ref, base, head, "two"), delta_from: source },
+  ];
+  fx.defers(rows, "cross-base delta", { base, head });
+  const { py } = fx.run(rows, base);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
 });
