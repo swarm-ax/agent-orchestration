@@ -416,7 +416,8 @@ def bounded_file_lock(core, path, deadline=None):
             yield
         return
     lock = core._sqlite_lock if sqlite else core._file_lock
-    pause, ceiling = 0.01, time.monotonic() + int(os.environ.get("AO_REVIEWS_LOCK_TIMEOUT_MS") or 60_000) / 1000
+    raw = (os.environ.get("AO_REVIEWS_LOCK_TIMEOUT_MS") or "").strip()
+    pause, ceiling = 0.01, time.monotonic() + (int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else 60_000) / 1000
     while True:
         with ExitStack() as held:
             try:

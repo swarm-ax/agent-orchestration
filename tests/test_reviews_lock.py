@@ -1,6 +1,7 @@
 """The reviews lock: one SQLite lock file per ledger, shared with the engine and waited for as `flock` was."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -167,6 +169,54 @@ class ReviewsLockCeiling(ReviewsLockWaits):
                 with base.reviews_lock(orch, str(self.ledger), time.monotonic() + 0.4):
                     self.fail("entered a held lock")
 
+    @contextmanager
+    def busy_lock_on_a_fake_clock(self, base):
+        """Every attempt finds the lock busy and only sleeping moves time; yields the sleeps."""
+        now, sleeps = [1000.0], []
+
+        def sleep(seconds):
+            self.assertLess(sum(sleeps), 120, "the wait has no ceiling")
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        @contextmanager
+        def busy(path, *, blocking=True):
+            yield False
+
+        with mock.patch.object(base, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)), \
+                mock.patch.object(orch, "_sqlite_lock", busy):
+            yield sleeps
+
+    def test_the_wait_backs_off_from_10_to_100_ms_with_25_percent_jitter(self):
+        base = orch._sibling_module("orch_landing_base")
+        with mock.patch.dict(os.environ, {"AO_REVIEWS_LOCK_TIMEOUT_MS": "2000"}), \
+                self.busy_lock_on_a_fake_clock(base) as sleeps, self.assertRaises(base.LandingLockUnusable):
+            with base.reviews_lock(orch, str(self.ledger)):
+                self.fail("entered a held lock")
+        for index, seconds in enumerate(sleeps[:-1]):  # the last sleep is cut to what remains
+            nominal = min(0.01 * 2 ** index, 0.1)
+            self.assertGreaterEqual(seconds, nominal * 0.75 - 1e-9, (index, sleeps))
+            self.assertLessEqual(seconds, nominal * 1.25 + 1e-9, (index, sleeps))
+        self.assertGreater(len(set(sleeps[4:-1])), 1, "no jitter")
+
+    def test_only_a_positive_ascii_integer_overrides_the_ceiling(self):
+        base = orch._sibling_module("orch_landing_base")
+        cases = [(raw, 60) for raw in ("", " ", "abc", "1.5", "60s", "0", "-1", "-100", "+100", "\u0662\u0660\u0660")]
+        for raw, ceiling in [*cases, ("250", 0.25), (" 250 ", 0.25)]:
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"AO_REVIEWS_LOCK_TIMEOUT_MS": raw}):
+                with base.reviews_lock(orch, str(self.ledger)):
+                    pass
+                with self.busy_lock_on_a_fake_clock(base) as sleeps:
+                    with self.assertRaises(base.LandingLockUnusable):
+                        with base.reviews_lock(orch, str(self.ledger)):
+                            self.fail("entered a held lock")
+                    self.assertAlmostEqual(sum(sleeps), ceiling)
+                    sleeps.clear()
+                    with self.assertRaises(TimeoutError):
+                        with base.reviews_lock(orch, str(self.ledger), base.time.monotonic() + 0.5):
+                            self.fail("entered a held lock")
+                    self.assertAlmostEqual(sum(sleeps), 0.5)
+
     def test_review_round_and_land_check_hold_with_one_action_and_no_row_at_the_ceiling(self):
         lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
         env = {**self.env, "AO_REVIEWS_LOCK_TIMEOUT_MS": "300"}
@@ -217,7 +267,9 @@ class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
         self.assertNotIn("Traceback", result.stdout + result.stderr)
         self.assertGreaterEqual(elapsed, 5, "the hold came before the budget ended")
         self.assertLess(elapsed, 30, f"the reviews lock outlived the --wait-checks budget: {elapsed:.2f}s")
-        self.assertNotIn("merge", self.operations() if self.calls.exists() else [])
+        operations = self.operations()
+        self.assertIn("read", operations, "the budget ended before the landing was prepared")
+        self.assertNotIn("merge", operations)
 
 if __name__ == "__main__":
     unittest.main()
