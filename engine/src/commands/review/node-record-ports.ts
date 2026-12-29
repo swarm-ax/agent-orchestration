@@ -263,14 +263,14 @@ export function nodeRecordPorts(
         commandArgs: a,
         catalog,
         authorFor: ad.implementationReceipts(path, String(eff.repo), String(eff.ref), aliases),
+        implementerRuns: t.implementers,
         rangeAuthorRuns: ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(eff, k))
           ? new Set([...t.implementers, ...orchestratorRuns()])
           : t.implementers,
         allowSameFamily,
         chainAutomaticMerges: inp.options.chain_automatic_merges === true,
         crossFamilyHighRisk: inp.options.cross_family_high_risk,
-        hasTextOnlyPaths:
-          Array.isArray(inp.options.text_only_paths) && inp.options.text_only_paths.length > 0,
+        textOnlyPaths: inp.options.text_only_paths,
       },
     });
   };
