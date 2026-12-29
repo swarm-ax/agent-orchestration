@@ -132,26 +132,23 @@ function ledgerProject(value: unknown, aliases: ad.Aliases) {
   return aliases.get(value) ?? value;
 }
 
-function validateIdentity(ref: RoundRef, row: ad.PyObject, aliases: ad.Aliases) {
+function validateIdentity(ref: RoundRef, row: ad.PyObject, aliases: ad.Aliases, self: unknown) {
   const id = row.get("ref_identity");
   if (ref.forge) {
     if (!verified(id, ref.forge)) h.defer("unverified review history");
-    return;
+    return null;
   }
   const repo = ledgerProject(row.get("repo"), aliases);
-  if (
-    ref.item !== undefined ||
-    (row.has("ref_identity")
-      ? !ad.isDict(id) ||
-        id.size !== 4 ||
-        id.get("version") !== 1 ||
-        id.get("kind") !== "local" ||
-        id.get("local_id") !== ref.raw ||
-        repo === null ||
-        ledgerProject(id.get("namespace"), aliases) !== repo
-      : ref.raw !== row.get("ref") || ref.raw.length === 64)
-  )
+  const valid = row.has("ref_identity")
+    ? ad.isDict(id) &&
+      w.ownLabel(row, ref.raw, ref.item !== undefined) &&
+      repo !== null &&
+      ledgerProject(id.get("namespace"), aliases) === repo
+    : ref.raw === row.get("ref") && ref.raw.length !== 64;
+  const localPr = w.localPr.test(ref.raw);
+  if (!valid || (ref.item !== undefined && (!localPr || self === true)))
     h.defer("local ref collision");
+  return repo;
 }
 
 function outsideScope(row: ad.PyObject) {
@@ -238,6 +235,7 @@ function history(
   lines?: Parameters<PrepareReview>[0],
 ) {
   const plans = planIndex(aliases);
+  const numbered = w.numberedHistory(ref.raw);
   const request = w.discoverRowKeys({}, ref.raw);
   const projects = io.sameRefProjects(ref.raw, aliases);
   const visit = (row: ad.PyObject) => {
@@ -270,7 +268,7 @@ function history(
       !h.isSet(a.selection)
     )
       h.defer("target tip requires network or unported policy");
-    validateIdentity(ref, row, aliases);
+    numbered.visit(row, validateIdentity(ref, row, aliases, a.self_review));
   };
   let hold: string | undefined;
   let verifyLedger = () => true;
@@ -291,12 +289,15 @@ function history(
         plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
       ),
     );
+  const capShadow = numbered.snapshot();
   const admissionHold = (repo: string, names: io.History) => {
-    if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
-    return hold;
+    if (capShadow.prior && a.cap !== true) return unported();
+    if (projects.onlyDisjoint(repo, names)) return hold;
+    if (w.localPr.test(ref.raw)) return unported();
+    return h.defer("cross-project ref requires Python admission");
   };
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
-  return { hold, admissionHold, bases, verifyLedger };
+  return { hold, admissionHold, bases, verifyLedger, capShadow };
 }
 
 function verifyForge(forge: NonNullable<RoundRef["forge"]>, git: Git) {
@@ -324,7 +325,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     h.defer("missing review ledger directory");
   const parent = realpathSync.native(dirname(path));
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases, verifyLedger } = e1.rereadOnce(() =>
+  const { hold, admissionHold, bases, verifyLedger, capShadow } = e1.rereadOnce(() =>
     history(env, path, a, ref, aliases),
   );
   const root = h.isStr(a.repo_dir)
@@ -370,6 +371,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     });
     if (
       held !== undefined ||
+      !w.sameShadow(latest.capShadow, capShadow) ||
       latest.bases?.size !== bases?.size ||
       (latest.bases !== undefined &&
         [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
@@ -381,7 +383,6 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (!sameParent(path, parent) || !current() || !journal.verify())
       throw new h.Changed("review inputs changed");
   };
-  const heldRepo = hold === undefined ? undefined : project;
   return {
     root,
     assets,
@@ -391,7 +392,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     verify,
     prepare,
     label: ref.label,
-    heldRepo,
+    heldRepo: hold === undefined ? undefined : project,
+    capShadow,
   };
 }
 export type Admission = ReturnType<typeof inspectRound>;

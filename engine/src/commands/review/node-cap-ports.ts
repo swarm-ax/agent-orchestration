@@ -54,9 +54,7 @@ export function deferCapFlags(a: rev.Row): void {
     h.defer("--merge-from with --land is not ported");
 }
 
-function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): void {
-  io.check();
-  const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
+function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, seen: rev.CapHistory, o: Opts): void {
   const ref = rev.recordedRef(seen.rounds, seen.decision, t.ref);
   if (typeof ref !== "string") return h.defer("the recorded ref is not a string");
   if (
@@ -93,6 +91,12 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     env: o.env,
     cwd: o.cwd,
   });
+  // Snapshot preparation is speculative. Only the validated attempt can report history.
+  let pendingAdvisory = false;
+  const reportHistory = () => {
+    if (pendingAdvisory && o.admission?.capShadow.advisory === true)
+      t.out.print(`advisory: ${o.admission.label} (cap) current=same shadow=unresolved`);
+  };
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
   let staged: (() => void) | undefined;
@@ -104,9 +108,22 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
         closed = undefined;
         pin = undefined;
         patch = undefined;
-        precheckDecide(t, hc, io, o);
-        const answer = work();
-        return () => (staged?.(), answer);
+        pendingAdvisory = false;
+        io.check();
+        try {
+          const answer = work();
+          return () => {
+            reportHistory();
+            staged?.();
+            return answer;
+          };
+        } catch (error) {
+          if (!(error instanceof rev.PyValueError)) throw error;
+          return () => {
+            reportHistory();
+            throw error;
+          };
+        }
       });
       const hit = closed;
       if (hit !== undefined) {
@@ -123,7 +140,12 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
       return out;
     },
     refreshScope: () => undefined,
-    history: () => st.nodeCapHistory(t.path, t.repo, t.ref, io.al),
+    history: () => {
+      pendingAdvisory = true;
+      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
+      precheckDecide(t, hc, seen, o);
+      return seen;
+    },
     correctionPolicy: correction.correctionPolicy,
     observeDecision: () => undefined,
     patchHold: (ref, fin, b, hd) => (patch ??= { value: st.patchHold(hc, ref, fin, b, hd) }).value,

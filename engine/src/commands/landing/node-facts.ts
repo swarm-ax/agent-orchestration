@@ -4,7 +4,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, loadAssets, type YamlMap } from "../../core/entry.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import * as rev from "../review/entry.ts";
-import { nowIso, stampToNow } from "../review/node-round-helpers.ts";
+import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -218,4 +218,60 @@ export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefin
   if (loaded.ok) return undefined;
   if (loaded.reason === "unreadable") return failure(`action: ${loaded.message}\n`);
   return failure(`error: ${loaded.message}\nerror: 1 problem(s); action: fix ${path} and rerun\n`);
+}
+
+/** A manual override must not hide a local project's findings. Mirror format_foreign_land_hold. */
+export function foreignHistory(
+  a: ld.LandArgs,
+  pre: { repoDir: string; ledgerPath: string; assets: YamlMap; policy: ld.JsonObject },
+  expected: string | null,
+  rows: readonly rev.Entry[],
+  emit: (line: string) => void,
+): number | undefined {
+  const ref = ld.optStr(a, "ref");
+  if (ref === undefined || expected === null || ld.usesLandingForge(a)) return undefined;
+  const aliases = ld.repoAliases(pre.assets);
+  const conflicts = rows.filter(
+    ([, row]) =>
+      row.get("component") !== "skill:agent-orchestration" &&
+      row.get("ref") === ref &&
+      !["usage", "gate", "quota-sample"].some((event) => event === row.get("event")),
+  );
+  if (conflicts.length === 0) return undefined;
+  // Deduplication, controlling decisions and spend at the limit require the full count view.
+  const limit = rev.reviewOptions({ map: pre.assets, text: "" }, pre.policy).max_rounds;
+  const only = conflicts[0]?.[1];
+  if (
+    conflicts.length !== 1 ||
+    only?.get("event") !== "review-round" ||
+    rev.truthy(only.get("cap_decision")) ||
+    ld.aliasRepo(only.get("repo"), aliases) !== expected ||
+    ld.aliasRepo(rev.projectRepoName(pre.repoDir), aliases) !== expected ||
+    limit <= 1
+  )
+    return defer("unported review history");
+  const projects = new Set([expected]);
+  for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
+  emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
+  const root = shellQuote(ld.optStr(a, "_repo_spelling") ?? pre.repoDir);
+  const risk = shellQuote(ld.optStr(a, "risk") ?? "low");
+  const ledger = shellQuote(ld.optStr(a, "ledger") ?? pre.ledgerPath);
+  const catalog = shellQuote(
+    ld.optStr(a, "catalog") ??
+      f.pyJoin(f.pySplit(rev.catalogFile(undefined))[0], "scripts/../catalog.yaml"),
+  );
+  emit(
+    "action: hold landing; run orch.py land-check --repo " +
+      root +
+      ' --repo-name "$CANONICAL_PROJECT" --ref ' +
+      shellQuote(ref) +
+      " --risk " +
+      risk +
+      ' --base "$REVIEW_BASE" --head "$REVIEW_HEAD"' +
+      " --ledger " +
+      ledger +
+      " --catalog " +
+      catalog,
+  );
+  return ld.given(a, "plan") ? 0 : 3;
 }

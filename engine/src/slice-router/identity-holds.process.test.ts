@@ -217,14 +217,17 @@ void test("land-check --plan without Python passes over an identity correction",
   assert.deepEqual(await call(argv, repo, env, false), plain);
 });
 
-void test("land-check --plan holds on an unverified project identity", async (t) => {
+void test("land-check --plan defers unresolved range evidence", async (t) => {
   const { repo, dir, base, head, assets, env, argv, rows } = planBox(t, "item-7", "");
   writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: true\n");
   argv[argv.indexOf("low")] = "high";
   rows([cleanRow("item-7", base, head, "one")]);
-  const out = await holds(argv, repo, env, dir, AFFIRM);
-  assert.ok(out.startsWith("action: hold landing; cannot prove which project owns"), out);
-  says(out, "orch.py land-check --plan ", '--repo-name "$CANONICAL_PROJECT"');
+  const before = tree(dir);
+  const result = await call(argv, repo, env, false);
+  assert.equal(result.code, 1);
+  assert.ok(result.err.includes("unnamed landing range evidence"));
+  assert.equal(result.out, "");
+  assert.deepEqual(tree(dir), before);
   const retried = await call([...argv, "--repo-name", "demo"], repo, env, false);
   assert.equal(retried.code, 0, retried.out + retried.err);
   assert.ok(!retried.out.includes("cannot prove which project"), retried.out);

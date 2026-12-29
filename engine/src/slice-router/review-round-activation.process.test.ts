@@ -248,9 +248,8 @@ await test("runNodePorted handles review-round natively under ts and falls back 
   assert.ok(stdout.includes("self-review: 1/2 for PR-11"), stdout);
   assert.equal(readRows(sb.ledger).length, 1);
 
-  // Deferred form (--brief) falls back to followRound without writing anything.
   const deferredRc = await runNodePorted(
-    ["review-round", "--brief", "--ref", "PR-11", "--repo-dir", repo.dir, "--ledger", sb.ledger],
+    ["review-round", "--brief", "--ref", "app#11", "--repo-dir", repo.dir, "--ledger", sb.ledger],
     {
       env: sb.env,
       cwd: repo.dir,
@@ -281,7 +280,6 @@ await test("hybrid call NEVER writes review-round with both engines", async () =
     "--now",
     "2026-12-25T10:00:00Z",
   ];
-  // 1) Engine router itself under hybrid + AO_ENGINE_SHADOW=1 defers before writing or calling Python.
   let pythonCalled = 0;
   const routerRc = await runNodePorted(argv, {
     env: { ...sb.env, AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "1" },
@@ -298,7 +296,6 @@ await test("hybrid call NEVER writes review-round with both engines", async () =
   assert.equal(pythonCalled, 0, "hybrid must not shadow-compare review-round");
   assert.equal(readRows(sb.ledger).length, 0, "TS engine must write 0 rows under hybrid");
 
-  // 2) Full CLI end-to-end under hybrid + AO_ENGINE_SHADOW=1 writes exactly ONE row (Python only).
   const done = spawnSync(process.execPath, [cli, ...argv], {
     cwd: repo.dir,
     encoding: "utf8",
