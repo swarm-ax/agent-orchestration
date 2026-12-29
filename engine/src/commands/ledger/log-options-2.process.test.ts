@@ -1,10 +1,24 @@
-import { pick } from "./builders.process.test.ts";
+import { symlinkSync } from "node:fs";
+import { join } from "node:path";
+
+import { close, pick } from "./builders.process.test.ts";
 import { c, d, runCases, rx, sel, type Case } from "./harness.process.test.ts";
 
 const catalog = "models:\n  - id: alpha-1\n    aliases: [alpha]\n";
 
 const cases: Case[] = [
   c("full on an unreferenced select", [sel({}, "--full")]),
+  c("full on a referenced select", [pick({}, "--full")]),
+  c("full reports inherited fields on a complete", [pick(), close({}, "--full")]),
+  c("full reports a copied rubric", [
+    pick(
+      {},
+      "--rubric",
+      "size=1,uncertainty=0,deps=2,consequences=1,verification=0,coordination=2",
+    ),
+    close({}, "--full"),
+  ]),
+  c("full on a complete without a select", [close({}, "--full")]),
   c("catalog is ignored when no catalog is needed", [sel({}, "--catalog", "missing.yaml")]),
   c(
     "a requested rung resolves against the given catalog",
@@ -32,11 +46,12 @@ const cases: Case[] = [
       setup: (box) => symlinkSync("missing", join(box.work, "catalog.yaml")),
     },
   ),
-  d("full on an unmodelled referenced attempt defers untouched", [pick({}, "--full")]),
+  d("full on an unmodelled friction defers untouched", [
+    ["log", "--event", "friction", "--ref", "item", "--note", "n", "--full"],
+  ]),
+  d("full with an unverified forge ref defers untouched", [sel({}, "--ref", "o/r#12", "--full")]),
   d("full with an unsafe lock defers untouched", [sel({}, "--full")], {
     setup: (box) => symlinkSync("missing", join(box.home, "ledger.jsonl.write.lock.sqlite-wal")),
   }),
 ];
 await runCases(cases);
-import { symlinkSync } from "node:fs";
-import { join } from "node:path";

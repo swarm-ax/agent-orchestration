@@ -6,7 +6,7 @@ import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
 import { rungsOf } from "./log-rungs.ts";
-import { carried, placeOf, warningsOf } from "./log-select.ts";
+import { carried, fullNotes, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt } from "./log-write.ts";
 
@@ -59,7 +59,12 @@ export function logAttempt(
     }) + (signal?.line(host) ?? "");
   // Validate inherited row values before any directory or lock can be created.
   line("");
-  const notes = [...failure.warnings, ...warnings, ...failure.notes];
+  const notes = [
+    ...failure.warnings,
+    ...warnings,
+    ...failure.notes,
+    ...fullNotes(flags, event, prior, item.ref, role),
+  ];
   return writeAttempt(
     target,
     env,

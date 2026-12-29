@@ -121,6 +121,31 @@ export function warningsOf(attempt: Attempt, ref: string, role: string): string[
   return warnings;
 }
 
+/** `--full` names the fields Python inherited from this selection. */
+export function fullNotes(
+  flags: Flags,
+  event: string,
+  prior: Row | undefined,
+  ref: string,
+  role: string,
+): string[] {
+  if (!flags.has("--full") || event !== "complete" || prior === undefined) return [];
+  const inherited: string[] = [];
+  for (const name of CORE)
+    if (!flags.has(`--${name}`) && carried(prior, name) !== "") inherited.push(name);
+  const surface = prior.get("surface");
+  if (
+    !flags.has("--surface") &&
+    typeof surface === "string" &&
+    ["subagent", "conversation"].includes(surface)
+  )
+    inherited.push("surface");
+  if (!flags.has("--rubric") && rubricOf(prior) !== undefined) inherited.push("rubric");
+  return inherited.length === 0
+    ? []
+    : [`note: inherited ${inherited.join(", ")} from the select of ${ref} (${role})`];
+}
+
 /** A plain attempt names `--repo` and reads no select back, which a rotated ledger would hide. */
 const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
   flags.has("--repo") && !(event === "complete" && ref !== "");

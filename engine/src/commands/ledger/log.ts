@@ -3,7 +3,7 @@ import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
 import { stampOf, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAttempt } from "./log-attempt.ts";
-import { refForm } from "./log-item.ts";
+import { refForm, safeRef } from "./log-item.ts";
 import { logCheckout } from "./log-repo.ts";
 import { count } from "./log-row.ts";
 import { applySurfaceRule, SURFACE_RULES } from "./log-rungs.ts";
@@ -91,7 +91,11 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     checkEventFlags(flags, env, event);
     const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
-    if (flags.has("--full") && (event !== "select" || ref !== ""))
+    if (
+      flags.has("--full") &&
+      (!["select", "complete"].includes(event) ||
+        (ref !== "" && (!safeRef(ref) || !flags.has("--repo"))))
+    )
       deferNow("full attempt details need Python");
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
     if (checked === undefined) {
