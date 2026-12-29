@@ -170,8 +170,7 @@ function deferredCase(rng: () => number): Case {
         "--task",
         pick(rng, ["implementation", "confirmation"]),
       ],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: cleanRepo.dir,
@@ -188,8 +187,7 @@ function deferredCase(rng: () => number): Case {
     {
       cwd: crissCrossRepo.dir,
       argv: ["scope", "--base", crissCrossRepo.x, "--head", crissCrossRepo.y],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: unknownPolicyRepo.dir,
@@ -266,8 +264,7 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     {
       cwd: crissCrossRepo.dir,
       argv: ["scope", "--base", crissCrossRepo.x, "--head", crissCrossRepo.y],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: cleanRepo.dir,
@@ -419,13 +416,15 @@ void test("scope task routing covers the role, task, risk and brief matrix", () 
           ["--outcome", " ", "--stop", "bad\nline"],
         ])
           cases.push(["--base", "HEAD", "--task", task, "--role", role, "--risk", risk, ...brief]);
+  cases.push(
+    ["--base", "HEAD", "--task", "implementation", "--risk", "low"],
+    ["--base", "HEAD", "--task", "implementation", "--role", "reviewer"],
+  );
   compareScope(cases);
   for (const extra of [
     ["--task", "bad"],
     ["--role", "bad"],
     ["--risk", "bad"],
-    ["--task", "implementation", "--risk", "low"],
-    ["--task", "implementation", "--role", "reviewer"],
     ["--outcome"],
     ["--stop"],
   ])

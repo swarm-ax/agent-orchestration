@@ -2,7 +2,7 @@
 // _load_selection over a temp ledger, with the rest of the round stubbed as in the B4f4b
 // differential, against runReviewRound with the selection ports over the same ledger and assets.
 // A bound receipt records the round under its worker run and reviewer, and a receipt Python refuses
-// with fixed text prints its action with rc 1. A fresh select, a retry, a range only git matches,
+// with fixed text prints its action with rc 1. A range only git matches,
 // and a round that defers after the receipt loads all defer before anything prints, with the
 // arguments as given. Without the selection ports, `--selection` still defers; an empty one names
 // no receipt.
@@ -12,14 +12,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseAssets } from "../../core/assets.ts";
-import { runReviewRound } from "./entry.ts";
-import type { Row, SelectionPorts } from "./entry.ts";
+import { runReviewRound, type Row, type SelectionPorts } from "./entry.ts";
 import { Defer } from "./report-text.ts";
-import { body, roundPorts, temp } from "./round-harness.process.test.ts";
-import type { State } from "./round-harness.process.test.ts";
+import { body, roundPorts, temp, type State } from "./round-harness.process.test.ts";
 import { BOUND, ledger, RECEIPT, SEL, without } from "./selection-harness.process.test.ts";
-import { B, compare, python } from "./turn-harness.process.test.ts";
-import type { Op } from "./turn-harness.process.test.ts";
+import { B, compare, python, type Op } from "./turn-harness.process.test.ts";
 
 // The receipt read runs for real but for its assets and clock, which it reads without a note.
 const BODY = `${body}
@@ -159,6 +156,15 @@ function parsed(argvs: readonly (readonly string[])[]): Row[] {
 const bound = at(FRESH, BINDING);
 // Rounds Python finishes from the receipt: each answers, none defers.
 const ANSWERED: readonly (readonly [readonly string[], State])[] = [
+  [round(at(FRESH)), state()],
+  [round(bound, "--run-id", "r1"), state()],
+  [round(at(FRESH, { ...BINDING, ref: "v2" })), state()],
+  [round(at(FRESH, { ...BINDING, base: "a".repeat(40), head: "c".repeat(40) })), state()],
+  [round(at(FRESH, without(BINDING, "worker_run"))), state()],
+  [
+    round(at({ ...FRESH, base: "a".repeat(40), head: B }), "--from-report", "report file.md"),
+    state(),
+  ],
   [round(bound), state()],
   [round(bound), state({ warning: "drift" })],
   [round(bound, "--finding-class", "follow-up=1"), state()],
@@ -179,15 +185,8 @@ const ANSWERED: readonly (readonly [readonly string[], State])[] = [
   [round(at({ ...FRESH, role: "implementer" }), "--available", "a b.txt"), state()],
   [round(bound).map((flag) => (flag === SEL ? "bad id" : flag)), state()],
 ];
-// Where Python prints a retry or what git decides, or the round defers once the
-// receipt loads: TypeScript hands the whole command back. Each names what Python's answer holds.
-const RETRY = "then run orch.py review-round --repo-name r --ref v1";
+// Unported cases after the receipt loads, with the expected Python output.
 const DEFERRED: readonly (readonly [readonly string[], string])[] = [
-  [round(at(FRESH)), RETRY],
-  [round(bound, "--run-id", "r1"), RETRY],
-  [round(at(FRESH, { ...BINDING, ref: "v2" })), RETRY],
-  [round(at(FRESH, { ...BINDING, base: "a".repeat(40), head: "c".repeat(40) })), RETRY],
-  [round(at(FRESH, without(BINDING, "worker_run"))), RETRY],
   // The bound reviewer is the implementer's own model: Python records it here, as only its harness
   // thread refuses it, which the port does not read.
   [round(at(FRESH, { ...BINDING, effective: "anthropic:claude-opus-5-5@high" })), '"record"'],
@@ -208,6 +207,7 @@ void test("a --selection round records under the receipt's worker run and review
     "set preferences.selection.receipt_ttl_hours to a positive integer",
     "pass the run ID printed by select with --selection",
     "run orch.py select --role reviewer",
+    "then run orch.py review-round --repo-name r --ref v1",
     "save current provider:model offers",
   ]);
   // None of them defers: a defer here would hide a wrong answer.

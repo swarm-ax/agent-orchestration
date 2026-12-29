@@ -1,7 +1,7 @@
 // The inventory of what a ported rule's JSON arguments can hold (#1521 final review F1). The
 // asPython guard accepts what JSON.parse yields (null, booleans, finite numbers, strings, dense
 // lists and string-keyed maps), which each rule must read as Python reads the same value's JSON
-// text, and defers every other value, wherever it sits.
+// text, and rejects every other value, wherever it sits.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -98,7 +98,7 @@ const PLACES: readonly Place[] = [
 ];
 
 /** Accepted: `json` anywhere, `loose` outside decision fields, `argument` as an argument only. */
-type Accept = "json" | "loose" | "argument" | "none";
+type Accept = "json" | "loose" | "argument" | "none" | "defer";
 const hole: unknown[] = [];
 hole.length = 1;
 const loop: unknown[] = [];
@@ -123,10 +123,10 @@ const CASES: readonly (readonly [string, unknown, Accept])[] = [
   ["a fraction", 1.5, "loose"],
   ["an integer past 2**53", 2 ** 53, "loose"],
   ["1e21", 1e21, "loose"],
-  ["NaN", Number.NaN, "none"],
-  ["Infinity", Infinity, "none"],
-  ["-Infinity", -Infinity, "none"],
-  ["a bigint", 1n, "none"],
+  ["NaN", Number.NaN, "defer"],
+  ["Infinity", Infinity, "defer"],
+  ["-Infinity", -Infinity, "defer"],
+  ["a bigint", 1n, "defer"],
   ["a string", "x", "json"],
   ["the empty string", "", "json"],
   ["a symbol", Symbol("x"), "none"],
@@ -181,10 +181,10 @@ const CASES: readonly (readonly [string, unknown, Accept])[] = [
   ["a boxed symbol", Object(Symbol("x")), "none"],
   ["a proxy of a map", new Proxy({ kind: "x" }, {}), "none"],
   ["a proxy of a list", new Proxy(["x"], {}), "none"],
-  ["a list in a cycle", loop, "none"],
-  ["a map in a cycle", ring, "none"],
+  ["a list in a cycle", loop, "defer"],
+  ["a map in a cycle", ring, "defer"],
   ["lists 50 deep", nest(50), "json"],
-  ["lists 101 deep", nest(101), "none"],
+  ["lists 101 deep", nest(101), "defer"],
 ];
 
 const hooks: PatchHooks = {
@@ -205,6 +205,7 @@ void test("the guard accepts parsed JSON only, read as Python reads its text (#1
   const accepted: [string, unknown][] = [];
   const ops: Op[] = [];
   for (const [name, value, accept] of CASES) {
+    const failure = accept === "loose" || accept === "defer" ? Defer : TypeError;
     for (const place of PLACES) {
       const label = `${name} as ${place.name}`;
       const args = place.args(value);
@@ -213,7 +214,7 @@ void test("the guard accepts parsed JSON only, read as Python reads its text (#1
         (accept === "loose" && !place.exact) ||
         (accept === "argument" && place.argument === true);
       if (!ok) {
-        assert.throws(() => final(...args), Defer, label);
+        assert.throws(() => final(...args), failure, label);
         continue;
       }
       let actual: unknown;
@@ -227,7 +228,7 @@ void test("the guard accepts parsed JSON only, read as Python reads its text (#1
     }
     for (const [at, rule] of RULES.entries())
       if (accept === "json" || accept === "loose") rule(value);
-      else assert.throws(() => rule(value), Defer, `${name} in rule ${at}`);
+      else assert.throws(() => rule(value), failure, `${name} in rule ${at}`);
   }
   // Python reads each accepted value as its JSON text; where Python raises, the port defers.
   const answers = python(body, ops);

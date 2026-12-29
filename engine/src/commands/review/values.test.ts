@@ -1,5 +1,5 @@
 // The asPython guard: a ported rule reads its JSON arguments only once they are known to be parsed
-// JSON, and defers to Python otherwise (#1521 r3).
+// JSON, and rejects impossible runtime objects (#1521 r3).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -65,12 +65,12 @@ void test("a list holds its indices and length only (#1521 r3 F2)", () => {
     Object.assign([A], { [Symbol("extra")]: 1 }),
     Object.defineProperty([A], 0, { enumerable: false }),
   ])
-    assert.throws(() => verdict({ ...reviewed, base }, { ...decision, base: [A] }), Defer);
+    assert.throws(() => verdict({ ...reviewed, base }, { ...decision, base: [A] }), TypeError);
   for (const row of [
     { ...reviewed, [Symbol("extra")]: 1 },
     Object.defineProperty({ ...reviewed }, "extra", { value: 1 }),
   ])
-    assert.throws(() => verdict(row), Defer);
+    assert.throws(() => verdict(row), TypeError);
 });
 
 void test("an options map is checked before any field of it is read (#1521 r3 F3)", () => {
@@ -87,13 +87,24 @@ void test("an options map is checked before any field of it is read (#1521 r3 F3
       },
     },
     new Proxy({}, { get: shifting }),
+    Object.create(
+      new Proxy(
+        {},
+        {
+          getPrototypeOf: () => {
+            reads++;
+            return null;
+          },
+        },
+      ),
+    ) as object,
     {
       get verifiedRangeDiffs() {
         return reads++ > 0;
       },
     },
   ])
-    assert.throws(() => hasFullCoverage(rows, A, B, options), Defer);
+    assert.throws(() => hasFullCoverage(rows, A, B, options), TypeError);
   // The other rules' policy and options maps, and the maps inside them that the rules read.
   const proxy = new Proxy({}, { get: () => reads++ });
   for (const policy of [
@@ -101,17 +112,17 @@ void test("an options map is checked before any field of it is read (#1521 r3 F3
     { "Review-options": proxy },
     { "Review-options": { hygiene_paths: proxy } },
   ])
-    assert.throws(() => hygienic(clean, [], policy), Defer);
-  assert.throws(() => checkDivergence(findings("r3", 2), [findings("r1", 1)], proxy), Defer);
-  assert.throws(() => recordPatch({ ...clean, ref: "main" }, [], true, proxy, hooks), Defer);
+    assert.throws(() => hygienic(clean, [], policy), TypeError);
+  assert.throws(() => checkDivergence(findings("r3", 2), [findings("r1", 1)], proxy), TypeError);
+  assert.throws(() => recordPatch({ ...clean, ref: "main" }, [], true, proxy, hooks), TypeError);
   assert.equal(reads, 0);
   // The coverage errors are row indexes, read exactly: JS reads 2**53 + 1 as 2**53.
   assert.throws(() => hasFullCoverage(rows, A, B, { errors: [2 ** 53] }), Defer);
 });
 
-void test("a symbol, function or cycle defers, and a value held twice is walked once (#1521 r3)", () => {
+void test("a symbol or function fails and a cycle defers, and a value held twice is walked once (#1521 r3)", () => {
   for (const resolves of [Symbol("r1"), () => "r1"])
-    assert.throws(() => annotateRound({ resolves }, [], {}, true, () => false), Defer);
+    assert.throws(() => annotateRound({ resolves }, [], {}, true, () => false), TypeError);
   // No JSON parse makes a cycle, and JSON.stringify throws on one (#1521 final review).
   const loop: unknown[] = [];
   loop.push(loop);
@@ -119,7 +130,7 @@ void test("a symbol, function or cycle defers, and a value held twice is walked 
   assert.throws(() => verdict({ ...reviewed, base: loop }, { ...decision, base: loop }), Defer);
   // A map met first as an earlier row is walked again in full where a rule reads it as a value.
   const options = { hygiene_paths: new Proxy(["docs/**"], {}) };
-  assert.throws(() => hygienic(clean, [options], { "Review-options": options }), Defer);
+  assert.throws(() => hygienic(clean, [options], { "Review-options": options }), TypeError);
   // A value met first outside the decision fields is walked again where its numbers decide.
   const counts = { "follow-up": 1.5 };
   assert.deepEqual(verdict({ ...reviewed, note: counts }), land);

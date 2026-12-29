@@ -1,11 +1,6 @@
-// `_load_selection` (orch_review_rounds; A2a, Part of #617): the worker run and the reviewer a
-// review round's `--selection` receipt binds, read before the round records anything, with
-// `orch_review_models.bound_reviewer`, and the fresh select a non-reviewer receipt asks for
-// (`fresh_reviewer`). Read only. What else Python prints instead of a binding defers before any
-// effect: the dispatch-check and retry an unbound or mismatched receipt asks for (`retry_dispatch`,
-// `retry_args`), a range only git matches, the identity router's admission and lookup observer, and
-// any text Python would print from an error (a path, a YAML or catalog read).
-import type { YamlMap } from "../../core/yaml.ts";
+// _load_selection resolves the worker and reviewer or renders a fresh select or dispatch retry.
+// Git-dependent ranges, router observations and unported read diagnostics defer before effects.
+
 import { cleanRef } from "../../projection/clean-ref.ts";
 import {
   checkedView,
@@ -16,6 +11,7 @@ import {
   pools,
   providerConfig,
 } from "../../reviewer-selection/entry.ts";
+import { optStr, orchCommand } from "../landing/command.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { freshReviewer } from "./fresh-reviewer.ts";
@@ -24,6 +20,7 @@ import { catalogFile, parsePme } from "./review-identity.ts";
 import { lookup, type Lookup } from "./selection-receipt.ts";
 import { PythonRaises, pyEquals } from "./values.ts";
 
+type YamlMap = View["assets"];
 type Args = Readonly<Record<string, unknown>>;
 type PyObject = Lookup["receipt"];
 
@@ -74,11 +71,54 @@ function assetsAt(ports: SelectionPorts): View {
   return checkedView(assets);
 }
 
+/** retry_dispatch and the review-round command preserve different fields. */
+function retry(a: Args, receipt: PyObject): never {
+  const selection = String(a.selection);
+  // lookup validates the receipt run and repository as strings.
+  const run = receipt.get("run_id") as string;
+  const args = (key: string) => {
+    const held = receipt.get(key);
+    const value = pyTruthy(held) ? held : optStr(a, key);
+    if (value === undefined) return [];
+    if (typeof value !== "string") throw new Defer("retry_dispatch needs a text range");
+    return ["--" + key, value];
+  };
+  const ref = args("ref");
+  const range = [...args("base"), ...args("head")];
+  const final = pyTruthy(receipt.get("base")) ? ["--final-review", ...range] : [];
+  const preserve = ["assets", "catalog", "ledger"];
+  const dispatch = orchCommand(
+    a,
+    "dispatch-check",
+    [...ref, ...final, "--selection=" + run, "--observed", named(a.observed) ?? run + ".json"],
+    ["repo_dir", ...preserve],
+  );
+  const record = orchCommand(
+    a,
+    "review-round",
+    [
+      "--repo-name",
+      receipt.get("repo") as string,
+      ...ref,
+      ...range,
+      "--selection=" + selection,
+      "--from-report",
+      named(a.from_report) ?? selection + ".md",
+      "--evidence",
+      selection,
+    ],
+    ["repo_dir", "implementer", ...preserve],
+  );
+  throw new PyValueError(`run ${dispatch}, then run ${record}`);
+}
+
 /** `_selection_review_range` when no git is needed; a range git must match defers. */
-function sameRange(a: Args, bound: PyObject): void {
+function sameRange(a: Args, bound: PyObject, receipt: PyObject): void {
   const [base, head] = [bound.get("base") ?? null, bound.get("head") ?? null];
   if (!pyTruthy(base) && !pyTruthy(head)) return;
   if (pyEquals(base, a.base ?? null) && pyEquals(head, a.head ?? null)) return;
+  if (named(a.base) === undefined || named(a.head) === undefined || head !== a.head)
+    retry(a, receipt);
   throw new Defer("git or retry_dispatch decides another range");
 }
 
@@ -114,7 +154,7 @@ function binding(
   if (receipt.get("role") !== "reviewer" || (bound && field(bound, "role") !== "reviewer"))
     throw new PyValueError(freshReviewer(a, { receipt, bound }));
   if (bound === undefined || named(a.run_id) !== undefined || named(a.reviewer) !== undefined)
-    throw new Defer("retry_dispatch prints a dispatch-check and a retry");
+    retry(a, receipt);
   const ref = field(bound, "ref");
   const repo = named(field(bound, "repo"));
   const receiptRepo = named(receipt.get("repo"));
@@ -127,9 +167,8 @@ function binding(
       "--selection repository must match the checkout and any --repo-name; " +
         "use the matching checkout and repository name, or select a reviewer for this checkout",
     );
-  if (!pyEquals(ref, cleanRef(typeof a.ref === "string" ? a.ref : null)))
-    throw new Defer("retry_dispatch prints a dispatch-check and a retry");
-  sameRange(a, bound);
+  if (!pyEquals(ref, cleanRef(typeof a.ref === "string" ? a.ref : null))) retry(a, receipt);
+  sameRange(a, bound, receipt);
   return bound;
 }
 

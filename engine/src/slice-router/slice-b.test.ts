@@ -144,12 +144,17 @@ void test("dispatcher runs scope, preserves silent defers, and catches thrown er
   const ok = dispatchSliceB("scope", ["--base", repo.base], ctx());
   assert.deepEqual(ok, { status: "handled", exitCode: 0, stdout: "action: ok\n", stderr: "" });
 
-  const deferred = dispatchSliceB(
+  const incomplete = dispatchSliceB(
     "scope",
     ["--base", repo.base, "--task", "implementation"],
     ctx(),
   );
-  assert.deepEqual(deferred, { status: "defer", reason: "scope --task needs Python" });
+  assert.deepEqual(incomplete, {
+    status: "handled",
+    exitCode: 1,
+    stdout: "action: pass --role and --risk with --task\n",
+    stderr: "",
+  });
 
   const execThrows = dispatchSliceB(
     "scope",

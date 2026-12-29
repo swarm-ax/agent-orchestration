@@ -3,18 +3,24 @@
 // given catalog under its local overlay (`load_catalog_with_local`; Python's `_range_diff_catalog`
 // for `--rebase-from` reads the same and only words a read error otherwise, and an unreadable
 // catalog defers here) and the providers of the round's assets. A same-model review defers: Python
-// refuses it from the harness's own thread, which the port does not read. Text outside ASCII defers;
+// refuses it from the harness's own thread, which the port does not read. Model lookup keeps its own text checks;
 // a rule Python raises ValueError on raises PyValueError, the round's action.
-import { isAscii, pyStrip, shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../core/policy-text.ts";
+import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
-import type { Catalog, CatalogModel } from "../../reviewer-selection/entry.ts";
+import {
+  Defer,
+  type Catalog,
+  type CatalogModel,
+  family,
+  loadCatalog,
+  resolveImplementer,
+} from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { orchCommand } from "../landing/command.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { EFFORTS, parsePme, type Pme } from "./ledger-fields.ts";
-import { Defer } from "./report-text.ts";
 import {
   declaredNames,
   freshContextEligible,
@@ -56,14 +62,11 @@ const given = (value: unknown): boolean => value !== undefined && value !== null
 
 /** `repr(value) if value is not None else "missing"` for a flag argparse gives as text. */
 function shown(value: unknown): string {
-  if (!given(value)) return "missing";
-  if (typeof value !== "string" || !isAscii(value)) throw new Defer("repr of a flag outside ASCII");
-  return pyRepr(value);
+  return typeof value === "string" ? pyRepr(value) : "missing";
 }
 
 /** `review_head(a.head)`: the full reviewed commit, lowercased. */
 function reviewHead(value: unknown): string {
-  if (given(value) && typeof value !== "string") throw new Defer("--head is not text");
   const head = typeof value === "string" ? value.toLowerCase() : "";
   if (COMMIT_SHA.test(head)) return head;
   const rule = "pass --head with the full reviewed commit SHA and rerun review-round";
@@ -72,7 +75,6 @@ function reviewHead(value: unknown): string {
 
 /** `_strip_effort(value)`: the text before a trailing `@effort`. */
 function stripEffort(value: string): string {
-  if (!isAscii(value)) throw new Defer("_strip_effort reads str.strip");
   const text = pyStrip(value);
   const at = text.lastIndexOf("@");
   if (at >= 0 && EFFORTS.includes(pyStrip(text.slice(at + 1)).toLowerCase()))
@@ -121,7 +123,6 @@ function reviewModel(
   selection?: Pme,
   pools: ReadonlySet<string> = new Set(),
 ): CatalogModel {
-  if (given(value) && typeof value !== "string") throw new Defer(`--${flag} is not text`);
   const name = selection?.[1] ?? (typeof value === "string" ? stripEffort(value) : "");
   const model = name === "" ? undefined : resolveReviewModel(catalog, name);
   if (model !== undefined) return model;
@@ -170,7 +171,6 @@ export const reviewReport = (value: unknown): value is string =>
 /** `--report` when given: a link without credentials or a query. */
 function reportLink(value: unknown): string | undefined {
   if (!given(value) || value === "") return undefined;
-  if (typeof value === "string" && !isAscii(value)) throw new Defer("the report link reads \\S");
   if (!reviewReport(value))
     throw new PyValueError("pass the reviewer's report link with --report URL");
   const [path = ""] = value.slice(value.indexOf("://") + 3).split("#", 1);
