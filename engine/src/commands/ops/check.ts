@@ -1,3 +1,14 @@
+import { pyRepr } from "../../core/entry.ts";
+import {
+  diffDiscovery,
+  discoveryPairs,
+  isPyTruthy,
+  isT3Discovery,
+  loadDiscovery,
+  type DiscoveryDiff,
+  type DiscoveryOptionDiff,
+} from "../../outcomes/capabilities.ts";
+import { pyIsPrintable } from "../landing/forge/forge-text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
@@ -31,9 +42,98 @@ const SPEC: Spec = {
   paths: words("--assets --catalog --lockfile --previous-discovery"),
 };
 const MAX_LIST = 1 << 20;
+const CAP = 10;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
+
+const showEntry = (entry: string): string => (pyIsPrintable(entry) ? entry : pyRepr(entry));
+const capLines = (items: string[], full: boolean): string[] =>
+  full || items.length <= CAP
+    ? items
+    : [...items.slice(0, CAP), `… ${String(items.length - CAP)} more (rerun with --full)`];
+
+function formatOptionDiff(entry: DiscoveryOptionDiff): string {
+  const before = entry.before !== null ? entry.before.join(", ") : "unreported";
+  const after = entry.after !== null ? entry.after.join(", ") : "unreported";
+  return `${entry.model} (${before === "" ? "none" : before} -> ${after === "" ? "none" : after})`;
+}
+
+function discoveryDriftLines(drift: DiscoveryDiff | undefined, full: boolean): string[] {
+  if (drift === undefined) return [];
+  const lines: string[] = [];
+  const sections: readonly (readonly [string, readonly (string | DiscoveryOptionDiff)[]])[] = [
+    ["new models", drift.new_models],
+    ["removed models", drift.removed_models],
+    ["changed efforts", drift.changed_efforts],
+    ["changed tiers", drift.changed_tiers],
+    ["broken fields", drift.broken_fields],
+  ];
+  for (const [label, entries] of sections) {
+    for (const entry of entries) {
+      const text = typeof entry === "string" ? entry : formatOptionDiff(entry);
+      lines.push(`advisory: discovery ${label}: ${showEntry(text)}`);
+    }
+  }
+  return capLines(lines, full);
+}
+
+const availablePairsText = (text: string): string[] =>
+  text
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\r", "\n")
+    .split("\n")
+    .flatMap((line) => (line.split("#", 1)[0] ?? "").split(","))
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+
+const t3ChildSupported = (provider: Readonly<Record<string, unknown>>): boolean =>
+  provider.canRunChildTask !== false &&
+  !isPyTruthy(provider.disabled) &&
+  provider.enabled !== false &&
+  provider.canRunChildTask === true;
+
+function discoveryOffers(
+  snapshot: unknown,
+  source: string,
+): { ok: true; pairs: string[] } | { ok: false; error: string } {
+  const pairs = discoveryPairs(snapshot, t3ChildSupported);
+  if (isT3Discovery(snapshot) && pairs.length === 0)
+    return {
+      ok: false,
+      error: `${source} (capabilities JSON lists no provider that can run a child task)`,
+    };
+  return { ok: true, pairs };
+}
+
+function readDiscoveryText(ctx: OpsContext, path: string, flag: string): string | SelectionResult {
+  const read = readBounded(fromCwd(ctx.cwd, path), MAX_LIST);
+  if (read === "directory" || read === "error") return rejected(flag, path);
+  if (read === "special" || read.length > MAX_LIST)
+    deferNow("a large or special discovery file needs Python");
+  return textOf(read, MAX_LIST) ?? rejected(flag, path);
+}
+
+function expandDiscovery(
+  ctx: OpsContext,
+  path: string,
+  text: string,
+  previous: string | undefined,
+): { pairs: string[]; drift: DiscoveryDiff | undefined } | SelectionResult {
+  const loaded = loadDiscovery(path, text, previous === undefined);
+  if (!loaded.ok) return rejected("--available", loaded.error);
+  if (loaded.snapshot === null) return { pairs: availablePairsText(text), drift: undefined };
+  const offers = discoveryOffers(loaded.snapshot, path);
+  if (!offers.ok) return rejected("--available", offers.error);
+  if (previous === undefined) return { pairs: offers.pairs, drift: undefined };
+  const prevText = readDiscoveryText(ctx, previous, "--previous-discovery");
+  if (typeof prevText !== "string") return prevText;
+  const baseline = loadDiscovery(previous, prevText, false);
+  if (!baseline.ok) return rejected("--previous-discovery", baseline.error);
+  const baseOffers = discoveryOffers(baseline.snapshot, previous);
+  if (!baseOffers.ok) return rejected("--previous-discovery", baseOffers.error);
+  return { pairs: offers.pairs, drift: diffDiscovery(baseline.snapshot, loaded.snapshot) };
+}
 
 /**
  * The assets and merged catalog `check` reads, for an assets file it finds nothing to say about;
@@ -70,6 +170,7 @@ function cleanCheck(
   ctx: CheckContext,
   preloaded?: Yaml,
   pairs?: readonly string[],
+  drift?: DiscoveryDiff,
 ): SelectionResult {
   const now = parseCheckNow(flags.get("--now"), ctx.now?.() ?? Date.now());
   const path = assetsFile(ctx, flags.get("--assets"));
@@ -93,6 +194,7 @@ function cleanCheck(
     pairs === undefined
       ? []
       : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
+  const driftLines = discoveryDriftLines(drift, on.has("--full"));
   if (!(
     plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
@@ -107,6 +209,7 @@ function cleanCheck(
     ...gh,
     ...discovery,
     ...lineage,
+    ...driftLines,
     ...warnings,
     ok,
     ...notes,
@@ -163,11 +266,10 @@ export function runCheck(argv: readonly string[], ctx: CheckContext): OpsCommand
     }
     const path = available.slice(1).trimStart();
     if (path === "") return rejected("--available", "@");
-    const read = readBounded(fromCwd(ctx.cwd, path), MAX_LIST);
-    const unreadable = read === "directory" || read === "error";
-    const garbled = typeof read !== "string" && read.length <= MAX_LIST;
-    if (unreadable || (garbled && textOf(read, MAX_LIST) === undefined))
-      return rejected("--available", path);
-    return deferNow("a readable discovery file continues into the full check");
+    const text = readDiscoveryText(ctx, path, "--available");
+    if (typeof text !== "string") return text;
+    const expanded = expandDiscovery(ctx, path, text, previous);
+    if ("kind" in expanded) return expanded;
+    return plainCatalog(() => cleanCheck(parsed, ctx, preloaded, expanded.pairs, expanded.drift));
   });
 }

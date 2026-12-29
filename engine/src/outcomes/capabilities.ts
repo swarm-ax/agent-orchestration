@@ -310,7 +310,7 @@ type DiscoveryDiff = {
 };
 
 const discoveryMap = (value: unknown): RowRecord => asRecord(value) ?? {};
-const isPyTruthy = (v: unknown): boolean => {
+export const isPyTruthy = (v: unknown): boolean => {
   if (v === undefined || v === null || v === false || v === 0 || v === "") return false;
   if (Array.isArray(v)) return v.length > 0;
   const rec = asRecord(v);
@@ -427,4 +427,67 @@ export function diffDiscovery(expected: unknown, live: unknown): DiscoveryDiff {
       (f) => own(expectedFields, f) === true && own(liveFields, f) !== true,
     ).toSorted(compareText),
   };
+}
+
+export type LoadDiscoveryResult = { ok: true; snapshot: unknown } | { ok: false; error: string };
+
+const hasJsonSuffix = (path: string): boolean => {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 && base.slice(dot).toLowerCase() === ".json";
+};
+
+/** Exact parity with Python `orch_capabilities.load_discovery(path, text=..., allow_pairs=...)`. */
+export function loadDiscovery(path: string, text: string, allowPairs = false): LoadDiscoveryResult {
+  if (path.trim() === "") return { ok: false, error: "@" };
+  let snapshot: unknown;
+  try {
+    snapshot = JSON.parse(text);
+  } catch {
+    const first = text.trimStart()[0];
+    if (allowPairs && !hasJsonSuffix(path) && first !== "{" && first !== "[")
+      return { ok: true, snapshot: null };
+    return { ok: false, error: `${path} (not valid JSON)` };
+  }
+  if (typeof snapshot !== "object" || snapshot === null)
+    return { ok: false, error: `${path} (expected a JSON object or array)` };
+  const [payload] = discoveryPayload(snapshot);
+  if (Array.isArray(own(payload, "providers"))) return { ok: true, snapshot };
+  const models = modelEntries(payload);
+  if (models === null || models.some((entry) => modelLabel(entry) === null)) {
+    return {
+      ok: false,
+      error: `${path} (expected a discovery payload with a providers or models list)`,
+    };
+  }
+  return { ok: true, snapshot };
+}
+
+/** True iff the capture uses the T3 `providers` list shape. */
+export const isT3Discovery = (snapshot: unknown): boolean =>
+  Array.isArray(own(discoveryPayload(snapshot)[0], "providers"));
+
+/** Exact parity with Python `orch_capabilities.discovery_pairs(snapshot, provider_allowed=...)`. */
+export function discoveryPairs(
+  snapshot: unknown,
+  providerAllowed: (provider: RowRecord) => boolean,
+): string[] {
+  const [payload, outer] = discoveryPayload(snapshot);
+  const providers = own(payload, "providers");
+  const [models] = parseDiscovery(snapshot);
+  if (Array.isArray(providers)) {
+    const allowed = new Set<string>();
+    for (const entry of providers) {
+      const rec = asRecord(entry);
+      if (rec === undefined) continue;
+      const id = labelOf(pyOr(own(rec, "providerInstanceId"), own(rec, "id")));
+      if (id !== null && providerAllowed(rec)) allowed.add(id);
+    }
+    return [...models.keys()].filter((pair) => {
+      const cut = pair.indexOf(":");
+      return allowed.has(cut < 0 ? pair : pair.slice(0, cut));
+    });
+  }
+  const provider = labelOf(pyOr(own(payload, "provider"), own(outer, "provider"))) ?? "codex";
+  return [...models.keys()].map((model) => `${provider}:${model}`);
 }
