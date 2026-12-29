@@ -10,6 +10,7 @@ import {
   adviseRetry,
   encode,
   deferOptions,
+  invalidKeyAction,
   keyedCommands,
   keyedMutation,
   validFrictionPrefix,
@@ -40,6 +41,12 @@ type Action = Reply | typeof defer | (() => Reply | typeof defer);
 const invalid = () => error(null, -32600, "Invalid Request");
 const failure = (id: unknown) => error(id, -32603, "Internal error");
 const paramsError = (id: unknown, data?: string) => error(id, -32602, "Invalid params", data);
+
+function commandError(id: unknown, advise: boolean, detail?: string): Reply {
+  const response = error(id, -32000, "Command could not complete; check inputs and local state");
+  if (advise && response.error) adviseRetry(response.error, detail);
+  return response;
+}
 
 function usageError(id: unknown, data: string, caller: Caller): Reply | typeof defer {
   // The isolated Python worker honours NO_COLOR before FORCE_COLOR.
@@ -179,7 +186,6 @@ function parserReply(
   argv: string[],
   id: unknown,
   caller: Caller,
-  method: string,
 ): Reply | typeof defer | undefined {
   if (argv.includes("--help") || argv.includes("-h")) {
     const stdout = helpText(command, argv, caller.env);
@@ -189,14 +195,7 @@ function parserReply(
   }
   const flags: readonly string[] = cli.orch[command as keyof typeof cli.orch];
   if (argv.some((arg) => arg.startsWith("--") && !flags.includes(arg.split("=")[0] ?? "")))
-    return method === "mutate" &&
-      command === "log" &&
-      argv.some(
-        (arg) =>
-          arg.startsWith("--") && !flags.some((flag) => flag.startsWith(arg.split("=")[0] ?? "")),
-      )
-      ? paramsError(id)
-      : defer;
+    return defer;
   if (argv.length === 0 && (command === "item" || command === "plan-check")) {
     const usage =
       command === "item"
@@ -247,7 +246,8 @@ function keyedAction(
       reply.code === -32603
         ? failure(id)
         : error(id, -32000, "Command could not complete; check inputs and local state");
-    if (caller.durable === true && response.error) adviseRetry(response.error, reply.message);
+    if ((caller.durable === true || reply.durable === true) && response.error)
+      adviseRetry(response.error, reply.message);
     return response;
   };
 }
@@ -259,7 +259,7 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
-  const answer = parserReply(command, argv, id, caller, method);
+  const answer = parserReply(command, argv, id, caller);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
@@ -290,7 +290,7 @@ function commandAction(
     ["severity", "policy", "check", "log"].includes(command) &&
     !validKey.test(key)
   )
-    return error(id, -32000, "Command could not complete; check inputs and local state");
+    return commandError(id, caller.durable === true, invalidKeyAction);
   if (keyed) return keyedAction(command, argv, caller, id, index, key);
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;

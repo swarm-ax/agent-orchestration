@@ -57,14 +57,19 @@ void test("error actions only for durable keyed mutations", () => {
     main +
       "; action: reuse the original command and arguments for this key or pass a new --idempotency-key",
   );
-  const invalid = request("log", ["--nope"]);
+  const invalid = request("log", ["--event", "friction", "--note"]);
   assert.equal(message(rpc(invalid, false)), "Invalid params");
   assert.equal(
     message(rpc(invalid, true)),
     "Invalid params; action: correct the command and its arguments, then retry",
   );
-  invalid.params.argv = ["--nope"];
-  assert.equal(message(rpc(invalid, true)), "Invalid params");
+  const unkeyed = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "snapshot", argv: [] },
+  };
+  assert.equal(message(rpc(unkeyed, true)), "Invalid params");
 });
 
 void test("daemon syncs before success and on replay, off stays direct", async (t) => {
@@ -134,7 +139,7 @@ void test("lane pool forwards durability to the TypeScript worker", async (t) =>
     onSpawnPython: () => assert.fail("unexpected Python fallback"),
   });
   t.after(() => pool.close());
-  const invalid = request("log", ["--nope"]);
+  const invalid = request("log", ["--event", "friction", "--note"]);
   assert.equal(
     message(await pool.dispatch(frame(invalid).trimEnd(), invalid)),
     "Invalid params; action: correct the command and its arguments, then retry",
@@ -173,4 +178,63 @@ void test("check notes configured group_commit_ms even at zero", () => {
       "note: the TypeScript daemon syncs each durable mutation separately; remove preferences.daemon.group_commit_ms",
     ],
   );
+});
+
+void test("unknown log flags defer instead of dropping usage data", () => {
+  const unkeyed = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: ["--nope"] },
+  };
+  const keyed = request("log", ["--nope"], "K1");
+  for (const durable of [false, true, undefined]) {
+    for (const call of [unkeyed, keyed]) {
+      const raw = executeRpc(
+        Buffer.from(JSON.stringify(call)),
+        { cwd, env, umask: 0o077 },
+        durable === undefined ? {} : { durable },
+      );
+      assert.equal(raw, undefined);
+    }
+  }
+});
+
+void test("standalone RPC reports recovery action on durable sync error only", (t) => {
+  configure("on");
+  const sync = fs.fsyncSync;
+  let fail = true;
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    if (fail && fs.fstatSync(fd).ino === fs.statSync(ledger).ino) throw new Error("EIO");
+    sync(fd);
+  });
+  const main = "Command could not complete; check inputs and local state";
+  const failed = executeRpc(Buffer.from(JSON.stringify(log("K_RPC"))), { cwd, env, umask: 0o077 });
+  assert.ok(failed !== undefined);
+  assert.equal(
+    message(failed),
+    main + "; action: restore storage access and retry with the same idempotency key",
+  );
+  fail = false;
+  result(executeRpc(Buffer.from(JSON.stringify(log("K_RPC"))), { cwd, env, umask: 0o077 }) ?? "");
+  const mismatch = request(
+    "log",
+    flags.map((x) => (x === "item-7" ? "other" : x)),
+    "K_RPC",
+  );
+  const conflict = executeRpc(Buffer.from(JSON.stringify(mismatch)), { cwd, env, umask: 0o077 });
+  assert.ok(conflict !== undefined);
+  assert.equal(message(conflict), main);
+});
+
+void test("bare invalid idempotency key under durable reports key format action", () => {
+  const main = "Command could not complete; check inputs and local state";
+  const expected =
+    main +
+    "; action: pass a 1\u2013128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'";
+  for (const argv of [["--idempotency-key=bad!"], ["--idempotency-key", "bad!"]]) {
+    const call = { jsonrpc: "2.0", id: 1, method: "mutate", params: { command: "log", argv } };
+    assert.equal(message(rpc(call, true)), expected);
+    assert.equal(message(rpc(call, false)), main);
+  }
 });

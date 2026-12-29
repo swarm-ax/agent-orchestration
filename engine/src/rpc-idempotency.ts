@@ -39,6 +39,8 @@ export type KeyedGate = {
 };
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
+export const invalidKeyAction =
+  "pass a 1\u2013128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'";
 const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
 const hint = "use a new --idempotency-key after addressing this result";
 /** `_capture`: a recorded refusal asks for a new key once. */
@@ -140,12 +142,7 @@ export function keyedMutation(
       : parseKeyedArgs(command, argv, caller.env);
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
-    if (!validKey.test(key))
-      return {
-        code: -32000,
-        message:
-          "pass a 1\u2013128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'",
-      };
+    if (!validKey.test(key)) return { code: -32000, message: invalidKeyAction };
 
     const raw = assetsPath(caller.env, home);
     const named = parsed.ns.ledger;
