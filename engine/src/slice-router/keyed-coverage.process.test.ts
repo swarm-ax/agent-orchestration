@@ -11,6 +11,7 @@ import {
   dispatchSliceC,
   isSliceB,
   PORTED_COMMANDS,
+  type RouteContext,
   SLICE_A_COMMANDS,
 } from "./entry.ts";
 import manifest from "./host-shape/must-answer.json" with { type: "json" };
@@ -106,10 +107,12 @@ const dispatch: Dispatch = (command, argv, ctx) =>
       ? dispatchSliceB(command, argv, ctx)
       : dispatchSliceC(command, argv, ctx);
 
-void test("a keyed form answers once or defers for its pinned reason with nothing written", () => {
+type EngineChoice = Pick<RouteContext, "assets" | "defaultEngine" | "allowPython">;
+
+function checkKeyedForms(choice: EngineChoice) {
   const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
   const route = {
-    assets: { preferences: { runtime: { engine: "ts" } } },
+    ...choice,
     env,
     nativeAvailable: false,
     nodeAvailable: true,
@@ -141,4 +144,43 @@ void test("a keyed form answers once or defers for its pinned reason with nothin
   for (const [command, reasons] of seen)
     if (!READ_ONLY.includes(command))
       assert.deepEqual([...reasons].sort(), [...(DEFERS[command] ?? [])].sort(), command);
+}
+
+void test("a keyed form answers once or defers for its pinned reason with nothing written", () => {
+  checkKeyedForms({ assets: { preferences: { runtime: { engine: "ts" } } } });
+});
+
+void test("TypeScript-only routing preserves keyed answers and deferrals without an engine pin", () => {
+  checkKeyedForms({ assets: {}, defaultEngine: "ts", allowPython: false });
+});
+
+void test("keyed Python pins and deferred forms leave no effects with either bridge policy", async () => {
+  const { runNodePorted } = await import("./wire-node.ts");
+  const { base: ref } = buildHost(box, new Date().toISOString(), env.PATH ?? "");
+  const before = tree(box);
+  const log = ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"];
+  const migration =
+    "error: Python is unavailable in this release\naction: install the last Python release with " +
+    "npx skills add swarm-ax/agent-orchestration@v0.0.0-fixture or see references/no-python.md\n";
+  for (const [args, runtime, diagnostic] of [
+    [log, "engine: python", migration],
+    [log, "slice_overrides: {log: python}", migration],
+    [["scope", "--base", ref], "", "error: scope --idempotency-key needs Python\n"],
+  ] as const) {
+    for (const allowPython of [false, true]) {
+      let stderr = "";
+      const status = await runNodePorted([...args, "--idempotency-key=k"], {
+        env,
+        cwd: join(box, "orchard"),
+        defaultEngine: "ts",
+        allowPython,
+        lastPython: { tag: "v0.0.0-fixture", migrationReference: "references/no-python.md" },
+        read: () => Buffer.from(`preferences: {runtime: {${runtime}}}\n`),
+        stdout: (text) => assert.fail(text),
+        stderr: (text) => (stderr += text),
+      });
+      assert.deepEqual(tree(box), before, runtime);
+      assert.deepEqual([status, stderr], allowPython ? [undefined, ""] : [1, diagnostic], runtime);
+    }
+  }
 });
