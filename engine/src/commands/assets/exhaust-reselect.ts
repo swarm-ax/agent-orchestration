@@ -8,7 +8,7 @@ import { dueFollowups, expired } from "../../outcomes/followups.ts";
 import type * as models from "../../reviewer-selection/entry.ts";
 import { deferNow } from "../shared/result.ts";
 import type { Now } from "./exhaust-reset.ts";
-import { editFollowups } from "./followups-edit.ts";
+import { editFollowups, pyEqual } from "./followups-edit.ts";
 
 export type Resume = { text: string; line: string; recorded: "recorded" | "in place" };
 
@@ -34,7 +34,7 @@ function existingResume(
 
 const sameFields = (old: YamlMap, entry: YamlMap): boolean =>
   [...old.keys()].every((key) => BOOKKEEPING.has(String(key)) || entry.has(key)) &&
-  [...entry].every(([key, item]) => old.get(key) === item);
+  [...entry].every(([key, item]) => pyEqual(old.get(key), item));
 
 export function recordResume(
   text: string,

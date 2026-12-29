@@ -158,6 +158,16 @@ const CASES: Case[] = [
     says: "followup already scheduled",
   },
   {
+    name: "resume already scheduled with a numeric on_recovery",
+    flags: HOLD,
+    yaml:
+      EXHAUSTED +
+      followups(
+        resume("T1", "2026-12-25T13:02:00+00:00").replace("on_recovery: true", "on_recovery: 1"),
+      ),
+    says: "followup already scheduled",
+  },
+  {
     name: "resume updated",
     flags: HOLD,
     yaml:
