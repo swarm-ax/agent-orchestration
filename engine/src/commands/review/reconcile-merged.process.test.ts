@@ -246,6 +246,29 @@ void test("an H2 findings round recorded under a repository alias keeps the PR o
   assert.deepEqual(closed(f), [`1 ${second}`]);
 });
 
+void test("another owner's same-named alias round cannot close this owner's open PR", () => {
+  const f = fixture("owners");
+  const open = f.branch("pr", f.base, "src/a.ts", f.lines("one"));
+  f.reviewed("1", f.base, open);
+  const landed = f.branch("foreign", f.base, "src/b.ts", "b\n");
+  f.round("1", f.base, landed, "clean", "other/old-r");
+  f.git("merge", "-q", "--no-ff", "-m", "foreign", "foreign");
+  reconcile(f, { aliases: () => new Map([["old-r", "r"]]) });
+  assert.deepEqual(closed(f), []);
+  assert.deepEqual(marks(f, "1"), [`${open}?`]);
+});
+
+void test("a round under an ownerless alias is ambiguous, so the PR stays pending", () => {
+  const f = fixture("ownerless");
+  const first = f.branch("pr", f.base, "src/a.ts", f.lines("one"));
+  const second = f.branch("pr", first, "src/a.ts", f.lines("two"));
+  f.reviewed("1", f.base, first);
+  f.round("1", first, second, "findings", "old-r");
+  f.git("merge", "-q", "--no-ff", "-m", "H1", first);
+  reconcile(f, { aliases: () => new Map([["old-r", "r"]]) });
+  assert.deepEqual(closed(f), []);
+});
+
 void test("an existing empty store with no sidecars gets none from a no-pending read", () => {
   const f = fixture("sidecars");
   const sidecars = () => ["-wal", "-shm"].filter((suffix) => existsSync(f.stateDb + suffix));

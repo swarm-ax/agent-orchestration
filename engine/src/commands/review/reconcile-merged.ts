@@ -7,7 +7,7 @@ import { runGit, spawnTextExec } from "../../core/entry.ts";
 import { hermeticRange } from "../../review-pack/hermetic-git.ts";
 import { collectMetrics } from "../../review-pack/lineage-section.ts";
 import * as ss from "../../state-store/entry.ts";
-import { aliasRepo, repoKey, type Aliases } from "../landing/identity.ts";
+import { repoKey, type Aliases } from "../landing/identity.ts";
 import type { Entry } from "./ledger-read.ts";
 import type { RecordedTurn } from "./record-review.ts";
 import type { RoundLineageTarget } from "./round-lineage.ts";
@@ -41,20 +41,27 @@ interface Range {
 }
 type Git = (...args: string[]) => { readonly code: number; readonly out: string };
 
+/** `owner/name` with only the name aliased: an alias never moves a repository to another owner. */
+function identity(repo: string, aliases: Aliases): string {
+  const cut = repo.lastIndexOf("/") + 1;
+  const name = repo.slice(cut);
+  return repo.slice(0, cut) + (aliases.get(name) ?? name);
+}
+
 /** The PR's newest reviewed head and its full-range bases, newest first; an amend keeps its
- *  run's position, and a delta round's base (an earlier head) is not the PR's base. */
+ *  run's position, and a delta round's base (an earlier head) is not the PR's base. `"unsure"`
+ *  when a round names the repository with an owner on one side only: it may or may not be ours. */
 function reviewed(entries: readonly Entry[], repo: string, prRef: string, aliases: Aliases) {
-  const target = aliasRepo(repo, aliases) ?? repo;
-  // `aliasRepo`, as review selection reads it; an alias hit yields the bare repo key.
-  const sameRepo = (raw: unknown) => {
-    const name = aliasRepo(raw, aliases);
-    return name === target || (name !== raw && name === repoKey(target));
-  };
+  const target = identity(repo, aliases);
   const rounds = new Map<unknown, Entry[1]>();
   for (const [pos, row] of entries) {
-    if (row.get("event") !== "review-round") continue;
-    if (row.get("ref") === prRef && sameRepo(row.get("repo")))
-      rounds.set(row.get("run_id") ?? pos, row);
+    if (row.get("event") !== "review-round" || row.get("ref") !== prRef) continue;
+    const raw = row.get("repo");
+    if (typeof raw !== "string") continue;
+    const name = identity(raw, aliases);
+    if (name === target) rounds.set(row.get("run_id") ?? pos, row);
+    else if (name.includes("/") !== target.includes("/") && repoKey(name) === repoKey(target))
+      return "unsure";
   }
   const rows = [...rounds.values()];
   const last = rows.at(-1);
@@ -122,6 +129,7 @@ function proven(input: ReconcileInput, tip: string, repo: string, open: ss.Pendi
   const aliases = input.aliases?.() ?? new Map<string, string>();
   return open.flatMap(({ prRef, head }) => {
     const ledger = reviewed(entries, repo, prRef, aliases);
+    if (ledger === "unsure") return [];
     // A newer round than the certified head decides which head must have landed.
     const at = ledger === undefined ? head : ledger.head;
     if (!ss.isFullOid(at)) return [];
