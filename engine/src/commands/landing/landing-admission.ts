@@ -1,13 +1,21 @@
-import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
+import { isAscii, isPrintable, shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { defer } from "../review/node-round-helpers.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import { reviewRow } from "../review/row-types.ts";
-import { given, optStr, orchCommand, type LandArgs } from "./command.ts";
-import { opaqueAuthority, parseForgeItem } from "./forge-item.ts";
+import {
+  given,
+  optStr,
+  orchCommand,
+  type LandArgs,
+  opaqueAuthority,
+  parseForgeItem,
+  repoKey,
+  suspiciousRepo,
+  HOLD,
+} from "./entry.ts";
 import { discover } from "./ledger-witnesses.ts";
-import { HOLD } from "./stop.ts";
 
 type Row = Readonly<Record<string, unknown>>;
 const blocking = new Set(["findings", "blocking", "blocked", "fail", "failed", "redesign"]);
@@ -121,9 +129,29 @@ function forgeAdmission(a: LandArgs, raw: string, entries: readonly Entry[]): nu
   return null;
 }
 
-function needsProject(entries: readonly Entry[], ref: string, limit: number): boolean {
+function isDuplicateRun(row: Row, seenRuns: Set<string>): boolean {
+  if (given(row, "amends") || given(row, "amendment_of")) return true;
+  const runId = optStr(row, "run_id");
+  if (runId === undefined || runId.trim() === "") return true;
+  if (seenRuns.has(runId)) return true;
+  seenRuns.add(runId);
+  return false;
+}
+
+const hasRange = (event: unknown, row: Row): boolean =>
+  (event === "implementation" || event === "review-round") &&
+  (given(row, "base") || given(row, "head"));
+
+function needsProject(
+  entries: readonly Entry[],
+  ref: string,
+  limit: number,
+): { readonly unresolved: boolean; readonly spendLimit: boolean; readonly singleProject: boolean } {
   let unresolved = false;
   let rounds = 0;
+  let duplicateRun = false;
+  const seenRuns = new Set<string>();
+  const projects = new Set<string>();
   for (const [, raw] of entries) {
     if (telemetry(raw)) continue;
     const event = raw.get("event");
@@ -136,16 +164,36 @@ function needsProject(entries: readonly Entry[], ref: string, limit: number): bo
     const row = reviewRow(raw, { allowFloat: true });
     checkLocal(row, ref);
     // Commit presence, tree equivalence and lineage can establish a project via H4.
-    if (
-      (event === "implementation" || event === "review-round") &&
-      (given(row, "base") || given(row, "head"))
-    )
-      defer("unnamed landing range evidence");
-    // An upper bound is sufficient. Python resolves duplicate slots and patch adjacency.
-    if (event === "review-round" && ++rounds >= limit) defer("unnamed landing spend limit");
+    if (hasRange(event, row)) defer("unnamed landing range evidence");
+    if (event === "review-round") {
+      if (isDuplicateRun(row, seenRuns)) duplicateRun = true;
+      rounds += 1;
+    }
+    const project = optStr(row, "repo") ?? "";
+    if (project.trim() !== "") projects.add(project);
     if (!exempt(row)) unresolved = true;
   }
-  return unresolved;
+  const spendLimit = rounds >= limit;
+  if (spendLimit && duplicateRun) defer("unnamed landing spend limit");
+  return { unresolved, spendLimit, singleProject: projects.size === 1 };
+}
+
+type SpendContext = {
+  readonly replay: LandArgs;
+  readonly ledgerPath: string;
+  readonly catalog: string;
+  readonly hasForgeRemote: () => boolean;
+};
+function foreignSpendHold(a: LandArgs, raw: string, ctx: SpendContext): string {
+  const spelling = optStr(a, "_repo_spelling") ?? optStr(a, "repo") ?? ".";
+  if (suspiciousRepo(repoKey(spelling)) && !ctx.hasForgeRemote())
+    defer("unnamed landing spend limit");
+  const root = shellQuote(spelling);
+  const risk = shellQuote(optStr(a, "risk") ?? "low");
+  const ledger = shellQuote(optStr(a, "ledger") ?? ctx.ledgerPath);
+  const cat = shellQuote(ctx.catalog);
+  const args = `--repo ${root} --repo-name "$CANONICAL_PROJECT" --ref ${shellQuote(raw)}`;
+  return `${HOLD}run orch.py land-check ${args} --risk ${risk} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" --ledger ${ledger} --catalog ${cat}`;
 }
 
 export function unnamedAdmission(
@@ -153,14 +201,19 @@ export function unnamedAdmission(
   entries: readonly Entry[],
   limit: number,
   current: () => string | undefined,
+  ctx: SpendContext,
 ): string | null {
   const raw = optStr(a, "ref") ?? "";
   const ref = cleanRef(raw);
   if (ref === null || given(a, "plan_ref")) return defer("unnamed landing ref");
   // A numbered forge ref has another cap key than its cleaned label.
   if (capRefKey(ref) !== ref) return forgeAdmission(a, raw, entries);
-  if (!needsProject(entries, ref, limit)) return null;
+  const { unresolved, spendLimit, singleProject } = needsProject(entries, ref, limit);
+  if (!unresolved) return null;
   if (current() !== undefined) return defer("verified landing project");
+  if (spendLimit && !given(ctx.replay, "base") && !given(ctx.replay, "target") && singleProject) {
+    return foreignSpendHold(ctx.replay, raw, ctx);
+  }
   const retry = orchCommand(
     a,
     "land-check",

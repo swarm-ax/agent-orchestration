@@ -196,7 +196,7 @@ export function nodeCompositorPorts(
       };
       const pfO = {
         a,
-        admissionArgs: a["plan"] === true ? replay : undefined,
+        replay,
         repoDir,
         assets,
         rawAssets,

@@ -1,3 +1,4 @@
+// Answer distinct capped runs before precheck. Ambiguous slots and range evidence defer without locks or writes.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -5,16 +6,22 @@ import { test, type TestContext } from "node:test";
 
 import { landCheckCmd } from "./entry-p9b.ts";
 import { unnamedAdmission } from "./landing-admission.ts";
-import { cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
+import { cleanRow, git, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
 const ref = "item-7";
+const ctx = {
+  replay: { repo: "checkout" },
+  ledgerPath: "ledger.jsonl",
+  catalog: "catalog.yaml",
+  hasForgeRemote: () => false,
+};
 const local = { repo: "orchard", ref };
 const round = { ...local, event: "review-round", result: "clean" };
 const implementation = { ...local, event: "implementation" };
 
-function fixture(t: TestContext, named = false) {
+function fixture(t: TestContext, named = false, policy = "") {
   const fx = makeRepoFixture(
-    "## Orchestration\n- Land: squash merge\n" + (named ? "- Repo-name: demo\n" : ""),
+    "## Orchestration\n- Land: squash merge\n" + (named ? "- Repo-name: demo\n" : "") + policy,
   );
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
   const { repo, assets, env } = fx;
@@ -74,12 +81,26 @@ void test("named projects keep the clean review path", (t) => {
   assert.equal(check([cleanRow(ref, base, head, "review")]).exitCode, 0);
 });
 
-void test("H4 ranges, capped unresolved rounds and unfamiliar rows defer without effects", (t) => {
+void test("H4 ranges, capped unresolved rounds and unfamiliar rows match or defer without effects", (t) => {
   const { check, base, head } = fixture(t);
   check([cleanRow(ref, base, head, "review")], "unnamed landing range evidence");
   check([{ ...implementation, base, head }], "unnamed landing range evidence");
   const rounds = [1, 2, 3].map((i) => ({ ...round, run_id: "run-" + String(i) }));
-  assert.equal(check(rounds, "unnamed landing spend limit").exitCode, 3);
+  const single = check(rounds);
+  assert.equal(single.exitCode, 3);
+  assert.ok(single.stdout.includes('--repo-name "$CANONICAL_PROJECT"'), single.stdout);
+  const twoProjects = [
+    { ...round, repo: "orchard", run_id: "run-1" },
+    { ...round, repo: "grove", run_id: "run-2" },
+    { ...round, repo: "orchard", run_id: "run-3" },
+  ];
+  assert.equal(check(twoProjects).exitCode, 3);
+  const dup = [
+    { ...round, run_id: "same" },
+    { ...round, run_id: "same" },
+    { ...round, run_id: "other" },
+  ];
+  assert.equal(check(dup, "unnamed landing spend limit").exitCode, 3);
   check([{ ...round, ref_identity: { version: 2 } }], "unnamed landing identity format");
   check([{ ...round, event: "other" }], "unnamed landing row format");
   check("{bad json}\n", "malformed ledger row");
@@ -95,10 +116,10 @@ void test("only ordinary implementations remain exempt, verified candidates defe
   const entry = (event: string) => [0, new Map(Object.entries({ ...local, event }))] as const;
   const ignored = ["implementation", "gate", "usage", "quota-sample"].map(entry);
   assert.equal(
-    unnamedAdmission({ ref }, ignored, 3, () => undefined),
+    unnamedAdmission({ ref }, ignored, 3, () => undefined, ctx),
     null,
   );
-  assert.throws(() => unnamedAdmission({ ref }, [entry("select")], 3, () => "verified"), {
+  assert.throws(() => unnamedAdmission({ ref }, [entry("select")], 3, () => "verified", ctx), {
     message: "verified landing project",
   });
 });
@@ -107,7 +128,7 @@ void test("only a read-only plan admits a numbered forge ref, and only without r
   const forge = "github.com/org/demo#7";
   const admit = (a: Record<string, unknown>, ...refs: string[]) => {
     const rows = refs.map((r) => [0, new Map(Object.entries({ ...local, ref: r }))] as const);
-    return unnamedAdmission(a, rows, 3, () => undefined);
+    return unnamedAdmission(a, rows, 3, () => undefined, ctx);
   };
   const refused = { message: "unnamed landing ref" };
   assert.equal(admit({ ref: forge, plan: true }, "item-7"), null);
@@ -134,6 +155,7 @@ void test("only a plain self identity and unlinked rows stay outside a forge wit
       [[0, new Map(Object.entries(asLedgerRow({ ...round, ...extra })))]],
       3,
       () => undefined,
+      ctx,
     );
   assert.equal(admit({ ref_identity: self, linked_issues: [] }), null);
   assert.equal(admit({ ref: null }), null);
@@ -266,7 +288,7 @@ void test("unnamed admission uses literal true and nonempty lists for blocking e
   ]) {
     const row = { ...implementation, ...fields };
     assert.equal(
-      unnamedAdmission({ ref }, [[0, new Map(Object.entries(row))]], 3, () => undefined),
+      unnamedAdmission({ ref }, [[0, new Map(Object.entries(row))]], 3, () => undefined, ctx),
       null,
     );
     const py = check([row], "repo");
@@ -275,4 +297,72 @@ void test("unnamed admission uses literal true and nonempty lists for blocking e
       check([{ ...implementation, ...fields, result: "FAILED" }]).stdout.includes(UNNAMED_HOLD),
     );
   }
+});
+
+void test("foreignSpendHold matches Python on untrimmed names, exempt rows, missing run_id, and suspicious repos", (t) => {
+  const { check } = fixture(t);
+  const trimmed = ["run-1", "run-2", "run-3"].map((run_id, i) => ({
+    ...round,
+    repo: i === 1 ? "orchard " : "orchard",
+    run_id,
+  }));
+  assert.equal(check(trimmed).exitCode, 3);
+  const exemptOther = [
+    { ...implementation, repo: "other-project" },
+    ...["run-1", "run-2", "run-3"].map((run_id) => ({ ...round, run_id })),
+  ];
+  assert.equal(check(exemptOther).exitCode, 3);
+  const noRunId = [round, { ...round }, { ...round }];
+  check(noRunId, "unnamed landing spend limit");
+  const row = (r: object) => [0, new Map(Object.entries(r))] as const;
+  const sameRounds = ["run-1", "run-2", "run-3"].map((run_id) => row({ ...round, run_id }));
+  for (const suspicious of [
+    "/tmp/work/wt-demo",
+    "/tmp/work/t3-abcdef",
+    "/tmp/work/.hidden",
+    "/tmp/work/unknown",
+    "/tmp/work/demo-12345678",
+  ]) {
+    assert.throws(
+      () =>
+        unnamedAdmission({ ref }, sameRounds, 3, () => undefined, {
+          ...ctx,
+          replay: { repo: suspicious },
+        }),
+      { message: "unnamed landing spend limit" },
+      suspicious,
+    );
+  }
+});
+
+// Both manual and plan admissions use the original checkout for the spend hold.
+// Generic retries keep their own argument source. Linked slots defer without writes.
+const capped = ["one", "two", "three"].map((run_id) => ({ ...round, run_id }));
+for (const mode of [[], ["--plan"]]) {
+  void test("local origin and caller checkout spelling " + mode.join(" "), (t) => {
+    const { repo, dir, check } = fixture(t);
+    git(repo, ["remote", "set-url", "origin", join(dir, "origin.git")]);
+    for (const args of [[], ["--repo", "."], ["--repo", "./"]]) {
+      const result = check(capped, "unnamed landing spend limit", [...mode, ...args]);
+      assert.ok(result.stdout.includes("name the canonical project"), result.stdout);
+    }
+    assert.ok(check(capped, undefined, [...mode, "--repo", repo]).stdout.includes("$REVIEW_BASE"));
+  });
+  void test("raised risk and original spend retry " + mode.join(" "), (t) => {
+    const { check, base, head } = fixture(t, false, "- Land: rebase\n");
+    const spent = check(capped, undefined, mode);
+    assert.ok(spent.stdout.includes("--risk low"), spent.stdout);
+    const generic = check(capped, undefined, [...mode, "--base", base, "--head", head]);
+    assert.ok(generic.stdout.includes("name the canonical project"), generic.stdout);
+  });
+}
+void test("amendment links defer before counting spend", (t) => {
+  const { check } = fixture(t);
+  for (const key of ["amends", "amendment_of"]) {
+    check(
+      capped.map((r, i) => (i === 2 ? { ...r, [key]: "a".repeat(64) } : r)),
+      "unnamed landing spend limit",
+    );
+  }
+  assert.ok(check(capped).stdout.includes("$REVIEW_BASE"));
 });

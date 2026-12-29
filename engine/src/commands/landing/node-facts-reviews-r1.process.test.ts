@@ -160,6 +160,7 @@ function buildPolicy(fx: Fixture, assetsPath: string, ledger: string, a: ld.Land
   Object.assign(a, li.a);
   const polFacts = nodePolicyFacts(envO, {
     a,
+    replay: li.replay,
     repoDir: fx.repo,
     assets,
     rawAssets: assets,

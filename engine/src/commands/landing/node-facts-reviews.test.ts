@@ -275,6 +275,7 @@ void test("nodeTargetReader, nodePreflightFacts, and nodePolicyFacts wire real N
     assert.deepEqual(pre.identityPolicy(null), {});
 
     const pol = nodePolicyFacts(env, {
+      replay: { ref: "item-1", risk: "low" },
       a: { ref: "item-1", risk: "low", now: "2026-12-25T10:00:00Z" },
       repoDir: dir,
       assets: EMPTY_ASSETS,
