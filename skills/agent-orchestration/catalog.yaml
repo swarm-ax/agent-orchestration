@@ -13,6 +13,7 @@ emergency_efforts: [max, ultra]
 quirks:
   claude: {standard_service_tiers: [default, standard, auto], t3_tier_option: fastMode}
   anthropic: {standard_service_tiers: [default, standard, auto], t3_tier_option: fastMode}
+  # Codex on T3 kills commands still running in the background at turn end; await needed commands or use a harness-tracked watch (references/harnesses.md).
   codex: {fast_quota_multiplier: 2.5, standard_service_tiers: [default, standard, flex, auto], t3_tier_option: serviceTier}
   openai: {standard_service_tiers: [default, standard, flex, auto], t3_tier_option: serviceTier}
 refusal_patterns:
