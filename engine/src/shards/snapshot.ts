@@ -348,7 +348,7 @@ export function sealShard(options: SealOptions): SealShardResult {
   const { fs, settings, root, host, shard, before } = options;
   if (shard.host !== host)
     throw new Error("Peer shards are read-only; action: seal only the local host's shards");
-  assertMonth(before);
+  assertCutoff(before, options.now, options.allowOpenMonth === true);
   const key = shardKey(shard);
   const dir = shardDir(root, shard);
   if (!privateDir(fs, root, dir, false, false)) return { shard: key, sealed: [], skipped: [] };

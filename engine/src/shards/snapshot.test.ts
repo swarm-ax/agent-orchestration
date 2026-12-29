@@ -388,3 +388,38 @@ void test("sealShard creates snapshots dir with 0700 via privateDir and refuses 
     hint("group or other access"),
   );
 });
+
+void test("sealShard refuses an open UTC month unless allowOpenMonth is true", () => {
+  const fs = new MemoryFs();
+  const shard: ShardId = { host: "h1", repo: "r" };
+  const march = Date.parse("2026-03-15T00:00:00.000Z");
+  makeBackend(fs, march).append(shard, [{ event: "scope" }]);
+  assert.throws(
+    () =>
+      sealShard({
+        root,
+        host: "h1",
+        fs,
+        settings,
+        shard,
+        before: "2026-04",
+        now: () => march,
+        allowOpenMonth: false,
+      }),
+    hint("open"),
+  );
+  const allowed = sealShard({
+    root,
+    host: "h1",
+    fs,
+    settings,
+    shard,
+    before: "2026-04",
+    now: () => march,
+    allowOpenMonth: true,
+  });
+  assert.deepEqual(
+    allowed.sealed.map((snap) => snap.month),
+    ["2026-03"],
+  );
+});
