@@ -20,7 +20,7 @@ export interface RangeEvidenceContext {
   readonly authorFor: (base: string, head: string) => Row;
 
   readonly rangeAuthorRuns: ReadonlySet<string>;
-  readonly allowSameFamily: (fam: string) => boolean;
+  readonly allowSameFamily: (fam: string, catalog: Catalog) => boolean;
   readonly chainAutomaticMerges?: boolean;
   readonly crossFamilyHighRisk?: unknown;
   readonly hasTextOnlyPaths?: boolean;
@@ -112,7 +112,7 @@ function checkRangeDiff(
   const retry = rd.rebaseCmd(ctx, row, old, cur, { model: strOr(row.implementer, "MODEL") });
   const oldAuth = readScopeAuthor(ctx, models, row, old, retry);
   const qual = ready.filter((p) => !ctx.rangeAuthorRuns.has(runKey(p.run_id) ?? ""));
-  const oldSame = ctx.allowSameFamily(oldAuth.fam);
+  const oldSame = ctx.allowSameFamily(oldAuth.fam, models);
   const oldOk = qualifyingReview(earlier, qual, models, oldAuth.author, oldAuth.fam, {
     sameFamilyRange: oldSame ? ([old[0], old[1]] as readonly [unknown, unknown]) : undefined,
     verifiedTransitions: true,
@@ -133,7 +133,7 @@ function checkRangeDiff(
     g.fail(
       `review run ${String(row.run_id)} is an implementer run; use a distinct reviewer run: ${retry}`,
     );
-  const curSame = ctx.allowSameFamily(curAuth.fam);
+  const curSame = ctx.allowSameFamily(curAuth.fam, models);
   const curOk = qualifyingReview([row], [row], models, curAuth.author, curAuth.fam, {
     sameFamilyRange: curSame ? ([cur[0], cur[1]] as readonly [unknown, unknown]) : undefined,
     verifiedTransitions: true,
