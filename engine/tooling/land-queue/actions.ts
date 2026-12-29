@@ -1,3 +1,8 @@
+import {
+  dependencyInstallOutput,
+  diagnoseDependencyInstall,
+  isDependencyInstall,
+} from "./dependency-download.ts";
 import type { FailureAnnotation } from "./failure-paths.ts";
 import { redact } from "./git-ops.ts";
 import type { StepObservation } from "./types.ts";
@@ -10,8 +15,8 @@ export const AGGREGATES = [
 ];
 const LOST = /lost communication|received a shutdown signal|not acquired by Runner|No space left/iu;
 const FINE = [null, "success", "skipped", "neutral"];
-// The steps of engine-build.yml that compile or check the candidate. Any other step of that workflow
-// fetches tools or moves files, so its failure blames no pull request.
+// The engine-build steps that compile or check the candidate. Other steps default to infrastructure
+// unless a dependency install has a diagnosed defect.
 export const COMPILE_STEPS = [
   "Build the targets of this leg",
   "Verify executable identities and smoke-test musl and Node",
@@ -25,6 +30,7 @@ export type Job = Omit<RawJob, "id"> & {
   notes: string[];
   annotationsUnavailable: boolean;
   annotations?: FailureAnnotation[];
+  dependencyInstallFailure?: NonNullable<ReturnType<typeof diagnoseDependencyInstall>>;
   id?: number;
 };
 type Run = { status: string; run_attempt: number; conclusion?: string | null };
@@ -58,8 +64,14 @@ export function createActions(slug: string, token: string, transport: Transport 
     const steps = job.steps.filter(({ conclusion }) => conclusion === "failure");
     const notes: string[] = [];
     const annotations: FailureAnnotation[] = [];
-    const done = (annotationsUnavailable: boolean) => {
+    const done = async (annotationsUnavailable: boolean): Promise<Job> => {
       const { name, conclusion, html_url } = job;
+      const install = steps.length === 1 && steps.some(isDependencyInstall);
+      const diagnosis = install ? diagnoseDependencyInstall(notes.join("\n")) : undefined;
+      const log =
+        install && diagnosis === undefined ? await jobLogTail(job.id).catch(() => "") : "";
+      const dependencyInstallFailure =
+        diagnosis ?? diagnoseDependencyInstall(dependencyInstallOutput(log));
       return {
         name,
         conclusion,
@@ -69,6 +81,7 @@ export function createActions(slug: string, token: string, transport: Transport 
         annotationsUnavailable,
         annotations,
         id: job.id,
+        ...(dependencyInstallFailure && { dependencyInstallFailure }),
       };
     };
     let url = `${repo}/check-runs/${job.id}/annotations?per_page=100`;
@@ -78,7 +91,7 @@ export function createActions(slug: string, token: string, transport: Transport 
         if (found === undefined) break;
         notes.push(...found.body.map(({ message }) => message ?? ""));
         annotations.push(...found.body);
-        if (!found.link.includes('rel="next"')) return done(false);
+        if (!found.link.includes('rel="next"')) return await done(false);
         const next = /<([^<>]*)>[^,<]*rel="next"/u.exec(found.link)?.[1] ?? "";
         if (!next.startsWith(`${API}/`)) break;
         url = next;
@@ -88,36 +101,37 @@ export function createActions(slug: string, token: string, transport: Transport 
     }
     return done(true);
   }
+  async function jobLogTail(id: number): Promise<string> {
+    const response = await transport(`${repo}/actions/jobs/${id}/logs`, {
+      headers,
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok || response.body === null) throw new Error("job log unavailable");
+    const reader = response.body.getReader();
+    const size = 256 * 1024;
+    const tail = new Uint8Array(size);
+    let written = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = value.subarray(Math.max(0, value.length - size));
+      const start = (written + value.length - bytes.length) % size;
+      const first = Math.min(bytes.length, size - start);
+      tail.set(bytes.subarray(0, first), start);
+      tail.set(bytes.subarray(first), 0);
+      written += value.length;
+    }
+    const start = written >= size ? written % size : 0;
+    const length = Math.min(written, size);
+    const decoder = new TextDecoder();
+    return (
+      decoder.decode(tail.subarray(start, Math.min(size, start + length)), { stream: true }) +
+      decoder.decode(tail.subarray(0, Math.max(0, start + length - size)))
+    );
+  }
   return {
     run: async (id) => (await get<Run>(`${repo}/actions/runs/${id}`))?.body,
-    async jobLogTail(id) {
-      const response = await transport(`${repo}/actions/jobs/${id}/logs`, {
-        headers,
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok || response.body === null) throw new Error("job log unavailable");
-      const reader = response.body.getReader();
-      const size = 256 * 1024;
-      const tail = new Uint8Array(size);
-      let written = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const bytes = value.subarray(Math.max(0, value.length - size));
-        const start = (written + value.length - bytes.length) % size;
-        const first = Math.min(bytes.length, size - start);
-        tail.set(bytes.subarray(0, first), start);
-        tail.set(bytes.subarray(first), 0);
-        written += value.length;
-      }
-      const start = written >= size ? written % size : 0;
-      const length = Math.min(written, size);
-      const decoder = new TextDecoder();
-      return (
-        decoder.decode(tail.subarray(start, Math.min(size, start + length)), { stream: true }) +
-        decoder.decode(tail.subarray(0, Math.max(0, start + length - size)))
-      );
-    },
+    jobLogTail,
     async badJobs(id) {
       const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
       const page = (await get<{ total_count: number; jobs: RawJob[] }>(url))?.body;
@@ -140,12 +154,20 @@ function observeJob(suite: string, job: Job): StepObservation {
   if (!timedOut && job.conclusion !== "failure")
     return { suite, role: "suite", conclusion: "cancelled", infrastructure: unknown };
   const upload = steps.length > 0 && steps.every(({ name }) => name.startsWith("Upload "));
-  const setup = suite === "engine-build" && !steps.some(({ name }) => COMPILE_STEPS.includes(name));
+  const install = steps.length === 1 && steps.some(isDependencyInstall);
+  const diagnosis = install
+    ? (job.dependencyInstallFailure ?? diagnoseDependencyInstall(job.notes.join("\n")))
+    : undefined;
+  const setup =
+    suite === "engine-build" &&
+    diagnosis !== "defect" &&
+    !steps.some(({ name }) => COMPILE_STEPS.includes(name));
   return {
     suite,
     role: upload && !unknown ? "artifact-upload" : "suite",
     conclusion: "failure",
-    infrastructure: unknown || setup || steps.length === 0 || noted(LOST),
+    infrastructure:
+      unknown || setup || steps.length === 0 || noted(LOST) || diagnosis === "network",
     oom: noted(/^Process completed with exit code 137\b/u),
   };
 }
