@@ -106,21 +106,21 @@ function parseClock(raw: string, hasZone: boolean): { hms: string; fraction: num
   return { hms: `${hour}:${minute}:${second}`, fraction: subsecond };
 }
 
+function timePart(raw: string, time: string, hasDefault: boolean, endOfDay: boolean): string {
+  if (time === "") return endOfDay && dateOnly.test(raw) && hasDefault ? "23:59:59" : "00:00:00";
+  return time.slice((time.codePointAt(0) ?? 0) > 0xffff ? 2 : 1);
+}
+
 export function instant(
   raw: string,
   defaultOffset?: () => number,
   endOfDay = true,
+  allowHour24 = false,
 ): ProductionTime | undefined {
   const parts = splitDate(raw);
   if (parts === undefined) return undefined;
   const { date, time } = parts;
-  const separator = (time.codePointAt(0) ?? 0) > 0xffff ? 2 : 1;
-  const rest =
-    time === ""
-      ? endOfDay && dateOnly.test(raw) && defaultOffset !== undefined
-        ? "23:59:59"
-        : "00:00:00"
-      : time.slice(separator);
+  const rest = timePart(raw, time, defaultOffset !== undefined, endOfDay);
   const rawZone = offsetTail.exec(rest)?.[0] ?? "";
   const clock = parseClock(rest.slice(0, rest.length - rawZone.length), rawZone !== "");
   if (clock === undefined) return undefined;
@@ -130,11 +130,13 @@ export function instant(
   const offset = rawZone === "" ? defaultOffset?.() : parseOffset(rawZone);
   if (offset === undefined) return undefined;
   // Supported Python versions disagree about rolling 24:00 forward to the next day.
-  if (clock.hms === "24:00:00") return deferNow("an hour 24 timestamp needs Python");
+  if (clock.hms === "24:00:00" && !allowHour24)
+    return deferNow("an hour 24 timestamp needs Python");
   const zone = zoneText(offset);
+  const rolled = clock.hms === "24:00:00" ? whole.iso.slice(0, 19) : calendar;
   return {
-    iso: calendar + fractionText(clock.fraction) + zone,
-    seconds: calendar + zone,
+    iso: rolled + fractionText(clock.fraction) + zone,
+    seconds: rolled + zone,
     micros: BigInt(whole.micros) + BigInt(clock.fraction - offset),
     offsetMicros: offset,
     offset: rawZone !== "",
@@ -144,6 +146,12 @@ export function instant(
 /** Observation timestamps use _ts: no stripping, and Z is replaced throughout. */
 export function timestamp(raw: string): ProductionTime | undefined {
   return instant(raw.replaceAll("Z", "+00:00"));
+}
+
+/** `_ts(entry, require_offset=True)` in exact epoch microseconds without deferring. */
+export function isoMicros(raw: unknown): bigint | null {
+  if (typeof raw !== "string") return null;
+  return instant(raw.replaceAll("Z", "+00:00"), undefined, true, true)?.micros ?? null;
 }
 
 /** Read the local clock with the caller's TZ, including POSIX rules and absolute zone files. */

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { RETAINED } from "../host/ledger.ts";
-import { backlogRows, optional } from "./host-files.ts";
+import { assetsText, backlogRows } from "./host-files.ts";
 import { segmentReader } from "./ledger-segments.ts";
 
 const row = (extra: object = {}): string =>
@@ -124,11 +124,11 @@ void test("F5: a link or FIFO swapped in after the check is neither followed nor
   assert.throws(() => backlogRows(ledger, env, []), { message: "backlog file needs Python" });
   const fifo = join(top, "fifo");
   execFileSync("mkfifo", [fifo]);
-  assert.throws(() => optional(fifo), { message: "backlog file needs Python" });
+  assert.throws(() => assetsText(fifo), { message: "backlog file needs Python" });
 });
 
 const sizeless = { skip: process.platform !== "linux" };
 void test("a file that holds more than its size says is left to Python", sizeless, () => {
   assert.equal(fs.statSync("/proc/version").size, 0);
-  assert.throws(() => optional("/proc/version"), { message: "backlog file needs Python" });
+  assert.throws(() => assetsText("/proc/version"), { message: "backlog file needs Python" });
 });

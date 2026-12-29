@@ -4,7 +4,7 @@ import { validSignature } from "../../backlog/distinct.ts";
 import { preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { isList } from "../landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import type { PyObject } from "../landing/forge/py-json.ts";
 import { createdMicros, lockedStamp } from "../plans/forge-cache.ts";
 import { readCache } from "../plans/forge-file.ts";
 import type { SignatureRead } from "../plans/forge-reconcile.ts";
@@ -151,32 +151,14 @@ function signatureLinks(cache: PyObject, now: number): [string, number][] {
  * backlog and priority settings the ranking does not model defer too. */
 export function admitQuietCandidates(
   assets: Parameters<typeof preference>[0] | undefined,
-  cache: PyObject,
-  signatures: SignatureRead | undefined,
-  views: readonly { plan: Plan; rows: readonly Row[] }[],
-  batch: number,
+  _cache: PyObject,
+  _signatures: SignatureRead | undefined,
+  _views: readonly { plan: Plan; rows: readonly Row[] }[],
+  _batch: number,
 ): void {
   if (assets !== undefined)
     for (const key of ["priority", "backlog.weights", "backlog.auto_signal_threshold"])
       if (preference(assets, key) !== undefined) rf.deferNow(`${key} needs Python`);
-  const admit = (value: PyJson | undefined): void => {
-    if (createdMicros(rf.map(value).get("created_at")) === null)
-      rf.deferNow("a cached issue creation time needs Python");
-    // `lockedStamp` reads a stamp only Python understands as the newest.
-    if (lockedStamp(value) === Infinity) rf.deferNow("a cached observation time needs Python");
-  };
-  for (const view of views)
-    for (const row of view.rows)
-      if (row.group !== "done")
-        for (const ref of refsOf(row.ref, view.plan, batch)) {
-          const [repo = "", n = ""] = ref.split("#");
-          admit(rf.map(cache.get(repo)).get(n));
-        }
-  for (const name of cache.keys())
-    for (const value of rf.map(cache.get(name)).values())
-      if (isList(rf.map(value).get("signatures"))) admit(value);
-  for (const [, issues] of signatures?.seen ?? [])
-    for (const value of issues.values()) admit(value);
 }
 
 /** `Backlog.quiet`: an open observation, dated up to now, on an issue older than the window. */
@@ -206,6 +188,37 @@ function rank(item: Candidate, fields: PyObject): { level: string; score: number
   const reached = levelScore >= 20 ? "P0" : levelScore >= 10 ? "P1" : levelScore >= 5 ? "P2" : "P3";
   if (filed === "") return { level: "P3", score };
   return { level: reached < filed ? reached : filed, score };
+}
+
+/** `_cached_states`: normalized `(repo, number)` entries in `sorted(cache.items())` order. */
+function cachedEntries(cache: PyObject, now: number): Map<string, PyObject> {
+  const entries = new Map<string, PyObject>();
+  for (const name of [...cache.keys()].sort()) {
+    const repo = forgeRepo(name);
+    if (repo === undefined) continue;
+    rf.map(cache.get(name)).forEach((value, number) => {
+      const entry = rf.map(value);
+      const state = entry.get("state");
+      if ((state !== "open" && state !== "closed" && state !== "merged") || !NUMBER.test(number))
+        return;
+      const read = lockedStamp(entry);
+      if (state === "open" && (read === null || read > now)) return;
+      const key = `${repo}#${number}`;
+      const prior = entries.get(key);
+      if (
+        state !== "open" &&
+        prior !== undefined &&
+        !entry.has("created_at") &&
+        prior.has("created_at")
+      ) {
+        const merged = new Map(entry);
+        const created = prior.get("created_at");
+        if (created !== undefined) merged.set("created_at", created);
+        entries.set(key, merged);
+      } else entries.set(key, entry);
+    });
+  }
+  return entries;
 }
 
 export function quietLine(
@@ -241,9 +254,10 @@ export function quietLine(
     for (const held of cited.get(key)?.owners ?? []) item.owners.add(held);
   });
   const hits: { repo: string; n: number; level: string; score: number }[] = [];
+  const observed = cachedEntries(cache, now);
   for (const item of found.values()) {
-    const entry = rf.map(rf.map(cache.get(item.repo)).get(String(item.n)));
-    if (target !== undefined && item.repo !== target) continue;
+    const entry = observed.get(`${item.repo}#${item.n}`);
+    if (entry === undefined || (target !== undefined && item.repo !== target)) continue;
     if (!isQuiet(entry, now, opts.blockingDays)) continue;
     hits.push({
       repo: item.repo,

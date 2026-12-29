@@ -5,7 +5,6 @@ import { CAP, more, shellQuote, shown } from "../../supervision/text.ts";
 import {
   admitCache,
   cachePath,
-  createdMicros,
   forgeStates,
   instantOf,
   prepareForgeStates,
@@ -163,11 +162,6 @@ export const makeBoardReconcile = (
         nudges: undefined,
       };
     }
-    wanted.forEach((numbers, repo) => {
-      for (const n of numbers)
-        if (createdMicros(rf.map(rf.map(pre.get(repo)).get(String(n))).get("created_at")) === null)
-          rf.deferNow("a cached issue creation time needs Python");
-    });
     const flow = rf.planFlow(fctx, pre, flowRecs, explicitRaw, instant.micros, opts);
     // Every query and date the report reads is admitted before the first write.
     const signatures =

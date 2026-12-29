@@ -147,7 +147,7 @@ void test("unmodelled reconcile preferences and ranking inputs defer without fil
     });
     assert.deepEqual(res.tsRes, { status: "defer", reason: "board.reconcile needs Python" });
   }
-  assertCleanDefer(
+  assertParity(
     ["--json", "--now", NOW],
     {
       assets: PREFERENCE,
@@ -155,7 +155,7 @@ void test("unmodelled reconcile preferences and ranking inputs defer without fil
         '{"acme/widgets":{"1":{"state":"open","ts":"2026-03-20T11:55:00Z","created_at":"20260301T000000Z"}}}',
       plans: ALPHA,
     },
-    "unmodelled ranking date after forge-state preparation",
+    "ISO basic created_at matches Python permissively",
   );
   assertCleanDefer(
     ["--now", NOW],

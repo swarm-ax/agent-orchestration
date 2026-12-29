@@ -119,15 +119,6 @@ void test("board --reconcile refuses invalid --forge-repo with exact Python pari
 void test("board --reconcile defers cleanly before any write or lock on unsupported inputs", () => {
   const cases: { name: string; args: string[]; fixture: Fixture }[] = [
     {
-      name: "corrupt forge cache",
-      args: ["--reconcile", "--now", NOW],
-      fixture: {
-        assets: "version: 1\n",
-        cache: "{not json",
-        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
-      },
-    },
-    {
       name: "observer cache env set",
       args: ["--reconcile", "--now", NOW],
       fixture: {
@@ -289,14 +280,14 @@ void test("a signature body only Python reads defers before any write", () => {
   );
 });
 
-void test("an ISO basic cached date defers for blocked and pending rows alike", () => {
+void test("an ISO basic cached date matches Python for blocked and pending rows alike", () => {
   const cache = JSON.stringify({
     "acme/widgets": {
       "1": { state: "open", created_at: "20260301T000000Z", ts: "2026-03-20T11:55:00+00:00" },
     },
   });
   for (const state of ["blocked", "pending"])
-    assertCleanDefer(
+    assertParity(
       ["--reconcile", "--now", NOW],
       {
         assets: "version: 1\n",
@@ -346,7 +337,7 @@ const seen = (created: string, ts = "2026-03-20T11:55:00+00:00") => ({
   ts,
 });
 
-void test("a signature issue outside the plans with a stamp only Python reads defers", () => {
+void test("a signature issue outside the plans with an ISO basic stamp matches Python", () => {
   const cache = JSON.stringify({
     "other/widgets2": {
       "2": {
@@ -355,7 +346,7 @@ void test("a signature issue outside the plans with a stamp only Python reads de
       },
     },
   });
-  assertCleanDefer(
+  assertParity(
     ["--reconcile", "--now", NOW],
     { assets: "version: 1\n", cache, plans: ALPHA, gh: forge(openStates("2026-03-01T00:00:00Z")) },
     "ISO basic observation time",

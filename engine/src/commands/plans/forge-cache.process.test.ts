@@ -13,7 +13,6 @@ import { dirname } from "node:path";
 import test from "node:test";
 
 import {
-  Deferral,
   FRESH,
   LATER,
   none,
@@ -66,16 +65,18 @@ void test("a newer entry written during the fetch wins", (t) => {
   assert.match(box.read(), pythonRegex('"merged"'));
 });
 
-void test("an ambiguous cache defers before the forge, the lock and any write", (t) => {
+void test("a corrupt, non-object, or non-ISO cache is read permissively like Python", (t) => {
+  const exec: Exec = () => reply({ data: { repository: { r1: { issueState: "OPEN" } } } });
   for (const cache of [
     "{",
     "[]",
     '{"o/r": {"1": {"state": "open", "ts": "2026-12-28T13+00:00"}}}',
   ]) {
-    const { ctx, path, read } = sandbox(t, none, cache);
-    assert.throws(() => forgeStates(ctx, new Map([["o/r", new Set([1])]]), OPTIONS, NOW), Deferral);
-    assert.equal(read(), cache);
-    assert.equal(existsSync(path + ".lock.sqlite"), false);
+    const { ctx } = sandbox(t, exec, cache);
+    assert.deepEqual(
+      [...forgeStates(ctx, new Map([["o/r", new Set([1])]]), OPTIONS, NOW)],
+      [["o/r#1", "open"]],
+    );
   }
 });
 
@@ -103,12 +104,12 @@ void test("an entry with no offset is overwritten, as Python does", (t) => {
     }
 });
 
-void test("a stamp with an offset only Python reads defers before the lock", (t) => {
-  const cache = '{"o/r": {"1": {"state": "gone", "ts": "2026-12-28T13+00:00"}}}';
-  const { ctx, path, read } = sandbox(t, none, cache);
-  assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex("timestamp"));
+void test("a stamp with an hour-only offset is read as Python does", (t) => {
+  const cache = '{"o/r": {"1": {"state": "closed", "ts": "2026-12-28T13+00:00"}}}';
+  const { ctx, read } = sandbox(t, open, cache);
+  assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+  // The existing closed stamp (13:00Z) is newer than NOW (12:00Z), so Python preserves it.
   assert.equal(read(), cache);
-  assert.equal(existsSync(path + ".lock.sqlite"), false);
 });
 
 // `check` runs just before the lock, so what it writes is what a concurrent writer left.
@@ -132,28 +133,47 @@ void test("a cache broken by the time the lock is held reads as empty", (t) => {
   }
 });
 
-void test("under the lock, big ints survive and an unreadably deep cache is left alone", (t) => {
+void test("under the lock, big ints survive and uncertain depth or digit limits are left alone", (t) => {
   const { path, read } = sandbox(t, none);
   updateCache(path, raced(path, '{"a": 9007199254740993}'), (cache) => cache);
   assert.equal(read(), '{"a": 9007199254740993}\n');
-  const deep = "[".repeat(300) + "]".repeat(300);
-  assert.equal(
-    updateCache(path, raced(path, deep), () => assert.fail("no change")),
-    false,
-  );
-  assert.equal(read(), deep);
+  for (const uncertain of [
+    `{"d":${"[".repeat(512)}${"]".repeat(512)}}`,
+    `{"d":${"[".repeat(10_000)}${"]".repeat(10_000)}}`,
+    "[".repeat(50_300) + "]".repeat(50_300),
+    "[".repeat(60_000) + "]".repeat(60_000),
+    `{"x":${"9".repeat(4301)}}`,
+  ]) {
+    assert.equal(
+      updateCache(path, raced(path, uncertain), () => assert.fail("no change")),
+      false,
+    );
+    assert.equal(read(), uncertain);
+  }
 });
 
-void test("a cache broken during the fetch defers before the lock", (t) => {
+void test("uncertain JSON limits defer cleanly before the forge, lock and write", (t) => {
+  for (const [label, cache, pattern] of [
+    ["4301-digit int", `{"x":${"9".repeat(4301)}}`, "digit limit"],
+    ["depth 50,300", "[".repeat(50_300) + "]".repeat(50_300), "nests past Python's limit"],
+    ["depth 60,000", "[".repeat(60_000) + "]".repeat(60_000), "nests past Python's limit"],
+  ] as const) {
+    const { ctx, path, read } = sandbox(t, none, cache);
+    assert.throws(() => forgeStates(ctx, one, OPTIONS, NOW), pythonRegex(pattern), label);
+    assert.equal(read(), cache, label);
+    assert.equal(existsSync(path + ".lock.sqlite"), false, label);
+  }
+});
+
+void test("a cache broken during the fetch reads as empty under the lock", (t) => {
   let path = "";
   const box = sandbox(t, (request) => {
     writeFileSync(path, "[]");
     return open(request);
   });
   path = box.path;
-  assert.throws(() => forgeStates(box.ctx, one, OPTIONS, NOW), pythonRegex("JSON object"));
-  assert.equal(box.read(), "[]");
-  assert.equal(existsSync(path + ".lock.sqlite"), false);
+  assert.deepEqual([...forgeStates(box.ctx, one, OPTIONS, NOW)], [["o/r#1", "open"]]);
+  assert.equal(box.read(), `{"o/r": {"1": {"state": "open", "ts": "${NOW.iso}"}}}\n`);
 });
 
 void test("a dangling cache link is unreadable, not absent", (t) => {
