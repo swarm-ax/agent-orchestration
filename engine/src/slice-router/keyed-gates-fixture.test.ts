@@ -92,7 +92,7 @@ export function call(
   return { status: done.status, stdout: done.stdout, stderr: done.stderr };
 }
 export const keyed = (args: readonly string[]): string[] => [...args, "--idempotency-key", "k"];
-const rows = () =>
+export const rows = (): Record<string, unknown>[] =>
   readFileSync(ledger, "utf8")
     .split("\n")
     .filter(Boolean)

@@ -10,6 +10,7 @@ import {
   approve,
   ASSETS,
   both,
+  checked,
   bound,
   call,
   DEFERRED,
@@ -29,6 +30,7 @@ import {
   REF,
   reviewer,
   round,
+  rows,
   selected,
   state,
   store,
@@ -38,12 +40,16 @@ import { gateCall } from "./keyed-gates.ts";
 import { markWrite } from "./wrote.ts";
 
 // What a keyed gate records, and when a stored success may be returned again (#618 B2c).
+const recorded = "review-round --ref beds --run-id rev-1 --result clean --evidence diff-ok"
+  .split(" ")
+  .concat("--base", fx.base, "--head", fx.head);
 for (const python of [true, false]) {
   const from = python ? "Python" : "Node";
   for (const [label, args] of Object.entries({
     "select implementer": pick,
     "select reviewer": reviewer,
     "review-round": pass,
+    "review-round over a range": recorded,
   }))
     void test(`${label}: the other engine replays ${from}'s stored success`, () => {
       assert.equal(both(keyed(args), python, written).status, 0);
@@ -81,6 +87,24 @@ for (const python of [true, false]) {
   });
 }
 
+for (const python of [true, false])
+  void test(`land-check --plan: the other engine replays ${python ? "Python" : "Node"}'s stored plan`, () => {
+    approve();
+    const args = keyed([checked[0] ?? "", "--plan", ...checked.slice(1)]);
+    const first = both(args, python, written);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.ok(first.stdout.includes("to verify landing"), first.stdout);
+    assert.deepEqual([receipt().streams, receipt().files], [[], []]);
+    add({
+      ...cleanRow(REF, fx.base, fx.head, "rev-16"),
+      result: "findings",
+      ts: "2026-12-26T10:00:00Z",
+    });
+    // The plan needs review recovery now, which Node leaves to Python.
+    assert.deepEqual(call(false, args), DEFERRED);
+    assert.deepEqual(call(true, args), first);
+  });
+
 const SPENT: Record<string, () => void> = {
   "a spent budget": () => {
     for (const id of ["r-1", "r-2", "r-3"])
@@ -116,6 +140,17 @@ const LATER: Record<string, { row?: Record<string, unknown>; text?: string; node
   },
   "another project": {
     row: round("r-1", { repo: "other", ref_identity: { ...local, namespace: "other" } }),
+  },
+  "a project only the label ties to this one": {
+    row: {
+      event: "review-round",
+      repo: "other",
+      ref: "beds",
+      run_id: "o-1",
+      result: "findings",
+      ts: "2026-12-26T10:00:00Z",
+    },
+    node: true,
   },
   "an unidentified project": { row: round("r-1", { repo: "other", ref_identity: undefined }) },
   "a final decision": { row: round("c-1", { event: "review-cap", decision: "final-review" }) },
@@ -252,6 +287,42 @@ void test("land-check: an adapter preflight replays only over its approved range
   const held = call(true, args);
   assert.notEqual(held.status, 0);
   assert.deepEqual(call(false, args), held);
+});
+
+void test("land-check: a keyed plan transfer is always left to Python", () => {
+  const reviewed = { ...cleanRow("beds", fx.base, fx.head, "rev-1"), ref_identity: local };
+  const { repo, ref, base, head, ts, ref_identity } = reviewed as Record<string, unknown>;
+  const by = { model: "gpt-5.4", role: "implementer" };
+  add({ event: "implementation", repo, ref, base, head, ts, ref_identity, ...by });
+  add(reviewed);
+  const args = keyed([...adapted, "--write-receipt", join(state, "pr.json"), "--plan-ref=beds"]);
+  assert.deepEqual(call(false, args), DEFERRED);
+  const first = call(true, args);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(call(true, args), first);
+});
+
+void test("both engines record the same outputs for a round over a range and for a plan", () => {
+  const plan = [checked[0] ?? "", "--plan", ...checked.slice(1)];
+  for (const args of [recorded, plan]) {
+    const seen = [true, false].map((python) => {
+      rmSync(store, { recursive: true, force: true });
+      writeFileSync(ledger, "");
+      approve();
+      const { status, stdout } = call(python, keyed(args));
+      const { streams, files } = receipt();
+      return {
+        status,
+        stdout,
+        streams,
+        files: files?.filter(({ path }) => !path.endsWith("-cache.json")),
+        events: rows().map(({ event }) => event),
+      };
+    });
+    assert.equal(seen[0]?.status, 0);
+    assert.deepEqual(seen[1], seen[0]);
+  }
 });
 
 void test("land-check: a held first run completes its receipt with the gate index", () => {
