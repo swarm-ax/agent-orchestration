@@ -1,13 +1,19 @@
 // #617 B7a P5: real RoundPorts / DecideHooks / CapHooks wiring --cap, --resolves (#1117), and linked port.
 import { randomUUID } from "node:crypto";
 
-import { createCorrectionPorts, nodeCapHooks } from "./node-cap-hooks.ts";
+import { createCorrectionPorts, inputGit, nodeCapHooks } from "./node-cap-hooks.ts";
 import * as st from "./node-cap-step.ts";
 import { precheckUpdate, updateHooks } from "./node-cap-update.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import { decorateLocal, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
+import {
+  checkoutGit,
+  decorateLocal,
+  portedLocalRef,
+  reviewLine,
+  type Gate,
+} from "./node-round-io.ts";
 import {
   nodeRecordPorts,
   nodeRoundPorts,
@@ -40,10 +46,8 @@ export interface NodeCapRoundOptions extends NodeRoundOptions {
 }
 type Opts = NodeCapRoundOptions;
 type RI = rev.RecordInput;
-type Strs = readonly string[];
 type SSet = ReadonlySet<string>;
 const DEFER_CAP = "dirty,forge_state,brief,text_only".split(",");
-const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";
 
@@ -201,20 +205,6 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   };
 }
 
-function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, names?: SSet) {
-  const repo = h.isStr(i.record.repo) ? i.record.repo : "";
-  const [prRef, linkedIssues, { path, aliases }] = [String(i.record.ref), o.linkedIssues ?? [], i];
-  const linked = lk.readLinkedIssueRows({ path, repo, prRef, linkedIssues, aliases, names });
-  const options = asOpts(i.options);
-  return lk.validateLinkedResolutions({
-    turn: { ref: prRef, row },
-    runs,
-    linked,
-    options,
-    retry: ry,
-  });
-}
-
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
   const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases, sameFn(o.admission));
@@ -234,9 +224,15 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
   }
-  const explicit = resList(r);
-  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
-    checkLinked(inp, { ...prev, ...r }, explicit, o, emptyRetry);
+  const [explicit, merged, issues] = [resList(r), { ...prev, ...r }, o.linkedIssues ?? []];
+  const ranged =
+    inp.rebaseFrom !== undefined ||
+    inp.mergeFrom !== undefined ||
+    ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(merged, k));
+  if (explicit.length > 0 && issues.length > 0 && !ranged)
+    lk.checkLinkedRound(inp, merged, explicit, issues, emptyRetry, {
+      pair: lk.buildLinkedPair(hc.a, hc.root, inputGit(hc.root, hc.env), inp),
+    });
 }
 
 export function capFlow(
@@ -305,10 +301,21 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       };
       const br = nodeRecordPorts(inp, { ...p, heldPrint: ctx.print });
       const evidence: rev.TailHooks["evidence"] = (eff, t, v) => {
-        const ex = resList(t.record);
-        return ex.length > 0 && (o.linkedIssues?.length ?? 0) > 0
-          ? checkLinked(inp, eff, ex, o, ctx.retry, names)
-          : br.tail.evidence(eff, t, v);
+        const [ex, issues] = [resList(t.record), o.linkedIssues ?? []];
+        if (ex.length === 0 || issues.length === 0) return br.tail.evidence(eff, t, v);
+        const ev = lk.buildLinkedEvidence({
+          ...hc,
+          inp,
+          eff,
+          turn: t,
+          names,
+          assets: ctx.assets,
+          catalog: base.catalog,
+          git: () => checkoutGit({ cwd: ctx.repoDir, env: o.env }),
+          batchGit: inputGit(ctx.repoDir, o.env),
+          shadowMatch: br.shadowMatch,
+        });
+        return lk.checkLinkedRound(inp, eff, ex, issues, ctx.retry, ev, names);
       };
       const cap = capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd, br.shadowMatch);
       return runNodeRecord(inp, {
