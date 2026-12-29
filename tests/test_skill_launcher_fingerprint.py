@@ -1,4 +1,4 @@
-"""The opt-in lookup of the engine by the signed identity of the skill folder."""
+"""The default lookup of the engine by the signed identity of the skill folder."""
 
 import hashlib
 import os
@@ -95,18 +95,45 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         self.assertTrue(self.final.exists())
         self.assertFalse(self.record.exists())
 
-    def test_the_default_uses_engine_txt_and_asks_nothing(self):
-        for value in ({}, {"AO_ENGINE_FINGERPRINT": ""}, {"AO_ENGINE_FINGERPRINT": "0"}):
+    def test_the_default_uses_the_signed_engine(self):
+        for value in ({}, {"AO_ENGINE_FINGERPRINT": ""}):
             with self.subTest(value=value):
                 shutil.rmtree(self.cache, ignore_errors=True)
-                (self.root / "log").unlink(missing_ok=True)
                 result = self.run_orch("install", **value)
-                self.assert_engine_txt(result)
-                self.assertEqual(result.stderr, "")
-                self.assertEqual(self.lines("asked"), [])
-                self.record.write_text(recorded(self.rows))
-                answer = self.run_orch("probe", entry=self.bundled, **value).stdout
-                self.assertTrue(answer.endswith("|probe\n"), answer)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(self.record.read_text(), recorded(self.rows))
+                self.assertFalse(self.final.exists())
+                self.assertEqual(self.run_orch("probe", entry=self.bundled, **value).stdout, "signed probe\n")
+
+    def test_zero_uses_only_engine_txt_and_asks_nothing(self):
+        off = {"AO_ENGINE_FINGERPRINT": "0"}
+        result = self.run_orch("install", **off)
+        self.assert_engine_txt(result)
+        self.assertEqual((result.stderr, self.lines("asked")), ("", []))
+        self.record.write_text(recorded(self.rows))
+        answer = self.run_orch("probe", entry=self.bundled, **off).stdout
+        self.assertTrue(answer.endswith("|probe\n"), answer)
+        (self.skill / "scripts/engine.txt").unlink()
+        shutil.rmtree(self.cache)
+        result = self.run_orch("install", **off)
+        self.assertEqual((result.returncode, result.stderr.count("action:")), (1, 1))
+        self.assertIn("unset AO_ENGINE_FINGERPRINT", result.stderr)
+        self.assertFalse(self.cache.exists())
+
+    def test_without_engine_txt_a_missing_answer_or_node_is_one_action_and_a_clean_cache(self):
+        (self.skill / "scripts/engine.txt").unlink()
+        cases = {
+            "no answer": ({"ANSWER": "3"}, "no signed engine is available"),
+            "no network": ({"ANSWER": "4"}, "connect to the network"),
+            "old node": ({"NODE_VERSION": "v16.20.2"}, "Node 18+ is required"),
+        }
+        for name, (env, message) in cases.items():
+            with self.subTest(name):
+                result = self.run_orch("install", entry=self.bundled, **env)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertEqual(result.stderr.count("action:"), 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.cache.exists())
 
     def test_the_resolver_prefers_an_absolute_node_override_outside_path(self):
         override = self.root / "custom node"
@@ -144,7 +171,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
         self.assertEqual((result.stderr.count("action:"), self.lines("asked"), self.lines("log")), (1, [], []))
         self.assertFalse(self.record.exists())
 
-    def test_the_opt_in_installs_and_runs_the_signed_engine_in_every_shell(self):
+    def test_the_setting_installs_and_runs_the_signed_engine_in_every_shell(self):
         for name, shell in base.SHELLS.items():
             with self.subTest(shell=name):
                 self.shell = shell
@@ -317,7 +344,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
                     self.assertEqual((self.lines("asked"), self.lines("log")), ([], []))
 
     def test_a_record_that_no_longer_applies_leaves_the_choice_to_engine_txt(self):
-        self.assertEqual(self.run_orch("install").returncode, 0)
+        self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="0").returncode, 0)
         self.assertEqual(self.run_orch("install", AO_ENGINE_FINGERPRINT="1").returncode, 0)
         good = self.record.read_text()
 

@@ -28,6 +28,8 @@ npx skills remove agent-orchestration
 
 For project-level installs, omit `-g`.
 
+**The first install of the verified native engine requires Node.js 18 or later**, on `PATH` or named by an absolute path in `AO_NODE`, and network access: Node verifies the signature of the engine built for your copy of the skill. This also applies when a plugin or a copied folder delivered the skill. Once the engine is in the cache, it runs without Node, Python or a network. Run `sh <skill>/scripts/orch install` to install it ahead of time; see the [installer reference](engine/src/installer/README.md).
+
 | Harness | User-level path | Native install option | Config-dir override |
 |---|---|---|---|
 | Antigravity | `~/.gemini/antigravity/skills/` (or `~/.agents/skills/`) | Copy `skills/agent-orchestration/` or pass `-a antigravity` | — (project `.agents/skills/`) |

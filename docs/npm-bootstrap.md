@@ -252,7 +252,7 @@ In release mode `npm-publish.yml` ships the binaries that `engine-release.yml`
 built, attested and published as the `engine-v<version>` release, not files
 uploaded to the `v*` release. `python3 -m tools.npm_engine_assets` picks the
 engine tag built from this tree's `engine/` (`engine-v<release version>`, else
-the version `engine.txt` pins), waits up to 30 minutes for that release to
+the version of an `engine.txt` in the tree, if there is one), waits up to 30 minutes for that release to
 hold all five binaries and `engine.txt`, and then runs `gh attestation verify`
 on each file with the signer workflow `engine-release.yml`, the source ref
 `refs/tags/engine-v<version>` and the source digest of that tag's commit. It

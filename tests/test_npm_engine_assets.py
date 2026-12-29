@@ -180,6 +180,11 @@ class EngineAssets(unittest.TestCase):
         self.commit()
         with self.assertRaisesRegex(ValueError, "no engine-v1.0.2 or engine-v1.0.0 tag"):
             assets.engine_tag(self.repo, self.command, "1.0.2")
+        (self.repo / PIN).unlink()
+        self.git("tag", "engine-v1.0.2", self.commit())
+        self.assertEqual(assets.engine_tag(self.repo, self.command, "1.0.2")[0], "engine-v1.0.2")
+        with self.assertRaisesRegex(ValueError, "no engine-v1.0.3 tag"):
+            assets.engine_tag(self.repo, self.command, "1.0.3")
 
 
 if __name__ == "__main__":

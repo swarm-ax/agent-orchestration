@@ -5,12 +5,14 @@ The bundled skill and `bin/orch` default to Python except for the commands liste
 default when `AO_ENGINE` is empty (roll back by deleting the word from `RELEASED`, setting
 `preferences.runtime.slice_overrides: {<command>: python}` on one host—including `AO_ENGINE=hybrid`
 hosts—or setting `AO_ENGINE=python` for all commands). Run `sh scripts/orch install` from the skill
-to download and verify its pinned engine, then set `AO_ENGINE=ts` to use it. With this opt-in,
+to download and verify its [signed engine](#engine-by-signed-fingerprint), then set `AO_ENGINE=ts`
+to use it. **The first install of the verified native engine requires Node 18 or later** on `PATH` or
+in `AO_NODE`; once cached, the engine runs without Node, Python or a network. With `AO_ENGINE=ts`,
 `AO_NATIVE=0` selects Python and `AO_NATIVE=require` refuses fallback. Python selection and hosts
-without a published build always keep the Python route. The skill looks up the exact pin on disk.
+without a published build always keep the Python route. The skill looks up its signed record on disk.
 
 When `AO_ENGINE` or a `RELEASED` command routes to the engine and no verified binary matches the
-pin, the call answers on Python at once. When `preferences.runtime.engine_install` or
+record, the call answers on Python at once. When `preferences.runtime.engine_install` or
 `AO_ENGINE_INSTALL` allows it
 ([setting](../../../skills/agent-orchestration/references/assets-updates.md#runtime-overrides)), it
 also starts the same `sh scripts/orch install` detached, with the launcher's own
@@ -19,14 +21,14 @@ and no other descriptor of the caller. Nothing starts and nothing is printed wit
 without `curl` or `wget`, when the nearest existing cache folder is not writable, or when the cache
 path is relative or holds an empty, `.` or `..` component. Otherwise nothing starts when the install
 would refuse the cache or while another install holds a lock younger than 10 minutes. Under `ask`
-nothing starts: when `AO_ENGINE` selects the engine, the one call that creates `.asked` for the pin
+nothing starts: when `AO_ENGINE` selects the engine, the one call that creates `.asked` for the identity
 prints one `action:` line naming the install command and the setting (and `scripts/orch check`
 prints the line on every miss, even while the install would refuse the cache); hosts without
 `AO_ENGINE` print nothing. Neither looks at the lock. The
 background install takes the `.install` lock or leaves at once. It takes over a lock older than 10
 minutes and deletes the partial downloads nobody wrote to for as long. A failure writes `.retry`
 (the next allowed time, 10 minutes and then 1 hour later, the count and the reason) and
-`native.health.json`. The first failure for a pin also leaves `.told`, and the one later call that
+`native.health.json`. The first failure for an identity also leaves `.told`, and the one later call that
 removes it prints one `action:` line. `install` ignores `.retry`, and a success removes both files.
 Without `python3` or `scripts/orch.py`, a miss starts the same shared download in `sh`, polls the
 verified marker for up to `AO_ENGINE_WAIT_SECONDS` (default `60`), stops early when `.retry` is not
@@ -78,10 +80,12 @@ beside the manifest, if there is one, and refuses a release it does not pin (`pi
 dangling link counts as an unreadable file, not as an absent one. The
 launcher reads the one beside `bin/orch`, so keep the manifest there too.
 
-## Engine by signed fingerprint (opt-in)
+## Engine by signed fingerprint
 
-`engine.txt` chooses the engine unless `AO_ENGINE_FINGERPRINT` is `1` or `require`. The opt-in
-applies to the skill launcher and to `bin/orch install` without arguments:
+The signed identity of the skill folder chooses the engine, for the skill launcher and for
+`bin/orch install` without arguments. The skill ships no `engine.txt`, `engine-node.txt` or
+`engine.mjs`. `AO_ENGINE_FINGERPRINT` changes the choice: `0` turns the signed lookup off and leaves
+only an `engine.txt` beside the launcher, and `require` never falls back to that file.
 
 1. `install` computes the engine identity of the skill folder: SHA-256 of the version in `SKILL.md`
    and the sorted names of the empty files in `engine-changes/`, one per line.
@@ -96,16 +100,17 @@ applies to the skill launcher and to `bin/orch install` without arguments:
    `<cache>/identity-<fingerprint>`, so a failed install keeps the record and engine before it. A host
    without a published binary installs the Node bundle alone.
 
-Other commands read the record and never ask, so they need no network. Without a record or its verified
-binary, `engine.txt` decides. A call that runs on Node takes the verified Node bundle of the record,
-else `scripts/engine.mjs`. On Node older than 24, without a build for the host, or when no answer
-exists, `install` keeps its default behavior, and `require` makes it exit 1 instead. An answer that
-fails a check always exits 1 and installs nothing.
+Other commands read the record and never ask, so they need no Node, Python or network. Without a
+record or its verified binary, the call is a miss as described above. A call that runs on Node takes
+the verified Node bundle of the record.
 
-A first install needs the network. When it gets no reply, or a download fails, `install` prints one
-`action:` line that names the command to rerun, exits 1 and leaves no download and no record. With `1`
-and an `engine.txt`, `install` first tries that pin. When the recorded engine is already installed,
-`install` without a reply exits 0.
+A first install needs the network and Node 18 or later, which verifies the signature. Without that
+Node, without a reply or without an answer, or when a download fails, `install` prints one `action:`
+line, exits 1 and leaves no download and no record. If an `engine.txt` is beside the launcher,
+`install` uses that pin instead when Node, the reply or the answer is missing. An answer that fails a
+check always exits 1 and installs nothing. A host with neither a published binary nor Node 26 exits 0
+and keeps the Python route. When the recorded engine is already installed, `install` without Node or
+without a reply exits 0.
 
 `engine-publish.yml` first creates the immutable `engine-src-<source_hash>` release if it is missing.
 Then it verifies the `manifest.json` of that release and attests the identity with it, also when only

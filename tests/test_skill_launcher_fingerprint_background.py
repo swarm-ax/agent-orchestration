@@ -91,6 +91,25 @@ class BackgroundSignedEngine(unittest.TestCase):
             self.assertEqual(installer.communicate(timeout=5), ("", ""))
             self.assertEqual((len(self.lines("asked")), len(self.lines("log"))), (1, 1))
 
+    def test_a_first_call_without_node_waits_for_one_clear_action(self):
+        for name in ("orch.py", "engine.txt"):
+            (self.skill / "scripts" / name).unlink()
+        result = self.run_orch("probe", entry=self.bundled, NODE_VERSION="v16.20.2")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertEqual(result.stderr.count("action:"), 1, result.stderr)
+        self.assertIn("node_too_old: Node 18+ is required", result.stderr)
+        self.assertEqual((self.lines("log"), self.record.exists()), ([], False))
+
+    def test_python_answers_while_no_engine_is_cached(self):
+        (self.skill / "scripts/engine.txt").unlink()
+        (self.skill / "scripts/orch.py").write_text("print('python answered')\n")
+        call = self.run_orch("probe", entry=self.bundled, NODE_VERSION="v16.20.2")
+        self.assertEqual((call.returncode, call.stdout), (0, "python answered\n"), call.stderr)
+        deadline = time.monotonic() + 10
+        while not list(self.cache.rglob(".retry")) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self.record.exists())
+
     def test_ask_is_recorded_under_the_identity(self):
         result = self.run_orch("probe", AO_ENGINE_FINGERPRINT="require", AO_ENGINE_INSTALL="ask")
         self.assertIn("ask", result.stderr)

@@ -14,14 +14,17 @@ ASSETS = tuple("agent-orchestration-" + target for target in TARGETS)
 
 
 def engine_tag(root, run, version):
-    """The engine tag built from this tree: engine-v<release version> first, then the version engine.txt pins."""
+    """The engine tag built from this tree: engine-v<release version> first, then the version of an engine.txt."""
     tree = git_output(root, run, "rev-parse", "HEAD:engine").strip()
-    pinned = parse_pins(git_output(root, run, "show", "HEAD:" + PIN))[0]
-    for candidate in dict.fromkeys((version, pinned)):
+    candidates = [version]
+    if git_output(root, run, "ls-tree", "HEAD", "--", PIN).strip():
+        candidates.append(parse_pins(git_output(root, run, "show", "HEAD:" + PIN))[0])
+    for candidate in dict.fromkeys(candidates):
         rc, commit = run(["git", "rev-list", "-n1", "refs/tags/engine-v" + candidate], root)
         if not rc and git_output(root, run, "rev-parse", f"{commit.strip()}:engine").strip() == tree:
             return "engine-v" + candidate, commit.strip()
-    raise ValueError(f"no engine-v{version} or engine-v{pinned} tag was built from this tree's engine/; "
+    names = " or ".join("engine-v" + candidate for candidate in dict.fromkeys(candidates))
+    raise ValueError(f"no {names} tag was built from this tree's engine/; "
                      "tag the engine for this release first")
 
 

@@ -427,7 +427,13 @@ def perf_launcher(args, out):
         env = dict(PATH=f"{root}:/usr/bin:/bin", HOME=str(root), AO_BIN_CACHE_DIR=str(root / "cache"), AO_ENGINE="ts")
         launcher = root / "orch"
         binary = root / f"cache/1/{target}-{digest[:12]}/orch"
-        subprocess.run([launcher, "install"], env=env, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([launcher, "install"], env=env | {"AO_ENGINE_FINGERPRINT": "0"}, check=True,
+                       stdout=subprocess.DEVNULL)
+        # Time the default route: the signed record of the skill folder, without engine.txt.
+        (root / "engine.txt").unlink()
+        (root.parent / "SKILL.md").write_text('---\n  version: "1"\n---\n')
+        identity = hashlib.sha256(b"1\n").hexdigest()
+        (root / f"cache/identity-{identity}").write_text(f"1 {target} {digest} {'0' * 64}\n")
         samples = []
         for index in range(args.runs + 1):
             pair = {}
