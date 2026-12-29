@@ -19,37 +19,10 @@ import { runLaunch } from "./launch.ts";
 
 const STAMP_RE = pythonRegex(String.raw`-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$`);
 
-const ASSETS_ALL = `version: 1
-providers:
-  - id: codex
-    status: ok
-    groups:
-      - name: g
-        models: [gpt-6-2-sol, gpt-6-1-terra, gpt-6-luna]
-        status: ok
-        used_percent: 10
-        resets_at: 2030-01-02T00:00:00+00:00
-  - id: claudeAgent
-    status: ok
-    groups:
-      - name: g
-        models: [claude-opus-5-5, claude-sonnet-5-5]
-        status: ok
-        used_percent: 10
-        resets_at: 2030-01-02T00:00:00+00:00
-`;
-
-const ASSETS_CODEX_ONLY = `version: 1
-providers:
-  - id: codex
-    status: ok
-    groups:
-      - name: g
-        models: [gpt-6-2-sol, gpt-6-1-terra, gpt-6-luna]
-        status: ok
-        used_percent: 10
-        resets_at: 2030-01-02T00:00:00+00:00
-`;
+const g = (models: string) =>
+  `groups: [{ name: g, models: [${models}], status: ok, used_percent: 10, resets_at: 2030-01-02T00:00:00+00:00 }]`;
+const ASSETS_CODEX_ONLY = `version: 1\nproviders:\n  - id: codex\n    status: ok\n    ${g("gpt-6-2-sol, gpt-6-1-terra, gpt-6-luna")}\n`;
+const ASSETS_ALL = `${ASSETS_CODEX_ONLY}  - id: claudeAgent\n    status: ok\n    ${g("claude-opus-5-5, claude-sonnet-5-5")}\n`;
 const VALID_SINGLE_PLAN =
   "# Wave plan\n\n## Current state\n\n- State: running\n- Owner: coordinator\n";
 const VALID_MULTI_PLAN =
@@ -116,6 +89,13 @@ function stripVolatile(row: Record<string, unknown>): void {
   delete row.idempotency_key;
 }
 
+const pyLaunch = (ctx: ReturnType<typeof box>, args: string[] = ["task.launch.yaml"]) =>
+  spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...args], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+  });
+
 function parity(
   t: test.TestContext,
   ctx: ReturnType<typeof box>,
@@ -124,11 +104,7 @@ function parity(
 ) {
   const payloadPath = opts?.payloadPath ?? ctx.payload;
   const seedLedger = existsSync(ctx.file) ? readFileSync(ctx.file, "utf8") : undefined;
-  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...args], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-    encoding: "utf8",
-  });
+  const py = pyLaunch(ctx, args);
   if (opts?.expectedStatus !== undefined)
     assert.equal(py.status, opts.expectedStatus, py.stdout + py.stderr);
   const pyPayload = existsSync(payloadPath) ? readFileSync(payloadPath, "utf8") : undefined;
@@ -384,11 +360,7 @@ for (const tc of [
       plan: ".config/agent-orchestration/plans/bad.md",
       ...(tc.multi ? { multi_item: "true" } : {}),
     });
-    const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
-      cwd: ctx.cwd,
-      env: ctx.env,
-      encoding: "utf8",
-    });
+    const py = pyLaunch(ctx);
     assert.equal(py.status, 1, py.stdout + py.stderr);
     assert.equal(existsSync(ctx.payload), false);
     writeFileSync(ctx.payload, '{"modelSelection":{},"clientRequestId":"stale"}\n');
@@ -467,11 +439,7 @@ await test("F1a: link/../wave.md follows symlink before collapsing .. and defers
   );
   symlinkSync(join(ctx.cwd, "real/nested"), join(ctx.cwd, "link"));
   writeOrchSpec(ctx, "symlink wave", { plan: "link/../wave.md" });
-  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-    encoding: "utf8",
-  });
+  const py = pyLaunch(ctx);
   assert.equal(py.status, 0, py.stdout + py.stderr);
   assert.equal(py.stdout.includes("action: hold plan wave"), true);
   assert.equal(existsSync(ctx.payload), false);
@@ -496,11 +464,7 @@ await test("F2: invalid plan with default harness removes only .payload.json, pr
   writeFileSync(ctx.payload, staleJson);
   writeFileSync(ctx.plainPayload, staleTxt);
   writeOrchSpec(ctx, "bad plan dual", { plan: ".config/agent-orchestration/plans/bad.md" });
-  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-    encoding: "utf8",
-  });
+  const py = pyLaunch(ctx);
   assert.equal(py.status, 1, py.stdout + py.stderr);
   assert.equal(existsSync(ctx.payload), false);
   assert.equal(existsSync(ctx.plainPayload), true);
@@ -532,11 +496,7 @@ await test("F3: provider without effort_key removes stale payload and matches Py
         "{ size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }",
     }),
   );
-  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-    encoding: "utf8",
-  });
+  const py = pyLaunch(ctx);
   assert.equal(py.status, 1, py.stdout + py.stderr);
   assert.equal(existsSync(ctx.payload), false);
   writeFileSync(ctx.payload, staleJson);
@@ -568,11 +528,7 @@ await test("F1c: invalid UTF-8 symlink target defers instead of decoding to U+FF
   );
   assert.equal(setup.status, 0, setup.stderr);
   writeOrchSpec(ctx, "invalid utf8 symlink", { plan: "badlink/../wave.md" });
-  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
-    cwd: ctx.cwd,
-    env: ctx.env,
-    encoding: "utf8",
-  });
+  const py = pyLaunch(ctx);
   assert.equal(py.status, 0, py.stdout + py.stderr);
   assert.equal(py.stdout.includes("action: hold plan wave"), true);
   assert.equal(existsSync(ctx.payload), false);
@@ -581,6 +537,41 @@ await test("F1c: invalid UTF-8 symlink target defers instead of decoding to U+FF
   assert.equal(existsSync(ctx.payload), false);
 });
 
+await test("reviewer below-tier over-pace offer defers rather than dropping note (Case a)", (t) => {
+  const now = Date.now();
+  const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}+00:00`;
+  const assets = `version: 1\nproviders:\n  - id: codex\n    status: ok\n    windows: [{ window: 7d, used_percent: 90, resets_at: "${iso(now + 5 * 86400e3)}", observed_at: "${iso(now - 300e3)}" }]\n    groups: [{ name: g, models: [gpt-6-luna], status: ok }]\n  - id: claudeAgent\n    status: ok\n    groups: [{ name: g, models: [claude-opus-5-5], status: ok }]\n`;
+  const ctx = box(t, assets);
+  writeRevSpec(ctx, "pace skip", {
+    available: "[claudeAgent:claude-opus-5-5, codex:gpt-6-luna]",
+    rubric:
+      "{ size: 2, uncertainty: 2, deps: 1, consequences: 0, verification: 1, coordination: 0 }",
+  });
+  const py = pyLaunch(ctx);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.equal(py.stdout.includes("note: over pace:"), true);
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), {
+    status: "defer",
+    reason: "reviewer skip notes need Python",
+  });
+});
+await test("reviewer below-tier effort-restricted offer defers rather than dropping note (Case b)", (t) => {
+  const assets = `version: 1\nproviders:\n  - id: codex\n    status: ok\n    efforts: [low]\n    ${g("gpt-6-2-sol")}\n  - id: claudeAgent\n    status: ok\n    ${g("claude-opus-5-5, claude-sonnet-5-5")}\n`;
+  const ctx = box(t, assets);
+  writeRevSpec(ctx, "effort skip", {
+    implementer: "claude-sonnet-5-5",
+    available: "[codex:gpt-6-2-sol, claudeAgent:claude-opus-5-5]",
+    rubric:
+      "{ size: 2, uncertainty: 2, deps: 1, consequences: 0, verification: 1, coordination: 0 }",
+  });
+  const py = pyLaunch(ctx);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.equal(py.stdout.includes("note: no offered effort reaches 50: codex:gpt-6-2-sol"), true);
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), {
+    status: "defer",
+    reason: "reviewer skip notes need Python",
+  });
+});
 await test("compiled reviewer stays deferred for LN-5c", (t) => {
   const ctx = box(t, ASSETS_ALL);
   writeFileSync(

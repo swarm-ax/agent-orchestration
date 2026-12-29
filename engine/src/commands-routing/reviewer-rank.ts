@@ -384,9 +384,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
-      ...(scan.notes.some(
-        ([, why]) => !why.startsWith("over pace: ") && !why.startsWith("no non-emergency effort"),
-      )
+      ...(scan.notes.some(([, why]) => !why.startsWith("over pace: "))
         ? { hasSkipNotes: true }
         : {}),
     };
