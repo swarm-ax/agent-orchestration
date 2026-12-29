@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { budgetOptions, ON_CAP } from "../commands-dispatch/verdict-holds.ts";
 import { orchCommand } from "../commands/landing/command.ts";
 import { pyRepr } from "../core/entry.ts";
-import { requireResolvedCorrections } from "./escalate-item.ts";
+import { requireResolvedCorrections, unscopedNumberedRow } from "./escalate-item.ts";
 import { recordCap } from "./escalate-record.ts";
 import type { Escalation } from "./escalate-step.ts";
 import { selectHold, type HeldItem } from "./select-holds.ts";
@@ -18,10 +18,13 @@ export function escalationReviewHold(
   call: Escalation,
 ): string | undefined {
   requireResolvedCorrections(host.rows);
-  const legacy = (row: (typeof host.rows)[number]) =>
-    row.repo === at.repo && row.ref === call.ref && row.ref_identity === undefined
+  const legacy = (row: (typeof host.rows)[number]) => {
+    if (unscopedNumberedRow(row, at))
+      return { ...row, repo: at.repo, ref: call.ref, ref_identity: at.item.identity };
+    return row.repo === at.repo && row.ref === call.ref && row.ref_identity === undefined
       ? { ...row, ref_identity: at.item.identity }
       : row;
+  };
   const hold = selectHold(
     { ...call, adjudicated: true },
     { ...host, rows: host.rows.map(legacy), unranked: host.unranked.map(legacy) },
@@ -39,7 +42,12 @@ export function capAnswer(
   { ref, role }: Escalation,
   cap: number,
   reviewHold: string | undefined,
-  dry: boolean,
+  options: {
+    assets: string | true | undefined;
+    ledger: string | true | undefined;
+    dry: boolean;
+    replay: boolean;
+  },
 ): RoutingResult {
   const { repo } = at;
   const { on_cap: policy } = budgetOptions(
@@ -53,16 +61,26 @@ export function capAnswer(
     },
   );
   if (!ON_CAP.has(policy)) return deferNow("escalation review hold");
-  const command = orchCommand({}, "log", ["--event", "friction", "--repo", repo, "--ref", ref], []);
+  const command = orchCommand(
+    { assets: options.assets, ledger: options.ledger },
+    "log",
+    ["--event", "friction", "--repo", repo, "--ref", ref],
+    ["assets", "ledger"],
+  );
   const exhausted =
     policy === "ask"
       ? "report it to the user with the evidence"
       : `close or park the PR, keep the base behavior, and file a redesign issue with the round evidence, then run ${command} --note "redesign: $REDESIGN_REF"`;
   const lines: string[] = [];
-  if (dry && !host.journal.verify()) deferNow("escalation inputs changed");
-  if (!dry && !recordCap(host, env, repo, ref, role))
+  const { dry, replay, ledger } = options;
+  if ((dry || replay) && !host.journal.verify()) deferNow("escalation inputs changed");
+  if (replay && !dry)
     lines.push(
-      `note: could not record friction signal; restore write access to ${pyRepr(host.ledger)}`,
+      "note: ledger write skipped with --now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>",
+    );
+  if (!dry && !replay && !recordCap(host, env, repo, ref, role))
+    lines.push(
+      `note: could not record friction signal; restore write access to ${pyRepr(typeof ledger === "string" && ledger !== "" ? ledger : host.ledger)}`,
     );
   return handled(3, [
     ...lines,

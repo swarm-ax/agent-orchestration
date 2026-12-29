@@ -1,103 +1,30 @@
-import { lstatSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, statSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 import { signal } from "../commands/board/friction-signal.ts";
-import { PyFloat, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import { AppendFailed, ledgerPath, LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
+import { escalationFollow, escalationRows, type RecordCall } from "./escalate-receipt.ts";
 import { ledgerOf, runInputs, type SelectHost } from "./record-state.ts";
 import { deferNow, handled, action, type RoutingEnv, type RoutingResult } from "./types.ts";
 
-type RecordCall = {
-  call: {
-    role: string;
-    ref: string;
-    complexity: string;
-    risk: string;
-    cause: string;
-    findings: number | undefined;
-  };
-  repo: string;
-  from: string;
-  to: string;
-  canonicalTo: string;
-  pool: string;
-  score: unknown;
-  runId: string;
-  approved?: boolean;
-};
-
-function rows(given: RecordCall, now: string, run: string) {
-  const { call, repo, from, to, pool, score } = given;
-  const { role, ref, complexity, risk, cause, findings } = call;
-  // An approved rung may be unrated: its score is null, as Python records it.
-  if (score !== null && typeof score !== "number" && !(score instanceof PyFloat))
-    deferNow("escalation score");
-  const capability =
-    typeof score === "number" && !Number.isInteger(score) ? new PyFloat(score) : score;
-  const identity = new Map<string, PyJson>([
-    ["version", 1],
-    ["kind", "local"],
-    ["namespace", repo],
-    ["local_id", ref],
-  ]);
-  const receipt = new Map<string, PyJson>([
-    ["event", "select-receipt"],
-    ["ts", now],
-    ["repo", repo],
-    ["ref", ref],
-    ["run_id", run],
-    ["role", role],
-    ["complexity", complexity === "" ? null : complexity],
-    ["risk", risk === "" ? null : risk],
-    ["rubric", null],
-    ["rung", to],
-    ["service_tier", "default"],
-    ["candidates", [to]],
-    ["provider_instance", pool],
-    [
-      "score_breakdown",
-      new Map<string, PyJson>([[to, new Map<string, PyJson>([["capability", capability]])]]),
-    ],
-    ["provisional", false],
-  ]);
-  if (risk !== "")
-    receipt.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
-  receipt.set("escalation", true).set("ref_identity", identity);
-  const companion = new Map<string, PyJson>([
-    ["ts", now],
-    ["event", "escalate"],
-    ["repo", repo],
-    ["role", role],
-    ["ref", ref],
-    ["from", from],
-    ["to", given.canonicalTo],
-    ["cause", cause],
-  ]);
-  if (findings !== undefined) companion.set("findings", findings);
-  if (given.approved === true) companion.set("approved", true);
-  companion.set("ref_identity", identity);
-  return {
-    receipt: receipt as unknown as Parameters<ReviewWrite>[0],
-    companion: companion as unknown as Parameters<ReviewWrite>[0],
-  };
-}
+const stamp = (host: SelectHost, env: RoutingEnv): string =>
+  env.clock?.stamp ?? localStamp(new Date(host.now.ms));
 
 /** Both rows share the ledger writer's lock and one append. */
 export function recordEscalation(
   given: RecordCall,
   host: SelectHost,
   env: RoutingEnv,
-): { follow: string } | { failed: string } {
+): { follow: string } | { failed: true } {
   const run =
     runInputs({ ...given.call, runId: given.runId }, host).runId ??
     deferNow("escalation needs a run ID");
-  const { receipt, companion } = rows(given, localStamp(new Date(host.now.ms)), run);
-  // Both the run ID and the local ref have been checked for shell-safe spelling.
-  const follow = `; verify with orch.py dispatch-check --selection ${run} --ref ${given.call.ref} --resumed --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;
-  return appendEscalation(host, env, receipt, companion) ? { follow } : { failed: ledgerOf(host) };
+  const { receipt, companion } = escalationRows(given, stamp(host, env), run);
+  const follow = escalationFollow(given, run);
+  return appendEscalation(host, env, receipt, companion) ? { follow } : { failed: true };
 }
 
 export function recordCap(
@@ -107,7 +34,7 @@ export function recordCap(
   ref: string,
   role: string,
 ): boolean {
-  const row = signal("escalate", ["cap", "escalate", role], localStamp(new Date(host.now.ms)), {
+  const row = signal("escalate", ["cap", "escalate", role], stamp(host, env), {
     repo,
     ref,
     component: "skill:agent-orchestration",
@@ -123,9 +50,11 @@ function appendEscalation(
 ): boolean {
   const ledger = ledgerOf(host);
   const file = host.journal.readFile(resolve(env.cwd, env.assetsPath));
-  const active = lstatSync(ledger, { throwIfNoEntry: false });
-  if (file.kind !== "file" || active?.isFile() !== true || active.size === 0)
-    deferNow("escalation ledger or assets need Python");
+  if (file.kind !== "file") deferNow("escalation ledger or assets need Python");
+  if (lstatSync(dirname(ledger), { throwIfNoEntry: false }) === undefined)
+    deferNow("escalation ledger directory does not exist");
+  if (statSync(ledger + LEDGER_LOCK, { throwIfNoEntry: false })?.isDirectory() === true)
+    return false;
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const writer = reviewWriter(
     ledger,

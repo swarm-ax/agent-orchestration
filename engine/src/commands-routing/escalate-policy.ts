@@ -7,7 +7,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import type { EscalationHost } from "./escalate-step.ts";
 import { cooled } from "./history.ts";
 import { projectSelectionAssets } from "./implementer-host.ts";
-import { loadSelectHost, type SelectHost } from "./select-host.ts";
+import { loadSelectHost, type Early, type SelectHost } from "./select-host.ts";
 import type { SelectInputs } from "./select-journal.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -73,8 +73,9 @@ export const loadEscalationHost = (
   env: RoutingEnv,
   inputs: SelectInputs,
   role: string,
+  beforeLedger: Early,
 ): SelectHost =>
-  loadSelectHost(env, "", undefined, {
+  loadSelectHost(env, "", beforeLedger, {
     inputs,
     project: (assets) => project(assets, role === "orchestrator"),
   });

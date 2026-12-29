@@ -134,6 +134,15 @@ const handled: Case[] = [
     more: ["--coordination", "1"],
   }),
   esc("dry run keeps the refusal", { more: ["--dry-run"] }),
+  esc("dry run shows the next rung", { more: [...worker, "--dry-run"] }),
+  esc("an equivalent spelling is offered", {
+    current: "codex/GPT-6.2 Sol@high",
+    more: [...worker, "--dry-run"],
+  }),
+  esc("reviewer dry-run decision", { ...reviewer, more: [...reviewer.more, "--dry-run"] }),
+  esc("implementer findings read the ledger", { cause: "findings", more: worker }),
+  esc("local catalog", {}, { home: { "catalog.local.yaml": "models: []\n" } }),
+  esc("ledger", {}, { home: { "ledger.jsonl": "" }, env: { AO_LEDGER_CACHE: "0" } }),
   esc(
     "a harness thread and a git directory",
     {},
@@ -222,16 +231,10 @@ const deferred: Case[] = [
   quiet("a manual reset", "manual_reset: true"),
   quiet("a bad effort", "efforts: [huge]"),
   dfr("a pool busy quota group", [...verdict, "--pool-busy", "codex/g=1,zz=1"]),
-  esc("a rung is a decision", { more: worker }),
-  esc("an equivalent spelling is offered", { current: "codex/GPT-6.2 Sol@high", more: worker }),
-  esc("reviewer decision", reviewer),
-  esc("implementer findings read the ledger", { cause: "findings", more: worker }),
   esc("non-ASCII implementer", {
     role: "reviewer",
     more: [...worker, "--implementer", "opus\u00e9"],
   }),
-  esc("local catalog", {}, { home: { "catalog.local.yaml": "models: []\n" } }),
-  esc("ledger", {}, { home: { "ledger.jsonl": "" } }),
   esc("provider warning", {}, { assets: assets(pool("codex", "tpm_limit: 0")) }),
 ];
 

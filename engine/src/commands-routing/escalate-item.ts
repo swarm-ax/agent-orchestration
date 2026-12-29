@@ -35,6 +35,32 @@ function unresolvedLink(row: SelectHost["rows"][number], findings: boolean): boo
   );
 }
 
+/** Legacy numbered escalation history may predate the repository and identity fields. */
+export function unscopedNumberedRow(
+  row: SelectHost["rows"][number],
+  { item }: Pick<HeldItem, "item">,
+): boolean {
+  return (
+    (row.event === "escalate" || row.event === "select") &&
+    (row.repo === undefined || row.repo === null || row.repo === "") &&
+    row.ref_identity === undefined &&
+    item.number !== undefined &&
+    capRefKey(row.ref) === capRefKey(item.ref) &&
+    !unresolvedLink(row, false)
+  );
+}
+
+function matchesEscalationRef(
+  ref: string,
+  identity: unknown,
+  item: HeldItem["item"],
+  findings: boolean,
+): boolean {
+  return identity === undefined
+    ? (findings ? ref : ledgerRefKey(ref)) === item.ref
+    : ref === item.ref && sameIdentity(identity, item.identity);
+}
+
 /** Whether a row counts for the item. Python also counts one it cannot tell apart: that defers. */
 export function belongs(
   row: SelectHost["rows"][number],
@@ -46,10 +72,9 @@ export function belongs(
   const linked = unresolvedLink(row, findings);
   const project = item.aliases === undefined ? row.repo : aliasRepo(row.repo, item.aliases);
   const bare = identity === undefined;
-  const own = bare
-    ? (findings ? ref : ledgerRefKey(ref)) === item.ref
-    : ref === item.ref && sameIdentity(identity, item.identity);
-  if (!linked && project === repo && own) return true;
+  if (!linked && project === repo && matchesEscalationRef(ref, identity, item, findings))
+    return true;
+  if (!findings && unscopedNumberedRow(row, { item })) return true;
   if (findings && ledgerRefKey(ref) === item.ref) deferNow("escalation history needs Python");
   const plain = bare || sameIdentity(identity, refIdentity(String(row.repo), ref));
   if (!linked && plain && capRefKey(ref) !== capRefKey(item.ref)) return false;

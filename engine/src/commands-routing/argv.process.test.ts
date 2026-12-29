@@ -177,6 +177,8 @@ const handled: Case[] = [
     "--repo-dir",
     "",
   ]),
+  // The ledger-writing port reads an explicit --assets, so usage errors are answered natively.
+  cmd("escalate", "--assets without the required flags", ["--assets", "assets.yaml"]),
 ];
 
 const deferred: Case[] = [
@@ -184,7 +186,6 @@ const deferred: Case[] = [
   cmd("select", "--catalog stays deferred", ["--catalog", "cat.yaml"]),
   cmd("select", "--plans-dir stays deferred", ["--plans-dir", "plans"]),
   cmd("defer", "--catalog stays deferred", ["--ref", "X", "--catalog", "cat.yaml"]),
-  cmd("escalate", "--assets stays deferred", ["--assets", "assets.yaml"]),
   // Non-forge URL query passes argv.ts with no advisory deferral; selectItem defers later.
   {
     ...cmd("select", "non-forge URL query passes argv without URL advisory", [
