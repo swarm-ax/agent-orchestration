@@ -37,7 +37,7 @@ const evidence = (event: string) =>
 const quarantine = (event: string, flags: string[]) => ({
   ...row("quarantine " + event + " " + flags.join(" "), "effort quarantined", flags),
   home: evidence(event),
-  env: { AGENT_ORCHESTRATION_HARNESS: "lab" },
+  env: { AGENT_ORCHESTRATION_HARNESS: "lab", AO_LEDGER_CACHE: "0" },
 });
 
 const measured = ["claude", "codex"].flatMap((provider) =>
@@ -108,6 +108,8 @@ await compare(
       files: { "AGENTS.md": "## Orchestration\n\n- Repo-name: demo\n" },
     },
     row("surface", "surface: conversation", ["--surface-rule", "stacked"]),
+    quarantine("failure", []),
+    quarantine("friction", ["--surface-rule", "stacked"]),
     row("family preference", "[note] preferred option unavailable", [
       "--ui",
       "--prefer-family",
@@ -275,8 +277,6 @@ await compare(
       ),
       home: ledger(measured),
     },
-    quarantine("failure", []),
-    quarantine("friction", ["--surface-rule", "stacked"]),
     ...["ask", "defer", "proceed"].map((mode) =>
       row(
         "preferred " + mode,

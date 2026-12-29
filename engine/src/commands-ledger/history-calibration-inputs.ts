@@ -1,13 +1,13 @@
 import { repoAliases } from "../commands/landing/identity.ts";
 import { requirePlainProviders } from "../commands/ledger/history-host.ts";
 import { logAssets, namedLedger, type LogAssets } from "../commands/ledger/log-assets.ts";
-import { preference } from "../core/entry.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
 import { openCatalog } from "../host/catalog.ts";
 import { calibrationSettings, outcomeRow, type Canonical, type Row } from "../outcomes/entry.ts";
 import { catalogModels, norm, resolver } from "../reviewer-selection/entry.ts";
 import { historyRows } from "./history-archives.ts";
 import { compareStamp } from "./history-compare-evidence.ts";
-import { deferNow, type LedgerEnv } from "./types.ts";
+import { deferNow, refuse, type LedgerEnv } from "./types.ts";
 
 type Source = Pick<LogAssets, "assets" | "pool"> & {
   file: string;
@@ -69,6 +69,20 @@ export function calibrationAssets({ cwd, assetsPath, env }: LedgerEnv): Source {
   };
 }
 
+/** A YAML integer can round to Infinity here while Python still treats it as an integer. */
+function refuseOverflow(assets: YamlMap): void {
+  const decay = "selection.calibration_half_life_days";
+  const halfLife = preference(assets, decay);
+  const keys = [
+    "selection.calibration_prior_weight",
+    halfLife === undefined || halfLife === null ? "select.measured_cost.window_days" : decay,
+    "selection.calibration_scale_per_pct",
+  ];
+  for (const key of keys)
+    if (preference(assets, key) === Infinity)
+      refuse(`set ${key} to a finite positive number in assets.yaml and rerun`);
+}
+
 export function calibrationInputs(
   input: LedgerEnv,
   source: Source,
@@ -76,6 +90,7 @@ export function calibrationInputs(
   ledgerPath: string,
 ): Inputs {
   const { assets, file, env } = source;
+  refuseOverflow(assets);
   const settings = calibrationSettings(assets);
   if (settings.exclude.some((name) => !printableName(name)))
     deferNow("calibration numeric settings need Python");

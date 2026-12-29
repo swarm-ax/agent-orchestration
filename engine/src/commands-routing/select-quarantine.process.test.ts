@@ -124,19 +124,10 @@ await compare(
     over("a pool not offered", checks("spare", ["effort"])),
     over("too little evidence", effort.slice(0, 1)),
     over("no harness", effort, surface, { AO_LEDGER_CACHE: "0" }),
+    says(over("failures without a check", failures), line("t3/claude effort")),
+    says(over("tool friction", frictions), line("t3/claude tool_use")),
   ],
   [
-    // The calibration join does not model these rows yet.
-    {
-      ...over("failures without a check", failures),
-      reason: "capability evidence needs Python",
-      python: line("t3/claude effort"),
-    },
-    {
-      ...over("tool friction", frictions),
-      reason: "capability evidence needs Python",
-      python: line("t3/claude tool_use"),
-    },
     {
       ...over("a week date", checks("claude", ["effort"], { ts: "2020-W01-1T00:00:00+00:00" })),
       reason: "capability evidence timestamp needs Python",

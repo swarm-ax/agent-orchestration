@@ -160,7 +160,7 @@ void test("the reviewer's follow-up lines equal Python's", () => {
 const approval = (entry: string): string =>
   [...HEAD, "preferences:", "  approved_emergency:", `    - ${entry}`, ""].join("\n");
 
-void test("an approval that waits on a reset, and state `staleNote` cannot read, defer", () => {
+void test("pending resets defer and malformed follow-ups defer with a repair action", () => {
   for (const until of ["next-reset", "reset", "reset:weekly"]) {
     const text = approval(`{ target: "gpt-6-2-sol@max", until: "${until}" }`);
     assert.deepEqual(engine(text), { deferred: "ledger lines: a pending approval" }, until);
@@ -178,6 +178,7 @@ void test("an approval that waits on a reset, and state `staleNote` cannot read,
   assert.deepEqual(engine(bound), { lines: [] });
   const mapped = [...HEAD, "followups:", "  a: 1", ""].join("\n");
   assert.deepEqual(engine(mapped), {
-    deferred: "ledger lines: follow-ups: followups is not a list",
+    deferred:
+      "ledger lines: invalid followups value\naction: make followups a list in assets.yaml and rerun",
   });
 });

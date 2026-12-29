@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
+import { guarded, handled } from "../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { Defer, modelGroup, type Now, resolver } from "../reviewer-selection/entry.ts";
 import type { Row } from "./entry.ts";
@@ -175,7 +176,7 @@ void test("the cooldowns written onto the assets match Python's", () => {
   assert.deepEqual([...seen].toSorted(), ["changed false", "changed true", "note"]);
 });
 
-void test("a cooldown that ends at another offset is left to Python", () => {
+void test("cooldowns preserve their offset and escalation still guards its wait message", () => {
   const rows = [
     {
       event: "capacity",
@@ -185,5 +186,40 @@ void test("a cooldown that ends at another offset is left to Python", () => {
       until: "2026-12-10T15:00:00+02:00",
     },
   ];
-  assert.throws(() => capacityOverlay(new Map(), rows, resolve, now), Defer);
+  const assets = capacityOverlay(new Map(), rows, resolve, now);
+  assert.ok(JSON.stringify(plain(assets)).includes("2026-12-10T15:00:00+02:00"));
+  assert.throws(() => capacityOverlay(new Map(), rows, resolve, now, true), Defer);
+  const naive = [{ ...rows[0], until: "2026-12-10T15:00:00" }];
+  const local = { ...now, offsetMinutes: 120 };
+  assert.ok(
+    JSON.stringify(plain(capacityOverlay(new Map(), naive, resolve, local))).includes(
+      "2026-12-10T15:00:00+02:00",
+    ),
+  );
+  assert.throws(() => capacityOverlay(new Map(), naive, resolve, local, true), Defer);
+});
+
+void test("malformed cooldown configuration holds with an assets repair action", () => {
+  const rows = [
+    {
+      event: "capacity",
+      provider: "codex",
+      model: "gpt-6-2-sol",
+      ts: STAMPS[0],
+      until: "2026-12-10T15:00:00Z",
+    },
+  ];
+  for (const [groups, action] of [
+    ["broken", "make groups a list"],
+    [[{ name: "gpt-6-2-sol", exhausted_models: [] }], "make exhausted_models a mapping"],
+  ] as const) {
+    const assets = asYaml({ providers: [{ id: "codex", groups }] });
+    const output = guarded(() => {
+      capacityOverlay(assets, rows, resolve, now);
+      return handled(0, []);
+    });
+    assert.equal(output.kind, "handled");
+    assert.equal(output.exitCode, 1);
+    assert.equal(output.stdout, `action: ${action} in assets.yaml and rerun\n`);
+  }
 });

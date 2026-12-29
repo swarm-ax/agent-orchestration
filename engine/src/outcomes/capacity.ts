@@ -1,5 +1,6 @@
 // The model cooldowns the ledger records (orch_capacity.py): the live capacity events `overlay`
 // writes onto the assets as model locks, and the note a locked offer gets.
+import { finish, handled } from "../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { CatalogModel } from "../reviewer-selection/catalog.ts";
@@ -12,8 +13,7 @@ import { outcomeRow, type Row } from "./rows.ts";
 
 const ENDED: readonly unknown[] = ["complete", "capacity-success"];
 const SUCCEEDED: readonly unknown[] = ["ok", "rework"];
-const EXPLICIT_OFFSET = pythonRegex(String.raw`(?:Z|[+-]\d\d:\d\d)\s*\Z`);
-const OFFSET = pythonRegex(String.raw`[+-](?!00:00)\d\d:\d\d\s*\Z`);
+const OFFSET = pythonRegex(String.raw`(Z|([+-])([0-9]{2}):([0-9]{2}))\s*\Z`);
 
 function defer(what: string): never {
   throw new Defer(`capacity cooldowns: ${what}`);
@@ -106,13 +106,17 @@ const copy = (value: YamlValue): YamlValue => {
 function listAt(map: YamlMap, key: string): YamlValue[] {
   if (!map.has(key)) map.set(key, []);
   const value = map.get(key);
-  return Array.isArray(value) ? value : defer(`${key} is not a list`);
+  if (!Array.isArray(value))
+    return finish(handled(1, [`action: make ${key} a list in assets.yaml and rerun`]));
+  return value;
 }
 
 function mapAt(map: YamlMap, key: string): YamlMap {
   if (!map.has(key)) map.set(key, new Map());
   const value = map.get(key);
-  return value instanceof Map ? value : defer(`${key} is not a mapping`);
+  if (!(value instanceof Map))
+    return finish(handled(1, [`action: make ${key} a mapping in assets.yaml and rerun`]));
+  return value;
 }
 
 function poolOf(assets: YamlMap, provider: string): YamlMap {
@@ -126,6 +130,22 @@ function poolOf(assets: YamlMap, provider: string): YamlMap {
   return added;
 }
 
+/** Python's overlay retains the offset, but the escalation wait message renders only UTC. */
+function lockStamp(value: unknown, until: number, now: Now, requireOffset: boolean): string {
+  const zone = OFFSET.exec(String(value));
+  const explicit = zone?.[1];
+  const offset =
+    explicit === undefined
+      ? now.offsetMinutes
+      : (zone?.[2] === "-" ? -1 : 1) * (Number(zone?.[3] ?? 0) * 60 + Number(zone?.[4] ?? 0));
+  if (requireOffset && explicit === undefined) defer("a cooldown has no explicit offset");
+  if (requireOffset && offset !== 0) defer("a cooldown ends at another offset");
+  const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0");
+  const minutes = String(Math.abs(offset) % 60).padStart(2, "0");
+  const local = new Date(until + offset * 60_000).toISOString().slice(0, 19);
+  return `${local}${offset < 0 ? "-" : "+"}${hours}:${minutes}`;
+}
+
 function lockModel(
   assets: YamlMap,
   lock: Lock,
@@ -137,10 +157,7 @@ function lockModel(
   // Only a lock that has yet to end is live.
   const until = lock.until as number;
   const { provider, model: raw } = row as { provider: string; model: string };
-  // Python stores the event's own offset; only UTC reads the same here.
-  if (requireOffset && !EXPLICIT_OFFSET.test(String(row.until)))
-    defer("a cooldown has no explicit offset");
-  if (OFFSET.test(String(row.until))) defer("a cooldown ends at another offset");
+  const stamp = lockStamp(row.until, until, now, requireOffset);
   const pool = poolOf(assets, provider);
   const [model, ambiguous] = resolve(raw, true, true);
   if (ambiguous) return;
@@ -154,7 +171,6 @@ function lockModel(
   }
   const id = model?.get("id");
   const key = typeof id === "string" ? id : raw;
-  const stamp = `${new Date(until).toISOString().slice(0, 19)}+00:00`;
   const locks = mapAt(group, "exhausted_models");
   const old = parseTime(locks.get(key), now);
   if (old === undefined || old < until) locks.set(key, stamp);

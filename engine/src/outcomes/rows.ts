@@ -5,7 +5,10 @@ import { entryRole, ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { withoutPython } from "../commands/shared/standalone.ts";
 import { strip } from "../core/yaml.ts";
-import { parseInstant } from "../supervision/text.ts";
+import { capabilityFailure } from "./capabilities.ts";
+import { stampOf } from "./dates.ts";
+
+export { stampOf };
 
 export type Row = Record<string, unknown>;
 export type Aliases = ReadonlyMap<string, string>;
@@ -40,9 +43,9 @@ const FIELDS = new Map<unknown, string>(
   }),
 );
 const COMMON = "event repo ref ref_identity ts exact_run";
-// With one of the keys below a failure may be capability evidence, which Python reshapes.
 const FAILURES: readonly unknown[] = ["failure", "friction"];
-const CAPABILITY = ["field", "capability_field", "mismatches", "missing"];
+const CAPABILITY_FIELDS =
+  "event ts harness provider_instance provider effective field capability_field failure_class mismatches missing";
 
 const truthy = (value: unknown): boolean =>
   Boolean(value) && (typeof value !== "object" || Object.keys(value as object).length > 0);
@@ -61,8 +64,7 @@ export function outcomeRow(row: Row): Row | undefined {
   const { event } = row;
   // Corrections rewrite the identity of earlier rows; the engine does not replay them.
   if (event === "identity-correction") return correction();
-  if (FAILURES.includes(event) && CAPABILITY.some((key) => key in row))
-    return deferNow("capability evidence needs Python");
+  if (FAILURES.includes(event) && capabilityFailure(row)) return pick(row, CAPABILITY_FIELDS);
   if (WHOLE.includes(event) || (event === "select" && row.role === "reviewer" && truthy(row.base)))
     return row;
   const fields = FIELDS.get(event);
@@ -97,13 +99,4 @@ export function itemOf(aliases: Aliases, row: Row): Item | undefined {
   const repo = aliasRepo(text(row, "repo"), aliases);
   const ref = ledgerRefKey(row.ref);
   return repo !== null && repo !== "" && ref !== null ? { repo, ref } : undefined;
-}
-
-/** `_ts`: a row's instant in microseconds, UTC when it names no offset. */
-export function stampOf(value: unknown): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") return deferNow("a timestamp is not text");
-  const read = parseInstant(value.replaceAll("Z", "+00:00"));
-  if (read === undefined && value.includes("W")) return deferNow("a week date, which Python reads");
-  return read?.micros;
 }
