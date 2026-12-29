@@ -148,7 +148,15 @@ const cases: Case[] = [
   deferred("stale install record", host(lock("2001-01-01T00:00:00+00:00"))),
   deferred("fast codex tier", host({ "home/.codex/config.toml": 'service_tier = "fast"\n' })),
   deferred("fast claude mode", host({ "home/.claude/settings.json": '{"fastMode": true}' })),
-  deferred("old gh", host({}, { oldGh: true })),
+  handled("old gh", host({}, { oldGh: true })),
+  handled("old gh with --full", {
+    ...host({}, { oldGh: true }),
+    args: ["--assets", example, "--full"],
+  }),
+  handled("old gh with --available", {
+    ...host({}, { oldGh: true }),
+    args: ["--assets", example, "--available", "claude:claude-opus-5-5"],
+  }),
   deferred(
     "auto-activating policy",
     host({ "work/AGENTS.md": "## Orchestration\n\n- High risk: class:auto-activating\n" }),

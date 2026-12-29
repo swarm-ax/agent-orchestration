@@ -100,7 +100,6 @@ function cleanCheck(
   ))
     return deferNow("host report");
   const gh = ghWarning(ctx);
-  if (pairs === undefined && gh.length > 0) return deferNow("host report");
   const ok = "ok: catalog and assets valid";
   const lineage = local?.lineage ?? baseLineage(catalog, on.has("--full"));
   const lines = [
