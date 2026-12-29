@@ -86,7 +86,11 @@ function parity(
     stderr: localize(expected.stderr),
   });
   assert.equal(saved(ts), saved(py));
-  assert.deepEqual(staged, saved(py) === assets ? [] : [saved(ts)]);
+  if (staged.length === 2) {
+    assert.ok((staged[0] ?? "").includes("used_percent: 21"));
+    assert.ok((staged[0] ?? "").endsWith(assets.slice(assets.indexOf("preferences:"))));
+    assert.equal(staged[1], saved(ts));
+  } else assert.deepEqual(staged, saved(py) === assets ? [] : [saved(ts)]);
   if (readdirSync(py.cwd).includes("ledger.jsonl")) {
     const history = ({ cwd }: typeof ts) => {
       const bytes = readFileSync(join(cwd, "ledger.jsonl"), "utf8");
@@ -131,7 +135,7 @@ function codex(reset: string, used: number) {
 
 const rollout = ".codex/sessions/2026/12/25/rollout-binding.jsonl";
 
-void test("P20 stages fresh quota and the grant binding in the same edit", (t) => {
+void test("P20 publishes fresh quota before binding the grant", (t) => {
   const assets =
     HEADER +
     `  - id: codex
@@ -274,7 +278,8 @@ preferences:
         staged += 1;
         const bytes = readFileSync(stagedPath ?? assert.fail("expected staged file"), "utf8");
         assert.ok(bytes.includes("used_percent: 21"));
-        assert.ok(bytes.includes(`"scope": "('codex', None, 18000)"`));
+        assert.ok(bytes.includes("until: next-reset"));
+        assert.ok(!bytes.includes("bound:"));
         writeFileSync(targetPath, competing);
       },
     },

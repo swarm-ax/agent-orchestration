@@ -10,7 +10,7 @@ import { runLiveProbeCommand, type LiveProbeOptions } from "./probe-live.ts";
 import { runProbeCommand } from "./probe.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
 
-// Local and injected successes save once. Unsupported targets or history defer
+// Verified readings persist before the next request. Unsupported targets or history defer
 // without sampling, locking or writing. Failures after an attempt never defer.
 const initial = "providers:\n  - id: antigravity\n";
 const good = { ok: true, result: { used_percent: 20, window: "5h" } } as const;
@@ -133,7 +133,7 @@ void test("two distinct accounts share a batch across a transaction retry", (t) 
     hooks: {
       afterStage: ({ attempt }) => {
         f.calls.push("stage");
-        if (attempt === 1) fs.writeFileSync(f.file, text + "# independent edit\n");
+        if (attempt === 1) fs.appendFileSync(f.file, "# independent edit\n");
       },
     },
     onQuotaSamples: (_ledger, rows) => {
@@ -147,7 +147,17 @@ void test("two distinct accounts share a batch across a transaction retry", (t) 
   });
   assert.equal(r.status, "handled");
   assert.equal(r.exitCode, 0);
-  assert.deepEqual(f.calls, ["sample", "sample", "stage", "stage", "rename", "publish"]);
+  assert.deepEqual(f.calls, [
+    "sample",
+    "stage",
+    "stage",
+    "rename",
+    "sample",
+    "stage",
+    "stage",
+    "rename",
+    "publish",
+  ]);
 });
 
 void test("unexpected lock-phase errors stay native before any visible write", (t) => {
@@ -192,7 +202,7 @@ void test("mixed results validate prior readings at publication without replay",
   assert.equal(result.status, "handled");
   assert.equal(result.exitCode, 1);
   assert.ok(result.stdout.includes("assets saved but quota history changed"));
-  assert.deepEqual(f.calls, ["sample", "sample", "rename"]);
+  assert.deepEqual(f.calls, ["sample", "sample", "rename", "rename"]);
   assert.equal(fs.readFileSync(f.ledger, "utf8"), prior);
 });
 
@@ -244,8 +254,8 @@ const CLAUDE = "  - id: claude\n";
 const AGY = "  - id: antigravity\n";
 for (const [name, rows, expected] of [
   ["alone", CLAUDE, ["claude"]],
-  ["after a good reading", AGY + CLAUDE, ["antigravity", "claude"]],
-  ["before a good reading", CLAUDE + AGY, ["claude", "antigravity"]],
+  ["after a good reading", AGY + CLAUDE, ["antigravity", "rename", "claude"]],
+  ["before a good reading", CLAUDE + AGY, ["claude", "antigravity", "rename"]],
 ] as const) {
   for (const edit of [false, true]) {
     void test(`a 429 ${name} calls each adapter once${edit ? " across a save retry" : ""}`, (t) => {
@@ -274,7 +284,7 @@ for (const [name, rows, expected] of [
       assert.equal(result.exitCode, 0);
       assert.ok(result.stdout.includes("claude: unverified (HTTP 429, retry later)\n"));
       const saved = expected.length > 1;
-      assert.deepEqual(f.calls, [...expected, ...(saved ? ["rename", "publish"] : [])]);
+      assert.deepEqual(f.calls, [...expected, ...(saved ? ["publish"] : [])]);
       const text = fs.readFileSync(f.file, "utf8");
       assert.equal(text.includes("used_percent"), saved);
       assert.equal(text.includes("independent edit"), edit && saved);
@@ -284,7 +294,6 @@ for (const [name, rows, expected] of [
 
 void test("a second adapter that throws ends the call without repeating either", (t) => {
   const f = fixture(t, "providers:\n" + AGY + CLAUDE);
-  const before = fs.readFileSync(f.file, "utf8");
   const result = runProbeCommand(f.args, {
     ...f.options,
     samplers: {
@@ -299,9 +308,9 @@ void test("a second adapter that throws ends the call without repeating either",
   assert.equal(result.exitCode, 1);
   assert.ok(result.stdout.includes("provider accounts before manually retrying probe"));
   assert.ok(!result.stdout.includes("private"));
-  assert.deepEqual(f.calls, ["sample", "claude"]);
-  assert.equal(fs.readFileSync(f.file, "utf8"), before);
-  assert.deepEqual(fs.readdirSync(f.home), ["assets.yaml"]);
+  assert.deepEqual(f.calls, ["sample", "rename", "claude"]);
+  assert.ok(fs.readFileSync(f.file, "utf8").includes("used_percent: 20"));
+  assert.deepEqual(fs.readdirSync(f.home).sort(), ["assets.yaml", "assets.yaml.lock.sqlite"]);
 });
 
 void test("an admission rehearsal stops before the first provider request", (t) => {

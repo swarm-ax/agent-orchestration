@@ -176,7 +176,7 @@ for (const claudeFirst of [true, false]) {
       trace.find(({ kind }) => kind === "claude"),
       {
         valid: true,
-        assetsLock: false,
+        assetsLock: true,
         ledgerLock: false,
       },
     );

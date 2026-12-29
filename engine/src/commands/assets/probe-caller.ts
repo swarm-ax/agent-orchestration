@@ -17,6 +17,7 @@ export {
   probeSaveRows,
   checkResetInputs,
   checkProbeGroups,
+  groupsToRecheck,
   checkProbeLayout,
 } from "./probe-document.ts";
 export { planProbeApprovals } from "./probe-approvals.ts";
