@@ -9,6 +9,7 @@ import sys
 
 ENGINE_WORKFLOWS = {
     ".nvmrc",
+    ".github/workflows/engine-build.yml",
     ".github/workflows/engine-publish.yml",
     ".github/workflows/engine-release.yml",
     ".github/workflows/native-engine.yml",
