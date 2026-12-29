@@ -85,7 +85,7 @@ function makeRepo(name: string, reviewOptions?: string) {
   const newBase = commit("other.ts", "export const o = 2;\n", "main-advance");
   const rebased1 = commit("app.ts", "export const v = 2;\n", "c1-rebased");
   const rebased2 = commit("notes.md", "# docs only\n", "notes-rebased");
-  return { cwd, base, head1, head2, newBase, rebased1, rebased2 };
+  return { cwd, base, head1, head2, newBase, rebased1, rebased2, git };
 }
 
 function makeSandbox(name: string, seedText: string) {
@@ -498,4 +498,60 @@ void test("#3033 F4: later delta must not expand an earlier review's coverage", 
       expectOutSubstr: "action: review complete",
     });
   }
+});
+
+for (const [label, extra] of [
+  ["follow-up", { finding_classes: { "follow-up": 1 } }],
+  ["security", { finding_classes: { security: 1 } }],
+  ["redesign", { carb_decision: "redesign-required" }],
+] as const) {
+  void test(`#3036 F1: clean review with ${label} still blocks rebase`, () => {
+    const ref = `clean-${label}`;
+    const r = makeRepo(ref, '{"block_followups_before_cap":true}');
+    const rows = [
+      implRow(ref, r.base, r.head1),
+      revRow(ref, "r1", r.base, r.head1, extra),
+      implRow(ref, r.newBase, r.rebased1),
+    ];
+    verifyDeferredParity({
+      label: ref,
+      cwd: r.cwd,
+      seedText: seed(rows),
+      seedCount: rows.length,
+      argv: rebaseArgs(ref, r.newBase, r.rebased1, `${r.base}..${r.head1}`),
+      deferSubstr: "complex historical rebase-from",
+      expectRc: 1,
+      expectOutSubstr: "resolve all findings",
+    });
+  });
+}
+
+void test("#3036 F2: equivalent review qualifies before an exact implementer-run review", () => {
+  const ref = "mixed-history";
+  const r = makeRepo(ref);
+  const { git } = r;
+  git("checkout", "-b", "next", r.newBase);
+  writeFileSync(join(r.cwd, "other.ts"), "export const o = 3;\n");
+  git("commit", "-am", "advance again");
+  const base = git("rev-parse", "HEAD");
+  git("cherry-pick", r.rebased1);
+  const head = git("rev-parse", "HEAD");
+  const rows = [
+    implRow(ref, r.base, r.head1),
+    revRow(ref, "r1", r.base, r.head1),
+    implRow(ref, r.newBase, r.rebased1),
+    { ...implRow(ref, r.newBase, r.rebased1), event: "complete", run_id: "r2" },
+    revRow(ref, "r2", r.newBase, r.rebased1, { ts: "2026-12-25T09:06:00+00:00" }),
+    implRow(ref, base, head),
+  ];
+  verifyDeferredParity({
+    label: ref,
+    cwd: r.cwd,
+    seedText: seed(rows),
+    seedCount: rows.length,
+    argv: rebaseArgs(ref, base, head, `${r.newBase}..${r.rebased1}`),
+    deferSubstr: "non-exact historical rebase-from",
+    expectRc: 0,
+    expectOutSubstr: "action: review complete",
+  });
 });

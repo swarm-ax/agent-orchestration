@@ -71,6 +71,8 @@ function directReviews(
         !g.truthy(p.base) ||
         p.dirty !== false ||
         p.result !== "clean" ||
+        g.truthy(p.finding_classes) ||
+        g.truthy(p.carb_decision) ||
         p.role !== "reviewer" ||
         !reviewRowShape(p) ||
         runKey(p.run_id) === undefined ||
@@ -80,11 +82,9 @@ function directReviews(
     )
   )
     defer("complex historical rebase-from needs Python");
-  const latest = earlier.at(-1);
   const exact = (p: Row) => p.base === old[0] && p.head === old[1];
-  if (latest !== undefined && !exact(latest))
-    defer("non-exact historical rebase-from needs Python");
-  return earlier.filter(exact);
+  if (earlier.some((p) => !exact(p))) defer("non-exact historical rebase-from needs Python");
+  return earlier;
 }
 
 function checkRangeDiff(
