@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -205,6 +206,24 @@ void test("unreadable completion plan defers before locking", () => {
     assert.equal(result.status, "defer");
     assert.equal(result.reason.startsWith("handler failed:"), false);
     assert.deepEqual(readdirSync(cwd), ["p.md"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+void test("completion plan symlink loop defers instead of failing handler", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "complete-eloop-"));
+  try {
+    symlinkSync(join(cwd, "p.md"), join(cwd, "p.md"));
+    const result = runPlansItem(complete("eloop").args, {
+      cwd,
+      home: cwd,
+      assetsPath: join(cwd, "assets.yaml"),
+      repoRoot: cwd,
+      env: {},
+    });
+    assert.equal(result.status, "defer");
+    assert.equal(result.reason.startsWith("handler failed:"), false);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
