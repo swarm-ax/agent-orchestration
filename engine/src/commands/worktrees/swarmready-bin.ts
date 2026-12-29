@@ -39,7 +39,13 @@ export type LocateOptions = {
   trust?: Trust;
 };
 export type Located =
-  | { ok: true; path: string; source: "env" | "path" | "cache" | "download" }
+  | {
+      ok: true;
+      path: string;
+      source: "env" | "path" | "cache" | "download";
+      /** Only `AO_SWARMREADY_BIN` can name a file of unknown version. */
+      unverified?: true;
+    }
   | { ok: false; reason: InstallError["reason"]; message: string };
 
 const PACKAGE = "@swarm-ax/swarmready-tools";
@@ -105,6 +111,7 @@ function explicit(path: string, job: Job): Located {
   const version = versionOf(path, job);
   if (version !== undefined && !atLeast(version, job.pin.minVersion))
     throw new InstallError("skew", `AO_SWARMREADY_BIN is swarmready ${version}`);
+  if (version === undefined) return { ok: true, path, source: "env", unverified: true };
   return { ok: true, path, source: "env" };
 }
 
