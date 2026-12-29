@@ -42,7 +42,7 @@ function spawnPythonLock(path: string): {
   });
   const exited = new Promise<number | null>((resolveExit, rejectExit) => {
     child.once("error", rejectExit);
-    child.once("exit", (code) => resolveExit(code));
+    child.once("close", (code) => resolveExit(code));
   });
   const ready = new Promise<string>((resolveReady, rejectReady) => {
     child.stdout.on("data", (d: Buffer) => {
