@@ -320,16 +320,15 @@ await test("every evidence_store field is Python's at its bounds", () => {
   );
 });
 
-await test("copies of the example warn about explicitly present legacy defaults", () => {
+await test("copies of the example do not warn about retired keys", () => {
   const body = readFileSync(join(scripts, "../assets/assets.example.yaml"), "utf8");
   const edited = body
     .split("\n")
     .filter((line) => !line.startsWith("updated:"))
     .join("\n");
-  const retired = ["evidence_store", "ledger.session_export_skip_ratio", "review.repo_transfers"];
   differential([
-    { name: "fresh copy", body, accepted: true, retired },
-    { name: "edited copy", body: edited, accepted: true, retired },
+    { name: "fresh copy", body, accepted: true },
+    { name: "edited copy", body: edited, accepted: true },
   ]);
 });
 
