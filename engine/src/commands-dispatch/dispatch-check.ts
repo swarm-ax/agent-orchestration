@@ -36,6 +36,7 @@ import {
   mismatchedImplementerRange,
   rangeRetry,
 } from "./verdict-final.ts";
+import { unprovenForeignPull } from "./verdict-foreign.ts";
 import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
@@ -139,6 +140,13 @@ function selectionRefusal(
         deferNow("the receipt is for another repository");
     }
     if (!attemptArgs.flags.has("--final-review")) {
+      // `--repo-dir` names the checkout whose remotes would prove the ref.
+      const unproven = unprovenForeignPull(
+        ref,
+        found,
+        attemptArgs.flags.has("--repo-dir") ? { ...checkout, cwd: checkout.repoRoot } : checkout,
+      );
+      if (unproven !== undefined) return unproven;
       const scoped = shorthandScope(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
       if (scoped.status === "defer") deferNow(scoped.reason);
       if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);

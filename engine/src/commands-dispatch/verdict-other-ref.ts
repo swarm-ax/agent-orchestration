@@ -13,7 +13,14 @@ import {
 } from "./result.ts";
 import { budgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { scanItem } from "./verdict-state.ts";
-import { CONTROLS, hasParentLink, PULL, sameIdentity, subjectOf } from "./verdict-subject.ts";
+import {
+  CONTROLS,
+  hasParentLink,
+  ownPolicy,
+  PULL,
+  sameIdentity,
+  subjectOf,
+} from "./verdict-subject.ts";
 
 const plainLocal = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 
@@ -124,7 +131,7 @@ export function otherRef(
   requireUnderCap(
     history.rounds,
     { repo: subject.repo, ref: subject.ref },
-    budgetOptions(assets, env),
+    budgetOptions(assets, env, ownPolicy(repo, assets, env, args.flags.has("--repo-dir"))),
   );
   return handled(1, [action("pass the same --ref used for select")]);
 }

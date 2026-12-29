@@ -54,6 +54,26 @@ export type Subject = {
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
 };
 
+/** A receipt of another repository than the checkout's is served as Python serves it, under the
+ * receipt's own name. Python renames an aliased one in the row, which is not modelled. */
+function requireCanonicalRepo(repo: string, alias: (name: string) => string): void {
+  if (alias(repo) !== repo) deferNow("the receipt is for another repository");
+}
+
+/** Whether Python applies the checkout's `Review-options` to the receipt's repository: it is the
+ * checkout's own, or `--repo-dir` names that checkout. */
+export function ownPolicy(
+  repo: unknown,
+  assets: YamlMap,
+  env: DispatchEnv,
+  repoDir: boolean,
+): boolean {
+  if (repoDir) return true;
+  const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
+  const aliases = repoAliases(assets);
+  return repoOf("", where, (name) => aliasRepo(name, aliases) ?? name) === repo;
+}
+
 /** The labels that spell the number, leading zeros and all. */
 export function numbered(number: string): (label: string) => boolean {
   const spelled = pythonRegex(String.raw`(?<![0-9])0*${number}(?![0-9])`);
@@ -78,7 +98,7 @@ export function subjectOf(
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  if (repoOf("", where, alias) !== repo) deferNow("the receipt is for another repository");
+  requireCanonicalRepo(repo, alias);
   const spellings = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"];
   const wanted = spellings.flatMap((prefix) => [prefix + path, `${prefix}${path}.git`]);
   const names = git(where, ["remote"])
@@ -125,7 +145,7 @@ export function localSubjectOf(
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  if (repoOf("", where, alias) !== repo) deferNow("the receipt is for another repository");
+  requireCanonicalRepo(repo, alias);
   const identity = { version: 1, kind: "local", namespace: repo, local_id: ref };
   const folded = ref.toLowerCase();
   const names = (label: string): boolean =>

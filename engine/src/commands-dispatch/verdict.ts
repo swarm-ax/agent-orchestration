@@ -30,6 +30,7 @@ import {
   contextMismatch,
   requireAttempt,
 } from "./verdict-state.ts";
+import { ownPolicy } from "./verdict-subject.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
@@ -53,6 +54,7 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
+  project: boolean,
 ): FinalHistory | DispatchResult {
   const { assets, row, view, journal } = accepted;
   const retro = (): void => {
@@ -63,7 +65,7 @@ function checkDispatchHistory(
     retro();
     return { shadowed: false, rounds: [] };
   }
-  const options = budgetOptions(assets, env);
+  const options = budgetOptions(assets, env, project);
   const history = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
@@ -140,6 +142,10 @@ function decide(
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  const project = ownPolicy(row.repo, assets, env, args.flags.has("--repo-dir"));
+  // A final review also reads the checkout's correction policy.
+  if (!project && args.flags.has("--final-review"))
+    deferNow("the receipt is for another repository");
   const observed = {
     provider: flagValue(args, "--provider"),
     model: flagValue(args, "--model"),
@@ -158,7 +164,7 @@ function decide(
   });
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const history = checkDispatchHistory(args, accepted, checked, env, now, final);
+  const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;
   const { shadowed, rounds, claim, stop } = history;
   const shorthand = row.exact_shorthand === true;
