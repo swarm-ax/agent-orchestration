@@ -220,3 +220,70 @@ void test("git lookup sees PATH entry and permission changes within one process"
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+void test("preserves numeric exit status and stderr on stdin EPIPE", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "core-git-epipe-"));
+  const bigInput = new TextEncoder().encode("x".repeat(256 * 1024));
+  const env = { PATH: `${cwd}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+  const errMsg = "error: unknown option `no-lazy-fetch'\n";
+  const cases = [
+    {
+      name: "rc=129",
+      script: `#!/bin/sh\nprintf '%s\\n' "error: unknown option \\\`no-lazy-fetch'" >&2\nexit 129\n`,
+      status: 129,
+      stdout: "",
+      stderr: errMsg,
+    },
+    {
+      name: "rc=0",
+      script: `#!/bin/sh\nprintf 'ok-out\\n'\nprintf 'ok-err\\n' >&2\nexit 0\n`,
+      status: 0,
+      stdout: "ok-out\n",
+      stderr: "ok-err\n",
+    },
+  ];
+  try {
+    for (const c of cases) {
+      const shim = join(cwd, "git");
+      writeFileSync(shim, c.script, { mode: 0o755 });
+      const utf8 = spawnUtf8Exec({
+        file: "git",
+        args: ["--no-lazy-fetch", "cat-file", "--batch-check"],
+        cwd,
+        env,
+        timeoutMs: 10_000,
+        input: bigInput,
+      });
+      const exact = spawnExec({
+        file: shim,
+        args: ["--no-lazy-fetch", "cat-file", "--batch-check"],
+        cwd,
+        env,
+        timeoutMs: 10_000,
+        input: bigInput,
+      });
+      for (const [label, outcome] of [
+        ["spawnUtf8Exec", utf8],
+        ["spawnExec", exact],
+      ] as const) {
+        assert.equal(outcome.kind, "exit", `${c.name} ${label}: ${JSON.stringify(outcome)}`);
+        assert.equal(outcome.status, c.status, `${c.name} ${label} status`);
+        assert.equal(Buffer.from(outcome.stdout).toString("utf8"), c.stdout, `${c.name} ${label}`);
+        assert.equal(Buffer.from(outcome.stderr).toString("utf8"), c.stderr, `${c.name} ${label}`);
+      }
+    }
+    const py = spawnSync(
+      "python3",
+      [
+        "-c",
+        "import json, subprocess, sys; r = subprocess.run([sys.argv[1]], input=b'x' * (256 * 1024), capture_output=True); print(json.dumps([r.returncode, r.stdout.decode(), r.stderr.decode()]))",
+        join(cwd, "git"),
+      ],
+      { cwd, env, encoding: "utf8" },
+    );
+    assert.equal(py.status, 0, py.stderr);
+    assert.deepEqual(JSON.parse(py.stdout), [0, "ok-out\n", "ok-err\n"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

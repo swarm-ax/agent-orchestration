@@ -8,9 +8,9 @@ import type { ExecOutcome } from "./git-exec.ts";
 export function spawnOutcome(result: SpawnSyncReturns<Buffer>): ExecOutcome {
   if (result.error) {
     const code = "code" in result.error ? result.error.code : undefined;
-    return code === "ETIMEDOUT"
-      ? { kind: "timeout" }
-      : { kind: "error", message: result.error.message };
+    if (code === "ETIMEDOUT") return { kind: "timeout" };
+    if (!(code === "EPIPE" && typeof result.status === "number"))
+      return { kind: "error", message: result.error.message };
   }
   const signal = result.signal === null ? 0 : constants.signals[result.signal];
   return {
