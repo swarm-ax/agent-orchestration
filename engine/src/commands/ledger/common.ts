@@ -91,13 +91,12 @@ export function writeOnce(
   env: LedgerMutationEnv,
   logged: () => boolean,
 ): boolean {
+  // A defer leaves the tree as it was, so the ledger is judged before the lock file can be made.
+  // Python creates a missing host id before it looks for the duplicate.
+  if (logged() && prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
   return loudly(target, () => {
-    const decide = (): string | (() => string) | undefined => {
-      if (!logged()) return hostLine(env.env, makeLine);
-      // Python creates a missing host id before it looks for the duplicate.
-      if (prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
-      return undefined;
-    };
+    const decide = (): string | (() => string) | undefined =>
+      logged() ? undefined : hostLine(env.env, makeLine);
     return appendLocked(target.real, env.durable !== false, decide, target.check, target.rotateAt);
   });
 }

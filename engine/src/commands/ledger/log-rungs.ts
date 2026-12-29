@@ -4,11 +4,14 @@ import { resolve } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { refuse } from "../../commands-ledger/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { parsePme } from "../review/ledger-fields.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { stampOf, type LedgerMutationEnv } from "./common.ts";
+
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
 /** `_canon_pme`: the rung with the catalog's model id, or the spelling where it names a route. */
 function canonical(value: string, env: LedgerMutationEnv, unknown: boolean): string | undefined {
@@ -30,6 +33,8 @@ function canonical(value: string, env: LedgerMutationEnv, unknown: boolean): str
       aliases.some((alias) => typeof alias === "string" && alias.toLowerCase() === lower);
     name = routed && declared && lower !== id.toLowerCase() ? spelled : id;
   }
+  // The row and the warning would need Python's escapes and output encoding.
+  if (!PRINTABLE.test(name)) deferNow("a catalog model id that is not ASCII");
   return `${provider}:${name}@${effort}`;
 }
 

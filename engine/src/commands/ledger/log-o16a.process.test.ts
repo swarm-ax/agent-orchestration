@@ -2,12 +2,15 @@
 // defaults without `--repo-dir` and `--defer-rows`: each handled case against the real orch.py
 // (exit code, stdout, stderr and tree), and the key outputs asserted without Python.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { tryLockDb } from "../shared/lock-db.ts";
+import { alreadyLogged } from "./attempt.ts";
 import { close, FILL, ledger, NO_CORE, NOW, pick, ref, row, rub } from "./builders.process.test.ts";
+import { writeOnce } from "./common.ts";
 import {
   c,
   checkout,
@@ -33,6 +36,12 @@ const OPUS = "claude:claude-opus-5-5@high";
 const SONNET = "claude:claude-sonnet-5-5@high";
 const requested = (value: string): string[] => ["--requested", value];
 const effective = (value: string): string[] => ["--effective", value];
+const ALIASED = "xx:example-model@high";
+const NON_ASCII: Partial<Case> = {
+  home: {
+    "catalog.local.yaml": "models:\n  - id: mod\u00e8le\n    aliases: [example-model]\n",
+  },
+};
 const rule = (name: string, over = {}, ...extra: string[]): Run =>
   sel(over, "--surface-rule", name, ...extra);
 
@@ -92,6 +101,19 @@ const cases: Case[] = [
     sel({}, ...ref(PHASE)),
   ]),
 
+  d("a managed phase over a truncated row, before any lock exists", [phase()], {
+    ...ledger('{"event":"select", "ref":'),
+  }),
+  d("a replayed managed phase on a host without an id", [phase()], {
+    ...ledger(line({ event: "select", ref: PHASE, role: "orchestrator" })),
+    state: false,
+  }),
+  d("a requested rung whose catalog id is not ASCII", [pick({}, ...requested(ALIASED))], NON_ASCII),
+  d(
+    "an effective rung whose catalog id is not ASCII",
+    [pick({}, ...effective(ALIASED))],
+    NON_ASCII,
+  ),
   c("a select records the requested rung", [pick({}, ...requested(OPUS))], {
     has: rx`"requested":"claude:claude-opus-5-5@high","service_tier"`,
   }),
@@ -254,4 +276,33 @@ await test("a contradicted surface rule refuses without writing", () => {
 await test("a row outside the claim's cutoff refuses", () => {
   const { stdout } = run(c("cutoff", [claimed("--defer-rows", "3")], open(note, start, note)));
   assert.equal(stdout[0], "action: defer only friction rows in the claim's cutoff\n");
+});
+
+await test("the duplicate check that decides a managed write runs under the writers' lock", () => {
+  const base = mkdtempSync(join(tmpdir(), "ledger-o16a-lock-"));
+  const real = join(base, "ledger.jsonl");
+  const keys = { event: "select", repo: "r", ref: PHASE, role: "orchestrator" };
+  const stored = JSON.stringify(keys) + "\n";
+  const held: boolean[] = [];
+  // Another writer appends the row right after the first look, as a lost race would.
+  const logged = (): boolean => {
+    const probe = tryLockDb(`${real}.write.lock.sqlite`);
+    held.push(probe === undefined);
+    probe?.release();
+    const found = alreadyLogged(real, keys);
+    if (held.length === 1) writeFileSync(real, stored, { flag: "a" });
+    return found;
+  };
+  try {
+    const target = { ledger: real, real, rotateAt: 0, check: () => undefined };
+    const env = { cwd: base, assetsPath: "", env: { AO_HOST_ID: "h" }, skillVersion: "1.0.0" };
+    assert.equal(
+      writeOnce(target, () => stored, env, logged),
+      false,
+    );
+    assert.deepEqual(held, [false, true]);
+    assert.equal(readFileSync(real, "utf8"), stored);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
