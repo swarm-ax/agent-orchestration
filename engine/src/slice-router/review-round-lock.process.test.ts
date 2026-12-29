@@ -57,10 +57,10 @@ const SELF = ["--self", "--run-id", "s1"];
 /** A reviewer turn over the sandbox's range, which also inspects the target. */
 const RANGED = ["--run-id", "r1", "--result", "clean", "--evidence", "ev1"];
 
-function review(sb: ReturnType<typeof sandbox>, lockMeter?: LockMeter, form = SELF) {
+function review(sb: ReturnType<typeof sandbox>, lockMeter?: LockMeter, form = SELF, ref = "topic") {
   return dispatchSliceB(
     "review-round",
-    [...form, "--ref", "topic", "--repo-dir", sb.dir, "--ledger", sb.ledger],
+    [...form, "--ref", ref, "--repo-dir", sb.dir, "--ledger", sb.ledger],
     {
       cwd: sb.dir,
       route: {
@@ -139,6 +139,34 @@ for (const [name, path] of [
       },
     );
     assert.equal(readFileSync(sb.ledger, "utf8"), LINES[name]);
+  });
+}
+
+for (const path of ["self", "cap", "ranged"] as const) {
+  void test(`a local plan landing on the range during the ${path} lock wait defers`, (t) => {
+    const sb = sandbox(`plan-${path}`);
+    const [, base, , head] = sb.range;
+    const plan = { repo: "demo", ref: "plan-x", base, head, run_id: "p1" };
+    const rows = ["implementation", "review-round"]
+      .map((event) => JSON.stringify({ ...plan, event }) + "\n")
+      .join("");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: sb.dir, env: sb.env });
+    git("update-ref", "refs/remotes/origin/main", String(base));
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    contend(t, sb.ledger, 1000, 0);
+    const wait = Atomics.wait;
+    let appended = false;
+    t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+      if (!appended) fs.appendFileSync(sb.ledger, rows);
+      appended = true;
+      return wait(...args);
+    });
+    const form = [...FORMS[path], ...(path === "ranged" ? sb.range : [])];
+    assert.deepEqual(review(sb, undefined, form, "PR-7"), {
+      status: "defer",
+      reason: "review inputs changed",
+    });
+    assert.equal(readFileSync(sb.ledger, "utf8"), rows);
   });
 }
 

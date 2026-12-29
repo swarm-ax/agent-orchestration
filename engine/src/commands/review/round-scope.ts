@@ -40,6 +40,8 @@ type Deps = {
   defer: (r: string) => never;
 };
 export type RoundScope = {
+  /** The request as `derive` reads it, for the local-plan overlap. */
+  request: SourceRow;
   shadowMatch: (r: Row, ok: boolean, rd: string, p?: (l: string) => void, ns?: Names) => boolean;
   isSame: (r: Row) => boolean;
   differences: readonly Mark[];
@@ -93,7 +95,7 @@ function decodeStored(f: ad.PyJson | undefined): Decoded | undefined {
   if (a.includes("/") || repository(repo) !== repo || !ITEM.test(it)) return undefined;
   return decodeProof(k, repo, it, pr);
 }
-function decodeRow(row: Py): Decoded | undefined {
+export function decodeRow(row: Py): Decoded | undefined {
   if (row.has("ref_identity")) return decodeStored(row.get("ref_identity"));
   const [val, ns] = [str(row, "ref"), str(row, "repo")];
   if (!ne(val)) return undefined;
@@ -330,7 +332,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     byDig.set(e.digest, res);
     if (res === "same") sameRefs.add(e.rv ?? "");
   }
-  return { byDig, sameRefs, reqDec, hasMixed };
+  return { byDig, sameRefs, reqDec, reqSrc, hasMixed };
 }
 const isSkip = (r: ad.PyObject) =>
   (!ad.pyTruthy(r.get("ref")) && !r.has("ref_identity")) ||
@@ -350,7 +352,7 @@ function advisoryLabel(raw: string, claim?: Claim): string {
 }
 export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
   const claim = q.trimmed === "" ? undefined : rawClaim(q.trimmed);
-  const { byDig, sameRefs, reqDec, hasMixed } = evalScope(q, d, scan, claim);
+  const { byDig, sameRefs, reqDec, reqSrc, hasMixed } = evalScope(q, d, scan, claim);
   let reported = false;
   const differences: Mark[] = [];
   const sameRow = (r: Py) =>
@@ -378,5 +380,5 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     return allowed;
   };
   const resetShadow = () => ((reported = false), (differences.length = 0));
-  return { shadowMatch, isSame, differences, resetShadow, hasMixed };
+  return { request: reqSrc, shadowMatch, isSame, differences, resetShadow, hasMixed };
 }

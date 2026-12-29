@@ -2,12 +2,18 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as e1 from "./entry-e1.ts";
-import * as w from "./identity-witnesses.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
+import * as po from "./plan-overlap.ts";
 import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
 import * as ad from "./round-adapters.ts";
-import { classify, matchesSpelling, number, resolveRoundRef } from "./round-claim.ts";
+import {
+  classify,
+  matchesSpelling,
+  numberedHistory,
+  resolveRoundRef,
+  sameShadow,
+} from "./round-claim.ts";
 import * as rs from "./round-scope.ts";
 
 export { stripUrlCredentials, unresolvedRetry } from "./round-claim.ts";
@@ -89,87 +95,51 @@ function outsideScope(row: ad.PyObject) {
   const skill = row.get("component") === "skill:agent-orchestration";
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
 }
-const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
-function planIndex(aliases: ad.Aliases) {
-  const implementations = new Set<string>();
-  const bases = new Set<string>(); // a plan was reviewed on it
-  function visit(row: ad.PyObject, label: string) {
-    const base = planSha(row.get("base"));
-    const head = planSha(row.get("head"));
-    if (base === head || !io.isCommitSha(base) || !io.isCommitSha(head)) return;
-    const id = row.get("ref_identity");
-    const local = ad.isDict(id) ? h.named(id.get("local_id")) : label;
-    if (ad.isDict(id)) {
-      if (id.get("kind") !== "local" || local === undefined) return;
-    } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
-    const key = JSON.stringify([rs.canonProj(row.get("repo"), aliases) ?? null, local, base]);
-    if (row.get("event") === "implementation") implementations.add(key);
-    else if (row.get("event") === "review-round" && implementations.has(key)) {
-      bases.add(base);
-    }
-  }
-  return { visit, bases };
+/**
+ * What another command than `review-round` cannot rule out: it states its own range and hold text, so
+ * a plan near its range is Python's to judge.
+ */
+function deferNearPlan(plans: po.PlanRows, forge: boolean, a: h.Row, git: Git) {
+  const reviewed = po.reviewedPlans(plans);
+  if (reviewed.length === 0) return;
+  const range = po.planRange(a, git);
+  const named = h.named(a.base) !== undefined;
+  const near = (base: string | undefined) => reviewed.find((work) => work.base === base);
+  const plan =
+    !forge || (named && po.planSha(a.base) === undefined) ? reviewed[0] : near(range?.[0]);
+  if (plan !== undefined) h.defer("unported review history");
 }
-
-// Only plan overlap needs a preflight tip. Target policy and advertised heads belong
-// to the round's target reader, after argument and checkout validation.
-const REF_LINES = ad.pythonRegex(String.raw`^[\n -~]*\Z`);
-/** Python's target tip: the one object every `refs/remotes/**\/HEAD` names, direct or symbolic. */
-function checkTips(git: Git, bases?: Set<string>) {
-  if ((bases?.size ?? 0) === 0) return;
-  const listed = git(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]);
-  const text = decoder().decode(listed.stdoutBytes);
-  if (listed.code !== 0 || !REF_LINES.test(text)) h.defer("unported review history");
-  const tips = new Set<string>();
-  for (const line of text.split("\n")) {
-    const [name, tip] = line.split(" ");
-    if (name?.endsWith("/HEAD") === true && tip !== undefined) tips.add(tip);
-  }
-  tips.forEach((tip) => {
-    if (tips.size === 1 && bases?.has(tip) === true) h.defer("unported review history");
-  });
-}
-
-/** A plan holds these refs only on its base: the supplied one or checkTips', which `--self` skips. */
-const holdsByBase = (a: h.Row, ref: RoundRef) =>
-  ref.forge !== undefined || (a.cap === true && a.self_review !== true && w.localPr.test(ref.raw));
 
 function history(
   env: h.Env,
   path: string,
-  a: h.Row,
+  brief: boolean,
   ref: RoundRef,
+  raw: string,
   aliases: ad.Aliases,
   lines?: Parameters<PrepareReview>[0],
 ) {
-  const plans = planIndex(aliases);
-  const numbered = w.numberedHistory(ref.raw);
-  const rawRef = typeof a.ref === "string" ? a.ref : "";
-  const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(rawRef);
+  const plans = po.planRows(aliases);
+  const numbered = numberedHistory(ref.raw);
+  const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(raw);
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
     scopeScan?.visit(row);
     const label = row.get("ref");
-    if (ref.item !== undefined && typeof label === "string") plans.visit(row, label);
+    plans.visit(row);
     if (label === ref.label) numbered.visit(row, rs.canonProj(row.get("repo"), aliases) ?? null);
   };
   let hold: string | undefined;
   let verifyLedger = () => true;
   try {
-    if (lines === undefined) verifyLedger = scan(path, env, a.brief !== true, visit);
+    if (lines === undefined) verifyLedger = scan(path, env, !brief, visit);
     else visitLines(lines, visit);
   } catch (error) {
     if (!(error instanceof io.MalformedRowError)) throw error;
     if (ref.raw === "") return h.defer("malformed review ledger");
     hold = "hold review; " + error.message;
   }
-  const base = h.named(a.base)?.toLowerCase();
-  const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
-  // Like a forge ref, a numbered cap holds only on a plan's base: the supplied one or checkTips'.
-  if (plans.bases.size > 0 && (!holdsByBase(a, ref) || overlaps))
-    h.defer("unported review history");
-  const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
-  return { hold, scopeScan, bases, verifyLedger, capShadow: numbered.snapshot() };
+  return { hold, scopeScan, plans, verifyLedger, capShadow: numbered.snapshot() };
 }
 
 function validProject(a: h.Row, checkout: string | undefined) {
@@ -177,7 +147,31 @@ function validProject(a: h.Row, checkout: string | undefined) {
   return ad.validRepoName(project) ? project : undefined;
 }
 
-function inspectRound(a: h.Row, cwd: string, env: h.Env) {
+/**
+ * `Repo-name` as `_selected_repo_policy` reads it: a directory's own policy, or else the repository
+ * root's. Python names the project from `root`, and the hold from the directory it was given.
+ */
+function declaredProjects(
+  journal: ReturnType<typeof e1.createReadJournal>,
+  topOf: () => string | undefined,
+  root: string,
+  given: string,
+) {
+  const policyIn = (dir: string) =>
+    ad.loadPolicy(dir, (file) => {
+      const read = journal.readFile(join(dir, file));
+      return read.kind === "file" ? read.bytes : undefined;
+    });
+  const declaredIn = (dir: string) => {
+    const own = policyIn(dir);
+    const name = (own.found ? own : policyIn(topOf() ?? dir)).fields.get("Repo-name");
+    return name !== undefined && ad.validRepoName(name) ? name : undefined;
+  };
+  const checkout = declaredIn(root);
+  return { checkout, verified: given === root ? checkout : declaredIn(given) };
+}
+
+function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.repo_dir) {
   const ref = classify(a);
   const rawRef = typeof a.ref === "string" ? a.ref : "";
   if (h.isSet(a.now)) h.nowIso(a.now);
@@ -187,16 +181,19 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const assets = load(journal, ap, env, a.current_harness);
   const parent = ledgerParent(path);
   const aliases = ad.repoAliases(assets.map);
-  const snapshot = () => e1.rereadOnce(() => history(env, path, a, ref, aliases));
-  const { hold, scopeScan, bases, verifyLedger, capShadow } = snapshot();
+  const snapshot = () =>
+    e1.rereadOnce(() => history(env, path, a.brief === true, ref, rawRef, aliases));
+  const { hold, scopeScan, plans, verifyLedger, capShadow } = snapshot();
   const root = h.isStr(a.repo_dir)
     ? h.checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
-  const policy = ad.loadPolicy(root, (file) => {
-    const read = journal.readFile(join(root, file));
-    return read.kind === "file" ? read.bytes : undefined;
-  });
-  const checkout = policy.fields.get("Repo-name");
+  const topOf = () => (existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env }));
+  const { checkout, verified } = declaredProjects(
+    journal,
+    topOf,
+    root,
+    h.isStr(a.repo_dir) ? root : cwd,
+  );
   const read = ad.checkoutGit({ cwd: root, env });
   const names = () => io.declaredNames(root, read);
   let listing: ReturnType<Git> | undefined;
@@ -219,12 +216,14 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     gitDone = true;
     if (
       hold === undefined &&
-      (ref.forge?.name.includes("/") === true || a.self_review !== true || a.full === true)
+      (ref.forge?.name.includes("/") === true ||
+        a.self_review !== true ||
+        a.full === true ||
+        po.reviewedPlans(plans).length > 0)
     ) {
-      const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
+      const top = topOf();
       if (top !== undefined) {
         ad.watchPlainGit(journal, top, env, ROUND_GIT);
-        checkTips(git, bases);
         if (ref.forge?.name.includes("/") === true || a.full === true) loadFetched();
       }
     }
@@ -258,11 +257,22 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     activeRepo = canon;
     return (active = buildFor(canon, scopeScan ?? rs.scopeScanner(rawRef)));
   };
-  const admit = (repo: string) => {
+  const overlap = (seen: po.PlanRows, sc: rs.RoundScope) =>
+    po.planOverlap(seen, sc.request, a, aliases, git);
+  const admit = (repo: string, print?: h.Print) => {
     if (hold !== undefined || ref.raw === "") return hold;
     const sc = scopeFor(repo);
-    if (a.cmd !== "review-round" && sc.hasMixed) h.defer("mixed review ref spellings");
-    return undefined;
+    if (a.cmd !== "review-round") {
+      if (sc.hasMixed) h.defer("mixed review ref spellings");
+      if (po.forgeShaped(sc.request)) deferNearPlan(plans, ref.forge !== undefined, a, git);
+      return undefined;
+    }
+    const found = overlap(plans, sc);
+    if (found === undefined) return undefined;
+    const at = { cwd, env, assets: h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "") };
+    const text = po.planHold(found, a, { ...at, declared: verified, repoDir: typedDir, aliases });
+    for (const line of text.data) print?.(line);
+    return text.action;
   };
   if (hold === undefined && ref.raw !== "" && !h.isSet(a.selection) && projCanon !== undefined)
     scopeFor(projCanon);
@@ -274,16 +284,15 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     fresh: () => boolean,
   ): void => {
     const [latest, sc] = h.rechecked(() => {
-      const seen = history(env, path, a, ref, aliases, lines);
+      const seen = history(env, path, a.brief === true, ref, rawRef, aliases, lines);
       if (seen.hold !== undefined || seen.scopeScan === undefined)
         return [seen, undefined] as const;
       return [seen, buildFor(repo, seen.scopeScan)] as const;
     });
     if (
       latest.hold !== undefined ||
-      !w.sameShadow(latest.capShadow, capShadow) ||
-      latest.bases?.size !== bases?.size ||
-      (latest.bases !== undefined && [...latest.bases].some((base) => bases?.has(base) !== true))
+      !sameShadow(latest.capShadow, capShadow) ||
+      (sc !== undefined && overlap(latest.plans, sc) !== undefined)
     )
       throw new h.Changed("review inputs changed");
     if (sc !== undefined) {

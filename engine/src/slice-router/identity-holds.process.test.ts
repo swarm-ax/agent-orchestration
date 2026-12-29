@@ -94,6 +94,17 @@ async function defers(argv: readonly string[], cwd: string, env: Env, dir: strin
   assert.deepEqual(tree(dir), before);
 }
 
+/** `review-round` names the plan by itself: the same hold with Python allowed or not, and no write. */
+async function answersPlan(argv: readonly string[], cwd: string, env: Env, dir: string) {
+  const before = tree(dir);
+  for (const allowPython of [true, false]) {
+    const held = await call(argv, cwd, env, allowPython);
+    assert.deepEqual([held.code, held.err], [3, ""], held.out);
+    says(held.out, "action: hold review; local plan step-400 overlaps", "--ref step-400 --base");
+    assert.deepEqual(tree(dir), before);
+  }
+}
+
 function landing(t: TestContext, ref = target, assetsExtra = "") {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
@@ -291,7 +302,7 @@ void test("review-round without Python passes over an identity correction", asyn
   assert.deepEqual([passed.code, passed.out], [answered.code, answered.out]);
 });
 
-void test("review-round defers on the local plan that may own this range", async () => {
+void test("review-round answers the local plan that may own this range", async () => {
   const range = {
     base: checkout.git("rev-parse", "HEAD~1"),
     head: checkout.git("rev-parse", "HEAD"),
@@ -300,7 +311,7 @@ void test("review-round defers on the local plan that may own this range", async
   const { box, argv, env } = reviewRound("", [{ ...plan, event: "implementation" }, plan]);
   argv[2] = "github.com/acme/widget#7";
   argv.push("--base", range.base, "--head", range.head);
-  await defers(argv, checkout.cwd, env, box.box, "unported review history");
+  await answersPlan(argv, checkout.cwd, env, box.box);
 });
 
 const identity = {
@@ -511,6 +522,19 @@ void test("a committed key still replays through its check and refuses other arg
 void test("a keyed review-round holds without writing", async () => {
   const { box, argv, env } = reviewRound(TRANSFERS, []);
   await holdsKeyed(argv, checkout.cwd, env, box.box);
+});
+
+void test("review-round without --base names the plan reviewed on the remote's tip", async () => {
+  const planned = makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const base = planned.git("rev-parse", "HEAD~1");
+  planned.git("update-ref", "refs/remotes/origin/main", base);
+  planned.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const range = { base, head: planned.git("rev-parse", "HEAD") };
+  const plan = { ...foreign, repo: "widget", ref: "step-400", ...range };
+  const { box, argv, env } = reviewRound("", [{ ...plan, event: "implementation" }, plan]);
+  argv[2] = "github.com/acme/widget#7";
+  argv[argv.indexOf("--repo-dir") + 1] = planned.cwd;
+  await answersPlan(argv, planned.cwd, env, box.box);
 });
 
 void test("land-check at the review cap takes an empty repo_transfers as none", async (t) => {
