@@ -29,6 +29,7 @@ const MD_LINK_URL = pythonRegex(String.raw`\[[^\]]*\]\(([^)\s]+)\)`);
 const QUALIFIED_REF = pythonRegex(String.raw`^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)#([0-9]+)\Z`, "i");
 const BARE_NUM_REF = pythonRegex(String.raw`^(pr|pull|issue)?\s*#?([0-9]+)\Z`, "i");
 const REF_SPLIT = pythonRegex(String.raw`[\s,]+`);
+const HASH_NUM = pythonRegex(String.raw`^#?[0-9]+\Z`);
 
 type RefKind = "pull" | "issues" | undefined;
 type ParsedRef =
@@ -101,7 +102,7 @@ function kindsMatch(a: RefKind, b: RefKind): boolean {
   return a === undefined || b === undefined || a === b;
 }
 
-function refsMatch(followup: ParsedRef, candidate: ParsedRef): boolean {
+function refsMatch(followup: ParsedRef, candidate: ParsedRef, planRepo?: string | null): boolean {
   if (followup.tag === "linked" && candidate.tag === "linked") {
     return (
       followup.host === candidate.host &&
@@ -110,8 +111,16 @@ function refsMatch(followup: ParsedRef, candidate: ParsedRef): boolean {
       kindsMatch(followup.kind, candidate.kind)
     );
   }
-  if (followup.tag === "label" && candidate.tag === "linked") {
+  if (followup.tag === "label" && (candidate.tag === "linked" || candidate.tag === "label")) {
     return followup.num === candidate.num && kindsMatch(followup.kind, candidate.kind);
+  }
+  if (followup.tag === "linked" && candidate.tag === "label" && filled(planRepo)) {
+    return (
+      followup.host === DEFAULT_FORGE_HOST &&
+      followup.repo === stripGitSuffix(stripUrlTail(planRepo)).toLowerCase() &&
+      followup.num === candidate.num &&
+      kindsMatch(followup.kind, candidate.kind)
+    );
   }
   return followup.tag === "text" && candidate.tag === "text" && followup.value === candidate.value;
 }
@@ -119,12 +128,24 @@ function refsMatch(followup: ParsedRef, candidate: ParsedRef): boolean {
 function hasResumeFollowup(
   refs: ReadonlySet<string> | undefined,
   candidates: readonly (string | undefined)[],
+  planRepo?: string | null,
 ): boolean {
   if (refs === undefined || refs.size === 0) return false;
   const parsedRefs = [...refs].map(parseRef).filter((r) => r.tag !== "text" || r.value !== "");
   for (const raw of candidates) {
     if (raw === undefined || raw === "") continue;
-    const tokens: string[] = raw.split(REF_SPLIT);
+    const parts = raw.split(REF_SPLIT);
+    const tokens: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i] ?? "";
+      const next = parts[i + 1];
+      if (normalizeKind(part) !== undefined && next !== undefined && HASH_NUM.test(next)) {
+        tokens.push(`${part} ${next}`);
+        i++;
+      } else {
+        tokens.push(part);
+      }
+    }
     let rest = raw;
     for (let match = MD_LINK_URL.exec(rest); match !== null; match = MD_LINK_URL.exec(rest)) {
       if (match[1] !== undefined) tokens.push(match[1]);
@@ -133,7 +154,7 @@ function hasResumeFollowup(
     for (const part of tokens) {
       const candidate = parseRef(part);
       if (candidate.tag === "text" && candidate.value === "") continue;
-      if (parsedRefs.some((ref) => refsMatch(ref, candidate))) return true;
+      if (parsedRefs.some((ref) => refsMatch(ref, candidate, planRepo))) return true;
     }
   }
   return false;
@@ -166,7 +187,12 @@ function ownPlanExternalWaits(
     if (row === undefined || !isWaitingExternal(row, context.now, EXTERNAL_WAIT_MINUTES)) continue;
     const byId = new Map(plan.items.map((item) => [item.id, item]));
     const firstReady = readyItemIds(plan, context.prefixes).find(
-      (id) => !hasResumeFollowup(resumeRefs, [id, `${plan.slug}/${id}`, byId.get(id)?.prIssue]),
+      (id) =>
+        !hasResumeFollowup(
+          resumeRefs,
+          [id, `${plan.slug}/${id}`, byId.get(id)?.prIssue],
+          plan.repo,
+        ),
     );
     if (firstReady === undefined) continue;
     seen.add(plan.owner);
@@ -205,13 +231,11 @@ function linkedExternalWaits(
     const first = rows.find((r) => filled(r.plan.owner));
     if (seen.has(tid) || first === undefined) continue;
     const resumed = rows.some((r) =>
-      hasResumeFollowup(resumeRefs, [
-        tid,
-        r.plan.slug,
-        r.item.id,
-        `${r.plan.slug}/${r.item.id}`,
-        r.item.prIssue,
-      ]),
+      hasResumeFollowup(
+        resumeRefs,
+        [tid, r.plan.slug, r.item.id, `${r.plan.slug}/${r.item.id}`, r.item.prIssue],
+        r.plan.repo,
+      ),
     );
     if (resumed) continue;
     const threshold = rows.length === 1 ? SINGLE_ROW_EXTERNAL_WAIT_MINUTES : EXTERNAL_WAIT_MINUTES;

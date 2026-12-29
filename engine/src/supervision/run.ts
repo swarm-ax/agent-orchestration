@@ -94,7 +94,7 @@ export function evaluateDir(
       unparsed: read.unparsed,
       hasAvailableProvider:
         assets === undefined ? false : hasAvailableProvider(assets, now.micros / 1000),
-      resumeRefs: assets === undefined ? new Set() : pendingResumeRefs(assets),
+      resumeRefs: assets === undefined ? new Set() : pendingResumeRefs(assets, now.micros / 1000),
       ...(fleetOwnedThreads === undefined ? {} : { fleetOwnedThreads }),
     },
     settings.sources,

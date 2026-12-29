@@ -352,7 +352,7 @@ void test("waiting-external: clock moving backwards emits no notice", () => {
   );
 });
 
-void test("waiting-external: pendingResumeRefs reads only kind === resume", () => {
+void test("waiting-external: pendingResumeRefs reads only kind === resume and expires like orch_followups", () => {
   const assets = parseYaml(`
 followups:
   - kind: resume
@@ -366,6 +366,71 @@ followups:
 `) as YamlMap;
   const refs = pendingResumeRefs(assets);
   assert.deepEqual([...refs].sort(), ["PR #42", "o/r#7"]);
+
+  // F1: default expire_after_days is 7; counterexample from round 1 review.
+  const expired = parseYaml(`
+followups:
+  - kind: resume
+    ref: "own"
+    recorded_at: "2026-01-01T00:00:00+00:00"
+  - kind: resume
+    ref: "fresh"
+    recorded_at: "2026-12-25T00:00:00+00:00"
+`) as YamlMap;
+  assert.deepEqual([...pendingResumeRefs(expired, Date.parse(NOW_15))].sort(), ["fresh"]);
+
+  const noExpiry = parseYaml(`
+preferences:
+  followups:
+    expire_after_days: 0
+followups:
+  - kind: resume
+    ref: "own"
+    recorded_at: "2026-01-01T00:00:00+00:00"
+`) as YamlMap;
+  assert.deepEqual([...pendingResumeRefs(noExpiry, Date.parse(NOW_15))], ["own"]);
+});
+
+void test("waiting-external: R1 bare label cells match label, qualified, and URL resume refs", () => {
+  const suppressed = (resumeRefs: string[], prIssue: string, repo: string | null = "o/r") => {
+    const plan = ownPlan([{ id: "I2", state: "pending", needs: false, threads: [], prIssue }], {
+      repo,
+    });
+    const res = evaluate(
+      baseInput([plan], [extRow("owner-a")], { resumeRefs: new Set(resumeRefs) }),
+    );
+    return res.alerts.filter((a) => a.classification === "waiting-external").length === 0;
+  };
+
+  // Five table rows from round 1 review report (R1).
+  assert.equal(suppressed(["#42"], "#42"), true);
+  assert.equal(suppressed(["PR #42"], "PR #42"), true);
+  assert.equal(suppressed(["PR #42"], "#42"), true);
+  assert.equal(suppressed(["o/r#42"], "#42", "o/r"), true);
+  assert.equal(suppressed(["https://github.com/o/r/pull/42"], "#42", "o/r"), true);
+
+  // Kind, repo, and host guards on bare cells.
+  assert.equal(suppressed(["PR #42"], "issue #42"), false);
+  assert.equal(suppressed(["issue #42"], "PR #42"), false);
+  assert.equal(suppressed(["o/r#42"], "#42", "other/r"), false);
+  assert.equal(suppressed(["https://github.com/o/r/pull/42"], "#42", null), false);
+  assert.equal(suppressed(["https://gitlab.com/o/r/pull/42"], "#42", "o/r"), false);
+});
+
+void test("waiting-external: F3 claiming a new key prunes older keys for the same thread only", () => {
+  const plan = ownPlan([{ id: "I2", state: "pending", needs: false, threads: [] }]);
+  const otherKey = '[null, "waiting-external", "other-thread", "2026-12-01T00:00:00Z"]';
+  const oldKey = '[null, "waiting-external", "owner-a", "2026-12-28T00:00:00Z"]';
+  const res = evaluate(
+    baseInput([plan], [extRow("owner-a", AT_00)], {
+      claimed: { [oldKey]: "2026-12-28", [otherKey]: "2026-12-01" },
+    }),
+  );
+  assert.equal(res.wake, true);
+  const newKey = '[null, "waiting-external", "owner-a", "2026-12-29T01:00:00Z"]';
+  assert.equal(res.days[newKey], "2026-12-29");
+  assert.equal(res.days[oldKey], undefined);
+  assert.equal(res.days[otherKey], "2026-12-01");
 });
 
 void test("waiting-external: RESUME_LABEL, RESUME_MULTILINK, RESUME_PREFIX, RESUME_QUALIFIED_REF, host and kind", () => {

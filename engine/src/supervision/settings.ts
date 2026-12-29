@@ -90,13 +90,27 @@ function toScope(entry: YamlMap): Scope {
   };
 }
 
-/** Pending `followups[].ref` strings where `kind === "resume"` in `assets.yaml`. */
-export function pendingResumeRefs(assets: YamlMap): Set<string> {
+function expiredFollowup(entry: YamlMap, assets: YamlMap, nowMs: number): boolean {
+  const raw = preference(assets, "followups.expire_after_days");
+  const days = typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : 7;
+  if (days === 0) return false;
+  let latest: number | undefined;
+  for (const key of ["recorded_at", "after", "seen_at"]) {
+    const val = entry.get(key);
+    const ms = typeof val === "string" ? Date.parse(val) : Number.NaN;
+    if (!Number.isNaN(ms) && (latest === undefined || ms > latest)) latest = ms;
+  }
+  return latest !== undefined && nowMs - latest > days * 86_400_000;
+}
+
+/** Pending `followups[].ref` strings where `kind === "resume"` in `assets.yaml`, skipping expired ones. */
+export function pendingResumeRefs(assets: YamlMap, nowMs?: number): Set<string> {
   const followups = assets.get("followups");
   const refs = new Set<string>();
   if (!Array.isArray(followups)) return refs;
   for (const raw of followups) {
     if (!(raw instanceof Map) || raw.get("kind") !== "resume") continue;
+    if (nowMs !== undefined && expiredFollowup(raw, assets, nowMs)) continue;
     const ref = raw.get("ref");
     if (typeof ref === "string" && ref.trim() !== "") refs.add(ref.trim());
   }

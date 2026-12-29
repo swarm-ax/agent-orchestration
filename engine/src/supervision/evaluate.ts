@@ -36,6 +36,12 @@ export function claimKey(alert: Observation): string {
 
 const isExternalWaitKey = (key: string): boolean => key.startsWith('[null, "waiting-external",');
 
+function externalWaitThread(key: string): string | undefined {
+  if (!isExternalWaitKey(key)) return undefined;
+  const parsed = JSON.parse(key) as unknown;
+  return Array.isArray(parsed) && typeof parsed[2] === "string" ? parsed[2] : undefined;
+}
+
 /** `_conversation_groups`: unclaimed alerts by owner, then by claim key. */
 function groupAlerts(
   alerts: readonly Observation[],
@@ -69,6 +75,12 @@ function claim(input: EvaluatorInput, alerts: readonly Observation[]) {
     const chosen = [...records].slice(0, limit);
     remaining ||= records.size > chosen.length;
     for (const [key, assignments] of chosen) {
+      const thread = externalWaitThread(key);
+      if (thread !== undefined) {
+        for (const prev of Object.keys(claimed)) {
+          if (prev !== key && externalWaitThread(prev) === thread) delete claimed[prev];
+        }
+      }
       claimed[key] = input.day;
       selected.push({ owner, key, assignments });
     }
