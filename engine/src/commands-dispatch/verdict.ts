@@ -47,6 +47,15 @@ function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void 
   if ((flagValue(args, "--repo-name")?.trim() ?? "") !== "") deferNow("repo name");
 }
 
+/** Whether the checkout's review options apply to the receipt's repository. */
+function reviewProject(args: Args, repo: unknown, assets: Accepted["assets"], env: DispatchEnv) {
+  const project = ownPolicy(repo, assets, env, args.flags.has("--repo-dir"));
+  // A final review also reads the checkout's correction policy.
+  if (!project && args.flags.has("--final-review"))
+    deferNow("the receipt is for another repository");
+  return project;
+}
+
 function checkDispatchHistory(
   args: Args,
   accepted: Accepted,
@@ -142,10 +151,7 @@ function decide(
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
-  const project = ownPolicy(row.repo, assets, env, args.flags.has("--repo-dir"));
-  // A final review also reads the checkout's correction policy.
-  if (!project && args.flags.has("--final-review"))
-    deferNow("the receipt is for another repository");
+  const project = reviewProject(args, row.repo, assets, env);
   const observed = {
     provider: flagValue(args, "--provider"),
     model: flagValue(args, "--model"),
