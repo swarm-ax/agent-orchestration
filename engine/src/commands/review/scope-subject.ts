@@ -29,7 +29,6 @@ function scopeSubject(
   if (url ? !ROUTE.test(raw) : !SPELLED.test(raw)) return undefined;
   const claim = claimOf(raw);
   if (claim === undefined || (url && claim.name === "")) return undefined;
-  if (claim.name.startsWith("localhost:")) return undefined;
   const ref = checkoutRef(raw);
   const { name, item, route } = claim;
   const local = { version: 1, kind: "local", namespace: repo, local_id: raw };

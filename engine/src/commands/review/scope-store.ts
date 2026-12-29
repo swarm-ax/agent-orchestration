@@ -24,9 +24,6 @@ export type Call = {
   subject: r.Subject;
   aliases: Aliases;
   full: boolean;
-  /** `--repo-dir` and `--catalog` as a hold command repeats them. */
-  root: string;
-  catalog: string;
 };
 
 /** A local label whose stored identity is not the plain one this port writes. */
@@ -56,25 +53,25 @@ function otherEvent(entry: Entry, row: Receipt, subject: r.Subject): boolean {
 type Seen = {
   diffs: r.Diff[];
   advisory: string;
-  held: boolean;
+  routes: Set<string>;
   unknown: boolean;
   matched: number;
   conflict: boolean;
 };
 
-/** Whether an implementation row holds this receipt, or carries evidence only Python reads. */
-function admission(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
+/** Whether an implementation row carries evidence only Python reads. */
+function evidence(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
   if (!r.sameProject(entry, row.repo, call.aliases)) {
-    const found = r.otherProject(entry, call.subject);
-    seen.held ||= found === "hold";
-    seen.unknown ||= found === "defer";
-  } else if (
+    seen.unknown ||= r.sharesItem(entry, call.subject);
+    return;
+  }
+  seen.unknown ||= r.projectedOnly(entry, call.subject, seen.routes);
+  if (
     call.subject.claim === undefined &&
     entry.has("ref_identity") &&
     entry.get("repo") === row.repo
-  ) {
+  )
     seen.unknown ||= unplain(entry, row);
-  }
 }
 
 function compare(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
@@ -89,9 +86,8 @@ function compare(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
   seen.conflict ||= Object.entries(row).some(([key, value]) => entry.get(key) !== value);
 }
 
-function verdict({ unknown, held, matched, conflict }: Seen) {
+function verdict({ unknown, matched, conflict }: Seen) {
   if (unknown) return "identity";
-  if (held) return "hold";
   if (matched > 1) return "multiple";
   if (conflict) return "conflict";
   return matched === 1 ? "repeat" : "new";
@@ -101,7 +97,7 @@ function prior(path: string, row: Receipt, call: Call) {
   const seen: Seen = {
     diffs: [],
     advisory: "",
-    held: false,
+    routes: new Set(),
     unknown: false,
     matched: 0,
     conflict: false,
@@ -111,11 +107,10 @@ function prior(path: string, row: Receipt, call: Call) {
       seen.unknown ||= otherEvent(entry, row, call.subject);
       continue;
     }
-    admission(entry, row, call, seen);
+    evidence(entry, row, call, seen);
     compare(entry, row, call, seen);
   }
-  const state = verdict(seen);
-  return { state, diffs: seen.diffs, advisory: state === "hold" ? "" : seen.advisory };
+  return { state: verdict(seen), diffs: seen.diffs, advisory: seen.advisory };
 }
 
 export function recordScope(
@@ -141,15 +136,13 @@ export function recordScope(
   const error = (message: string, advisory = "") => reply(1, `${advisory}action: ${message}\n`);
   const conflict =
     "use the original effective author for this range or reconcile its scope receipt";
-  const hold = () => reply(3, r.holdLine(call.subject, call.root, path, call.catalog));
   try {
     const real = ledgerPath(path, true);
     const first = prior(real, row, call);
     if (first.state === "identity") return { status: "defer", reason: "scope receipt identity" };
-    if (first.state === "hold") return hold();
     if (first.state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
     const { identity, key } = call.subject;
-    const unresolved = key === undefined || key.kind === "claim";
+    const unresolved = key === undefined || key.kind === "claim" || key.kind === "unknown";
     if (first.state === "new" && call.full && unresolved)
       return { status: "defer", reason: "scope unresolved ref advice" };
     const version = h.installedVersion();
@@ -163,7 +156,6 @@ export function recordScope(
       mkdirSync(dirname(real), { recursive: true });
       return underReviewsLock(real, undefined, () => {
         const current = prior(real, row, call);
-        if (current.state === "hold") return hold();
         if (current.state === "repeat") return reply(0, current.advisory + receipt);
         if (current.state === "conflict") return error(conflict, current.advisory);
         if (current.state !== "new")

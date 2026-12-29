@@ -67,7 +67,8 @@ function qualified(name: string): string | null {
   const slash = name.indexOf("/");
   const host = name.slice(0, slash);
   const path = name.slice(slash + 1);
-  if (!path.includes("/") || !(host.includes(".") || host === "localhost")) return null;
+  const hosted = host.includes(".") || host.includes(":") || host === "localhost";
+  if (!path.includes("/") || !hosted) return null;
   return repository(`${host.toLowerCase()}/${path}`);
 }
 

@@ -77,11 +77,6 @@ export function scopeReceipt(
       subject,
       aliases,
       full: a.full === true,
-      root: h.named(a.repo) ?? ".",
-      // Python spells its own default through the scripts folder.
-      catalog:
-        h.named(a.catalog) ??
-        `${catalogFile(null).slice(0, -"catalog.yaml".length)}scripts/../catalog.yaml`,
     });
   } catch {
     return defer("scope author configuration");

@@ -63,12 +63,21 @@ function readGlobalHarness(
 
 /** A forge item URL `scope --ref` takes: no user info, query, fragment, bracket or space. */
 const ITEM_URL = pythonRegex(
-  String.raw`^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.~/-]+/(?:pulls?|pull-requests|issues|merge_requests)/[1-9][0-9]*(?:/[A-Za-z0-9_.~/-]*)?\Z`,
+  String.raw`^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.~/-]+/(?:pulls?|pull-requests|issues|merge_requests)/[1-9][0-9]*(/.*)?\Z`,
   "i",
 );
+/** `_NAV`: the only pages of an item whose URL Python reads as the item, in lower case. */
+const ITEM_PAGE = pythonRegex(
+  String.raw`^(?:/(?:files|commits|changes|diffs|checks|overview)(?:/[a-fA-F0-9]+)?)?/?\Z`,
+);
+
+function itemUrl(value: string): boolean {
+  const match = ITEM_URL.exec(value);
+  return match !== null && ITEM_PAGE.test(match[1] ?? "");
+}
 
 function coerceValue(action: Action, value: string): string | number {
-  const item = SCOPE_SPEC.actions.includes(action) && ITEM_URL.test(value);
+  const item = SCOPE_SPEC.actions.includes(action) && itemUrl(value);
   if (
     action.dest === "ref" &&
     !REVIEW_ROUND_SPEC.actions.includes(action) &&
