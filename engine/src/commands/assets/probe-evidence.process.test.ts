@@ -5,7 +5,10 @@ import {
   renameSync,
   appendFileSync,
   chmodSync,
+  lstatSync,
   mkdirSync,
+  readFileSync,
+  readdirSync,
 } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -25,6 +28,7 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { rankingLines } from "../ledger/ranking-lines.ts";
 import { deferNow } from "../shared/result.ts";
+import { runProbeCapabilities } from "./entry.ts";
 
 // Route | answered | deferred unchanged | never
 // Single, fallback, numbered, published rollup | ordered evidence | unstable, unsafe, oversized | replay covered rows
@@ -142,14 +146,34 @@ void test("retired storage refuses before reading the ledger or creating locks",
     }
   }
 });
-void test("unsafe, incomplete or failed reads with pending edits do not commit", (t) => {
-  for (const suffix of [".rollup", ".rollup.pending", ".archive-0000000000000001", ""]) {
+void test("unsafe or incomplete reads with pending edits do not commit", (t) => {
+  for (const suffix of [".rollup", ".rollup.pending", ".archive-0000000000000001"]) {
     const box = fixture(t, "");
     const path = join(box.cwd, "log");
     if (suffix.startsWith(".archive")) symlinkSync("missing", path + suffix);
     else writeFileSync(path + suffix, Buffer.from([255]));
-    assert.equal(native(args, box).status, "defer");
+    assert.equal(native(args, box).status, "defer", suffix);
   }
+});
+
+void test("recoverable UTF-8 decoding errors with pending edits save assets and match Python", (t) => {
+  const layout = (cwd: string) =>
+    readdirSync(cwd)
+      .sort()
+      .map((name) => {
+        const full = join(cwd, name);
+        const mode = lstatSync(full).mode & 0o777;
+        return [name, mode, name.endsWith(".lock.sqlite") ? "sqlite" : readFileSync(full)];
+      });
+  const oracle = fixture(t, "");
+  const engine = fixture(t, "");
+  for (const box of [oracle, engine]) writeFileSync(join(box.cwd, "log"), Buffer.from([255]));
+  const expected = python(args, oracle);
+  assert.equal(expected.exitCode, 0, expected.stderr);
+  assert.match(expected.stdout, pythonRegex("^advisory: restore read access"));
+  const actual = runProbeCapabilities(args, engine);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(layout(engine.cwd), layout(oracle.cwd));
 });
 
 void test("a changed generation under an unchanged name invalidates the entire read", (t) => {

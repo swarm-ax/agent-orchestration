@@ -77,7 +77,7 @@ function parity(
   yaml: string,
   flags: readonly string[],
   match: RegExp,
-  extras?: Readonly<Record<string, string>>,
+  extras?: Readonly<Record<string, string | Buffer>>,
 ): string {
   const args = ["--assets", "assets.yaml", "--ledger", "ledger.jsonl", "--now", NOW, ...flags];
   const py = fixture(t, yaml, extras);
@@ -226,11 +226,6 @@ void test("reset binding matches Python and unsupported writes defer without tou
       yaml: EMPTY + GRANTS + "followups:\n  - {ref: work, after: later}\n",
       flags: ["--capabilities"],
     },
-    {
-      yaml: EMPTY + GRANTS,
-      flags: ["--capabilities"],
-      extras: { "ledger.jsonl": Buffer.from([0xff]) },
-    },
   ];
   for (const [index, { yaml, flags, extras }] of cases.entries()) {
     const dir = fixture(t, yaml, extras);
@@ -243,6 +238,26 @@ void test("reset binding matches Python and unsupported writes defer without tou
     assert.equal(result.status, 75, `case ${index}: ${result.stdout}${result.stderr}`);
     assert.deepEqual(snapshot(dir.cwd), before);
   }
+  // Invalid UTF-8 in ledger.jsonl is recoverable under P17: expiry saves first and read advisory emits once.
+  const corrupt = fixture(t, EMPTY + GRANTS, { "ledger.jsonl": Buffer.from([0xff]) });
+  const corruptArgs = ["--assets", "assets.yaml", "--now", NOW, "--capabilities"];
+  const corruptResult = spawnSync(process.execPath, ["-e", DRIVER, "--", ...corruptArgs], corrupt);
+  assert.ifError(corruptResult.error);
+  assert.equal(corruptResult.status, 0, corruptResult.stdout + corruptResult.stderr);
+  assert.ok(
+    corruptResult.stdout.includes("expired approval: approved_emergency"),
+    corruptResult.stdout,
+  );
+  assert.ok(corruptResult.stdout.includes("expired approval: approved_fast"), corruptResult.stdout);
+  const advisory = "advisory: restore read access to the ledger and rerun probe --capabilities";
+  assert.equal(corruptResult.stdout.split(advisory).length - 1, 1, corruptResult.stdout);
+  assert.deepEqual(fs.readFileSync(join(corrupt.cwd, "ledger.jsonl")), Buffer.from([0xff]));
+  assert.ok(
+    fs.readFileSync(join(corrupt.cwd, "assets.yaml"), "utf8").includes("approved_fast: []"),
+  );
+  parity(t, EMPTY + GRANTS, ["--capabilities"], pythonRegex(advisory), {
+    "ledger.jsonl": Buffer.from([0xff]),
+  });
 });
 
 void test("live probe decides unsupported approvals before calling a sampler", (t) => {

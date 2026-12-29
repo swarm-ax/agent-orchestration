@@ -198,7 +198,12 @@ function persistBatch(
     return { next: grants.bind(next, observed, notes), notes };
   });
   emits.push(...bound.value.notes);
-  const lines = evidence?.(true) ?? [];
+  let lines: string[] = [];
+  if (evidence !== undefined) {
+    mark("reading capability evidence");
+    lines = evidence(true);
+    mark("saving assets");
+  }
   const { doc } =
     bound.doc.preText === undefined || !h.checkFollowups(bound.doc.a).length
       ? bound
@@ -350,7 +355,12 @@ export function runLiveProbeCommand(
               { rerun },
             )
           : dry;
-        return discovery.renderProbe(out, out.emits, evidence?.(unsaved) ?? [], {
+        let lines: string[] = [];
+        if (evidence !== undefined) {
+          if (unsaved) mark("reading capability evidence");
+          lines = evidence(unsaved);
+        }
+        return discovery.renderProbe(out, out.emits, lines, {
           full: p.full,
           given: pre.given,
           unsaved,
