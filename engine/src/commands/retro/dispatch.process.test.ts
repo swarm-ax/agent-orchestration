@@ -327,3 +327,14 @@ void test("without --now a reservation expires within the current second", (t) =
     assert.equal(text(box.ledger).split("\n").length - 1, 2);
   });
 });
+
+void test("signature conflict writes a dispatch-hold row matching Python", () => {
+  withBox((box) => {
+    const owned = [held("12", { signature: "gate:review:timeout", claim: "c-1" })];
+    check(
+      same(box, owned, "--dispatch", "13", "--signature", "gate:review:timeout", "--claim", "c-2"),
+      1,
+      "hold 13; 12 owns this cause;",
+    );
+  });
+});

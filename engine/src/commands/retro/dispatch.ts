@@ -15,7 +15,13 @@ import { decide, rowLine, type Ask, type Clock } from "./dispatch-decide.ts";
 const SPEC: Spec = {
   command: "retro-check",
   usageTail: " (scale: --full --help)",
-  valued: { "--repo": null, "--dispatch": null, "--claim": null, "--now": null },
+  valued: {
+    "--repo": null,
+    "--dispatch": null,
+    "--claim": null,
+    "--signature": null,
+    "--now": null,
+  },
   switches: [],
   required: ["--repo"],
 };
@@ -36,7 +42,12 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
     const repo = flagText(flags, "--repo") ?? "";
     if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
     const ref = flagText(flags, "--dispatch") ?? deferNow("not a dispatch");
-    const ask: Ask = { repo, ref, claim: flagText(flags, "--claim") };
+    const ask: Ask = {
+      repo,
+      ref,
+      claim: flagText(flags, "--claim"),
+      signature: flagText(flags, "--signature"),
+    };
     const vars = env.env ?? {};
     if (hasSteeringEnv(vars)) deferNow("steering variable");
     if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
@@ -74,4 +85,24 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
       return handled(0, lines);
     });
   });
+}
+
+export function withRetroLock<T>(
+  env: RetroEnv,
+  ledger: string,
+  fn: (write: (row: Readonly<Record<string, unknown>>) => void) => T,
+): T {
+  const vars = env.env ?? {};
+  prepareLedgerDir(ledger);
+  return holdingLockDb(ledger + ".retro.lock.sqlite", () =>
+    fn((row) => {
+      const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
+      const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
+      const target = ledgerAt(assets, ledger);
+      const seal = sealParts({ ...env, env: vars, skillVersion });
+      const sealed = { idempotency_key: seal.key, skill_version: seal.version };
+      const line = hostLine(vars, (id) => rowLine({ ...row, host_id: id, ...sealed }));
+      appendLocked(target.real, true, () => line, target.check, target.rotateAt);
+    }),
+  );
 }
