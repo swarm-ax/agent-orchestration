@@ -1,11 +1,22 @@
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { text, type Flags } from "./argv.ts";
+import { escalationHistory } from "./escalate-history.ts";
+import {
+  cooledView,
+  coolingNotes,
+  escalationPolicy,
+  loadEscalationHost,
+} from "./escalate-policy.ts";
 import { recordEscalation, writeError } from "./escalate-record.ts";
-import { approvedStep, effortStep, guardHistory, type Escalation } from "./escalate-step.ts";
-import { projectSelectionAssets } from "./implementer-host.ts";
+import {
+  approvedStep,
+  currentRoute,
+  effortStep,
+  type Escalation,
+  type EscalationHost,
+} from "./escalate-step.ts";
 import { badPairs, offeredPairs, parseRung, requireInlineText } from "./inputs.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
-import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -54,6 +65,11 @@ function inputs(flags: Flags, env: RoutingEnv): Escalation {
   };
 }
 
+const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResult =>
+  result.kind === "defer" || notes.length === 0
+    ? result
+    : handled(result.exitCode, [...notes, ...result.stdout.trimEnd().split("\n")]);
+
 /** Only the same offered model's next rated effort, after the shared host and hold checks. */
 export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResult {
   const call = inputs(flags, env);
@@ -62,17 +78,18 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
   if (checkout !== undefined) deferNow(checkout);
   const pairs = offeredPairs(requireInlineText(text(flags, "--available")));
   if (badPairs(pairs).length) deferNow("escalation offers need Python");
-  const host = loadSelectHost(env, "", undefined, {
-    inputs: journal,
-    project: projectSelectionAssets,
-  });
-  const at = heldItem(call, host, env);
-  if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+  const loaded = loadEscalationHost(env, journal);
+  const at = heldItem(call, loaded, env);
+  if (loaded.pendingDefer !== undefined) deferNow(loaded.pendingDefer);
   const { repo } = at;
   if (repo === "") deferNow("escalation repository");
-  const cap = guardHistory(host, call);
+  const policy = escalationPolicy(loaded.assets, call.role);
+  const host = { ...loaded, view: cooledView(loaded, pairs) };
+  const approved = call.approved === true ? approvedStep(host, call, pairs) : undefined;
+  const route = currentRoute(host, call, pairs);
+  const notes = coolingNotes(host, pairs);
   // Legacy rows of this local item have no identity field. The cap reads them by repo and ref.
-  const legacy = (row: SelectHost["rows"][number]) =>
+  const legacy = (row: EscalationHost["rows"][number]) =>
     row.repo === repo && row.ref === call.ref && row.ref_identity === undefined
       ? { ...row, ref_identity: at.item.identity }
       : row;
@@ -82,16 +99,26 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
     env,
     at,
   );
-  if (hold.hold !== undefined || hold.advisories.length) deferNow("escalation review hold");
-  const { here, to, score, pool } =
-    call.approved === true ? approvedStep(host, call, pairs) : effortStep(host, call, pairs);
+  // The review cap stops a worker; an orchestrator only hits its own escalation cap.
+  if (hold.advisories.length || (hold.hold !== undefined && call.role === "orchestrator"))
+    deferNow("escalation review hold");
+  const past =
+    hold.hold === undefined
+      ? escalationHistory(host, call, at, policy, route, pairs)
+      : { answer: handled(3, [action(hold.hold)]) };
+  if ("answer" in past) {
+    if (!host.journal.verify()) deferNow("escalation inputs changed");
+    return withNotes(notes, past.answer);
+  }
+  const { here, to, score, pool } = approved ?? effortStep(host, call, route);
   const suffix = call.approved === true ? "; approved" : "";
-  const line = `escalate: ${call.role} ${here.label} -> ${to.label} (cause ${call.cause}; escalation 1 of ${cap}${suffix})`;
+  const line = `escalate: ${call.role} ${here.label} -> ${to.label} (cause ${call.cause}; escalation ${past.done + 1} of ${policy.cap}${suffix})`;
   const act = `switch the ${call.role} in place to ${to.label} (references/harnesses.md, Switch model in place)`;
+  const lead = [...notes, ...past.lines, line];
   if (flags.has("--dry-run")) {
     if (!host.journal.verify()) deferNow("escalation inputs changed");
     return handled(0, [
-      line,
+      ...lead,
       "note: dry run: nothing logged",
       action(act + " and continue; re-review after the change"),
     ]);
@@ -110,6 +137,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
     host,
     env,
   );
-  if ("failed" in recorded) return writeError(recorded.failed);
-  return handled(0, [line, action(act + recorded.follow)]);
+  if ("failed" in recorded)
+    return withNotes([...notes, ...past.lines], writeError(recorded.failed));
+  return handled(0, [...lead, action(act + recorded.follow)]);
 }
