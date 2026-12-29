@@ -222,7 +222,15 @@ void test("the four and eight process shards cover and balance the eligible test
 });
 
 void test("processShard breaks equal-weight ties by file count and keeps mixed weights balanced", (t) => {
-  const equalFiles = Array.from({ length: 16 }, (_, i) => `equal-${i}.process.test.ts`);
+  const tieWeights: Record<string, number> = {
+    "tie-a.process.test.ts": 1,
+    "tie-b.process.test.ts": 1,
+    "tie-c.process.test.ts": 1,
+    "tie-d.process.test.ts": 3,
+    "tie-e.process.test.ts": 3,
+    "tie-f.process.test.ts": 4,
+  };
+  const tieFiles = Object.keys(tieWeights).sort();
   const heavyFiles = [
     "heavy-0.process.test.ts",
     "heavy-1.process.test.ts",
@@ -230,20 +238,23 @@ void test("processShard breaks equal-weight ties by file count and keeps mixed w
   ];
   const fastFiles = Array.from({ length: 24 }, (_, i) => `fast-${i}.process.test.ts`);
   t.after(() => {
-    for (const file of [...equalFiles, ...heavyFiles, ...fastFiles]) {
+    for (const file of [...tieFiles, ...heavyFiles, ...fastFiles]) {
       processWeights.delete(file);
     }
   });
 
-  for (const file of equalFiles) processWeights.set(file, 5);
-  const equalShards = Array.from({ length: 8 }, (_, index) =>
-    processShard(equalFiles, `${index + 1}/8`),
+  for (const [file, weight] of Object.entries(tieWeights)) processWeights.set(file, weight);
+  const tieShards = [processShard(tieFiles, "1/2"), processShard(tieFiles, "2/2")];
+  assert.deepEqual(tieShards.flat().sort(), tieFiles);
+  assert.deepEqual(
+    tieShards.map((shard) => shard.length),
+    [3, 3],
   );
-  assert.deepEqual(equalShards.flat().sort(), [...equalFiles].sort());
-  const equalCounts = equalShards.map((shard) => shard.length);
-  assert.ok(
-    Math.max(...equalCounts) - Math.min(...equalCounts) <= 1,
-    `equal-weight 8-shard counts: ${equalCounts.join(", ")}`,
+  assert.deepEqual(
+    tieShards.map((shard) =>
+      shard.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
+    ),
+    [6, 7],
   );
 
   for (const file of heavyFiles) processWeights.set(file, 100);
@@ -257,7 +268,7 @@ void test("processShard breaks equal-weight ties by file count and keeps mixed w
     shard.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
   );
   assert.ok(
-    Math.max(...mixedSums) - Math.min(...mixedSums) <= 100,
+    Math.max(...mixedSums) - Math.min(...mixedSums) <= 60,
     `mixed-weight 8-shard weights: ${mixedSums.join(", ")}`,
   );
 });
