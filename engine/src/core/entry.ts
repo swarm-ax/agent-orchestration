@@ -3,6 +3,7 @@ export {
   ASSETS_ENV,
   DEFAULT_ASSETS,
   assetsPath,
+  isWholeDecimal,
   loadAssets,
   parseAssets,
   preference,

@@ -1,13 +1,12 @@
 import { resolve } from "node:path";
 
 import { isGitStateEnv, preference, type Policy, type YamlMap } from "../../core/entry.ts";
-import { utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
-import { writeCommandGate } from "../ledger/command-gate.ts";
-import { indexedLedger } from "../ledger/gate-context.ts";
-import { checkoutRoot, parseJson, readAssetsPair, readPolicy } from "./io.ts";
+import { aliasRepo, repoAliases } from "../landing/identity.ts";
+import { logCheckoutRepo } from "../ledger/log-repo.ts";
+import { checkoutRoot, parsePolicyJsonObject, readAssetsPair, readPolicy } from "./io.ts";
 import { SURFACE } from "./policy-fields.ts";
+import { surfaceGate } from "./surface-gate.ts";
 import {
   action,
   deferNow,
@@ -38,12 +37,11 @@ const float = pythonRegex(
   String.raw`^ *[+-]?(?:(?:${digits}(?:\.(?:${digits})?)?|\.${digits})(?:[eE][+-]?${digits})?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN]) *$`,
 );
 /** The known `Surface` options, or `null` when Python calls the field invalid. */
-function surfacePolicy(raw: string): Map<string, number | boolean> | null {
-  const value = parseJson(raw);
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  if (Object.hasOwn(value, "\0float")) deferNow("float Surface");
+function parseSurface(raw: string): Map<string, number | boolean> | null {
+  const value = parsePolicyJsonObject(raw);
+  if (value === undefined) return null;
   const options = new Map<string, number | boolean>();
-  for (const [key, item] of Object.entries(value)) {
+  for (const [key, item] of Array.from(value)) {
     if (!Object.hasOwn(SURFACE, key)) continue;
     if (SURFACE[key]?.(item) !== true) return null;
     options.set(key, item as number | boolean);
@@ -98,7 +96,7 @@ function surfaceSettings(root: string): [Policy, Map<string, number | boolean> |
   const policy = readPolicy(root, () => [], true);
   const unreadable = policy.errors.some((error) => error.startsWith("cannot read "));
   const broken = unreadable || policy.invalidFields.has("Surface");
-  return [policy, broken ? null : surfacePolicy(policy.fields.get("Surface") ?? "{}")];
+  return [policy, broken ? null : parseSurface(policy.fields.get("Surface") ?? "{}")];
 }
 
 /** ASCII names are the bounded subset that matches Python's repository validation. */
@@ -117,28 +115,25 @@ function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
   return folded;
 }
 
-function otherRepository(
-  repo: string | true | undefined,
-  rawAssets: YamlMap,
-  policy: Policy,
-): boolean {
-  if (typeof repo !== "string") return false;
+function otherRepository(repo: string, current: string | undefined, rawAssets: YamlMap): boolean {
+  if (current === undefined) return false;
   const aliases = foldedAliases(rawAssets);
-  const current = policy.fields.get("Repo-name");
-  if (current === undefined || policy.invalidFields.has("Repo-name") || !validRepo(current))
-    deferNow("repository identity needs inference");
-  const resolveRepo = (raw: string): string => {
-    const lower = raw.toLowerCase();
-    return aliasRepo(repoKey(lower), aliases) ?? lower;
-  };
+  const resolveRepo = (raw: string): string | null => aliasRepo(raw.toLowerCase(), aliases);
   return resolveRepo(repo) !== resolveRepo(current);
 }
 
-function surfaceResult(rule: string, ask: boolean, notes: string[]): SelectionResult {
+function surfaceResult(
+  rule: string,
+  ask: boolean,
+  unknownRepo: boolean,
+  notes: string[],
+): SelectionResult {
   const conversation = RULES.includes(rule);
   const [mode, role] = conversation ? ["conversation", "orchestrator"] : ["subagent", "worker"];
-  const head = [`surface: ${mode}`, `role: ${role}`, `rule: ${rule}`];
-  head.push(...notes);
+  const head = unknownRepo
+    ? ["note: current repository name is unknown; set Repo-name to enable comparison"]
+    : [];
+  head.push(`surface: ${mode}`, `role: ${role}`, `rule: ${rule}`, ...notes);
   if (!conversation) return handled(0, [...head, action("delegate as subagent")]);
   if (ask) return handled(3, [...head, action(APPROVAL)]);
   return handled(0, [
@@ -150,63 +145,20 @@ function surfaceResult(rule: string, ask: boolean, notes: string[]): SelectionRe
 const APPROVAL =
   "ask the owner to authorize a new orchestrator conversation; then rerun surface with --approved";
 
-function conversationsAllowed(prefs: YamlMap, policy: Policy): boolean {
-  return (
-    preference(prefs, "new_conversations") === "allow" &&
-    (policy.fields.get("Conversations") ?? "allow") === "allow" &&
-    !policy.invalidFields.has("Conversations")
+function surfaceFlags(argv: readonly string[]): ReturnType<typeof readFlags> {
+  const flags = readFlags(
+    argv,
+    ["--phases", "--children", "--expected-hours", "--assets", "--repo", "--now"],
+    ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
   );
-}
-
-function surfaceGate(
-  env: SelectionEnv,
-  assetsPath: string,
-  root: string,
-  prefs: YamlMap,
-  policy: Policy,
-  rule: string,
-  triggers: boolean[],
-  approved: boolean,
-  repo: string | null,
-  rawNow: string,
-): SelectionResult {
-  const conversation = RULES.includes(rule);
-  const ask = conversation && !approved && !conversationsAllowed(prefs, policy);
-  const scope = { cwd: env.cwd, assetsPath, env: env.env ?? process.env };
-  const ledger = indexedLedger(scope);
-  if (ledger === undefined) {
-    if (ask) deferNow("holding records a ledger row");
-    return surfaceResult(rule, ask, []);
-  }
-  utf8Io(scope.env);
-  if (rawNow === "" && scope.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
-  const pref = preference(prefs, "new_conversations") ?? null;
-  if (pref !== null && typeof pref !== "string") deferNow("surface gate preference needs Python");
-  const notes = writeCommandGate(scope, ledger, {
-    gate: "surface",
-    label: repo,
-    root,
-    now: rawNow,
-    inputs: new Map<string, Parameters<typeof writeCommandGate>[2]["inputs"]>([
-      ["rules", triggers.map((b): Parameters<typeof writeCommandGate>[2]["inputs"] => b)],
-      ["preference", pref],
-      ["policy", policy.fields.get("Conversations") ?? null],
-    ]),
-    ...(ask ? { hold: { reason: "conversation-approval" } } : {}),
-    ...(approved && conversation ? { manual: "override" } : {}),
-  });
-  return surfaceResult(rule, ask, notes);
+  const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
+  if (new Set(names).size !== names.length) deferNow("repeated flag");
+  return flags;
 }
 
 export function runSurface(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guarded(() => {
-    const flags = readFlags(
-      argv,
-      ["--phases", "--children", "--expected-hours", "--assets", "--repo", "--now"],
-      ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
-    );
-    const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
-    if (new Set(names).size !== names.length) deferNow("repeated flag");
+    const flags = surfaceFlags(argv);
     // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
     const given = (name: string) => String(flags.get(name) ?? "0");
     const phases = wholeNumber(given("--phases"));
@@ -215,8 +167,8 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const expectedHours = hoursFrom(expected);
     if (phases < 0 || children < 0 || !(expectedHours >= 0 && expectedHours < Infinity))
       return handled(1, [action("pass non-negative counts and finite expected hours")]);
-    const repo = flags.get("--repo");
-    if (typeof repo === "string") {
+    const repo = flagText(flags, "--repo", "");
+    if (repo !== "") {
       if (nonAsciiRepo.test(repo)) deferNow("non-ASCII repository name");
       if (!validRepo(repo))
         return handled(1, [action("pass a canonical repository name or alias with --repo")]);
@@ -228,7 +180,16 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const [policy, project] = surfaceSettings(root);
     if (project === null)
       return handled(1, [action("repair the repository's surface policy and rerun surface")]);
-    const otherRepo = otherRepository(repo, rawPrefs, policy);
+    const current =
+      repo === ""
+        ? undefined
+        : logCheckoutRepo(
+            { cwd: root, env: env.env ?? process.env },
+            (name) => name,
+            policy,
+            false,
+          );
+    const otherRepo = otherRepository(repo, current, rawPrefs);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [
       flags.has("--owner-steers") && at("on_owner_steers") === true,
@@ -241,17 +202,19 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const rule = flags.has("--no-conversations")
       ? "harness"
       : (RULES[fires.indexOf(true)] ?? "bounded-work");
-    return surfaceGate(
-      env,
-      assets,
+    const { ask, notes } = surfaceGate(
+      { cwd: env.cwd, assetsPath: assets, env: env.env ?? process.env },
       root,
-      prefs,
+      rawPrefs,
       policy,
-      rule,
-      fires,
-      flags.has("--approved"),
-      typeof repo === "string" ? repo : null,
-      flagText(flags, "--now", ""),
+      {
+        conversation: RULES.includes(rule),
+        triggers: fires,
+        approved: flags.has("--approved"),
+        repo: repo === "" ? null : repo,
+        now: flagText(flags, "--now", ""),
+      },
     );
+    return surfaceResult(rule, ask, repo !== "" && current === undefined, notes);
   });
 }
