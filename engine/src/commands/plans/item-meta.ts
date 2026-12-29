@@ -331,6 +331,7 @@ export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
 
 export { itemHost, show, syncHost, type SyncHost } from "./read-host.ts";
 export { blockedAdvisor } from "./item-blocked.ts";
+export { resolveItemRepo, rewriteRepoAlias, type ItemRepo } from "./item-repo.ts";
 export { retroAdvisor } from "./item-retro.ts";
 export { requireNoRoute } from "./routes.ts";
 export type { Host } from "./host.ts";

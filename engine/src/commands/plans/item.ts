@@ -55,6 +55,7 @@ const SPEC: Spec = {
     "--now": null,
     "--needs-owner": null,
     "--owner-thread": null,
+    "--repo": null,
   },
   switches: ["--no-needs-owner", "--new", "--json"],
   required: [],
@@ -70,6 +71,7 @@ const SPEC: Spec = {
     "--now",
     "--needs-owner",
     "--owner-thread",
+    "--repo",
     "--no-needs-owner",
     "--new",
     "--json",
@@ -164,10 +166,11 @@ function applyItem(
   json: boolean,
   given: ThreadFlags,
   owner?: string,
+  repo?: m.ItemRepo,
 ) {
   const [advise, warn] = [
-    m.retroAdvisor(env, host.defaultRepo, stamp),
-    m.blockedAdvisor(env, host, stamp),
+    m.retroAdvisor(env, host.defaultRepo, stamp, repo),
+    m.blockedAdvisor(env, host, stamp, repo?.dir),
   ];
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
@@ -203,7 +206,7 @@ function applyItem(
       ? retireDispatches(plan.path, new Set([c.found.row.id]))
       : undefined;
     const extraOutput = { advisory, tags, retired: retirement?.count ?? 0 };
-    const answer = answerOf(env, plan, c, threads, decisions, json, extraOutput, owner);
+    const answer = answerOf(env, plan, c, threads, decisions, json, extraOutput, owner, repo?.dir);
     return { result: answer, lines, commit: retirement?.commit };
   };
 }
@@ -229,9 +232,15 @@ type Answer = {
 };
 
 /** The next action: dispatch an in-progress row that no thread holds yet. */
-const nextAction = (plan: Plan, env: PlansEnv, c: Answer, threads: string[]): string =>
+const nextAction = (
+  plan: Plan,
+  env: PlansEnv,
+  c: Answer,
+  threads: string[],
+  repoDir?: string,
+): string =>
   c.nextKind === "in-progress" && threads.length === 0
-    ? inProgressAction(plan, env, c.found.row.id)
+    ? inProgressAction(plan, env, c.found.row.id, repoDir)
     : "none";
 
 /** The `--json` page of the row, ending with `action`; the retro advisory follows the decisions. */
@@ -264,8 +273,9 @@ function answerOf(
   json: boolean,
   extra: m.ItemExtra & { retired: number },
   owner?: string,
+  repoDir?: string,
 ): CommandResult {
-  const act = nextAction(plan, env, c, threads);
+  const act = nextAction(plan, env, c, threads, repoDir);
   if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act, owner), extra);
   const { advisory, retired } = extra;
   const last = decisions[decisions.length - 1];
@@ -323,6 +333,7 @@ function itemResult(
   flags: Flags,
   threads: ThreadFlags,
   owner?: string,
+  repo?: m.ItemRepo,
 ): CommandResult {
   if (path === undefined)
     return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
@@ -334,7 +345,7 @@ function itemResult(
   return editPlan(
     env,
     path,
-    applyItem(env, host, item, changes, now, creates, json, threads, owner),
+    applyItem(env, host, item, changes, now, creates, json, threads, owner, repo),
     done,
   );
 }
@@ -375,8 +386,9 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
       return completeEvent(env, name, sel, rest);
     if (rest.some((s) => s === "--dispatch" || s.startsWith("--dispatch=")))
       return reserveDispatch(env, name, sel, rest);
-    const taken = takeThreads(rules, rest, Object.keys(SPEC.valued));
-    const { flags: given, extras } = leftovers(taken.rest, Object.keys(SPEC.valued));
+    const valued = Object.keys(SPEC.valued);
+    const taken = takeThreads(rules, m.rewriteRepoAlias(rest, valued), valued);
+    const { flags: given, extras } = leftovers(taken.rest, valued);
     const [flags, cleaned] = cleanRef(parseFlagsWith(rules, SPEC, given));
     const threads = threadFlags(flags, taken.ids);
     const json = flags.has("--json");
@@ -391,8 +403,9 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
         : done;
     const fin = (done: CommandResult): CommandResult => advise(json ? m.jsonRefusal(done) : done);
     if (extras.length > 0) return advise(unrecognized(sel, extras, env));
+    const repo = m.resolveItemRepo(flags.get("--repo"), env);
     const now = m.parseNow(flags.get("--now"), env);
-    const host = m.itemHost(env);
+    const host = m.itemHost(repo === undefined ? env : { ...env, repoRoot: repo.root });
     const path = locateItem(env, name);
     const changes = changesOf(flags, taken.ids, now.local);
     const bad = badValue(changes, threads);
@@ -404,7 +417,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (item === "" || !m.pyPrintable(sel))
       return fin(handled(1, ["action: give the item a single-line title or ID"]));
     try {
-      return fin(itemResult(env, host, path, item, changes, now, flags, threads, owner));
+      return fin(itemResult(env, host, path, item, changes, now, flags, threads, owner, repo));
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);
       throw error;
