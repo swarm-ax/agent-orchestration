@@ -305,14 +305,14 @@ class _RepoPolicyFixture:
             fh.write(text)
 
     def run_policy(self, check=False, full=True, assets=None):
-        args = _Args(
-            repo=self.repo,
-            check=check,
-            full=full,
-            assets=assets or self.assets,
-            catalog=CATALOG_PATH,
-        )
-        return _run_orch(__getattr__("orch").policy_cmd, args)
+        args = ["policy", "--repo", self.repo, "--assets", assets or self.assets]
+        if check:
+            args.append("--check")
+        if full:
+            args.append("--full")
+        result = run_cli(ORCH, *args, capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
+
 
 
 CLI_NOW = "2026-11-20T21:00:00Z"
