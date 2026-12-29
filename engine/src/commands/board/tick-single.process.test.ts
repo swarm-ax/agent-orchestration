@@ -132,6 +132,48 @@ const answered: ReadonlyArray<readonly [string, () => void]> = [
     },
   ],
   ["a coordinator plan whose only link is done", () => delegating("hecho")],
+  [
+    "a thread on the held item",
+    () => writeFileSync(snapshot, threads(owner.replace("item-7", "item-9"))),
+  ],
+  ["a paused plan", () => edit(plan, '"item item-9"', '"plan"')],
+  ["a stale plan", () => utimesSync(plan, 1_700_000_000, 1_700_000_000)],
+  [
+    "an unlisted thread ref",
+    () => writeFileSync(snapshot, threads(owner.replace("item-7", "item-999"))),
+  ],
+  ["empty dispatch receipts", () => writeFileSync(join(work, "harvest.md.dispatch.json"), "{}\n")],
+  [
+    "a pending dispatch receipt reserving the ready item",
+    () =>
+      writeFileSync(
+        join(work, "harvest.md.dispatch.json"),
+        JSON.stringify({
+          "launch-0123456789abcdef0123456789abcdef": {
+            item: "item-7",
+            step: "step-1",
+            state: "pendiente",
+          },
+        }) + "\n",
+      ),
+  ],
+  [
+    "a finished managed plan",
+    () => {
+      unpaused();
+      edit(plan, "| Podar el cerezo     | pendiente |", "| Podar el cerezo     | hecho     |");
+      edit(plan, "| Regar el huerto     | pendiente |", "| Regar el huerto     | hecho     |");
+    },
+  ],
+  [
+    "a closed managed plan",
+    () =>
+      edit(
+        plan,
+        '<!-- orch:paused {"item item-9": "waiting"} -->',
+        "<!-- orch:closed 2026-12-01T00:00:00+00:00 -->",
+      ),
+  ],
 ];
 
 for (const [name, change] of answered)
@@ -154,13 +196,6 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
     () => writeFileSync(snapshot, threads(owner.replace("}", `, "progress_at": "${now}"}`))),
   ],
   ["a quota thread", [], () => writeFileSync(snapshot, threads(owner.replace("running", "quota")))],
-  [
-    "a thread on the held item",
-    [],
-    () => writeFileSync(snapshot, threads(owner.replace("item-7", "item-9"))),
-  ],
-  ["a paused plan", [], () => edit(plan, '"item item-9"', '"plan"')],
-  ["a stale plan", [], () => utimesSync(plan, 1_700_000_000, 1_700_000_000)],
   ["a child plan", [], () => writeFileSync(join(work, "child.md"), "- Reports to: t-1\n")],
   ["a child plan linked by an open row", [], () => delegating("pendiente")],
   ["tick preferences", [], () => edit(assets, "preferences:\n", "preferences:\n  tick: {}\n")],
@@ -174,20 +209,6 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
       ),
   ],
   ["a malformed snapshot", [], () => writeFileSync(snapshot, "{")],
-  [
-    "dispatch receipts",
-    ["--managed"],
-    () => writeFileSync(join(work, "harvest.md.dispatch.json"), "{}\n"),
-  ],
-  [
-    "a finished managed plan",
-    ["--managed"],
-    () => {
-      unpaused();
-      edit(plan, "| Podar el cerezo     | pendiente |", "| Podar el cerezo     | hecho     |");
-      edit(plan, "| Regar el huerto     | pendiente |", "| Regar el huerto     | hecho     |");
-    },
-  ],
 ];
 
 for (const [name, flags, change] of deferred)
@@ -328,7 +349,7 @@ const races: ReadonlyArray<readonly [string, () => Writes, boolean, string]> = [
   [
     "the plan is paused",
     () => [[plan, text(plan).replace('"item item-9"', '"plan"')]],
-    false,
+    true,
     "action: hold plan",
   ],
   [
