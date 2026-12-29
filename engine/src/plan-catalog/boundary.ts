@@ -6,7 +6,7 @@ import { trimNoBom } from "./queries.ts";
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const pyFenceLine = pythonRegex("^\\s{0,3}(`{3,}|~{3,})(.*)$", "u");
 const pyPlanHeading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`, "u");
-const pyCurrentTitle = pythonRegex(String.raw`^current state(?:\s*\(.*\))?:?\Z`, "i");
+const pyCurrentTitle = pythonRegex(String.raw`^current state(?:\s*\(.*\))?:?\Z`, "u");
 const cellEscape = pythonRegex(String.raw`\\([\\|])`);
 const legacyTitle = pythonRegex("^(?:what|change)$", "i");
 export const currentHeading = pythonRegex(
@@ -161,11 +161,17 @@ function header(text: string, py: boolean): Column[] {
 }
 
 function pySection(visible: string[]): [number, number] | undefined {
+  let first: [number, number] | undefined;
+  let firstLevel = 0;
+  let count = 0;
   for (let i = 0; i < visible.length; i += 1) {
     const match = pyPlanHeading.exec(visible[i] ?? "");
     if (match === null) continue;
     if (!pyCurrentTitle.test((match[2] ?? "").toLowerCase())) continue;
+    count += 1;
+    if (first !== undefined) continue;
     const level = (match[1] ?? "").length;
+    firstLevel = level;
     let end = visible.length;
     for (let j = i + 1; j < visible.length; j += 1) {
       const next = pyPlanHeading.exec(visible[j] ?? "");
@@ -174,9 +180,10 @@ function pySection(visible: string[]): [number, number] | undefined {
         break;
       }
     }
-    return [i, end];
+    first = [i, end];
   }
-  return undefined;
+  if (count > 1) fail("multiple Current state sections");
+  return firstLevel === 2 ? first : undefined;
 }
 
 function section(visible: string[]): [number, number] | undefined {
@@ -190,11 +197,20 @@ function section(visible: string[]): [number, number] | undefined {
 
 function candidates(visible: string[], start: number, end: number, py: boolean): number[] {
   const found: number[] = [];
+  let firstNeedsOwner = -1;
   for (let i = start + 1; i < end; i += 1) {
+    const line = visible[i] ?? "";
+    if (py && firstNeedsOwner === -1 && stripText(line, true).startsWith("|")) {
+      const row = cellsWith(line, true).map((cell) => decodeWith(cell, true).toLowerCase());
+      if (row.some((cell) => cell.includes("needs owner"))) firstNeedsOwner = i;
+    }
     if (stripText(visible[i - 1] ?? "", py).startsWith("|")) continue;
-    const columns = header(visible[i] ?? "", py);
+    const columns = header(line, py);
     if (columns.some(({ key }) => key === "id") && columns.some(({ key }) => key === "state"))
       found.push(i);
+  }
+  if (py && firstNeedsOwner !== -1 && (found.length === 0 || firstNeedsOwner < (found[0] ?? 0))) {
+    fail("first table with Needs owner is not an Items table");
   }
   return found;
 }

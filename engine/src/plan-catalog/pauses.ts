@@ -1,6 +1,6 @@
 import { pythonRegex } from "../parity/regex.ts";
 import type { PlanState } from "./crdt.ts";
-import { extractPlanRepo, scanFieldValues, trimNoBom } from "./queries.ts";
+import { scanFieldValues, trimNoBom } from "./queries.ts";
 import { stripUrlCredentials } from "./ref-credentials.ts";
 export { stripUrlCredentials };
 import { isSpace } from "./ref-scan.ts";
@@ -193,12 +193,6 @@ export function ownerThreadOf(
   return only === "" || only === "<owning-thread-id>" ? undefined : only;
 }
 
-function pauseRepo(plain: string[], text: string): string | undefined {
-  const planRepo = extractPlanRepo(text);
-  if (planRepo !== undefined) return planRepo;
-  return pauseRepoOf(plain, undefined);
-}
-
 export function refKey(value: string, inferred: string | undefined): string {
   let text = trimNoBom(value);
   try {
@@ -284,7 +278,7 @@ export function itemPauseReasons(
   if (Object.hasOwn(records, "plan")) return new Map(order.map((id) => [id, records.plan ?? ""]));
   if (keys.length === 0) return new Map();
   const inferred =
-    declared === undefined ? pauseRepo(plain, text) : (declared ?? pauseRepoOf(plain, undefined));
+    declared === undefined ? pauseRepoOf(plain, span) : (declared ?? pauseRepoOf(plain, undefined));
   const own = new Map(
     order.map((id) => [id, labels(id, state[id]?.fields.prIssue?.value ?? "", inferred)] as const),
   );

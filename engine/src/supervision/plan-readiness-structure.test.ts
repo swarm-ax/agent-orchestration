@@ -128,16 +128,9 @@ void test("FENCE_INDENT: indented and tilde/backtick fences hide example tables 
     ],
     [
       "backtick-not-closed-by-info-string",
-      [
-        "## Current state",
-        "",
-        "- Owner thread: owner-a",
-        "",
-        "```",
-        "```md",
-        ...TABLE,
-        "",
-      ].join("\n"),
+      ["## Current state", "", "- Owner thread: owner-a", "", "```", "```md", ...TABLE, ""].join(
+        "\n",
+      ),
       [],
     ],
   ];
