@@ -264,7 +264,6 @@ void test("holds nothing but warns or repairs the minimum skill version", () => 
   assert.match(bad, pythonRegex(String.raw`action: edit AGENTS\.md: replace the Skill-version`));
 });
 
-// `parseField` and `dispatchPolicyField` are what every command but `policy` reads fields with.
 void test("keeps the other commands' parsers deferring what only policy answers", () => {
   const cases: [string, string, string][] = [
     ["Board", '{"state_prefixes":{}}', "unknown policy option"],
