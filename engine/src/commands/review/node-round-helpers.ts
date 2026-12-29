@@ -1,9 +1,15 @@
 // #617 B7a P4c: Node round helpers, strict clock, evidence_store probe, and pre-write Defer guards.
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { parseAssets, preference } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  readRegularFile,
+  accessSync,
+  constants,
+  existsSync,
+  statSync,
+} from "../../regular-file.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferralReason } from "../shared/result.ts";
@@ -88,7 +94,7 @@ export const deferUnsupportedFlags = (a: Row): void => {
   if (!isSet(a.self_review) && isSet(a.resolves)) defer("--resolves is not ported");
 };
 export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets => {
-  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const text = existsSync(path) ? readRegularFile(path, "utf8") : "";
   const loaded = parseAssets(text, path, undefined, trackDecimals);
   return loaded.ok ? { map: loaded.assets, text } : defer("assets could not be parsed");
 };

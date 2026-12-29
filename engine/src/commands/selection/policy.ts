@@ -1,4 +1,3 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import {
@@ -9,6 +8,7 @@ import {
   type YamlValue,
 } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile, existsSync, realpathSync, statSync } from "../../regular-file.ts";
 import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
 import { kindOf, linkErrors, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
@@ -246,7 +246,7 @@ function requireCatalog(assetsPath: string): void {
   try {
     loadCatalog(skillFile("catalog.yaml"), assetsPath, (path) => {
       if (!statSync(path).isFile()) unproven();
-      const text = utf8.decode(readFileSync(path));
+      const text = utf8.decode(readRegularFile(path));
       modelledText(text);
       return longNumber.test(text) ? unproven() : text;
     });

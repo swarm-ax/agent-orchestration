@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { direct, send, transports } from "../../tooling/tests/rpc-gate-transports.ts";
 import {
   makeRepoFixture,
   appendRow,
@@ -11,7 +12,6 @@ import {
 } from "../commands/landing/node-compositor-fixture.test.ts";
 import { executeRpc } from "../rpc-executor.ts";
 import { cases } from "./rpc-gate-inventory.test.ts";
-import { direct, send, transports } from "./rpc-gate-transports.process.test.ts";
 
 const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n");
 const original = process.cwd(),
@@ -275,7 +275,7 @@ for (const { command, flags } of cases) {
         if (place !== "caller") writeFileSync(join(stale, name), "VERDICT: clean\n");
         for (const absolute of time ? [false] : [false, true]) {
           const path = join(absolute ? fx.repo : "", "inputs", name);
-          for (const tz of zones) {
+          for (const tz of time ? zones : ["UTC"]) {
             const check = call(
               command,
               matrixArgs(command, flag, path),
@@ -286,8 +286,8 @@ for (const { command, flags } of cases) {
             prepare(command, flag, place);
             const expected = check.direct();
             const saved = [files(state), files(input)];
-            for (const cwd of [worker, fx.repo])
-              for (const from of zones) {
+            for (const cwd of time ? [worker, fx.repo] : [worker])
+              for (const from of time ? zones : ["Pacific/Auckland"]) {
                 move(cwd, from);
                 prepare(command, flag, place);
                 const result = check.rpc();

@@ -1,8 +1,8 @@
 // B7a P9b: Node ReadJson, missingTarget, TargetReader, PreflightFacts, PolicyFacts (#617).
-import { readFileSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, loadAssets, type YamlMap } from "../../core/entry.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import * as rev from "../review/entry.ts";
 import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
@@ -210,7 +210,7 @@ export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefin
   });
   const loaded = loadAssets(path, () => {
     try {
-      return readFileSync(file);
+      return readRegularFile(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return undefined;

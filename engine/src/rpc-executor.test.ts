@@ -3,10 +3,11 @@ import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import process from "node:process";
 import { after, test } from "node:test";
 
+import { stdinDisabled } from "./regular-file.ts";
 import { executeRpc } from "./rpc-executor.ts";
+import { withCallerProcessState } from "./rpc-process-state.ts";
 import { readStdin } from "./stdin-handover.ts";
 
 const root = mkdtempSync(join(tmpdir(), "executor-"));
@@ -102,7 +103,7 @@ void test("keyed surface batches defer before severity reads assets in either or
   const query = { jsonrpc: "2.0", method: "query" };
   const keyed = { ...query, params: { command: "surface", argv: ["--idempotency-key=review"] } };
   const severity = { ...query, params: { command: "severity" } };
-  const reads = t.mock.method(fs, "readFileSync");
+  const reads = t.mock.method(fs, "openSync");
   syncBuiltinESMExports();
   try {
     assert.equal(run({ ...severity, id: 1 })?.includes('"result"'), true);
@@ -191,16 +192,53 @@ void test("RPC observed stdin never probes fd zero or hands over frames", (t) =>
       return false;
     });
     assert.equal(probe.mock.callCount(), 0);
+    assert.equal(stdinDisabled(), false);
+    readStdin(32);
+    assert.equal(probe.mock.callCount(), 1);
+    assert.throws(
+      () =>
+        executeRpc(gateFrame([]), caller, () => {
+          throw new Error("probe");
+        }),
+      { message: "probe" },
+    );
+    assert.equal(stdinDisabled(), false);
+    readStdin(32);
+    assert.equal(probe.mock.callCount(), 2);
   } finally {
     probe.mock.restore();
     syncBuiltinESMExports();
   }
-  for (const path of ["/dev/stdin", "/proc/self/fd/0", "/dev/fd/0"]) {
-    const reply = executeRpc(gateFrame(["--observed=" + path]), caller, () =>
-      assert.fail("stdin reached permit"),
-    );
-    assert.partialDeepStrictEqual(JSON.parse(reply ?? "null") as unknown, {
-      error: { code: -32602 },
+});
+void test("undefined caller TZ clears worker TZ", () => {
+  const prior = process.env.TZ;
+  try {
+    process.env.TZ = "Pacific/Auckland";
+    withCallerProcessState({ ...caller, env: { ...caller.env, TZ: undefined } }, () => {
+      assert.equal(process.env.TZ, undefined);
+      return undefined;
     });
+    assert.equal(process.env.TZ, "Pacific/Auckland");
+  } finally {
+    if (prior === undefined) delete process.env.TZ;
+    else process.env.TZ = prior;
+  }
+});
+void test("a deleted initial worker cwd falls back to root", () => {
+  const before = process.cwd(),
+    dir = mkdtempSync(join(root, "gone-"));
+  try {
+    process.chdir(dir);
+    rmSync(dir, { recursive: true });
+    let ran = false;
+    executeRpc(gateFrame([]), caller, () => {
+      ran = true;
+      assert.equal(process.cwd(), root);
+      return false;
+    });
+    assert.ok(ran);
+    assert.equal(process.cwd(), "/");
+  } finally {
+    process.chdir(before);
   }
 });

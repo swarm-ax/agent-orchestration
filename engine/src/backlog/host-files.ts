@@ -1,10 +1,11 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
 import { deferNow } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { RETAINED } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { readBacklogLedger } from "./ledger-source.ts";
 import { strictUtf8 } from "./source-json.ts";
 
@@ -34,7 +35,7 @@ function plain(path: string) {
 export function optional(path: string): Uint8Array | undefined {
   if (isAbsent(path)) return undefined;
   plain(path);
-  return readFileSync(path);
+  return readRegularFile(path);
 }
 
 export function assetsText(path: string): string {
@@ -66,7 +67,7 @@ export function backlogRows(path: string): ReturnType<typeof readBacklogLedger> 
     },
     read: (suffix) => {
       plain(path + suffix);
-      return readFileSync(path + suffix);
+      return readRegularFile(path + suffix);
     },
   });
 }

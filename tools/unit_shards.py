@@ -347,6 +347,7 @@ ENGINE_STANDALONE = {
     "src/idempotency-durable.ts", "src/idempotency-receipt.ts", "src/idempotency-sqlite.ts", "src/idempotency-store.ts", "src/rpc-idempotency.ts",
     "src/rpc-key-lock.process.test.ts", "src/rpc-key.process.test.ts",
     "src/rpc-executor-parity.process.test.ts", "src/rpc-executor.test.ts", "src/rpc-executor.ts", "src/rpc-worker.ts",
+    "src/rpc-process-state.ts", "src/regular-file.ts",
     *{f"src/{name}.test.ts" for name in (
         "brief", "brief.process", "cli.process", "contracts", "ctx-cli", "ctx-cli-plan-pauses.process",
         "ctx-cli-plan-ready.process", "ctx-cli.process",

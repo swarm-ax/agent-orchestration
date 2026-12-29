@@ -1,11 +1,12 @@
 // Read-only thread snapshot inspection for `ledger-check`; non-exact shapes defer silently.
 import { isUtf8 } from "node:buffer";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex as re } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
 
 const SUFFIX = ".threads.json";
@@ -120,7 +121,7 @@ export function snapshotAttempts(
   const active = new Map<string, number>();
   for (const name of readNames(plansDir)) {
     const plan = plainPlan(name.slice(0, -SUFFIX.length));
-    const bytes = readFileSync(join(plansDir, name));
+    const bytes = readRegularFile(join(plansDir, name));
     const text = isUtf8(bytes) ? bytes.toString("utf8") : deferNow("snapshot encoding");
     if (LONG_INT.test(text) || deepJson(text)) deferNow("snapshot JSON limits");
     let data: unknown = null;

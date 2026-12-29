@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -14,6 +14,7 @@ import {
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { deferNow } from "./types.ts";
 
 export { skillFile } from "../../skill-dir.ts";
@@ -40,7 +41,7 @@ const quoteFloats = (text: string): string =>
 /** Reads raw bytes once; missing files yield `undefined`, read errors defer cleanly. */
 function readOptionalBytes(file: string): Buffer | undefined {
   try {
-    return readFileSync(file);
+    return readRegularFile(file);
   } catch (error) {
     if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
     return deferNow("assets need Python to read");
@@ -196,7 +197,7 @@ export function readPolicy(
     try {
       const info = statSync(path);
       if (info.isFile() && (info.mode & 0o444) !== 0) {
-        const bytes = readFileSync(path);
+        const bytes = readRegularFile(path);
         seen?.(bytes.toString("utf8"));
         return strict ? (new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes) : bytes;
       }

@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import { openRegularFile } from "../regular-file.ts";
 import {
   assertAbsolutePosixPath,
   assertNonEmptyText,
@@ -87,7 +88,7 @@ function assertRegularTarget(target: string): boolean {
 }
 
 function readContextFile(target: string): SessionContext {
-  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openRegularFile(target, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile())
@@ -162,7 +163,7 @@ function inspectStaleLock(lockPath: string): LockHandle | null {
   if (seen === null) return null;
   let fd: number | undefined;
   try {
-    fd = openSync(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openRegularFile(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
     const fstat = fstatSync(fd, { bigint: true });
     if (!fstat.isFile() || fstat.dev !== seen.dev || fstat.ino !== seen.ino) return null;
     if (fstat.size <= BigInt(MAX_LOCK_BYTES)) {

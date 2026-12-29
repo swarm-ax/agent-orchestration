@@ -1,31 +1,29 @@
-import { resolve } from "node:path";
+import fs from "node:fs";
 
 import { resetWrite } from "./slice-router/wrote.ts";
 import { setRpcNoStdin, resetStdinHandover } from "./stdin-handover.ts";
 
 export { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
+export function directory(cwd: unknown): string | undefined {
+  if (cwd === undefined || cwd === null) return workerDirectory();
+  if (typeof cwd !== "string" || !cwd || !cwd.isWellFormed()) return undefined;
+  try {
+    fs.accessSync(cwd, fs.constants.X_OK);
+    if (fs.statSync(cwd).isDirectory()) return fs.realpathSync.native(cwd);
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 type Caller = { cwd: string; env: NodeJS.ProcessEnv; mask?: number };
 const startupLocale = process.env.LC_CTYPE;
 function replace(env: NodeJS.ProcessEnv) {
-  for (const key of Object.keys(process.env)) if (!Object.hasOwn(env, key)) delete process.env[key];
+  for (const key of Object.keys(process.env))
+    if (!Object.hasOwn(env, key) || env[key] === undefined) delete process.env[key];
   for (const [key, value] of Object.entries(env))
     if (value !== undefined && process.env[key] !== value) process.env[key] = value;
-}
-
-// Reject device arguments before any router, parser or handler can open the frame channel.
-function stdinDevice(arg: string): boolean {
-  const path = arg.startsWith("--") && arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : arg;
-  const name = resolve(path.startsWith("@") ? path.slice(1) : path);
-  return name === "/dev/stdin" || name === "/proc/self/fd/0" || name === "/dev/fd/0";
-}
-
-export function validArgs(value: unknown, env: NodeJS.ProcessEnv): value is string[] {
-  return (
-    Array.isArray(value) &&
-    value.every((arg: unknown) => typeof arg === "string" && !stdinDevice(arg)) &&
-    !stdinDevice(env.AGENT_ORCHESTRATION_ASSETS ?? "")
-  );
 }
 
 // A reply is synchronous. No other request may run between installation and restoration.
@@ -33,7 +31,7 @@ export function withCallerProcessState(
   caller: Caller,
   fn: (valid: boolean) => string | undefined,
 ): string | undefined {
-  const cwd = process.cwd();
+  const cwd = workerDirectory();
   const previous = caller.env === process.env ? undefined : { ...process.env };
   const code = process.exitCode;
   let mask: number | undefined;
@@ -69,5 +67,14 @@ export function withCallerProcessState(
         process.chdir("/");
       }
     }
+  }
+}
+
+function workerDirectory(): string {
+  try {
+    return process.cwd();
+  } catch {
+    process.chdir("/");
+    return "/";
   }
 }
