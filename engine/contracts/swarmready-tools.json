@@ -1,35 +1,35 @@
 {
-  "version": "0.21.1",
-  "tag": "tools-v0.21.1",
-  "minVersion": "0.21.1",
-  "commit": "8b98652182812092bf928c1d02e3394d4e85ead7",
+  "version": "0.21.2",
+  "tag": "tools-v0.21.2",
+  "minVersion": "0.21.2",
+  "commit": "01d003e112ea2acc103589606b7a1d29f794b4ec",
   "repository": "swarm-ax/swarmready",
   "signerWorkflow": "swarm-ax/swarmready/.github/workflows/tools-release.yml",
   "assets": {
     "linux-x64-gnu": {
       "name": "swarmready-tools-linux-x64-gnu",
-      "bytes": 23291976,
-      "sha256": "bdd7abe4a5f32fdc4477738663345f0788ece08a8ef7c2486e83b841f377bd43"
+      "bytes": 23405880,
+      "sha256": "498cf14b45ff4001fc40dc6e8a7780ea4ea7267d67c92b402438e217e5453b33"
     },
     "linux-x64-musl": {
       "name": "swarmready-tools-linux-x64-musl",
-      "bytes": 23382096,
-      "sha256": "fa85c60686746c4049af7c1dab530e53a33115cf251f9d0dffcc874a83ce190a"
+      "bytes": 23495936,
+      "sha256": "0948e0ecb5b1b73bcba4e3dbba6e791f381191e078acfb8de1c1dd5667dfac74"
     },
     "linux-arm64-gnu": {
       "name": "swarmready-tools-linux-arm64-gnu",
-      "bytes": 21454448,
-      "sha256": "2dcf7a4afb39005c0097f5a51122ffaf8402759b8d4d36d0cbe477b12f1f9a36"
+      "bytes": 21552032,
+      "sha256": "2739d0232aa7bd20b425480ebab6c64e2a4d9d00606da04f52df9f63bd206210"
     },
     "linux-arm64-musl": {
       "name": "swarmready-tools-linux-arm64-musl",
-      "bytes": 21547312,
-      "sha256": "ebe7e4d119af4be288ca0eae1477ea0e3b3b981045cca7ec6e4668132f2b2891"
+      "bytes": 21644832,
+      "sha256": "73828bfa75a78db372078f697af7e15ac5f9596763273727ed42cb01c9c34b8c"
     },
     "darwin-arm64": {
       "name": "swarmready-tools-darwin-arm64",
-      "bytes": 21347296,
-      "sha256": "96957ced1d39b0992156001eb877eeb8b72210010c767ca802e5b3ccf62261b3"
+      "bytes": 21445808,
+      "sha256": "e49b3e1b1b3a1745f34725e79621ad05b4364facec9e63c4133d8a8cd99d4466"
     }
   }
 }
