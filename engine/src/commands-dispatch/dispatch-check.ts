@@ -15,6 +15,7 @@ import {
   prepareReceiptInput,
   readReceipt,
   receiptAssets,
+  rereadOnce,
   withArchiveMemo,
 } from "./receipt-lookup.ts";
 import {
@@ -163,7 +164,7 @@ function selectionRefusal(
     }
     return { args: attemptArgs, accepted: found, file };
   };
-  const first = loadAttempt();
+  const first = rereadOnce(loadAttempt);
   if ("status" in first) return first;
   return runVerdict(first, checkout, loadAttempt, hooks);
 }
