@@ -1,11 +1,12 @@
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { refIdentity } from "./attempt.ts";
+import { portedRef, refIdentity } from "./attempt.ts";
 import {
   ledgerAt,
   ledgerBeside,
   requireSafeWriteLock,
+  safeAttemptTarget,
   sealParts,
   stampOf,
   writeWithHost,
@@ -49,10 +50,12 @@ function append(
   plain: boolean,
   row: (ts: string) => Record<string, unknown>,
   ledger?: string,
+  safe?: LogCheckout,
 ): void {
   const ts = stampOf(flags, env);
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
+  if (safe !== undefined) safeAttemptTarget(target, safe);
   const seal = sealParts(env);
   writeWithHost(
     target,
@@ -181,7 +184,12 @@ export function logFriction(
 }
 
 /** `log --event revert --ref X`: a note event; the caller refused a missing `--ref` earlier. */
-export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where): CommandResult {
+export function logRevert(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  checkout: LogCheckout,
+  forge?: ForgeRef,
+): CommandResult {
   if ([...flags.keys()].some((name) => !ALLOWED.revert.has(name)))
     deferNow("revert flag needs Python");
   const ref = text(flags, "--ref");
@@ -193,8 +201,16 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where)
   }
   const { note, changed } = cleanNote(text(flags, "--note"));
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-  const { repo, unknown } = noteRepo(flags, checkout, assets);
+  const { repo, unknown } = noteRepo(flags, checkout.root, assets);
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
+  const identity =
+    forge === undefined
+      ? refIdentity(repo, ref)
+      : forgeIdentity(
+          forge,
+          fetchedRepositories(checkout.input),
+          text(flags, "--repo") !== "" && !flags.has("--repo-dir"),
+        );
   append(
     flags,
     env,
@@ -204,12 +220,13 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where)
       ts,
       event: "revert",
       repo,
-      ref,
+      ref: portedRef(ref) ? ref : cleanLabel(ref),
       ...shas,
       ...(flags.has("--note") ? { note } : {}),
-      ref_identity: refIdentity(repo, ref),
+      ref_identity: identity,
     }),
     ledger,
+    portedRef(ref) ? undefined : checkout,
   );
   return handled(0, [
     ...(unknown ? [UNKNOWN_REPO] : []),

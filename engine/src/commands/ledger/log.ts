@@ -96,7 +96,7 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       deferNow("handback validation order");
     }
     const forge = refForm(flags, event, ref);
-    if (event === "revert") return logRevert(flags, env, checked.root);
+    if (event === "revert") return logRevert(flags, env, checked, forge);
     const attempt = applySurfaceRule(flags, env, event);
     return logAttempt(attempt, env, checked, event, ref, forge);
   });
