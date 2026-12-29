@@ -140,14 +140,14 @@ void test("L1/L3/L6: truncate-to-0, truncate+regrow+usage, and prefix rewrite+us
 
 function assertReloaded(
   res: ReturnType<typeof runHooked>,
-  tc: { name: string; held?: true },
+  tc: { name: string; held?: true; exitCode?: number },
   { box, argv, ledger }: { box: Sandbox; argv: string[]; ledger: string },
 ): void {
   assert.equal(res.status, tc.held === true ? "handled" : "defer", tc.name);
   if (res.status !== "handled") return;
   assert.equal(readFileSync(ledger, "utf8").includes('"event":"dispatch-check"'), false, tc.name);
   const py = box.python(argv);
-  assert.equal(py.status, 3, tc.name);
+  assert.equal(py.status, tc.exitCode ?? 3, tc.name);
   assert.deepEqual([res.exitCode, res.stdout, res.stderr], [py.status, py.stdout, py.stderr]);
 }
 
@@ -208,7 +208,7 @@ void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro 
 });
 
 void test("side files and symlink repoints under lock invalidate journal and defer or hold", () => {
-  const sideCases: { name: string; held?: true; mutate: (box: Sandbox, ledger: string) => void }[] =
+  const sideCases: { name: string; held?: true; exitCode?: number; mutate: (box: Sandbox, ledger: string) => void }[] =
     [
       {
         name: "assets.yaml lowered max_rounds",
@@ -221,6 +221,8 @@ void test("side files and symlink repoints under lock invalidate journal and def
       },
       {
         name: "paused plan added under plans/",
+        held: true,
+        exitCode: 0,
         mutate: (b) => {
           mkdirSync(join(b.home, "plans"), { recursive: true });
           for (const [rel, body] of Object.entries(paused("ref o/r#12", "#12")))
