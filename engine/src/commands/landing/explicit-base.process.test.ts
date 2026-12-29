@@ -11,6 +11,7 @@ import { appendRow, cleanRow, git, makeRepoFixture } from "./node-compositor-fix
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const CATALOG = join(ROOT, "tests/fixtures/behaviour/inputs/catalog.yaml");
+const CLI = join(ROOT, "engine/src/cli.ts");
 const POLICY = "## Orchestration\n- Repo-name: example\n- Land: squash merge\n";
 
 function advance(repo: string, file: string, message: string): string {
@@ -143,8 +144,20 @@ void test("printed fetch and retry reach full review with unchanged tip", () => 
       const replayArgs = [...args.slice(2), "--base", mergeBase];
       const replay = landCheckCmd(replayArgs, { cwd: fx.dir, env: fx.env });
       if (mode.length > 0) {
-        // TS currently defers `--plan` review recovery to Python; assert exact defer reason.
-        assert.deepEqual(replay, { status: "defer", reason: "land-check --plan review recovery" });
+        const python = spawnSync(process.execPath, [CLI, "land-check", ...replayArgs], {
+          cwd: fx.dir,
+          env: { ...fx.env, AO_ENGINE: "python" },
+          encoding: "utf8",
+        });
+        assert.deepEqual(replay, {
+          status: "handled",
+          exitCode: python.status,
+          stdout: python.stdout,
+          stderr: python.stderr,
+        });
+        assert.equal(python.status, 0, python.stdout + python.stderr);
+        assert.ok(python.stdout.startsWith("review evidence: stale"), python.stdout);
+        assert.ok(python.stdout.includes("follow the numbered review plan"), python.stdout);
         continue;
       }
       assert.equal(replay.status, "handled", JSON.stringify(replay));
