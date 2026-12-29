@@ -204,7 +204,7 @@ export function nodeRoundPorts(
         manual,
       });
       return ad.finishRecording(
-        { ...input, bundle: () => undefined },
+        { ...input, bundle: () => admission?.capBundle() },
         {
           print: out.print,
           write: out.write,
