@@ -445,9 +445,23 @@ def ledger_revision(store):
     return store.revision(paths)
 
 
-def unchanged(snap, store, invalidates):
-    """The loaded snapshot still covers the ledger for `invalidates`."""
-    return snap._current_revision(store) == snap._revision or snap.advance_if_unaffected(store, invalidates)
+@contextmanager
+def unchanged_reviews_lock(core, lock, snap, store, invalidates, reload):
+    """`lock()` on an unchanged ledger snapshot; a change runs `reload` outside it. Yields None, or `reload`'s hold code."""
+    for _ in range(8):
+        with ExitStack() as held:
+            held.enter_context(lock())
+            inv = invalidates()
+            if (not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv)
+                    and (snap._current_revision(store) == snap._revision or snap.advance_if_unaffected(store, inv))):
+                yield None
+                return
+        snap.invalidate()
+        snap.ensure_loaded(store)
+        if (hold := reload()) is not None:
+            yield hold
+            return
+    raise LandingLockBusy("rerun the command; review ledger changed continuously")
 
 
 def landing_invalidates(core, a, preflight, policy, snap):

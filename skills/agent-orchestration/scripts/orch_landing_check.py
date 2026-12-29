@@ -109,28 +109,24 @@ def _check_landing(core, a):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 snap.ensure_loaded(store)
                 a._refresh_landing_invalidates = partial(landing_base.landing_invalidates, core, a, preflight, policy, snap)
-                a._landing_invalidates = inv = a._refresh_landing_invalidates()
-                for _ in range(8):
-                    with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline")):
-                        if not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv) and landing_base.unchanged(snap, store, inv):
-                            a._landing_evidence_revision = snap._revision
-                            break
-                    snap.invalidate()
+                a._landing_invalidates = a._refresh_landing_invalidates()
+                def reload():
                     router.configure_context(core, force_refresh=True)
                     if hold := router.admission_hold(core, repo=policy.repo, path=policy.ledger_path, reader="landing_repo_identity"):
                         a._last_hold_reason = "review-identity"
                         return core._sibling_module("orch_projection_reporting").stop(core, hold)
-                    snap.ensure_loaded(store)
-                    a._landing_invalidates = inv = a._refresh_landing_invalidates()
-                else:
-                    raise landing_base.LandingLockBusy("rerun land-check; review ledger changed continuously")
+                    a._landing_invalidates = a._refresh_landing_invalidates()
+                lock = lambda: landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline"))  # noqa: E731
+                with landing_base.unchanged_reviews_lock(core, lock, snap, store, lambda: a._landing_invalidates, reload) as rc:
+                    a._landing_evidence_revision = snap._revision
+                if rc is not None:
+                    return rc
             except TimeoutError:
                 a._last_hold_reason = "checks-pending"
                 return preflight.gate.hold("checks-pending", "hold landing; wait-checks budget expired")
             except OSError as exc:
                 a._last_hold_reason = "review-ledger"
-                action = exc if isinstance(exc, landing_base.LandingLockBusy) else "restore access to the review ledger"
-                return preflight.gate.hold("review-ledger", f"hold landing; {action}")
+                return preflight.gate.hold("review-ledger", f"hold landing; {exc if isinstance(exc, landing_base.LandingLockBusy) else 'restore access to the review ledger'}")
             a._revalidate_ledger_decision = partial(_revalidate_ledger_decision, core, a, preflight, policy)
             rc = _checked_reviews(core, a, preflight, policy)
             a._last_hold_reason = preflight.gate.last_reason
