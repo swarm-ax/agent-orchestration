@@ -8,7 +8,7 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 const FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"];
 const SHELL_PATH = "/bin/sh";
-const MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || mv -f -- "$2" "$1" || exit 42';
+const MOVE_IF_ABSENT = '[ -e "$1" ] || [ -L "$1" ] || /bin/mv -f -- "$2" "$1" || exit 42';
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const RWX = constants.R_OK | constants.W_OK | constants.X_OK;
 const WX = constants.W_OK | constants.X_OK;
