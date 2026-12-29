@@ -20,9 +20,9 @@ type Args = Record<string, unknown>;
 /** A plain spelling of an item that neither is `number` nor holds it outside its own number. */
 function otherItem(ref: string, number: string): boolean {
   const match = OTHER_ITEM.exec(ref);
-  const other = match?.[1];
-  if (match === null || other === undefined || other === number) return false;
-  return !match[0].slice(0, -other.length).includes(number);
+  if (match === null) return false;
+  const other = String(match[1]);
+  return other !== number && !ref.slice(0, ref.length - other.length).includes(number);
 }
 
 /** True for the value of an identity field that can neither name `number` nor be unreadable. */
@@ -38,15 +38,18 @@ function unlinked(row: f.PyObject): boolean {
   return links === undefined || (Array.isArray(links) && links.length === 0);
 }
 
+// Only reached after `namesNothing`, so a field that is not a string is absent or null.
+const text = (value: f.PyJson | undefined): string => (typeof value === "string" ? value : "");
+
 /** The fields `disjointLedgerRow` reads from an unlinked row. */
 function subjectFields(row: f.PyObject, ref: string): Row {
   const lite: Record<string, unknown> = { event: row.get("event"), ref };
   const id = row.get("ref_identity");
   if (f.isDict(id))
     lite["ref_identity"] = {
-      claim: id.get("claim"),
-      local_id: id.get("local_id"),
-      item_id: id.get("item_id"),
+      claim: text(id.get("claim")),
+      local_id: text(id.get("local_id")),
+      item_id: text(id.get("item_id")),
     };
   return lite;
 }
@@ -78,10 +81,10 @@ export function foreignRows(
   const seen = new Map<string, boolean>();
   const disjoint = (row: f.PyObject, ref: string): boolean => {
     const id = row.get("ref_identity");
-    const key = JSON.stringify([
-      ref,
-      ...(f.isDict(id) ? IDENTITY.map((name) => id.get(name) ?? null) : []),
-    ]);
+    // Every part is printable text, so a newline separates them.
+    const key = f.isDict(id)
+      ? [ref, ...IDENTITY.map((name) => text(id.get(name)))].join("\n")
+      : ref;
     let answer = seen.get(key);
     if (answer === undefined) {
       answer = disjointLedgerRow(subjectFields(row, ref), subject, links, base);
