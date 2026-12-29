@@ -3,7 +3,7 @@ import { globSync } from "node:fs";
 import test from "node:test";
 
 import { referenceReaders } from "./reference-readers.ts";
-import { EXCLUSIVE_TESTS, NATIVE_TESTS, selectTestGroups } from "./run-tests.ts";
+import { isExclusiveTest, NATIVE_TESTS, selectTestGroups } from "./run-tests.ts";
 
 const sources = new Map([
   ["a.test.ts", 'new URL("../skills/agent-orchestration/references/review.md", import.meta.url)'],
@@ -79,16 +79,13 @@ void test("run-tests.ts offers the references group that CI runs", () => {
   const exclusive = byLabel.get("references-exclusive");
   assert.ok(references !== undefined && references.paths.length > 0);
   assert.ok(exclusive !== undefined && exclusive.limit === 1);
+  assert.ok(exclusive.paths.includes("src/mcp/load.process.test.ts"));
   for (const file of references.paths) {
-    assert.equal(EXCLUSIVE_TESTS.has(file), false, `references must exclude ${file}`);
+    assert.equal(isExclusiveTest(file), false, `references must exclude ${file}`);
     assert.equal(NATIVE_TESTS.has(file), false, `references must exclude ${file}`);
   }
   for (const file of exclusive.paths) {
-    assert.equal(
-      EXCLUSIVE_TESTS.has(file),
-      true,
-      `references-exclusive must be exclusive: ${file}`,
-    );
+    assert.equal(isExclusiveTest(file), true, `references-exclusive must be exclusive: ${file}`);
     assert.equal(NATIVE_TESTS.has(file), false, `references-exclusive must exclude ${file}`);
   }
 });

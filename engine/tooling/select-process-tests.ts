@@ -4,13 +4,7 @@ import { join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { extractRelativeImports } from "./engine-source-hash.ts";
-import {
-  DEFAULT_PROCESS_WEIGHT,
-  EXCLUSIVE_TESTS,
-  isProcessGroupTest,
-  NATIVE_TESTS,
-  processWeights,
-} from "./run-tests.ts";
+import { DEFAULT_PROCESS_WEIGHT, isShardedProcessTest, processWeights } from "./run-tests.ts";
 import { extractPathLiteralSpecs } from "./select-process-paths.ts";
 import {
   WEIGHTS_FRAGMENT_PREFIX,
@@ -266,9 +260,7 @@ function discoverEngineFiles(engineRoot: string): string[] {
 }
 
 function candidateProcessTests(allFiles: readonly string[]): string[] {
-  return allFiles
-    .filter((f) => isProcessGroupTest(f) && !EXCLUSIVE_TESTS.has(f) && !NATIVE_TESTS.has(f))
-    .sort(cmp);
+  return allFiles.filter(isShardedProcessTest).sort(cmp);
 }
 
 function buildResult(
@@ -498,7 +490,7 @@ function loadSelectionWeights(
   try {
     if (!inspectDisk) return { ok: true, weights: new Map(processWeights) };
     const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"), {
-      disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+      isAllowedKey: isShardedProcessTest,
     });
     const invalid = findInvalidFragmentKey(loaded.fragments, candidateSet);
     if (invalid !== undefined) {

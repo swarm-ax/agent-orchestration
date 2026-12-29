@@ -285,6 +285,32 @@ void test("select-process-tests CLI selects the selector process test when a PR 
   assert.deepEqual(parsed.files, ["tooling/select-process-tests.process.test.ts"]);
 });
 
+void test("process selection excludes MCP load and perf files even when changed or imported", () => {
+  const exclusive = ["src/foo/bar.perf.test.ts", "src/mcp/load.process.test.ts"];
+  const source = "src/shared.ts";
+  const process = "src/foo/consumer.process.test.ts";
+  const allFiles = [
+    ...exclusive,
+    source,
+    process,
+    "src/foo/consumer.test.ts",
+    "src/unrelated/other.process.test.ts",
+  ];
+  for (const event of ["pull_request", "merge_group"]) {
+    const result = selectProcessTests({
+      event,
+      allFiles,
+      changedPaths: [...exclusive, source].map((file) => `engine/${file}`),
+      readSource: (file) =>
+        [...exclusive, process].includes(file) ? 'import { value } from "../shared.ts";' : "",
+    });
+    assert.deepEqual(
+      result.files,
+      event === "pull_request" ? [process] : [process, "src/unrelated/other.process.test.ts"],
+    );
+  }
+});
+
 void test("real full-suite process shards remain valid as weights grow", () => {
   const proc = spawnSync(
     process.execPath,
