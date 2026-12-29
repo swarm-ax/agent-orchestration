@@ -106,10 +106,14 @@ export function evaluateNodeCapReplacement(
   return { projection, dispatch: rep.planReplacementDispatch(projection, c, gated) };
 }
 
-function changedPaths(res: rec.CapRecoveryResult, sameBase: boolean): readonly string[] {
+function changedPaths(
+  res: rec.CapRecoveryResult,
+  sameBase: boolean,
+  allowMovedChange: boolean,
+): readonly string[] {
   const out = res.outsidePaths ?? [];
   const conf = res.conflictedPaths ?? [];
-  if (!sameBase && (conf.length > 0 || out.length === 0))
+  if (!sameBase && (!allowMovedChange || conf.length > 0 || out.length === 0))
     return h.defer("changed-base post-cap patch hold needs Python");
   const chg = out.length > 0 ? out : conf;
   if (chg.some((k) => !plainPath(k))) return h.defer("non-ASCII diff path needs Python");
@@ -122,6 +126,7 @@ export function patchHold(
   fin: rev.Row,
   b: unknown,
   hd: unknown,
+  allowMovedChange = false,
 ): string | undefined {
   const close = capCmd(c.a, ref, c.repo, c.root, "--close-and-redesign");
   if (!h.isStr(b) || !h.isStr(hd)) return `run ${close}`;
@@ -139,7 +144,7 @@ export function patchHold(
   if (res.kind === "b" && c.conf === true) return res.action;
   if (res.kind === "f") return c.conf === true ? res.action : undefined;
   if (res.kind === "e") return `run ${close}`;
-  const chg = changedPaths(res, b === fin.base);
+  const chg = changedPaths(res, b === fin.base, allowMovedChange);
   return chg.length > 0
     ? `the PR patch changed after the cap (${chg.join(", ")}), so run ${close}`
     : `run ${close}`;
@@ -174,7 +179,7 @@ export function checkCapRebase(
   fin: rev.Row,
   rounds: readonly rev.Row[],
 ): rev.Row | string {
-  const hold = patchHold(hc, String(row.ref), fin, row.base, row.head);
+  const hold = patchHold(hc, String(row.ref), fin, row.base, row.head, true);
   if (hold !== undefined) return hold;
   const base = h.isStr(row.base) ? row.base : "";
   const head = h.isStr(row.head) ? row.head : "";

@@ -6,7 +6,13 @@ import { test } from "node:test";
 
 import { parseYaml, spawnExec, type YamlMap } from "../../core/entry.ts";
 import { implementationRounds } from "../../outcomes/entry.ts";
-import { capFlow, capRebaseReceipt, numberedRounds, reviewGit } from "../review/entry.ts";
+import {
+  capFlow,
+  capRebaseReceipt,
+  numberedRounds,
+  patchHold,
+  reviewGit,
+} from "../review/entry.ts";
 import { droppedBaseMerge, selectedReview, VersionObservation } from "./entry-l4b.ts";
 import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
 import { automatic, preserves } from "./replay-probe.ts";
@@ -344,8 +350,6 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
       { delta_from: fx.head },
       { scope: "merge-resolution" },
       { result: "findings", cap_decision: undefined },
-      // Non-independent same-family reviewer (engine-a) must also be rejected.
-      { provider: "pool-a", model: "engine-a" },
     ];
     for (const change of invalidSelectedChanges) {
       assert.equal(
@@ -354,6 +358,129 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
         JSON.stringify(change),
       );
     }
+
+    // R3-F3: register select + select-receipt for pool-a:engine-a so binding() succeeds and
+    // independent() itself rejects the non-independent same-family reviewer.
+    const sameRung = "pool-a:engine-a@high";
+    const sameRows = [
+      final,
+      { ...selectReceipt, run_id: "sel-2", rung: sameRung },
+      {
+        ...selectRow,
+        run_id: "sel-2",
+        worker_run: "same-family",
+        provider: "pool-a",
+        model: "engine-a",
+        requested: sameRung,
+      },
+    ];
+    const sameEntries = sameRows.map((row, index): readonly [number, PyObject] => [
+      index + 1,
+      pyJsonLoads(JSON.stringify(row)) as PyObject,
+    ]);
+    const sameFamilyRc = {
+      ...rc,
+      a: { available: "pool-a:engine-a,pool-b:engine-b", risk: "high" },
+      entries: sameEntries,
+      pol: {
+        ...rc.pol,
+        lp: {
+          ...rc.pol.lp,
+          options: { ...rc.pol.lp.options, cross_family_high_risk: "strict" },
+        },
+      },
+    } as unknown as Parameters<typeof selectedReview>[0];
+    assert.equal(
+      selectedReview(
+        sameFamilyRc,
+        { ...receipt, run_id: "same-family", provider: "pool-a", model: "engine-a" },
+        final,
+      ),
+      false,
+    );
+  } finally {
+    rmSync(fx.dir, { recursive: true, force: true });
+  }
+});
+
+void test("R3-F1: patchHold defers on moved-base hunk-context edit + extra file while checkCapRebase rejects", () => {
+  const fx = makeRebasedMergeRepo();
+  try {
+    const git = reviewGit(spawnExec, { cwd: fx.dir, env: GIT_ENV });
+    const bigLines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`);
+    fx.run("checkout", "-q", "--detach", fx.base);
+    writeFileSync(`${fx.dir}/big.txt`, bigLines.join("\n") + "\n");
+    fx.run("add", "big.txt");
+    fx.run("commit", "-qm", "add big.txt");
+    const bigBase = fx.run("rev-parse", "HEAD");
+    const prLines = [...bigLines];
+    prLines[19] = "line 20 PR";
+    writeFileSync(`${fx.dir}/big.txt`, prLines.join("\n") + "\n");
+    fx.run("commit", "-qam", "PR edits line 20");
+    const bigPrHead = fx.run("rev-parse", "HEAD");
+    fx.run("checkout", "-q", "--detach", bigBase);
+    const mainLines = [...bigLines];
+    mainLines[21] = "line 22 main";
+    writeFileSync(`${fx.dir}/big.txt`, mainLines.join("\n") + "\n");
+    fx.run("commit", "-qam", "main edits line 22");
+    const bigTip = fx.run("rev-parse", "HEAD");
+    fx.run("checkout", "-q", "--detach", bigPrHead);
+    fx.run("rebase", "--onto", bigTip, bigBase, bigPrHead);
+    writeFileSync(`${fx.dir}/g`, "post-cap extra\n");
+    fx.run("add", "g");
+    fx.run("commit", "-qm", "extra post-cap file g on big.txt");
+    const bigExtraHead = fx.run("rev-parse", "HEAD");
+
+    const bigFinal = {
+      event: "review-round",
+      base: bigBase,
+      head: bigPrHead,
+      ref: "EX-7",
+      repo: "example",
+      run_id: "original",
+      implementer: "engine-a",
+      cap_decision: "land",
+    };
+    const bigReview = {
+      base: bigTip,
+      head: bigExtraHead,
+      ref: "EX-7",
+      repo: "example",
+      run_id: "fresh",
+      role: "reviewer",
+      provider: "pool-b",
+      model: "engine-b",
+      effort: "high",
+      implementer: "engine-a",
+      dirty: false,
+      result: "clean",
+    };
+    const bigHc = { a: { repo_dir: fx.dir }, root: fx.dir, repo: "example", env: GIT_ENV, git };
+    // patchHold (review-round --cap path) defers to Python so Python reports `(big.txt, g)`.
+    assert.throws(
+      () => patchHold(bigHc, "EX-7", bigFinal, bigTip, bigExtraHead),
+      (err: unknown) =>
+        err instanceof Error &&
+        err.message.includes("changed-base post-cap patch hold needs Python"),
+    );
+    // Wired checkCapRebase still rejects the changed-patch range natively.
+    const hooks = capFlow(
+      bigHc,
+      {
+        path: `${fx.dir}/ledger.jsonl`,
+        record: bigReview,
+        aliases: new Map<string, string>(),
+        options: {},
+      } as unknown as Parameters<typeof capFlow>[1],
+      () => "retry",
+      new Set(["example"]),
+    );
+    const bigRebaseHold = hooks.checkCapRebase(bigReview, bigFinal, [bigFinal]);
+    assert.equal(typeof bigRebaseHold, "string");
+    assert.ok(
+      (bigRebaseHold as string).includes("the PR patch changed after the cap (g)"),
+      JSON.stringify(bigRebaseHold),
+    );
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }

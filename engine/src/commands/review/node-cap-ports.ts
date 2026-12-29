@@ -27,6 +27,7 @@ export {
   evaluateNodeCapRecovery,
   evaluateNodeCapReplacement,
   nodeCapHistory,
+  patchHold,
 } from "./node-cap-step.ts";
 export interface NodeCapRoundOptions extends NodeRoundOptions {
   readonly linkedIssues?: readonly string[];
