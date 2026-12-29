@@ -1,5 +1,5 @@
 {
   "batch": "NP-2d",
   "owner": "lane-5",
-  "paths": ["commands/landing/"]
+  "paths": ["commands/landing/", "commands/review/node-round-ports.ts"]
 }

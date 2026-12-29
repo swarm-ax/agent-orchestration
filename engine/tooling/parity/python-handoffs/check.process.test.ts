@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { checkHandoffs, countHandoffs, ownersOf, readBatches } from "./check.ts";
+import { checkHandoffs, claimsOf, readBatches, sourcePaths } from "./check.ts";
+import { countHandoffs } from "./scan.ts";
 
 const BATCH = "tooling/parity/python-handoffs/batches/O1.json";
 const batch = JSON.stringify({ batch: "O1", owner: "waves", paths: ["owned/"] });
@@ -72,7 +73,8 @@ void test("a higher total than the base warns in one line and exits 0", (t) => {
   const root = repo(t);
   write(root, "src/owned/b.ts", 'deferNow("c");\n');
   const script = "tooling/parity/python-handoffs/check.ts";
-  copyFileSync(join(import.meta.dirname, "check.ts"), join(root, script));
+  for (const name of ["check.ts", "scan.ts"])
+    copyFileSync(join(import.meta.dirname, name), join(root, dirname(script), name));
   write(root, "package.json", '{"type":"module"}');
   symlinkSync(join(import.meta.dirname, "../../../node_modules"), join(root, "node_modules"));
   const run = spawnSync(process.execPath, [join(root, script), "--summary"], {
@@ -94,7 +96,7 @@ void test("an ambiguous handoff fails and names both files", (t) => {
   assert.equal(errors.length, 1);
   assert.match(
     errors[0] ?? "",
-    /src\/owned\/a\.ts: claimed by O1\.json and O2\.json; action: keep that path in only one/u,
+    /src\/owned\/a\.ts: claimed by O1\.json "owned\/" and O2\.json "owned\/"; action: keep only one/u,
   );
 });
 
@@ -123,7 +125,7 @@ void test("a lower total passes without editing any batch file", (t) => {
 void test("an unknown base warns with the fetch and does not block", (t) => {
   const { errors, warnings } = checkHandoffs(repo(t), "origin/main");
   assert.deepEqual(errors, []);
-  assert.match(warnings.join(), /^warning: .*git fetch origin main/u);
+  assert.match(warnings.join(), /^warning: .*git fetch origin main:refs\/remotes\/origin\/main$/u);
 });
 
 void test("committed batches never tie on a path", () => {
@@ -131,7 +133,95 @@ void test("committed batches never tie on a path", () => {
   const paths = batches.flatMap((entry) => entry.paths);
   assert.equal(new Set(paths).size, paths.length);
   assert.deepEqual(
-    ownersOf("commands-routing/defer.ts", batches).map((entry) => entry.batch),
+    claimsOf("commands-routing/defer.ts", batches).map((claim) => claim.batch.batch),
     ["O2"],
   );
+});
+
+void test("resolves static names and import aliases, not variable keys", () => {
+  const counted = [
+    'host["deferNow"]("x");',
+    "host[`deferNow`]('x');",
+    'const a = { "status": "defer" }; const b = { ["kind"]: `defer` };',
+    'import { deferNow as bail, orDefer as attempt } from "./x.ts"; bail("x"); attempt(run);',
+    'host["\\x64eferNow"]("x");',
+  ];
+  assert.deepEqual(
+    counted.map((source) => countHandoffs("x.ts", source)),
+    [1, 1, 2, 2, 1],
+  );
+  const dynamic = [
+    'const status = "reason"; const r = { [status]: "defer" };',
+    'const deferNow = "report"; host[deferNow]("x");',
+    'import { report as bail } from "./x.ts"; bail("defer");',
+  ];
+  for (const source of dynamic) assert.equal(countHandoffs("x.ts", source), 0, source);
+});
+
+void test("counts executable transports, not types, tests or labels", () => {
+  const counted = [
+    "spawn(`python3`, []);",
+    'spawn(ts ? node : "python3", []);',
+    'const command = ["python3", script, "--help"];',
+    'join(dir, "bridge.py");',
+    'const python = "python3"; spawn(python, []);',
+    'run({ command: "python3" });',
+  ];
+  for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
+  const ignored = [
+    'const label = "python3"; type RuntimeName = "python3";',
+    'interface R { name: "python3" } let v: "bridge.py" | undefined;',
+    'export const fixture = "not-a-bridge.py"; spawn("not-a-bridge.py");',
+    'path.endsWith("/bridge.py"); if (name === "python3") run();',
+    'const view = { label: "python3", python3: true };',
+  ];
+  for (const source of ignored) assert.equal(countHandoffs("x.ts", source), 0, source);
+});
+
+void test("native Windows separators reach the same owner", () => {
+  const found = sourcePaths(["src\\owned\\a.ts", "src\\owned\\a.test.ts"]);
+  assert.deepEqual(found, ["src/owned/a.ts"]);
+  const entry = { file: "O1.json", batch: "O1", owner: "waves", paths: ["owned/"] };
+  assert.equal(claimsOf((found[0] ?? "").slice("src/".length), [entry]).length, 1);
+});
+
+void test("a shallow clone's recovery command restores the comparison", (t) => {
+  const origin = repo(t);
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  git(origin, "branch", "-M", "main");
+  git(origin, "switch", "-qc", "topic");
+  write(origin, "src/owned/b.ts", 'deferNow("c");\n');
+  git(origin, "add", "-A");
+  git(origin, "commit", "-qm", "topic");
+  const clone = mkdtempSync(join(tmpdir(), "handoffs-shallow-"));
+  t.after(() => rmSync(clone, { recursive: true, force: true }));
+  git(clone, "clone", "-q", "--depth=1", "--branch=topic", `file://${origin}`, ".");
+  const [warning = ""] = checkHandoffs(clone, "origin/main").warnings;
+  const action = /shallow clone; action: (.*)$/u.exec(warning)?.[1] ?? "";
+  assert.match(action, /^git fetch --unshallow origin && git fetch origin main:/u);
+  for (const command of action.split(" && ")) git(clone, ...command.split(" ").slice(1));
+  assert.match(checkHandoffs(clone, "origin/main").warnings.join(), /grew by 1 \(2 to 3\)/u);
+});
+
+void test("an invalid manifest fails and names the file and field", (t) => {
+  const root = repo(t);
+  const valid = JSON.parse(batch) as Record<string, unknown>;
+  for (const [change, problem] of [
+    [{ owner: 0 }, "owner"],
+    [{ paths: [] }, "paths"],
+    [{ paths: ["owned/", 1] }, "paths"],
+    [{ done: "yes" }, "done"],
+  ] as const) {
+    write(root, BATCH, JSON.stringify({ ...valid, ...change }));
+    assert.throws(() => checkHandoffs(root, "HEAD"), new RegExp(`O1\\.json: "${problem}"`, "u"));
+  }
+  write(root, BATCH, "{");
+  assert.throws(() => checkHandoffs(root, "HEAD"), /O1\.json: not valid JSON/u);
 });

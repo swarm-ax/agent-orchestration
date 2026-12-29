@@ -5,31 +5,14 @@
  * total comes from git, so porting never edits a file here. `--summary` lists each batch.
  */
 import { execFileSync } from "node:child_process";
-import { globSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
+import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Calls that hand off. A new helper name counts once, at the primitive in its body. */
-const HANDOFF_CALLS = new Set([
-  "conflictDefer",
-  "Defer",
-  "defer",
-  "deferKeepingReason",
-  "deferNow",
-  "orDefer",
-  "realpathOrDefer",
-  "wrapDefer",
-]);
-// Cheap prefilter: a file without any of these cannot contain a site.
-const MAY_HAND_OFF = /defer|python3|bridge\.py/iu;
+import { countHandoffs } from "./scan.ts";
+
 const SOURCE = /^src\/.*(?<!\.test)\.ts$/u;
 const HERE = "tooling/parity/python-handoffs";
 
-type AstNode = { type: string; [key: string]: unknown };
-type ParseSyncFn = (
-  filename: string,
-  sourceText: string,
-) => { program: AstNode; errors: unknown[] };
 export type Batch = {
   file: string;
   batch: string;
@@ -38,59 +21,16 @@ export type Batch = {
   done?: boolean;
 };
 
-function loadParseSync(): ParseSyncFn {
-  const knipPkg = realpathSync(
-    join(import.meta.dirname, "../../../node_modules/knip/package.json"),
-  );
-  return (createRequire(knipPkg)("oxc-parser") as { parseSync: ParseSyncFn }).parseSync;
-}
-
-const parseSync = loadParseSync();
-
-function isNode(value: unknown): value is AstNode {
-  return (
-    typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
-  );
-}
-
-function calleeName(callee: unknown): unknown {
-  if (!isNode(callee)) return undefined;
-  if (callee.type === "Identifier") return callee.name;
-  return callee.type === "MemberExpression" && isNode(callee.property)
-    ? callee.property.name
-    : undefined;
-}
-
-function isSite(node: AstNode): boolean {
-  if (node.type === "CallExpression" || node.type === "NewExpression")
-    return HANDOFF_CALLS.has(String(calleeName(node.callee)));
-  if (node.type === "Literal")
-    return (
-      typeof node.value === "string" &&
-      (node.value === "python3" || node.value.endsWith("bridge.py"))
-    );
-  if (node.type !== "Property" || !isNode(node.key) || !isNode(node.value)) return false;
-  let value = node.value;
-  while (isNode(value.expression)) value = value.expression;
-  return (node.key.name === "status" || node.key.name === "kind") && value.value === "defer";
-}
-
-export function countHandoffs(file: string, source: string): number {
-  if (!MAY_HAND_OFF.test(source)) return 0;
-  const { program, errors } = parseSync(file, source);
-  if (errors.length > 0) throw new Error(`cannot parse ${file}; action: pnpm -C engine typecheck`);
-  let count = 0;
-  const stack: unknown[] = [program];
-  while (stack.length > 0) {
-    const node = stack.pop();
-    if (Array.isArray(node)) {
-      for (const child of node) stack.push(child);
-    } else if (typeof node === "object" && node !== null) {
-      if (isNode(node) && isSite(node)) count++;
-      for (const child of Object.values(node)) stack.push(child);
-    }
-  }
-  return count;
+function invalidManifest(data: unknown): string | undefined {
+  const text = (value: unknown) => typeof value === "string" && value !== "";
+  if (typeof data !== "object" || data === null) return "needs a JSON object";
+  const { batch, owner, paths, done } = data as Record<string, unknown>;
+  if (!text(batch)) return '"batch" must be a non-empty string';
+  if (!text(owner)) return '"owner" must be a non-empty string';
+  if (!Array.isArray(paths) || paths.length === 0 || !paths.every(text))
+    return '"paths" must be a non-empty array of non-empty strings';
+  if (done !== undefined && typeof done !== "boolean") return '"done" must be true or false';
+  return undefined;
 }
 
 export function readBatches(engineRoot: string): Batch[] {
@@ -98,31 +38,45 @@ export function readBatches(engineRoot: string): Batch[] {
   return globSync("*.json", { cwd })
     .sort()
     .map((file) => {
-      const data = JSON.parse(readFileSync(join(cwd, file), "utf8")) as Partial<Batch>;
-      const { batch = "", owner = "", paths, done = false } = data;
-      if (batch === "" || owner === "" || !Array.isArray(paths))
-        throw new Error(
-          `${HERE}/batches/${file}: needs non-empty "batch", "owner" and a "paths" array`,
-        );
-      return { file, batch, owner, paths, done };
+      const name = `engine/${HERE}/batches/${file}`;
+      let data: unknown;
+      try {
+        data = JSON.parse(readFileSync(join(cwd, file), "utf8"));
+      } catch {
+        throw new Error(`${name}: not valid JSON; action: fix the syntax in that file`);
+      }
+      const problem = invalidManifest(data);
+      if (problem !== undefined) throw new Error(`${name}: ${problem}; action: edit that file`);
+      return { ...(data as Omit<Batch, "file">), file };
     });
 }
 
 /** The longest matching path wins; `dir/` and `name*` match by prefix, anything else exactly. */
-export function ownersOf(path: string, batches: readonly Batch[]): Batch[] {
+export function claimsOf(
+  path: string,
+  batches: readonly Batch[],
+): Array<{ batch: Batch; pattern: string }> {
   let best = 0;
-  let owners: Batch[] = [];
+  let claims: Array<{ batch: Batch; pattern: string }> = [];
   for (const batch of batches) {
     for (const pattern of batch.paths) {
       const prefix = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
       const prefixed = pattern.endsWith("*") || pattern.endsWith("/");
       if (prefix.length < best || !(prefixed ? path.startsWith(prefix) : path === prefix)) continue;
-      if (prefix.length > best) owners = [];
+      if (prefix.length > best) claims = [];
       best = prefix.length;
-      owners.push(batch);
+      claims.push({ batch, pattern });
     }
   }
-  return owners;
+  return claims;
+}
+
+/** Filesystem results as `/` paths, the form Git and the manifests use, limited to sources. */
+export function sourcePaths(found: readonly string[]): string[] {
+  return found
+    .map((path) => path.replaceAll("\\", "/"))
+    .filter((path) => SOURCE.test(path))
+    .sort();
 }
 
 function git(root: string, args: readonly string[]): string {
@@ -138,7 +92,14 @@ function mergeBase(root: string, base: string): string {
   try {
     return git(root, ["merge-base", base, "HEAD"]).trim();
   } catch {
-    throw new Error(`no merge base with ${base}; action: git fetch origin main`);
+    const name = base.replace(/^origin\//u, "");
+    const fetch = `git fetch origin ${name === base ? base : `${name}:refs/remotes/${base}`}`;
+    const shallow = git(root, ["rev-parse", "--is-shallow-repository"]).trim() === "true";
+    throw new Error(
+      shallow
+        ? `no merge base with ${base} in a shallow clone; action: git fetch --unshallow origin && ${fetch}`
+        : `no merge base with ${base}; action: ${fetch}`,
+    );
   }
 }
 
@@ -173,15 +134,15 @@ export function checkHandoffs(
   base: string,
 ): { errors: string[]; warnings: string[]; rows: Row[]; summary: string } {
   const head = new Map<string, number>();
-  for (const path of globSync("src/**/*.ts", { cwd: engineRoot }).sort()) {
-    if (!SOURCE.test(path)) continue;
+  for (const path of sourcePaths(globSync("src/**/*.ts", { cwd: engineRoot }))) {
     const count = countHandoffs(path, readFileSync(join(engineRoot, path), "utf8"));
     if (count > 0) head.set(path, count);
   }
   const batches = readBatches(engineRoot);
   const rows: Row[] = batches.map((batch) => ({ batch, count: 0, delta: 0, live: [] }));
+  const claimed = (path: string) => claimsOf(path.slice("src/".length), batches);
   const rowsOf = (path: string) => {
-    const owners = ownersOf(path.slice("src/".length), batches);
+    const owners = claimed(path).map((claim) => claim.batch);
     return rows.filter((row) => owners.includes(row.batch));
   };
   const errors: string[] = [];
@@ -195,7 +156,9 @@ export function checkHandoffs(
     errors.push(
       owners.length === 0
         ? `${path}: ${count} Python handoff(s) with no batch and owner; action: add "${path.slice(4)}" to "paths" in engine/${HERE}/batches/<batch>.json`
-        : `${path}: claimed by ${owners.map((o) => o.batch.file).join(" and ")}; action: keep that path in only one of them under engine/${HERE}/batches/`,
+        : `${path}: claimed by ${claimed(path)
+            .map((claim) => `${claim.batch.file} "${claim.pattern}"`)
+            .join(" and ")}; action: keep only one of those patterns under engine/${HERE}/batches/`,
     );
   }
   for (const { batch, count, live } of rows) {

@@ -1,0 +1,186 @@
+/** Counts the sites in one source file that hand work back to Python, from its AST. */
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+
+/** Calls that hand off. A new helper name counts once, at the primitive in its body. */
+const HANDOFF_CALLS = new Set([
+  "conflictDefer",
+  "Defer",
+  "defer",
+  "deferKeepingReason",
+  "deferNow",
+  "orDefer",
+  "realpathOrDefer",
+  "wrapDefer",
+]);
+// Cheap prefilter: a file without any of these (or an escape that could spell one) has no site.
+const MAY_HAND_OFF = /defer|python3|bridge\.py|\\[ux]/iu;
+type AstNode = { type: string; [key: string]: unknown };
+type ParseSyncFn = (
+  filename: string,
+  sourceText: string,
+) => { program: AstNode; errors: unknown[] };
+function loadParseSync(): ParseSyncFn {
+  const knipPkg = realpathSync(
+    join(import.meta.dirname, "../../../node_modules/knip/package.json"),
+  );
+  return (createRequire(knipPkg)("oxc-parser") as { parseSync: ParseSyncFn }).parseSync;
+}
+
+const parseSync = loadParseSync();
+
+function isNode(value: unknown): value is AstNode {
+  return (
+    typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
+  );
+}
+
+// Type syntax never runs, so nothing inside it is a site.
+const TYPE_ONLY = new Set([
+  "TSInterfaceDeclaration",
+  "TSLiteralType",
+  "TSTypeAliasDeclaration",
+  "TSTypeAnnotation",
+  "TSTypeLiteral",
+  "TSTypeParameterDeclaration",
+  "TSTypeParameterInstantiation",
+]);
+const WRAPPERS = new Set([
+  "ParenthesizedExpression",
+  "TSAsExpression",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+]);
+const TESTS = new Set(["endsWith", "includes", "indexOf", "lastIndexOf", "startsWith"]);
+
+type Visit = { node: AstNode; up: Visit | undefined };
+
+function unwrap(value: unknown): AstNode | undefined {
+  let node = isNode(value) ? value : undefined;
+  while (node !== undefined && WRAPPERS.has(node.type))
+    node = isNode(node["expression"]) ? node["expression"] : undefined;
+  return node;
+}
+
+/** The value of a string literal or a template without expressions. */
+function staticString(value: unknown): string | undefined {
+  const node = unwrap(value);
+  if (node?.type === "Literal")
+    return typeof node["value"] === "string" ? node["value"] : undefined;
+  if (node?.type !== "TemplateLiteral" || (node["expressions"] as unknown[]).length > 0)
+    return undefined;
+  const [quasi] = node["quasis"] as Array<{ value: { cooked: string | null } }>;
+  return quasi?.value.cooked ?? undefined;
+}
+
+/** A property or member name: written out, or a computed static string. Never a variable. */
+function nameOf(key: unknown, computed: unknown): string | undefined {
+  if (computed !== true && isNode(key) && typeof key["name"] === "string") return key["name"];
+  return staticString(key);
+}
+
+function calleeName(callee: unknown): string | undefined {
+  const node = unwrap(callee);
+  if (node?.type === "Identifier") return String(node["name"]);
+  return node?.type === "MemberExpression" ? nameOf(node["property"], node["computed"]) : undefined;
+}
+
+function isCall(node: AstNode): boolean {
+  return node.type === "CallExpression" || node.type === "NewExpression";
+}
+
+function isTransportText(text: string | undefined): boolean {
+  return text === "python3" || text === "bridge.py" || text?.endsWith("/bridge.py") === true;
+}
+
+/** Comparisons, string tests, `case` labels and keys name a runtime without running it. */
+function isMention(parent: AstNode, child: AstNode): boolean {
+  if (parent.type === "SwitchCase") return true;
+  if (parent.type === "BinaryExpression") return /^[!=]==?$/u.test(String(parent["operator"]));
+  if (isCall(parent)) return TESTS.has(calleeName(parent["callee"]) ?? "");
+  return parent.type === "Property" && parent["key"] === child;
+}
+
+/** A label is a binding or property value that no call or argument vector receives. */
+function isLabel(parent: Visit, passed: ReadonlySet<string>): boolean {
+  const { type } = parent.node;
+  const bound = type === "VariableDeclarator" ? parent.node["id"] : undefined;
+  if (bound === undefined && type !== "Property" && type !== "PropertyDefinition") return false;
+  if (isNode(bound) && passed.has(String(bound["name"]))) return false;
+  for (let above = parent.up; above !== undefined; above = above.up)
+    if (isCall(above.node)) return false;
+  return true;
+}
+
+/**
+ * A `python3` or `bridge.py` string that can reach a process. Argument vectors count even when only
+ * printed (replay and `--help` commands): each tells the reader to run Python, so each needs a
+ * native replacement.
+ */
+function isTransport({ node, up }: Visit, passed: ReadonlySet<string>): boolean {
+  if (!isTransportText(staticString(node))) return false;
+  let child = node;
+  let parent = up;
+  while (parent !== undefined && WRAPPERS.has(parent.node.type)) {
+    child = parent.node;
+    parent = parent.up;
+  }
+  return parent === undefined || !(isMention(parent.node, child) || isLabel(parent, passed));
+}
+
+function isSite(node: AstNode, calls: ReadonlySet<string>): boolean {
+  if (isCall(node)) {
+    const callee = unwrap(node["callee"]);
+    const name = calleeName(callee) ?? "";
+    return callee?.type === "Identifier" ? calls.has(name) : HANDOFF_CALLS.has(name);
+  }
+  if (node.type !== "Property") return false;
+  const name = nameOf(node["key"], node["computed"]);
+  return (name === "status" || name === "kind") && staticString(node["value"]) === "defer";
+}
+
+/** Every runtime node with its ancestors. */
+function visits(program: AstNode): Visit[] {
+  const all: Visit[] = [];
+  const stack: Array<{ value: unknown; up: Visit | undefined }> = [
+    { value: program, up: undefined },
+  ];
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    const { value, up } = item;
+    if (typeof value !== "object" || value === null) continue;
+    let inner = up;
+    if (isNode(value)) {
+      if (TYPE_ONLY.has(value.type)) continue;
+      inner = { node: value, up };
+      all.push(inner);
+    }
+    for (const child of Object.values(value)) stack.push({ value: child, up: inner });
+  }
+  return all;
+}
+
+export function countHandoffs(file: string, source: string): number {
+  if (!MAY_HAND_OFF.test(source)) return 0;
+  const { program, errors } = parseSync(file, source);
+  if (errors.length > 0) throw new Error(`cannot parse ${file}; action: pnpm -C engine typecheck`);
+  const all = visits(program);
+  // Local names of imported primitives, and bindings handed to a call or an argument vector.
+  const calls = new Set(HANDOFF_CALLS);
+  const passed = new Set<string>();
+  for (const { node, up } of all) {
+    if (node.type === "ImportSpecifier") {
+      const imported = nameOf(node["imported"], false);
+      if (imported !== undefined && HANDOFF_CALLS.has(imported) && isNode(node["local"]))
+        calls.add(String(node["local"]["name"]));
+    } else if (
+      node.type === "Identifier" &&
+      up !== undefined &&
+      (up.node.type === "ArrayExpression" || (isCall(up.node) && up.node["callee"] !== node))
+    ) {
+      passed.add(String(node["name"]));
+    }
+  }
+  return all.filter((visit) => isSite(visit.node, calls) || isTransport(visit, passed)).length;
+}

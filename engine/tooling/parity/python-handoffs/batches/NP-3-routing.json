@@ -1,5 +1,5 @@
 {
   "batch": "NP-3",
   "owner": "waves",
-  "paths": ["commands-routing/", "commands/selection/", "reviewer-selection/", "outcomes/", "host/"]
+  "paths": ["commands-routing/", "reviewer-selection/", "outcomes/"]
 }

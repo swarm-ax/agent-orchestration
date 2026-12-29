@@ -1,5 +1,12 @@
 {
   "batch": "NP-3",
   "owner": "lane-8",
-  "paths": ["commands/assets/", "commands/ops/", "commands/shared/", "commands/worktrees/"]
+  "paths": [
+    "commands/assets/",
+    "commands/ops/",
+    "commands/shared/",
+    "commands/worktrees/",
+    "commands/selection/",
+    "host/"
+  ]
 }
