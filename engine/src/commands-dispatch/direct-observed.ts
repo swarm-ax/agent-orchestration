@@ -1,13 +1,14 @@
 import { directInput } from "./direct-input.ts";
 import { watchGatesIndex } from "./dispatch-ledger.ts";
 import { normalizeObserved } from "./observed.ts";
-import { rereadOnce } from "./receipt-lookup.ts";
+import { isRunId, rereadOnce } from "./receipt-lookup.ts";
 import {
   deferKeepingReason,
   deferNow,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
+  flagValue,
   type readArgs,
 } from "./result.ts";
 import { finalSlot, requireKeptBase, shadowOf } from "./verdict-final.ts";
@@ -17,6 +18,18 @@ import { stampAndHarness } from "./verdict-stamp.ts";
 import { record, type ReadyAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
+
+function directRun(
+  args: Args,
+  hasObserved: boolean,
+  observed: ReturnType<typeof normalizeObserved> | undefined,
+): { run: string; advisoryRun: string } {
+  const workerRun = hasObserved ? undefined : flagValue(args, "--worker-run");
+  if (workerRun !== undefined && !isRunId(workerRun)) deferNow("worker run");
+  const isFinal = args.flags.has("--final-review");
+  const run = isFinal ? (observed?.run ?? deferNow("final review turn")) : (workerRun ?? "");
+  return { run, advisoryRun: isFinal ? run : "" };
+}
 
 function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAttempt {
   const {
@@ -33,20 +46,22 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     tip,
     ancestry,
   } = directInput(input, env, hooks);
-  const observed =
-    normalizeObserved(args, env, assets, assetsPath, true) ?? deferNow("observation");
+  // `normalizeObserved` populates `--worker-run` from the observation file when `inferred` is true,
+  // which Python only uses for receipts or `--final-review`, not direct `--expected` checks.
+  const hasObserved = args.flags.has("--observed");
+  const observed = hasObserved
+    ? (normalizeObserved(args, env, assets, assetsPath, true) ?? deferNow("observation"))
+    : undefined;
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   const settings = verified(
     expected,
     observedFlags(args),
     assets,
     assetsPath,
-    observed.catalog,
+    observed?.catalog,
     aliasHarness,
   );
-  const run = args.flags.has("--final-review")
-    ? (observed.run ?? deferNow("final review turn"))
-    : "";
+  const { run, advisoryRun } = directRun(args, hasObserved, observed);
   const final = finalSlot(args, run, { assets, assetsPath }, env, tip);
   const { slot } = final;
   if (slot !== undefined) requireKeptBase(slot, env);
@@ -66,7 +81,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
   precheckDispatchGate(view.real, repo, ref);
   const advisory =
     harness === "t3" && settings.missing.length > 0
-      ? observationAdvisory({ ...settings, executed: null }, run)
+      ? observationAdvisory({ ...settings, executed: null }, advisoryRun)
       : undefined;
   return {
     accepted: { assets, assetsPath, journal, view },
