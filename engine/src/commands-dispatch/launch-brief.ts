@@ -1,6 +1,9 @@
 // `launch SPEC --print-brief` up to the model resolution: the spec problems and the two brief
 // refusals. It writes nothing. Compiling the brief needs the selected model, so a spec with
 // `brief_inputs` defers.
+import { lstatSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { loadCatalog } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { readLaunchSpec } from "./launch-spec.ts";
@@ -12,6 +15,28 @@ import {
   type DispatchResult,
   handled,
 } from "./result.ts";
+
+function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+export function missingSpecFile(spec: string, base: string, env: DispatchEnv): boolean {
+  if (
+    ![spec, `${base}.payload.json`, `${base}.payload.txt`].every((p) => absent(resolve(env.cwd, p)))
+  )
+    return false;
+  try {
+    loadCatalog(skillFile("catalog.yaml"), env.assetsPath);
+  } catch {
+    return false;
+  }
+  return true;
+}
 
 // Python prints all of this to stderr under `--print-brief`: stdout carries only the brief.
 export function printBrief(
