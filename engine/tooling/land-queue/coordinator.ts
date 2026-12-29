@@ -362,14 +362,16 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   const finalize = async () => {
     const run = (verdict?: Verdict) => finalizeCycle(deps, input, verdict);
     const red = Object.values(input.results).some((r) => r === "failure" || r === "cancelled");
-    if (!red) return { lines: await run(), cancel: false };
+    if (!red) return { lines: await run(), cancel: false, outputs: {} as Record<string, string> };
     const prefix = mode === "live" ? LIVE : SHADOW;
-    return finalizeFailedBatch(state.readWal(deps.repo, REMOTE).wal, input, prefix, deps, run);
+    const wal = state.readWal(deps.repo, REMOTE).wal;
+    const { lines, cancel, handled } = await finalizeFailedBatch(wal, input, prefix, deps, run);
+    const outputs: Record<string, string> =
+      input.failedSuite !== undefined && handled ? { handled: "true" } : {};
+    return { lines, cancel, outputs };
   };
   const { outputs, lines, cancel } =
-    input.command === "plan"
-      ? { ...(await plan(deps, input)), cancel: false }
-      : { outputs: {}, ...(await finalize()) };
+    input.command === "plan" ? { ...(await plan(deps, input)), cancel: false } : await finalize();
   const report = scrub(`### Land queue ${mode} ${input.command}\n\n${lines.join("\n")}\n`, secrets);
   console.log(report);
   appendFileSync(need("GITHUB_STEP_SUMMARY"), report);

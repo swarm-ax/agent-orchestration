@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { Job } from "./actions.ts";
+import { createActions, type Job } from "./actions.ts";
 import { parseCommand, sharedSteps } from "./coordinator.ts";
 import { finalizeFailedBatch } from "./judge.ts";
 import type { ActiveWal } from "./state.ts";
@@ -173,36 +173,53 @@ void test("only the current unjudged batch can commit a verdict before cancellat
   assert.deepEqual(await finalizeFailedBatch(wal, first, "land/batch-", defectDeps, judge), {
     lines: ["recorded verdict"],
     cancel: true,
+    handled: true,
   });
-  assert.equal(
-    (await finalizeFailedBatch(wal, full, "land/batch-", defectDeps, judge)).cancel,
-    false,
-  );
+  const noSiblings = {
+    ...defectDeps,
+    actions: { ...defectDeps.actions, hasActiveSiblings: () => Promise.resolve(false) },
+  };
+  assert.deepEqual(await finalizeFailedBatch(wal, first, "land/batch-", noSiblings, judge), {
+    lines: ["recorded verdict"],
+    cancel: false,
+    handled: true,
+  });
+  assert.deepEqual(await finalizeFailedBatch(wal, full, "land/batch-", defectDeps, judge), {
+    lines: ["recorded verdict"],
+    cancel: false,
+    handled: true,
+  });
   for (const state of [null, { ...wal, validationRunId: 10 }, { ...wal, infraRetries: 1 }]) {
     for (const input of [first, second, full]) {
-      assert.equal(
-        (await finalizeFailedBatch(state, input, "land/batch-", defectDeps, never)).cancel,
-        false,
-      );
+      const outcome = await finalizeFailedBatch(state, input, "land/batch-", defectDeps, never);
+      assert.equal(outcome.cancel, false);
+      assert.equal(outcome.handled, true);
     }
   }
   const retry = { ...wal, infraRetries: 1 };
-  assert.equal(
-    (await finalizeFailedBatch(retry, early("typescript", "2"), "land/batch-", defectDeps, judge))
-      .cancel,
-    true,
+  assert.deepEqual(
+    await finalizeFailedBatch(retry, early("typescript", "2"), "land/batch-", defectDeps, judge),
+    { lines: ["recorded verdict"], cancel: true, handled: true },
   );
   const backoff = { ...retry, notBeforeMs: 1 };
-  assert.equal(
-    (await finalizeFailedBatch(backoff, early("typescript", "2"), "land/batch-", defectDeps, never))
-      .cancel,
-    false,
+  const alreadyBackoff = await finalizeFailedBatch(
+    backoff,
+    early("typescript", "2"),
+    "land/batch-",
+    defectDeps,
+    never,
   );
-  assert.equal(
-    (await finalizeFailedBatch(retry, early("typescript", "3"), "land/batch-", defectDeps, never))
-      .cancel,
-    false,
+  assert.equal(alreadyBackoff.cancel, false);
+  assert.equal(alreadyBackoff.handled, true);
+  const manualRerun = await finalizeFailedBatch(
+    retry,
+    early("typescript", "3"),
+    "land/batch-",
+    defectDeps,
+    never,
   );
+  assert.equal(manualRerun.cancel, false);
+  assert.equal(manualRerun.handled, false);
   const exit137 = {
     ...defect("typescript / check"),
     notes: ["Process completed with exit code 137."],
@@ -221,6 +238,7 @@ void test("only the current unjudged batch can commit a verdict before cancellat
       never,
     );
     assert.equal(outcome.cancel, false);
+    assert.equal(outcome.handled, false);
     assert.match(outcome.lines[0] ?? "", /deferring to the final judge/u);
   }
 });
@@ -273,4 +291,57 @@ void test("the shadow coordinator names no operation that lands or writes to a p
     imports.every((name) => /^(?:node:|\.\/[\w-]+\.ts$)/u.test(name)),
     imports.join(),
   );
+});
+
+void test("hasActiveSiblings returns false only when every sibling hook finished and no other job is active", async () => {
+  const row = (id: number, name: string, conclusion: string | null) => ({
+    id,
+    name,
+    html_url: `u${id}`,
+    conclusion,
+    steps: [],
+  });
+  const list = (jobs: unknown[], total = jobs.length) =>
+    Response.json({ total_count: total, jobs });
+  const finished = [
+    row(1, "plan", "success"),
+    row(2, "validate / validate", "success"),
+    row(3, "on-fail-validate", "skipped"),
+    row(4, "native-engine / Native engine (ubuntu-22.04)", "success"),
+    row(5, "on-fail-native-engine", "skipped"),
+    row(6, "on-fail-engine-build", "skipped"),
+    row(7, "typescript / typescript", "failure"),
+    row(8, "on-fail-typescript", null),
+  ];
+  const check = (reply: () => Promise<Response>) =>
+    createActions("o/r", "token", reply).hasActiveSiblings?.(7, "typescript");
+  assert.equal(await check(() => Promise.resolve(list(finished))), false);
+  assert.equal(
+    await check(() =>
+      Promise.resolve(list([...finished, row(9, "native-engine / native-linux-host", null)])),
+    ),
+    true,
+  );
+  assert.equal(
+    await check(() =>
+      Promise.resolve(list(finished.filter((item) => item.name !== "on-fail-native-engine"))),
+    ),
+    true,
+  );
+  assert.equal(
+    await check(() =>
+      Promise.resolve(
+        list(
+          finished.map((item) =>
+            item.name === "on-fail-validate" ? { ...item, conclusion: null } : item,
+          ),
+        ),
+      ),
+    ),
+    true,
+  );
+  assert.equal(await check(() => Promise.resolve(list(finished, 101))), true);
+  assert.equal(await check(() => Promise.resolve(new Response("", { status: 404 }))), true);
+  assert.equal(await check(() => Promise.resolve(new Response("", { status: 500 }))), true);
+  assert.equal(await check(() => Promise.reject(new Error("network down"))), true);
 });

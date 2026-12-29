@@ -38,13 +38,16 @@ void test("early hooks bisect once on defects and defer to certify-and-land on i
   defect.fail(job({ name: "typescript / check" }), job({ name: "validate / check" }));
   const first = await runHook(defect, id1, sha1, ["--failed-suite=typescript"]);
   assert.equal(first.cancel, true);
+  assert.equal(first.handled, true);
   const dispatched = defect.dispatches.length;
   assert.ok(dispatched > 0);
   assert.equal(defect.wal()?.batchId, null);
   const second = await runHook(defect, id1, sha1, ["--failed-suite=validate"]);
   assert.equal(second.cancel, false);
+  assert.equal(second.handled, true);
   const final = await runHook(defect, id1, sha1, redFlags);
   assert.equal(final.cancel, false);
+  assert.equal(final.handled, true);
   assert.match(final.lines.join("\n"), /no longer active/u);
   assert.equal(defect.dispatches.length, dispatched);
 
@@ -57,14 +60,31 @@ void test("early hooks bisect once on defects and defer to certify-and-land on i
   infra.fail(OOM);
   const hook = await runHook(infra, id2, sha2, ["--failed-suite=typescript"]);
   assert.equal(hook.cancel, false);
+  assert.equal(hook.handled, false);
   assert.match(hook.lines.join("\n"), /deferring to the final judge/u);
   assert.equal(infra.active().infraRetries, 0);
   assert.equal(infra.active().notBeforeMs, undefined);
   assert.equal(infra.dispatches.length, 0);
   const retry = await runHook(infra, id2, sha2, redFlags);
   assert.equal(retry.cancel, false);
+  assert.equal(retry.handled, true);
   assert.equal(infra.active().infraRetries, 1);
   assert.equal(infra.dispatches.length, 1);
+});
+
+void test("early hook skips run cancellation when no sibling suite is active while still marking handled", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  await f.plan(10);
+  const { batchId, candidateSha } = f.active();
+  f.fail(job({ name: "typescript / check" }));
+  f.deps.actions.hasActiveSiblings = () => Promise.resolve(false);
+  const outcome = await runHook(f, batchId, candidateSha, ["--failed-suite=typescript"]);
+  assert.equal(outcome.cancel, false);
+  assert.equal(outcome.handled, true);
+  assert.equal(f.wal()?.batchId, null);
+  assert.ok(f.dispatches.length > 0);
 });
 
 void test("early hook reads badJobs once so a flaking second read cannot pair RETRY with cancel", async (t) => {

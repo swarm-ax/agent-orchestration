@@ -72,10 +72,9 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .nvmrc, package-manager-cache: false }
       # Batch planning needs the parser from main's lockfile before the App token is minted.
-      - &pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { package_json_file: engine/package.json }
-      - &install
+      - name: Install engine lockfile parser
         run: pnpm -C engine install --frozen-lockfile --ignore-scripts
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
@@ -185,7 +184,7 @@ jobs:
       verify_only: ${{ needs.plan.outputs.engine_upload != 'true' }}
 
   # Classify and record the red verdict before normal cancellation. The always() judges below
-  # remain the fallback when a hook cannot finish, and stay off the hooks' green critical path.
+  # wait on the hooks (skipped in 0s on green batches) and run whenever no hook sets handled=true.
   on-fail-validate:
     needs: [plan, validate]
     if: >-
@@ -197,10 +196,12 @@ jobs:
     timeout-minutes: 5
     environment: land-queue-publisher
     permissions: { actions: read, checks: read, contents: read }
+    outputs: &early-outputs
+      handled: ${{ steps.judge.outputs.handled }}
     steps: &early-verdict
       - *checkout
       - *node
-      # No *pnpm/*install: early hooks never seal, so the lockfile parser is not loaded here.
+      # No pnpm/install: early hooks never seal, so the lockfile parser is not loaded here.
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
@@ -212,6 +213,7 @@ jobs:
           permission-pull-requests: ${{ needs.plan.outputs.mode == 'live' && 'write' || 'read' }}
           permission-workflows: ${{ needs.plan.outputs.mode == 'live' && 'write' || '' }}
       - name: Judge the failed suite and stop sibling jobs
+        id: judge
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}
@@ -238,6 +240,7 @@ jobs:
     timeout-minutes: 5
     environment: land-queue-publisher
     permissions: { actions: read, checks: read, contents: read }
+    outputs: *early-outputs
     steps: *early-verdict
 
   on-fail-native-engine:
@@ -251,6 +254,7 @@ jobs:
     timeout-minutes: 5
     environment: land-queue-publisher
     permissions: { actions: read, checks: read, contents: read }
+    outputs: *early-outputs
     steps: *early-verdict
 
   on-fail-engine-build:
@@ -264,13 +268,16 @@ jobs:
     timeout-minutes: 5
     environment: land-queue-publisher
     permissions: { actions: read, checks: read, contents: read }
+    outputs: *early-outputs
     steps: *early-verdict
 
   finalize:
-    needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine]
+    needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine, on-fail-validate, on-fail-typescript, on-fail-native-engine]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
-      needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true' && vars.LAND_QUEUE_PAUSED != 'true'
+      needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      needs.on-fail-validate.outputs.handled != 'true' && needs.on-fail-typescript.outputs.handled != 'true' &&
+      needs.on-fail-native-engine.outputs.handled != 'true'
     concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -312,10 +319,12 @@ jobs:
           --lane="$LANE"
 
   certify-and-land:
-    needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine, engine-build]
+    needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine, engine-build, on-fail-validate, on-fail-typescript, on-fail-native-engine, on-fail-engine-build]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
-      needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true'
+      needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      needs.on-fail-validate.outputs.handled != 'true' && needs.on-fail-typescript.outputs.handled != 'true' &&
+      needs.on-fail-native-engine.outputs.handled != 'true' && needs.on-fail-engine-build.outputs.handled != 'true'
     concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 15 # the pre-land engine publication is awaited here
@@ -331,9 +340,7 @@ jobs:
     steps:
       - *checkout
       - *node
-      # Live bisection can replan a batch while selecting probes.
-      - *pnpm
-      - *install
+      # No pnpm/install: finalizers never seal or hash, so the lockfile parser is not loaded here.
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
