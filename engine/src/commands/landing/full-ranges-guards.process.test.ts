@@ -145,7 +145,7 @@ for (const amendment of ["role", "result", "head"])
 
 for (const risk of ["low", "medium", "high"])
   for (const role of ["implementer", "orchestrator", undefined, "reviewer"]) {
-    void test("unqualified exact clean: " + risk + " " + String(role), (t) => {
+    void test("exact clean qualification: " + risk + " " + String(role), (t) => {
       const { args, base, first, commit, run } = setup(t, four);
       args[args.indexOf("low")] = risk;
       const head = commit("tip");
@@ -160,14 +160,19 @@ for (const risk of ["low", "medium", "high"])
         head,
         role: "implementer",
       };
-      const { actual, py } = run([
+      const { actual, py, saved, expected } = run([
         ...(role === "reviewer" ? [author] : []),
         wide,
         { ...first, ...findings },
         { ...wide, ...model, run_id: "late", role },
       ]);
       assert.notEqual(py.exitCode, 2, py.stderr);
-      assert.deepEqual(actual, { status: "defer", reason: "review qualification" });
+      if (risk !== "high" && (role === undefined || role === "orchestrator")) {
+        assert.equal(py.exitCode, 0, py.stdout);
+        assert.deepEqual(actual, { status: "handled", ...py });
+        assert.ok(expected);
+        assert.deepEqual(saved, expected);
+      } else assert.deepEqual(actual, { status: "defer", reason: "review qualification" });
     });
   }
 

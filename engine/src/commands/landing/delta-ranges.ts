@@ -9,6 +9,7 @@ import { chainFindings, checkOpen } from "./delta-ranges-open.ts";
 import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./delta-ranges-walk.ts";
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
+export { byAuthor } from "./delta-ranges-walk.ts";
 export { automatic, preserves } from "./replay-probe.ts";
 export {
   classifyRows,
