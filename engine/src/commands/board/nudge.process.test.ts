@@ -522,7 +522,7 @@ void test("quality append runs only after casCommit succeeds and serialization d
 });
 
 void test("board --nudge end-to-end matches Python parity on claim, rerun, and corrupt state", () => {
-  const mtime = new Date("2026-03-01T00:00:00Z");
+  const mtime = new Date("2024-03-01T00:00:00Z");
   const now = "2026-04-01T00:00:00+00:00";
   const planText = [
     "# Plan",
@@ -636,22 +636,6 @@ void test("board --nudge end-to-end matches Python parity on claim, rerun, and c
 void test("board --nudge defers before writing state or lock on report() defers (G1)", () => {
   const now = "2026-04-01T00:00:00+00:00";
   const stale = new Date("2026-03-01T00:00:00Z");
-  const ancient = new Date("2024-01-01T00:00:00Z");
-  const planWith = (rows: string, extra = "") =>
-    [
-      "# Plan",
-      "",
-      "## Current state (rewrite in place)",
-      "",
-      "Owner thread: owner-1",
-      "",
-      "| ID | Item | State | PR / issue | Needs owner | After | Updated |",
-      "|---|---|---|---|---|---|---|",
-      rows,
-      extra,
-      "",
-    ].join("\n");
-
   const assertDefersClean = (
     root: string,
     name: string,
@@ -688,14 +672,7 @@ void test("board --nudge defers before writing state or lock on report() defers 
   };
 
   withTmp((root) => {
-    // 1. Stale owned plan untouched >= 10,000 h.
-    assertDefersClean(root, "ancient", "age form needs Python", (pdir) => {
-      const p = join(pdir, "n.md");
-      writeFileSync(p, planWith("| n1 | Item n1 | running |  | no | | |"));
-      utimesSync(p, ancient, ancient);
-    });
-
-    // 2. needs-owner row with a decision cell only Python parses (NaN).
+    // A needs-owner row with a decision cell only Python parses (NaN).
     assertDefersClean(root, "nan-decision", "decision cell needs Python", (pdir) => {
       const p = join(pdir, "n.md");
       const entry = "[NaN]";

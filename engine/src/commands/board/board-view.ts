@@ -16,7 +16,14 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
-import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
+import {
+  ageText,
+  seconds,
+  stateKind,
+  type Plan,
+  type Row,
+  type StatePrefixes,
+} from "./board-plans.ts";
 import {
   DEFAULT_ASSETS,
   prepareDelivery,
@@ -551,7 +558,6 @@ export function planBoard(
 
 function preflightReconcile(ctx: Ctx, all: readonly Plan[], views: readonly BoardStatus[]): void {
   for (const v of views) {
-    if (v.age >= 1e4) deferNow("age form needs Python");
     closeDue(ctx, v);
     for (const r of v.rows) if (r.group !== "needs-owner") itemDecisions(r);
   }
@@ -737,7 +743,7 @@ const ageLinesOf = (ctx: Ctx, views: readonly BoardStatus[]): string[] => {
     .filter((v) => ctx.full || v.stale || lags(v) > 0)
     .map(
       (v) =>
-        `${v.stale ? "stale" : "plan"}: ${cell(v.plan.slug)} | updated ${v.age < 1e4 ? v.age : deferNow("age form needs Python")}h ago | ${lags(v)} lagging | owner: ${cell(v.plan.owner)}`,
+        `${v.stale ? "stale" : "plan"}: ${cell(v.plan.slug)} | updated ${ageText(v.age)}h ago | ${lags(v)} lagging | owner: ${cell(v.plan.owner)}`,
     );
 };
 

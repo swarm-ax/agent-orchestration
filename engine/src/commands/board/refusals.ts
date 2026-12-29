@@ -28,7 +28,8 @@ export function requireRealHost(env: BoardEnv, parsed: Parsed): ReturnType<typeo
   const vars = env.env ?? process.env;
   utf8Io(vars);
   checkBoardCaller(vars, parsed);
-  const assets = openAssets({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
+  // Preserve integral floats for forgeOpts, whose integer preferences reject them.
+  const assets = openAssets({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars }, false, true);
   const { board } = assets;
   if (board.threadIdMax !== undefined && board.threadIdMax !== THREAD_ID_MAX)
     deferNow("board.thread_id_max_chars is not the default");

@@ -52,12 +52,13 @@ void test("repository and the GitHub command match Python", () => {
     "gitlab.com/o/r",
     "github.com/o/r's",
     "github.com/o/r s",
+    "github.com/é/r",
+    "github.com/ı/r'β",
     "github.com",
     "h/o/r",
   ];
   matches("command", names, (name: string) => githubCommand(name, "2026-03-01"));
   matches("manual", names, (name: string) => manualLine(name, "2026-03-01"));
-  defers(() => manualLine("github.com/é/r", "2026-03-01"));
 });
 
 const planned = (...lines: string[]) => ({ plain: lines, span: [0, lines.length] });
