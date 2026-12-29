@@ -125,6 +125,10 @@ between can end without an answer. To publish any commit of `main` without waiti
 only verifies. A commit whose engine is already released is attested without a build; otherwise the
 run refuses a commit whose build commands differ from those of the workflow on `main`.
 
+`engine-build.yml` holds the build that `engine-publish.yml` and `engine-release.yml` share. With
+`land_run_id`, `prebuilt_artifact` and `prebuilt_digest`, a dispatch of `engine-publish.yml` publishes
+a land queue candidate before `main` moves to it, without building; the guards are in the workflow.
+
 Live publishing runs while the repository variable `ENGINE_PUBLISH_LIVE` is `true`, on since
 2026-12-28. A skill folder whose identity was never published has no answer.
 
