@@ -265,6 +265,9 @@ void test("skips and counts unknown untimestamped records between question and r
   assert.ok(first && second);
   assert.equal(res.entries.length, 2);
   assert.equal(first.ts, 1);
+  assert.equal(first.text, "Yes, go ahead");
+  assert.equal(first.sender, "owner");
+  assert.equal(first.untimestamped, true);
   assert.equal(first.anchorResolved, true);
   assert.match(first.anchor, pythonRegex("Proceed with option B\\?"));
   assert.equal(second.anchorResolved, true);
@@ -273,4 +276,48 @@ void test("skips and counts unknown untimestamped records between question and r
   assert.notEqual(warning, undefined);
   assert.equal(res.warnings.length, 1);
   assert.match(warning ?? "", pythonRegex("action:"));
+});
+
+void test("retains untimestamped entries after standing file cutoff", () => {
+  const dir = root();
+  const file = join(dir, "standing");
+  writeFileSync(file, "synthetic");
+  const entry = { ...owner(1, "retained"), untimestamped: true };
+  const result = render({
+    entries: [entry],
+    standingFiles: [file],
+    handoff: "",
+    nowMs: Date.now(),
+    stateRoot: dir,
+    key: "sample",
+  });
+  assert.match(result.text, pythonRegex("retained"));
+});
+
+void test("uses same session for untimestamped replies and accumulates incremental diagnostics", () => {
+  const dir = root();
+  const late = join(dir, "late");
+  const early = join(dir, "early");
+  jsonl(late, [msg("assistant", 20, "LATE other session?")]);
+  jsonl(early, [
+    msg("assistant", 10, "EARLY question?"),
+    { type: "message", message: { role: "user", content: "yes" } },
+    { type: "api-request-blob" },
+  ]);
+  const first = project([late, early]);
+  const entry = first.entries[0];
+  assert.ok(entry);
+  assert.match(entry.anchor, pythonRegex("EARLY question\\?"));
+  assert.doesNotMatch(entry.anchor, pythonRegex("LATE"));
+  appendFileSync(
+    early,
+    JSON.stringify({ type: "user", message: { role: "user", content: "again" } }) +
+      "\n" +
+      JSON.stringify({ type: "future" }) +
+      "\n",
+  );
+  const second = project([late, early], first);
+  assert.equal(second.skippedRecords, 2);
+  assert.equal(second.warnings.length, 2);
+  assert.equal(second.entries[1]?.anchor, entry.anchor);
 });

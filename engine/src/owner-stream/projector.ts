@@ -26,17 +26,26 @@ export type OwnerEntry = {
   sender: Sender;
   anchor: string;
   anchorResolved: boolean;
+  untimestamped?: boolean;
 };
-type Assistant = { ts: number; text: string };
+type Assistant = { ts: number; text: string; path: string };
 export type Projection = {
   offsets: Record<string, number>;
+  lastTsByPath: Record<string, number>;
   assistants: Assistant[];
   entries: OwnerEntry[];
   skippedRecords: number;
   warnings: string[];
 };
 export function emptyProjection(): Projection {
-  return { offsets: {}, assistants: [], entries: [], skippedRecords: 0, warnings: [] };
+  return {
+    offsets: {},
+    lastTsByPath: {},
+    assistants: [],
+    entries: [],
+    skippedRecords: 0,
+    warnings: [],
+  };
 }
 
 function outsideGit(path: string): void {
@@ -147,16 +156,28 @@ function optionalTimestamp(record: RecordValue): number | undefined {
   return Number.isFinite(ts) ? ts : undefined;
 }
 
-type PendingUser = { ts: number; untimestamped: boolean; text: string; sender: Sender };
+type PendingUser = {
+  ts: number;
+  untimestamped: boolean;
+  text: string;
+  sender: Sender;
+  path: string;
+};
 
 function collectRecord(
   record: RecordValue,
+  path: string,
   assistants: Assistant[],
   users: PendingUser[],
   warnings: string[],
   lastTs: number,
 ): { skipped: boolean; lastTs: number } {
-  if (record.type !== undefined && record.type !== "assistant" && record.type !== "user")
+  if (
+    record.type !== undefined &&
+    record.type !== "assistant" &&
+    record.type !== "user" &&
+    record.type !== "message"
+  )
     return { skipped: true, lastTs };
   const message = (record.message ?? record) as RecordValue;
   const role = message.role ?? record.type;
@@ -166,19 +187,19 @@ function collectRecord(
   if (role === "assistant") {
     if (parsedTs === undefined) return { skipped: true, lastTs };
     const combined = [text, interactive(message.content)].filter(Boolean).join("\n");
-    if (combined) assistants.push({ ts: parsedTs, text: combined });
+    if (combined) assistants.push({ ts: parsedTs, text: combined, path });
     return { skipped: false, lastTs: Math.max(lastTs, parsedTs) };
   }
   const sender = classifySender(record);
   if (sender !== "owner" && sender !== "unknown") return { skipped: false, lastTs };
   if (parsedTs !== undefined) {
-    users.push({ ts: parsedTs, untimestamped: false, text, sender });
+    users.push({ ts: parsedTs, untimestamped: false, text, sender, path });
     return { skipped: false, lastTs: Math.max(lastTs, parsedTs) };
   }
   warnings.push(
     "warning: retained owner message without timestamp at stream position.\naction: ensure the harness emits timestamps for user turns.",
   );
-  users.push({ ts: lastTs, untimestamped: true, text, sender });
+  users.push({ ts: lastTs, untimestamped: true, text, sender, path });
   return { skipped: false, lastTs };
 }
 
@@ -188,20 +209,20 @@ export function project(
   maxAnchorChars = 400,
 ): Projection {
   const offsets = { ...previous.offsets };
-  const records: RecordValue[] = [];
+  const records: { record: RecordValue; path: string }[] = [];
   for (const path of paths) {
     const delta = readDelta(path, offsets[path] ?? 0);
     offsets[path] = delta.offset;
-    records.push(...delta.records);
+    records.push(...delta.records.map((record) => ({ record, path })));
   }
   const assistants = [...previous.assistants];
   const users: PendingUser[] = [];
   let skippedRecords = previous.skippedRecords;
   const warnings = [...previous.warnings];
-  let lastTs = Math.max(0, ...assistants.map((a) => a.ts), ...previous.entries.map((e) => e.ts));
-  for (const record of records) {
-    const step = collectRecord(record, assistants, users, warnings, lastTs);
-    lastTs = step.lastTs;
+  const lastTsByPath = { ...previous.lastTsByPath };
+  for (const { record, path } of records) {
+    const step = collectRecord(record, path, assistants, users, warnings, lastTsByPath[path] ?? 0);
+    lastTsByPath[path] = step.lastTs;
     if (step.skipped) skippedRecords += 1;
   }
   assistants.sort((a, b) => a.ts - b.ts);
@@ -210,6 +231,7 @@ export function project(
     const matches = assistants.filter(
       (a) =>
         (user.untimestamped ? a.ts <= user.ts : a.ts < user.ts) &&
+        (!user.untimestamped || snippet !== undefined || a.path === user.path) &&
         (snippet === undefined ||
           (normal(snippet) !== "" && normal(a.text).includes(normal(snippet)))),
     );
@@ -225,10 +247,12 @@ export function project(
       sender: user.sender,
       anchor,
       anchorResolved: Boolean(original),
+      ...(user.untimestamped ? { untimestamped: true } : {}),
     };
   });
   return {
     offsets,
+    lastTsByPath,
     assistants,
     entries: [...previous.entries, ...entries].sort((a, b) => a.ts - b.ts),
     skippedRecords,

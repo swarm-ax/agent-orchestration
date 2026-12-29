@@ -40,7 +40,7 @@ export function render(options: RenderOptions): RenderResult {
     ? Math.min(options.nowMs - 2 * 3_600_000, Math.max(...mtimes))
     : -Infinity;
   const entries = options.entries
-    .filter((e) => e.ts > cutoff)
+    .filter((e) => e.untimestamped === true || e.ts > cutoff)
     .toSorted((a, b) => a.ts - b.ts)
     .map(entryText);
   const fixed = [advisory, ...standing, options.handoff].filter(Boolean).join("\n");
