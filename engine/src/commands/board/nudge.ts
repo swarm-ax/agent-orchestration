@@ -275,12 +275,11 @@ function claimBoardNudges(
   nowIso: string | undefined,
   qualityLedger: NudgeQualityLedger | undefined,
 ): NudgeResult {
-  const flock = lock.findFlock();
-  lock.checkLockFile(path + ".lock");
+  lock.checkLockFile(path + lock.LOCK_SUFFIX);
   const raw = readState(path, MISSING_STATE);
   const initial = parseBoardStateText(raw.text, path);
   if (initial.kind === "invalid") {
-    lock.touchLock(flock, path + ".lock");
+    lock.touchLock(path + lock.LOCK_SUFFIX);
     return { kind: "error", action: BOARD_NUDGE_ERROR };
   }
   const wantQuality = qualityLedger !== undefined && nowIso !== undefined;
@@ -296,7 +295,6 @@ function claimBoardNudges(
     appendedClaims: new Set<string>(),
   };
   const err = lock.casCommit(
-    flock,
     path,
     MISSING_STATE,
     raw,
@@ -331,7 +329,7 @@ function claimBoardNudges(
   return { kind: "ok", nudges: out.emitted, extra: out.extra, note: out.note };
 }
 
-/** `_board_nudges`: filter unclaimed nudges; when `claim` is true, persist atomically under flock. */
+/** `_board_nudges`: filter unclaimed nudges; when `claim` is true, persist atomically under SQLite lock. */
 export function boardNudges(
   candidates: readonly NudgeCandidate[],
   day: string,

@@ -677,6 +677,7 @@ void test("board --nudge defers before writing state or lock on report() defers 
       { message: expected },
     );
     assert.equal(existsSync(join(pdir, NUDGE_STATE)), false);
+    assert.equal(existsSync(join(pdir, NUDGE_STATE + ".lock.sqlite")), false);
     assert.equal(existsSync(join(pdir, NUDGE_STATE + ".lock")), false);
   };
 
