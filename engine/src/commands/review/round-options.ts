@@ -54,17 +54,18 @@ const nonblocking: Check = (value) =>
   distinct(value);
 const SCOPE = pythonRegex(String.raw`\A[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 /** `_review_harness_scopes` on the decoded value, whose objects are Maps. */
-const harnessScopes: Check = (value) =>
-  value instanceof Map &&
-  [...(value as Map<unknown, unknown>)].every(
-    ([name, options]) =>
-      typeof name === "string" &&
-      SCOPE.test(name) &&
-      options instanceof Map &&
-      options.size === 1 &&
-      options.has("cross_family_high_risk") &&
-      crossFamily(options.get("cross_family_high_risk")),
-  );
+const harnessScopes: Check = (value) => {
+  if (!(value instanceof Map)) return false;
+  const scopes = value as Map<unknown, unknown>;
+  for (const name of scopes.keys()) {
+    const options = scopes.get(name);
+    if (typeof name !== "string" || !SCOPE.test(name)) return false;
+    if (!(options instanceof Map) || options.size !== 1) return false;
+    if (!options.has("cross_family_high_risk")) return false;
+    if (!crossFamily(options.get("cross_family_high_risk"))) return false;
+  }
+  return true;
+};
 
 /** `_PROCESS_MAPS["Review-options"]` but for the glob options, whose checks are not ported. */
 export const REVIEW_OPTION_CHECKS: Readonly<Record<string, Check>> = {
