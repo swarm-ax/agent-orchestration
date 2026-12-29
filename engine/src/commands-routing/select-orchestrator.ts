@@ -22,6 +22,12 @@ const FLAGS = [
   "--current",
 ];
 
+function exclusionMask(excluded: ReadonlyMap<string, Set<string>>): Map<string, PyJson> {
+  const mask = new Map<string, PyJson>();
+  for (const reason of REASONS) mask.set(reason, excluded.get(reason)?.size ?? 0);
+  return mask;
+}
+
 /** The plain self-selection ladder, optionally recorded for dispatch-check. */
 export function selectOrchestratorRef(
   flags: Flags,
@@ -55,12 +61,11 @@ export function selectOrchestratorRef(
   );
   const notes = ledgerLines(host);
   const call = { orchestrator: true as const, ref, runId, complexity: "", risk: "" };
-  const pick = orchestratorPick(ladder, host.plansDir);
-  if (ladder.excluded.size > 0) {
-    const mask = new Map<string, PyJson>();
-    for (const reason of REASONS) mask.set(reason, ladder.excluded.get(reason)?.size ?? 0);
-    pick.quotaReasonMask = mask;
-  }
+  const basePick = orchestratorPick(ladder, host.plansDir);
+  const pick =
+    ladder.excluded.size > 0
+      ? { ...basePick, quotaReasonMask: exclusionMask(ladder.excluded) }
+      : basePick;
   const recorded = recordSelection(call, host, pick, env);
   if (recorded.failed) return handled(1, [action(recorded.action)]);
   return handled(0, [

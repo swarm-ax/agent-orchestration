@@ -79,3 +79,56 @@ for (const c of cases)
     assert.deepEqual(readLedger(tsBox.ledgerPath), readLedger(pyBox.ledgerPath));
     assert.deepEqual(readGates(tsBox.ledgerPath), readGates(pyBox.ledgerPath));
   });
+
+const tiedResetAssets = [
+  "version: 1",
+  "providers:",
+  "  - id: claude-a",
+  "    status: ok",
+  "    resets: 7d",
+  "  - id: claude-b",
+  "    status: ok",
+  "    resets: 5h",
+  "",
+].join("\n");
+
+const tiedIsoAssets = [
+  "version: 1",
+  "providers:",
+  "  - id: claude-a",
+  "    status: ok",
+  "    resets: 2026-12-30T12:00:00+00:00",
+  "    renews: 2026-12-30T12:00:00+00:00",
+  "  - id: claude-b",
+  "    status: ok",
+  "    resets: 2026-12-29T18:00:00+00:00",
+  "    renews: 2026-12-29T18:00:00+00:00",
+  "",
+].join("\n");
+
+for (const [label, assets] of [
+  ["relative resets 7d vs 5h", tiedResetAssets],
+  ["explicit ISO resets and renews", tiedIsoAssets],
+] as const)
+  for (const coord of ["0", "1", "2"])
+    void test(`defer-gate-choice orchestrator pool cap tied reset defers: ${label}, coordination ${coord}`, () => {
+      const args = [
+        "--ref",
+        "orch-cap-tie",
+        "--role",
+        "orchestrator",
+        "--coordination",
+        coord,
+        "--available",
+        "claude-a:claude-opus-5-5,claude-b:claude-opus-5-5",
+        "--pool-busy",
+        "claude-a=3,claude-b=2",
+        "--now",
+        NOW,
+      ];
+      const tsBox = makeSandbox({ assets });
+      const ts = runTs(tsBox, args);
+      assert.equal(ts.kind, "defer", `expected defer, got: ${JSON.stringify(ts)}`);
+      assert.deepEqual(readLedger(tsBox.ledgerPath), []);
+      assert.equal(readGates(tsBox.ledgerPath), null);
+    });

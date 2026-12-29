@@ -78,6 +78,15 @@ function orchestratorDecision(call: DeferCall, host: DeferHost, env: RoutingEnv)
     })
   )
     deferNow("pool caps need Python");
+  // rank() zeroes key[9] (next reset), so defer when offers tie before that tie-break.
+  const hasResetTie = (rows: typeof scan.rows): boolean => {
+    const first = rows[0];
+    return (
+      first !== undefined &&
+      rows.slice(1).some((row) => first.key.slice(0, 9).every((value, i) => value === row.key[i]))
+    );
+  };
+  if (hasResetTie(scan.rows)) deferNow("pool caps need Python");
   const start = scan.rows[0] ?? deferNow("no offer meets the tier");
   const busy = call.capped.get(models.norm(poolId(start.provider)));
   if (busy === undefined) return buildLadder(call.coordination, floor, scan, env, [], call.ref);
@@ -85,8 +94,10 @@ function orchestratorDecision(call: DeferCall, host: DeferHost, env: RoutingEnv)
     (pair) => !call.capped.has(models.norm(poolId(pair.split(":")[0] ?? ""))),
   );
   const freeScan = freePairs.length > 0 ? rank(ctx, freePairs) : undefined;
-  if (freeScan !== undefined && freeScan.rows.length > 0)
+  if (freeScan !== undefined && freeScan.rows.length > 0) {
+    if (hasResetTie(freeScan.rows)) deferNow("pool caps need Python");
     return buildLadder(call.coordination, floor, freeScan, env, [], call.ref);
+  }
   const all = buildLadder(call.coordination, floor, scan, env, [], call.ref);
   return {
     lines: all.lines,
