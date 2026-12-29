@@ -131,6 +131,15 @@ void test("--repo-name, --ledger and --assets are read as Python reads them", as
   );
 });
 
+void test("a repository path links the round under its basename", async () => {
+  const f = fixture("l3-path");
+  const argv = ["--ref", "v1", "--run-id", "r1", "--repo", "o/r"];
+  const rows = [round("r", f.base, f.head), close("r")];
+  assert.equal(await followRound(argv, f.ctx(), f.python(join(f.home, "ledger.jsonl"), rows)), 0);
+  assert.deepEqual(f.closed("r"), [["v1", f.head]]);
+  assert.deepEqual(f.closed("o/r"), []);
+});
+
 void test("anything Python could read otherwise leaves the round to Python alone", async () => {
   const f = fixture("l3-doubt");
   const aliased = fixture("l3-alias", "preferences:\n  ledger:\n    repo_aliases:\n      old: r\n");
@@ -150,7 +159,6 @@ void test("anything Python could read otherwise leaves the round to Python alone
     [...plain, "--"],
     [...plain, "--repo", "r", "--repo-name", "r"],
     [...plain, "--repo", ""],
-    [...plain, "--repo", "o/r"],
     [...plain, "--repo-dir", join(f.cwd, "src")],
     [...plain, "--repo-dir", join(f.cwd, "missing")],
     [...plain, "--repo-dir", "~/r"],

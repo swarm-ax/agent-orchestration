@@ -111,15 +111,15 @@ type QueryScope = {
 function queryRepo(
   where: Where,
   given: QueryScope,
-  alias: (name: string) => string,
+  aliases: ReadonlyMap<string, string>,
 ): string | undefined {
-  if (given.repo !== "") return explicitRepo(given.repo, alias, false);
+  if (given.repo !== "") return explicitRepo(given.repo, aliases);
   const root =
     given.repoDir === ""
       ? (toplevel(where) ?? where.cwd)
       : (logCheckout(given.repoDir, where) ?? deferNow("repo-dir changed during the query")).root
           .cwd;
-  return logCheckoutRepo({ ...where, cwd: root }, alias);
+  return logCheckoutRepo({ ...where, cwd: root }, aliases);
 }
 
 export function handbackQuery(
@@ -157,7 +157,7 @@ export function handbackQuery(
     ledger,
     ref,
     given.run,
-    () => queryRepo(where, given, assets.repoKey),
+    () => queryRepo(where, given, assets.aliases),
     useIndex,
     vars,
   );

@@ -113,8 +113,8 @@ export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
     entries?: () => readonly rev.Entry[];
   };
 
-export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string =>
-  repoOf("", { cwd, env: o.env }, (n) => ld.aliasRepo(n, aliases) ?? n);
+export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string | null =>
+  repoOf("", { cwd, env: o.env }, aliases) ?? null;
 
 export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.PolicyFacts {
   const { a, repoDir: d, assets: as, targetPolicy: tp, ledgerPath: lp } = opts;

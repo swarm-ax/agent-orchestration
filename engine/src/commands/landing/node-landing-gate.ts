@@ -7,7 +7,7 @@ import {
   type Gate,
 } from "../review/node-round-io.ts";
 import type { CompositorGate } from "./compositor.ts";
-import { gateKey, repoAliases, type JsonObject } from "./entry.ts";
+import { gateKey, repoAliases, repoKey, type JsonObject } from "./entry.ts";
 import { logRepo, type p9a } from "./node-facts.ts";
 import type { GateLike } from "./node-review-context.ts";
 
@@ -42,12 +42,19 @@ export function makeLandingGate(
   const record = (result: Parameters<typeof recordGate>[2], rec = true) => {
     gate.lastReason = result?.reason ?? null;
     if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
-    const repo = result ? (gate.repo ?? logRepo(o, root(), repoAliases(as.map))) : null;
+    const gateRepo = () => {
+      if (typeof gate.repo === "string") return gate.repo;
+      const aliases = repoAliases(as.map);
+      const cwd = root();
+      const key = repoKey(cwd);
+      return logRepo(o, cwd, aliases) ?? aliases.get(key) ?? key;
+    };
+    const repo = result ? gateRepo() : null;
     const data: Gate = {
       gate: id,
       label: typeof ref === "string" ? ref : null,
       checkoutRef,
-      repo: () => repo ?? gate.repo ?? logRepo(o, root(), repoAliases(as.map)),
+      repo: () => repo ?? gateRepo(),
       now: () => parseStamp(rh.nowIso(a["now"])),
       inputs: () => (gate.inputs ? f.toPy(gate.inputs as JsonObject) : null),
       retryAfter: null,

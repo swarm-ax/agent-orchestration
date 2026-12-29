@@ -110,7 +110,7 @@ function runReport(
       assets,
       rerunDesign: () => rerun(flags, PRESERVED),
       ledgerRepo: (root) =>
-        logCheckoutRepo({ cwd: root, env: env.env ?? {} }, assets?.repoKey ?? ((name) => name)),
+        logCheckoutRepo({ cwd: root, env: env.env ?? {} }, assets?.aliases ?? new Map()),
     },
   );
 }

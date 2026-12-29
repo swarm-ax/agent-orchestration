@@ -80,7 +80,7 @@ export function launchRepo(
   const aliases = repoAliases(assets);
   const named = fields.get("Repo-name");
   const alias = (name: string) => aliasRepo(name, aliases) ?? name;
-  if (named === undefined) return logCheckoutRepo({ cwd: repoDir, env: env.env ?? {} }, alias);
+  if (named === undefined) return logCheckoutRepo({ cwd: repoDir, env: env.env ?? {} }, aliases);
   try {
     if (validRepoName(named)) return alias(named);
   } catch {

@@ -29,7 +29,7 @@ const SECRET = pythonRegex(
 function retroAdvisory(env: PlansEnv, named: string | undefined, now: number): string | undefined {
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const given = named ?? "";
-  const repo = given === "" ? itemRepo(env, assets.repoKey) : repoOf(given, env, assets.repoKey);
+  const repo = given === "" ? itemRepo(env, assets.aliases) : repoOf(given, env, assets.aliases);
   if (repo === undefined) return undefined;
   const due = retroDue({
     repo,

@@ -17,8 +17,8 @@ import {
   type Target,
 } from "../ledger/common.ts";
 import { logAssets } from "../ledger/log-assets.ts";
-import { repoOf } from "../ledger/log-repo.ts";
-import { rowLine } from "../ledger/note.ts";
+import { explicitRepo } from "../ledger/log-repo.ts";
+import { rowLine, shownRepo } from "../ledger/note.ts";
 import { deferOnUnsafeLock, holdingLockDb } from "../shared/lock-db.ts";
 import { guarded, handled, type CommandResult } from "../shared/result.ts";
 import { retroArgs } from "./start-args.ts";
@@ -29,7 +29,7 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
   return guarded(() => {
     const { flags, repo: given, ifDue, claim, closed } = retroArgs(argv);
     const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-    const repo = repoOf(given, env, assets.repoKey);
+    const repo = explicitRepo(given, assets.aliases);
     const config = configOf(env, assets, repo);
     const routes = routesOf(assets);
     const clock = env.now?.() ?? new Date();
@@ -42,7 +42,12 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
     if (claim !== undefined)
       return close(env, target, routes, { ts, event: "retro", repo, claim }, seal);
     const decide = (): string | undefined =>
-      held(stateOf(target.real, repo, routes), now, ifDue ? { config, closed } : undefined, repo);
+      held(
+        stateOf(target.real, repo, routes),
+        now,
+        ifDue ? { config, closed } : undefined,
+        shownRepo(repo),
+      );
     decide();
     return holdingLockDb(`${target.real}.retro.lock.sqlite`, () => {
       const line = decide();
@@ -60,7 +65,9 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
           }),
         env,
       );
-      return handled(0, [`action: run retro for ${repo}; finish with --claim ${opened}`]);
+      return handled(0, [
+        `action: run retro for ${shownRepo(repo)}; finish with --claim ${opened}`,
+      ]);
     });
   });
 }
@@ -93,6 +100,6 @@ function close(
       issues.length === 0 && routes.size === 0
         ? []
         : [`routed upstream: ${issues.join(", ") || "none"}`];
-    return handled(0, [...upstream, `ok: logged retro for ${repo}`]);
+    return handled(0, [...upstream, `ok: logged retro for ${shownRepo(repo)}`]);
   });
 }

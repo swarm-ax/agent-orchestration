@@ -68,12 +68,7 @@ export function surfaceGate(
     preference(prefs, "new_conversations"),
   );
   const aliases = repoAliases(prefs);
-  const repoForGate = logCheckoutRepo(
-    surfaceLocation(scope, root),
-    (name) => aliases.get(name) ?? name,
-    policy,
-    false,
-  );
+  const repoForGate = logCheckoutRepo(surfaceLocation(scope, root), aliases, policy);
   const key = repoKey(root);
   const notes = writeCommandGate(scope, ledger, {
     gate: "surface",

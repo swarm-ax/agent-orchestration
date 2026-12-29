@@ -1,4 +1,4 @@
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import {
@@ -24,10 +24,9 @@ export type Where = {
   env: Readonly<Record<string, string | undefined>>;
   keepGitEnv?: readonly string[];
 };
+
 export type LogCheckout = { root: Where; input: Where };
 
-const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
-const DERIVE = "repository name needs the derivation rules";
 const DOUBTFUL_EDGE = pythonRegex(String.raw`^[\x00-\x1f\x7f]|[\x00-\x1f\x7f]\Z`);
 
 function checkoutPath(raw: string): string {
@@ -47,8 +46,13 @@ export function git(where: Where, argv: readonly string[]): GitResult {
   });
 }
 
+/** These read-only probes inherit Git configuration and checkout overrides like _git. */
+function identityGit(where: Where, argv: readonly string[]): GitResult {
+  return git({ ...where, keepGitEnv: where.keepGitEnv ?? ["GIT_*"] }, argv);
+}
+
 export function toplevel(where: Where): string | undefined {
-  const found = git(where, ["rev-parse", "--show-toplevel"]);
+  const found = identityGit(where, ["rev-parse", "--show-toplevel"]);
   const path = found.code === 0 ? checkoutPath(found.stdout) : "";
   return found.code === 0 && path !== "" ? path : undefined;
 }
@@ -98,16 +102,15 @@ export function checkoutPolicy(where: Where, preferDirectory = false): Policy {
 }
 
 function commonRepoPath(where: Where, fallback?: string): string | undefined {
-  const common = git(where, ["rev-parse", "--git-common-dir"]);
+  const common = identityGit(where, ["rev-parse", "--git-common-dir"]);
   if (common.code !== 0) return fallback;
   const raw = strip(common.stdout);
-  if (raw === "") return undefined;
-  let path: string;
+  let path = fromCwd(where.cwd, raw);
   try {
-    path = realpathSync.native(fromCwd(where.cwd, raw));
-    accessSync(path, constants.R_OK | constants.X_OK);
+    path = realpathSync.native(path);
   } catch {
-    return fallback === undefined ? undefined : deferNow(DERIVE);
+    // Python realpath is non-strict when a component is inaccessible.
+    path = pyNormpath(path);
   }
   return basename(path).startsWith(".") ? dirname(path) : path;
 }
@@ -121,7 +124,11 @@ export function reviewCheckoutRepo(
   const named = checkoutPolicy(where, true).fields.get("Repo-name");
   if (named !== undefined && validRepoName(named)) return aliasRepo(named, aliases) ?? named;
   const alias = (name: string): string | undefined => aliases.get(name);
-  const remote = remoteRepo(git(where, ["config", "--get", "remote.origin.url"]), where.env, alias);
+  const remote = remoteRepo(
+    identityGit(where, ["config", "--get", "remote.origin.url"]),
+    where.env,
+    alias,
+  );
   if (remote !== undefined) return remote;
   const path = commonRepoPath(where, fallback);
   return path === undefined ? undefined : derivedName(path, alias, where.env);
@@ -133,72 +140,49 @@ export function reviewCheckoutRepo(
  */
 export function logCheckoutRepo(
   where: Where,
-  alias: (name: string) => string,
+  aliases: Aliases,
   policy = policyAt(where.cwd),
-  bounded = true,
 ): string | undefined {
   const named = policy.fields.get("Repo-name");
-  if (named !== undefined) {
-    if (validRepoName(named))
-      return !bounded || REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
-    if (!policy.typed) deferNow("Repo-name needs Python");
-  }
-  const lookup: LookupAlias = (name) => {
-    const mapped = alias(name);
-    return mapped === name ? undefined : mapped;
-  };
-  const path =
-    remoteRepo(git(where, ["config", "--get", "remote.origin.url"]), where.env, lookup) ??
-    derivedName(commonRepoPath(where, where.cwd) ?? where.cwd, lookup, where.env);
-  if (bounded && path !== undefined && !REPO.test(path)) deferNow(DERIVE);
-  return path;
+  if (named !== undefined && validRepoName(named)) return explicitRepo(named, aliases);
+  const lookup: LookupAlias = (name) => aliases.get(name);
+  return (
+    remoteRepo(identityGit(where, ["config", "--get", "remote.origin.url"]), where.env, lookup) ??
+    derivedName(commonRepoPath(where, where.cwd) ?? where.cwd, lookup, where.env)
+  );
 }
 
 /** `_log_repo` without `--repo`, using the Git root or the current directory outside Git. */
-export function itemRepo(
-  where: Where,
-  alias: (name: string) => string,
-  bounded = true,
-): string | undefined {
+export function itemRepo(where: Where, aliases: Aliases): string | undefined {
   const top = toplevel(where);
-  if (top === undefined && !isAbsent(join(where.cwd, ".git"))) deferNow(DERIVE);
   const root = top === undefined || !isDirectory(top) ? where : { ...where, cwd: top };
-  return logCheckoutRepo(root, alias, undefined, bounded);
+  return logCheckoutRepo(root, aliases);
 }
 
 /** Note events can use the checkout directory when it has no origin. */
 export function logNoteRepo(
   where: Where,
-  alias: (name: string) => string,
+  aliases: Aliases,
 ): { repo: string | undefined; fallback: boolean } {
   if (
     toplevel(where) !== undefined &&
-    git(where, ["config", "--get", "remote.origin.url"]).code === 1
+    identityGit(where, ["config", "--get", "remote.origin.url"]).code === 1
   )
-    return { repo: itemRepo(where, alias), fallback: true };
-  return { repo: repoOf("", where, alias), fallback: false };
+    return { repo: itemRepo(where, aliases), fallback: true };
+  return { repo: repoOf("", where, aliases), fallback: false };
 }
 
-/**
- * `--repo` as given when it is already a plain name, else the derived one. With `alias`
- * (`_alias_repo` under the caller's assets) a path such as `owner/name` names its last segment.
- */
+/** `_log_repo` returns no name when both the origin and directory look like worktrees. */
 export function repoOf(
   given: string,
   where: Where,
-  alias?: (name: string) => string,
-  bounded = true,
-): string {
-  if (given === "") return itemRepo(where, alias ?? ((name) => name), bounded) ?? deferNow(DERIVE);
-  return explicitRepo(given, alias, bounded);
+  aliases: Aliases = new Map(),
+): string | undefined {
+  return given === "" ? itemRepo(where, aliases) : explicitRepo(given, aliases);
 }
 
-export function explicitRepo(
-  given: string,
-  alias?: (name: string) => string,
-  bounded = true,
-): string {
-  const name = alias === undefined ? given : repoKey(given);
-  if (bounded && !REPO.test(name)) deferNow(DERIVE);
-  return alias === undefined ? name : alias(name);
+/** Only inferred names lose a trailing .git or undergo the suspicious-name check. */
+export function explicitRepo(given: string, aliases: Aliases): string {
+  const key = repoKey(given);
+  return aliases.get(key) ?? key;
 }

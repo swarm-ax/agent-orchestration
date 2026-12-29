@@ -94,6 +94,9 @@ for (const severity of [undefined, null, 123, true, [], {}]) {
 }
 const cases: Case[] = [
   c("an empty ledger opens a retro", [start()], { has: rx`"phase":"start","claim":"` }),
+  c("only the retro message shortens a long name", [
+    start().map((part) => (part === "r" ? "r".repeat(81) : part)),
+  ]),
   c("a second start finds it running", [start(), start()]),
   c("a ledger of friction opens a retro", [start()], ledger(three)),
   c("a live start is running", [start()], ledger(recent)),
@@ -133,6 +136,21 @@ const cases: Case[] = [
     "a close of another claim is ignored",
     [due()],
     ledger(three, opened("2026-01-09T01:00:00+00:00"), closed("2026-01-09T02:00:00+00:00", "two")),
+  ),
+  c(
+    "a self-alias preserves the policy minimum gap",
+    [due().map((part) => (part === "r" ? "WT-self" : part))],
+    {
+      ...policy('- Retro: {"min_gap_hours": 100}', "WT-self"),
+      ...withAssets(
+        prefs("  ledger:\n    repo_aliases:\n      WT-self: WT-self\n"),
+        (
+          opened("2026-01-09T23:00:00+00:00") +
+          closed("2026-01-10T00:00:00+00:00") +
+          three
+        ).replaceAll('"repo":"r"', '"repo":"WT-self"'),
+      ),
+    },
   ),
   c(
     "the minimum gap holds",
@@ -316,6 +334,8 @@ for (const spec of cases) {
       }
       const python = play(spec, box, false);
       assert.deepEqual(mask(port), mask(python));
+      if (spec.name.includes("self-alias"))
+        assert.equal(python.results[0]?.stdout.includes("hold retro until"), true);
       if (spec.has !== undefined) assert.match(ledgerText(python.files), spec.has);
     } finally {
       reset(box);

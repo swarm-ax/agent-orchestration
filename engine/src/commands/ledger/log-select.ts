@@ -170,8 +170,8 @@ export function placeOf(
   const explicit = text(flags, "--repo");
   const repo =
     explicit === "" && flags.has("--repo-dir")
-      ? logCheckoutRepo(checked.root, assets.repoKey, undefined, false)
-      : repoOf(explicit, checked.root, assets.repoKey, false);
+      ? logCheckoutRepo(checked.root, assets.aliases)
+      : repoOf(explicit, checked.root, assets.aliases);
   const ts = stampOf(flags, env);
   if (repo === undefined)
     return refuse(

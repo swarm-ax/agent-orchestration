@@ -61,7 +61,7 @@ export function gateContext(
   const repo =
     resolvedRepo ??
     (named === undefined
-      ? logCheckoutRepo({ cwd: root, env: scope.env }, lookup, policy)
+      ? logCheckoutRepo({ cwd: root, env: scope.env }, aliases, policy)
       : lookup(repoKey(named)));
   if (repo === undefined) return deferNow("repo name");
   return {

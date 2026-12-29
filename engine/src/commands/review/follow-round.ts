@@ -115,6 +115,7 @@ function target(argv: readonly string[], ctx: FollowContext): Target | undefined
   const explicit = found.get("--repo");
   if (repoDir === undefined || explicit === "") return undefined;
   const repo = repoOf(explicit ?? "", { cwd: repoDir, env });
+  if (repo === undefined) return undefined;
   const runId = nonEmpty(found.get("--run-id"));
   const invocation: BridgeInvocation = { repo, ref, runId };
   return { ledger: resolve(cwd, ledger), repoDir, invocation };

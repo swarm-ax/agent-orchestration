@@ -278,7 +278,7 @@ const cases: Case[] = [
   }),
   ...["n".repeat(81), "\u00e9quipe"].flatMap((name): Case[] =>
     [sel(), note("--repo", "r"), revert()].map((run, index) =>
-      d(`run ${index} under the alias target ${name.slice(0, 8)}`, [run], aliasedTo(name)),
+      c(`run ${index} under the alias target ${name.slice(0, 8)}`, [run], aliasedTo(name)),
     ),
   ),
   d("a select stored under a replaced name", [fin(ITEM)], stored("r")),

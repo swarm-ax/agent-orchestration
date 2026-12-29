@@ -256,9 +256,8 @@ function checkShorthandScope(
   if (!sameCheckoutPath(top ?? resolve(where.cwd), resolve(env.cwd, env.repoRoot)))
     defer("checkout root needs Python");
   const aliases = repoAliases(assets);
-  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   let matchesCheckout: boolean | undefined;
-  const inProject = (): boolean => (matchesCheckout ??= repoOf("", where, alias) === row.repo);
+  const inProject = (): boolean => (matchesCheckout ??= repoOf("", where, aliases) === row.repo);
   const foreign = foreignShorthand(
     row,
     aliases,

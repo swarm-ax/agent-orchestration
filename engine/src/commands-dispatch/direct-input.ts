@@ -65,10 +65,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   watchDispatchGit(journal, env.cwd, env.repoRoot, vars);
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const aliases = repoAliases(assets);
-  const repo = logCheckoutRepo(
-    { cwd: where.cwd, env: vars },
-    (name) => aliasRepo(name, aliases) ?? name,
-  );
+  const repo = logCheckoutRepo({ cwd: where.cwd, env: vars }, aliases);
   if (repo === undefined) deferNow("repository identity");
   requireOwnRepo(args, ref, repo, aliases);
   const tip: { value?: string } = {};

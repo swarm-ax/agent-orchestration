@@ -2,7 +2,7 @@
 
 import { isDict, pyJsonLoads, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { repoAliases } from "../commands/landing/identity.ts";
 import { gateLabel, gateRepoLabel, instant, validEntry } from "../commands/ledger/gate-rows.ts";
 import { itemRepo } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/yaml.ts";
@@ -28,10 +28,7 @@ export {
 
 export function gateRepo(assets: YamlMap | null, env: RoutingEnv): string {
   const aliases = repoAliases(assets ?? new Map());
-  return (
-    itemRepo({ cwd: env.cwd, env: env.env }, (g) => aliasRepo(g, aliases) ?? g) ??
-    deferNow("repo name")
-  );
+  return itemRepo({ cwd: env.cwd, env: env.env }, aliases) ?? deferNow("repo name");
 }
 
 type Target = {
