@@ -202,7 +202,7 @@ function candidates(visible: string[], start: number, end: number, py: boolean):
     const line = visible[i] ?? "";
     if (py && firstNeedsOwner === -1 && stripText(line, true).startsWith("|")) {
       const closed = cellsWith(line, true);
-      const raw = closed.length > 0 ? closed : cellsWith(`${stripText(line, true)}|`, true);
+      const raw = closed.length > 0 ? closed : cellsWith(`${stripText(line, true)} |`, true);
       const row = raw.map((cell) => decodeWith(cell, true).toLowerCase());
       if (row.some((cell) => cell === "needs owner")) firstNeedsOwner = i;
     }
