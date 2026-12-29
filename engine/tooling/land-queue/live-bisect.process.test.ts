@@ -347,7 +347,7 @@ void test("a deferred half that cannot be split falls back to the normal queue",
 void test("a half at the depth cap falls back to the normal queue", async (t) => {
   for (const loserFirst of [true, false]) {
     const { f, left, right } = await split(t);
-    const capped = { ...left, bisectDepth: 4 };
+    const capped = { ...left, bisectDepth: 5 };
     if (loserFirst) await f.finalize(11, RED, capped);
     assert.equal(pendingOf(f), undefined);
     await f.finalize(12, undefined, right);

@@ -265,7 +265,7 @@ function probe(count: number) {
 
 void test("bisects prefixes within the depth limit", () => {
   assert.equal(planBisect(entries(1), 0).kind, "eject-single");
-  assert.equal(planBisect(entries(4), 4).kind, "depth-exceeded");
+  assert.equal(planBisect(entries(4), 5).kind, "depth-exceeded");
   assert.equal(probe(5).probeCommitSha, "M2");
   assert.deepEqual(resolveBisectProbe(probe(5), true, []), {
     kind: "land-prefix-and-bisect-suffix",

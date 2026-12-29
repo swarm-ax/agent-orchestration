@@ -309,6 +309,9 @@ export function parseCommand(
     digest: read("prebuilt-digest", /^(?:[0-9a-f]{64})?$/u),
     ...(read("hash-defect", /^(?:true)?$/u) === "true" && { defect: true }),
   };
+  const depth = Number(read("bisect-depth", /^(?:0|[1-9]\d*)$/u, "0"));
+  if (!Number.isSafeInteger(depth) || depth > CONFIG.maxBisectDepth)
+    throw new Error("invalid bisect-depth");
   return {
     ...(read("engine-publish", /^(?:true|false)?$/u) === "true" ? { engine } : {}),
     command,
@@ -317,7 +320,7 @@ export function parseCommand(
     runAttempt: Number(attempt),
     batchId: read("batch-id", BATCH_ID_RE, `${runId}-${attempt}`),
     prNumbers: csv ? csv.split(",").map(Number) : [],
-    bisectDepth: Number(read("bisect-depth", /^[0-4]$/u, "0")),
+    bisectDepth: depth,
     candidateSha: read("candidate-sha", final ? /^[0-9a-f]{40}$/u : /^$/u),
     expectedBaseSha: read("expected-base-sha", optionalSha),
     expectedProbeTree: read("expected-probe-tree", optionalSha),

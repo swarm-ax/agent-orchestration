@@ -199,7 +199,7 @@ void test("a defect records the bisection, keeps the ledger and blames one batch
   const probe = await f.plan(11, [1, 2], 2, { expectedBaseSha: oldBase });
   assert.equal(probe.outputs["candidate_sha"], middle);
   assert.deepEqual(f.active().requeueCounts, requeueCounts);
-  assert.match((await f.finalize(11, RED, { bisectDepth: 4 })).join(), /depth-exceeded/u);
+  assert.match((await f.finalize(11, RED, { bisectDepth: 5 })).join(), /depth-exceeded/u);
   await f.plan(12, [1], 3);
   assert.match((await f.finalize(12, RED, { bisectDepth: 3 })).join(), /eject-single #1/u);
   f.moveMain();

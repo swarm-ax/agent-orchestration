@@ -31,7 +31,6 @@ export const isQueueLabel = (name: string): boolean =>
   [CONFIG.landLabel, CONFIG.urgentLabel].includes(name.toLowerCase());
 const queueLabels = (pull: PullSnapshot) => pull.labels.filter(isQueueLabel);
 const membersOf = (wal: ActiveWal) => wal.pulls.filter((pull) => pull.external !== true);
-
 async function bestEffort({ log }: Cycle, what: string, work: () => unknown) {
   try {
     await work();
@@ -39,7 +38,6 @@ async function bestEffort({ log }: Cycle, what: string, work: () => unknown) {
     log.push(`- could not ${what}: ${String(error)}`);
   }
 }
-
 async function eject(cycle: Cycle, open: PullSnapshot[], reasons: Reasons, jobUrl: string) {
   const { github, input, log, clean } = cycle;
   for (const pull of open) {
@@ -59,7 +57,6 @@ async function eject(cycle: Cycle, open: PullSnapshot[], reasons: Reasons, jobUr
 
 const save = ({ repo, own }: Cycle, wal: ActiveWal | state.IdleWal, refSha: Sha) =>
   state.batchWriter(repo, REMOTE, own)(wal, refSha);
-
 async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}, half = "") {
   const { github, input } = cycle;
   const batchId = `n${input.runId}-${input.runAttempt}${half}`;
@@ -67,7 +64,6 @@ async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}, h
     github.dispatchWorkflow(WORKFLOW, MAIN, { batchId }, { batch_id: batchId, ...inputs }),
   );
 }
-
 async function continueQueue(cycle: Cycle, handled: ReadonlySet<number>, wal: ActiveWal) {
   const { siblings, pendingBisect } = cycle.own;
   if (siblings.length > 0) return;
@@ -271,9 +267,14 @@ async function dispatchStep(cycle: Cycle, baseSha: string, step: ProbeStep, suff
   return dispatchNext(cycle, right, "-R");
 }
 
-async function dispatchHalves(cycle: Cycle, wal: ActiveWal, refSha: Sha, step: ProbeStep) {
-  const { repo, github, steps } = cycle;
-  const pulls = steps.selectPulls(await github.openPulls(), wal, []);
+async function dispatchHalves(
+  cycle: Cycle,
+  wal: ActiveWal,
+  refSha: Sha,
+  step: ProbeStep,
+  pulls: PullSnapshot[],
+) {
+  const { repo } = cycle;
   const suffixTip = probes.independentSuffix(repo, wal.baseSha, step, pulls);
   await abandon(cycle, wal, refSha);
   return dispatchStep(cycle, wal.baseSha, step, suffixTip);
@@ -303,11 +304,16 @@ async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], d
 }
 
 type Verdict = Awaited<ReturnType<LiveDeps["steps"]["judge"]>>;
-async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl }: Verdict) {
+async function reject(
+  cycle: Cycle,
+  wal: ActiveWal,
+  refSha: Sha,
+  { failed, jobUrl, jobs }: Verdict,
+) {
   const { repo, github, input, log, runUrl, own } = cycle;
   const title = `functional-defect in batch ${wal.batchId} (${list(wal.pulls)})`;
   log.push(`FAIL: ${title}`, ...failed);
-  const { step, mainTip } = bisectStep(repo, wal, input.bisectDepth);
+  const { entries, step, mainTip } = bisectStep(repo, wal, input.bisectDepth);
   const half = membersOf(wal).map(({ number }) => number);
   const { bisectDepth: depth } = input;
   if (wal.pulls.length > 1 && own.siblings.length > 0) {
@@ -324,7 +330,11 @@ async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUr
     if (await reBisectOnMain(cycle, wal, half, depth)) return;
     return continueQueue(cycle, new Set(), wal);
   }
-  if (step.kind === "probe") return dispatchHalves(cycle, wal, refSha, step);
+  if (step.kind === "probe") {
+    const pulls = cycle.steps.selectPulls(await github.openPulls(), wal, []);
+    const chosen = await probes.attributedStep(cycle, wal, step, entries, pulls, jobs);
+    return dispatchHalves(cycle, wal, refSha, chosen, pulls);
+  }
   const requeueCounts = { ...wal.requeueCounts };
   const judged = new Set(wal.pulls.map(keyOf));
   for (const key of judged) requeueCounts[key] = (requeueCounts[key] ?? 0) + 1;

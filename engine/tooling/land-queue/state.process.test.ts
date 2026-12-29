@@ -381,7 +381,7 @@ void test("rejects a version 2 WAL outside the schema", (t) => {
       { pulls: [1.5], depth: 1 },
       { pulls: ["1"], depth: 1 },
       { pulls: [1], depth: 0 },
-      { pulls: [1], depth: 5 },
+      { pulls: [1], depth: 6 },
       { pulls: [1], depth: 1.5 },
       { pulls: [1], depth: "1" },
     ].map((pendingBisect) => ({ ...valid, pendingBisect })),

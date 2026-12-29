@@ -169,7 +169,10 @@ void test("annotates only bad jobs and reads runs with authenticated requests", 
     urls.push(url.replace("https://api.github.com/repos/o/r/", ""));
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer secret-token");
     assert.ok(init.signal);
-    if (url.includes("/annotations?")) return Promise.resolve(Response.json([{ message: "n" }]));
+    if (url.includes("/annotations?"))
+      return Promise.resolve(
+        Response.json([{ path: "a.ts", annotation_level: "failure", message: "n" }]),
+      );
     if (url.includes("/jobs?")) return Promise.resolve(jobList(all));
     if (url.endsWith("/404")) return Promise.resolve(new Response("", { status: 404 }));
     return Promise.resolve(Response.json({ status: "completed", run_attempt: 2 }));
@@ -181,6 +184,8 @@ void test("annotates only bad jobs and reads runs with authenticated requests", 
       conclusion: "failure",
       steps: [{ name: "Tests", conclusion: "failure" }],
       notes: ["n"],
+      annotations: [{ path: "a.ts", annotation_level: "failure", message: "n" }],
+      id: 4,
       annotationsUnavailable: false,
     },
   ]);
@@ -296,4 +301,21 @@ void test("masks passed secrets, authorization headers and token shapes", () => 
   assert.equal(scrub("Bearer abc123"), "***");
   const log = "basic checks of #1 failed: Process completed with exit code 137.";
   assert.equal(scrub(log, [""]), log);
+});
+
+void test("job log tail keeps the last 256 KiB across streamed chunks", async () => {
+  const chunks = ["a".repeat(180000), "b".repeat(180000), "ending"];
+  const actions = createActions("o/r", "token", () =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+            controller.close();
+          },
+        }),
+      ),
+    ),
+  );
+  assert.equal(await actions.jobLogTail?.(3), chunks.join("").slice(-256 * 1024));
 });

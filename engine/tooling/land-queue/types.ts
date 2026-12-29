@@ -10,7 +10,7 @@ export const DEFAULT_CONFIG = {
   maxBatch: 16,
   urgentMaxBatch: 8,
   maxRequeues: 3,
-  maxBisectDepth: 4,
+  maxBisectDepth: 5,
   holdLabels: ["hold", "parked", "on-hold", "do-not-merge"] as readonly string[],
   landLabel: "land",
   urgentLabel: "land-urgent",
