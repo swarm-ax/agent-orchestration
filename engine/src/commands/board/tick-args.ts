@@ -5,7 +5,7 @@ import { shellQuote } from "../../supervision/text.ts";
 import { closestMatch } from "../ledger/log-refusals.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { helpText } from "../shared/help.ts";
-import { isArgparseValue, isAsciiText, type Parsed } from "./args.ts";
+import { isAmbiguousArgparseValue, isArgparseValue, isAsciiText, type Parsed } from "./args.ts";
 
 export { isThreadId, lexical, pathArg, pathFlag, type Parsed } from "./args.ts";
 
@@ -75,6 +75,9 @@ function readTickValued(
   token: string,
 ): SelectionResult | undefined {
   const value = cut < 0 ? state.argv[++state.at] : token.slice(cut + 1);
+  if (value !== undefined && cut < 0 && isAmbiguousArgparseValue(value)) {
+    return deferNow("flag value needs argparse");
+  }
   if (value === undefined || (cut < 0 && !isArgparseValue(value))) {
     return state.plain
       ? usage(`argument ${name}: expected one argument`)
@@ -99,7 +102,8 @@ function readTickOption(state: ParseState, token: string): SelectionResult | und
   const cut = token.indexOf("=");
   const name = cut < 0 ? token : token.slice(0, cut);
   if (!name.startsWith("--")) {
-    if (!isAsciiText(token) || name.startsWith("-h")) deferNow("flag needs argparse");
+    if (!isAsciiText(token) || name.startsWith("-h") || token.startsWith("-="))
+      deferNow("flag needs argparse");
     state.extras.push(token);
     return undefined;
   }
@@ -115,6 +119,13 @@ function readTickOption(state: ParseState, token: string): SelectionResult | und
   }
   if (!VALUED.includes(name)) deferNow("flag needs argparse");
   return readTickValued(state, name, cut, token);
+}
+
+function pushRemainder(state: ParseState, token: string): void {
+  const target = state.runEnded ? state.extras : state.positionals;
+  if (state.runEnded) target.push(token);
+  for (let rest = state.at + 1; rest < state.argv.length; rest++)
+    target.push(state.argv[rest] ?? "");
 }
 
 /** Exact `tick` options and argparse-compatible syntax replies before host reads. */
@@ -140,8 +151,7 @@ export function parseTickArgs(
   for (; state.at < argv.length; state.at++) {
     const token = argv[state.at] ?? "";
     if (token === "--") {
-      const target = state.runEnded ? state.extras : state.positionals;
-      for (let rest = state.at + 1; rest < argv.length; rest++) target.push(argv[rest] ?? "");
+      pushRemainder(state, token);
       break;
     }
     if (token === "-h" || token === "--help") {
@@ -149,6 +159,7 @@ export function parseTickArgs(
         ? { kind: "handled", exitCode: 0, stdout: help, stderr: "" }
         : deferNow("flag needs argparse");
     }
+    if (isAmbiguousArgparseValue(token)) return deferNow("flag value needs argparse");
     if (isArgparseValue(token)) {
       (state.runEnded ? state.extras : state.positionals).push(token);
       continue;

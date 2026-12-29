@@ -17,12 +17,20 @@ const unicode = pythonRegex(String.raw`[^\x00-\x7f]`);
 const unfit = pythonRegex(String.raw`[\s,|]`);
 const ascii = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const negative = pythonRegex(String.raw`^-?(?:[0-9]+|[0-9]*\.[0-9]+)\Z`);
+const whitespace = pythonRegex(String.raw`\s`);
+const dashNumberPrefix = pythonRegex(String.raw`^-(?:[0-9]|\.)`);
 /** `.` or `..` segments, `//` and a trailing slash: forms Python's path functions treat differently. */
 export const lexical = pythonRegex(String.raw`(^|/)\.\.?(/|$)|//|/$`);
 
 /** Whether argparse treats `token` as an option value or positional rather than a flag. */
 export const isArgparseValue = (token: string): boolean =>
   !token.startsWith("-") || token === "-" || negative.test(token);
+
+/** Whether a dash-prefixed token may still be treated as a value or positional by Python argparse. */
+export const isAmbiguousArgparseValue = (token: string): boolean =>
+  token.startsWith("-") &&
+  !isArgparseValue(token) &&
+  (!isAsciiText(token) || whitespace.test(token) || dashNumberPrefix.test(token));
 
 /** Whether `value` contains only printable ASCII characters. */
 export const isAsciiText = (value: string): boolean => ascii.test(value);
