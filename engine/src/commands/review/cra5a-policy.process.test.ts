@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -59,36 +58,11 @@ for (const source of ["assets", "checkout", "target"]) {
           env,
         );
         const expected = readFileSync(pyLedger, "utf8");
-        if (source === "assets" && value === "Once") {
-          const wire = new URL("../../slice-router/wire-node.ts", import.meta.url);
-          const cli = spawnSync(
-            process.execPath,
-            [
-              "--input-type=module",
-              "--eval",
-              `import { runNodePorted } from ${JSON.stringify(wire.href)};
-process.exitCode = (await runNodePorted(${JSON.stringify(["review-round", ...args])}, { follow: new Map() })) ?? 97;`,
-            ],
-            { cwd, env: { ...env, AO_ENGINE: "ts" }, encoding: "utf8" },
-          );
-          assert.deepEqual([cli.status, cli.stdout, cli.stderr], [97, "", ""]);
-          assert.equal(readFileSync(tsLedger, "utf8"), "");
-        }
-        const result = runReviewRoundCommand(args, { cwd, env });
-        if (value === "never") {
-          assert.equal(result.status, "handled", JSON.stringify(result));
-          assert.equal(result.exitCode, py.rc);
-          assert.equal(result.stdout, py.stdout.replace(pyLedger, tsLedger));
-          assert.equal(readFileSync(tsLedger, "utf8"), expected);
-        } else {
-          if (source !== "checkout") {
-            assert.equal(py.rc, 1, py.stdout);
-            assert.ok(py.stdout.includes(field));
-            assert.equal(expected, "");
-          }
-          assert.equal(result.status, "defer", JSON.stringify({ py, result }));
-          assert.equal(readFileSync(tsLedger, "utf8"), "");
-        }
+        const result = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+        assert.equal(result.status, "handled", JSON.stringify({ result, py }));
+        assert.equal(result.exitCode, py.rc);
+        assert.equal(result.stdout, py.stdout.replace(pyLedger, tsLedger));
+        assert.equal(readFileSync(tsLedger, "utf8"), expected);
       }
     });
   }

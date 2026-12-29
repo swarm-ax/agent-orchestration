@@ -43,17 +43,16 @@ void test("explicit null transfers hold in Python and defer before Git", () => {
     assert.equal(readFileSync(tsLedger, "utf8"), "");
   }
 });
-void test("missing ledger parent leaves neither directory nor lock", () => {
+void test("missing ledger parent is created only on write", () => {
   const { cwd } = makeRepo();
-  const { box, assets, env, gitCalls } = makeBox();
+  const { box, assets, env } = makeBox();
   const dir = join(box, "new");
   const result = runReviewRoundCommand(
     [...local, "--assets", assets, "--ledger", join(dir, "ledger.jsonl")],
     { cwd, env },
   );
-  assert.equal(result.status, "defer");
-  assert.equal(existsSync(dir), false);
-  assert.deepEqual(gitCalls(), []);
+  assert.equal(result.status, "handled");
+  assert.equal(existsSync(join(dir, "ledger.jsonl")), true);
 });
 for (const shape of ["nested", "non-git", "include"]) {
   void test("local checkout parity: " + shape, (t) => {
@@ -103,19 +102,28 @@ void test("an ordinary review in another project can trigger the Python shadow a
   assert.equal(readFileSync(tsLedger, "utf8"), other);
 });
 for (const kind of ["padding", "overlay", "policy"]) {
-  void test("early defer before Git: " + kind, () => {
+  void test("checkout admission: " + kind, (t) => {
+    pinUuid(t);
     const { cwd } = makeRepo();
     if (kind === "policy")
       writeFileSync(
         join(cwd, "AGENTS.md"),
         '## Orchestration\n- Repo-name: widget\n- Review-options: {"post_cap_fix_review":"always"}\n',
       );
-    const { run, gitCalls, tsLedger } = setup(cwd, kind === "overlay" ? "harnesses: {}\n" : "");
-    const result = run([
+    const { run, compare, gitCalls, tsLedger } = setup(
+      cwd,
+      kind === "overlay" ? "harnesses: {}\n" : "",
+    );
+    const args = [
       ...local.map((v) => (kind === "padding" && v === "topic" ? " topic " : v)),
       "--repo-dir",
       cwd,
-    ]);
+    ];
+    if (kind !== "overlay") {
+      compare(args);
+      return;
+    }
+    const result = run(args);
     assert.equal(result.status, "defer");
     assert.deepEqual(gitCalls(), []);
     assert.equal(readFileSync(tsLedger, "utf8"), "");
@@ -202,4 +210,37 @@ void test("review round tagged as a skill component needs Python cap history", (
     component: "skill:agent-orchestration",
   };
   checkDefer(JSON.stringify(row) + "\n", ["--ref", "topic", "--cap"], 3, "0/3");
+});
+
+void test("non-Git target and absent ledger folders match Python on read and write", (t) => {
+  pinUuid(t);
+  for (const mode of [["--brief"], ["--cap"], ["--run-id", "r1"], ["--self", "--run-id", "r1"]]) {
+    const { box, assets, env, pyLedger } = makeBox();
+    const path = join(box, "missing", "nested", "ledger.jsonl");
+    const args = [
+      "--ref",
+      "topic",
+      "--assets",
+      assets,
+      "--repo-dir",
+      box,
+      "--now",
+      NOW,
+      ...mode,
+      "--ledger",
+    ];
+    const py = runPython(box, [...args, pyLedger], env);
+    const result = runReviewRoundCommand([...args, path], {
+      cwd: box,
+      env: { ...env, AO_ALLOW_PYTHON: "0" },
+    });
+    assert.equal(result.status, "handled", JSON.stringify({ result, py }));
+    assert.equal(result.exitCode, py.rc);
+    assert.equal(result.stdout, py.stdout.replaceAll(pyLedger, path));
+    if (mode.includes("--brief")) assert.equal(existsSync(join(box, "missing")), false);
+    assert.equal(
+      existsSync(path) ? readFileSync(path, "utf8") : "",
+      readFileSync(pyLedger, "utf8").replaceAll(pyLedger, path),
+    );
+  }
 });

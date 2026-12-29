@@ -2,7 +2,7 @@
 // loads it: `_project_options`'s typed `Review-options` (`_typed_process_field` with
 // `project_options`) and the hold `report_compatibility(root, gate=True)` returns. A policy Python
 // could read otherwise defers: an unknown key of a JSON field, whose warning names the install's update
-// command; an outdated install; hygiene_paths; an unreadable or non-UTF-8 file.
+// command; an outdated install; an unreadable or non-UTF-8 file.
 import { realpathSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
@@ -35,7 +35,7 @@ export const PROCESS_MAPS: Readonly<Record<string, string>> = {
   Surface:
     "delegate_high_risk orchestrator_min_phases orchestrator_min_children orchestrator_min_hours " +
     "orchestrator_on_stacked orchestrator_on_other_repo orchestrator_on_owner_steers",
-  "Review-options": [...Object.keys(REVIEW_OPTION_CHECKS), "hygiene_paths"].join(" "),
+  "Review-options": Object.keys(REVIEW_OPTION_CHECKS).join(" "),
   Refusal: "retries reword_first max_families",
   Priority: "enabled default_reach skill_reach thresholds",
   Retro:
@@ -64,10 +64,21 @@ function decoded(key: string, raw: string): Decoded | undefined {
 }
 
 /** `project_options` for one option: its value without the keys it drops, and whether it dropped one. */
-function projected(field: string, option: string, value: PyJson): [PyJson, boolean] {
+function projected(
+  field: string,
+  option: string,
+  value: PyJson,
+  paths?: string[][],
+): [PyJson, boolean] {
   if (!isDict(value)) return [value, false];
-  const keep = (inner: Decoded, known: readonly string[]): [Decoded, boolean] => {
-    const kept = new Map([...inner].filter(([key]) => known.includes(key)));
+  const keep = (inner: Decoded, known: readonly string[], harness?: string): [Decoded, boolean] => {
+    const kept = new Map(
+      [...inner].filter(([key]) => {
+        if (known.includes(key)) return true;
+        paths?.push(harness === undefined ? [field, option, key] : [field, option, harness, key]);
+        return false;
+      }),
+    );
     return [kept, kept.size < inner.size];
   };
   const nested = NESTED[`${field}.${option}`];
@@ -80,27 +91,49 @@ function projected(field: string, option: string, value: PyJson): [PyJson, boole
       result.set(name, options);
       continue;
     }
-    const [kept, lost] = keep(options, ["cross_family_high_risk"]);
+    const [kept, lost] = keep(options, ["cross_family_high_risk"], name);
     dropped ||= lost;
     if (kept.size > 0 || options.size === 0) result.set(name, kept);
   }
   return [result, dropped];
 }
 
+// Python orders tuples by component, then strings by Unicode code point.
+function comparePaths(a: string[], b: string[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const left = a[i] ?? "",
+      right = b[i] ?? "";
+    if (left === right) continue;
+    for (let j = 0; j < Math.min(left.length, right.length); j++) {
+      const diff = (left.codePointAt(j) ?? 0) - (right.codePointAt(j) ?? 0);
+      if (diff !== 0) return diff;
+    }
+    return left.length - right.length;
+  }
+  return a.length - b.length;
+}
+
 /** `_typed_process_field(key, raw)` on a `_PROCESS_MAPS` field: the kept options and whether any key
  *  was unknown, or undefined when it is not an object. */
-export function typed(key: string, raw: string): [Map<string, PyJson>, boolean] | undefined {
+export function typed(
+  key: string,
+  raw: string,
+  paths?: string[][],
+): [Map<string, PyJson>, boolean] | undefined {
   const value = decoded(key, raw);
   if (value === undefined) return undefined;
   const known = words(PROCESS_MAPS[key]);
-  let unknown = [...value.keys()].some((name) => !known.includes(name));
+  const dropped = [...value.keys()].filter((name) => !known.includes(name));
+  for (const name of dropped) paths?.push([key, name]);
+  let unknown = dropped.length > 0;
   const kept = new Map<string, PyJson>();
   for (const [name, item] of Array.from(value)) {
     if (!known.includes(name)) continue;
-    const [option, lost] = projected(key, name, item);
+    const [option, lost] = projected(key, name, item, paths);
     unknown ||= lost;
     kept.set(name, option);
   }
+  paths?.sort(comparePaths);
   return [kept, unknown];
 }
 
@@ -113,11 +146,13 @@ const plain = (value: PyJson): unknown =>
       : value;
 
 /** `parsed["Review-options"]`: the typed value, or null when Python rejects it. */
-export function reviewOptionsField(raw: string): Readonly<Record<string, unknown>> | null {
-  const found = typed("Review-options", raw);
+export function reviewOptionsField(
+  raw: string,
+  paths?: string[][],
+): Readonly<Record<string, unknown>> | null {
+  const found = typed("Review-options", raw, paths);
   if (found === undefined) return null;
   const [options] = found;
-  if (options.has("hygiene_paths")) throw new Defer("the glob review options");
   const valid = [...options].every(([name, value]) => REVIEW_OPTION_CHECKS[name]?.(value) === true);
   return valid ? (plain(options) as Record<string, unknown>) : null;
 }

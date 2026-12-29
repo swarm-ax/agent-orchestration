@@ -1,8 +1,8 @@
 // `review-round`'s target over the landing readers: land-check's facts, tip policy and `ls-remote`.
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { promoteTarget } from "../landing/entry.ts";
-import { nodeTargetReader } from "../landing/node-target.ts";
 import * as h from "./node-round-helpers.ts";
+import { reviewTargetReader } from "./round-target-reader.ts";
 
 export { checkoutGit };
 
@@ -13,18 +13,12 @@ export function nodeTarget(
   env: h.Env,
   emit: h.Print,
   cached?: import("./refs.ts").Git,
+  display = root,
 ): import("./round-inputs.ts").RoundTarget {
   if (h.isSet(a.forge_state)) h.defer("--forge-state is not ported");
   // Python's `_policy` reads no catalog, so a `Models` family is never rejected.
-  const reader = nodeTargetReader(
-    { env, cwd: root, out: emit },
-    root,
-    s.map,
-    emit,
-    () => new Set(),
-  );
+  const reader = reviewTargetReader(root, s.map, env, emit, display);
   const t = reader.gather(a, null);
-  if (t.error.includes("post_cap_fix_review")) h.defer("post_cap_fix_review");
   for (const w of t.warnings) emit(`warning: ${w}`);
   if (t.rangeError !== "")
     emit(`warning: target policy unused: ${t.rangeError}, so the checkout policy applies`);

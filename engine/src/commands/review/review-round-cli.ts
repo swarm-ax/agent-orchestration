@@ -19,7 +19,7 @@ import {
   runReviewRoundForgeStateRefusal,
 } from "./review-round-forge-state.ts";
 import { runReviewRound } from "./review-round.ts";
-import { admitRound } from "./round-admission.ts";
+import { admitRound, stripUrlCredentials, unresolvedRetry } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
@@ -32,7 +32,17 @@ export function runReviewRoundCommand(
   const help = helpText("review-round", argv, ctx.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
-  const parsed = parseReviewRound(["review-round", ...argv], {
+  let safe;
+  try {
+    safe = argv.map((arg, i) => {
+      if (argv[i - 1] === "--ref") return stripUrlCredentials(arg);
+      return arg.startsWith("--ref=") ? "--ref=" + stripUrlCredentials(arg.slice(6)) : arg;
+    });
+  } catch (error) {
+    if (error instanceof Defer) return { status: "defer", reason: error.message };
+    throw error;
+  }
+  const parsed = parseReviewRound(["review-round", ...safe], {
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,
   });
@@ -57,6 +67,17 @@ export function runReviewRoundCommand(
       const exitCode = runReviewRound(parsed.namespace, (active) =>
         nodeRoundCapPorts(active, {
           admission,
+          onReviewWrite: (repo) => {
+            if (parsed.namespace.full !== true) return;
+            const retry = unresolvedRetry(
+              admission.identity,
+              admission.retryRemotes(repo),
+              admission.retryClaim,
+              repo,
+              safe,
+            );
+            if (retry !== undefined) out.push(retry);
+          },
           lockBudget,
           env: ctx.env,
           cwd: ctx.cwd,
@@ -92,5 +113,13 @@ export function runReviewRoundCommand(
       throw error;
     }
   };
-  return withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run));
+  const result = withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run));
+  if (result.status !== "handled" || safe.every((arg, i) => arg === argv[i])) return result;
+  return {
+    status: "handled",
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr:
+      "advisory: removed URL credentials or forge query/fragment from --ref\n" + result.stderr,
+  };
 }

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,7 +8,6 @@ import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const source = "git@github.com:acme/widget.git";
 const field = "post_cap_fix_review";
-const wire = new URL("../../slice-router/wire-node.ts", import.meta.url);
 const shapes = [
   "missing",
   "fork",
@@ -88,40 +86,32 @@ for (const shape of shapes) {
           NOW,
           "--ledger",
         ];
-        const py = runPython(cwd, [...args, pyLedger], {
+        const localEnv = {
           ...env,
           GIT_SSH_COMMAND: ssh,
           GIT_SSH_VARIANT: "ssh",
           TARGET: bare,
-        });
+        };
+        const py = runPython(cwd, [...args, pyLedger], localEnv);
         assert.equal(py.rc, 1, py.stdout);
         if (shape === "state" && mode[0] === "--cap")
           assert.ok(py.stdout.includes("action: run orch.py review-round --cap"));
         else assert.ok(py.stdout.includes("Review-options.post_cap_fix_review"));
         assert.equal(readFileSync(pyLedger, "utf8"), "");
         const before = gitCalls().length;
-        const argv = [...args, tsLedger];
-        const cli = spawnSync(
-          process.execPath,
-          [
-            "--input-type=module",
-            "--eval",
-            `import { runNodePorted } from ${JSON.stringify(wire.href)};
-process.exitCode = (await runNodePorted(${JSON.stringify(["review-round", ...argv])}, { follow: new Map() })) ?? 97;`,
-          ],
-          { cwd, env: { ...env, AO_ENGINE: "ts", GIT_ALLOW_PROTOCOL: "file" }, encoding: "utf8" },
-        );
-        assert.deepEqual([cli.status, cli.stdout, cli.stderr], [97, "", ""]);
-        const result = runReviewRoundCommand(argv, { cwd, env });
-        assert.equal(result.status, "defer");
-        if (shape !== "state")
-          assert.equal(result.reason, "target tip requires network or unported policy");
+        const result = runReviewRoundCommand([...args, tsLedger], {
+          cwd,
+          env: { ...localEnv, AO_ALLOW_PYTHON: "0" },
+        });
+        if (shape === "state") {
+          assert.equal(result.status, "defer");
+          assert.equal(gitCalls().length, before);
+        } else {
+          assert.equal(result.status, "handled", JSON.stringify(result));
+          assert.equal(result.exitCode, py.rc);
+          assert.equal(result.stdout, py.stdout);
+        }
         assert.equal(readFileSync(tsLedger, "utf8"), "");
-        assert.ok(
-          !gitCalls()
-            .slice(before)
-            .some((line) => line.includes("ls-remote")),
-        );
       });
     }
   }

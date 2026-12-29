@@ -159,7 +159,7 @@ function differential(
     rmSync(join(ctx.cwd, name), { recursive: true, force: true });
   fill(ctx.cwd, spec);
   setup(ctx);
-  const ts = runLaunch(args, ctx);
+  const ts = runLaunch(args, { ...ctx, env: { ...ctx.env, AO_ALLOW_PYTHON: "0" } });
   assert.equal(ts.status, "handled", JSON.stringify(ts));
   assert.deepEqual(
     [ts.exitCode, maskSelection(ts.stdout), ts.stderr],
@@ -312,24 +312,33 @@ for (const [kind, spec, gated] of [
 
 await test("a reviewer's admission reads --ledger, not the default ledger", (t) => {
   const spec = `${COMPILED_SPEC.replace("role: implementer", "role: reviewer")}implementer: gpt-6-1-terra\n`;
-  const ctx = box(t, spec);
-  const git = (...args: string[]) => {
-    const done = spawnSync(
-      "git",
-      ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
-      {
-        cwd: ctx.cwd,
-        env: { ...ctx.env, GIT_CONFIG_NOSYSTEM: "1" },
-      },
-    );
-    assert.equal(done.status, 0, String(done.stderr));
-  };
-  git("init", "-q");
-  git("commit", "-qm", "base", "--allow-empty");
-  writeFileSync(join(ctx.cwd, "custom.jsonl"), '{"event":"note"}\r\n');
-  const res = runLaunch(["task.launch.yaml", "--ref", "fix-parser", "--ledger=custom.jsonl"], ctx);
-  assert.deepEqual(res, { status: "defer", reason: "ledger has carriage returns" });
-  assert.equal(existsSync(ctx.payload), false);
+  differential(
+    t,
+    spec,
+    ["task.launch.yaml", "--ref", "fix-parser", "--ledger=custom.jsonl", "--now", NOW],
+    "custom.jsonl",
+    (ctx) => {
+      const git = (...args: string[]) => {
+        const done = spawnSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+          {
+            cwd: ctx.cwd,
+            env: {
+              ...ctx.env,
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_AUTHOR_DATE: NOW,
+              GIT_COMMITTER_DATE: NOW,
+            },
+          },
+        );
+        assert.equal(done.status, 0, String(done.stderr));
+      };
+      git("init", "-q");
+      git("commit", "-qm", "base", "--allow-empty");
+      writeFileSync(join(ctx.cwd, "custom.jsonl"), '{"event":"note"}\r\n');
+    },
+  );
 });
 
 await test("the CLI answers launch --ledger with no Python", (t) => {

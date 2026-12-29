@@ -131,6 +131,7 @@ void test("a review-round the CLI follows with Python is deferred by the twin, w
     const round = [
       "review-round",
       "--self",
+      "--dirty",
       "--ref",
       "item-7",
       "--run-id",

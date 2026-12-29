@@ -120,7 +120,6 @@ function deferredUntouched(t: TestContext, shaped: Scene, reason: string): strin
   return py.stdout;
 }
 
-const TARGET = "target tip requires network or unported policy";
 const rules = (value: string) => `- High risk: ${value}\n`;
 
 void test("a valid target policy records the turn as Python does", (t) => {
@@ -198,25 +197,21 @@ void test("an unreadable raw diff warns and records high risk", (t) => {
   assert.ok(out.includes("(git cannot read the committed diff); treating risk as high"), out);
 });
 
-void test("an invalid target policy defers to Python's fallback warning", (t) => {
+void test("an invalid target policy uses Python's fallback warning", (t) => {
   const policy = rules("a.txt") + '- Review-options: {"max_rounds": "many"}\n';
-  const out = deferredUntouched(t, { policy }, "unsupported review inputs");
+  const out = handledAlike(t, { policy });
   assert.ok(!out.includes("risk promoted"), out);
   assert.ok(out.includes("the target policy is invalid, so the checkout policy applies"), out);
 });
 
-void test("an unfetched target tip defers to Python's warning", (t) => {
-  const out = deferredUntouched(
-    t,
-    {
-      policy: rules("a.txt"),
-      shape: (repo, tip) => {
-        repo.git("update-ref", "-d", "refs/remotes/origin/main");
-        return [tip, commit(repo, "a.txt", "3\n")];
-      },
+void test("an unfetched target tip uses Python's warning", (t) => {
+  const out = handledAlike(t, {
+    policy: rules("a.txt"),
+    shape: (repo, tip) => {
+      repo.git("update-ref", "-d", "refs/remotes/origin/main");
+      return [tip, commit(repo, "a.txt", "3\n")];
     },
-    TARGET,
-  );
+  });
   assert.ok(!out.includes("risk promoted"), out);
   assert.ok(out.includes("target origin/main is not fetched"), out);
 });
@@ -276,4 +271,74 @@ print(json.dumps([orch_policy_schema._auto_activating_exclusions(orch, [v]) for 
     values.map((value) => check([value])),
     JSON.parse(py.stdout),
   );
+});
+
+void test("malformed IPv6 review URLs leave parsing to Python", (t) => {
+  const { repo, box, args } = scene(t, {});
+  args[1] = "https://[::1/pull/7";
+  const argv = [...args, box.tsLedger];
+  const py = runPython(repo.cwd, argv, box.env);
+  assert.notEqual(py.rc, 0);
+  const result = runReviewRoundCommand(argv, {
+    cwd: repo.cwd,
+    env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+  });
+  assert.equal(result.status, "defer");
+  assert.equal(readFileSync(box.tsLedger, "utf8"), "");
+});
+
+for (const brief of [false, true]) {
+  void test("unknown target option warns on " + (brief ? "brief" : "round"), (t) => {
+    const { repo, box, args } = scene(t, {
+      policy:
+        '- Review-options: {"unknown_future_key":1,"by_harness":{"claude":{"unknown_nested":true}},"aaa":true}\n',
+      shape: (r, tip) => [tip, commit(r, "AGENTS.md", "## Orchestration\n- Repo-name: widget\n")],
+    });
+    const argv = brief
+      ? [
+          "--brief",
+          "--ref",
+          "feat-1",
+          "--repo-dir",
+          repo.cwd,
+          "--assets",
+          box.assets,
+          "--ledger",
+          box.tsLedger,
+        ]
+      : [...args, box.tsLedger];
+    const py = runPython(repo.cwd, argv, box.env);
+    assert.ok(py.stdout.includes("unknown_future_key"), JSON.stringify(py));
+    assert.ok(py.stdout.includes("Review-options.by_harness.claude.unknown_nested"), py.stdout);
+    writeFileSync(box.tsLedger, "");
+    const result = runReviewRoundCommand(argv, {
+      cwd: repo.cwd,
+      env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+    });
+    assert.deepEqual(result, {
+      status: "handled",
+      exitCode: py.rc,
+      stdout: py.stdout,
+      stderr: py.stderr + (brief ? "" : NOTICE),
+    });
+  });
+}
+
+void test("target warnings precede full retry advisory", (t) => {
+  const { repo, box, args } = scene(t, { extra: ["--full"] });
+  repo.git("update-ref", "-d", "refs/remotes/origin/main");
+  args[1] = "#7";
+  const argv = [...args, box.tsLedger];
+  const py = runPython(repo.cwd, argv, box.env);
+  writeFileSync(box.tsLedger, "");
+  const result = runReviewRoundCommand(argv, {
+    cwd: repo.cwd,
+    env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+  });
+  assert.equal(result.status, "handled");
+  assert.ok(
+    py.stdout.includes("warning:") && py.stdout.includes("advisory: unresolved input"),
+    py.stdout,
+  );
+  assert.equal(result.stdout, py.stdout);
 });
