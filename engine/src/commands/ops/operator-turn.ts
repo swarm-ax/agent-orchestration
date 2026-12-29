@@ -184,8 +184,11 @@ function turnText(call: Pick<Call, "flags">, name: string, required = false): st
 }
 
 function turnTtl(call: Pick<Call, "flags">): number {
-  const ttl = Number(call.flags.get("--ttl-seconds") ?? 900);
-  if (!(ttl >= 1 && ttl <= 86400)) usage("--ttl-seconds must be 1..86400");
+  const raw = call.flags.get("--ttl-seconds");
+  if (raw === undefined) return 900;
+  if (!TTL.test(raw)) deferNow("ttl form needs argparse");
+  const ttl = Number(raw);
+  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86400) usage("--ttl-seconds must be 1..86400");
   return ttl;
 }
 
