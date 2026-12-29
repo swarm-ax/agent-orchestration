@@ -186,13 +186,26 @@ function appendBound(
   const rung = "codex:gpt-6-2-sol@high";
   const rows: Row[] = [
     {
+      event: "select",
+      role: "implementer",
+      repo: "demo",
+      ref: opts.ref,
+      ts: TS_BASE,
+      provider: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      risk: "high",
+      complexity: "hard",
+      run_id: "impl",
+    },
+    {
       event: "select-receipt",
       repo: "demo",
       ref: opts.ref,
       run_id: opts.selection,
       role: "reviewer",
       complexity: "hard",
-      risk: "high",
+      risk: "low",
       provisional: false,
       service_tier: "default",
       rubric: null,
@@ -214,7 +227,7 @@ function appendBound(
       run_id: opts.selection,
       role: "reviewer",
       complexity: "hard",
-      risk: "high",
+      risk: "low",
       rung,
       requested: rung,
       provider: "codex",
@@ -307,24 +320,12 @@ void test("O18-2 parity: r1..r3, --cap ORIGINAL/FIX/exhaustion, and bound FIX ve
       ["r3", r.h3],
     ] as const) {
       comparePair(r.cwd, twin, [
-        "--ref",
-        pRef,
-        "--run-id",
-        id,
-        "--reviewer",
-        "codex:gpt-6-2-sol@high",
-        "--implementer",
-        "claude-opus-5-5",
-        "--result",
-        "findings",
-        "--finding-class",
-        "security=1",
-        "--base",
-        r.base,
-        "--head",
-        head,
-        "--evidence",
-        `ev-${id}`,
+        ...`--ref ${pRef} --run-id ${id} --reviewer codex:gpt-6-2-sol@high --implementer claude-opus-5-5`.split(
+          " ",
+        ),
+        ...`--result findings --finding-class security=1 --base ${r.base} --head ${head} --evidence ev-${id}`.split(
+          " ",
+        ),
       ]);
     }
     const fixedCycle = "a".repeat(32);
@@ -336,21 +337,21 @@ void test("O18-2 parity: r1..r3, --cap ORIGINAL/FIX/exhaustion, and bound FIX ve
       selection: "sel-fix-1",
       workerRun: "w-fix-1",
     });
-    comparePair(r.cwd, twin, [
-      "--ref",
-      pRef,
-      "--selection",
-      "sel-fix-1",
-      "--implementer",
-      "claude-opus-5-5",
+    const verdict = [
+      ...`--ref ${pRef} --selection sel-fix-1 --implementer claude-opus-5-5`.split(" "),
       ...extra,
-      "--base",
-      r.base,
-      "--head",
-      r.hFix,
-      "--evidence",
-      "ev-final",
-    ]);
+      ...`--base ${r.base} --head ${r.hFix} --evidence ev-final`.split(" "),
+    ];
+    comparePair(r.cwd, twin, verdict);
+    if (label === "clean") {
+      comparePair(r.cwd, twin, verdict);
+      const final = readNorm(twin.tsLedger).filter(
+        (row) => row.run_id === "w-fix-1" && row.event === "review-round",
+      );
+      assert.equal(final.length, 1);
+      assert.equal(final[0]?.risk, "high");
+      assert.equal(final[0].implementer_run, "impl");
+    }
   }
 });
 

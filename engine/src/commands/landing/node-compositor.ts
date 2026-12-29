@@ -17,6 +17,7 @@ type NodePol = p8.CompositorPolicy &
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
+  reportReason: (reason: string | null) => void;
   locked: () => void;
   lockMeter: f.LockMeter | undefined;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
@@ -159,7 +160,15 @@ export function nodeCompositorPorts(
         existsSync(ap) ? readRegularFile(ap, "utf8") : "",
       );
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
-      const { gate, grants } = makeLandingGate(o, a, lp, as, () => repoDir, emit);
+      const { gate, grants } = makeLandingGate(
+        o,
+        a,
+        lp,
+        as,
+        () => repoDir,
+        emit,
+        opts.reportReason,
+      );
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);

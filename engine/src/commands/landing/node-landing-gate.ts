@@ -29,6 +29,7 @@ export function makeLandingGate(
   as: rh.RoundAssets,
   root: () => string,
   out: Env["out"],
+  reportReason?: (reason: string | null) => void,
 ): { gate: NodeGate; grants: Map<string, f.PyJson> } {
   const grants = new Map<string, f.PyJson>();
   const [{ id, ref }, ports] = [gateKey(a), nodeGatePorts(lp, as, o.env, o.cwd, out)];
@@ -41,6 +42,7 @@ export function makeLandingGate(
   };
   const record = (result: Parameters<typeof recordGate>[2], rec = true) => {
     gate.lastReason = result?.reason ?? null;
+    reportReason?.(gate.lastReason);
     if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
     const gateRepo = () => {
       if (typeof gate.repo === "string") return gate.repo;

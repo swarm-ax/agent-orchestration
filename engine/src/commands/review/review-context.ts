@@ -1,7 +1,7 @@
 // #617 P4b: `orch_outcomes.review_context` and `orch_review_rounds._review_history_context`.
 import { preference } from "../../core/assets.ts";
-import type { YamlMap } from "../../core/yaml.ts";
 import { itemOf, reviewContextOf, text, type Canonical, type Row } from "../../outcomes/entry.ts";
+import { norm, resolver, type Catalog } from "../../reviewer-selection/entry.ts";
 import { orchCommand } from "../landing/command.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
@@ -15,8 +15,8 @@ export type ReviewContextInput = {
   aliases: Aliases;
   row: Row;
   now: number;
-  canonical: Canonical;
-  assets: YamlMap;
+  catalog: () => Catalog;
+  assets: Parameters<typeof preference>[0];
 };
 class Stop extends Error {}
 const plain = (v: PyJson): unknown =>
@@ -58,12 +58,18 @@ function readRows(path: string, aliases: Aliases, repo: string, ref: string): Ro
 export function reviewContext(i: ReviewContextInput): Row {
   const [it, model] = [itemOf(i.aliases, i.row), text(i.row, "implementer")];
   if (!it || model === null) return {};
+  const match = resolver(i.catalog());
+  const canonical: Canonical = (raw) => {
+    if (raw === null) return null;
+    const id = match(raw, true, true)[0]?.get("id");
+    return typeof id === "string" ? id : norm(raw) || null;
+  };
   const h = preference(i.assets, "history.continuation_hours");
   const hrs = typeof h === "number" && Number.isInteger(h) && h > 0 ? h : 24;
   try {
     return reviewContextOf(
       readRows(i.path, i.aliases, it.repo, it.ref),
-      { aliases: i.aliases, canonical: i.canonical, now: i.now, continuationHours: hrs },
+      { aliases: i.aliases, canonical, now: i.now, continuationHours: hrs },
       it,
       model,
     );

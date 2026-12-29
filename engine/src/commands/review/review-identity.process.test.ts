@@ -46,20 +46,23 @@ writeFileSync(
     "",
   ].join("\n"),
 );
-// Shapes Python reads without failing where a stricter reader would: aliases that are not a list of
-// strings, a model without an id, a mapping of providers.
+// Shapes Python reads without failing where a stricter reader would: aliases that are not a list,
+// a model without an id, a mapping of providers.
 const ODD = join(temp, "identity-odd.yaml");
 writeFileSync(
   ODD,
   [
     "models:",
     "  - {id: odd-one, family: delta, aliases: oops}",
-    "  - {id: odd-two, family: epsilon, aliases: [7, odd-2]}",
+    '  - {id: odd-two, family: epsilon, aliases: ["7", odd-2]}',
     "  - {family: delta, aliases: [nameless]}",
     "  - {id: odd-three, family: epsilon}",
     "",
   ].join("\n"),
 );
+// Python keys a number apart from its text, which the engine cannot: the round is Python's.
+const NUMBER = join(temp, "identity-number.yaml");
+writeFileSync(NUMBER, "models:\n  - {id: odd-two, family: epsilon, aliases: [7, odd-2]}\n");
 const NULL = join(temp, "identity-null.yaml");
 writeFileSync(NULL, "models:\n");
 // The bundled catalog under a `catalog.local.yaml` next to the assets path.
@@ -449,6 +452,7 @@ const DEFERS: readonly (readonly string[])[] = [
     "--head",
     B,
   ],
+  ["--reviewer", "x:odd-2@high", ...CROSS.slice(2, 4), "--head", B, "--catalog", NUMBER],
 ];
 
 void test("an identity Python reads with what the port does not defers before the write (A1a)", () => {

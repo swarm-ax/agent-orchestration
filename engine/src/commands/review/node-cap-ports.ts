@@ -294,7 +294,15 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const hc = { a, root: ctx.repoDir, repo, env: o.env, conf: o.conflictConfined };
       const names = new Set<string>([repo]);
       const track = (xs: Iterable<string>) => [...xs].map((n) => (names.add(n), n));
-      const p = { ...o, a, repoDir: ctx.repoDir, repo, assets: ctx.assets, retry: ctx.retry };
+      const p = {
+        ...o,
+        a,
+        repoDir: ctx.repoDir,
+        repo,
+        assets: ctx.assets,
+        retry: ctx.retry,
+        catalog: base.catalog,
+      };
       const br = nodeRecordPorts(inp, { ...p, heldPrint: ctx.print });
       const evidence: rev.TailHooks["evidence"] = (eff, t, v) => {
         const ex = resList(t.record);

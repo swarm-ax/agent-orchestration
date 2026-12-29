@@ -1,5 +1,5 @@
 // #617 B7a P4c: real RoundPorts<Gate> factory wired to Node adapters, gate-state.ts, and retired identity.
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { repoKey } from "../landing/identity.ts";
@@ -44,6 +44,8 @@ export function nodeRoundPorts(
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const explicitAssets = h.named(a.assets);
   const ap = () => explicitAssets ?? ad.assetsPath(env, env.HOME ?? "");
+  let models: ad.Catalog | undefined;
+  const catalog = () => (models ??= ad.loadTextCatalog(ad.catalogFile(a.catalog), ap()));
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
   const gatePorts = (path: string) =>
@@ -69,11 +71,13 @@ export function nodeRoundPorts(
       held === undefined
         ? h.readAssetsFile(path, trackDecimals)
         : { map: held.map, text: held.text };
+    ad.requireTextAssets(raw.map);
     return harnessView(raw, env, a);
   };
   return {
     print,
     home: env.HOME,
+    catalog,
     defaultAssets: ap,
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
@@ -176,6 +180,7 @@ export function nodeRoundPorts(
         a,
         repoDir: ctx.repoDir,
         repo,
+        catalog,
         assets: ctx.assets,
         env,
         cwd,
@@ -217,7 +222,11 @@ export function nodeRoundPorts(
       );
     },
     gateLastReason: () => lastGateReason,
-    ...(opts.precheckLand === undefined ? {} : { precheckLand: opts.precheckLand }),
+    precheckLand: (ctx) => {
+      // A round without an identity first reads the catalog in land-check, after its row.
+      if (existsSync(ad.catalogFile(a.catalog))) catalog();
+      opts.precheckLand?.(ctx);
+    },
     ...(opts.landCheck === undefined ? {} : { landCheck: opts.landCheck }),
     lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
       ...(ledgerPath === undefined ? {} : { ledgerPath }),

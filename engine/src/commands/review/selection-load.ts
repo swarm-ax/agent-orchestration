@@ -5,7 +5,7 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import {
   checkedView,
   type View,
-  loadCatalog,
+  loadTextCatalog,
   resolver,
   offerModel,
   pools,
@@ -129,8 +129,8 @@ function boundReviewer(a: Args, ports: SelectionPorts, view: View, bound: PyObje
   const parsed = parsePme(reviewer);
   if (parsed === undefined) return reviewer;
   const [provider, mid, effort] = parsed;
-  // `loadCatalog` defers wherever Python prints a catalog error.
-  const resolve = resolver(loadCatalog(catalogFile(a.catalog), ports.ap));
+  // `loadTextCatalog` defers wherever Python prints a catalog error.
+  const resolve = resolver(loadTextCatalog(catalogFile(a.catalog), ports.ap));
   const model = offerModel(
     resolve,
     mid,

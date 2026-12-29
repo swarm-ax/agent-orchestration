@@ -4,7 +4,7 @@
 // review verifies an earlier round's unexecuted items, since `check_landing`'s qualifier needs the
 // implementation receipts of each range. Where it cannot read the ledger, or a catalog land-check
 // would read (a1b-r2 F4), it throws, so the round certifies nothing.
-import { family, loadCatalog } from "../../reviewer-selection/entry.ts";
+import { family, loadTextCatalog } from "../../reviewer-selection/entry.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import { authorKeys } from "./lineage-round.ts";
@@ -72,7 +72,7 @@ const readsCatalog = (row: Row): boolean =>
 /** `disqualified_runs` under the catalog; it throws when a review needs a catalog it cannot read. */
 function uncountedRuns(rows: readonly Row[], sources: IndependenceSources): unknown[] {
   let models: Catalog | undefined;
-  const catalog = () => (models ??= loadCatalog(catalogFile(sources.catalog), sources.assets));
+  const catalog = () => (models ??= loadTextCatalog(catalogFile(sources.catalog), sources.assets));
   if (rows.some(readsCatalog)) catalog();
   return disqualifiedRuns(rows, catalog);
 }

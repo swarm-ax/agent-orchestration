@@ -17,6 +17,8 @@ import { truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { reviewResult } from "./review-cli.ts";
 import { reviewIdentity, type IdentityPorts } from "./review-identity.ts";
+
+export type { IdentityPorts };
 import { integerPreference } from "./round-options.ts";
 
 /** `_assets_at(ap)`: the view the command reads, and the file text it was parsed from. */

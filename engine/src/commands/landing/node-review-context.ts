@@ -1,4 +1,4 @@
-import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+import { loadTextCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 export { observationOnly } from "../shared/observation-row.ts";
 import * as rev from "../review/entry.ts";
 import type * as p7a from "./entry-p7a.ts";
@@ -15,7 +15,7 @@ type Str = string | null;
 type Assets = p7a.ApprovalPolicy["assets"];
 export function loadCat<P extends PreSlice>(p: P, exists?: (path: string) => boolean): Catalog {
   const path = rev.catalogFile(p.catalogPath);
-  return exists && !exists(path) ? new Map() : loadCatalog(path, p.assetsPath);
+  return exists && !exists(path) ? new Map() : loadTextCatalog(path, p.assetsPath);
 }
 export function stopHold<G extends GateLike>(
   a: Ns,

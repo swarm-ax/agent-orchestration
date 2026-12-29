@@ -4,7 +4,11 @@ export { assetsPath } from "../../core/entry.ts";
 export { reconcileAdjudicatedVerdict } from "../../review-budget/verdict-reconcile.ts";
 export { attach, readAdjudicationRows } from "./review-adjudicate.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
-export { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+export {
+  loadTextCatalog,
+  requireTextAssets,
+  type Catalog,
+} from "../../reviewer-selection/entry.ts";
 export { CAP_FIELDS } from "../landing/cap-reservations.ts";
 export { PyValueError } from "../landing/forge/errors.ts";
 export { instant } from "../ledger/gate-rows.ts";

@@ -3,7 +3,7 @@ import { parseAssets, pyRepr } from "../../core/entry.ts";
 import { isNonblockingCorrectionOnly } from "../../review-budget/verdict-reconcile.ts";
 import {
   family,
-  loadCatalog,
+  loadTextCatalog,
   resolveImplementer,
   resolveModel,
 } from "../../reviewer-selection/entry.ts";
@@ -30,7 +30,7 @@ function checkEligibility(
   bound: rev.Row,
 ): boolean {
   const { ap, catPath } = resolveCatalogPaths(ctx);
-  const catalog = loadCatalog(catPath, ap);
+  const catalog = loadTextCatalog(catPath, ap);
   const resolveM = (v: unknown) => resolveModel(catalog, v)[0];
   const reviewer = resolveM(row.model);
   const authorFamilies = new Set<string>();

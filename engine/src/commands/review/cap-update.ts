@@ -3,7 +3,7 @@
 // The identity snapshot's admission (`_refs.shadow_match`) and the shadow router's
 // `observe_decision` are hooks: they belong to the identity layer that retires, and their adapters
 // answer `admitted` and do nothing. `selected_review` and the scope rows `reviewer_complexity` reads
-// are hooks too. An unreadable catalog defers, as `loadCatalog` does.
+// are hooks too. An unreadable catalog defers, as `loadTextCatalog` does.
 import { pyRepr } from "../../core/entry.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import {
@@ -11,7 +11,7 @@ import {
   reviewOffers,
   families,
   family,
-  loadCatalog,
+  loadTextCatalog,
   resolveImplementer,
   reviewerFloor,
   usableModels,
@@ -101,7 +101,7 @@ function candidate(row: Row, input: UpdateInput, ports: UpdatePorts): boolean {
 }
 
 /** The catalog model of the update's implementer. */
-function implementerModel(row: Row, catalog: ReturnType<typeof loadCatalog>) {
+function implementerModel(row: Row, catalog: ReturnType<typeof loadTextCatalog>) {
   const implementer = need(row, "implementer");
   // `implementer_spellings` strips it first.
   if (typeof implementer !== "string")
@@ -114,7 +114,7 @@ function implementerModel(row: Row, catalog: ReturnType<typeof loadCatalog>) {
 
 /** Whether the update's reviewer qualifies, same-family only where the policy allows it. */
 function qualifies(row: Row, input: UpdateInput, ports: UpdatePorts): boolean {
-  const catalog = loadCatalog(input.catalogPath, input.assetsPath);
+  const catalog = loadTextCatalog(input.catalogPath, input.assetsPath);
   const author = implementerModel(row, catalog);
   const { assets, offers, poolId, models } = reviewOffers(
     catalog,

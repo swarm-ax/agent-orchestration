@@ -4,6 +4,7 @@ import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { PyFloat } from "../commands/landing/forge/py-json.ts";
+import { preference } from "../core/assets.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
@@ -255,12 +256,53 @@ export function loadCatalog(
   assetsPath: string,
   readLocal = (path: string): string | undefined => readText(path, true),
   readBase = (path: string): string | undefined => readText(path, false),
+  vet: (source: YamlMap) => void = () => undefined,
 ): Catalog {
   const options = { wholeDecimal: markDecimal, pythonNumerals: true };
   const cat = parseYaml(readBase(catalogPath) ?? "", { ...options });
   if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
+  vet(cat);
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal(resolve(dirname(resolve(assetsPath)), "catalog.local.yaml"));
   const loc = localText === undefined ? undefined : parseYaml(localText, { ...options });
-  return loc instanceof Map ? merge(cat, loc) : cat;
+  if (!(loc instanceof Map)) return cat;
+  vet(loc);
+  return merge(cat, loc);
+}
+
+/** Python keeps `7` and `"7"` apart and spells `1.0` in full; the engine's keys do neither. */
+function requireText(value: YamlValue | undefined): void {
+  if (value !== undefined && value !== null && typeof value !== "string")
+    defer("a model ID, name or alias is not text");
+}
+
+/** `requireText` over a list's items; Python's readers pass over a value that is not a list. */
+function requireTexts(value: YamlValue | undefined): void {
+  if (Array.isArray(value)) for (const item of value) requireText(item);
+}
+
+/** `loadCatalog` for the review and landing gates. It vets each file before the merge keys its IDs. */
+export function loadTextCatalog(catalogPath: string, assetsPath: string): Catalog {
+  return loadCatalog(catalogPath, assetsPath, undefined, undefined, (source) => {
+    for (const model of catalogModels(source))
+      for (const value of spellingValues(model)) requireText(value);
+  });
+}
+
+/** The same rule for the model names the assets list for a pool, its groups and `models.avoid`. */
+export function requireTextAssets(assets: YamlMap): void {
+  requireTexts(preference(assets, "models.avoid"));
+  const providers = assets.get("providers");
+  if (!Array.isArray(providers)) return;
+  for (const pool of providers) {
+    if (!(pool instanceof Map)) continue;
+    requireTexts(pool.get("models"));
+    const groups = pool.get("groups");
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) {
+      if (!(group instanceof Map)) continue;
+      requireText(group.get("name"));
+      requireTexts(group.get("models"));
+    }
+  }
 }

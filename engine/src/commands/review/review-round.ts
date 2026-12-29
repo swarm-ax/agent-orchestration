@@ -17,6 +17,7 @@ import {
   recordFailure,
   roundPolicy,
   roundRow,
+  type IdentityPorts,
   type PolicyPorts,
   type RoundAssets,
   type RoundTarget,
@@ -103,6 +104,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly finish: (input: Finishing, gate: Gate, retries: Retries, out: Out) => number;
   readonly gateLastReason?: (gate: Gate) => string | undefined;
   readonly precheckLand?: (ctx: LandPrecheck) => void;
+  /** The catalog the identity, the history and the range evidence share: one read per call. */
+  readonly catalog?: IdentityPorts["catalog"];
   readonly landCheck?: (args: Record<string, unknown>, print: Print) => LandCheckRun;
   /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
   readonly lineage?: (repoDir: string) => RoundLineage;
@@ -243,6 +246,7 @@ function recordTurn<G>(
   const identity = {
     repoDir,
     ap: round.ap,
+    catalog: ports.catalog,
     assets: () => ports.assets(round.ap).map,
     fixCommand: (base: unknown, head: unknown) =>
       ports.fixCommand({ repoDir, repo, ref, base, head, delta: null, rebase: null, resolves: [] }),

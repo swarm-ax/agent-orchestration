@@ -14,7 +14,7 @@ import {
   type Catalog,
   type CatalogModel,
   family,
-  loadCatalog,
+  loadTextCatalog,
   resolveImplementer,
 } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
@@ -93,6 +93,8 @@ export interface IdentityPorts {
   readonly repoDir: string;
   /** `_opt_str(a, "assets") or def_assets()`: the local catalog sits next to it. */
   readonly ap: string;
+  /** The call's one catalog, which the history and range evidence reuse. */
+  readonly catalog?: (() => Catalog) | undefined;
   /** `core._assets_at(ap)`, read again for its providers. */
   readonly assets: Parameters<typeof configuredPools>[0];
   /** `_review_fix_command(a, repo_dir, repo, ref, base, head)`. */
@@ -233,7 +235,7 @@ export function reviewIdentity(a: Fields, repo: string, ref: string, ports: Iden
     const rule = "pass --reviewer P:M@E from the dispatch receipt and rerun review-round";
     throw new PyValueError(`--reviewer ${shown(a.reviewer)}: ${rule}`);
   }
-  const catalog = loadCatalog(catalogFile(a.catalog), ports.ap);
+  const catalog = ports.catalog?.() ?? loadTextCatalog(catalogFile(a.catalog), ports.ap);
   const pools = configuredPools(ports.assets);
   const implemented = reviewModel(catalog, "implementer", a.implementer, undefined, pools);
   const reviewed = reviewerModel(catalog, a, selection, implemented);
