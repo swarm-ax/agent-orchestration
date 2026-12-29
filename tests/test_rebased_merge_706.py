@@ -95,9 +95,13 @@ class RebasedMerge(ReceiptFixture, unittest.TestCase):
         outcomes = orch._sibling_module("orch_outcomes")
         self.assertEqual(outcomes._implementation_rounds([(0, final), (1, receipt)]), [[final]])
         for change in (dict(run_id="original"), dict(role=None), dict(dirty=True), dict(delta_from=self.head),
-                       dict(scope="merge-resolution"), dict(result="findings"), dict(head=self.tip)):
+                       dict(scope="merge-resolution"), dict(head=self.tip)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify(**change)
+        rejected = verify(result="findings")
+        self.assertEqual(rejected.get("cap_decision"), "close-and-redesign")
+        self.assertIs(rejected.get("full_rebase"), True)
+        self.assertFalse(cap.cap_rebase_receipt(rejected))
         for change in (dict(base=self.old), dict(head=self.merge), dict(head=self.head)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify(**change)

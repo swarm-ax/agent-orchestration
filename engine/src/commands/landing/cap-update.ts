@@ -63,7 +63,7 @@ export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   )
     return false;
   if (row.repo !== lp.repo) throw new Defer("cap author scope");
-  const { names, primary } = authors(rc, final, row);
+  const { names, primary } = authors(rc, final, row, true);
   const runs = rev.reviewAuthorRuns(ledgerPath, row.ref, new Set([String(row.repo)]), aliases, {
     strict: true,
     roles: ["implementer", "orchestrator"],

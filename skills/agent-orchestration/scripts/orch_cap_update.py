@@ -49,7 +49,7 @@ def _verified_automatic_merge(core, root, merge, parents):
         return False
 
 
-def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None):
+def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None, include_rebases=False):
     original = _commits(core, root, final["base"], final["head"])
     current = _commits(core, root, base, head)
     commits = original.keys() | current.keys()
@@ -61,17 +61,18 @@ def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None):
         core, "cap_update", rows, path=path, repo=repo, ref=ref, repo_dir=root,
     )
     models = {final["implementer"]}
-    seen_ranges = {(final["base"], final["head"]), (base, head)}
-    for row in rows:
-        if (row["event"] == "review-round" and row.get("full_rebase") is True
-                and row.get("cap_decision") in ("land", "close-and-redesign")):
-            models.add(row.get("implementer"))
-            rb, rh = row.get("base"), row.get("head")
-            if (isinstance(rb, str) and isinstance(rh, str)
-                    and core.COMMIT_SHA.fullmatch(rb) and core.COMMIT_SHA.fullmatch(rh)
-                    and (rb, rh) not in seen_ranges):
-                seen_ranges.add((rb, rh))
-                commits |= _commits(core, root, rb, rh).keys()
+    if include_rebases:
+        seen_ranges = {(final["base"], final["head"]), (base, head)}
+        for row in rows:
+            if (row["event"] == "review-round" and row.get("full_rebase") is True
+                    and row.get("cap_decision") in ("land", "close-and-redesign")):
+                models.add(row.get("implementer"))
+                rb, rh = row.get("base"), row.get("head")
+                if (isinstance(rb, str) and isinstance(rh, str)
+                        and core.COMMIT_SHA.fullmatch(rb) and core.COMMIT_SHA.fullmatch(rh)
+                        and (rb, rh) not in seen_ranges):
+                    seen_ranges.add((rb, rh))
+                    commits |= _commits(core, root, rb, rh).keys()
     scoped = {}
     for row in rows:
         event = row["event"]

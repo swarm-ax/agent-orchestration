@@ -282,5 +282,99 @@ class PostCapRebaseC1C2(ReceiptFixture, unittest.TestCase):
         self.assertIn("independent reviewer", sel_b)
 
 
+    def _cap_land_once(self, *, selection="final-sel", reviewer_run="final-once", expected_model="engine-b"):
+        self.assets_path.write_text(
+            self.assets_path.read_text().replace("post_cap_fix_review: never", "post_cap_fix_review: once")
+        )
+        self.scope()
+        self.record("initial", self.head, result="findings", reviewer="pool-c:engine-c@high")
+        args = ["--repo-dir", str(self.checkout), "--ref", self.ref]
+        self.cli("review-round", "--cap", *args, *self.range)
+        sel_out = self.cli(
+            "select", "--role", "reviewer", "--final-review", *args, *self.range,
+            "--run-id", selection, "--implementer", "engine-a", "--complexity", "hard",
+            "--risk", "high", "--available", self.offers,
+        )
+        picked = sel_out.split("dispatch reviewer ", 1)[1].split(" ", 1)[0]
+        provider, model = picked.split("/", 1)
+        self.assertEqual(model, expected_model, sel_out)
+        obs = self.root / f"{selection}.json"
+        obs.write_text(json.dumps(dict(run=reviewer_run, provider=provider, model=model, effort="high", service_tier="default")))
+        self.cli("dispatch-check", "--final-review", *args, *self.range, "--selection", selection, "--observed", str(obs))
+        report = self.root / f"{selection}.md"
+        report.write_text("VERDICT: clean\n")
+        self.cli(
+            "review-round", *args, *self.range, "--selection", selection,
+            "--implementer", "engine-a", "--from-report", str(report), "--evidence", selection,
+        )
+        self.assertIn("action: land now", self.land("--available", self.offers))
+
+    def test_f1_once_final_reviewer_resolving_later_conflict_still_lands_and_is_excluded_at_h3(self):
+        versions = fixture_union_rebase(self.checkout, self.env, self.base)
+        self.base, self.head = versions["old_base"], versions["old_head"]
+        self.range = ["--base", self.base, "--head", self.head]
+        self._cap_land_once(expected_model="engine-b")
+
+        b2, h2 = versions["new_base"], versions["new_head"]
+        behaviour.fixture_target(self.checkout, self.env, b2)
+        self.git("checkout", "--quiet", "--detach", h2)
+        self.range = ["--base", b2, "--head", h2]
+        self.cli(
+            "scope", "--repo", str(self.checkout), "--ref", self.ref,
+            "--base", b2, "--head", h2,
+            "--author", "pool-b:engine-b@high", "--author-role", "implementer",
+        )
+        _, _, review_b2, land_b2 = self._prepare_three_family("rev-h2-once", expected_model="engine-c")
+        (self.root / review_b2[review_b2.index("--from-report") + 1]).write_text("VERDICT: clean\n")
+        self.assertIn("review complete", self.cli(*review_b2))
+        self.assertIn("action: land now", self.cli(*land_b2))
+
+        b3, h3 = self._clean_rebase(b2, h2, "up-b3-once")
+        self.cli(
+            "scope", "--repo", str(self.checkout), "--ref", self.ref,
+            "--base", b3, "--head", h3,
+            "--author", "pool-a:engine-a@high", "--author-role", "implementer",
+        )
+        sel_b = self.cli(
+            "select", "--final-review", "--role", "reviewer", "--repo-dir", str(self.checkout),
+            "--ref", self.ref, "--base", b3, "--head", h3, "--implementer", "engine-a",
+            "--complexity", "hard", "--risk", "high", "--available", "pool-b:engine-b",
+            "--run-id", "sel-b-h3-once", rc=3,
+        )
+        self.assertIn("independent reviewer", sel_b)
+
+    def test_f4_c1_blocking_finding_under_once_blocks_all_three_bypasses(self):
+        b1, h1 = self.base, self.head
+        self._cap_land_once(expected_model="engine-b")
+        b2, h2 = self._clean_rebase(b1, h1, "up-b2-f4")
+        _, _, review, land_b2 = self._prepare_three_family("rev-b2-f4")
+        report = self.root / review[review.index("--from-report") + 1]
+        report.write_text("VERDICT: findings\nFINDINGS: security=1\n")
+        self.assertIn("--close-and-redesign", self.cli(*review, rc=1))
+        self.assertIn("--close-and-redesign", self.cli(*land_b2, rc=3))
+
+        behaviour.fixture_target(self.checkout, self.env, b1)
+        self.git("checkout", "--quiet", "--detach", h1)
+        self.range = ["--base", b1, "--head", h1]
+        self.assertIn("--close-and-redesign", self.land("--available", self.offers, rc=3))
+
+        b3, h3 = self._clean_rebase(b2, h2, "up-b3-f4")
+        self.assertIn("--close-and-redesign", self.land("--available", self.offers, rc=3))
+        out_b_sel = self.cli(
+            "select", "--final-review", "--role", "reviewer", "--repo-dir", str(self.checkout),
+            "--ref", self.ref, "--base", b3, "--head", h3, "--implementer", "engine-a",
+            "--complexity", "hard", "--risk", "high", "--available", self.offers,
+            "--run-id", "bypass-b-f4", rc=3,
+        )
+        self.assertNotIn("dispatch reviewer", out_b_sel)
+
+        behaviour.fixture_target(self.checkout, self.env, b2)
+        self.git("checkout", "--quiet", "--detach", h2)
+        self.git("commit", "--amend", "--no-edit", "--date", "2026-12-29T12:34:56Z")
+        h2_prime = self.git("rev-parse", "HEAD")
+        self.range = ["--base", b2, "--head", h2_prime]
+        self.assertIn("--close-and-redesign", self.land("--available", self.offers, rc=3))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ function boundUpdate(
     model,
     family,
     implementer,
+    author_family = "first",
     cap_decision,
     result = "clean",
     extra = {},
@@ -47,6 +48,7 @@ function boundUpdate(
     model: string;
     family: string;
     implementer: string;
+    author_family?: string;
     cap_decision: "land" | "close-and-redesign";
     result?: string;
     extra?: Row;
@@ -76,7 +78,7 @@ function boundUpdate(
       effort: "high",
       implementer,
       family,
-      author_family: "first",
+      author_family,
       relation: "cross-family",
       full_rebase: true,
       cap_decision,
@@ -213,6 +215,145 @@ for (const reviewer of ["beta", "gamma"] as const)
       [...baseRows, scopeB, ...midReview, scopeA, ...reviewH3],
       reviewer === "beta" ? 3 : 0,
       reviewer === "beta" ? "select --role reviewer" : "pass the receipt",
+      b3,
+    );
+  });
+
+for (const step of ["h2-lands", "h3-rejects-beta"] as const)
+  void test(`F1 parity (post_cap_fix_review=once): final reviewer beta later resolves H2 (${step})`, (t) => {
+    const fx = capFixture(t, {
+      max_rounds: 2,
+      cross_family_high_risk: true,
+      post_cap_fix_review: "once",
+    });
+    const catalog = fx.ledger + ".yaml";
+    writeFileSync(catalog, threeFamilyCatalog);
+    fx.args[fx.args.indexOf("--risk") + 1] = "high";
+    fx.args.push("--catalog", catalog, "--available", "local:alpha,local:beta,local:gamma");
+
+    const [b1, h1] = [fx.base, fx.head];
+    const finalSel = "sel-final-once";
+    const cycle = "cycle-f1-once";
+    const selCommon = {
+      repo: "demo",
+      ref,
+      base: b1,
+      head: h1,
+      cycle,
+      ts: "2026-12-25T11:00:00+00:00",
+      role: "reviewer",
+      complexity: "hard",
+      risk: "high",
+      service_tier: "default",
+      run_id: finalSel,
+      rung: "local:beta@high",
+    };
+    const baseRows: Row[] = [
+      ...fx.rounds(2, findings),
+      {
+        ...selCommon,
+        event: "select-receipt",
+        provisional: false,
+        rubric: null,
+        candidates: ["local:beta@high"],
+        score_breakdown: { "local:beta@high": { capability: 60 } },
+        review_families: ["first", "second", "third"],
+        usable_review_families: ["first", "second", "third"],
+      },
+      {
+        ...selCommon,
+        event: "select",
+        worker_run: "final-once",
+        requested: "local:beta@high",
+        model: "beta",
+        provider: "local",
+        effort: "high",
+        exact_run: true,
+      },
+      fx.cap({
+        cap_v1: 1,
+        cycle,
+        spend_run: "run2",
+        candidate: "ORIGINAL",
+        fix_origin: null,
+        selection: finalSel,
+        worker_run: "final-once",
+      }),
+      {
+        ...fx.first,
+        run_id: "final-once",
+        role: "reviewer",
+        implementer: "alpha",
+        model: "beta",
+        provider: "local",
+        effort: "high",
+        family: "second",
+        author_family: "first",
+        relation: "cross-family",
+        cap_decision: "land",
+        cap_cycle: cycle,
+        cap_selection: finalSel,
+      },
+    ];
+
+    const { base: b2, head: h2 } = rebaseHead(fx, b1, h1, "up-b2-f1");
+    const scopeB = {
+      event: "implementation",
+      repo: "demo",
+      ref,
+      base: b2,
+      head: h2,
+      role: "implementer",
+      model: "beta",
+      family: "second",
+      provider: "local",
+      effort: "high",
+      dirty: false,
+      ts: "2026-12-25T10:00:00Z",
+      run_id: "scope-b-f1",
+    };
+    const midReview = boundUpdate(fx, b2, h2, {
+      worker: "rev-h2-f1",
+      model: "gamma",
+      family: "third",
+      implementer: "beta",
+      author_family: "second",
+      cap_decision: "land",
+    });
+    if (step === "h2-lands") {
+      fx.git("checkout", "-q", "--detach", h2);
+      fx.parity([...baseRows, scopeB, ...midReview], 0, "pass the receipt", b2);
+      return;
+    }
+
+    const { base: b3, head: h3 } = rebaseHead(fx, b2, h2, "up-b3-f1");
+    const scopeA = {
+      event: "implementation",
+      repo: "demo",
+      ref,
+      base: b3,
+      head: h3,
+      role: "implementer",
+      model: "alpha",
+      family: "first",
+      provider: "local",
+      effort: "high",
+      dirty: false,
+      ts: "2026-12-25T10:00:00Z",
+      run_id: "scope-a-f1",
+    };
+    const betaAtH3 = boundUpdate(fx, b3, h3, {
+      worker: "rev-h3-f1-beta",
+      model: "beta",
+      family: "second",
+      implementer: "alpha",
+      cap_decision: "land",
+    });
+    fx.git("checkout", "-q", "--detach", h3);
+    fx.parity(
+      [...baseRows, scopeB, ...midReview, scopeA, ...betaAtH3],
+      3,
+      "select --role reviewer",
       b3,
     );
   });

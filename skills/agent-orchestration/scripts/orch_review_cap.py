@@ -245,7 +245,7 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
                 if hold := update.patch_hold(core, a, root, repo, ref, final, base, head):
                     return hold
                 try:
-                    authors, _ = update.authors(core, root, path, repo, ref, core._repo_aliases(assets), final, base, head, a=a)
+                    authors, _ = update.authors(core, root, path, repo, ref, core._repo_aliases(assets), final, base, head, a=a, include_rebases=True)
                 except ValueError as exc:
                     return str(exc)
                 if core._opt_str(a, "available"):
@@ -563,7 +563,7 @@ def selected_review(core, path, aliases, row, final, root, a, assets, options, *
             or not core._review_ranges._identified_review_run(core, row)):
         return False
     update = core._sibling_module("orch_cap_update")
-    authors, primary = update.authors(core, root, path, row["repo"], row["ref"], aliases, final, *_reviewed_range(row), a=a)
+    authors, primary = update.authors(core, root, path, row["repo"], row["ref"], aliases, final, *_reviewed_range(row), a=a, include_rebases=True)
     if core._runs.key(row["run_id"]) in core._review_author_runs(path, row["ref"], {row["repo"]}, aliases, strict=True,
                                                  key=lambda label: cap_ref_key(core, label),
                                                  roles=("implementer", "orchestrator")):

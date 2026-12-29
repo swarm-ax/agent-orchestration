@@ -73,7 +73,12 @@ function collectIntermediateRebases(
   }
 }
 
-export function authors(rc: RC, spend: Row, slot: Row): { names: Set<unknown>; primary: string } {
+export function authors(
+  rc: RC,
+  spend: Row,
+  slot: Row,
+  includeRebases = false,
+): { names: Set<unknown>; primary: string } {
   const original = commits(rc, spend);
   const current = commits(rc, slot);
   const allCommits = new Set<string>();
@@ -82,11 +87,13 @@ export function authors(rc: RC, spend: Row, slot: Row): { names: Set<unknown>; p
   const names = new Set([spend.implementer]);
   const { lp } = rc.pol;
   const refKey = rev.capRefKey(lp.ref);
-  const seenRanges = new Set<string>([
-    JSON.stringify([spend.base, spend.head]),
-    JSON.stringify([slot.base, slot.head]),
-  ]);
-  collectIntermediateRebases(rc, refKey, seenRanges, allCommits, names);
+  if (includeRebases) {
+    const seenRanges = new Set<string>([
+      JSON.stringify([spend.base, spend.head]),
+      JSON.stringify([slot.base, slot.head]),
+    ]);
+    collectIntermediateRebases(rc, refKey, seenRanges, allCommits, names);
+  }
   let primary: Row | undefined;
   for (const [, raw] of rc.entries ?? []) {
     const anchor = raw.get("head");
