@@ -24,7 +24,8 @@ function tip(dir: string, ref: string, depth = 0): string | undefined {
   return packed?.find((line) => line.endsWith(" " + ref))?.split(" ")[0];
 }
 
-/** `check_receipt_target` with file reads only, so that it can run under the writer locks. */
+/** Preserve the plan's existing veto on representation changes (including a new tag).
+ * A match here proves nothing about Git's resolution. */
 export function watchRef(git: Git, root: string, ref: string): () => boolean {
   const common = git(["rev-parse", "--git-common-dir"]);
   if (common.code !== 0) throw new Defer(INPUTS_CHANGED);

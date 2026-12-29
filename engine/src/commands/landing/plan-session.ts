@@ -13,7 +13,10 @@ import { publishReceipt, type ReceiptRequest } from "./receipt-publication.ts";
 import { HOLD, INPUTS_CHANGED } from "./stop.ts";
 
 type Projection = ReturnType<typeof projectPlan>;
-type Ports = Pick<ReceiptRequest, "locks" | "realpath" | "current" | "inputs"> & {
+type Ports = Pick<
+  ReceiptRequest,
+  "locks" | "realpath" | "current" | "inputs" | "finalInputs" | "checkDeadline"
+> & {
   readonly stage: NonNullable<ReceiptRequest["output"]>["stage"];
   readonly deadline: () => number | undefined;
 };
@@ -26,6 +29,7 @@ type Settle = Readonly<{
 export type PlanSession = Readonly<{
   /** The live range of the decision; `prepareTarget` reads it again before the receipt. */
   watch: (ledger: string, prepareTarget: ReceiptRequest["prepareTarget"]) => void;
+  pin: (probe: () => void) => void;
   bind: (project: (entries: readonly Entry[]) => Projection) => void;
   /** The first decision also needs the exact admission; every decision reads the projection. */
   started: () => boolean;
@@ -70,12 +74,16 @@ function settled(s: Settle, error: unknown, reloads: number): number {
 export function planSession(a: LandArgs, ports: Ports): PlanSession | undefined {
   if (!named(a, "plan_ref") || !named(a, "write_receipt")) return undefined;
   let [started, invalidated, reloads, ledger] = [false, false, 0, ""];
+  let probe: (() => void) | undefined;
   let prepareTarget: ReceiptRequest["prepareTarget"] | undefined;
   let project: ((entries: readonly Entry[]) => Projection) | undefined;
   let found: Projection | undefined;
   return {
     watch(real, prepare) {
       [ledger, prepareTarget] = [real, prepare];
+    },
+    pin(check) {
+      probe ??= check;
     },
     bind(next) {
       project = next;
@@ -101,11 +109,18 @@ export function planSession(a: LandArgs, ports: Ports): PlanSession | undefined 
     authors: () => (found?.kind === "inputs" ? found.authors : undefined),
     invalidated: () => invalidated,
     publish(target, bytes, validateEffect) {
-      if (prepareTarget === undefined) throw new Defer(INPUTS_CHANGED);
+      if (prepareTarget === undefined || probe === undefined) throw new Defer(INPUTS_CHANGED);
       if (found === undefined || !approves(found)) throw new Defer("plan projection");
       const { stage, deadline, ...checks } = ports;
       const output = { target, bytes, stage };
-      const request = { ...checks, deadline: deadline(), ledger, prepareTarget, validateEffect };
+      const request = {
+        ...checks,
+        deadline: deadline(),
+        ledger,
+        prepareTarget,
+        probe,
+        validateEffect,
+      };
       if (publishReceipt({ ...request, output }) === "published") return;
       invalidated = true;
       throw new PlanChanged("review ledger changed");

@@ -6,7 +6,7 @@ import type { YamlMap } from "../../core/yaml.ts";
 import { truthy } from "../review/projection.ts";
 import { isCommitSha, reviewCommit } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
-import { optStr, type LandArgs } from "./command.ts";
+import { given as suppliedOption, optStr, type LandArgs } from "./command.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import type { Target } from "./ports.ts";
 import {
@@ -89,6 +89,13 @@ function resolveTarget(input: GatherInput): Target {
     decision = projectRemote(remotes);
   }
   const observed = decision.remote === null ? undefined : facts.get(decision.remote);
+  if (
+    observed &&
+    observed.tip !== null &&
+    observed.localReadFailed !== true &&
+    suppliedOption(a, "write_receipt")
+  )
+    decision = Object.assign({}, decision, { receiptLocalTip: observed.local });
   if (decision.kind === "head" && observed !== undefined && observed.error === "")
     decision = Object.assign({}, decision, { capPolicy: observed.policy });
   // An explicit --base that Git cannot relate to --head is not an omitted one.

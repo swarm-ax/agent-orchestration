@@ -269,10 +269,7 @@ function same([path]: Slot, x: Choice, y: Choice): boolean {
   return JSON.stringify(norm(x)) === JSON.stringify(norm(y));
 }
 
-const numeric = (choice: Choice): boolean =>
-  typeof choice === "number" || (choice instanceof Raw && !choice.python.startsWith("str"));
-
-void test("3,000 seeded assets pairs: the guard holds every policy_revision change (B7)", (t) => {
+void test("3,000 seeded assets pairs: the guard holds exactly the policy_revision changes (B7)", (t) => {
   const gen = generator(617_8);
   const rows = Array.from({ length: 3000 }, () => {
     const decided = SLOTS.map(([, pool]) => gen.pick(pool));
@@ -282,22 +279,17 @@ void test("3,000 seeded assets pairs: the guard holds every policy_revision chan
     const changed = SLOTS.filter(
       (slot, index) => !same(slot, decided[index] as Choice, current[index] as Choice),
     );
-    const numbers = SLOTS.some(
-      ([path], index) =>
-        !UNHASHED.has(path[0] as string) &&
-        (numeric(decided[index] as Choice) || numeric(current[index] as Choice)),
-    );
     // One key order for both, so the text changes only where a value does; unit rows reorder it.
     const seed = Math.floor(gen.next() * 2 ** 31);
     const pair = [document(decided, generator(seed)), document(current, generator(seed))] as const;
-    return { pair, changed, numbers };
+    return { pair, changed };
   });
   const held = python(
     rows.map((row) => row.pair),
     POLICY,
   );
   const seen = new Map<string, number>();
-  rows.forEach(({ pair: [decided, current], changed, numbers }, index) => {
+  rows.forEach(({ pair: [decided, current], changed }, index) => {
     const hashed = changed.some(([path]) => !UNHASHED.has(path[0] as string));
     let ours = false;
     try {
@@ -307,23 +299,14 @@ void test("3,000 seeded assets pairs: the guard holds every policy_revision chan
       ours = true;
     }
     const label = JSON.stringify([decided, current]);
-    // Python holds every hashed change. The guard holds every policy change, and holds where
-    // Python admits only when the text changed and the policy contains a number: the engine reads `2` and
-    // `2.0` alike, Python's loader an int and a float.
     assert.equal(held[index], hashed, label);
-    if (hashed) assert.ok(ours, label);
-    else if (ours) assert.ok(numbers && decided !== current, label);
-    const key = ours
-      ? held[index] === true
-        ? "both hold"
-        : "the guard holds a number"
-      : "both admit";
+    assert.equal(ours, hashed, label);
+    const key = ours ? "both hold" : "both admit";
     seen.set(key, (seen.get(key) ?? 0) + 1);
   });
   for (const [key, least] of [
     ["both hold", 300],
     ["both admit", 300],
-    ["the guard holds a number", 30],
   ] as const)
     assert.ok((seen.get(key) ?? 0) > least, JSON.stringify([...seen]));
   t.diagnostic(`compared ${rows.length}, deferred 0; ${JSON.stringify([...seen])}`);

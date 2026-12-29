@@ -10,14 +10,15 @@ export type ReceiptRequest = {
   ledger: string;
   realpath: () => string;
   current: () => boolean;
-  /** Reads the target outside the locks; the answer only compares local files, under both locks. */
+  /** Prepare the live range outside the locks and return its existing plan veto. */
   prepareTarget: () => () => boolean;
   /** Policy, assets, checkout, saved receipt and forge-state watches; file reads only. */
   inputs: () => void;
   validateEffect: () => void;
+  probe: () => void;
+  finalInputs: () => void;
+  checkDeadline: () => void;
   output?: Output;
-  /** An append already prepared for the held ledger lock, never a locking writer. */
-  consumeLocked?: () => void;
   retried?: boolean;
 };
 export type ReceiptResult = "published" | "checked" | "changed" | "held";
@@ -57,9 +58,11 @@ export function publishReceipt(request: ReceiptRequest): ReceiptResult {
       () => {
         request.inputs();
         request.validateEffect();
-        // The target goes last: a fetch takes neither lock, so it can move the ref until here.
         if (request.realpath() !== ledger || !unchanged() || !target()) return false;
-        request.consumeLocked?.();
+        request.probe();
+        request.finalInputs();
+        if (request.realpath() !== ledger || !unchanged()) return false;
+        request.checkDeadline();
         replace?.();
         return true;
       },

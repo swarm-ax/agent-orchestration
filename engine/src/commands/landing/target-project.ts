@@ -21,6 +21,7 @@ export type TargetFacts = {
   readonly policy: JsonObject;
   readonly error: string;
   readonly local: string | null;
+  readonly localReadFailed?: boolean;
   readonly authority: string | null;
   readonly compatibilityWarnings: readonly string[];
   readonly skillHold: string | null;

@@ -243,7 +243,7 @@ void test("B7: unhashed metadata, a reorder or an empty harnesses key reach the 
 // reads an int, a float and an int, and `policy_revision` hashes each as it reads it.
 const NUMBERED = DECIDED.replace("    signal: label", "    signal: label\n    max_rounds: 2");
 
-void test("B7: a changed file whose landing values hold a number holds, as the engine cannot tell an int from a float", () => {
+void test("B7: a changed file with numbers holds only when Python hashes the number apart", () => {
   const rows: [string, string, string, boolean][] = [
     ["the same text", NUMBERED, NUMBERED, false],
     [
@@ -264,12 +264,12 @@ void test("B7: a changed file whose landing values hold a number holds, as the e
       edited(null, '  land_hold_hours: "\u0664"'),
       true,
     ],
-    // Stricter than Python, which hashes neither key: the engine cannot show the number is the same.
+    // `policy_revision` leaves `updated` out, whatever numbers the policy has.
     [
       "only updated",
       NUMBERED,
       NUMBERED.replace("updated: 2026-12-23", "updated: 2026-12-24"),
-      true,
+      false,
     ],
     [
       "only updated, no number",

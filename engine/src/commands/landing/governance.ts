@@ -277,26 +277,44 @@ export function watchInputs(
   inputs: string[],
   env: Env,
   forgeTarget = false,
-  sameAssets?: () => boolean,
-): () => void {
-  const journal = guard.createReadJournal();
-  if (sameAssets !== undefined) journal.addCheck(sameAssets);
+  sameAssets?: (final?: boolean) => boolean,
+): (final?: boolean) => void {
+  const policy = guard.createReadJournal();
+  const finalPolicy = guard.createReadJournal();
+  if (sameAssets !== undefined) {
+    policy.addCheck(sameAssets);
+    finalPolicy.addCheck(() => sameAssets(true));
+  }
   for (const path of [
     ...inputs,
     f.pyJoin(root, "AGENTS.md"),
     f.pyJoin(root, ".agents/orchestration.md"),
-  ])
-    wrapDefer(() => journal.readFile(path));
+  ]) {
+    const before = wrapDefer(() => policy.readFile(path));
+    // After Git only the content counts: a touch or an identical rewrite changes no decision.
+    finalPolicy.addCheck(() => {
+      const now = guard.probeFile(path);
+      if (before.kind === "file") return now.kind === "file" && now.hash === before.hash;
+      if (before.kind === "dangling") return now.kind === "dangling" && now.link === before.link;
+      return now.kind === "absent";
+    });
+  }
+  const checkout = guard.createReadJournal();
   try {
     // Local landings resolve mutable branch and remote refs during preflight.
     const semantic = { semanticConfig: true };
-    if (forgeTarget) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
-    else guard.watchPlainGit(journal, root, env, semantic);
+    if (forgeTarget) guard.watchPlainGit(checkout, root, env, { ...semantic, mode: "identity" });
+    else guard.watchPlainGit(checkout, root, env, semantic);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");
   }
-  return () => {
-    if (!journal.verify()) defer(INPUTS_CHANGED);
+  // The checkout veto belongs before effect validation. Recheck policy, assets and
+  // forge-state after Git without vetoing a concurrent same-tip backend migration.
+  return (final = false) => {
+    if (final ? finalPolicy.verify() : policy.verify() && checkout.verify()) return;
+    if (final)
+      throw new f.PyValueError("landing inputs changed before writing the landing receipt");
+    defer(INPUTS_CHANGED);
   };
 }

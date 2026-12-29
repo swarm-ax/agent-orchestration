@@ -116,6 +116,7 @@ export interface PolicyFacts {
 
 /** `orch_gate_target.Target` (X2): what Git says about the target branch; `policy` is `json.loads(effective)`. */
 export type Target = {
+  readonly receiptLocalTip?: string | null;
   readonly remote: string | null;
   readonly head: string | null;
   readonly base: string | null;

@@ -15,6 +15,7 @@ import {
   declaredMinimum,
   policyDiagnostics,
 } from "../review/policy-diagnostics.ts";
+import { isCommitSha } from "../review/refs.ts";
 import * as rev from "../review/round-adapters.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
@@ -53,10 +54,10 @@ export const nodeReadJson =
     }
   };
 
-export function nodeCheckoutGit(o: Env, cwd: string): rev.Git {
+export function nodeCheckoutGit(o: Env, cwd: string, limit?: number): rev.Git {
   const [env, exec] = [{ ...o.env, ...GE, GIT_OPTIONAL_LOCKS: "0" }, o.exec ?? spawnUtf8Exec];
   return (args, input) => {
-    const dl = o.gitDeadline?.() ?? null;
+    const dl = limit ?? o.gitDeadline?.() ?? null;
     const ms =
       dl === null ? Infinity : Math.max(0, (dl - p9a.nodeClock({ ...o }).monotonic()) * 1000);
     const go = { cwd, env, keepEnv: Object.keys(env), timeoutMs: ms, ...(input ? { input } : {}) };
@@ -110,4 +111,43 @@ export function nodeTargetReader(o: Env, root: string, as: YamlMap, emit: Emit):
   const { lsRemote, forgeRemotes } = rem;
   const ports = { lsRemote, tipPolicy, readState: nodeReadJson(o.env, o.cwd), forgeRemotes };
   return ld.targetReader({ git, root, assets: as, emit, ports });
+}
+
+const receiptTime = (o: Env) => o.clock?.monotonic() ?? p9a.nodeClock().monotonic();
+
+export function checkReceiptDeadline(o: Env): void {
+  const deadline = o.gitDeadline?.() ?? null;
+  if (deadline !== null && receiptTime(o) >= deadline)
+    throw new f.LandingRetry("wait-checks budget expired before writing the landing receipt");
+}
+
+/** One budget for all attempts to publish this decision. A missing observation
+ * cannot be recovered by reading a newer tip during preparation. */
+export function receiptProbe(o: Env, root: string, target: ld.Target): () => void {
+  const { remote, branch, receiptLocalTip: expected } = target;
+  const ref = `refs/remotes/${remote}/${branch}`;
+  const args = ["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"];
+  let remaining = 0.5;
+  const changed = () => new f.PyValueError(`${ref} changed before writing the landing receipt`);
+  return () => {
+    if (
+      (remote ?? "") === "" ||
+      (branch ?? "") === "" ||
+      expected === undefined ||
+      !ref.isWellFormed()
+    )
+      throw changed();
+    if (expected !== null && !isCommitSha(expected)) throw changed();
+    const start = receiptTime(o);
+    const end = Math.min(start + remaining, o.gitDeadline?.() ?? Infinity);
+    if (end <= start) throw changed();
+    const git = nodeCheckoutGit(o, root, end);
+    const result = git(args);
+    const finish = receiptTime(o);
+    remaining -= finish - start;
+    if (finish >= end) throw changed();
+    if (expected === null) {
+      if (result.code !== 1 || result.stdout !== "") throw changed();
+    } else if (result.code !== 0 || result.stdout !== expected + "\n") throw changed();
+  };
 }

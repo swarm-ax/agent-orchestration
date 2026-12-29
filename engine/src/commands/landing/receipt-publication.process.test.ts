@@ -9,6 +9,7 @@ import fs, {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -63,6 +64,9 @@ function setup(t: TestContext, limitMs = 30_000) {
     current: () => true,
     inputs: watchInputs(repo, [], env),
     validateEffect: () => guard(null),
+    probe: () => undefined,
+    finalInputs: () => undefined,
+    checkDeadline: () => undefined,
     prepareTarget: () => {
       for (const suffix of LOCKS) assert.ok(free(suffix), suffix);
       const before = git(repo, ["rev-parse", REF]);
@@ -259,7 +263,22 @@ const REFUSALS: readonly (readonly [string, (fx: Setup) => Partial<ReceiptReques
   ["a failed input watch", () => ({ inputs: fail })],
   ["a failed effect check", () => ({ validateEffect: fail })],
   ["a failed target read", () => ({ prepareTarget: fail })],
-  ["a failed consumption", () => ({ consumeLocked: fail })],
+  ["an expired deadline after Git", () => ({ checkDeadline: fail })],
+  ["a failed probe", () => ({ probe: fail })],
+  ["a changed policy after Git", () => ({ finalInputs: fail })],
+  [
+    "an interrupted row during Git",
+    ({ ledger }) => ({ probe: () => fs.appendFileSync(ledger, "{") }),
+  ],
+  [
+    "a rotation during Git",
+    ({ ledger }) => ({
+      probe: () => {
+        renameSync(ledger, ledger + ".archive-0000000000000001");
+        writeFileSync(ledger, "");
+      },
+    }),
+  ],
   [
     "changed assets",
     ({ assets }) => ({
@@ -293,9 +312,9 @@ const REFUSALS: readonly (readonly [string, (fx: Setup) => Partial<ReceiptReques
 for (const [name, change] of REFUSALS)
   void test(`the previous receipt survives ${name}`, (t) => {
     const fx = setup(t);
-    let consumed = false;
-    const consumeLocked = () => void (consumed = true);
-    const request = { ...fx.request, consumeLocked, ...change(fx) };
+    let checked = false;
+    const checkDeadline = () => void (checked = true);
+    const request = { ...fx.request, checkDeadline, ...change(fx) };
     let result: string;
     try {
       result = publishReceipt(request);
@@ -303,7 +322,7 @@ for (const [name, change] of REFUSALS)
       result = "thrown";
     }
     assert.ok(result === "changed" || result === "thrown", result);
-    assert.ok(!consumed);
+    assert.ok(!checked);
     fx.survives();
   });
 
@@ -357,7 +376,7 @@ for (const suffix of LOCKS)
         point(fx.ledger);
         return wait(...args);
       });
-      let consumed = false;
+      let checked = false;
       const { output, ...check } = { ...fx.request, locks, realpath };
       const request = {
         ...check,
@@ -365,7 +384,7 @@ for (const suffix of LOCKS)
           point(other);
           return () => true;
         },
-        consumeLocked: () => void (consumed = true),
+        checkDeadline: () => void (checked = true),
       };
       try {
         assert.throws(
@@ -376,11 +395,11 @@ for (const suffix of LOCKS)
         held.release();
       }
       assert.equal(realpath(), fx.ledger);
-      assert.ok(!consumed);
+      assert.ok(!checked);
       fx.survives();
     });
 
-void test("a check writes nothing, a consumption goes first, and a retry holds", (t) => {
+void test("a check writes nothing, the deadline is checked before replacement, and a retry holds", (t) => {
   const fx = setup(t);
   const { output, ...check } = fx.request;
   assert.ok(output);
@@ -388,13 +407,35 @@ void test("a check writes nothing, a consumption goes first, and a retry holds",
   fx.survives();
   assert.equal(publishReceipt({ ...fx.request, current: () => false, retried: true }), "held");
   fx.survives();
-  const consumeLocked = () => {
+  let checked = false;
+  const checkDeadline = () => {
     assert.equal(fx.saved(), "old");
     for (const suffix of LOCKS) assert.ok(!fx.free(suffix), suffix);
-    writeFileSync(fx.ledger, "consumed\n", { flag: "a" });
+    checked = true;
   };
-  assert.equal(publishReceipt({ ...fx.request, consumeLocked }), "published");
-  assert.ok(readFileSync(fx.ledger, "utf8").endsWith("consumed\n"));
+  assert.equal(publishReceipt({ ...fx.request, checkDeadline }), "published");
+  assert.ok(checked);
   assert.equal(fx.saved(), "new");
   assert.deepEqual(readdirSync(fx.out), ["receipt"]);
 });
+
+const CHANGED = "landing inputs changed before writing the landing receipt";
+for (const file of ["AGENTS.md", ".agents/orchestration.md", "forge.json"])
+  void test(`final check compares ${file} by content`, (t) => {
+    const fx = makeRepoFixture("- Repo-name: demo\n");
+    t.after(() => {
+      rmSync(fx.dir, { recursive: true, force: true });
+    });
+    mkdirSync(join(fx.repo, ".agents"), { recursive: true });
+    const path = join(fx.repo, file);
+    const inputs = file === "forge.json" ? [path] : [];
+    writeFileSync(path, "original");
+    const verify = watchInputs(fx.repo, inputs, process.env, true);
+    verify();
+    utimesSync(path, 1, 1);
+    verify(true);
+    writeFileSync(path, "modified");
+    assert.throws(() => verify(true), { message: CHANGED });
+    rmSync(path);
+    assert.throws(() => verify(true), { message: CHANGED });
+  });

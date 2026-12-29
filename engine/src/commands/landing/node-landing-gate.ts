@@ -13,7 +13,11 @@ import type { GateLike } from "./node-review-context.ts";
 
 type Env = p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
-export type NodeGate = CompositorGate & GateLike & { setCheckoutRef: (ref: string) => string };
+export type NodeGate = CompositorGate &
+  GateLike & {
+    setCheckoutRef: (ref: string) => string;
+    pinPlanRepo: (repo: string | null) => void;
+  };
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = {
@@ -36,6 +40,10 @@ export function makeLandingGate(
   let checkoutRef: string | undefined;
   // A native review may receive a narrower gate. Update the state used by the recorder.
   const setCheckoutRef = (label: string) => (checkoutRef = label);
+  // scriptc may pass a copy of the gate to the policy step. The recorder must
+  // still use its approved repository when the checkout policy becomes unreadable.
+  let planRepo: string | null = null;
+  const pinPlanRepo = (repo: string | null) => void (planRepo = repo);
   const setInputs = (inputs: Ns | undefined) => {
     if (inputs === undefined) delete gate.inputs;
     else gate.inputs = inputs;
@@ -45,6 +53,7 @@ export function makeLandingGate(
     reportReason?.(gate.lastReason);
     if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
     const gateRepo = () => {
+      if (planRepo !== null) return planRepo;
       if (typeof gate.repo === "string") return gate.repo;
       const aliases = repoAliases(as.map);
       const cwd = root();
@@ -78,6 +87,14 @@ export function makeLandingGate(
   };
   const recordPassed = () => record(null);
   const deferReminder = () => undefined;
-  const gate: NodeGate = { ...G0, deferReminder, hold, recordPassed, setInputs, setCheckoutRef };
+  const gate: NodeGate = {
+    ...G0,
+    deferReminder,
+    hold,
+    recordPassed,
+    setInputs,
+    setCheckoutRef,
+    pinPlanRepo,
+  };
   return { gate, grants };
 }

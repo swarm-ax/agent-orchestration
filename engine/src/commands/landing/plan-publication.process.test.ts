@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs, { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { PROCESS_HANG_TIMEOUT_MS, spawnSync } from "../../../tooling/process-timeout.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
 import {
@@ -361,21 +361,26 @@ for (const external of [false, true])
   });
 
 for (const external of [false, true])
-  void test(`the receipt replaces the old one once, under both locks, with no command or wait between${external ? " for an external adapter" : ""}`, (t) => {
+  void test(`the receipt replaces the old one once, under both locks, with just the final Git probe${external ? " for an external adapter" : ""}`, (t) => {
     const fx = fixture(t, "plan-x", external);
     fx.reset([]);
     // Every git and forge command reports whether the ledger writer lock was free when it ran.
     const log = join(fx.work, "../commands");
-    const probe = `import sqlite3, sys
+    const probe = `import sqlite3, sys, json
 try:
     db = sqlite3.connect(sys.argv[1], timeout=0)
     db.execute("BEGIN EXCLUSIVE")
     db.rollback()
     print("free")
 except sqlite3.Error:
-    print("held")`;
+    try:
+        other = sqlite3.connect(sys.argv[2], timeout=0)
+        other.execute("BEGIN EXCLUSIVE")
+        print("writer-only")
+    except sqlite3.Error:
+        print(json.dumps(sys.argv[3:]))`;
     const write = fx.ledger + ".write.lock.sqlite";
-    const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' >> '${log}'`;
+    const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' '${fx.lock}' "$@" >> '${log}'`;
     writeFileSync(write, "", { mode: 0o600 });
     writeFileSync(join(fx.bin, "git"), `#!/bin/sh\n${check}\nPATH="\${PATH#*:}" exec git "$@"\n`, {
       mode: 0o755,
@@ -410,7 +415,10 @@ except sqlite3.Error:
     };
     const locks: boolean[][] = [];
     const renamed = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
-      if (args[1] === fx.receipt) locks.push([held(fx.lock), held(write)]);
+      if (args[1] === fx.receipt) {
+        locks.push([held(fx.lock), held(write)]);
+        fs.appendFileSync(log, "rename\n");
+      }
       rename(...args);
     });
     const wait = t.mock.method(Atomics, "wait", () => "timed-out");
@@ -432,5 +440,154 @@ except sqlite3.Error:
         "external adapter did not log a lock probe",
       );
     }
-    assert.ok(commands.every((state) => state === "free" || state === "adapter:free"));
+    const trace = commands.filter((state) => state !== "free" && state !== "adapter:free");
+    assert.equal(trace.length, 2);
+    assert.deepEqual(JSON.parse(trace[0] ?? ""), [
+      "--no-replace-objects",
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      "refs/remotes/origin/main^{commit}",
+    ]);
+    assert.deepEqual(commands.slice(-2), [trace[0], "rename"]);
+  });
+
+void test("a stalled last Git read is killed and both locks are released", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  const writer = fx.ledger + ".write.lock.sqlite";
+  writeFileSync(
+    join(fx.bin, "git"),
+    `#!/bin/sh
+case "$*" in
+  *'refs/remotes/origin/main^{commit}')
+    if test -e '${writer}'; then
+      exec python3 -c 'import signal,sqlite3,os,sys
+try:
+    db=sqlite3.connect(sys.argv[1],timeout=0)
+    db.execute("BEGIN EXCLUSIVE")
+except sqlite3.Error:
+    open(sys.argv[2],"w").write(str(os.getpid()))
+    signal.pause()
+os.environ["PATH"]=os.environ["PATH"].split(":",1)[1]
+os.execvp("git",["git"]+sys.argv[3:])' '${writer}' '${fx.done}' "$@"
+    fi;;
+esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+    { mode: 0o755 },
+  );
+  const result = fx.native();
+  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+  assert.match(result.stdout, pythonRegex("changed before writing.*retry with"));
+  assert.equal(fx.receiptText(), STALE);
+  const pid = Number(readFileSync(fx.done, "utf8"));
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  for (const path of [fx.lock, writer]) {
+    const lock = tryLockDb(path);
+    assert.ok(lock);
+    lock.release();
+  }
+});
+
+void test("a different tip before staging cannot become the approved local tip", (t) => {
+  const fx = fixture(t);
+  fx.reset([]);
+  const ref = "refs/remotes/origin/main";
+  const { head } = fx.rows.implementation as { head: string };
+  const { openSync } = fs;
+  let moved = false;
+  const staged = t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+    if (!moved && String(args[0]).startsWith(join(fx.work, ".orch-")) && args[1] === "wx") {
+      const update = spawnSync("git", ["update-ref", ref, head], { cwd: fx.repo, env: fx.env });
+      assert.equal(update.status, 0);
+      moved = true;
+    }
+    return openSync(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = fx.native();
+    assert.ok(moved);
+    assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    assert.equal(fx.receiptText(), STALE);
+  } finally {
+    staged.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+for (const external of [false, true])
+  void test(`a Python finding between staging and the publication lock withdraws the plan approval (external=${external})`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    fx.reset([]);
+    fx.onSecondRead(`touch '${fx.done}'`);
+    const { base, head } = fx.rows.implementation as Record<"base" | "head", string>;
+    const { openSync } = fs;
+    let strict = "";
+    const opened = t.mock.method(fs, "openSync", (...args: Parameters<typeof openSync>) => {
+      if (args[0] === fx.lock && strict === "" && existsSync(fx.done)) {
+        assert.ok(fs.readdirSync(fx.work).some((name) => name.startsWith(".orch-")));
+        assert.equal(fx.receiptText(), STALE);
+        const writer = spawnSync(
+          "python3",
+          [
+            join(SCRIPTS, "orch.py"),
+            "review-round",
+            "--ref",
+            "plan-x",
+            "--ledger",
+            fx.ledger,
+            "--assets",
+            fx.assets,
+            "--run-id",
+            "late-block",
+            "--result",
+            "findings",
+            "--finding-class",
+            "regression-vs-base",
+            "--evidence",
+            "late",
+            "--repo-name",
+            "demo",
+            "--repo-dir",
+            fx.repo,
+            "--base",
+            base,
+            "--head",
+            head,
+          ],
+          {
+            cwd: fx.repo,
+            env: { ...fx.env, AO_ENGINE: "python" },
+            encoding: "utf8",
+            timeout: PROCESS_HANG_TIMEOUT_MS,
+          },
+        );
+        assert.equal(writer.status, 0, writer.stdout + writer.stderr);
+        strict = readFileSync(fx.ledger, "utf8");
+      }
+      return openSync(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const result = fx.native();
+      assert.ok(strict.includes("late-block"));
+      assert.equal(fx.receiptText(), STALE);
+      assert.ok(!fs.readdirSync(fx.work).some((name) => name.startsWith(".orch-")));
+      assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+      assert.ok(result.stdout.includes("review findings: late-block"), result.stdout);
+      fx.reset([]);
+      writeFileSync(fx.ledger, strict);
+      assert.deepEqual(result, { status: "handled", ...fx.python() });
+      assert.equal(fx.receiptText(), STALE);
+    } finally {
+      opened.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
