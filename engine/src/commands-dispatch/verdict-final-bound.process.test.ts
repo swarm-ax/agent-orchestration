@@ -129,6 +129,8 @@ type Spec = Case &
   Expected & {
     /** Python learns that the receipt is bound inside the append, whose empty lock file it leaves. */
     oracleLock?: true;
+    /** The rows a pass appends; a replay adds only its check. */
+    adds?: number;
   };
 
 function check(spec: Spec): void {
@@ -169,7 +171,7 @@ function check(spec: Spec): void {
     if (spec.oracleLock === true) delete state["home/ledger.jsonl.write.lock.sqlite"];
     assert.deepEqual(engine.state(), state);
     const added = readFileSync(ledger(engine), "utf8").slice(seed.length);
-    if (passes) assert.equal(added.split("\n").length, 2, "a replay adds only its check");
+    if (passes) assert.equal(added.split("\n").length - 1, spec.adds ?? 1);
     else assert.equal(added, "", "a refusal writes no row");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -493,17 +495,21 @@ run("a correction cycle", [
     ...corrected(verdict()),
     args: final({ "--base": once.base, "--head": once.head, "--complexity": "hard" }),
   },
-  { name: "a claim without its verdict defers", defers: true, ...verified, ...corrected() },
   {
-    name: "a landed correction with findings defers",
-    defers: true,
+    name: "a claim without its verdict replays without a row",
+    ...verified,
+    ...corrected(),
+    oracleLock: true,
+    adds: 0,
+  },
+  {
+    name: "a landed correction with findings holds",
     rc: 3,
     says: "corrected review has findings",
     ...corrected(verdict({ result: "findings", finding_classes: { "false-pass": 1 } })),
   },
   {
-    name: "a verdict of another cycle defers",
-    defers: true,
+    name: "a verdict of another cycle holds",
     rc: 3,
     says: "restore the bound final verdict",
     ...corrected(verdict({ cap_cycle: "e".repeat(32) })),

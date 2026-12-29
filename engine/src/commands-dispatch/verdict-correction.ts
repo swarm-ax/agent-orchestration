@@ -51,7 +51,8 @@ export function targetCorrection(
 ): { tip: string | undefined; once?: ReturnType<typeof gatherTarget> } {
   // An explicit null is not "never": Python refuses it.
   const mode = preference(assets, "review.post_cap_fix_review");
-  if (mode !== undefined && mode !== "never") deferNow("the correction cycle needs Python");
+  if (mode !== undefined && mode !== "never" && mode !== "once")
+    deferNow("the correction cycle needs Python");
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const remotes = git(where, ["remote"]).stdout.split("\n").filter(Boolean);
   const unknown = (name: string): boolean => {
@@ -73,7 +74,7 @@ export function targetCorrection(
     throw new Defer("target needs Python");
   };
   const redirects: string[] = [];
-  const seen = { once: false };
+  const seen = { once: false, asked: false };
   const target = gatherTarget({
     root: env.repoRoot,
     git: readGit,
@@ -97,7 +98,10 @@ export function targetCorrection(
         // Keep every other error and any potentially active correction with Python.
         const raw = policy.fields.get("Review-options");
         const options = raw === undefined ? {} : reviewOptionsField(raw);
-        if (options?.post_cap_fix_review === "once") {
+        seen.asked = true;
+        // The preference applies when the target's policy does not say.
+        const cycle = options && (options.post_cap_fix_review ?? mode);
+        if (cycle === "once") {
           seen.once = true;
           const read = targetPolicy(env.repoRoot, tip, readGit);
           const parsed = prod === undefined ? read.parsed : { ...read.parsed, "Prod-remote": prod };
@@ -128,7 +132,9 @@ export function targetCorrection(
     },
   });
   if (redirects.length > 0 && target.tip === null) deferNow("the Prod-remote target is unknown");
-  if (seen.once) return { tip: target.tip ?? undefined, once: target };
+  // Without a target policy the preference alone turns the cycle on; the replay names what is missing.
+  if (seen.once || (mode === "once" && !seen.asked))
+    return { tip: target.tip ?? undefined, once: target };
   for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
     let text = "";
     try {

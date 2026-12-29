@@ -1,13 +1,13 @@
 // The dispatch of a final review whose range the `review-cap` decision pins, with
 // `post_cap_fix_review` off: `claim_final_range` and the row it binds beside the receipt, or its
-// replay. A range that moved is Python's, and so is a corrected-candidate cycle
-// (`post_cap_fix_review: once`) without its verdict.
+// replay. A range that moved is Python's. A corrected-candidate cycle (`post_cap_fix_review: once`)
+// is `verdict-final-cycle.ts`.
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { sameRun } from "../commands/review/resolutions.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { targetCorrection } from "./verdict-correction.ts";
 import { claimedSlot, requireExactTurns } from "./verdict-final-bound.ts";
-import { recordedCycle, type Source as Assets, type Target } from "./verdict-final-cycle.ts";
+import { CAP_FIELDS, correctedCycle, type Source as Assets } from "./verdict-final-cycle.ts";
 import { budgetHistory, type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { markShadow, type Plan } from "./verdict-rows.ts";
@@ -20,12 +20,7 @@ export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-ra
 export { finalCheckout, finalFlags, requireKeptBase } from "./verdict-range.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
-
-// The fields `ranking_rows` keeps of a `review-cap` row, in its order.
-const CAP_FIELDS = (
-  "event repo ref ref_identity ts exact_run " +
-  "decision base head worker_run selection cycle cap_v1 spend_run candidate fix_origin"
-).split(" ");
+type Target = NonNullable<ReturnType<typeof targetCorrection>["once"]>;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
@@ -37,7 +32,10 @@ export type FinalCall = {
   /** The target, when its policy turns the correction cycle on. */
   once?: Target;
 };
-export type FinalHistory = Pick<Plan, "claim" | "stop"> & { shadowed: boolean; rounds: PyObject[] };
+export type FinalHistory = Pick<Plan, "claim" | "stop" | "replayed"> & {
+  shadowed: boolean;
+  rounds: PyObject[];
+};
 
 function claimRow(
   last: PyObject,
@@ -82,9 +80,11 @@ function claimSlot(
   if (once !== undefined) {
     if (round || other || slot.run === "") deferNow("the correction cycle needs Python");
     requireExactTurns(rounds, slot.run);
-    const history = { caps, rounds, repo, ref };
-    const stop = recordedCycle(once, slot, history, call.accepted, call.env);
-    return { shadowed: false, rounds, stop };
+    const answer = correctedCycle(
+      { ...call, once, bound: prior !== undefined, now },
+      { caps, rounds, repo, ref },
+    );
+    return { shadowed: false, rounds, ...answer };
   }
   // Python validates the rounds whatever their count; the decision, not the count, admits.
   capped(rounds, { repo, ref }, budget);

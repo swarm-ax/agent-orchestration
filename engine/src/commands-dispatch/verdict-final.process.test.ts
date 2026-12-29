@@ -278,24 +278,24 @@ const cases: Case[] = [
   }),
   made({ name: "a never preference", files: { "assets.yaml": preferred("never") } }),
   held("an empty preference", { files: { "assets.yaml": preferred("null") } }),
-  held("the once preference", { files: { "assets.yaml": preferred("once") } }),
+  made({ name: "the once preference", files: { "assets.yaml": preferred("once") } }),
   held("a once policy not committed", {
     policy: 'Review-options: {"post_cap_fix_review": "once"}',
   }),
-  held("a once policy of the target", {
+  made({
+    name: "a once policy of the target",
     prepare: (repo) => void pull(repo, WITH_ONCE),
     ledger: ledger(cap(onced), onced),
     args: at(onced),
-    refused: true,
   }),
-  held("a once target with a clean checkout", {
+  made({
+    name: "a once target with a clean checkout",
     prepare(repo) {
       pull(repo, WITH_ONCE);
       writeFileSync(join(repo.work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: r\n");
     },
     ledger: ledger(cap(onced), onced),
     args: at(onced),
-    refused: true,
   }),
   held("an empty skill version of the target", {
     prepare: (repo) => void emptied(repo),

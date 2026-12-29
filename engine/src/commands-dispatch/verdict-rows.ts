@@ -25,6 +25,8 @@ export type Plan = {
   claim?: Row | undefined;
   /** Why the slot refuses this dispatch, answered under the reviews lock. */
   stop?: Stop | undefined;
+  /** The turn already holds its corrected-cycle reservation: Python records no check row. */
+  replayed?: boolean | undefined;
   /** The reader whose identity comparison produces an advisory and marks both rows. */
   shadow: "cap" | "dispatch" | undefined;
   /** Set when replaying a receipt already bound to this turn. */
