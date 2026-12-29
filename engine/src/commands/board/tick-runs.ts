@@ -90,7 +90,8 @@ function readFastRuns(
     };
     const firstWrite = (): boolean => retry && activeSeg === undefined && listed.length === 0;
     if (!current()) {
-      if (!firstWrite()) deferNow("ledger rotated while reading");
+      if (!firstWrite() || archivesOf(real, fail).length > 0)
+        deferNow("ledger rotated while reading");
       readFastRuns(view, catalog, ledger, active, options, false);
       return;
     }
@@ -103,7 +104,8 @@ function readFastRuns(
     const after = archivesOf(real, fail);
     if (!current() || after.join("\n") !== listed.join("\n")) {
       if (!firstWrite() || after.length > 0) deferNow("ledger rotated while reading");
-      readFastRuns(view, catalog, ledger, active, options, false);
+      const { afterRead: _afterRead, ...retryOptions } = options;
+      readFastRuns(view, catalog, ledger, active, retryOptions, false);
       return;
     }
   } finally {
