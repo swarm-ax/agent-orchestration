@@ -12,12 +12,20 @@ const DIR_PARTS = ["skills", "skills/agent-orchestration", MARKER_DIR] as const;
 const MARKER_NAME = /^[0-9a-f]{12,64}$/u;
 const ZERO_SHA = /^0+$/u;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+const NO_OBJECT = "0".repeat(40);
+// The only raw diff records a seal commit may have: an empty regular file added or removed.
+const SEAL_RECORDS = new Set([
+  `:000000 100644 ${NO_OBJECT} ${EMPTY_BLOB} A`,
+  `:100644 000000 ${EMPTY_BLOB} ${NO_OBJECT} D`,
+]);
 const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, R_OK } = fs.constants;
 const CREATE_FLAGS = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
 
 export type MarkerEvaluation = {
   status: "unchanged" | "ok" | "missing";
   headHash: string;
+  headFullHash: string;
   baseHash: string;
   markerPath: string;
   headInputs?: readonly string[];
@@ -98,18 +106,91 @@ function isLandingEvent(env: NodeJS.ProcessEnv): boolean {
   return event === "merge_group" || calledByLandQueue;
 }
 
-function batchMerges(root: string, options: MarkerOptions): MarkerRange[] {
+/**
+ * Whether `commit` is a land-queue seal: one parent, and a diff that only adds or removes empty
+ * regular marker files.
+ */
+export function isSealCommit(root: string, commit: string): boolean {
+  const parents = hashMod.runGit(root, ["show", "-s", "--format=%P", commit]).trim().split(" ");
+  if (parents.length !== 1) return false;
+  const diff = ["diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z"];
+  const fields = hashMod.runGit(root, [...diff, parents[0] ?? "", commit]).split("\0");
+  fields.pop();
+  return (
+    fields.length > 0 &&
+    fields.every((field, i) =>
+      i % 2 === 0
+        ? SEAL_RECORDS.has(field)
+        : field.startsWith(`${MARKER_DIR}/`) &&
+          MARKER_NAME.test(field.slice(MARKER_DIR.length + 1)),
+    )
+  );
+}
+
+/** The leading merges of a batch, and the one-parent commits that follow the last of them. */
+function batchChain(root: string, options: MarkerOptions) {
   const headRef = options.headRef ?? "HEAD";
   let previous = findMergeBase(root, options.baseRef, headRef);
   const args = ["rev-list", "--first-parent", "--reverse", "--parents", `${previous}..${headRef}`];
+  const rows = hashMod.runGit(root, args).split("\n").filter(Boolean);
   const merges: MarkerRange[] = [];
-  for (const row of hashMod.runGit(root, args).split("\n").filter(Boolean)) {
-    const [merge = "", first, ...others] = row.split(" ");
-    if (first !== previous || others.length !== 1) return [];
-    merges.push({ baseRef: previous, headRef: merge });
-    previous = merge;
+  const tails: string[] = [];
+  for (const row of rows) {
+    const [commit = "", first, ...others] = row.split(" ");
+    if (first === previous && others.length === 1 && tails.length === 0)
+      merges.push({ baseRef: previous, headRef: commit });
+    else if (first === previous && others.length === 0 && merges.length > 0) tails.push(commit);
+    else return { merges: [], tails: [] };
+    previous = commit;
   }
-  return merges.length > 1 ? merges : [];
+  return { merges, tails };
+}
+
+/** A sealed batch holds exactly the marker of its own engine sources. */
+function checkSeal(root: string, options: MarkerOptions): MarkerRunResult {
+  const headRef = options.headRef ?? "HEAD";
+  const { headFullHash } = evaluateMarker(root, options);
+  const mergeBase = findMergeBase(root, options.baseRef, headRef);
+  const listed = hashMod.runGit(root, ["ls-tree", "-z", headRef, "--", `${MARKER_DIR}/`]);
+  const markers = [...readMarkers(root, headRef)];
+  const [name = ""] = markers;
+  // The queue hashes with main's rules and this check with the batch's own, so a batch that changes
+  // the rules may hold any new 64-hex name; the next batch is sealed by the new rules.
+  const rules = "engine/tooling/engine-source-hash.ts";
+  const newRules = () =>
+    hashMod.runGit(root, ["diff", "--name-only", mergeBase, headRef, "--", rules]) !== "" &&
+    name.length === 64 &&
+    !readMarkers(root, mergeBase).has(name);
+  const single = listed.split("\0").filter(Boolean).length === 1 && markers.length === 1;
+  if (single && (name === headFullHash || newRules())) return { exitCode: 0, output: "" };
+  return {
+    exitCode: 1,
+    output: `the sealed batch must hold only ${MARKER_DIR}/${headFullHash}, as an empty file: rebuild the batch`,
+  };
+}
+
+/** The verdict of a batch as a whole, or undefined when the single-range rule applies. */
+function checkBatch(root: string, options: MarkerOptions): MarkerRunResult | undefined {
+  const { merges, tails } = batchChain(root, options);
+  const [tail] = tails;
+  if (tail !== undefined) {
+    if (tails.length === 1 && isSealCommit(root, tail)) return checkSeal(root, options);
+    const touches = (commit: string) =>
+      hashMod.runGit(root, ["diff", "--name-only", `${commit}^`, commit, "--", MARKER_DIR]) !== "";
+    if (!tails.some(touches)) return undefined;
+    const output =
+      tails.length > 1
+        ? `malformed batch tail: ${tails.length} one-parent commits follow the merges and they change markers, where only one seal may: rebuild the batch`
+        : `commit ${tail.slice(0, 12)} is not a seal: it may only add or remove empty files in ${MARKER_DIR}/; rebuild the batch`;
+    return { exitCode: 1, output };
+  }
+  if (merges.length < 2) return undefined;
+  const missing = merges.filter((range) => evaluateMarker(root, range).status === "missing");
+  const lines = missing.map(
+    ({ headRef }) =>
+      `merge ${headRef.slice(0, 12)} changes the engine without its own marker: run pnpm -C engine engine:marker in that PR`,
+  );
+  return { exitCode: missing.length > 0 ? 1 : 0, output: lines.join("\n") };
 }
 
 export function evaluateMarker(root: string, options: MarkerOptions = {}): MarkerEvaluation {
@@ -125,7 +206,8 @@ export function evaluateMarker(root: string, options: MarkerOptions = {}): Marke
   const base = hashOf(mergeBase);
   const markerPath = `${MARKER_DIR}/${head.hash}`;
   const headInputs = [...new Set([...head.files, ...selected])];
-  const common = { headHash: head.hash, baseHash: base.hash, markerPath, headInputs };
+  const hashes = { headHash: head.hash, headFullHash: head.fullHash, baseHash: base.hash };
+  const common = { ...hashes, markerPath, headInputs };
   if (head.hash === base.hash) return { ...common, status: "unchanged" };
   const baseM = readMarkers(root, mergeBase);
   const headM = readMarkers(root, headRef === "HEAD" ? undefined : headRef);
@@ -140,16 +222,9 @@ export function evaluateMarker(root: string, options: MarkerOptions = {}): Marke
 }
 
 export function runEngineMarker(root: string, options: MarkerOptions = {}): MarkerRunResult {
-  const merges =
-    options.check === true && options.mergeGroup === true ? batchMerges(root, options) : [];
-  if (merges.length > 0) {
-    const missing = merges.filter((range) => evaluateMarker(root, range).status === "missing");
-    const lines = missing.map(
-      ({ headRef }) =>
-        `merge ${headRef.slice(0, 12)} changes the engine without its own marker: run pnpm -C engine engine:marker in that PR`,
-    );
-    return { exitCode: missing.length > 0 ? 1 : 0, output: lines.join("\n") };
-  }
+  const batch =
+    options.check === true && options.mergeGroup === true ? checkBatch(root, options) : undefined;
+  if (batch !== undefined) return batch;
   const res = evaluateMarker(root, options);
   if (res.status === "unchanged") {
     const inputs = res.headInputs ?? [];

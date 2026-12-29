@@ -35,10 +35,10 @@ export function independentSuffix(
 ): string | undefined {
   if (!canBisectInParallel(prefix, suffix, pulls)) return undefined;
   const numbers = suffix.map(({ number }) => number);
-  const { entries, tipSha } = planBatch({ repo, baseSha, pulls: labelOnly(pulls, numbers) });
+  const { entries, mergeTipSha } = planBatch({ repo, baseSha, pulls: labelOnly(pulls, numbers) });
   const names = (items: readonly BatchEntry[]) =>
     items.map(({ number, headSha }) => `${number}:${headSha}`).join();
-  return names(entries) === names(suffix) ? tipSha : undefined;
+  return names(entries) === names(suffix) ? mergeTipSha : undefined;
 }
 
 export const probeInputs = (

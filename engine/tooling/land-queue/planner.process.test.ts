@@ -82,6 +82,7 @@ void test("chains a burst and bisects on the prebuilt middle commit", (t) => {
   const pulls = [pull(1), pull(2), pull(3)];
   const { entries, tipSha } = plan(pulls);
   assert.equal(entries.length, 3);
+  assert.equal(plan(pulls).mergeTipSha, entries.at(-1)?.commitSha);
   for (const item of pulls) assert.ok(isAncestor(item.headSha, tipSha));
   assert.equal(git("rev-list", "--first-parent", "--count", `${root}..${tipSha}`), "3");
   const step = planBisect(entries, 0);

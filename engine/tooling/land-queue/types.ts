@@ -40,7 +40,7 @@ export type BatchEntry = { number: number; headSha: string; commitSha: string };
 export type ConflictAction = Verdict & { action: "eject" | "defer" | "carried"; files: string[] };
 
 export type PlannedBatch = Verdicts &
-  Record<"baseSha" | "tipSha", string> & {
+  Record<"baseSha" | "tipSha" | "mergeTipSha", string> & {
     entries: BatchEntry[];
     conflicts: ConflictAction[];
     overCap: number[];

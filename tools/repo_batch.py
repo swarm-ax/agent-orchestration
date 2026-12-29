@@ -3,7 +3,7 @@
 from functools import partial
 from pathlib import Path
 
-from .batch_merges import batch_merges, touches_engine
+from .batch_merges import MalformedTail, batch_merges, touches_engine
 from .repo_common import Report
 from .repo_versions import check_base, git_output
 
@@ -47,5 +47,7 @@ def check_candidate(root, report, base, run, *, merge_group=False):
                 rule, _, message = text.partition(": ")
                 report.lines.append((kind, f"{rule}: merge {merge[:12]}: {message}"))
         check_batch_markers(root, report, base, merges, run)
+    except MalformedTail as exc:
+        report.error("merge-group", str(exc))
     except ValueError as exc:
         report.error("version-git", str(exc))

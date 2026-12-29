@@ -16,6 +16,7 @@ from tools.repo_versions import release_plan
 setUpModule = isolate_module
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = "tools/batch_merges.py"
+MARKER_DIR = SKILL_PATH + "engine-changes"
 COUNT_ERROR = "guarded changes require exactly one new fragment (found %d)"
 
 
@@ -44,6 +45,14 @@ class Batch(unittest.TestCase):
         git(self.root, "checkout", "-q", "--detach", start or self.base)
         for name in names:
             git(self.root, "merge", "-q", "--no-ff", "--no-edit", name)
+
+    def seal(self, outside=None, *, digit="f"):
+        """Append the land queue's commit: the markers of the batch replaced by one empty file."""
+        shutil.rmtree(Path(self.root, MARKER_DIR), ignore_errors=True)
+        write(self.root, f"{MARKER_DIR}/{digit * 64}", "")
+        if outside:
+            write(self.root, outside, "x")
+        return self.commit("seal")
 
     def errors(self, base=None, *, merge_group=True):
         return repo.run_checks(self.root, base or self.base, merge_group=merge_group).errors
@@ -77,6 +86,45 @@ class Batch(unittest.TestCase):
             with self.subTest(first=name):
                 self.land(name, "one")
                 self.assert_refused(COUNT_ERROR % count, "HEAD^1")
+
+    def test_sealed_batch_is_audited_pr_by_pr(self):
+        write(self.root, f"{MARKER_DIR}/{'a' * 16}", "")
+        self.base = self.commit("legacy marker")
+        self.branch("one")
+        self.branch("two")
+        self.branch("bare", 0)
+        for names in (("one", "two"), ("one",)):
+            with self.subTest(names=names):
+                self.land(*names)
+                self.seal()
+                self.assertEqual(self.errors(), [])
+        for names in (("bare", "one"), ("bare",)):
+            with self.subTest(names=names):
+                self.land(*names)
+                merge = self.rev(f"HEAD~{len(names) - 1}")
+                self.seal()
+                self.assertEqual(self.errors(), [f"fragment: merge {merge[:12]}: {COUNT_ERROR % 0}"])
+        with self.subTest("one byte outside the markers: the whole range is checked"):
+            self.land("one", "two")
+            self.seal("docs/smuggled.md")
+            self.assertEqual(self.errors(), ["fragment: " + COUNT_ERROR % 2])
+
+    def test_two_trailing_seals_are_a_malformed_tail(self):
+        self.branch("one")
+        self.branch("bare", 0)
+        for names in (("bare", "one"), ("bare",)):
+            for case, second in (("two seals", {"digit": "e"}), ("seal then commit", {"outside": "docs/late.md"})):
+                with self.subTest(names=names, case=case):
+                    self.land(*names)
+                    self.seal()
+                    self.seal(**second)
+                    self.assertEqual(self.errors(), [
+                        "merge-group: malformed batch tail: 2 one-parent commits follow the merges and they change "
+                        "markers, where only one seal may: rebuild the batch"])
+                    result = subprocess.run(["python3", "-I", str(ROOT / HELPER), self.base], cwd=self.root,
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("cannot inspect the batch", result.stderr)
 
     def test_stacked_prs_are_checked_separately(self):
         self.branch("lower")
@@ -244,6 +292,14 @@ class Batch(unittest.TestCase):
                     self.assertEqual(self.select_suite(event), full)
             with self.subTest(undone=path, event="pull_request"):
                 self.assertEqual(self.select_suite("pull_request"), skipped)
+            self.land(name, f"{name}-undo")
+            self.seal()
+            with self.subTest(undone=path, shape="sealed"):
+                self.assertEqual(self.select_suite("workflow_dispatch"), full)
+            self.land(name, f"{name}-undo")
+            self.seal("docs/smuggled.md")
+            with self.subTest(undone=path, shape="not a seal"):
+                self.assertEqual(self.select_suite("workflow_dispatch"), full)
             self.land(f"{name}-undo")
             with self.subTest(undone=path, shape="one merge"):
                 self.assertEqual(self.select_suite("merge_group"), skipped)
@@ -253,6 +309,13 @@ class Batch(unittest.TestCase):
         for event in (*landing, "pull_request"):
             with self.subTest(batch="docs", event=event):
                 self.assertEqual(self.select_suite(event), skipped)
+        self.land("docs", "more-docs")
+        self.seal()
+        with self.subTest(batch="docs", shape="sealed"):
+            self.assertEqual(self.select_suite("workflow_dispatch"), skipped)
+        self.seal(digit="e")
+        with self.subTest(batch="docs", shape="two seals"):
+            self.assertEqual(self.select_suite("workflow_dispatch"), full)
         with self.subTest("unknown base"):
             self.assertEqual(self.select_suite("merge_group", "f" * 40), full)
         for broken in ("import sys; sys.exit(2)\n", "raise RuntimeError\n"):

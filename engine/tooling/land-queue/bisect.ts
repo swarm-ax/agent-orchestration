@@ -1,3 +1,4 @@
+import { isSealCommit } from "../engine-marker.ts";
 import { cascadeDescendants } from "./admission.ts";
 import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type { BatchEntry, BisectOutcome, BisectStep, PullSnapshot } from "./types.ts";
@@ -21,6 +22,11 @@ export function planBisect(
     suffix: entries.slice(mid),
     nextDepth: depth + 1,
   };
+}
+
+export function withoutSeal(repo: string, commits: readonly string[], pulls: number): string[] {
+  const sealed = commits.length === pulls + 1 && isSealCommit(repo, commits.at(-1) ?? "");
+  return sealed ? commits.slice(0, -1) : [...commits];
 }
 
 export function canBisectInParallel(
