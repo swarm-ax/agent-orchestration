@@ -32,7 +32,8 @@ export type DispatchResult =
 
 class Deferral extends CommandDeferral {}
 
-const isDeferral = (error: unknown): error is CommandDeferral => error instanceof CommandDeferral;
+export const isDeferral = (error: unknown): error is CommandDeferral =>
+  error instanceof CommandDeferral;
 
 export function deferNow(reason: string): never {
   throw new Deferral(reason);

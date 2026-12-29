@@ -102,7 +102,7 @@ function runSpecLaunch(
   printing: boolean,
   env: DispatchEnv,
 ): DispatchResult {
-  const { flags, paths, clock } = args;
+  const { flags, paths, clock, ledger } = args;
   const emit = (lines: string[]): DispatchResult =>
     printing ? handled(1, [], lines) : handled(1, lines);
   if (printing && used.length > 0) {
@@ -138,6 +138,7 @@ function runSpecLaunch(
       phase: flagOf(flags, "--phase"),
       ref: flagOf(flags, "--ref"),
       clock,
+      ledger,
     },
   );
 }
