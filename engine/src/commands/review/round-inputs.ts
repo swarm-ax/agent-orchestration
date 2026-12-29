@@ -26,6 +26,8 @@ export interface RoundAssets {
   readonly text: string;
   /** The view's `harness`, the one `detect_harness` found; absent or null without one. */
   readonly harness?: string | null;
+  /** `scoped_review_requirement`: the cross-family requirement the harness overlay itself sets. */
+  readonly reviewRequirement?: boolean | "strict" | undefined;
 }
 
 /** `orch_gate_target.review(...)`: the target tip's facts the round reads. */

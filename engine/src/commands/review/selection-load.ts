@@ -30,7 +30,7 @@ export interface SelectionPorts {
   readonly ap: string;
   /** `_opt_str(a, "ledger") or def_ledger(ap)`. */
   readonly ledger: string;
-  /** `core._assets_at(ap)`: the assets mapping. */
+  /** `core._assets_at(ap)`: the assets as the caller's harness sees them (`harnessView`). */
   readonly assets: () => YamlMap;
   /** `get_now(a.now)` in epoch microseconds. */
   readonly now: () => number;
@@ -67,7 +67,6 @@ function assetsAt(ports: SelectionPorts): View {
     if (error instanceof Defer) throw error;
     throw new Defer("Python prints the assets error");
   }
-  if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
   return checkedView(assets);
 }
 

@@ -12,6 +12,37 @@ import {
   runPy,
 } from "./node-compositor-fixture.test.ts";
 
+/** A confirmed merge's worktree advice under a harness overlay, as each caller sees it. */
+function overlaidStatus(
+  fx: ReturnType<typeof makeRepoFixture>,
+  mergedArgs: readonly string[],
+  env: Readonly<Record<string, string>>,
+): void {
+  const retire = "{preferences: {worktrees: {retire: off}}}";
+  for (const settings of [
+    "harnesses: {codex: {}}",
+    `harnesses: {codex: ${retire}}`,
+    `harnesses: {t3: ${retire}}`,
+    `providers: [{id: pool, aliases: {codex: [p]}}]\nharnesses: {codex: ${retire}}`,
+  ]) {
+    writeFileSync(fx.assets, settings);
+    for (const harness of ["", "codex"]) {
+      const vars = { ...env, AGENT_ORCHESTRATION_HARNESS: harness };
+      const python = runPy(mergedArgs, fx.repo, vars);
+      assert.equal(python.exitCode, 0, python.stderr);
+      assert.deepEqual(
+        landCheckCmd(mergedArgs, { cwd: fx.repo, env: vars }),
+        {
+          status: "handled",
+          ...python,
+          stdout: python.stdout.replace("orch.py worktrees", "orch worktrees"),
+        },
+        settings + harness,
+      );
+    }
+  }
+}
+
 void test("differential: --operation queue and --status with global provider aliases match Python", () => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Merge-queue: on\n");
   try {
@@ -101,7 +132,6 @@ void test("differential: --operation queue and --status with global provider ali
     });
     assert.equal(existsSync(pyL + ".lineage.db"), false);
     for (const [settings, reason] of [
-      ["harnesses: {codex: {}}", "harness overlays need Python"],
       ["providers: [{id: pool, aliases: [invalid alias]}]", "an invalid provider alias"],
     ] as const) {
       writeFileSync(fx.assets, settings);
@@ -110,6 +140,7 @@ void test("differential: --operation queue and --status with global provider ali
         reason,
       });
     }
+    overlaidStatus(fx, mergedArgs, env);
     writeFileSync(fx.assets, "providers: [{id: pool}, {id: POOL}]");
     const duplicate = runPy(mergedArgs, fx.repo, env);
     assert.equal(duplicate.exitCode, 0);

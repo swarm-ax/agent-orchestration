@@ -16,6 +16,7 @@ import {
   valueError,
 } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { parseAssets } from "../../core/assets.ts";
+import { harnessView } from "./caller-view.ts";
 import { compatibility, projectOptions, reviewOptions } from "./entry.ts";
 import { python } from "./turn-harness.process.test.ts";
 
@@ -89,10 +90,19 @@ const ASSETS = fc
     fc.oneof(
       { weight: 60, arbitrary: fc.constantFrom("", "providers:\n  - id: codex\n") },
       {
-        weight: 1,
+        weight: 20,
         arbitrary: fc.constantFrom(
+          "harnesses: 5\n",
           "harnesses:\n  t3: {}\n",
-          "harnesses:\n  t3:\n    preferences:\n      review:\n        max_rounds: 9\n",
+          ...[
+            "max_rounds: 9",
+            "max_rounds: 9.0",
+            "max_self_passes: 1.0",
+            "cross_family_high_risk: strict",
+            "cross_family_high_risk: true",
+            "cross_family_high_risk: false",
+            "on_cap: ask",
+          ].map((own) => `harnesses:\n  t3:\n    preferences: {review: {${own}}}\n`),
         ),
       },
     ),
@@ -166,7 +176,13 @@ void test("the review options match _review_options over the harness's assets vi
     for (const [index, { assets, harness, policy }] of cases.entries()) {
       const load = parseAssets(assets, paths[index] ?? "");
       assert.ok(load.ok);
-      const ours = answer(() => reviewOptions({ map: load.assets, text: assets, harness }, policy));
+      const raw = { map: load.assets, text: assets };
+      const env = harness === null ? {} : { AGENT_ORCHESTRATION_HARNESS: harness };
+      const ours = answer(() => reviewOptions(harnessView(raw, env, {}), policy));
+      // A reader that names its harness may pass the map as the file has it.
+      const unprojected = answer(() => reviewOptions({ ...raw, harness }, policy));
+      if (harness === null && load.assets.has("harnesses")) assert.equal(unprojected, "deferred");
+      else assert.deepEqual(unprojected, ours, assets);
       if (ours === "deferred") {
         deferred++;
         continue;
@@ -178,7 +194,7 @@ void test("the review options match _review_options over the harness's assets vi
       );
     }
     assert.ok(deferred < cases.length * 0.05, `deferred ${deferred}`);
-    assert.ok(deferred > 0, "a harness overlay or untyped policy defers");
+    assert.ok(deferred > 0, "an untyped policy defers");
   });
 });
 

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { readAssets } from "../selection/io.ts";
+import { harnessView } from "./caller-view.ts";
 import { loadSelection } from "./selection-load.ts";
 
 const temp = mkdtempSync(join(tmpdir(), "ao-selection-"));
@@ -71,6 +72,7 @@ def load(files, args):
                            observed=None, implementer=None, available=None)
     for key, value in args.items():
         setattr(a, key, os.path.join(d, value[1:]) if isinstance(value, str) and value.startswith("@") else value)
+    core._asset_view.__globals__["_CURRENT_HARNESS"] = args.get("current_harness")
     actions = []
     core._action = lambda text: actions.append(text)
     rc = rounds._load_selection(core, a)
@@ -98,7 +100,7 @@ export function port(files: Files, args: Args, identity = false): unknown[] {
   const ports = {
     ap,
     ledger: join(dir, "ledger.jsonl"),
-    assets: () => readAssets(ap),
+    assets: () => harnessView({ map: readAssets(ap), text: "" }, {}, a).map,
     now: () => now,
     identity: () => identity,
     matchesRepo: () => true,

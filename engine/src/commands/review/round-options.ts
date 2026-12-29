@@ -1,9 +1,10 @@
 // #617 P4a: the review options a round judges under, `_review_options` and `_text_only_paths`
 // (orch_review_policy), over the assets view and a policy, with the `Review-options` checks of
-// orch_policy_schema's `_PROCESS_MAPS`. A harness overlay (`harnesses`) defers, so the view's scoped
-// requirement is None; so does a continuation window the history reader could interpret differently.
+// orch_policy_schema's `_PROCESS_MAPS`. A map that still holds `harnesses` was not projected: a named
+// harness projects it here, else it defers. So does a continuation window the history reader could interpret differently.
 import { isWholeDecimal, parseAssets, preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
+import { effectiveAssets } from "../../host/harness-view.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { validHygienePaths } from "./hygiene-delta.ts";
 import type { ReviewOptions } from "./outcome.ts";
@@ -104,9 +105,12 @@ export function integerPreference(assets: RoundAssets, section: string, key: str
     return value === 0 ? 0 : value;
   const parsed = parseAssets(assets.text, "assets", undefined, true, true);
   if (!parsed.ok) return value;
-  const source = preference(parsed.assets, section);
+  const read = parsed.assets.has("harnesses")
+    ? effectiveAssets(parsed.assets, assets.harness ?? undefined).assets
+    : parsed.assets;
+  const source = preference(read, section);
   if (!(source instanceof Map)) return value;
-  const raw = preference(parsed.assets, path);
+  const raw = preference(read, path);
   if (raw !== value && typeof value !== "string") return value;
   return isWholeDecimal(source, key) ? undefined : raw;
 }
@@ -130,9 +134,25 @@ function textOnlyPaths(project: Row): readonly unknown[] {
   return paths;
 }
 
+/** `HarnessAssets` over a map whose reader did not project it. A null harness does not say that
+ * nothing was detected, as some readers never look, so the overlay still defers there. */
+function overlaid(assets: RoundAssets): RoundAssets {
+  const { map: raw, text, harness } = assets;
+  if (!raw.has("harnesses")) return assets;
+  if (typeof harness !== "string") throw new Defer("harness overlays");
+  const view = effectiveAssets(raw, harness);
+  return { map: view.assets, text, harness, reviewRequirement: view.reviewRequirement };
+}
+
+/** The overlay's own requirement, which a stricter project one replaces or raises. */
+function userRequirement(own: RoundAssets["reviewRequirement"], project: unknown): unknown {
+  if (own === false && (project === true || project === "strict")) return null;
+  return own === true && project === "strict" ? "strict" : (own ?? null);
+}
+
 /** `_review_options(assets, policy)`: `policy` holds plain values, `assets.harness` the view's harness. */
-export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions & Row {
-  if (assets.map.has("harnesses")) throw new Defer("harness overlays");
+export function reviewOptions(source: RoundAssets, policy: Row): ReviewOptions & Row {
+  const assets = overlaid(source);
   const pref = (key: string, fallback?: unknown): unknown => {
     const value =
       key === "max_self_passes" || key === "max_rounds"
@@ -158,7 +178,7 @@ export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions &
   const scoped = harness === null ? {} : map(map(project.by_harness)[harness]);
   const requirement = Object.hasOwn(scoped, "cross_family_high_risk")
     ? scoped.cross_family_high_risk
-    : null;
+    : userRequirement(assets.reviewRequirement, project.cross_family_high_risk);
   const post = own("post_cap_fix_review", pref("post_cap_fix_review", "never"));
   const paths = textOnlyPaths(project);
   return {

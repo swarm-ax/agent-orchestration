@@ -98,7 +98,6 @@ void test("temporary P4c and P5 barrels are folded into review/entry.ts and remo
     "nodeGatePorts",
     "nodeTarget",
     "nowIso",
-    "reportStorePossible",
     "nodeRoundCapPorts",
     "nodeCapDecideHooks",
     "nodeCapHistory",

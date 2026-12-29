@@ -19,6 +19,7 @@ export {
   type Cycle,
 } from "./cap-flow.ts";
 export { hasFullCoverage } from "./coverage.ts";
+export { evidenceStore } from "./evidence-store.ts";
 export { isHygieneDelta } from "./hygiene-delta.ts";
 export { entryRole, parsePme } from "./ledger-fields.ts";
 export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-read.ts";
