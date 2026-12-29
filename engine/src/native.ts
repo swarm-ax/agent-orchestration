@@ -7,10 +7,16 @@ import { main } from "./main.ts";
 import { runNativePorted } from "./slice-router/wire-native.ts";
 import { runReviewPackCli } from "./tools-cli-pack.ts";
 
+const command = process.argv[2] ?? "";
 const args = process.argv.slice(3);
-if (process.argv[2] === "discover") process.exitCode = runDiscoverCli(args);
-else if (process.argv[2] === "review-pack") process.exitCode = runReviewPackCli(args);
-else if (process.argv[2] === "worktrees" && args[0] === "ownership")
+if (command === "daemon" || command === "mcp" || command === "pipe" || command === "--rpc-worker") {
+  console.error(
+    `error: ${command} requires Node 26+ (not available in the native binary yet)\naction: run scripts/orch ${command} with Node 26+ on PATH or set AO_NODE=/path/to/node`,
+  );
+  process.exitCode = 1;
+} else if (process.argv[2] === "discover") process.exitCode = runDiscoverCli(args);
+else if (command === "review-pack") process.exitCode = runReviewPackCli(args);
+else if (command === "worktrees" && args[0] === "ownership")
   process.exitCode = runOwnership(args.slice(1));
-else if (process.argv[2] === "worktrees") process.exitCode = await runWorktrees(args);
+else if (command === "worktrees") process.exitCode = await runWorktrees(args);
 else process.exitCode = await main(runNativePorted, true);

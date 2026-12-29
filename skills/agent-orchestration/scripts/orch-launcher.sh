@@ -370,6 +370,11 @@ has_python() {
 
 python_cli() {
   unset _AO_RELEASED
+  # --rpc reaches the engine dispatch even without Python; its fallback must still honor the refusal.
+  if [ "${1:-}" = --rpc ] && { [ "${AO_ALLOW_PYTHON:-}" = 0 ] || ! has_python; }; then
+    printf 'error: --rpc requires Node 26+ or a native engine when Python is unavailable or AO_ALLOW_PYTHON=0\naction: install Node 26+ or set AO_NODE=/path/to/node, or set AO_BIN_PATH=/path/to/orch\n' >&2
+    exit 1
+  fi
   if has_python; then
     exec python3 "$scripts/orch.py" "$@"
   fi
@@ -983,6 +988,74 @@ signed_engine() {
 RELEASED='check item log snapshot select'
 # Commands only the engine has: never handed to Python.
 ENGINE_ONLY='discover review-pack worktrees'
+# Transports that require Node 26+ until native server support lands (NS-1..NS-3).
+# While orch.py exists and AO_ALLOW_PYTHON!=0, python rollback and no-Node-26 hosts keep using Python.
+NODE_ONLY='daemon mcp pipe --rpc --rpc-worker'
+
+node_only_checkout_cli() {
+  checkout_cli=
+  case $skill in
+    /*/*/*)
+      _repo=${skill%/*}
+      _repo=${_repo%/*}
+      [ -f "$_repo/engine/src/cli.ts" ] && checkout_cli=$_repo/engine/src/cli.ts ;;
+  esac
+}
+
+node_only_dispatch() {
+  _cmd=$1
+  case ${AO_ENGINE:-} in
+    ''|ts|hybrid) ;;
+    python)
+      if [ "${AO_ALLOW_PYTHON:-}" != 0 ] && has_python; then
+        python_cli "$@"
+      fi
+      if [ "${AO_ALLOW_PYTHON:-}" = 0 ]; then
+        printf 'error: %s cannot run on Python while AO_ALLOW_PYTHON=0\naction: unset AO_ALLOW_PYTHON for Python rollback, or unset AO_ENGINE (or set AO_ENGINE=ts or hybrid) with Node 26+\n' "$_cmd" >&2
+      else
+        printf 'error: %s is pinned to Python, but python3 or orch.py is unavailable\naction: install python3, or unset AO_ENGINE (or set AO_ENGINE=ts or hybrid) with Node 26+\n' "$_cmd" >&2
+      fi
+      exit 1 ;;
+    *)
+      printf 'error: unknown AO_ENGINE=%s\naction: set AO_ENGINE to ts, hybrid, or python, or unset it\n' "$AO_ENGINE" >&2
+      exit 1 ;;
+  esac
+  if [ -z "${AO_ENGINE:-}" ] && python_pinned; then
+    if [ "${AO_ALLOW_PYTHON:-}" != 0 ] && has_python; then
+      python_cli "$@"
+    fi
+    if [ "${AO_ALLOW_PYTHON:-}" = 0 ]; then
+      printf 'error: %s is pinned to Python in assets.yaml, but AO_ALLOW_PYTHON=0\naction: unset AO_ALLOW_PYTHON for Python rollback, or remove engine: python from assets.yaml with Node 26+\n' "$_cmd" >&2
+    else
+      printf 'error: %s is pinned to Python in assets.yaml, but python3 or orch.py is unavailable\naction: install python3, or remove engine: python from assets.yaml with Node 26+\n' "$_cmd" >&2
+    fi
+    exit 1
+  fi
+  node_only_checkout_cli
+  _has_entry=false
+  if has_bundle; then
+    _has_entry=true
+  elif [ -n "$checkout_cli" ]; then
+    bundle=$checkout_cli
+    _has_entry=true
+  fi
+  if "$_has_entry" && node_26; then
+    unset _AO_RELEASED
+    run_node_exec node_only "$@"
+  fi
+  # --rpc also has a native engine, and Python serves it from bridge.py, not orch.py: the usual
+  # dispatch reaches both, with or without Python.
+  if [ "$_cmd" = --rpc ]; then bundle=; return 0; fi
+  if [ "${AO_ALLOW_PYTHON:-}" != 0 ] && has_python; then
+    python_cli "$@"
+  fi
+  if ! "$_has_entry"; then
+    printf 'error: %s requires Node 26+ and the Node bundle (not found)\naction: install Node 26+ (or set AO_NODE=/path/to/node) and run sh "%s/orch" install; CLI commands run natively without Node\n' "$_cmd" "$scripts" >&2
+  else
+    printf 'error: %s requires Node 26+ (found: %s)\naction: install Node 26+ or set AO_NODE=/path/to/node; CLI commands run natively without Node\n' "$_cmd" "${node_ver:-none}" >&2
+  fi
+  exit 1
+}
 
 engine_only_fail() {
   if [ "$engine_command" = worktrees ]; then
@@ -1073,6 +1146,9 @@ skill_dispatch() {
   install=false
   bundle=
   id='' source_hash='' bytes='' pending='' entry='' native='' target=''
+  if [ -n "${1:-}" ] && [ -n "$NODE_ONLY" ]; then
+    case $1 in *' '*) ;; *) case " $NODE_ONLY " in *" $1 "*) node_only_dispatch "$@" ;; esac ;; esac
+  fi
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi

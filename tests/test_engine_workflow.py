@@ -196,6 +196,8 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_skill_launcher.py", "bridge.py"),
             ("tests/test_skill_launcher.py", "src"),
             ("tests/test_skill_launcher.py", "src/cli.ts"),
+            ("tests/test_skill_launcher_transports.py", "src"),
+            ("tests/test_skill_launcher_transports.py", "src/cli.ts"),
             ("tests/test_engine_pins_release.py", "a"),
             ("tests/test_npm_engine_assets.py", "a"),
             ("tests/test_replay_handbacks.py", "node_modules/.bin/node"),
