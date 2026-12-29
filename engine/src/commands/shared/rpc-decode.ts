@@ -1,7 +1,7 @@
+import { record } from "../../contracts.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 // Decodes a JSON-RPC request with Python's number limits.
-import { floatRepr } from "./commands/landing/forge/py-json.ts";
-import { record } from "./contracts.ts";
-import { pythonRegex } from "./parity/regex.ts";
+import { floatRepr } from "../landing/forge/py-json.ts";
 
 const floating = pythonRegex("[.eE]");
 const tokens = pythonRegex(

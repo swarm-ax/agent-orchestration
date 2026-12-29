@@ -2,8 +2,8 @@ import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
+import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
-import { decode } from "./rpc-decode.ts";
 import {
   directory,
   encode,
