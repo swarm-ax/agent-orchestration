@@ -508,6 +508,7 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
       Worktrees: { retire: "advise" },
       "Owner-language": "en",
       Ledger: { usage_enabled: true },
+      Surface: { delegate_high_risk: true, orchestrator_min_phases: 2 },
     };
     const body = Object.entries(fields)
       .map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
@@ -526,6 +527,7 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
       "Publish-mode: invalid",
       'Ledger: {"usage_enabled":"true"}',
       'Worktrees: {"retire":"invalid"}',
+      'Surface: {"orchestrator_min_phases":0}',
       "High risk: ../unsafe/**",
     ])
       assert.throws(() => read("- " + line), Defer);

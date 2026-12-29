@@ -18,6 +18,7 @@ import {
   modelsField,
   repoOf,
   retroField,
+  SURFACE,
   tipFamilies,
   type TipCatalog,
 } from "./tip-policy-fields.ts";
@@ -73,6 +74,7 @@ export function nodeCheckoutGit(o: Env, cwd: string): rev.Git {
 
 function validOption(key: string, name: string, v: f.PyJson): boolean {
   if (key === "Review-options") return rev.REVIEW_OPTION_CHECKS[name]?.(v) === true;
+  if (key === "Surface") return SURFACE[name]?.(v) === true;
   const integer = typeof v === "number" && Number.isInteger(v) && v <= 2 ** 31 - 1;
   if (key === "Worktrees") {
     if (name === "retire") return v === "advise" || v === "auto" || v === "off";
@@ -152,7 +154,7 @@ function extendedField(k: string, raw: string, hasLanes: boolean): ld.Json {
     )
       return value as string[];
   }
-  if (["Review-options", "Worktrees", "Ledger"].includes(k)) {
+  if (["Review-options", "Worktrees", "Ledger", "Surface"].includes(k)) {
     const pair = rev.typed(k, raw);
     if (!pair || pair[1]) return defer(k);
     if ([...pair[0]].some(([name, v]) => !validOption(k, name, v))) return defer(k);
