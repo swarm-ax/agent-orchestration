@@ -1,172 +1,172 @@
-import { blankPathOption } from "../commands/shared/blank-path.ts";
-import { helpText } from "../commands/shared/help.ts";
-import {
-  checkContextChoices,
-  contextFlags,
-  expectedRefusal,
-  pristine,
-} from "./expected-refusal.ts";
-import { exclusiveObservation, normalizeObserved } from "./observed.ts";
-import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import {
-  openDispatchJournal,
-  prepareReceiptInput,
-  readReceipt,
-  receiptAssets,
-} from "./receipt-lookup.ts";
-import {
-  action,
-  deferKeepingReason,
-  deferNow,
-  type DispatchEnv,
-  type DispatchHooks,
-  type DispatchResult,
-  flagValue,
-  guarded,
-  handled,
-  readArgs,
-} from "./result.ts";
-import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { finalCheckout, finalFlags } from "./verdict-range.ts";
-import { runVerdict, type LoadedAttempt } from "./verdict.ts";
-
-const observation = [
-  "--worker-run",
-  "--observed",
-  "--harness",
-  "--role",
-  "--provider",
-  "--model",
-  "--effort",
-  "--service-tier",
-  "--executed-model",
-];
-const roles = ["implementer", "reviewer", "orchestrator"];
-
-function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
-  const rawRepo = flagValue(args, "--repo-name");
-  if (rawRepo !== undefined && (!isAscii(rawRepo) || !isPrintable(rawRepo))) deferNow("repo name");
-  if (pyStrip(ref) === "" || !isPrintable(ref)) return;
-  for (const name of observation) {
-    const raw = flagValue(args, name);
-    if (raw !== undefined && (!isAscii(raw) || !isPrintable(raw))) deferNow("observed value");
-  }
-  const tier = flagValue(args, "--service-tier");
-  if (
-    tier !== undefined &&
-    !["", "default", "unknown", "unverified"].includes(pyStrip(tier).toLowerCase())
-  )
-    deferNow("a service tier other than default");
-}
-
-function selectionRefusal(
-  args: ReturnType<typeof readArgs>,
-  env: DispatchEnv,
-  hooks?: DispatchHooks,
-): DispatchResult {
-  const ref = flagValue(args, "--ref");
-  const selection = flagValue(args, "--selection");
-  if (args.positionals.length > 0 || ref === undefined || selection === undefined)
-    deferNow("argparse decides");
-  if (flagValue(args, "--expected") !== undefined) deferNow("exclusive flags");
-  if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
-  const role = flagValue(args, "--role");
-  if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
-  checkContextChoices(args);
-  earlyArgDefers(args, ref);
-  exclusiveObservation(args);
-  const input = {
-    ref,
-    selection,
-    ledger: flagValue(args, "--ledger"),
-    now: flagValue(args, "--now"),
-  };
-  const prepared = prepareReceiptInput(input, env);
-  const checkout = finalCheckout(args, env);
-  const rawObs = flagValue(args, "--observed");
-  const rawRepo = flagValue(args, "--repo-name");
-  const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
-  const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
-    const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
-    let found: ReturnType<typeof readReceipt>;
-    let file: ReturnType<typeof normalizeObserved>;
-    let assets: ReturnType<typeof receiptAssets>;
-    try {
-      const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
-      assets = receiptAssets(checkout, prepared.assetsPath);
-      file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
-      found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
-    } catch (error) {
-      return deferKeepingReason(error, "receipt state needs Python");
-    }
-    if (typeof found === "string")
-      return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
-    if (
-      found.row.role === "orchestrator" &&
-      (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
-    )
-      deferNow("orchestrator receipt");
-    if (repoName !== undefined) {
-      if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
-      if (!matchesRepoName(repoName, found.row.repo, assets))
-        deferNow("the receipt is for another repository");
-    }
-    if (!attemptArgs.flags.has("--final-review")) {
-      const scoped = shorthandScope(ref, found, checkout);
-      if (scoped.status === "defer") deferNow(scoped.reason);
-      if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
-    }
-    return { args: attemptArgs, accepted: found, file };
-  };
-  const first = loadAttempt(false);
-  if ("status" in first) return first;
-  return runVerdict(first, checkout, loadAttempt, hooks);
-}
-
-export function runDispatchCheck(
-  argv: readonly string[],
-  env: DispatchEnv,
-  hooks?: DispatchHooks,
-): DispatchResult {
-  if (blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"]))
-    return { status: "defer", reason: "blank path needs Python" };
-  const help = helpText("dispatch-check", argv);
-  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  return guarded(() => {
-    const valued = [
-      "--ref",
-      "--expected",
-      "--selection",
-      "--repo-name",
-      "--ledger",
-      "--now",
-      ...observation,
-      ...contextFlags,
-    ];
-    const args = readArgs(
-      argv,
-      [...valued, ...finalFlags],
-      ["--resumed", "--final-review", "--full"],
-    );
-    if (args.flags.has("--selection")) return selectionRefusal(args, env, hooks);
-    if (
-      [...args.flags.keys()].some(
-        (name) => name !== "--ref" && name !== "--expected" && name !== "--full",
-      )
-    )
-      deferNow("an observation records a gate");
-    const ref = flagValue(args, "--ref");
-    const expected = flagValue(args, "--expected");
-    if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
-      deferNow("argparse decides");
-    }
-    if (!pristine(env)) deferNow("state on disk");
-    if (!isAscii(ref)) deferNow("non-ASCII ref");
-    if (pyStrip(ref) === "" || !isPrintable(ref)) {
-      return handled(1, [action("pass a single-line item label with --ref")]);
-    }
-    const refusal = expectedRefusal(expected, env);
-    if (refusal === undefined) deferNow("well-formed expected records a gate");
-    return handled(1, [action(refusal)]);
-  });
-}
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
+SHADOW_MAIN_CONFLICT
