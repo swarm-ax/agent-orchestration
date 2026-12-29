@@ -378,6 +378,7 @@ jobs:
       diff_base: ${{ steps.diff-base.outputs.sha }}
       process_shards: ${{ steps.process-selection.outputs.shards }}
       process_full: ${{ steps.process-selection.outputs.full }}
+      queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -485,6 +486,9 @@ jobs:
         env:
           EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
           CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
+          # Queue runs size their shards from the shared runner pool; a failed read uses a static budget.
+          RUNNER_POOL_CONFIG: .github/runner-pool.json
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" --base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"
 
   ts-bridge:
@@ -572,17 +576,18 @@ jobs:
         uses: *upload-recovery
         with: *recovery-artifact
 
-  # Full 12-shard process tests for merge_group, push, and workflow_dispatch. They start only after
-  # unit/gates succeed, so a broken batch fails fast without spending twelve more runners.
+  # Full process tests in 2 to 12 shards for merge_group, push, and workflow_dispatch. They start only after
+  # unit/gates succeed, so a broken batch fails fast without spending more runners.
   ts-process-queue:
     needs: [ts-selection, ts-unit-and-gates]
     if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A saturated pool leaves only 2 to 4 shards under the 30-runner ceiling; two shards take about 29 minutes.
+    timeout-minutes: 35
     strategy:
       fail-fast: true
       matrix:
-        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
+        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.queue_shards || '["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]') }}
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
@@ -638,6 +643,7 @@ jobs:
           RUN_SUITE: ${{ needs.ts-selection.outputs.run_suite }}
           RUN_REFERENCES: ${{ needs.ts-selection.outputs.run_references }}
           PROCESS_SHARDS: ${{ needs.ts-unit-and-gates.outputs.process_shards }}
+          QUEUE_SHARDS: ${{ needs.ts-unit-and-gates.outputs.queue_shards }}
           PROCESS_FULL: ${{ needs.ts-unit-and-gates.outputs.process_full }}
           EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
         run: |
@@ -654,14 +660,23 @@ jobs:
                 echo "::error::Non-PR events must run the full process suite."
                 exit 1
               fi
-              if [ "$PROCESS_SHARDS" = '[]' ]; then
+              if [ "$EVENT_NAME" = pull_request ]; then
+                shards=$PROCESS_SHARDS min_shards=1 max_shards=8
+              else
+                shards=$QUEUE_SHARDS min_shards=2 max_shards=12
+                # The ts-process-queue matrix uses this same fallback for an empty output.
+                if [ -z "$shards" ]; then
+                  shards='["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]'
+                fi
+              fi
+              if [ "$shards" = '[]' ]; then
                 if [ "$PROCESS_FULL" != false ] || [ "$EVENT_NAME" != pull_request ]; then
                   echo "::error::Empty process shard selection is only valid for selective pull_request runs."
                   exit 1
                 fi
                 process=skipped
                 process_queue=skipped
-              elif max_shards=$([ "$EVENT_NAME" = pull_request ] && echo 8 || echo 12) && jq -se --argjson max "$max_shards" 'length == 1 and (.[0] | type == "array" and (length as $n | $n >= 1 and $n <= $max and . == [range(1; $n + 1) | "\(.)/\($n)"]))' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
+              elif jq -se --argjson min "$min_shards" --argjson max "$max_shards" 'length == 1 and (.[0] | type == "array" and (length as $n | $n >= $min and $n <= $max and . == [range(1; $n + 1) | "\(.)/\($n)"]))' <<< "$shards" >/dev/null 2>&1; then
                 if [ "$EVENT_NAME" = pull_request ]; then
                   process=success
                   process_queue=skipped
@@ -670,7 +685,7 @@ jobs:
                   process_queue=success
                 fi
               else
-                echo "::error::Missing or invalid process_shards output."
+                echo "::error::Missing or invalid process_shards or queue_shards output."
                 exit 1
               fi
               ;;
