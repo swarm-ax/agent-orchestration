@@ -50,6 +50,7 @@ export function typedPolicy(
     else field = parseField(key, value, dir, (name, map) => dropUnknown(name, map, unknown));
     fields.set(key, field);
     policy.errors.push(...field.errors);
+    if (field.invalidOption !== undefined) policy.invalidFields.add(field.invalidOption);
     if (field.errors.length > 0 && key !== "Models" && key !== "Known failures")
       policy.invalidFields.add(key);
   }

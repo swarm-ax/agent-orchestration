@@ -16,8 +16,8 @@ async function load(_command?: string): Promise<Dispatch> {
   const a = await import("./slice-a.ts");
   const b = await import("./slice-b-native.ts");
   const c = await import("./slice-c-native.ts");
-  return holdingIdentity((command, argv, ctx) => {
-    if (a.isSliceA(command)) return a.dispatchSliceA(command, argv, ctx);
+  return holdingIdentity((command, argv, ctx, policyHarness) => {
+    if (a.isSliceA(command)) return a.dispatchSliceA(command, argv, ctx, policyHarness);
     if (b.isSliceBNative(command, argv)) return b.dispatchSliceBNative(command, argv, ctx);
     return c.isSliceCNative(command)
       ? c.dispatchSliceCNative(command, argv, ctx)

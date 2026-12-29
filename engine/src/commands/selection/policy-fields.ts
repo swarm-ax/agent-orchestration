@@ -14,6 +14,7 @@ import { deferNow } from "./types.ts";
 
 export type Field = {
   errors: string[];
+  invalidOption?: string;
   /** `[compact items, --full lines]` for the fields Python renders as lists. */
   list?: [string[], string[]];
 };
@@ -159,6 +160,7 @@ const oneOf =
   (...choices: string[]): Check =>
   (value) =>
     typeof value === "string" && choices.includes(value);
+const CAP_EXEMPT = oneOf("off", "critical", "high");
 const ratio: Check = (value) => {
   const number = value instanceof Object && "\0float" in value ? value["\0float"] : value;
   return typeof number === "number" && number >= 0 && number <= 1;
@@ -300,7 +302,12 @@ const MAPS = new Map<string, Record<string, Check>>([
   ["Priority", { enabled: flag, default_reach: oneOf("repo", "skill") }],
   [
     "Retro",
-    { gate_manual_clear_ratio: ratio, gate_min_resolved: count, max_groups_per_day: count },
+    {
+      gate_manual_clear_ratio: ratio,
+      gate_min_resolved: count,
+      max_groups_per_day: count,
+      cap_exempt_severity: CAP_EXEMPT,
+    },
   ],
 ]);
 const reviewSignal: Check = (value) => {
@@ -407,9 +414,18 @@ function mapField(key: string, raw: string, spec: Record<string, Check>, drop?: 
     if (spec.post_cap_fix_review?.(capFix) !== true)
       return { errors: ['set Review-options.post_cap_fix_review to "never" or "once"'] };
   const valid = object && names.every((name) => spec[name]?.(record[name]) === true);
-  // These two add their own repair messages and actions.
-  if (!valid && (key === "Retro" || key === "Review-options")) deferNow("strict policy options");
-  return { errors: valid ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
+  return valid ? { errors: [] } : invalidMap(key, record, drop !== undefined);
+}
+
+function invalidMap(key: string, record: Record<string, unknown>, typed: boolean): Field {
+  if (key === "Review-options" || (key === "Retro" && !typed)) deferNow("strict policy options");
+  const option = record.cap_exempt_severity;
+  if (key === "Retro" && option !== undefined && !CAP_EXEMPT(option))
+    return {
+      errors: ["Retro.cap_exempt_severity: expected off, critical, or high"],
+      invalidOption: "Retro.cap_exempt_severity",
+    };
+  return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
 }
 
 /** One field's grammar. */

@@ -2,64 +2,29 @@
 // assets.yaml (`report_retro_cap_preferences`), and the links in policy-links.ts. Every repair of
 // the assets structure keeps Python's wording: the port only proves that Python has none.
 
-import { parseYaml, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
-import { ownLineFlow, splitLines, stripComment, type YamlOptions } from "../../core/yaml.ts";
+import { pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { HARNESS_ID, modelledText } from "../../host/text.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import { shellQuote } from "../../supervision/text.ts";
+import { assetDiagnostics, decimalTickInterval, type Diagnostic } from "./policy-asset-layout.ts";
 import { asMap, commentLine, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
 
+export { contextPreferences } from "./policy-asset-layout.ts";
 export { kindOf, linkErrors } from "./policy-links.ts";
 
 export const orchCommand = (...words: string[]): string =>
   ["orch.py", ...words].map(shellQuote).join(" ");
 
-/**
- * The YAML reader folds `2.0` into the integer 2, which Python refuses. Every line naming `key`
- * must therefore spell a plain integer or word (or nothing, when the value is not a number).
- */
-export function plainValue(path: string, key: string, value: unknown): void {
-  if (value === undefined) return;
-  const optional = typeof value === "number" ? "" : "?";
-  const plain = pythonRegex(
-    String.raw`^[ \t]*(?:- )?${key}:(?:[ \t]+(?:[0-9]+|[A-Za-z]+))${optional}[ \t]*(?:#.*)?\Z`,
-  );
-  const lines = splitLines(readRegularFile(path, "utf8"));
-  if (lines.some((line) => line.includes(key) && !plain.test(line))) deferNow("number spelling");
-}
+const layoutWhitespace = pythonRegex(String.raw`^\ufeff|\r(?=\n)|\t`, "g");
 
-// Python repairs only the diagnostics about these words, or about `preferences` itself.
-const repairable = pythonRegex("retro|cap_exempt_severity|harnesses|preference(?!s)");
-
-/**
- * Proves that no diagnostic of Python's reader asks for a repair, and lists the floats with an
- * integral value. In modelled text, a repeated key, a dropped line and an odd block are all of them.
- */
-function plainMarkup(path: string, assets: YamlMap): number[] {
-  const floats: number[] = [];
-  if (!regularFile(path)) return floats;
+function assetLayout(path: string): Diagnostic[] {
+  if (!regularFile(path)) return [];
   const text = readRegularFile(path, "utf8");
-  modelledText(text.replaceAll(commentLine, ""));
-  const markup = () => {
-    const words = splitLines(text).map(stripComment).join("\n");
-    // One that the parsed map does not have is on a dropped line, and two may be one key twice.
-    const seen = words.split("preferences").length - 1;
-    if (repairable.test(words) || seen > Number(assets.has("preferences")))
-      deferNow("assets markup needs Python");
-  };
-  const number = (raw: string) => {
-    if (raw.includes(".")) floats.push(Number(raw));
-  };
-  // Python diagnoses a block that is a flow map or, over two lines, one split key.
-  const block: YamlOptions["block"] = (content, below, indent) => {
-    const split = below !== undefined && below[0] >= indent && below[1].startsWith(":");
-    if (ownLineFlow(content, "{") || (split && !content.includes(":"))) markup();
-  };
-  parseYaml(text, { block, discarded: markup, number });
-  return floats;
+  modelledText(text.replaceAll(commentLine, "").replaceAll(layoutWhitespace, " "));
+  return assetDiagnostics(text);
 }
 
 type Rule = (value: YamlValue) => boolean;
@@ -103,19 +68,15 @@ const provider = shaped({
   effort_key: effortKey,
 });
 
-/**
- * `overlay_issues` finds nothing in the overlay of the current harness. Python refuses a float
- * interval, which the engine's reader folds into an integer, so one of `floats` is not proven.
- */
-const plainOverlay = (ids: readonly YamlValue[], floats: readonly number[]): Rule =>
+/** The accepted keys of the current harness overlay. */
+const plainOverlay = (ids: readonly YamlValue[]): Rule =>
   shaped({
     providers: (value) =>
       isMap(value) && [...value].every(([id, item]) => ids.includes(id) && provider(item)),
     preferences: overlayPreferences,
     routines: shaped({
       tick: shaped({
-        interval_minutes: (value) =>
-          Number.isInteger(value) && Number(value) > 0 && !floats.includes(Number(value)),
+        interval_minutes: (value) => Number.isInteger(value) && Number(value) > 0,
       }),
     }),
     adapters: shaped({
@@ -130,7 +91,7 @@ const retroWord = (word: string): boolean =>
   word === "<<" || word.startsWith("*") || word.split(".").some(isRetroKey);
 /** Whether a key, a text or an alias below `value` may be a retro setting. */
 function mayHoldRetro(value: YamlValue): boolean {
-  if (typeof value === "string") return retroWord(value);
+  if (typeof value === "string") return value.startsWith("*");
   if (Array.isArray(value)) return value.some(mayHoldRetro);
   return [...asMap(value)].some(([key, item]) => retroWord(key) || mayHoldRetro(item));
 }
@@ -145,12 +106,133 @@ function holdsHarness(value: YamlValue, harness: string, top: boolean): boolean 
   });
 }
 
-/** `_retro_asset_structure` finds nothing to repair for `harness`. */
-function plainStructure(
+function subtree(assets: YamlValue, path: readonly string[]): YamlValue {
+  let value = assets;
+  for (const key of path)
+    value = (Array.isArray(value) ? value[Number(key)] : asMap(value).get(key)) ?? null;
+  return value;
+}
+
+const EQUIVALENT_INDENTATION = ["discarded line", "split key"];
+
+function discardedKey(assets: YamlMap, path: readonly string[]): string {
+  let value: YamlValue = assets;
+  for (const key of path) {
+    if (Array.isArray(value) && Number.isInteger(Number(key)) && Number(key) < value.length) {
+      value = value[Number(key)] ?? null;
+      continue;
+    }
+    const map = asMap(value);
+    if (!map.has(key)) return key;
+    value = map.get(key) ?? null;
+  }
+  return path.at(-1) ?? "";
+}
+
+function ambiguousHarness(harness: string, discarded: string, raw: boolean): boolean {
+  const name = Array.from(harness, (char) =>
+    ".*+?^${}()|[]\\".includes(char) ? "\\" + char : char,
+  ).join("");
+  const root = String.raw`(?:harnesses\.)?${name}`;
+  const field = "(?:preferences|retro|retros|cap_exempt_severity)";
+  const lead = String.raw`(?:^|[\[{,]\s*|-\s+)`;
+  const traits = String.raw`(?:(?:&\S+|!\S*)\s+)*["']?`;
+  return raw
+    ? pythonRegex(
+        String.raw`${lead}(?:\?\s+)?${traits}${root}(?:["']?\s*:|\.${field}\b)|${lead}\?\s+${traits}${root}["']?(?:\s*(?::|$))`,
+      ).test(discarded)
+    : pythonRegex(
+        String.raw`^(?:-\s*|[\[{]\s*)*["']?${root}(?:["']?$|\.${field}(?:\.|["']?$))`,
+      ).test(discarded);
+}
+
+function containsRetro(value: YamlValue): boolean {
+  return Array.isArray(value)
+    ? value.some(containsRetro)
+    : [...asMap(value)].some(([key, item]) => isRetroKey(key) || containsRetro(item));
+}
+
+function relevantPath([key, ...parts]: readonly string[]): boolean {
+  return (
+    key === undefined ||
+    key === "preference" ||
+    isRetroKey(key) ||
+    (key === "preferences" && (parts.length === 0 || parts.some(isRetroKey)))
+  );
+}
+
+function checkInactive(
+  path: readonly string[],
+  assets: YamlMap,
+  indentation: boolean,
+  ambiguous: boolean,
+  harness: string,
+): boolean {
+  const name = path[1] ?? "";
+  return (
+    indentation &&
+    (ambiguous ||
+      name === "preferences" ||
+      isRetroKey(name) ||
+      !isMap(subtree(assets, path.slice(0, 2))) ||
+      path.slice(2).includes(harness))
+  );
+}
+
+function layoutSubject(
+  path: readonly string[],
+  assets: YamlMap,
+  label: string,
+  field: readonly string[],
+): boolean {
+  if (path.length === 1 && path[0] === "harnesses") return true;
+  if (relevantPath(field)) return true;
+  if (label === "unsupported flow map") return containsRetro(subtree(assets, path.slice(0, -1)));
+  return (
+    label === "invalid indentation" &&
+    (path.some(isRetroKey) || containsRetro(subtree(assets, path)))
+  );
+}
+
+function diagnosticRepair(
+  { issue, path }: Diagnostic,
+  assets: YamlMap,
+  harness: string,
+): string | undefined {
+  const raw = EQUIVALENT_INDENTATION.includes(issue);
+  const label = raw ? "invalid indentation" : issue;
+  const overlay = path[0] === "harnesses" && path.length > 1;
+  const active = overlay && path[1] === harness;
+  const indentation = label === "invalid indentation";
+  const discarded = raw ? path.slice(-1).join("") : discardedKey(assets, path);
+  const ambiguous =
+    indentation && overlay && harness !== "" && ambiguousHarness(harness, discarded, raw);
+  if (issue === "split key" && !ambiguous && !(active && path.length > 2)) return undefined;
+  if (overlay && !active && !checkInactive(path, assets, indentation, ambiguous, harness))
+    return undefined;
+  if (!active && !ambiguous && !layoutSubject(path, assets, label, overlay ? path.slice(2) : path))
+    return undefined;
+  const field =
+    issue === "unsupported flow map"
+      ? `${path.slice(0, -1).join(".")} at ${path.at(-1)}`
+      : path.join(".");
+  return `fix ${label} at ${field}`;
+}
+
+function layoutRepair(
+  diagnostics: readonly Diagnostic[],
   assets: YamlMap,
   harness: string | undefined,
-  floats: readonly number[],
-): boolean {
+): string | undefined {
+  for (const diagnostic of diagnostics) {
+    const repair = diagnosticRepair(diagnostic, assets, harness ?? "");
+    if (repair !== undefined) return repair;
+  }
+  return undefined;
+}
+
+/** `_retro_asset_structure` finds nothing to repair for `harness`. */
+function plainStructure(assets: YamlMap, harness: string | undefined): boolean {
   const harnesses = assets.get("harnesses") ?? null;
   if (!plainScope(assets) || (harnesses !== null && !isMap(harnesses))) return false;
   if (harness === undefined || !assets.has("harnesses")) return true;
@@ -166,7 +248,11 @@ function plainStructure(
     .map((pool) => asMap(pool).get("id") ?? null)
     .filter((id) => id !== "");
   return (
-    HARNESS_ID.test(harness) && isMap(own) && plainScope(own) && plainOverlay(ids, floats)(own)
+    HARNESS_ID.test(harness) &&
+    isMap(own) &&
+    plainScope(own) &&
+    plainOverlay(ids)(own) &&
+    !decimalTickInterval(own)
   );
 }
 
@@ -209,21 +295,29 @@ export function retroPreferences(
   file: string,
   written: string,
   env: SelectionEnv,
+  explicit?: string,
 ): string[] {
-  const floats = plainMarkup(file, assets);
+  const diagnostics = assetLayout(file);
   let harness: string | undefined;
   if (assets.has("harnesses")) {
     if (env.env === undefined) deferNow("harness preference overlays");
     harness = openThread({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env }).harness;
   }
-  if (!plainStructure(assets, harness, floats)) deferNow("assets structure needs Python");
-  const lines = retroRepair(assets, "preferences.retro");
+  const structure = layoutRepair(diagnostics, assets, harness);
+  if (structure === undefined && !plainStructure(assets, harness))
+    deferNow("assets structure needs Python");
+  const lines = structure === undefined ? retroRepair(assets, "preferences.retro") : [structure];
   if (lines.length === 0 && harness !== undefined) {
     const own = asMap(asMap(assets.get("harnesses")).get(harness));
     lines.push(...retroRepair(own, `harnesses.${harness}.preferences.retro`));
   }
   const repair = lines.pop();
   if (repair === undefined) return [];
-  const rerun = orchCommand("check", "--assets", written);
+  const rerun = orchCommand(
+    ...(explicit !== undefined && explicit !== "" ? ["--harness", explicit] : []),
+    "check",
+    "--assets",
+    written,
+  );
   return [...lines, action(`${repair} in ${written} and run ${rerun}`)];
 }

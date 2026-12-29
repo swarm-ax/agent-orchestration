@@ -1,17 +1,16 @@
 import { dirname, join, resolve } from "node:path";
 
-import {
-  policyDecision,
-  preference,
-  type Policy,
-  type YamlValue,
-  type YamlMap,
-} from "../../core/entry.ts";
+import { policyDecision, type Policy, type YamlValue, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile, existsSync, realpathSync, statSync } from "../../regular-file.ts";
-import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
+import {
+  catalogScalar,
+  Defer,
+  loadCatalog,
+  resolveImplementer,
+} from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
-import { kindOf, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
+import { contextPreferences, kindOf, orchCommand, retroPreferences } from "./policy-check.ts";
 import {
   activationNotice,
   compatibilityWarnings,
@@ -21,7 +20,7 @@ import {
   type Field,
   type RiskField,
 } from "./policy-diagnostics.ts";
-import { assetsFile, harnessView, regularFile } from "./severity.ts";
+import { assetsFile, regularFile } from "./severity.ts";
 import {
   action,
   deferNow,
@@ -69,7 +68,22 @@ function fieldLines(key: string, raw: string, field: Field | undefined, full: bo
 }
 
 /** `_report_policy_result`: warnings, errors and the final line. */
-function report(policy: Policy, dir: string, full: boolean, risk?: RiskField): [number, string[]] {
+function repairCommand(dir: string, explicit?: string): string {
+  return orchCommand(
+    ...(explicit !== undefined && explicit !== "" ? ["--harness", explicit] : []),
+    "policy",
+    "--check",
+    "--repo",
+    dir,
+  );
+}
+
+function report(
+  policy: Policy,
+  command: string,
+  full: boolean,
+  risk?: RiskField,
+): [number, string[]] {
   const lines = [
     ...capped(
       policy.warnings.map((text) => "warn: " + text),
@@ -95,15 +109,18 @@ function report(policy: Policy, dir: string, full: boolean, risk?: RiskField): [
     );
     return [1, lines];
   }
-  // Python words an invalid `Retro.cap_exempt_severity` apart from the other Retro repairs.
-  if (policy.invalidFields.has("Retro")) deferNow("repair line names orch.py");
-  const decision = policyDecision(policy, orchCommand("policy", "--check", "--repo", dir));
+  if (policy.invalidFields.has("Retro.cap_exempt_severity"))
+    return [
+      1,
+      [...lines, action(`fix Retro.cap_exempt_severity in ${policy.source} and run ${command}`)],
+    ];
+  const decision = policyDecision(policy, command);
   return [decision.ok ? 0 : 1, [...lines, decision.line]];
 }
 
 function publishMode(
   policy: Policy,
-  dir: string,
+  command: string,
   requirement: string,
   full: boolean,
   notes: readonly string[],
@@ -121,16 +138,18 @@ function publishMode(
   }
   lines.push(`PUBLISH_MODE: ${mode}`);
   if (policy.errors.length === 0) return handled(0, lines);
-  const [code, rest] = report(policy, dir, full, risk);
+  const [code, rest] = report(policy, command, full, risk);
   return handled(code, [...lines, ...rest]);
 }
+
+const retroBom = pythonRegex(String.raw`^\ufeff(?=(?:[-*] )?Retro:)`, "gm");
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
 function selectedPolicy(dir: string, full: boolean): [string, Policy] {
   const load = (at: string): Policy => {
     const texts = [at];
-    // A JSON escape can spell any character, so it counts as one outside the set.
-    const seen = (text: string) => void texts.push(text.includes("\\u") ? "\0" : text);
+    const seen = (text: string) =>
+      void texts.push(text.includes("\\u") ? "\0" : text.replaceAll(retroBom, ""));
     const policy = readPolicy(at, () => [], false, full, seen);
     modelledText(...texts);
     return policy;
@@ -146,19 +165,22 @@ function selectedPolicy(dir: string, full: boolean): [string, Policy] {
   return [selected, policy];
 }
 
-const REFRESH = ["refresh_tokens", "refresh_percent"] as const;
+const REFRESH: readonly string[] = ["refresh_tokens", "refresh_percent"];
 
-const positive = (value: unknown): value is number => Number.isInteger(value) && Number(value) > 0;
+const positive = (value: unknown): value is number =>
+  Number.isInteger(value) && Number(value) > 0 && Number(value) <= 2 ** 31 - 1;
 
 /** `context_window` of `--context-model` in the bundled and local catalog. */
 function modelWindow(model: string, assetsPath: string): YamlValue | undefined {
   try {
     const local = join(dirname(assetsPath), "catalog.local.yaml");
-    const present = regularFile(local);
+    regularFile(local);
     const found = resolveImplementer(loadCatalog(skillFile("catalog.yaml"), assetsPath), model);
-    const window = found?.get("context_window");
-    if (present) plainValue(local, "context_window", window);
-    return window;
+    const value =
+      found === undefined
+        ? undefined
+        : catalogScalar(found, "context_window", found.get("context_window"));
+    return typeof value === "number" ? value : undefined;
   } catch (error) {
     if (error instanceof Defer) deferNow(error.message);
     throw error;
@@ -169,19 +191,18 @@ type Layer = Map<string, unknown>;
 
 /** The policy `Context` options, and the valid `context.*` preferences with their warnings. */
 function thresholds(policy: Policy, path: string, env: SelectionEnv): [Layer[], string[]] {
-  if (policy.invalidFields.has("Context")) deferNow("context policy warning");
-  const raw = policy.fields.get("Context");
+  const invalid = policy.invalidFields.has("Context");
+  const raw = invalid ? undefined : policy.fields.get("Context");
   const project: Layer = new Map(
     raw === undefined ? [] : Object.entries(parseJson(raw) as Record<string, unknown>),
   );
-  const { view } = harnessView(readAssets(path), env);
   const local: Layer = new Map();
-  const warnings: string[] = [];
-  for (const key of REFRESH) {
-    const value = preference(view, "context." + key);
+  const warnings = invalid
+    ? ["warn: context policy unavailable; check it with orch.py policy --check"]
+    : [];
+  for (const [key, value, decimal] of contextPreferences(readAssets(path), env, REFRESH)) {
     if (value === undefined) continue;
-    plainValue(path, key, value);
-    const valid = positive(value) && (key === "refresh_tokens" || value <= 100);
+    const valid = positive(value) && !decimal && (key === "refresh_tokens" || value <= 100);
     if (value === null || valid) local.set(key, value);
     else if (key !== "refresh_tokens" || value !== "auto")
       warnings.push(`warn: invalid context.${key} in assets; check it with orch.py check`);
@@ -217,11 +238,11 @@ function contextRefresh(
   if (key === "refresh_percent") {
     const model = flagText(flags, "--context-model", "");
     if (window === undefined && model !== "") window = modelWindow(model, path);
-    if (!positive(window))
+    if (window === undefined || (given === undefined && !positive(window)))
       return answer(
         "keep context (unknown window; pass --context-window or refresh on harness signals)",
       );
-    const scaled = window * threshold + 99;
+    const scaled = Number(window) * threshold + 99;
     if (!Number.isSafeInteger(scaled)) deferNow("window size");
     threshold = Math.floor(scaled / 100);
   }
@@ -285,7 +306,16 @@ function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv):
 const homeOf = (env: SelectionEnv): string | undefined => (env.env ?? process.env).HOME;
 
 /** `orch.py policy`; a field or repair the port cannot reproduce exactly defers. */
-export function runPolicy(argv: readonly string[], env: SelectionEnv): SelectionResult {
+export function runPolicy(
+  argv: readonly string[],
+  input: SelectionEnv,
+  explicit?: string,
+): SelectionResult {
+  const harness = explicit?.trim() ?? "";
+  const env =
+    harness === ""
+      ? input
+      : { ...input, env: { ...input.env, AGENT_ORCHESTRATION_HARNESS: harness } };
   return guardedUtf8(env, () => {
     const args = argv.map((arg) =>
       arg === "--repo-dir" || arg.startsWith("--repo-dir=") ? "--repo" + arg.slice(10) : arg,
@@ -327,11 +357,11 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
     const check = flags.has("--check");
     if (check) {
       const written = flagText(flags, "--assets", env.assetsPath);
-      const lines = retroPreferences(assets, path, written, env);
+      const lines = retroPreferences(assets, path, written, env, explicit);
       if (lines.length > 0) return handled(1, lines);
     }
     requireCatalog(path);
-    return showPolicy(start, path, full, check, requirement, assets, homeOf(env));
+    return showPolicy(start, path, full, check, requirement, assets, homeOf(env), explicit);
   });
 }
 
@@ -343,12 +373,14 @@ function showPolicy(
   requirement: string | true | undefined,
   assets: YamlMap,
   home: string | undefined,
+  explicit?: string,
 ): SelectionResult {
   const [dir, policy] = selectedPolicy(start, full);
   const { fields, risk, unknown } = typedPolicy(dir, policy, assetsPath, check);
   const notes = compatibilityWarnings(dir, policy, unknown, home);
+  const command = repairCommand(dir, explicit);
   if (typeof requirement === "string")
-    return publishMode(policy, dir, requirement, full, notes, risk);
+    return publishMode(policy, command, requirement, full, notes, risk);
   if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
   const lines = [
     ...notes,
@@ -359,6 +391,6 @@ function showPolicy(
     lines.push(...fieldLines(key, raw, fields.get(key), full));
     if (key === "High risk" && risk?.automatic === true) lines.push(...automaticRiskGlobs(full));
   }
-  const [code, rest] = report(policy, dir, full, risk);
+  const [code, rest] = report(policy, command, full, risk);
   return handled(code, [...lines, ...rest]);
 }

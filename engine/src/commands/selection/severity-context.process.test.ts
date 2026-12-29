@@ -158,7 +158,6 @@ const contextCases: Case[] = [
   }),
   context("assets float", tokens("1", ...window("10")), {
     assets: refresh("    refresh_tokens: 1.0"),
-    defers: true,
   }),
   context("assets overlay", tokens("7"), {
     assets:
@@ -181,11 +180,9 @@ const contextCases: Case[] = [
   context("model without a window", tokens("1000", "--context-model", "local-none"), { local }),
   context("float window", tokens("1", "--context-model", "local-small"), {
     local: local.replace("1000", "1000.0"),
-    defers: true,
   }),
   context("invalid policy value", tokens("1"), {
     policy: ['- Context: {"refresh_tokens": 1.5}'],
-    defers: true,
   }),
   context("window and model", tokens("1", ...window("1"), "--context-model", "x"), {
     defers: true,

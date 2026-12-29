@@ -11,7 +11,7 @@ const SLICE_C = new Set<string>(SLICE_C_COMMANDS);
 async function slices(command?: string): Promise<Dispatch> {
   if (command !== undefined && SLICE_A.has(command)) {
     const a = await import("./slice-a.ts");
-    return (cmd, argv, ctx) => a.dispatchSliceA(cmd, argv, ctx);
+    return (cmd, argv, ctx, policyHarness) => a.dispatchSliceA(cmd, argv, ctx, policyHarness);
   }
   if (command !== undefined && SLICE_B.has(command)) {
     const b = await import("./slice-b.ts");
@@ -26,8 +26,8 @@ async function slices(command?: string): Promise<Dispatch> {
     import("./slice-b.ts"),
     import("./slice-c.ts"),
   ]);
-  return (cmd, argv, ctx) => {
-    if (SLICE_A.has(cmd)) return a.dispatchSliceA(cmd, argv, ctx);
+  return (cmd, argv, ctx, policyHarness) => {
+    if (SLICE_A.has(cmd)) return a.dispatchSliceA(cmd, argv, ctx, policyHarness);
     return SLICE_B.has(cmd) ? b.dispatchSliceB(cmd, argv, ctx) : c.dispatchSliceC(cmd, argv, ctx);
   };
 }
@@ -39,7 +39,8 @@ async function load(command?: string, argv: readonly string[] = []): Promise<Dis
   if (!argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return holdingIdentity(plain);
   const { runKeyed } = await import("./keyed-cli.ts");
   return holdingIdentity(
-    (cmd, args, ctx) => runKeyed(cmd, args, plain, ctx) ?? plain(cmd, args, ctx),
+    (cmd, args, ctx, policyHarness) =>
+      runKeyed(cmd, args, plain, ctx) ?? plain(cmd, args, ctx, policyHarness),
   );
 }
 
