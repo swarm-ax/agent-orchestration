@@ -40,6 +40,8 @@ export type Run = {
   darwin: boolean;
   common: string[];
   userConfig: string;
+  /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
+  nonUtf8: boolean;
 };
 export type Answer = { rows: SwarmreadyRow[]; failure?: string | undefined };
 

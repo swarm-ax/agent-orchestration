@@ -40,8 +40,10 @@ async function run(
   request: Partial<RetireRequest>,
   replies: Reply[] = [],
   assets = "",
+  prepare: (repo: string) => void = () => undefined,
 ) {
   const { repo, assetsFile, env } = scratch(t, assets);
+  prepare(repo);
   const calls: Call[] = [];
   const temps: string[] = [];
   const exec: Exec = ({ args }) => {
@@ -215,7 +217,7 @@ void test("macOS retires one checkout per call with same-UID visibility", async 
 
 void test("macOS automatic retirement only previews and names the commands", async (t) => {
   const assets = "preferences:\n  worktrees:\n    retire: auto\n";
-  const { report, shapes, repo } = await run(
+  const { report, shapes } = await run(
     t,
     { mode: "auto", platform: "darwin" },
     [[eligible("/w/a b")]],
@@ -224,7 +226,7 @@ void test("macOS automatic retirement only previews and names the commands", asy
   assert.deepEqual(shapes, ["inventory"]);
   assert.equal(
     report.line,
-    `action: macOS does not retire automatically; run scripts/orch worktrees --repo-dir ${repo} --retire --path '/w/a b'`,
+    "note: macOS does not retire automatically; kept although eligible: '/w/a b'; retiring them through orch worktrees --path arrives with G10-c",
   );
 });
 
@@ -299,4 +301,143 @@ void test("the real runner reaches an executable and reads its rows", async (t) 
     env: { ...env, AO_SWARMREADY_BIN: binary },
   });
   assert.deepEqual(report.rows, [row("/w/a")]);
+});
+
+void test("an unverified binary never runs a manual retire", async (t) => {
+  for (const request of [{}, { path: "/w/a" }, { branch: "topic" }]) {
+    const { report, calls } = await run(
+      t,
+      {
+        ...request,
+        locate: () => Promise.resolve({ ok: true, path: "/x", source: "env", unverified: true }),
+      },
+      [[retired("/w/a")]],
+    );
+    assert.deepEqual(calls, []);
+    assert.equal(report.ok, false);
+    assert.equal(report.retired, 0);
+    assert.match(report.line ?? "", pythonRegex(String.raw`^action: AO_SWARMREADY_BIN`));
+  }
+});
+
+void test("a user config swarmready would reject is never copied", async (t) => {
+  const { dir, env } = scratch(t);
+  const plain = join(dir, "plain.json");
+  fs.writeFileSync(plain, '{"containers":"none"}', { mode: 0o600 });
+  const place = (base: string) => {
+    fs.mkdirSync(join(base, "swarmready"), { recursive: true });
+    return join(base, "swarmready", "worktree.json");
+  };
+  const rejected = async (xdg: string, prepare?: (repo: string) => void) => {
+    const request = { env: { ...env, XDG_CONFIG_HOME: xdg } };
+    const { report, calls } = await run(t, request, [[]], "", prepare);
+    assert.deepEqual(calls, []);
+    assert.equal(report.ok, false);
+    assert.match(report.line ?? "", pythonRegex(String.raw`(fix or remove|move) .*worktree.json`));
+  };
+  // A second hard link: another name can rewrite the file.
+  fs.linkSync(plain, place(join(dir, "linked")));
+  await rejected(join(dir, "linked"));
+  fs.writeFileSync(place(join(dir, "badkey")), '{"darwinProcessVisibility":"all"}', {
+    mode: 0o600,
+  });
+  await rejected(join(dir, "badkey"));
+  // Inside the repository, directly and through a symlinked parent.
+  const alias = join(dir, "alias");
+  const inRepo = (found: string) => {
+    fs.writeFileSync(place(join(found, "config")), "{}", { mode: 0o600 });
+    fs.rmSync(alias, { force: true });
+    fs.symlinkSync(join(found, "config"), alias);
+  };
+  await rejected(alias, inRepo);
+  // Inside another registered worktree.
+  const linked = join(dir, "linked-checkout");
+  fs.writeFileSync(place(linked), "{}", { mode: 0o600 });
+  await rejected(linked, (found) => register(found, "other", Buffer.from(linked)));
+});
+
+/** Registers a linked worktree by writing its admin files; no git command runs. */
+function register(repo: string, name: string, checkout: Buffer, branch = Buffer.from("topic")) {
+  const admin = join(repo, ".git", "worktrees", name);
+  fs.mkdirSync(admin, { recursive: true });
+  fs.writeFileSync(join(admin, "commondir"), "../..\n");
+  fs.writeFileSync(join(admin, "gitdir"), Buffer.concat([checkout, Buffer.from("/.git\n")]));
+  const head = [Buffer.from("ref: refs/heads/"), branch, Buffer.from("\n")];
+  fs.writeFileSync(join(admin, "HEAD"), Buffer.concat(head));
+}
+
+void test("a Linux manual retire by branch discovers candidates in the retire preview", async (t) => {
+  const topic = (value: SwarmreadyRow) => ({ ...value, branch: "topic" });
+  const { report, shapes } = await run(t, { branch: "topic" }, [
+    [topic(eligible("/w/a")), eligible("/w/b")],
+    [topic(retired("/w/a"))],
+  ]);
+  assert.deepEqual(shapes, ["retire", "retire --path /w/a --apply", "retire"]);
+  assert.equal(report.retired, 1);
+});
+
+void test("a non-UTF-8 registration outside the filter still blocks and says why", async (t) => {
+  const listing = [
+    row("/w/a", { branch: "topic" }),
+    row("/w/x", { reason: "non-utf8-registration" }),
+  ];
+  for (const operation of ["preview", "retire"] as const) {
+    const { report, shapes } = await run(t, { operation, branch: "topic" }, [listing]);
+    assert.equal(shapes.length, 1);
+    assert.deepEqual(
+      report.rows.map((r) => r.path),
+      ["/w/a"],
+    );
+    assert.match(report.line ?? "", pythonRegex(String.raw`^action: .*non-utf8-registration`));
+  }
+});
+
+void test("a path request sees a non-UTF-8 registration that swarmready filters out", async (t) => {
+  const bad = (repo: string) =>
+    register(repo, "bad", Buffer.from("/w/bad"), Buffer.from([0x62, 0xff]));
+  for (const operation of ["preview", "retire"] as const) {
+    const request = { operation, path: "/w/a" };
+    const { report, shapes } = await run(t, request, [[eligible("/w/a")]], "", bad);
+    assert.deepEqual(shapes, ["inventory --path /w/a"]);
+    assert.equal(report.retired, 0);
+    assert.match(report.line ?? "", pythonRegex(String.raw`^action: .*non-utf8-registration`));
+  }
+});
+
+void test("a later macOS failure keeps the confirmed retirements and stops", async (t) => {
+  const unseen = (path: string) => row(path, { reason: "unknown-checkout-process" });
+  const { report, shapes } = await run(t, { platform: "darwin" }, [
+    [unseen("/w/a"), unseen("/w/b"), unseen("/w/c")],
+    [retired("/w/a")],
+    "timeout",
+  ]);
+  const visible = "--process-visibility same-uid-visible";
+  assert.deepEqual(shapes, [
+    "inventory",
+    `retire --path /w/a ${visible}`,
+    `retire --path /w/b ${visible}`,
+    "retire",
+  ]);
+  assert.equal(report.retired, 1);
+  assert.deepEqual(
+    report.rows.map((r) => [r.path, r.verdict]),
+    [
+      ["/w/c", "keep"],
+      ["/w/a", "retired"],
+      ["/w/b", "indeterminate"],
+    ],
+  );
+  assert.match(report.line ?? "", pythonRegex(String.raw`^action: .*timed out`));
+});
+
+void test("an automatic structured failure is a non-blocking note", async (t) => {
+  const body = JSON.stringify({
+    data: [row("/w/a", { reason: "admission-unavailable" })],
+    error: { message: "Action required.", nextAction: "git worktree list" },
+  });
+  const assets = "preferences:\n  worktrees:\n    retire: auto\n";
+  const { report } = await run(t, { mode: "auto" }, [{ status: 1, body }], assets);
+  assert.equal(report.ok, false);
+  assert.equal(report.rows.length, 1);
+  assert.equal(report.line, "note: Action required. Next: git worktree list");
 });
