@@ -7,7 +7,8 @@ import {
   type RunnerPoolConfig,
 } from "@swarm-ax/swarmready-tools/runner-pool";
 
-export const MIN_QUEUE_SHARDS = 2;
+/** Below this the full process suite does not fit the queue job's timeout: two shards need over 35 minutes. */
+export const MIN_QUEUE_SHARDS = 4;
 export const MAX_QUEUE_SHARDS = 12;
 /** Shards per lane while two lanes share the pool; also the budget when the pool cannot be read. */
 export const MAX_TWO_LANE_SHARDS = 6;

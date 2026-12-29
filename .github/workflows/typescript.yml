@@ -579,13 +579,13 @@ jobs:
         uses: *upload-recovery
         with: *recovery-artifact
 
-  # Full process tests in 2 to 12 shards for merge_group, push, and workflow_dispatch. They start only after
+  # Full process tests in 4 to 12 shards for merge_group, push, and workflow_dispatch. They start only after
   # unit/gates succeed, so a broken batch fails fast without spending more runners.
   ts-process-queue:
     needs: [ts-selection, ts-unit-and-gates]
     if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' }}
     runs-on: ubuntu-latest
-    # A saturated pool leaves only 2 to 4 shards under the 30-runner ceiling; two shards take about 29 minutes.
+    # A saturated pool still gets 4 shards (about 20 minutes each); jobs over the 30-runner ceiling wait for a runner.
     timeout-minutes: 35
     strategy:
       fail-fast: true
