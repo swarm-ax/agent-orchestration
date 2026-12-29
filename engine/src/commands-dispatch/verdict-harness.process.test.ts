@@ -136,6 +136,7 @@ export type Case = {
   oracleOnlyCache?: "selection" | "identity";
   /** orch.py, run on the same sandbox, does not pass the call either. */
   refused?: boolean;
+  oracleOutput?: RegExp;
   env?: Record<string, string>;
   /** The policy's `Repo-name` (`r`). */
   repoName?: string;
@@ -298,8 +299,11 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         if (spec.defers === true) {
           assert.equal(actual.status, "defer", JSON.stringify(actual));
           assert.deepEqual(engine.state(), before, "a defer writes nothing");
-          if (spec.refused === true)
-            assert.equal(oracle.python(args).stdout.includes("dispatch-check: ok"), false);
+          if (spec.refused === true || spec.oracleOutput !== undefined) {
+            const { stdout } = oracle.python(args);
+            if (spec.refused === true) assert.equal(stdout.includes("dispatch-check: ok"), false);
+            if (spec.oracleOutput !== undefined) assert.match(stdout, spec.oracleOutput);
+          }
           return;
         }
         const expected = oracle.python(args);

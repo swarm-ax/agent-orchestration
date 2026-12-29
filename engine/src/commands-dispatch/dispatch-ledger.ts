@@ -183,6 +183,11 @@ export function watchDispatchGit(
   cwd: string,
   repoRoot: string,
   env: Env,
+  requireFullHistory = false,
 ): void {
-  watchPlainGit(journal, resolve(cwd, repoRoot), env, { mode: "refs", scoped: true });
+  watchPlainGit(journal, resolve(cwd, repoRoot), env, {
+    mode: "refs",
+    scoped: true,
+    requireFullHistory,
+  });
 }
