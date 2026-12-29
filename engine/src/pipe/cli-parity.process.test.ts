@@ -68,17 +68,17 @@ for (const reason of ["conflict", "interrupted", "invalid key", "retention"]) {
       first?.status === "failed" && first.exitCode === 1 && first.stdout.includes("action:"),
     );
     assert.deepEqual(executePipe(input, { ...options }), python);
-    assert.equal(workers(), 0);
+    assert.equal(workers(), reason === "conflict" || reason === "interrupted" ? 2 : 1);
   });
 }
 
-void test("batch-generated key goes directly to Python", (t) => {
+void test("batch-generated key runs in the TS worker", (t) => {
   const { env, workers } = fixture(t);
   const batch = [{ ...step, idempotencyKey: "bad key" }];
   const python = executeBatch(batch, { env, backend: "python" });
   assert.equal(python.exitCode, 1);
   assert.deepEqual(executeBatch(batch, { env }), python);
-  assert.equal(workers(), 0);
+  assert.equal(workers(), 1);
 });
 
 for (const out of [["--out", ""], ["--out="], ["--out", "  "]]) {
@@ -99,7 +99,7 @@ for (const out of [["--out", ""], ["--out="], ["--out", "  "]]) {
       first?.status === "failed" && first.exitCode === 1 && first.stdout.includes("action:"),
     );
     assert.deepEqual(executePipe(spec, { env }), python);
-    assert.equal(workers(), 0);
+    assert.equal(workers(), 1);
   });
 }
 

@@ -1,19 +1,24 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
-import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
 import {
+  blankPathOption,
+  invalidSoleKey,
+  pipeBoardAction,
+  pipeKeyedHelp,
+  pipeRefusal,
+  pipeSnapshotBlankPath,
+} from "./pipe/rpc-pipe.ts";
+import {
   hasKey,
   adviseRetry,
   encode,
   deferOptions,
-  invalidKeyMessage,
   isDurableFailure,
   keyedCommands,
   validFrictionPrefix,
-  validKey,
 } from "./rpc-idempotency.ts";
 import {
   directory,
@@ -56,12 +61,6 @@ type Action = Reply | typeof defer | (() => Reply | typeof defer);
 const invalid = () => error(null, -32600, "Invalid Request");
 const failure = (id: unknown) => error(id, -32603, "Internal error");
 const paramsError = (id: unknown, data?: string) => error(id, -32602, "Invalid params", data);
-
-function commandError(id: unknown, advise: boolean, detail?: string): Reply {
-  const response = error(id, -32000, "Command could not complete; check inputs and local state");
-  if (advise && response.error) adviseRetry(response.error, detail);
-  return response;
-}
 
 function usageError(id: unknown, data: string, caller: Caller): Reply | typeof defer {
   // The isolated Python worker honours NO_COLOR before FORCE_COLOR.
@@ -119,7 +118,7 @@ function invoke(
     }
     const { exitCode: status, stdout, stderr } = result;
     if (status === 2 && stderr.startsWith("usage: ")) return paramsError(id, stderr);
-    if (argv.includes("--json"))
+    if (argv.includes("--json") && caller.pipe !== true)
       return {
         jsonrpc: "2.0",
         id,
@@ -158,6 +157,18 @@ function prepare(
   const { command, argv = [], harness = null } = params;
   if (!known(command) || !validArgs(argv) || (harness !== null && typeof harness !== "string"))
     return paramsError(id);
+  return prepareCommand(method, command, argv, harness, id, caller, batch);
+}
+
+function prepareCommand(
+  method: string,
+  command: string,
+  argv: string[],
+  harness: string | null,
+  id: unknown,
+  caller: Caller,
+  batch: boolean,
+): Action {
   const flat = slices.flatRefRefusal([command, ...argv], caller);
   if (flat !== undefined) return refuse(paramsError(id, flat));
   if (caller.permit?.(command, argv) === false) return defer;
@@ -166,6 +177,8 @@ function prepare(
       id,
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
+  const keyedHelp = pipeKeyedHelp(command, argv, id, caller, method, harness);
+  if (keyedHelp !== undefined) return keyedHelp;
   if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));
@@ -229,7 +242,7 @@ function parserReply(
       "usage: orch.py snapshot [options]\norch.py snapshot: error: the following arguments are required: LISTING\n",
       caller,
     );
-  return command === "snapshot" ? snapshotPathError(argv, id) : undefined;
+  return command === "snapshot" && caller.pipe !== true ? snapshotPathError(argv, id) : undefined;
 }
 
 function keyedAction(
@@ -262,12 +275,7 @@ function keyedAction(
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
     // Only the pipe child returns CLI diagnostics. Public RPC errors stay opaque.
-    if (caller.pipe === true && keyedGates.has(command))
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: { status: 1, stdout: "action: " + reply.message + "\n", stderr: "" },
-      };
+    if (caller.pipe === true) return pipeRefusal(id, reply.message);
     const response =
       reply.code === -32603
         ? failure(id)
@@ -309,15 +317,20 @@ function commandAction(
     if (typeof allowed !== "boolean") return allowed;
     if (!allowed || keyed) return error(id, -32602, "Use mutate for commands that can write state");
   }
-  if (
-    key !== undefined &&
-    index === 0 &&
-    argv.length === (flag === "--idempotency-key" ? 2 : 1) &&
-    ["severity", "policy", "check", "log"].includes(command) &&
-    !validKey.test(key)
-  )
-    return commandError(id, caller.durable === true, invalidKeyMessage);
+  const blankSnapshot = pipeSnapshotBlankPath(command, argv, caller, keyed, defer, (args) =>
+    invoke(command, args, id, caller),
+  );
+  if (blankSnapshot !== undefined) return blankSnapshot;
+  const badKey = invalidSoleKey(command, argv, id, caller, index, flag, key);
+  if (badKey !== undefined) return badKey;
   if (keyed) return keyedAction(command, argv, caller, id, index, key);
+  const board = pipeBoardAction(
+    command,
+    caller,
+    () => admit(command, argv, id, caller) === true,
+    () => invoke(command, argv, id, caller),
+  );
+  if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);

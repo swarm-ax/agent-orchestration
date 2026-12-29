@@ -88,7 +88,7 @@ for (const batch of [false, true]) {
   });
 }
 
-void test("pipe keeps Python diagnostics and bypasses the worker for unknown and keyed steps", (t) => {
+void test("pipe keeps Python diagnostics for unknown steps and runs keyed help in the TS worker", (t) => {
   const { run, workers } = fixture(t);
   const ts = { AO_ENGINE: "ts" };
   const unknown = run(false, "unknown-pipe-command");
@@ -100,7 +100,7 @@ void test("pipe keeps Python diagnostics and bypasses the worker for unknown and
   const keyed = run(true, "item --help", {}, key);
   assert.equal(keyed.status, 0);
   assert.deepEqual(run(true, "item --help", ts, key), keyed);
-  assert.equal(workers(), "");
+  assert.equal(workers(), "ts");
 });
 
 void test("pipe batch falls back on defer and stops on a lost worker reply", (t) => {

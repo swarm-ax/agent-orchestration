@@ -16,10 +16,15 @@ export function rpcHandler(command: string): Dispatch {
       ? slices.dispatchSliceB
       : slices.dispatchSliceC;
 }
-function nodeRoute(command: string, argv: string[], env: NodeJS.ProcessEnv) {
+export function nodeRoute(
+  command: string,
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv,
+  pipe = false,
+): slices.RouteContext | undefined {
   const options = { defaultEngine: "ts" } as const;
   const loaded = optedIn(argv, env, readFile, options);
-  if (loaded?.engine !== "ts") return;
+  if (!loaded || (!pipe && loaded.engine !== "ts")) return;
   const route = {
     ...options,
     assets: loaded.assets,
@@ -39,7 +44,8 @@ export function rpcMutation(
   if (!keyedGates.has(command)) return keyedMutation(command, argv, caller, key);
   const { cwd, env } = caller;
   if (env.AO_DAEMON_BACKEND === "python" || argv.includes("--json")) return;
-  const route = nodeRoute(command, argv, env);
+  const pipe = caller.pipe === true;
+  const route = nodeRoute(command, argv, env, pipe);
   if (!route) return;
   const handler = rpcHandler(command);
   let gate;
@@ -54,7 +60,7 @@ export function rpcMutation(
   const { assets } = gate.ns;
   if (
     typeof assets === "string" &&
-    !nodeRoute(command, argv, { ...env, AGENT_ORCHESTRATION_ASSETS: assets })
+    !nodeRoute(command, argv, { ...env, AGENT_ORCHESTRATION_ASSETS: assets }, pipe)
   )
     return;
   // A fresh forge call belongs to Python. For other fresh keys, check for a

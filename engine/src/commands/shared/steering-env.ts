@@ -1,6 +1,6 @@
 // The one `steering variable` guard: which of the caller's variables make Python answer otherwise.
 // `AO_*` is an explicit list of what `skills/agent-orchestration/scripts` reads. The launcher
-// switches (`AO_ENGINE`, `AO_NATIVE`, `AO_PYTHON_CLI`) only pick the runtime, and `ORCH_BIN` only
+// switches (`AO_ALLOW_PYTHON`, `AO_ENGINE`, `AO_NATIVE`, `AO_PYTHON_CLI`) only pick the runtime, and `ORCH_BIN` only
 // locates the engine for a structured plan store, which `host/assets.ts` defers before any write.
 import { isGitStateEnv } from "../../core/git-exec.ts";
 import { SKILL_DIR_ENV } from "../../skill-dir.ts";
@@ -23,6 +23,7 @@ export const TICK_READS: readonly string[] = STATE_READS.filter(
 const absolute = (value: string): boolean => value.startsWith("/");
 /** The launcher variables `board` admits only with the values `bin/orch` itself exports. */
 const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
+  AO_ALLOW_PYTHON: (value) => value === "" || value === "0" || value === "1",
   AO_ENGINE: (value) => ["", "python", "hybrid", "ts"].includes(value),
   AO_ENGINE_DIR: absolute,
   AO_PYTHON_CLI: absolute,
