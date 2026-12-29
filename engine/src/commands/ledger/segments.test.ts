@@ -81,9 +81,27 @@ const firstWrites = [
   ["end", true],
 ] as const;
 for (const [at, stable] of firstWrites)
-  void test(`a first write at the ${at} reads as empty (stable=${String(stable)})`, () => {
-    assert.deepEqual(created(at, stable), [[], true]);
+  void test(`a first write at the ${at} is no rotation (stable=${String(stable)})`, () => {
+    assert.deepEqual(created(at, stable), [at === "listing" ? ["1"] : [], true]);
   });
+
+void test("an active file that never opens yet keeps its name defers after one reopen", () => {
+  let opened = 0;
+  const open = fs.openSync as (...args: unknown[]) => unknown;
+  mock.method(fs, "openSync", (...args: unknown[]) => {
+    if (!String(args[0]).endsWith("ledger.jsonl")) return open(...args);
+    opened++;
+    throw Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => read("1\n"), { message: "ledger rotated while reading" });
+    assert.equal(opened, 2);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
 
 /** Streams a ledger whose active file holds `content`. */
 function read(content: string | Buffer): string[] {

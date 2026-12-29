@@ -337,15 +337,21 @@ function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
   const real = located(path, fail);
   if (real === undefined) return;
-  const active = openSegment(real, fail);
+  let active = openSegment(real, fail);
   try {
-    const listed = archivesOf(real, fail);
-    const current = (): boolean => {
-      if (active === undefined) return true;
+    let listed = archivesOf(real, fail);
+    if (active === undefined && named(real, fail) !== undefined) {
+      active = openSegment(real, fail);
+      listed = archivesOf(real, fail);
+      if (active === undefined && named(real, fail) !== undefined)
+        fail("defer", "ledger rotated while reading");
+    }
+    const replaced = (): boolean => {
+      if (active === undefined) return false;
       const now = named(real, fail);
-      return now?.ino === active.stat.ino && now.dev === active.stat.dev;
+      return now?.ino !== active.stat.ino || now.dev !== active.stat.dev;
     };
-    if (!current()) fail("defer", "ledger rotated while reading");
+    if (replaced()) fail("defer", "ledger rotated while reading");
     const reduced = request.readArchives?.(listed);
     const seen = { pos: reduced ?? 0 };
     for (const archive of reduced === undefined ? listed : []) {
@@ -360,7 +366,7 @@ function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
       for (const line of linesOf(active.fd, real, request, seen)) yield line;
     request.afterRead?.();
     const after = archivesOf(real, fail);
-    if (request.stable === true && (!current() || after.join("\n") !== listed.join("\n")))
+    if (request.stable === true && (replaced() || after.join("\n") !== listed.join("\n")))
       fail("defer", "ledger rotated while reading");
   } finally {
     if (active !== undefined) closeSync(active.fd);
