@@ -1,5 +1,3 @@
-import { join } from "node:path";
-
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan, scanPlanText } from "../commands/plans/plan-file.ts";
 import { itemsLayout, unescape, type Layout } from "../commands/plans/table.ts";
@@ -12,9 +10,10 @@ import {
   refKey,
   sameRef,
 } from "../plan-catalog/pauses.ts";
-import { existsSync, lstatSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
+import { existsSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
 import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
 import { deferNow } from "./result.ts";
+import { snapshotRefs } from "./thread-snapshot.ts";
 import { PULL, PULL_URL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
@@ -61,7 +60,7 @@ export function planTexts(
   if (dir?.kind === "dangling") return deferNow("unreadable plans folder");
   const names = dir === undefined ? plansEntries(folder) : dir.kind === "dir" ? dir.entries : [];
   for (const name of names?.filter(planFile) ?? []) {
-    const path = join(folder, name);
+    const path = folder.endsWith("/") ? `${folder}${name}` : `${folder}/${name}`;
     const read = journal?.readFile(path);
     if (read !== undefined && read.kind !== "file") deferNow("plan changed");
     let text: string | undefined;
@@ -140,10 +139,40 @@ function mayEqual(path: string, text: string, keys: readonly string[], ref: stri
 }
 
 const BARE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
+const ISSUE_URL = pythonRegex(
+  String.raw`^https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/([1-9][0-9]{0,8})\Z`,
+);
+const SHORT_FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#([1-9][0-9]{0,8})\Z`);
+const PLAN_REF = pythonRegex(String.raw`^plan:[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
 
+function refNumberOf(ref: string): string | undefined {
+  return (
+    PULL.exec(ref)?.[2] ??
+    PULL_URL.exec(ref)?.[2] ??
+    ISSUE_URL.exec(ref)?.[2] ??
+    SHORT_FORGE.exec(ref)?.[1] ??
+    BARE.exec(ref)?.[1]
+  );
+}
+
 function isScopeRef(ref: string): boolean {
-  return OPAQUE.test(ref) || PULL.test(ref) || PULL_URL.test(ref) || BARE.test(ref);
+  return (
+    OPAQUE.test(ref) ||
+    PULL.test(ref) ||
+    PULL_URL.test(ref) ||
+    ISSUE_URL.test(ref) ||
+    SHORT_FORGE.test(ref) ||
+    PLAN_REF.test(ref) ||
+    BARE.test(ref)
+  );
+}
+
+function refMatches(query: string, ref: string, bare: boolean, candidate: string): boolean {
+  return (
+    sameRef(query, candidate) ||
+    (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length)
+  );
 }
 
 function scopeMayHold(
@@ -157,9 +186,7 @@ function scopeMayHold(
   // A bare dispatch ref may have a repository override at the entry point. Keep every
   // possible scope for its number, including a repository alias used as a literal key.
   const bare = isBareRefNumber(ref);
-  const matches = (candidate: string): boolean =>
-    sameRef(query, candidate) ||
-    (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length);
+  const matches = (candidate: string): boolean => refMatches(query, ref, bare, candidate);
   const matched = new Set<string>();
   const refColumn = layout?.columns.get("ref") ?? -1;
   for (const row of layout?.rows ?? []) {
@@ -187,6 +214,7 @@ function clearOfRef(
   keys: readonly string[],
   ref: string,
   own: boolean,
+  journal?: ReadJournal,
 ): boolean {
   if (!isScopeRef(ref) || !keys.every((key) => PRINTABLE.test(key))) return false;
   // Field indentation uses Python whitespace when discovering the plan's repository.
@@ -194,13 +222,19 @@ function clearOfRef(
   const wholePlan = keys.includes("plan");
   if (own && wholePlan) return false;
   try {
-    if (lstatSync(`${path.slice(0, -".md".length)}.threads.json`, { throwIfNoEntry: false }))
-      return false;
+    const threads = snapshotRefs(`${path.slice(0, -".md".length)}.threads.json`, journal);
+    if (threads === undefined) return false;
     const plan = scanPlanText(text);
     const layout = itemsLayout(plan);
     if (layout && (!layout.columns.has("id") || !layout.head.every((cell) => PRINTABLE.test(cell))))
       return false;
     const repo = pauseRepoOf(plan.plain, plan.span);
+    if (threads.length > 0) {
+      const query = refKey(ref, repo);
+      const bare = isBareRefNumber(ref);
+      if (threads.some((childRef) => refMatches(query, ref, bare, refKey(childRef, repo))))
+        return false;
+    }
     return !scopeMayHold(layout, keys, ref, repo, wholePlan);
   } catch {
     return false;
@@ -225,6 +259,10 @@ export function requireNoPause(
   const unnamed = (named ?? wanted) === undefined;
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
+  const effectiveRefOnly =
+    refOnly ||
+    ((number === undefined || number === refNumberOf(ref)) &&
+      (label === undefined || label === ref));
   const check = ({ name, path, text }: ReturnType<typeof planTexts>[number]) => {
     if (!MARKER_LINE.test(text)) return;
     let keys: string[];
@@ -242,8 +280,8 @@ export function requireNoPause(
     )
       return;
     const own = ref === name.slice(0, -".md".length);
-    const held = refOnly
-      ? !clearOfRef(path, text, keys, ref, own)
+    const held = effectiveRefOnly
+      ? !clearOfRef(path, text, keys, ref, own, journal)
       : own ||
         (unnamed
           ? mayEqual(path, text, keys, ref)
