@@ -1,14 +1,14 @@
-// POSIX `flock` compare-and-swap writer and Python-compatible JSON/repr helpers for board owner
-// state (`.skill-versions.json`, `.board-nudges.json`), kept free of descriptor-passing
-// `spawnSync` so the native binary compiles it cleanly.
-import { spawnSync } from "node:child_process";
+// SQLite compare-and-swap writer and Python-compatible JSON/repr helpers for board owner state
+// (`.skill-versions.json`, `.board-nudges.json`), using the repo's permanent `.lock.sqlite` lock
+// primitive so the native binary compiles it cleanly without spawning `flock`.
 import { randomBytes } from "node:crypto";
 import {
-  accessSync,
   closeSync,
   constants,
   lstatSync,
   openSync,
+  readFileSync,
+  renameSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -18,17 +18,12 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { pyDumps } from "../../supervision/text.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { isMap, type Json } from "./listing.ts";
 import { parseJson, readState, type RawState } from "./read.ts";
 
-const FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"];
-const SHELL_PATH = "/bin/sh";
+export const LOCK_SUFFIX = ".lock.sqlite";
 const CAS_RETRIES = 16;
-const CAS_SCRIPT =
-  'if [ "$3" = "absent" ]; then [ ! -e "$1" ] && [ ! -L "$1" ] || exit 42; ' +
-  'else [ -f "$1" ] && [ ! -L "$1" ] && cmp -s -- "$4" "$1" || exit 42; fi; ' +
-  '[ -z "$2" ] || mv -f -- "$2" "$1" || exit 43';
-const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const UNPRINTABLE = pythonRegex(String.raw`[^\x20-\x7e]`);
 const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
 
@@ -37,37 +32,26 @@ export const failResult = (msg: string): { kind: "exit"; result: SelectionResult
   result: handled(1, [action(msg)]),
 });
 
-const canRun = (path: string): boolean => {
-  try {
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-export function findFlock(): string {
-  const flock = canRun(SHELL_PATH) ? FLOCK_PATHS.find(canRun) : undefined;
-  if (flock === undefined) return deferNow("owner lock needs Python");
-  const res = spawnSync(flock, ["-h"], { stdio: "pipe", shell: false, timeout: 5_000 });
-  if (res.error !== undefined) return deferNow("owner lock needs Python");
-  const help = `${res.stdout.toString("utf8")}${res.stderr.toString("utf8")}`;
-  if (!help.toLowerCase().includes("flock") || !help.includes("x") || !help.includes("n"))
-    return deferNow("owner lock needs Python");
-  return flock;
-}
-
 export function checkLockFile(lock: string): void {
   const info = lstatSync(lock, { throwIfNoEntry: false });
   if (info !== undefined && !info.isFile()) deferNow("owner lock is not a regular file");
 }
 
-export function touchLock(flock: string, lock: string): void {
-  spawnSync(flock, ["-x", "-n", lock, "/bin/true"], {
-    stdio: "pipe",
-    shell: false,
-    timeout: 5_000,
-  });
+export function touchLock(lock: string): void {
+  try {
+    tryLockDb(lock)?.release();
+  } catch {
+    // Best-effort creation on exit paths, matching the previous non-blocking flock touch.
+  }
+}
+
+function unlinkQuiet(file: string | undefined): void {
+  if (file === undefined) return;
+  try {
+    unlinkSync(file);
+  } catch {
+    // Already moved or never created.
+  }
 }
 
 function writeTemp(dir: string, bytes: Buffer): string {
@@ -80,68 +64,64 @@ function writeTemp(dir: string, bytes: Buffer): string {
     return temp;
   } catch (error) {
     if (fd !== undefined) closeSync(fd);
-    try {
-      unlinkSync(temp);
-    } catch {
-      // Never created.
-    }
+    unlinkQuiet(temp);
     throw error;
   }
 }
 
+function stateMatches(path: string, raw: RawState): boolean {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!raw.exists) return info === undefined;
+  if (info === undefined || !info.isFile()) return false;
+  return readFileSync(path).equals(raw.bytes);
+}
+
 export function casWrite(
-  flock: string,
   path: string,
   raw: RawState,
   text?: string,
 ): "ok" | "retry" | "err" | "defer" {
-  const dir = dirname(path);
   let temp: string | undefined;
-  let expected: string | undefined;
   try {
-    if (text !== undefined) temp = writeTemp(dir, Buffer.from(text, "utf8"));
-    if (raw.exists) expected = writeTemp(dir, raw.bytes);
-    const args = [
-      "-x",
-      "-n",
-      path + ".lock",
-      SHELL_PATH,
-      "-c",
-      CAS_SCRIPT,
-      "sh",
-      path,
-      temp ?? "",
-      raw.exists ? "match" : "absent",
-      expected ?? "",
-    ];
-    const mark = (out: "ok" | "err") => (text !== undefined && markWrite(path), out);
-    const end = Date.now() + 30_000;
-    for (;;) {
-      const res = spawnSync(flock, args, { stdio: "pipe", shell: false, timeout: 5_000 });
-      if (res.status === 42) return "retry";
-      if (res.status === 0) return mark("ok");
-      if (res.error !== undefined || res.status === null || res.status === 43 || res.status > 128)
-        return mark("err");
-      if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "" || Date.now() >= end)
-        return "defer";
-      Atomics.wait(SLEEPER, 0, 0, 20);
-    }
+    if (text !== undefined) temp = writeTemp(dirname(path), Buffer.from(text, "utf8"));
   } catch {
     return "defer";
-  } finally {
-    for (const file of [temp, expected]) {
-      if (file === undefined) continue;
-      try {
-        unlinkSync(file);
-      } catch {
-        // Already moved or never created.
-      }
+  }
+  let held: ReturnType<typeof holdLockDb>;
+  try {
+    held = holdLockDb(path + LOCK_SUFFIX);
+  } catch {
+    unlinkQuiet(temp);
+    return "defer";
+  }
+  try {
+    let matched: boolean;
+    try {
+      matched = stateMatches(path, raw);
+    } catch {
+      return "defer";
     }
+    if (!matched) return "retry";
+    if (temp === undefined) return "ok";
+    markWrite(path);
+    try {
+      renameSync(temp, path);
+      temp = undefined;
+      return "ok";
+    } catch {
+      return "err";
+    }
+  } finally {
+    try {
+      held.release();
+    } catch {
+      // Closing the connection releases the lock.
+    }
+    unlinkQuiet(temp);
   }
 }
 
 export function casCommit(
-  flock: string,
   path: string,
   missing: string,
   raw: RawState,
@@ -154,7 +134,7 @@ export function casCommit(
     const cur = i === 0 ? loaded : parseJson(curRaw.text);
     if (!isMap(cur)) return errMsg;
     const body = build(cur);
-    const out = casWrite(flock, path, curRaw, body);
+    const out = casWrite(path, curRaw, body);
     if (out === "ok") return undefined;
     if (out === "defer") return deferNow("owner lock or write failed before replace");
     if (out === "err") return errMsg;

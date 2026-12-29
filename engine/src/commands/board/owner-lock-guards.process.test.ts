@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
 import { guarded, handled } from "../selection/types.ts";
-import { casCommit, casWrite, findFlock, pyJson } from "./owner-lock.ts";
+import { casCommit, casWrite, LOCK_SUFFIX, pyJson } from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 // Regression tests for #2025 r1 findings F1 (pre-mv defer / writeGuard) and F2 (JSON key order).
@@ -18,12 +18,10 @@ void test("F1: casCommit retry then parseJson defer leaves writeGuard undefined"
     resetWrite();
     const state = join(box, "state.json");
     writeFileSync(state, '{"a": 1}\n');
-    const flock = findFlock();
     const raw = readState(state, "{}");
     const loaded = parseJson(raw.text);
     const out = guarded(() => {
       const err = casCommit(
-        flock,
         state,
         "{}",
         raw,
@@ -51,13 +49,11 @@ void test("F1: casCommit retry then build defer leaves writeGuard undefined", ()
     resetWrite();
     const state = join(box, "state.json");
     writeFileSync(state, '{"a": 1}\n');
-    const flock = findFlock();
     const raw = readState(state, "{}");
     const loaded = parseJson(raw.text);
     let step = 0;
     const out = guarded(() => {
       const err = casCommit(
-        flock,
         state,
         "{}",
         raw,
@@ -89,14 +85,13 @@ void test("F1: casCommit defers on read-only dir and exhausted retries without w
     resetWrite();
     const state = join(box, "state.json");
     writeFileSync(state, '{"a": 1}\n');
-    const flock = findFlock();
     const raw = readState(state, "{}");
     const loaded = parseJson(raw.text);
     if (process.getuid?.() !== 0) {
       chmodSync(box, 0o500);
       try {
         const ro = guarded(() => {
-          const err = casCommit(flock, state, "{}", raw, loaded, () => '{"a": 2}\n', "failed");
+          const err = casCommit(state, "{}", raw, loaded, () => '{"a": 2}\n', "failed");
           return err === undefined ? handled(0, []) : handled(1, [err]);
         });
         assert.equal(ro.kind, "defer", JSON.stringify(ro));
@@ -109,7 +104,6 @@ void test("F1: casCommit defers on read-only dir and exhausted retries without w
     let n = 1;
     const exhausted = guarded(() => {
       const err = casCommit(
-        flock,
         state,
         "{}",
         raw,
@@ -131,21 +125,17 @@ void test("F1: casCommit defers on read-only dir and exhausted retries without w
   }
 });
 
-void test("F1: casWrite defers on non-busy exit 1 and marks write on status 43", () => {
-  const box = mkdtempSync(join(tmpdir(), "board-1a-f1-mv-"));
+void test("F1: casWrite defers on unusable SQLite lock without marking write", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-1a-f1-lock-"));
   try {
     resetWrite();
     const state = join(box, "state.json");
     writeFileSync(state, '{"a": 1}\n');
     const raw = readState(state, "{}");
-    const busyErr = join(box, "fake-lock-err");
-    writeFileSync(busyErr, '#!/bin/sh\necho "cannot open lock" >&2\nexit 1\n', { mode: 0o755 });
-    assert.equal(casWrite(busyErr, state, raw, '{"a": 2}\n'), "defer");
+    symlinkSync("missing", state + LOCK_SUFFIX);
+    assert.equal(casWrite(state, raw, '{"a": 2}\n'), "defer");
     assert.equal(writeGuard(["board"]), undefined);
-    const fake = join(box, "fake-flock");
-    writeFileSync(fake, "#!/bin/sh\nexit 43\n", { mode: 0o755 });
-    assert.equal(casWrite(fake, state, raw, '{"a": 2}\n'), "err");
-    assert.equal(writeGuard(["board"])?.includes("engine failed after writing"), true);
+    assert.equal(readFileSync(state, "utf8"), '{"a": 1}\n');
   } finally {
     resetWrite();
     rmSync(box, { recursive: true, force: true });

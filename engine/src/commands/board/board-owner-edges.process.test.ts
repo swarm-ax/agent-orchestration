@@ -149,14 +149,14 @@ const edges: Spec[] = [
     name: "mine symlink lock file defers without write",
     args: ["--mine", "owner-1"],
     plans: OWNED,
-    links: { ".skill-versions.json.lock": "missing-target" },
+    links: { ".skill-versions.json.lock.sqlite": "missing-target" },
     defers: "owner lock is not a regular file",
   },
   {
     name: "mine FIFO lock file defers without write",
     args: ["--mine", "owner-1"],
     plans: OWNED,
-    fifo: ".board-nudges.json.lock",
+    fifo: ".board-nudges.json.lock.sqlite",
     defers: "owner lock is not a regular file",
   },
   {
@@ -308,8 +308,9 @@ void test("board owner real-shape parity cases", async (t) => {
   for (const spec of realShape) await t.test(spec.name, () => runPair(spec));
 });
 
-void test("board owner waits for a concurrent Python flock and merges both owners", async () => {
+void test("board owner waits for a concurrent SQLite lock and merges both owners", async () => {
   const box = mkdtempSync(join(tmpdir(), "board-owner-lock-"));
+  const lockDbUrl = new URL("../shared/lock-db.ts", import.meta.url).href;
   let holder: ChildProcess | undefined;
   let child: ChildProcess | undefined;
   try {
@@ -325,22 +326,26 @@ void test("board owner waits for a concurrent Python flock and merges both owner
     const state = join(pdir, ".skill-versions.json");
     const initial = versions({ "owner-0": CURRENT_VERSION });
     writeFileSync(state, initial);
-    const pyScript = [
-      "import fcntl,json,sys",
-      "s,l,v=sys.argv[1:4]",
-      "with open(l,'a+b') as fh:",
-      " fcntl.flock(fh.fileno(),fcntl.LOCK_EX)",
-      " before=open(s,'rb').read()",
-      " print('locked',flush=True)",
-      " sys.stdin.read()",
-      " after=open(s,'rb').read()",
-      " assert after==before, f'state changed under lock: {after!r}'",
-      " d=json.loads(after.decode()); d['owner-py']=v",
-      " open(s,'w').write(json.dumps(d,sort_keys=True)+'\\n')",
+    const holderScript = [
+      `import { readFileSync, writeFileSync } from "node:fs";`,
+      `import { holdLockDb } from ${JSON.stringify(lockDbUrl)};`,
+      `const [s, l, v] = process.argv.slice(1);`,
+      `const held = holdLockDb(l);`,
+      `try {`,
+      `  const before = readFileSync(s);`,
+      `  process.stdout.write("locked\\n");`,
+      `  await new Promise((r) => { process.stdin.resume(); process.stdin.once("end", r); });`,
+      `  const after = readFileSync(s);`,
+      `  if (!after.equals(before)) throw new Error("state changed under lock: " + after.toString());`,
+      `  const d = JSON.parse(after.toString("utf8")); d["owner-other"] = v;`,
+      `  writeFileSync(s, JSON.stringify(d) + "\\n");`,
+      `} finally { held.release(); }`,
     ].join("\n");
-    holder = spawn("python3", ["-c", pyScript, state, state + ".lock", CURRENT_VERSION], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    holder = spawn(
+      process.execPath,
+      ["--input-type=module", "-e", holderScript, state, state + ".lock.sqlite", CURRENT_VERSION],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
     const h = holder;
     let holderErr = "";
     h.stderr?.on("data", (c: Buffer) => {
@@ -399,18 +404,18 @@ process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
     // Hold the lock until the engine has reached casWrite and is proven not to have written.
     let sawWait = false;
     for (let i = 0; i < 150; i++) {
-      assert.equal(exited, false, `engine exited while Python held flock: ${out} ${err}`);
-      assert.equal(readFileSync(state, "utf8"), initial, "engine wrote while Python held flock");
+      assert.equal(exited, false, `engine exited while SQLite lock was held: ${out} ${err}`);
+      assert.equal(readFileSync(state, "utf8"), initial, "engine wrote while SQLite lock was held");
       if (readdirSync(pdir).some((f) => f.startsWith(".orch-"))) {
         sawWait = true;
         break;
       }
       await pause(20);
     }
-    assert.ok(sawWait, "engine never entered casWrite wait while Python held flock");
+    assert.ok(sawWait, "engine never entered casWrite wait while SQLite lock was held");
     await pause(120);
-    assert.equal(exited, false, `engine finished before flock release: ${out}`);
-    assert.equal(readFileSync(state, "utf8"), initial, "engine wrote before flock release");
+    assert.equal(exited, false, `engine finished before SQLite lock release: ${out}`);
+    assert.equal(readFileSync(state, "utf8"), initial, "engine wrote before SQLite lock release");
     h.stdin?.end();
     assert.equal(await holderExit, 0, holderErr);
     assert.equal(await childExit, 0, err);
@@ -426,7 +431,7 @@ process.stdout.write("RESULT:" + JSON.stringify(res) + "\\n");`;
     assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), {
       "owner-0": CURRENT_VERSION,
       "owner-1": CURRENT_VERSION,
-      "owner-py": CURRENT_VERSION,
+      "owner-other": CURRENT_VERSION,
     });
   } finally {
     if (holder && holder.exitCode === null) holder.kill("SIGKILL");

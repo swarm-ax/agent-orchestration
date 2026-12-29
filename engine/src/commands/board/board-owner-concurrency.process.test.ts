@@ -1,18 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { tryLockDb } from "../shared/lock-db.ts";
 import {
   CURRENT_VERSION,
   fp,
@@ -24,6 +17,7 @@ import {
 } from "./owner-harness.process.test.ts";
 
 const ENTRY_URL = new URL("./entry.ts", import.meta.url).href;
+const LOCK_DB_URL = new URL("../shared/lock-db.ts", import.meta.url).href;
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 type BoardOutcome = { status: string; exitCode?: number; stdout?: string; stderr?: string };
@@ -64,18 +58,25 @@ function makeFixture(skillVersion: string, changelog: string, initialVersions?: 
   return { box, pdir, env };
 }
 
-async function holdFlock(lockPath: string) {
-  const py = `
-import fcntl, json, pathlib, sys
-with open(sys.argv[1], "a+b") as fh:
-    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-    print("locked", flush=True)
-    update = sys.stdin.read()
-    if update:
-        path, contents = json.loads(update)
-        pathlib.Path(path).write_text(contents, encoding="utf-8")
-`;
-  const child = spawn("python3", ["-c", py, lockPath], { stdio: ["pipe", "pipe", "pipe"] });
+async function holdSqliteLock(lockPath: string) {
+  const script = [
+    `import { writeFileSync } from "node:fs";`,
+    `import { holdLockDb } from ${JSON.stringify(LOCK_DB_URL)};`,
+    `const held = holdLockDb(process.argv[1]);`,
+    `try {`,
+    `  process.stdout.write("locked\\n");`,
+    `  let buf = "";`,
+    `  process.stdin.setEncoding("utf8");`,
+    `  for await (const chunk of process.stdin) buf += chunk;`,
+    `  if (buf) {`,
+    `    const [path, contents] = JSON.parse(buf);`,
+    `    writeFileSync(path, contents, "utf8");`,
+    `  }`,
+    `} finally { held.release(); }`,
+  ].join("\n");
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script, lockPath], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   const exit = new Promise<number | null>((r) => child.once("exit", r));
   await new Promise<void>((resolveReady, rejectReady) => {
     let buf = "";
@@ -156,19 +157,21 @@ async function waitForTempFiles(
   minCount: number,
   children: readonly BoardChild[],
   freeLock?: string,
-  expectedBytes?: number,
 ): Promise<void> {
   for (let i = 0; i < 200; i++) {
     for (const c of children) assert.equal(c.exited(), false, "child exited while lock was held");
-    const temps = readdirSync(pdir).filter(
-      (f) =>
-        f.startsWith(".orch-") &&
-        (expectedBytes === undefined ||
-          statSync(join(pdir, f), { throwIfNoEntry: false })?.size === expectedBytes),
-    );
+    const temps = readdirSync(pdir).filter((f) => f.startsWith(".orch-"));
     const lockFree =
       freeLock === undefined ||
-      spawnSync("flock", ["-x", "-n", freeLock, "/bin/true"], { stdio: "pipe" }).status === 0;
+      (() => {
+        try {
+          const handle = tryLockDb(freeLock);
+          handle?.release();
+          return handle !== undefined;
+        } catch {
+          return false;
+        }
+      })();
     if (temps.length >= minCount && lockFree) return;
     await pause(20);
   }
@@ -181,13 +184,13 @@ const ACKNOWLEDGED = versions({ "owner-1": CURRENT_VERSION });
 
 void test("F1: two concurrent board --mine processes deliver an owner question exactly once", async () => {
   const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
-  const holder = await holdFlock(join(pdir, ".board-nudges.json.lock"));
+  const holder = await holdSqliteLock(join(pdir, ".board-nudges.json.lock.sqlite"));
   const children: BoardChild[] = [];
   try {
     const args = ["--mine", "owner-1", "--now", NOW];
     children.push(spawnBoard(args, env), spawnBoard(args, env));
     await Promise.all(children.map((c) => c.ready));
-    await waitForTempFiles(pdir, 2, children, join(pdir, ".skill-versions.json.lock"));
+    await waitForTempFiles(pdir, 2, children, join(pdir, ".skill-versions.json.lock.sqlite"));
     await holder.release();
     const results = await Promise.all(children.map((c) => c.result));
     for (const res of results) {
@@ -215,6 +218,39 @@ void test("F1: two concurrent board --mine processes deliver an owner question e
   }
 });
 
+async function waitForBlocked(
+  children: readonly BoardChild[],
+  requireFile?: string,
+  freeLock?: string,
+): Promise<void> {
+  if (requireFile !== undefined) {
+    let seen = false;
+    for (let i = 0; i < 200; i++) {
+      for (const c of children) assert.equal(c.exited(), false, "child exited while lock was held");
+      const hasFile = readdirSync(requireFile).length > 0;
+      const lockFree =
+        freeLock === undefined ||
+        (() => {
+          try {
+            const handle = tryLockDb(freeLock);
+            handle?.release();
+            return handle !== undefined;
+          } catch {
+            return false;
+          }
+        })();
+      if (hasFile && lockFree) {
+        seen = true;
+        break;
+      }
+      await pause(20);
+    }
+    assert.ok(seen, `timed out waiting for lock activity in ${requireFile}`);
+  }
+  await pause(200);
+  for (const c of children) assert.equal(c.exited(), false, "child exited while lock was held");
+}
+
 void test("I1: concurrent board --mine delivers once when an already-reported question becomes due under the lock", async () => {
   const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
   const path = join(pdir, ".board-nudges.json");
@@ -222,14 +258,14 @@ void test("I1: concurrent board --mine delivers once when an already-reported qu
     "owner-1": { '["alpha", "a2"]': { fingerprint: fp(["pick a name", "pending"]), ts: NOW } },
   });
   writeFileSync(path, initial);
-  const holder = await holdFlock(path + ".lock");
+  const holder = await holdSqliteLock(path + ".lock.sqlite");
   const children: BoardChild[] = [];
   try {
     const args = ["--mine", "owner-1", "--now", NOW];
     children.push(spawnBoard(args, env), spawnBoard(args, env));
     await Promise.all(children.map((c) => c.ready));
-    // The delivery snapshot has a different size from the skill-version snapshot.
-    await waitForTempFiles(pdir, 2, children, undefined, Buffer.byteLength(initial));
+    // Wait until both children have passed the skill-version check and blocked on the nudges lock.
+    await waitForBlocked(children, pdir, join(pdir, ".skill-versions.json.lock.sqlite"));
     await holder.release([path, nudges({})]);
 
     const results = await Promise.all(children.map((c) => c.result));
@@ -255,13 +291,14 @@ for (const [label, initial] of [
   void test(`F1: concurrent board --mine never reverts an ack (${label})`, async () => {
     const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, initial);
     const path = join(pdir, ".skill-versions.json");
-    const holder = await holdFlock(path + ".lock");
+    const holder = await holdSqliteLock(path + ".lock.sqlite");
     const children: BoardChild[] = [];
     try {
       const reader = spawnBoard(["--mine", "owner-1", "--now", NOW], env);
       children.push(reader);
       await reader.ready;
-      await waitForTempFiles(pdir, 1, [reader]);
+      if (initial === undefined) await waitForTempFiles(pdir, 1, [reader]);
+      else await waitForBlocked([reader]);
       // Commit the ack before releasing the lock the reader is waiting on.
       await holder.release([path, ACKNOWLEDGED]);
       const readRes = await reader.result;
