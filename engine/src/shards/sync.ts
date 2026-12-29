@@ -1,14 +1,20 @@
 // Immutable peer shard and verified monthly snapshot sync over ShardFs / safe-fs.ts.
-// Each host owns and pushes only `<root>/shards/<host>/<repo>/` and pulls peers (`!== host`).
-// Lock files are local only and never synced.
+// Each host owns `<root>/shards/<host>/<repo>/` and pulls peers (`!== host`). Lock files stay local.
 import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { LocalShardBackend } from "./backend.ts";
-import { LOG_FILE, shardDir, shardKey, type ShardId } from "./layout.ts";
+import { LOCK_FILE, LOG_FILE, shardDir, shardKey, type ShardId } from "./layout.ts";
 import { origin, readLog } from "./log.ts";
-import { checkDir, privateDir, verifiedDir, withPrivate, type ShardFs } from "./safe-fs.ts";
+import {
+  checkDir,
+  checkSidecars,
+  privateDir,
+  verifiedDir,
+  withPrivate,
+  type ShardFs,
+} from "./safe-fs.ts";
 import { SHARD_DEFAULTS, type ShardSettings } from "./settings.ts";
 import { SNAPSHOT_DIR, snapshotMonthFromPath, snapshotPath, verifySnapshot } from "./snapshot.ts";
 
@@ -54,6 +60,24 @@ export type GitTransportOptions = {
 };
 
 const ZERO = new Uint8Array();
+const MAX_PUSH_RETRIES = 4;
+const GIT_TIMEOUT_MS = 30_000;
+const STRIP_GIT_ENV = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+];
+const emptyResult = (): SyncResult => ({
+  logsUpdated: [],
+  snapshotsUpdated: [],
+  skipped: [],
+  errors: [],
+});
 const readAll = (fs: ShardFs, path: string): Uint8Array | undefined =>
   withPrivate(
     fs,
@@ -62,238 +86,284 @@ const readAll = (fs: ShardFs, path: string): Uint8Array | undefined =>
     (h, info) => fs.read(h, 0, info.size),
     () => undefined,
   );
-
-function bytesPrefix(full: Uint8Array, prefix: Uint8Array): boolean {
+const formatErr = (shard: string, error: unknown): SyncShardError => {
+  const msg = error instanceof Error ? error.message : String(error);
+  return { shard, reason: msg.includes("action:") ? msg : `${msg}; action: inspect ${shard}` };
+};
+const bytesPrefix = (full: Uint8Array, prefix: Uint8Array): boolean => {
   if (full.length < prefix.length) return false;
   for (let i = 0; i < prefix.length; i++) if (full[i] !== prefix[i]) return false;
   return true;
-}
-
-function listSnapMonths(fs: ShardFs, root: string, shard: ShardId): string[] {
+};
+const listSnapMonths = (fs: ShardFs, root: string, shard: ShardId): string[] => {
   const dir = shardDir(root, shard);
   const snapDir = `${dir}/${SNAPSHOT_DIR}`;
   if (!privateDir(fs, root, dir, false, false) || fs.lstat(snapDir) === undefined) return [];
   checkDir(fs, snapDir);
   return (fs.files?.(snapDir) ?? [])
-    .map((name) => snapshotMonthFromPath(name))
+    .map((n) => snapshotMonthFromPath(n))
     .filter((m): m is string => m !== undefined)
     .sort();
-}
-
-function readVerifiedSnap(
+};
+const readVerifiedSnap = (
   fs: ShardFs,
   root: string,
   shard: ShardId,
   month: string,
-): Uint8Array | undefined {
+): Uint8Array | undefined => {
   const path = snapshotPath(root, shard, month);
   if (fs.lstat(path) === undefined) return undefined;
   const checked = verifySnapshot(fs, path);
   if (!checked.ok)
     throw new Error(`Snapshot check failed: ${checked.reason}; action: inspect ${path}`);
+  const expected = shardKey(shard);
+  if (checked.snapshot.shard !== expected)
+    throw new Error(
+      `Snapshot shard "${checked.snapshot.shard}" does not match "${expected}"; action: inspect ${path}`,
+    );
   return readAll(fs, path);
-}
-
-function appendTail(
+};
+const writePrivateBytes = (
   fs: ShardFs,
   root: string,
-  shard: ShardId,
-  tail: Uint8Array,
-  existingSize: number,
-  durable: boolean,
-): void {
-  const dir = shardDir(root, shard);
-  privateDir(fs, root, dir, durable);
-  withPrivate(fs, `${dir}/${LOG_FILE}`, "append", (h, info) => {
-    if (info.size !== existingSize)
-      throw new Error(`Shard ${shardKey(shard)} size changed during sync; action: retry sync`);
-    fs.write(h, tail);
-    if (durable) fs.sync(h);
-    if (durable && existingSize === 0) fs.syncDir(dir);
-  });
-}
-
-function writeSnap(
-  fs: ShardFs,
-  root: string,
-  shard: ShardId,
-  month: string,
+  dir: string,
+  path: string,
   bytes: Uint8Array,
+  expectedSize: number,
   durable: boolean,
-): void {
-  const snapDir = `${shardDir(root, shard)}/${SNAPSHOT_DIR}`;
-  privateDir(fs, root, snapDir, durable);
-  const target = snapshotPath(root, shard, month);
-  withPrivate(fs, target, "append", (h, info) => {
-    if (info.size > 0)
-      throw new Error(
-        `Snapshot ${target} already exists; action: verify it instead of overwriting`,
-      );
+  why: string,
+): void => {
+  privateDir(fs, root, dir, durable);
+  withPrivate(fs, path, "append", (h, info) => {
+    if (info.size !== expectedSize) throw new Error(why);
     fs.write(h, bytes);
     if (durable) fs.sync(h);
-    if (durable) fs.syncDir(snapDir);
+    if (durable && expectedSize === 0) fs.syncDir(dir);
   });
-}
-
-function formatErr(shard: string, error: unknown): SyncShardError {
-  const msg = error instanceof Error ? error.message : String(error);
-  return { shard, reason: msg.includes("action:") ? msg : `${msg}; action: inspect ${shard}` };
-}
-
+};
+const withShardLock = <T>(
+  fs: ShardFs,
+  root: string,
+  shard: ShardId,
+  settings: ShardSettings,
+  fn: () => T,
+): T => {
+  const dir = shardDir(root, shard);
+  privateDir(fs, root, dir, settings.durable);
+  const lock = `${dir}/${LOCK_FILE}`;
+  const expected = withPrivate(fs, lock, "append", (_, info) => info);
+  checkSidecars(fs, lock);
+  return fs.lock(lock, expected, settings, fn);
+};
 /** Create a directory-backed sync transport over any ShardFs root. */
 export function createDirTransport(fs: ShardFs, peerRoot: string, durable = false): SyncTransport {
-  const listShards = (): ShardId[] =>
-    new LocalShardBackend({
-      root: peerRoot,
-      host: "sync_peer",
-      fs,
-      settings: { ...SHARD_DEFAULTS, layout: "sharded", durable },
-      now: () => 0,
-    }).discover();
+  const settings = { ...SHARD_DEFAULTS, layout: "sharded" as const, durable };
   return {
-    listShards,
+    listShards: () =>
+      new LocalShardBackend({
+        root: peerRoot,
+        host: "sync_peer",
+        fs,
+        settings,
+        now: () => 0,
+      }).discover(),
     readLog: (s) => {
       const dir = shardDir(peerRoot, s);
       return verifiedDir(fs, peerRoot, dir) ? readAll(fs, `${dir}/${LOG_FILE}`) : undefined;
     },
-    writeLog: (s, bytes, size) => appendTail(fs, peerRoot, s, bytes, size, durable),
+    writeLog: (s, b, sz) => {
+      const dir = shardDir(peerRoot, s);
+      writePrivateBytes(
+        fs,
+        peerRoot,
+        dir,
+        `${dir}/${LOG_FILE}`,
+        b,
+        sz,
+        durable,
+        `Shard ${shardKey(s)} size changed; action: retry sync`,
+      );
+    },
     listSnapshots: (s) => listSnapMonths(fs, peerRoot, s),
     readSnapshot: (s, m) => readVerifiedSnap(fs, peerRoot, s, m),
-    writeSnapshot: (s, m, bytes) => writeSnap(fs, peerRoot, s, m, bytes, durable),
+    writeSnapshot: (s, m, b) => {
+      const path = snapshotPath(peerRoot, s, m);
+      writePrivateBytes(
+        fs,
+        peerRoot,
+        `${shardDir(peerRoot, s)}/${SNAPSHOT_DIR}`,
+        path,
+        b,
+        0,
+        durable,
+        `Snapshot ${path} exists; action: verify instead`,
+      );
+    },
     digest: (b) => fs.digest(b),
   };
 }
-
-function defaultGit(args: readonly string[], cwd: string): GitCommandResult {
-  const r = spawnSync("git", [...args], { cwd, encoding: "utf8", shell: false });
-  return { status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
-}
-
-function tightenPrivate(dir: string): void {
+const defaultGit = (args: readonly string[], cwd: string): GitCommandResult => {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  for (const key of STRIP_GIT_ENV) delete env[key];
+  const r = spawnSync("git", [...args], {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    timeout: GIT_TIMEOUT_MS,
+    env,
+  });
+  const stderr = typeof r.stderr === "string" ? r.stderr : "";
+  return {
+    status: r.status ?? 1,
+    stdout: typeof r.stdout === "string" ? r.stdout : "",
+    stderr: stderr || (r.error?.message ?? ""),
+  };
+};
+const tightenPrivate = (dir: string): void => {
   const stat = lstatSync(dir, { throwIfNoEntry: false });
   if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return;
   chmodSync(dir, 0o700);
   for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isSymbolicLink()) continue;
     const child = join(dir, e.name);
-    if (!e.isSymbolicLink() && e.isDirectory()) tightenPrivate(child);
-    else if (!e.isSymbolicLink() && e.isFile()) chmodSync(child, 0o600);
+    if (e.isDirectory()) tightenPrivate(child);
+    else if (e.isFile()) chmodSync(child, 0o600);
   }
-}
-
-function runGit(
+};
+const runGit = (
   git: GitRunner,
   args: readonly string[],
   cwd: string,
   hint: string,
-): GitCommandResult {
+): GitCommandResult => {
   const res = git(args, cwd);
   if (res.status !== 0)
     throw new Error(`git ${args[0] ?? ""} failed: ${res.stderr.trim()}; action: ${hint}`);
   return res;
-}
-
-function ensureRepo(
+};
+const ensureRepo = (
   git: GitRunner,
   fs: ShardFs,
   dir: string,
   remote: string,
   branch: string,
-): void {
+): void => {
   if (fs.lstat(`${dir}/.git`) !== undefined) return;
   if (fs.lstat(dir) === undefined) fs.mkdir(dir);
   runGit(git, ["init", "-b", branch], dir, "check git installation");
   runGit(git, ["remote", "add", "origin", remote], dir, "check remote path");
-}
-
+};
+const fetchBranch = (git: GitRunner, cwd: string, branch: string): boolean => {
+  const res = git(["fetch", "origin", branch], cwd);
+  if (res.status === 0) return true;
+  if (res.stderr.toLowerCase().includes("couldn't find remote ref")) return false;
+  throw new Error(`git fetch failed: ${res.stderr.trim()}; action: check remote URL and access`);
+};
+const integrateOrigin = (git: GitRunner, cwd: string, branch: string): void => {
+  if (git(["merge", "--ff-only", `origin/${branch}`], cwd).status === 0) return;
+  const rebased = git(["rebase", `origin/${branch}`], cwd);
+  if (rebased.status === 0) return;
+  git(["rebase", "--abort"], cwd);
+  throw new Error(`git rebase failed: ${rebased.stderr.trim()}; action: resolve git divergence`);
+};
+const needsPush = (git: GitRunner, cwd: string, branch: string): boolean => {
+  const head = git(["rev-parse", "--verify", "HEAD"], cwd);
+  if (head.status !== 0) return false;
+  const remote = git(["rev-parse", "--verify", `origin/${branch}`], cwd);
+  return remote.status !== 0 || head.stdout.trim() !== remote.stdout.trim();
+};
+const pushWithRebase = (git: GitRunner, cwd: string, branch: string): void => {
+  const dirty = runGit(git, ["status", "--porcelain", "--", "shards"], cwd, "check git");
+  if (dirty.stdout.trim() !== "") {
+    runGit(git, ["add", "--", "shards"], cwd, "check git index");
+    runGit(git, ["commit", "-m", "sync shards"], cwd, "check git user config");
+  }
+  if (!needsPush(git, cwd, branch)) return;
+  for (let i = 0; i < MAX_PUSH_RETRIES; i++) {
+    const pushed = git(["push", "origin", `HEAD:refs/heads/${branch}`], cwd);
+    if (pushed.status === 0) return;
+    if (!fetchBranch(git, cwd, branch))
+      throw new Error(`git push failed: ${pushed.stderr.trim()}; action: check remote access`);
+    integrateOrigin(git, cwd, branch);
+    tightenPrivate(join(cwd, "shards"));
+  }
+  throw new Error(`git push exceeded ${String(MAX_PUSH_RETRIES)} retries; action: retry sync`);
+};
 /** Create a git-backed sync transport over a local bare repo or remote URL using ShardFs. */
 export function createGitTransport(options: GitTransportOptions): SyncTransport {
   const { fs, workDir, remote, durable = true } = options;
   const branch = options.branch ?? "main";
   const git = options.git ?? defaultGit;
   const dir = createDirTransport(fs, workDir, durable);
+  const ensure = () => ensureRepo(git, fs, workDir, remote, branch);
   return {
     ...dir,
+    writeLog: (s, b, sz) => (ensure(), dir.writeLog(s, b, sz)),
+    writeSnapshot: (s, m, b) => (ensure(), dir.writeSnapshot(s, m, b)),
     listSnapshots: (shard) => {
       const rel = `shards/${shard.host}/${shard.repo}/${SNAPSHOT_DIR}`;
-      const snapDir = `${workDir}/${rel}`;
-      if (fs.lstat(snapDir) === undefined) return [];
-      checkDir(fs, snapDir);
+      if (fs.lstat(`${workDir}/${rel}`) === undefined) return [];
+      checkDir(fs, `${workDir}/${rel}`);
       const out = git(["ls-files", rel], workDir);
-      if (out.status !== 0) return [];
-      return out.stdout
-        .split("\n")
-        .map((line) => snapshotMonthFromPath(line.trim()))
-        .filter((m): m is string => m !== undefined)
-        .sort();
+      return out.status !== 0
+        ? []
+        : out.stdout
+            .split("\n")
+            .map((l) => snapshotMonthFromPath(l.trim()))
+            .filter((m): m is string => m !== undefined)
+            .sort();
     },
     pull: () => {
-      ensureRepo(git, fs, workDir, remote, branch);
-      if (git(["fetch", "origin", branch], workDir).status !== 0) return;
-      runGit(git, ["merge", "--ff-only", `origin/${branch}`], workDir, "resolve git divergence");
+      ensure();
+      if (!fetchBranch(git, workDir, branch)) return;
+      integrateOrigin(git, workDir, branch);
       tightenPrivate(join(workDir, "shards"));
     },
     push: () => {
-      ensureRepo(git, fs, workDir, remote, branch);
-      if (
-        runGit(
-          git,
-          ["status", "--porcelain", "--", "shards"],
-          workDir,
-          "check git",
-        ).stdout.trim() === ""
-      )
-        return;
-      runGit(git, ["add", "--", "shards"], workDir, "check git index");
-      runGit(git, ["commit", "-m", "sync shards"], workDir, "check git user config");
-      runGit(git, ["push", "origin", `HEAD:refs/heads/${branch}`], workDir, "pull and retry push");
+      ensure();
+      pushWithRebase(git, workDir, branch);
     },
   };
 }
-
-function syncOneLog(
-  src: Uint8Array | undefined,
-  dst: Uint8Array | undefined,
-  shard: ShardId,
-  write: (tail: Uint8Array, existingSize: number) => void,
-): boolean {
-  if (src === undefined || src.length === 0) return false;
-  const current = dst ?? ZERO;
-  if (bytesPrefix(current, src)) return false;
-  if (!bytesPrefix(src, current))
-    throw new Error(`Shard log ${shardKey(shard)} diverged; action: inspect both logs`);
-  write(src.subarray(current.length), current.length);
-  return true;
-}
-
-function syncSnaps(
-  shard: ShardId,
-  months: readonly string[],
-  readSrc: (m: string) => Uint8Array | undefined,
-  readDst: (m: string) => Uint8Array | undefined,
-  writeDst: (m: string, b: Uint8Array) => void,
-  digest: (b: Uint8Array) => string,
-): string[] {
-  const updated: string[] = [];
-  for (const m of months) {
-    const src = readSrc(m);
-    if (src === undefined) continue;
-    const dst = readDst(m);
-    if (dst !== undefined) {
-      if (digest(dst) !== digest(src))
-        throw new Error(`Snapshot mismatch for ${shardKey(shard)} ${m}; action: inspect both`);
+type Target = Omit<SyncTransport, "listShards" | "pull" | "push">;
+const syncShard = (src: Target, dst: Target, shard: ShardId, res: SyncResult): boolean => {
+  const key = shardKey(shard);
+  const srcLog = src.readLog(shard);
+  let logUpdated = false;
+  if (srcLog !== undefined && srcLog.length > 0) {
+    const current = dst.readLog(shard) ?? ZERO;
+    if (!bytesPrefix(current, srcLog)) {
+      if (!bytesPrefix(srcLog, current))
+        throw new Error(`Shard log ${key} diverged; action: inspect both logs`);
+      dst.writeLog(shard, srcLog.subarray(current.length), current.length);
+      res.logsUpdated.push(key);
+      logUpdated = true;
+    }
+  }
+  for (const m of src.listSnapshots(shard)) {
+    const bytes = src.readSnapshot(shard, m);
+    if (bytes === undefined) continue;
+    const existing = dst.readSnapshot(shard, m);
+    if (existing !== undefined) {
+      if (dst.digest(existing) !== dst.digest(bytes))
+        throw new Error(`Snapshot mismatch for ${key} ${m}; action: inspect both`);
       continue;
     }
-    writeDst(m, src);
-    updated.push(`${shardKey(shard)}/${m}`);
+    dst.writeSnapshot(shard, m, bytes);
+    res.snapshotsUpdated.push(`${key}/${m}`);
   }
-  return updated;
-}
-
+  return logUpdated;
+};
 /** Pull immutable peer shard logs and verified monthly snapshots into the local root. */
 export function syncPull(options: SyncOptions): SyncResult {
   const { root, host, fs, settings, transport } = options;
-  const res: SyncResult = { logsUpdated: [], snapshotsUpdated: [], skipped: [], errors: [] };
-  transport.pull?.();
+  const res = emptyResult();
+  const local = createDirTransport(fs, root, settings.durable);
+  try {
+    transport.pull?.();
+  } catch (error) {
+    return { ...res, errors: [formatErr("transport", error)] };
+  }
   for (const shard of transport.listShards()) {
     const key = shardKey(shard);
     if (shard.host === host) {
@@ -301,72 +371,41 @@ export function syncPull(options: SyncOptions): SyncResult {
       continue;
     }
     try {
-      const dir = shardDir(root, shard);
-      const local = verifiedDir(fs, root, dir) ? readAll(fs, `${dir}/${LOG_FILE}`) : undefined;
-      if (
-        syncOneLog(transport.readLog(shard), local, shard, (t, sz) =>
-          appendTail(fs, root, shard, t, sz, settings.durable),
-        )
-      ) {
-        res.logsUpdated.push(key);
-        if (options.observe !== undefined)
-          for (const e of readLog(fs, `${dir}/${LOG_FILE}`, origin(key)).entries)
+      withShardLock(fs, root, shard, settings, () => {
+        if (syncShard(transport, local, shard, res) && options.observe !== undefined)
+          for (const e of readLog(fs, `${shardDir(root, shard)}/${LOG_FILE}`, origin(key)).entries)
             options.observe(e.record.hlc);
-      }
-      res.snapshotsUpdated.push(
-        ...syncSnaps(
-          shard,
-          transport.listSnapshots(shard),
-          (m) => transport.readSnapshot(shard, m),
-          (m) => readAll(fs, snapshotPath(root, shard, m)),
-          (m, b) => writeSnap(fs, root, shard, m, b, settings.durable),
-          (b) => fs.digest(b),
-        ),
-      );
+      });
     } catch (error) {
       res.errors.push(formatErr(key, error));
     }
   }
   return res;
 }
-
 /** Push local host shard logs and verified monthly snapshots to the sync transport. */
 export function syncPush(options: SyncOptions): SyncResult {
   const { root, host, fs, settings, transport } = options;
-  const res: SyncResult = { logsUpdated: [], snapshotsUpdated: [], skipped: [], errors: [] };
-  const backend = new LocalShardBackend({ root, host, fs, settings, now: () => 0 });
-  for (const shard of backend.discover()) {
+  const res = emptyResult();
+  const local = createDirTransport(fs, root, settings.durable);
+  for (const shard of local.listShards()) {
     const key = shardKey(shard);
     if (shard.host !== host) {
       res.skipped.push(key);
       continue;
     }
     try {
-      const local = readAll(fs, `${shardDir(root, shard)}/${LOG_FILE}`);
-      if (
-        syncOneLog(local, transport.readLog(shard), shard, (t, sz) =>
-          transport.writeLog(shard, t, sz),
-        )
-      )
-        res.logsUpdated.push(key);
-      res.snapshotsUpdated.push(
-        ...syncSnaps(
-          shard,
-          listSnapMonths(fs, root, shard),
-          (m) => readVerifiedSnap(fs, root, shard, m),
-          (m) => transport.readSnapshot(shard, m),
-          (m, b) => transport.writeSnapshot(shard, m, b),
-          (b) => transport.digest(b),
-        ),
-      );
+      syncShard(local, transport, shard, res);
     } catch (error) {
       res.errors.push(formatErr(key, error));
     }
   }
-  transport.push?.();
+  try {
+    transport.push?.();
+  } catch (error) {
+    res.errors.push(formatErr("transport", error));
+  }
   return res;
 }
-
 /** Pull peer shards and push local host shards in one pass. */
 export function syncBidirectional(options: SyncOptions): {
   readonly pulled: SyncResult;
