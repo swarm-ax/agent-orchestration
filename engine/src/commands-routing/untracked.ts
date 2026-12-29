@@ -53,11 +53,12 @@ export function selectRanked(
   failOnLow = false,
 ): RoutingResult {
   return untracked(env, harness, failOnLow, (host) => {
-    const call: RankCall = { ...given, available: given.pairs, untracked: true };
-    call.onEmpty = (offers) => {
-      const hold = untrackedQuotaHold(offers, call, host);
+    const asked = { ...given, available: given.pairs };
+    const onEmpty: RankCall["onEmpty"] = (offers) => {
+      const hold = untrackedQuotaHold(offers, asked, host);
       if (hold !== undefined) finish(hold);
     };
+    const call: RankCall = { ...asked, untracked: true, onEmpty };
     if (given.role === "reviewer") {
       const pick = rankReviewer(call, host);
       return handled(0, [
