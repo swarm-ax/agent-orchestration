@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,6 +17,9 @@ import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const CLI = join(import.meta.dirname, "../../cli.ts");
+
+const parseState = (line: string | undefined): string | undefined =>
+  (JSON.parse(line ?? "{}") as { reservation_state?: string }).reservation_state;
 
 function withBox(run: (box: string) => void): void {
   const box = mkdtempSync(join(tmpdir(), "retro-deferred-"));
@@ -113,7 +124,7 @@ void test("live retro report matches Python and defers on stale, exempt, or stee
       "defer",
     );
 
-    // dispatch-exempt row defers
+    // dispatch-exempt row is counted natively in the live retro report
     writeFileSync(
       ledger,
       JSON.stringify({ ts: liveTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
@@ -121,9 +132,11 @@ void test("live retro report matches Python and defers on stale, exempt, or stee
         JSON.stringify({ ts: liveTs, event: "dispatch-exempt", repo: "demo", ref: "9" }) +
         "\n",
     );
-    assert.equal(
-      runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env }).status,
-      "defer",
+    const exemptRes = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+    assert.equal(exemptRes.status, "handled");
+    assert.deepEqual(
+      { exitCode: exemptRes.exitCode, stdout: exemptRes.stdout, stderr: exemptRes.stderr },
+      py(work, argv, env),
     );
 
     // stale start (> 6h ago) defers
@@ -211,11 +224,16 @@ void test("dispatch release matches Python when missing and defers with zero wri
       py(work, missArgv, env),
     );
 
-    // Matching reservation must defer without writing a lock file
+    // Matching reservation is released natively (writes a released row under lock)
     const cfg2 = join(box, "cfg2");
     mkdirSync(cfg2, { recursive: true });
+    const stateDir = join(box, ".local/state/agent-orchestration");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
+    const ledger2 = join(cfg2, "ledger.jsonl");
+    const exp = `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(
-      join(cfg2, "ledger.jsonl"),
+      ledger2,
       JSON.stringify({
         ts: tsNow,
         event: "dispatch",
@@ -223,16 +241,88 @@ void test("dispatch release matches Python when missing and defers with zero wri
         ref: "12",
         claim: "c-1",
         reservation_state: "reserved",
-        expires_at: `${new Date(Date.now() + 3_600_000).toISOString().slice(0, 19)}+00:00`,
+        expires_at: exp,
       }) + "\n",
     );
     const hit = runRetroUpstream("retro-check", missArgv, {
       cwd: work,
       assetsPath: join(cfg2, "assets.yaml"),
       env,
+      skillVersion: "0.0.0",
     });
-    assert.equal(hit.status, "defer");
-    assert.deepEqual(readdirSync(cfg2), ["ledger.jsonl"]);
+    assert.equal(hit.status, "handled");
+    assert.equal(hit.exitCode, 0);
+    assert.equal(hit.stdout, "ok: released dispatch reservation for 12\n");
+    const lines = readFileSync(ledger2, "utf8").trim().split("\n");
+    assert.equal(lines.length, 2);
+    assert.equal(parseState(lines[1]), "released");
+
+    // Releasing an already-released reservation is idempotent (no new write)
+    const again = runRetroUpstream("retro-check", missArgv, {
+      cwd: work,
+      assetsPath: join(cfg2, "assets.yaml"),
+      env,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(again.status, "handled");
+    assert.equal(again.exitCode, 0);
+    assert.equal(again.stdout, "ok: released dispatch reservation for 12\n");
+    assert.equal(readFileSync(ledger2, "utf8").trim().split("\n").length, 2);
+
+    // Releasing an expired reservation reports already expired with no new write
+    const cfg3 = join(box, "cfg3");
+    mkdirSync(cfg3, { recursive: true });
+    const ledger3 = join(cfg3, "ledger.jsonl");
+    const pastExp = `${new Date(Date.now() - 30_000).toISOString().slice(0, 19)}+00:00`;
+    writeFileSync(
+      ledger3,
+      JSON.stringify({
+        ts: tsNow,
+        event: "dispatch",
+        repo: "demo",
+        ref: "12",
+        claim: "c-1",
+        reservation_state: "reserved",
+        expires_at: pastExp,
+      }) + "\n",
+    );
+    const expRes = runRetroUpstream("retro-check", missArgv, {
+      cwd: work,
+      assetsPath: join(cfg3, "assets.yaml"),
+      env,
+      skillVersion: "0.0.0",
+    });
+    assert.equal(expRes.status, "handled");
+    assert.equal(expRes.exitCode, 0);
+    assert.equal(expRes.stdout, "ok: dispatch reservation for 12 already expired\n");
+    assert.equal(readFileSync(ledger3, "utf8").trim().split("\n").length, 1);
+
+    // A deferring ledger config (split layout) defers instead of failing permanently with exit 1
+    const cfg4 = join(box, "cfg4");
+    mkdirSync(cfg4, { recursive: true });
+    const assets4 = join(cfg4, "assets.yaml");
+    writeFileSync(assets4, "preferences:\n  ledger:\n    layout: split\n");
+    const ledger4 = join(cfg4, "ledger.jsonl");
+    writeFileSync(
+      ledger4,
+      JSON.stringify({
+        ts: tsNow,
+        event: "dispatch",
+        repo: "demo",
+        ref: "12",
+        claim: "c-1",
+        reservation_state: "reserved",
+        expires_at: exp,
+      }) + "\n",
+    );
+    const splitRes = runRetroUpstream("retro-check", missArgv, {
+      cwd: work,
+      assetsPath: assets4,
+      env: { ...env, AGENT_ORCHESTRATION_ASSETS: assets4 },
+      skillVersion: "0.0.0",
+    });
+    assert.equal(splitRes.status, "defer");
+    assert.equal(readFileSync(ledger4, "utf8").trim().split("\n").length, 1);
   });
 });
 
@@ -365,13 +455,21 @@ c.close()
       holder.once("error", reject);
       holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
     });
+    const stateDir = join(box, ".local/state/agent-orchestration");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
     const res = runRetroUpstream(
       "retro-check",
       ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
-      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box), skillVersion: "0.0.0" },
     );
     await new Promise<void>((resolve) => holder.once("close", () => resolve()));
-    assert.equal(res.status, "defer");
+    assert.equal(res.status, "handled");
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.stdout, "ok: released dispatch reservation for 12\n");
+    const written = readFileSync(ledger, "utf8").trim().split("\n");
+    assert.equal(written.length, 2);
+    assert.equal(parseState(written[1]), "released");
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
@@ -528,7 +626,7 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
     );
     assert.ok(f9.stdout.includes("+00:00"));
 
-    // F5: dispatch containing '/' and omitted --claim both defer
+    // F5: dispatch containing '/' still defers; omitted --claim is handled natively
     assert.equal(
       runRetroUpstream(
         "retro-check",
@@ -537,13 +635,15 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
       ).status,
       "defer",
     );
-    assert.equal(
-      runRetroUpstream("retro-check", ["--repo", "demo", "--dispatch", "12", "--release"], {
-        cwd: work,
-        assetsPath,
-        env,
-      }).status,
-      "defer",
+    const omittedClaim = runRetroUpstream(
+      "retro-check",
+      ["--repo", "demo", "--dispatch", "12", "--release"],
+      { cwd: work, assetsPath, env },
+    );
+    assert.equal(omittedClaim.status, "handled");
+    assert.deepEqual(
+      { exitCode: omittedClaim.exitCode, stdout: omittedClaim.stdout, stderr: omittedClaim.stderr },
+      py(work, ["--repo", "demo", "--dispatch", "12", "--release"], env),
     );
 
     // F6: quoted/spaced retro keys, repo_aliases, and repos all defer
