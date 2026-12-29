@@ -41,6 +41,8 @@ export type ReadRequest = {
   refs?: readonly string[];
   /** Also fail when the active file or the archive list changed before the last line. */
   stable?: boolean;
+  /** Read again, as `_ledger_snapshot` does, however often a rotation beats the archive listing. */
+  follow?: boolean;
   readArchives?: (listed: readonly string[]) => number | undefined;
   /** Throws the caller's error for a failed read; by default every failure defers. */
   fail?: (kind: ReadFailure, reason: string) => never;
@@ -338,43 +340,53 @@ export function* ledgerLines(path: string, request: ReadRequest = {}): Generator
   yield* diskLines(path, request);
 }
 
-function* diskLines(path: string, request: ReadRequest, retry = true): Generator<LedgerLine> {
+function* archiveLines(
+  listed: readonly string[],
+  request: ReadRequest,
+  seen: { pos: number },
+): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
-  const real = located(path, fail);
-  if (real === undefined) return;
-  const active = openSegment(real, fail);
-  try {
-    const listed = archivesOf(real, fail);
-    const current = (): boolean => {
-      const now = named(real, fail);
-      return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
-    };
-    const kept = (names: readonly string[]): boolean =>
-      current() && names.join("\n") === listed.join("\n");
-    const firstWrite = (): boolean => retry && active === undefined && listed.length === 0;
-    if (!current()) {
-      if (!firstWrite()) fail("defer", "ledger rotated while reading");
-      yield* diskLines(path, request, false);
-      return;
+  for (const archive of listed) {
+    const segment = openSegment(archive, fail) ?? fail("access", "ledger archive is gone");
+    try {
+      for (const line of linesOf(segment.fd, archive, request, seen)) yield line;
+    } finally {
+      closeSync(segment.fd);
     }
-    const reduced = request.readArchives?.(listed);
-    const seen = { pos: reduced ?? 0 };
-    for (const archive of reduced === undefined ? listed : []) {
-      const segment = openSegment(archive, fail) ?? fail("access", "ledger archive is gone");
-      try {
-        for (const line of linesOf(segment.fd, archive, request, seen)) yield line;
-      } finally {
-        closeSync(segment.fd);
+  }
+}
+
+function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
+  const fail = request.fail ?? defers;
+  // A loop, so that a read again never holds the descriptors of the attempts before it.
+  for (let retry = true; ; retry = false) {
+    const real = located(path, fail);
+    if (real === undefined) return;
+    const active = openSegment(real, fail);
+    try {
+      const listed = archivesOf(real, fail);
+      const current = (): boolean => {
+        const now = named(real, fail);
+        return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
+      };
+      const kept = (names: readonly string[]): boolean =>
+        current() && names.join("\n") === listed.join("\n");
+      const firstWrite = (): boolean => retry && active === undefined && listed.length === 0;
+      if (!current()) {
+        if (request.follow !== true && !firstWrite()) fail("defer", "ledger rotated while reading");
+        continue;
       }
+      const reduced = request.readArchives?.(listed);
+      const seen = { pos: reduced ?? 0 };
+      if (reduced === undefined) yield* archiveLines(listed, request, seen);
+      if (active !== undefined)
+        for (const line of linesOf(active.fd, real, request, seen)) yield line;
+      request.afterRead?.();
+      const after = archivesOf(real, fail);
+      if (request.stable !== true || kept(after)) return;
+      if (!firstWrite() || after.length > 0) fail("defer", "ledger rotated while reading");
+    } finally {
+      if (active !== undefined) closeSync(active.fd);
     }
-    if (active !== undefined)
-      for (const line of linesOf(active.fd, real, request, seen)) yield line;
-    request.afterRead?.();
-    const after = archivesOf(real, fail);
-    if (request.stable !== true || kept(after)) return;
-    if (!firstWrite() || after.length > 0) fail("defer", "ledger rotated while reading");
-    yield* diskLines(path, request, false);
-  } finally {
-    if (active !== undefined) closeSync(active.fd);
   }
 }

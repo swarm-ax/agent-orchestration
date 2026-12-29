@@ -31,6 +31,8 @@ export function locate(
   if (resolveRewrites(assets)) deferNow("path needs Python");
   const assetsPath = resolve(env.cwd, assets);
   const given = flagText(flags, "--ledger");
+  // `resolve` would drop a trailing "/", which Python's open refuses.
+  if (given !== undefined && resolveRewrites(given)) deferNow("path needs Python");
   const ledger =
     given === undefined
       ? join(dirname(assetsPath), "ledger.jsonl")
