@@ -98,11 +98,10 @@ function storeValue(
   if (val.includes("\ufffd")) deferNow("non-UTF-8 argument needs Python");
   if (name === "--ref" && val.includes("://")) deferNow("--ref URL needs Python");
   if (name === "--role" && !ROLES.has(val)) deferNow(`invalid --role ${val}`);
-  if (
-    (name === "--repo" || name === "--ledger" || name === "--assets") &&
-    (!isAscii(val) || pyStrip(val) === "")
-  )
-    deferNow("empty or non-ASCII path needs Python");
+  if (name === "--repo" || name === "--ledger" || name === "--assets") {
+    if (pyStrip(val) === "") deferNow("empty path needs Python");
+    if (!isAscii(val)) deferNow("non-ASCII path needs Python");
+  }
   if (name === "--known") known.push(val);
   else vals.set(name, val);
 }
