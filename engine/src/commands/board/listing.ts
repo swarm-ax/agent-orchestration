@@ -103,13 +103,7 @@ function adapt(thread: Json): Json {
         return own(entry, "kind") === "subagent" || (typeof child === "string" && child !== "");
       });
       if (hasChild) row.waiting_on = "work";
-      else if (
-        tasks.every((task) => {
-          if (!isMap(task)) return false;
-          const k = own(task, "kind");
-          return typeof k === "string" && k.length > 0;
-        })
-      )
+      else if (tasks.every((task) => isMap(task) && own(task, "kind") === "monitor"))
         row.waiting_on = "external";
     }
   }

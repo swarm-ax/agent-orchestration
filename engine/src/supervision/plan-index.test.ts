@@ -116,7 +116,7 @@ void test("a cold index reads every plan once and gives readPlans' output plus t
       v: number;
       entries: Record<string, { kind: string }>;
     };
-    assert.equal(index.v, 1);
+    assert.equal(index.v, 2);
     assert.deepEqual(
       Object.entries(index.entries)
         .map(([name, entry]) => [name, entry.kind])
@@ -226,7 +226,7 @@ void test("a corrupt, foreign or tampered index is rebuilt from the plans with o
     const one = entries["one.md"] ?? {};
     const cases: [string, string][] = [
       ["{not json", "it is not valid JSON"],
-      [JSON.stringify({ ...good, v: 2 }), "it has another version"],
+      [JSON.stringify({ ...good, v: 1 }), "it has another version"],
       [
         JSON.stringify({ ...good, for: { max_chars: 10, home: dir } }),
         "it was written for other reader settings",
@@ -243,11 +243,11 @@ void test("a corrupt, foreign or tampered index is rebuilt from the plans with o
         "it holds an invalid entry",
       ],
       [
-        `{"v":1,"written_at":"x","for":{},"entries":{"__proto__":{"polluted":true}}}`,
+        `{"v":2,"written_at":"x","for":{},"entries":{"__proto__":{"polluted":true}}}`,
         "it has an invalid header",
       ],
       [
-        `{"v":1,"written_at":${JSON.stringify(good.written_at)},"for":${JSON.stringify(good.for)},"entries":{"__proto__":{"polluted":true}}}`,
+        `{"v":2,"written_at":${JSON.stringify(good.written_at)},"for":${JSON.stringify(good.for)},"entries":{"__proto__":{"polluted":true}}}`,
         "it holds an invalid entry",
       ],
       ["[]", "it is not valid JSON"],

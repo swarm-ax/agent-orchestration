@@ -21,7 +21,7 @@ import { parseInstant } from "./text.ts";
 
 const INDEX = ".supervision.index.json";
 /** Bump when readPlan gives another result for the same bytes, so old indexes are rebuilt. */
-const VERSION = 1;
+const VERSION = 2;
 const RACY_MS = 2000;
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const STAMP = pythonRegex(String.raw`^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+\Z`);

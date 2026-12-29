@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { conversation, dump, t3Rows } from "../commands/board/listing.ts";
 import { evaluate, claimKey } from "./evaluate.ts";
 import type { ConversationRow, EvaluatorInput, PlanInput } from "./model.ts";
+import { indexPlans } from "./plan-index.ts";
 import { readSnapshot } from "./snapshot.ts";
 import { hasAvailableProvider, tickSettings } from "./settings.ts";
 
@@ -227,6 +231,67 @@ providers:
 
   const none = parseYaml("preferences: {}") as YamlMap;
   assert.equal(hasAvailableProvider(none, Date.parse(NOW_15)), true);
+
+  const avoidAndPpuOnly = parseYaml(`
+preferences:
+  pay_per_use: never
+providers:
+  - id: p1
+    status: exhausted
+    exhausted_until: 2026-12-29T05:00:00Z
+  - id: p2
+    status: ok
+    policy: avoid
+  - id: p3
+    status: ok
+    pay_per_use: true
+`) as YamlMap;
+  assert.equal(hasAvailableProvider(avoidAndPpuOnly, Date.parse(NOW_15)), false);
+
+  const askBlocksPpu = parseYaml(`
+preferences:
+  pay_per_use: ask
+providers:
+  - id: p1
+    status: exhausted
+    exhausted_until: 2026-12-29T05:00:00Z
+  - id: p2
+    status: ok
+    pay_per_use: true
+`) as YamlMap;
+  assert.equal(hasAvailableProvider(askBlocksPpu, Date.parse(NOW_15)), false);
+
+  const avoidPlusUsable = parseYaml(`
+preferences:
+  pay_per_use: never
+providers:
+  - id: p1
+    status: exhausted
+    exhausted_until: 2026-12-29T05:00:00Z
+  - id: p2
+    status: ok
+    policy: avoid
+  - id: p3
+    status: ok
+    pay_per_use: true
+  - id: p4
+    status: low
+`) as YamlMap;
+  assert.equal(hasAvailableProvider(avoidPlusUsable, Date.parse(NOW_15)), true);
+
+  const avoidGroupOnly = parseYaml(`
+providers:
+  - id: p1
+    status: ok
+    groups:
+      - name: g1
+        status: exhausted
+        exhausted_until: 2026-12-29T05:00:00Z
+      - name: g2
+        status: ok
+        policy: avoid
+`) as YamlMap;
+  assert.equal(hasAvailableProvider(avoidGroupOnly, Date.parse(NOW_15)), false);
 });
 
 void test("waiting-external: deduped once per (thread, last_activity_at), re-fires after activity", () => {
@@ -336,6 +401,37 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
         pendingBackgroundTasks: [{ kind: "monitor", awaited: true }, null],
       },
       {
+        threadId: "t-command",
+        status: "idle",
+        updatedAt: AT_00,
+        pendingBackgroundTasks: [{ kind: "command", awaited: true }],
+      },
+      {
+        threadId: "t-mon-and-command",
+        status: "idle",
+        updatedAt: AT_00,
+        pendingBackgroundTasks: [
+          { kind: "monitor", awaited: true },
+          { kind: "command", awaited: true },
+        ],
+      },
+      {
+        threadId: "t-mon-cmd-subagent",
+        status: "idle",
+        updatedAt: AT_00,
+        pendingBackgroundTasks: [
+          { kind: "monitor", awaited: true },
+          { kind: "command", awaited: true },
+          { kind: "subagent", awaited: true, childThreadId: "child-3" },
+        ],
+      },
+      {
+        threadId: "t-other-kind",
+        status: "idle",
+        updatedAt: AT_00,
+        pendingBackgroundTasks: [{ kind: "build", awaited: true }],
+      },
+      {
         threadId: "t-empty",
         status: "idle",
         updatedAt: AT_00,
@@ -362,12 +458,16 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
   assert.equal(byId.get("t-mixed")?.waiting_on, "work");
   assert.equal(byId.get("t-child-id")?.waiting_on, "work");
   assert.equal(Object.hasOwn(byId.get("t-with-null")!, "waiting_on"), false);
+  assert.equal(Object.hasOwn(byId.get("t-command")!, "waiting_on"), false);
+  assert.equal(Object.hasOwn(byId.get("t-mon-and-command")!, "waiting_on"), false);
+  assert.equal(byId.get("t-mon-cmd-subagent")?.waiting_on, "work");
+  assert.equal(Object.hasOwn(byId.get("t-other-kind")!, "waiting_on"), false);
   assert.equal(Object.hasOwn(byId.get("t-empty")!, "waiting_on"), false);
   assert.equal(Object.hasOwn(byId.get("t-blocked-wait")!, "waiting_on"), false);
   assert.equal(Object.hasOwn(byId.get("t-running")!, "waiting_on"), false);
 
   const validated = conversation(mixed, false, 200);
-  assert.equal(validated.threads.length, 7);
+  assert.equal(validated.threads.length, 11);
   assert.deepEqual(validated.notes, []);
 
   const badSnap = readSnapshot(
@@ -386,4 +486,63 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
   );
   assert.equal(badSnap.threads.length, 0);
   assert.equal(badSnap.notes.length, 1);
+});
+
+void test("waiting-external: stale version-1 plan index is rebuilt so After dependencies are not dropped", () => {
+  const dir = mkdtempSync(join(tmpdir(), "waiting-ext-index-"));
+  try {
+    writeFileSync(
+      join(dir, "lane-a.md"),
+      [
+        "# lane-a",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| I1 | first | in progress | no | | w1 |",
+        "| I2 | second | pending | no | I1 | |",
+        "",
+      ].join("\n"),
+    );
+    const seed = indexPlans(dir, { maxChars: 200, home: dir });
+    assert.equal(seed.plans[0]?.items[1]?.after?.[0], "I1");
+    // Simulate a legacy v1 index whose cached entry lacks `after`.
+    const v1 = {
+      v: 1,
+      written_at: "2026-12-29T01:00:00Z",
+      for: { max_chars: 200, home: dir },
+      entries: {
+        "lane-a.md": {
+          stamp: "0:0:0:0:0",
+          hash: "0".repeat(64),
+          kind: "plan",
+          plan: {
+            slug: "lane-a",
+            owner: "owner-a",
+            holds: [],
+            repo: null,
+            items: [
+              { id: "I1", state: "in progress", needs: false, threads: ["w1"], thread_harnesses: {}, held: false },
+              { id: "I2", state: "pending", needs: false, threads: [], thread_harnesses: {}, held: false },
+            ],
+          },
+        },
+      },
+    };
+    writeFileSync(join(dir, ".supervision.index.json"), JSON.stringify(v1) + "\n");
+    const rebuilt = indexPlans(dir, { maxChars: 200, home: dir });
+    assert.ok(rebuilt.notes.some((n) => n.includes("it has another version")));
+    assert.deepEqual(rebuilt.plans[0]?.items[1]?.after, ["I1"]);
+    const evalRes = evaluate(baseInput(rebuilt.plans, [extRow("owner-a"), extRow("w1", AT_00, "work")]));
+    assert.deepEqual(
+      evalRes.alerts.filter((a) => a.classification === "waiting-external"),
+      [],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

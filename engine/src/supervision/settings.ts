@@ -96,16 +96,27 @@ function toScope(entry: YamlMap): Scope {
   };
 }
 
-/** True when no providers are configured or at least one configured provider is not exhausted. */
+/** True when no providers are configured or at least one usable provider is not exhausted. */
 export function hasAvailableProvider(assets: YamlMap, nowMs: number): boolean {
   const providers = assets.get("providers");
   if (!Array.isArray(providers) || providers.length === 0) return true;
+  const ppu = preference(assets, "pay_per_use") ?? "never";
+  const ppuBlocked = ppu === "never" || ppu === "ask";
   for (const raw of providers) {
     if (!(raw instanceof Map)) continue;
+    if (raw.get("policy") === "avoid") continue;
+    if (raw.get("pay_per_use") === true && ppuBlocked) continue;
     if (scopeState(toScope(raw), nowMs).status === "exhausted") continue;
     const groups = raw.get("groups");
     if (Array.isArray(groups) && groups.length > 0) {
-      if (groups.some((g) => g instanceof Map && scopeState(toScope(g), nowMs).status !== "exhausted"))
+      if (
+        groups.some(
+          (g) =>
+            g instanceof Map &&
+            g.get("policy") !== "avoid" &&
+            scopeState(toScope(g), nowMs).status !== "exhausted",
+        )
+      )
         return true;
       continue;
     }
