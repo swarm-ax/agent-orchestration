@@ -3,8 +3,8 @@ import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
 import { plainAssets, rejected } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import {
+  baseLineage,
   catalogFresh,
-  lineageLines,
   localCatalog,
   parseCheckNow,
   plainBaseCatalog,
@@ -102,12 +102,7 @@ function cleanCheck(
   const gh = ghWarning(ctx);
   if (pairs === undefined && gh.length > 0) return deferNow("host report");
   const ok = "ok: catalog and assets valid";
-  const lineage =
-    local?.lineage ??
-    lineageLines(
-      Array.isArray(catalog.get("models")) ? (catalog.get("models") as Yaml[]) : [],
-      on.has("--full"),
-    );
+  const lineage = local?.lineage ?? baseLineage(catalog, on.has("--full"));
   const lines = [
     ...(local?.warnings ?? []),
     ...gh,

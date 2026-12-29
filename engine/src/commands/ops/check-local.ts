@@ -155,7 +155,10 @@ function quietVouching(model: YamlMap, models: readonly YamlMap[]): boolean {
   );
 }
 
-export function lineageLines(models: readonly YamlMap[], full: boolean): string[] {
+export const baseLineage = (catalog: YamlMap, full: boolean): string[] =>
+  lineageLines(catalogModels(catalog), full);
+
+function lineageLines(models: readonly YamlMap[], full: boolean): string[] {
   const items = models
     .filter((model) => model.has("replaces"))
     .map((model) => [str(model.get("id")), str(model.get("replaces"))] as const)
