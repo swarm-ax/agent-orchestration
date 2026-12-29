@@ -121,7 +121,9 @@ export { shorthandScope } from "./shorthand-scope.ts";
  * callers: `verdict-claim.ts` with `byName`, `commands/plans/dispatch-selection.ts` without it):
  * - Matching `--repo-name` + non-final receipt (including `exact_shorthand`): answered natively
  *   after `requireNoLocalPlan` (plus `shorthandScope`/`requireNoPlanTransfer` for shorthand).
- * - Matching `--repo-name` + `--final-review`: defers unchanged (range retry / admission order).
+ * - Matching `--repo-name` + `--final-review`: answered natively for modelled final-review
+ *   receipts after `requireNoLocalPlan`; range retry, implementer/shorthand/orchestrator, foreign
+ *   checkout, and shadowed history defer cleanly downstream.
  * - Mismatched `--repo-name`: `otherProjectHold` for modelled PRs; defers unchanged otherwise
  *   (and always defers for `exact_shorthand`).
  * - `--full` on `exact_shorthand`, `bareNumber`, missing receipt, non-ASCII `--repo-name`:
@@ -140,13 +142,7 @@ export function namedRepository(
   if (name === undefined) return undefined;
   // Python never read the marker `withBareNumber` adds, so it refuses this ref.
   if (accepted.bareNumber) deferNow("a shorthand receipt");
-  if (matchesRepoName(name, row.repo, assets)) {
-    // Non-final receipts (including exact shorthand) already passed requireNoLocalPlan on this
-    // attempt, and shorthandScope still checks ledger rows and plan transfer. A final review can
-    // retry its range before the receipt verdict, so it stays deferred here.
-    if (flags.has("--final-review")) deferNow("Python's identity admission");
-    return undefined;
-  }
+  if (matchesRepoName(name, row.repo, assets)) return undefined;
   if (row.exact_shorthand === true) deferNow("a shorthand receipt");
   return (
     otherProjectHold(ref, name, flags, accepted, env) ??

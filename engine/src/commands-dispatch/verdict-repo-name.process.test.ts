@@ -462,4 +462,196 @@ const unmarked: Case[] = ["reviewer", "implementer", "orchestrator"].flatMap((ro
   })),
 );
 
-await runCases([...own, ...shorthandDoubts, ...holds, ...holdDoubts, ...matching, ...unmarked]);
+const finalCap = (over: Fields = {}): Fields => ({
+  event: "review-cap",
+  repo: "r",
+  ref: cleanRef(ref),
+  decision: "final-review",
+  ts: "2026-03-02T10:00:00+00:00",
+  ...range,
+  cycle: "c".repeat(32),
+  ref_identity: identity,
+  host_id: "h",
+  skill_version: "1.0.0",
+  idempotency_key: "1".repeat(32),
+  ...over,
+});
+const finalReceipt = (over: Fields = {}): Fields =>
+  receipt({ ...range, review_families: ["claude"], ...over });
+const finalFor = (label: string, id: Fields, extra: Fields[] = [], rOver: Fields = {}): string =>
+  lines(
+    finalReceipt({ ref: cleanRef(label), ref_identity: id, ...rOver }),
+    ...rounds(3).map((row) => ({ ...row, ref: cleanRef(label), ref_identity: id })),
+    finalCap({ ref: cleanRef(label), ref_identity: id }),
+    ...extra,
+  );
+const finalCase = (name: string, spec: Partial<Case> = {}): Case => ({
+  name: `final review ${name}`,
+  args: final(ref),
+  ledger: finalFor(ref, identity),
+  prepare: (repo) => void pull(repo),
+  ...spec,
+});
+const urlId = { ...identity, proof: { fetch: "github.com/o/r", route: "pull" } };
+const localId = { version: 1, kind: "local", namespace: "r", local_id: "item-12" };
+const boundFinal = {
+  ...receipt({ event: "select", ts: "2026-03-02T11:30:00+00:00", worker_run: "run-1" }),
+  exact_run: true,
+  provider: "claude",
+  model: "claude-opus-5-5",
+  effort: "high",
+  requested: "claude:claude-opus-5-5@high",
+  ...range,
+};
+const otherProof = { ...identity, repo_path: "o/s", proof: { fetch: "github.com/o/s" } };
+const obsJson = JSON.stringify({
+  structuredContent: {
+    childRunId: "run-1",
+    childThreadId: "observed-worker",
+    modelSelection: {
+      providerInstanceId: "claude",
+      model: "claude-opus-5-5",
+      options: [
+        { id: "effort", value: "high" },
+        { id: "fastMode", value: false },
+      ],
+    },
+  },
+});
+const rangeArgs = (over: Record<string, string | null>): string[] => [
+  ...flags({ "--base": range.base, "--head": range.head, ...over }),
+  "--final-review",
+];
+
+const matchingFinal: Case[] = [
+  finalCase("named by its repository"),
+  finalCase("named by an alias", {
+    args: rangeArgs({ "--repo-name": "old" }),
+    files: { "assets.yaml": aliasOld },
+  }),
+  finalCase("named by its repository with --repo-dir", {
+    args: [...final(ref), "--repo-dir", "."],
+  }),
+  finalCase("named by its repository by pull URL", {
+    args: final(url),
+    ledger: finalFor(url, urlId),
+  }),
+  finalCase("named by its repository replaying a claimed slot", {
+    ledger: lines(
+      finalReceipt(),
+      ...rounds(3),
+      finalCap({ worker_run: "run-1", selection: "sel-1", exact_run: true }),
+      boundFinal,
+    ),
+  }),
+  finalCase("named by its repository when another turn claimed the slot", {
+    ledger: lines(
+      finalReceipt(),
+      ...rounds(3),
+      finalCap({ worker_run: "other-run", selection: "sel-0", exact_run: true }),
+    ),
+  }),
+  finalCase("named by its repository beside an unrelated historical local plan", {
+    ledger: finalFor(
+      ref,
+      identity,
+      plan.map((row) => ({ ...row, base: "1".repeat(40), head: "2".repeat(40) })),
+    ),
+  }),
+  finalCase("named by its repository beside another repository's proven round", {
+    ledger: finalFor(ref, identity, [
+      {
+        ...rounds(1)[0],
+        repo: "s",
+        ref: "github.com/o/s#12",
+        run_id: "other-round-1",
+        ref_identity: otherProof,
+      },
+    ]),
+  }),
+  finalCase("of a local ref named by its repository", {
+    args: final("item-12"),
+    ledger: finalFor("item-12", localId),
+  }),
+  finalCase("named by its repository with --observed file and --worker-run", {
+    args: [
+      ...rangeArgs({
+        "--repo-name": "r",
+        "--provider": null,
+        "--model": null,
+        "--effort": null,
+        "--service-tier": null,
+        "--harness": "t3",
+      }),
+      "--observed",
+      "observed.json",
+    ],
+    files: { "ledger.jsonl.gates.json": "{}" },
+    prepare(repo) {
+      pull(repo);
+      writeFileSync(join(repo.work, "observed.json"), obsJson);
+    },
+  }),
+  // Cleanly deferred matching --repo-name + --final-review cases (zero writes).
+  finalCase("named from another checkout", { ...foreign, defers: true }),
+  finalCase("of a local ref named from another checkout", {
+    ...foreign,
+    args: final("item-12"),
+    ledger: finalFor("item-12", localId),
+    defers: true,
+  }),
+  finalCase("named with missing range flags (range-retry)", {
+    args: [...flags({ "--repo-name": "r" }), "--final-review"],
+    defers: true,
+    oracleOutput: pythonRegex("run orch\\.py dispatch-check .*--final-review --base"),
+    oracleExitCode: 1,
+  }),
+  finalCase("of an implementer receipt named by its repository (range-retry)", {
+    ledger: lines(implementer),
+    defers: true,
+    oracleOutput: pythonRegex("run orch\\.py dispatch-check --ref"),
+    oracleExitCode: 1,
+  }),
+  finalCase("of a shorthand receipt named by its repository", {
+    args: final("#12"),
+    ledger: finalFor("#12", unverified, [], { exact_shorthand: true }),
+    defers: true,
+  }),
+  finalCase("of a shorthand receipt named with --full", {
+    args: [...final("#12"), "--full"],
+    ledger: finalFor("#12", unverified, [], { exact_shorthand: true }),
+    defers: true,
+  }),
+  beside("final review named by its repository beside an overlapping local plan", {
+    args: final(ref),
+    ledger: finalFor(ref, identity, plan),
+    strictState: true,
+    oracleExitCode: 3,
+  }),
+  finalCase("named by its repository beside shadowed history", {
+    ledger: finalFor(ref, identity, [
+      { ...rounds(1)[0], repo: "s", ref: "#12", run_id: "other-round-1", ref_identity: unverified },
+    ]),
+    defers: true,
+  }),
+  finalCase("named without its receipt", { ledger: "", defers: true }),
+  finalCase("of an unmarked bare number named by its repository", {
+    args: final("12"),
+    ledger: lines(finalReceipt({ ref: "12", ref_identity: unverified })),
+    defers: true,
+  }),
+  finalCase("with a non-ASCII --repo-name", {
+    args: rangeArgs({ "--repo-name": "r\u00e9po" }),
+    defers: true,
+  }),
+];
+
+await runCases([
+  ...own,
+  ...shorthandDoubts,
+  ...holds,
+  ...holdDoubts,
+  ...matching,
+  ...unmarked,
+  ...matchingFinal,
+]);

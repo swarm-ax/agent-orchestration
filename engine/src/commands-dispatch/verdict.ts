@@ -343,7 +343,11 @@ export function runVerdict(
   try {
     const refMismatch = otherRef(first.args, first.accepted, env);
     if (refMismatch !== undefined) return refMismatch;
-    const rangeMismatch = mismatchedImplementerRange(first.args, first.accepted, env);
+    // Python runs identity admission before retry_dispatch when --repo-name is given.
+    const rangeMismatch =
+      (flagValue(first.args, "--repo-name") ?? "") === ""
+        ? mismatchedImplementerRange(first.args, first.accepted, env)
+        : undefined;
     if (rangeMismatch !== undefined) return rangeMismatch;
     const initial = decide(first.args, first.accepted, env, first.file);
     if ("status" in initial) return initial;
