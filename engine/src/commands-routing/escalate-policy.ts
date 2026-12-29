@@ -2,6 +2,7 @@
 // `preferences.orchestrator` (`_escalation_prefs`, `_orchestrator_prefs`), and the live cooldowns.
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { capacityOverlay } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { EscalationHost } from "./escalate-step.ts";
 import { cooled } from "./history.ts";
@@ -89,7 +90,8 @@ export function cooledView(host: SelectHost, pairs: readonly string[]): Escalati
     rows.some((row, at) => states.includes(String(row.event)) && row !== pooled[at])
   )
     deferNow("a cooldown under a provider alias needs Python");
-  return { assets: cooled(given, rows, resolve, now), poolId };
+  // The wait action prints the event's offset. An implicit local offset cannot be rendered as UTC.
+  return { assets: capacityOverlay(given, rows, resolve, now, true), poolId };
 }
 
 /** The longest matching cooldown on each discovery route, in discovery order. */

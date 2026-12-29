@@ -1,4 +1,4 @@
-import { ledgerRow, pref, runCases } from "./escalate-harness.process.test.ts";
+import { ledgerRow, pref, replace, runCases } from "./escalate-harness.process.test.ts";
 
 const sol = "codex:gpt-6-2-sol";
 const terra = "codex:gpt-6-1-terra";
@@ -10,7 +10,75 @@ const flags = (current: string, ...offers: string[]) => ({
   "--available": offers.join(","),
 });
 
+const backoff = (provider: string, model: string, until: string) =>
+  ledgerRow({ event: "capacity", provider, model, step: 0, until });
+
 runCases([
+  {
+    name: "reviewer family order takes precedence over pool policy",
+    flags: {
+      ...flags(`${sonnet}@xhigh`, sonnet, opus, sol),
+      "--role": "reviewer",
+      "--implementer": "claude-haiku-5-5",
+    },
+    edit: replace("assets.yaml", "policy: spend-first", "policy: preserve"),
+    says: "-> codex/gpt-6-2-sol @ medium",
+  },
+  {
+    name: "a successor outranks an earlier tied predecessor",
+    flags: flags(`${sonnet}@xhigh`, sonnet, "codex:fixture-quartz", "codex:fixture-beryl"),
+    edit: replace(
+      "catalog.local.yaml",
+      "scores: {low: 20, medium: 30, high: 40}",
+      `scores: {low: 20, medium: 45, high: 55}
+  - id: fixture-beryl
+    name: Fixture Beryl
+    family: fixture
+    context_window: 100000
+    cost: cheap
+    rating: estimated
+    replaces: fixture-quartz
+    scores: {low: 20, medium: 45, high: 55}`,
+    ),
+    says: "-> codex/fixture-beryl @ high",
+  },
+  {
+    name: "an over-pace competing pool defers ranked escalation without writing",
+    flags: flags(`${sol}@xhigh`, sol, neon, opus),
+    edit(config) {
+      const now = Date.now();
+      const seen = new Date(now - 3600000).toISOString();
+      const reset = new Date(now + 6 * 86400000).toISOString();
+      replace(
+        "assets.yaml",
+        "resets: weekly",
+        `resets: weekly
+    used_percent: 90
+    window: 7d
+    observed_at: "${seen}"
+    resets_at: "${reset}"`,
+      )(config);
+    },
+    reason: "escalation quota pacing",
+  },
+  {
+    name: "capacity wait picks the earliest of two live backoffs",
+    flags: flags(`${sol}@medium`, sol, opus),
+    edit(config) {
+      backoff("codex", "gpt-6-2-sol", "2099-01-02T00:00:00+00:00")(config);
+      backoff("claude", "claude-opus-5-5", "2099-01-01T00:00:00+00:00")(config);
+    },
+    code: 3,
+    quiet: true,
+    says: "action: wait for capacity backoff until 2099-01-01T00:00:00+00:00",
+  },
+  ...["2099-01-01T00:00:00", "2099-01-01"].map((until) => ({
+    name: `a cooldown without an explicit offset defers (${until})`,
+    flags: flags(`${sol}@medium`, sol),
+    edit: backoff("codex", "gpt-6-2-sol", until),
+    reason: "a cooldown has no explicit offset",
+  })),
+
   {
     name: "model step prefers a same-provider offer above a better-ranked cross-provider offer",
     flags: flags(`${sonnet}@xhigh`, neon, opus, sonnet),
