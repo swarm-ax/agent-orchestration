@@ -557,6 +557,6 @@ await test("ledger-check treats identity-correction rows as passive non-gaps", (
       },
       ts: "2026-11-20T21:00:00+00:00",
     };
-    writeFileSync(join(home, "ledger.jsonl"), CLEAN + line(correction));
+    writeFileSync(join(home, "ledger.jsonl"), CLEAN + JSON.stringify(correction) + "\n");
     assert.deepEqual(audit(), OK);
   }));

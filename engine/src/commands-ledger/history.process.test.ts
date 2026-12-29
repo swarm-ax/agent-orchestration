@@ -536,6 +536,6 @@ await test("history ignores identity-correction rows as non-attempts", () => {
     assert.equal(actual.status, "handled", JSON.stringify(actual));
     assert.equal(actual.exitCode, 0);
     assert.ok(actual.stdout.includes("PR-1"), actual.stdout);
-    assert.ok(!actual.stdout.includes("identity-correction"), actual.stdout);
+    assert.ok(actual.stdout.endsWith("ok: 1 ref(s); 0 pending follow-up(s)\n"), actual.stdout);
   });
 });
