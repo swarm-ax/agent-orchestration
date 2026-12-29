@@ -24,7 +24,7 @@ const models = ["model-a", "model-b"];
 const catalog = asYaml({
   models: [
     { id: "model-a", cost: "flat" },
-    { id: "model-b", cost: "flat", replaces: "model-a", prior_epoch: "2026-12-05" },
+    { id: "model-b", cost: "flat", replaces: "model-a", prior_epoch: "2026-12-12" },
   ],
 });
 const canonical = (name: string | null): string | null => name;
@@ -77,10 +77,11 @@ function compareFit(
   for (const model of models)
     for (const effort of ["low", "high"])
       for (const tier of [
-        ["standard", "low"],
-        ["standard", "high"],
-        ["hard", "medium"],
-      ] as const) {
+        ...["trivial", "standard", "hard"].flatMap((complexity) =>
+          ["low", "medium", "high"].map((risk) => [complexity, risk] as const),
+        ),
+        ["complex", "low"] as const,
+      ]) {
         const a = actual.estimate(model, effort, tier),
           b = expected.estimate(model, effort, tier);
         assert.equal(a.n, b.n);
@@ -111,7 +112,7 @@ function rowsFor(seed: number, count: number): Row[] {
   };
   const rows: Row[] = [];
   for (let i = 0; i < count; i++) {
-    const stamp = NOW - (count + 20 - i) * 600_000_000;
+    const stamp = NOW - (count + 20 - (i - (i % 4 === 1 ? 1 : 0))) * 600_000_000;
     const model = models[rand(2)] as string;
     const common = {
       ts: date(stamp),
@@ -120,7 +121,7 @@ function rowsFor(seed: number, count: number): Row[] {
       provider: model === models[0] ? "first" : "second",
       model,
       effort: rand(2) ? "low" : "high",
-      complexity: rand(2) ? "standard" : "hard",
+      complexity: ["trivial", "standard", "hard"][rand(3)],
       risk: ["low", "medium", "high"][rand(3)],
     };
     rows.push({
@@ -135,7 +136,7 @@ function rowsFor(seed: number, count: number): Row[] {
         event: "review-round",
         run_id: `review-${i}`,
         implementer: model,
-        result: "clean",
+        result: rand(2) ? "clean" : "findings",
       });
     rows.push({ ...common, event: "complete", outcome: rand(3) ? "ok" : "rework" });
     if (rand(8) === 0)
@@ -325,7 +326,8 @@ void test("empty ledger fold and report match a batch refit", () => {
 });
 void test("seeded incremental folds match batch fits at observations, reverts and boundaries", () => {
   for (const seed of [1, 7, 42, 99])
-    for (const weight of [0, 0.5, 1]) checkFolds(rowsFor(seed, 90), weight);
+    for (const weight of [0, 0.5, 1])
+      checkFolds(rowsFor(seed, 90), weight, 30, [Date.parse("2026-12-12T00:00:00Z") * 1000]);
 });
 void test("unqualified and unknown reverts, reanchors and backwards timestamps", () => {
   const start = NOW - 200 * DAY;
