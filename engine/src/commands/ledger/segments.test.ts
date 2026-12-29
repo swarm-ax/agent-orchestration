@@ -52,7 +52,6 @@ void test("a rotation after the snapshot reads the segments as they were", () =>
   assert.deepEqual(during("readSync"), ["1", "2"]);
 });
 
-/** Reads a ledger that does not exist yet while another writer creates it right before `call`. */
 function created(call: "readdirSync" | "lstatSync", stable: boolean): string[] {
   const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
   const real = join(folder, "ledger.jsonl");
@@ -75,7 +74,6 @@ function created(call: "readdirSync" | "lstatSync", stable: boolean): string[] {
   }
 }
 
-// Two first writers: the loser opened nothing, so its snapshot is the empty ledger. Nothing rotated.
 for (const call of ["readdirSync", "lstatSync"] as const)
   for (const stable of [false, true])
     void test(`a first write before ${call} reads as empty (stable=${String(stable)})`, () => {
