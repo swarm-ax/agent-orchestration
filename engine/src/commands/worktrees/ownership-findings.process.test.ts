@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -168,7 +168,7 @@ void test("ownership leaves an unlocated item to a valid export that lists its t
   const fx = fixture(t);
   const plan = join(fx.plans, "p.md");
   const listed = [{ id: "t1", state: "running", path: fx.repo }];
-  writeFileSync(plan, threaded("gone, t1"));
+  writeFileSync(plan, threaded("t1"));
   assert.equal(run(fx).output.complete, false);
   fx.exportSessions(listed);
   const covered = run(fx, "--sessions-file", fx.sessions);
@@ -212,3 +212,94 @@ for (const [thread, missing] of [
     assert.ok(stderr.includes(`action: add a Branch or path to item a in ${plan}`), stderr);
   });
 }
+
+void test("ownership needs every thread of an unlocated item in the export", (t) => {
+  const fx = fixture(t);
+  const plan = join(fx.plans, "p.md");
+  writeFileSync(plan, threaded("t1, gone"));
+  fx.exportSessions([{ id: "t1", state: "running", path: fx.repo }]);
+  const { output, stderr } = run(fx, "--sessions-file", fx.sessions);
+  assert.equal(output.complete, false);
+  assert.ok(stderr.includes("and thread gone is not in the sessions export"), stderr);
+});
+
+void test("ownership reports every failing row of a plan with its action", (t) => {
+  const fx = fixture(t);
+  const plan = join(fx.plans, "p.md");
+  writeFileSync(
+    plan,
+    table("| a | in progress | |\n| b | in progress | bad..name |\n| c | in progress | |\n"),
+  );
+  const { stderr } = run(fx);
+  for (const [line, id] of [
+    [4, "a"],
+    [5, "b"],
+    [6, "c"],
+  ]) {
+    const found = stderr.split("\n").find((row) => row.includes(`plans: ${plan}:${line}: `));
+    assert.ok(found?.includes("action: ") === true, stderr);
+    assert.ok(found.includes(` item ${id} in ${plan}`), stderr);
+  }
+});
+
+for (const [label, content] of [
+  ["a symlinked path to this checkout", "work in LINK"],
+  ["a symlinked path inside this checkout", "edit LINK/src."],
+  ["a bare directory name", "refactor src next"],
+  ["a detached worktree's HEAD", "rebase DETACHED first"],
+  ["a nested list item naming a branch", "- step\n\n    - merge into main"],
+] as const) {
+  void test(`ownership keeps a plan without Repo: that names ${label}`, (t) => {
+    const fx = remoteFixture(t);
+    mkdirSync(join(fx.repo, "src"));
+    const link = join(fx.root, "link");
+    symlinkSync(fx.repo, link);
+    const other = join(fx.root, "other");
+    fx.git("worktree", "add", "--detach", other);
+    const as = ["-c", "user.name=Test", "-c", "user.email=test@example.test", "-C", other];
+    fx.git(...as, "commit", "--allow-empty", "-m", "detached");
+    const detached = fx.git("-C", other, "rev-parse", "HEAD");
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      `See ${foreign}\n${content.replace("LINK", link).replace("DETACHED", detached)}\n${broken}`,
+    );
+    const { output, stderr } = run(fx);
+    assert.equal(output.complete, false, stderr);
+  });
+}
+
+for (const [label, example] of [
+  ["a fenced branch name", "```\nmain\n```"],
+  ["an indented local link", "Example:\n\n    https://example.test/owner/repo/pull/1"],
+] as const) {
+  void test(`ownership ignores ${label} when attributing a foreign plan`, (t) => {
+    const fx = remoteFixture(t);
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      `See ${foreign}\n\n${example}\n\n${table("| a | in progress | live |\n")}`,
+    );
+    const { output, stderr } = run(fx);
+    assert.equal(output.complete, true, stderr);
+    assert.deepEqual(output.claims, []);
+  });
+}
+
+void test("ownership never ends a worker through its selection's completion", (t) => {
+  const fx = fixture(t);
+  const opening = {
+    event: "select-receipt",
+    repo: "repo",
+    role: "reviewer",
+    run_id: "s",
+    worker_run: "w",
+    path: fx.repo,
+  };
+  const done = { event: "complete", repo: "repo", run_id: "s", outcome: "ok" };
+  const claim = [{ owner_ref: "w", state: "active", path: fx.repo }];
+  writeLedger(fx, [opening, done]);
+  assert.deepEqual(run(fx).output.claims, claim);
+  writeLedger(fx, [opening, { ...done, role: "implementer", outcome: "quota" }]);
+  assert.deepEqual(run(fx).output.claims, claim);
+  writeLedger(fx, [opening, { ...done, run_id: "w" }]);
+  assert.deepEqual(run(fx).output.claims, []);
+});

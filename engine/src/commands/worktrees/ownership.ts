@@ -36,7 +36,7 @@ function sessionClaims(snapshot: Row, repo: string) {
     seen.add(id);
     return locators(row, id, clear ? "clear" : "active", repo);
   });
-  return { claims, threads: seen };
+  return { claims, ids: seen };
 }
 function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
@@ -95,7 +95,7 @@ function emit(dir: string, sessions: string | undefined): void {
     } catch (error) {
       failure = error;
     }
-  const host = { mentions: checkoutMentions(dir, repo), threads: live?.threads };
+  const host = { mentions: checkoutMentions(dir, repo), ids: live?.ids };
   collect("plans", () => planClaims(file, repo, config, host));
   collect("ledger", () => ledgerClaims(file, repo, config, live !== undefined));
   if (sessions !== undefined)
@@ -127,7 +127,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists its thread. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;

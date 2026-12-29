@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { join, sep } from "node:path";
 
 import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
@@ -10,7 +10,7 @@ const punctuation = pythonRegex(String.raw`^\.\/|[.!?/]+$`, "g");
 const commit = pythonRegex("^[0-9a-f]{7,64}$", "i");
 const refPrefix = pythonRegex("^refs/(?:heads|tags|remotes)/");
 
-/** The roots of this repository's checkouts, its ref names and their tips. */
+/** The roots of this repository's checkouts, its ref names, their tips and every worktree HEAD. */
 function checkout(dir: string) {
   const git = (...args: string[]): string[] => {
     const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
@@ -18,11 +18,13 @@ function checkout(dir: string) {
     if (result.code !== 0) throw new Error("git unavailable");
     return result.stdout.split("\n").filter(Boolean);
   };
-  const roots = git("worktree", "list", "--porcelain").flatMap((line) =>
-    line.startsWith("worktree ") ? [line.slice("worktree ".length)] : [],
-  );
+  const worktrees = git("worktree", "list", "--porcelain");
+  const field = (key: string) =>
+    worktrees.flatMap((line) => (line.startsWith(`${key} `) ? [line.slice(key.length + 1)] : []));
+  const roots = field("worktree");
   const names = new Set<string>();
-  const tips: string[] = [];
+  // A detached HEAD has no ref to list it.
+  const tips = field("HEAD");
   for (const line of git("for-each-ref", "--format=%(objectname) %(refname)")) {
     const [tip = "", ref = ""] = line.split(" ");
     const short = ref.replace(refPrefix, "");
@@ -32,6 +34,25 @@ function checkout(dir: string) {
   }
   names.delete("HEAD");
   return { top: git("rev-parse", "--show-toplevel")[0] ?? dir, roots, names, tips };
+}
+
+/** Whether an absolute path resolves, through any link, to a checkout root or inside one. */
+function within(path: string, roots: string[]): boolean {
+  let resolved: string;
+  try {
+    resolved = realpathSync(path);
+  } catch {
+    return false;
+  }
+  return roots.some((root) => resolved === root || resolved.startsWith(root + sep));
+}
+
+/** A relative file or directory that exists here; a bare word counts only as a directory. */
+function exists(top: string, token: string): boolean {
+  if (token === "" || token.split("/").includes("..")) return false;
+  const path = join(top, token);
+  if (token.includes("/") || token.includes(".")) return existsSync(path);
+  return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 }
 
 /**
@@ -53,14 +74,9 @@ export function checkoutMentions(dir: string, repo: string): (content: string) =
       const token = raw.replace(punctuation, "");
       if (names.has(token) || (slug !== undefined && token.toLowerCase() === slug)) return true;
       if (commit.test(token)) return tips.some((tip) => tip.startsWith(token.toLowerCase()));
-      // A relative file or directory that exists here; URLs and absolute paths are not one.
-      const path = token.includes("/") || token.includes(".");
-      return (
-        path &&
-        !token.startsWith("/") &&
-        !token.split("/").includes("..") &&
-        existsSync(join(top, token))
-      );
+      // A URL is split at its scheme's colon, leaving `//host/...`, which names nothing here.
+      if (token.startsWith("/")) return !raw.startsWith("//") && within(token, roots);
+      return exists(top, token);
     });
   };
 }

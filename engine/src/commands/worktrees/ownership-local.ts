@@ -30,8 +30,11 @@ const forgeUrl = pythonRegex(
   "g",
 );
 const receiptSuffix = ".dispatch.json";
+const nextFailure = "\nownership: plans: ";
 // Indented code: its `Repo:` lines, links and markers are examples.
 const indented = pythonRegex(String.raw`^(?: {4}| {0,3}\t)`);
+// An indented list item is more often nested prose than code: it still names what is ours.
+const listItem = pythonRegex(String.raw`^[ \t]*(?:[-*+]|\d+[.)])[ \t]`);
 // A marker comment on its own line, even a malformed one; prose quotes and code blocks are not.
 const standaloneMarker = pythonRegex(String.raw`^ {0,3}<!--\s*orch:items\b`);
 function belongs(value: unknown, repo: string): boolean {
@@ -148,10 +151,10 @@ function itemLine({ source, start, columns }: Table, id: string): number {
     .findIndex((row, i) => i >= first && decode(tableCells(row)[at] ?? "") === id);
   return found + 1 || 1;
 }
-/** What only the caller knows: this checkout's names, and a valid export's thread IDs. */
+/** What only the caller knows: this checkout's names, and a valid export's session IDs. */
 export type PlanHost = {
   mentions: (content: string) => boolean;
-  threads: ReadonlySet<string> | undefined;
+  ids: ReadonlySet<string> | undefined;
 };
 type PlanContext = PlanHost & {
   repo: string;
@@ -161,16 +164,17 @@ type PlanContext = PlanHost & {
 /** Where a plan without `Repo:` belongs, from its links: `elsewhere` only if nothing names us. */
 function attribution(
   plan: string,
-  prose: string[],
+  visible: string[],
   receipts: string,
   { matches, mentions }: PlanContext,
 ): "here" | "elsewhere" | "ambiguous" {
   const links = (content: string) =>
     [...content.matchAll(forgeUrl)].map(([, host, project]) => `${host}/${project}`);
-  const all = links(`${plan}\n${receipts}`);
-  if (!all.some((link) => !matches(link))) return "here";
-  const elsewhere =
-    links(prose.join("\n")).length > 0 && !all.some(matches) && !mentions(`${plan}\n${receipts}`);
+  if (!links(`${plan}\n${receipts}`).some((link) => !matches(link))) return "here";
+  // Code examples neither move a plan here nor out of here: only its prose and receipts do.
+  const prose = visible.filter((line) => !indented.test(line) || listItem.test(line)).join("\n");
+  const named = `${prose}\n${receipts}`;
+  const elsewhere = links(prose).length > 0 && !links(named).some(matches) && !mentions(named);
   return elsewhere ? "elsewhere" : "ambiguous";
 }
 // Open work that nobody is running yet: it has no checkout to protect.
@@ -193,7 +197,7 @@ function planFile(path: string, context: PlanContext): Claim[] {
   if (named === false) return [];
   if (named === true) return itemClaims(path, input, current, context);
   const receipts = receipt?.isFile() === true ? bytes(path + receiptSuffix).toString("utf8") : "";
-  const where = attribution(plan, prose, receipts, context);
+  const where = attribution(plan, visible, receipts, context);
   if (where === "elsewhere") {
     note(`plans: skipped another repository's plan ${path}`);
     return [];
@@ -208,7 +212,7 @@ function planFile(path: string, context: PlanContext): Claim[] {
     throw new Error(`${reason(error)}; ${action}`);
   }
 }
-/** An active item without a locator: the export decides if it lists one of its threads. */
+/** An active item without a locator: the export decides only if it lists all of its threads. */
 function unlocated(
   { at, path, id }: { at: string; path: string; id: string },
   named: string[],
@@ -218,14 +222,15 @@ function unlocated(
     (thread) => thread !== "",
   );
   const missing = `active item ${id} has no ownership locator`;
-  if (threads.some((thread) => listed?.has(thread) === true)) {
-    note(`plans: ${at}: ${missing}; the sessions export decides for its thread`);
+  const unlisted = threads.filter((thread) => listed?.has(thread) !== true);
+  if (threads.length > 0 && unlisted.length === 0) {
+    note(`plans: ${at}: ${missing}; the sessions export decides for its threads`);
     return;
   }
   const without =
     threads.length === 0
       ? "no thread"
-      : `thread ${threads.join(", ")} is not in ${listed === undefined ? "a valid" : "the"} sessions export`;
+      : `thread ${unlisted.join(", ")} is not in ${listed === undefined ? "a valid" : "the"} sessions export`;
   throw new Error(
     `${missing} and ${without}; action: add a Branch or path to item ${id} in ${path}, ` +
       "or list its thread in Threads and pass a current --sessions-file that has it",
@@ -244,7 +249,8 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
   for (const { item } of receipts)
     if (!text(item) || !table.rows.has(item)) throw new Error("receipt without a plan item");
   const fields = table.columns.map(({ key, name }) => key ?? name.toLowerCase());
-  return [...table.rows].flatMap(([id, cells]) => {
+  const failures: string[] = [];
+  const claims = [...table.rows].flatMap(([id, cells]) => {
     const field = (key: string) => decode(cells[fields.indexOf(key)] ?? "");
     try {
       if (!text(field("state"))) throw new Error("missing item state");
@@ -266,13 +272,18 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
         const threads = field("threads").split(",");
         for (const { thread } of anchors) if (text(thread)) threads.push(thread);
         const at = `${path}:${itemLine(table, id)}`;
-        unlocated({ at, path, id }, threads, context.threads);
+        unlocated({ at, path, id }, threads, context.ids);
       }
       return activeClaims(rows, id, repo);
     } catch (error) {
-      throw new Error(`${path}:${itemLine(table, id)}: ${reason(error)}`);
+      const message = reason(error);
+      const action = message.includes("action:") ? "" : `; action: fix item ${id} in ${path}`;
+      failures.push(`${path}:${itemLine(table, id)}: ${message}${action}`);
+      return [];
     }
   });
+  if (failures.length > 0) throw new Error(failures.join(nextFailure));
+  return claims;
 }
 export function planClaims(
   file: string,
@@ -301,6 +312,6 @@ export function planClaims(
         return [];
       }
     });
-  if (failures.length > 0) throw new Error(failures.join("\nownership: plans: "));
+  if (failures.length > 0) throw new Error(failures.join(nextFailure));
   return claims;
 }

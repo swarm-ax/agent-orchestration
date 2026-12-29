@@ -129,7 +129,10 @@ function closeReview({ attempts }: Ledger, row: Row, key: RefKey): void {
     if (running && attempt.heads.has(head) && sameRef(attempt, key)) attempts.delete(id);
   });
 }
-/** A completion ends its run, unless it only paused a reviewer. */
+/**
+ * A completion ends the run it names, unless it only paused a reviewer. A selection's ID can pause
+ * the worker it reaches, never end it.
+ */
 function closeRun({ attempts }: Ledger, id: string | undefined, row: Row, key: RefKey): void {
   const pause = paused.has(row.outcome);
   if (id === undefined) {
@@ -144,7 +147,7 @@ function closeRun({ attempts }: Ledger, id: string | undefined, row: Row, key: R
     attempt.paused = attempt.reviewer;
     if (attempt.paused) return;
   }
-  attempts.delete(id);
+  if (text(row.run_id)) attempts.delete(row.run_id);
 }
 /** Keep a row's locator under its run; a dispatch reopens what a pause or completion changed. */
 function open({ attempts }: Ledger, key: string, found: Attempt): void {
