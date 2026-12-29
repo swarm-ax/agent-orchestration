@@ -228,6 +228,10 @@ const cases: Case[] = [
   deferred("tab", assets("preferences:\n\treport_acks: true\n")),
   deferred("own-line flow map", assets("preferences:\n  {report_acks: true}\n")),
   deferred("harness overlay", assets("harnesses: {h: {}}\n")),
+  handled(
+    "scoped legacy_item_refs",
+    assets("harnesses:\n  h:\n    preferences:\n      review:\n        legacy_item_refs: {}\n"),
+  ),
   deferred("provider without id", providers("policy: normal")),
   handled("bad provider policy", providers("{id: a, policy: nope}")),
   handled("duplicate provider", providers("{id: a}", "{id: a}")),
