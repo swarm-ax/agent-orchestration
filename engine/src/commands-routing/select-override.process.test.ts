@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 
 import { fixture, pythonSelect, taken } from "../../tooling/parity/select-journal-fixture.ts";
@@ -321,4 +321,146 @@ await test("override skips manual reset grants on an avoided pool", () =>
       taken(box, "", { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
       expected,
     );
+  }));
+
+const withAvailable = (file: string, extra: readonly string[] = []): string[] => {
+  const args = [...base];
+  args[args.indexOf("--available") + 1] = `@${file}`;
+  return [...args, ...extra];
+};
+
+const capsJson = JSON.stringify({
+  providers: [
+    {
+      providerInstanceId: "claude",
+      canRunChildTask: true,
+      models: [{ id: "claude-opus-5-5" }],
+    },
+    {
+      providerInstanceId: "codex",
+      canRunChildTask: true,
+      models: [{ id: "gpt-6-2-sol" }],
+    },
+  ],
+});
+
+for (const [name, content, extra] of [
+  [
+    "implementer pairs file with comments, blanks and trailing newlines",
+    "\n  # discovered models\n  claude:claude-opus-5-5 , \n\n  codex:gpt-6-2-sol  # alt\n\n",
+    [],
+  ],
+  ["implementer capabilities JSON", capsJson, []],
+  [
+    "reviewer pairs file with comments and blanks",
+    "# offers\nclaude:claude-opus-5-5\n\ncodex:gpt-6-2-sol\n",
+    review,
+  ],
+  ["reviewer capabilities JSON", capsJson, review],
+] as const) {
+  await test(`override --available @file matches Python for ${name}`, () =>
+    fixture((box) => {
+      box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+      writeFileSync(box.work + "/offers", content);
+      const args = withAvailable("offers", extra);
+      const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+      assert.equal(result.kind, "handled", JSON.stringify(result));
+      const native = taken(box, "", {
+        exit: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      });
+      const oracle = pythonSelect(box, args);
+      assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+      assert.deepEqual(
+        native,
+        taken(box, "", { exit: oracle.status, stdout: oracle.stdout, stderr: oracle.stderr }),
+      );
+    }));
+}
+
+for (const [name, setup, file, extra, expectedReason] of [
+  [
+    "missing file",
+    () => undefined,
+    "missing.txt",
+    [],
+    "pause state may precede --available @file error",
+  ],
+  [
+    "directory",
+    (work: string) => mkdirSync(work + "/dir"),
+    "dir",
+    [],
+    "discovery input needs Python",
+  ],
+  [
+    "traversal path",
+    (work: string) =>
+      writeFileSync(work + "/offers.txt", "claude:claude-opus-5-5,codex:gpt-6-2-sol\n"),
+    "sub/../offers.txt",
+    [],
+    "discovery file path form",
+  ],
+  [
+    "non-UTF-8 bytes",
+    (work: string) => writeFileSync(work + "/bad-utf8.txt", Buffer.from([0xff, 0xfe, 0x0a])),
+    "bad-utf8.txt",
+    [],
+    "discovery file is not valid UTF-8",
+  ],
+  [
+    "NUL byte",
+    (work: string) =>
+      writeFileSync(work + "/nul.txt", "claude:claude-opus-5-5\0,codex:gpt-6-2-sol\n"),
+    "nul.txt",
+    [],
+    "discovery file holds non-ASCII text",
+  ],
+  [
+    "comments-only file",
+    (work: string) => writeFileSync(work + "/empty.txt", "# none\n\n"),
+    "empty.txt",
+    [],
+    "--ref needs Python",
+  ],
+  [
+    "invalid pair entry",
+    (work: string) => writeFileSync(work + "/invalid.txt", "not-a-pair\n"),
+    "invalid.txt",
+    [],
+    "--ref needs Python",
+  ],
+  [
+    "reviewer missing file",
+    () => undefined,
+    "missing.txt",
+    review,
+    "pause state may precede --available @file error",
+  ],
+] as const) {
+  await test(`override --available @file fails closed on ${name}`, () =>
+    fixture((box) => {
+      setup(box.work);
+      const args = withAvailable(file, extra);
+      const before = readFileSync(box.ledger);
+      const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+      assert.equal(result.kind, "defer", JSON.stringify(result));
+      assert.match(result.reason, new RegExp(expectedReason));
+      assert.deepEqual(readFileSync(box.ledger), before);
+      const oracle = pythonSelect(box, args);
+      assert.notEqual(oracle.status, 0, oracle.stdout);
+    }));
+}
+
+await test("override --available @file with blank --reason still defers safely", () =>
+  fixture((box) => {
+    const args = withAvailable("missing.txt");
+    args[args.indexOf("--reason") + 1] = "  ";
+    const before = readFileSync(box.ledger);
+    const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+    assert.equal(result.kind, "defer", JSON.stringify(result));
+    assert.deepEqual(readFileSync(box.ledger), before);
+    const oracle = pythonSelect(box, args);
+    assert.notEqual(oracle.status, 0, oracle.stdout);
   }));
