@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from . import behaviour, gate_diff_worker, gate_observations
+from . import behaviour, behaviour_git, gate_diff_worker, gate_observations
 from .gate_diff_paths import SKILL, STORIES, git, replay_needed as replay_needed, replay_path as replay_path
 from .repo_golden import action_parts
 
@@ -100,7 +100,7 @@ class History:
         topology = story["topology"]
         self.names = {}
         if union := topology.get("union_rebase"):
-            versions = gate_diff_worker.fixture_union_rebase(self.repo, self.env, self.base)
+            versions = behaviour_git.fixture_union_rebase(self.repo, self.env, self.base)
             self.base, self.head = versions["old_base"], versions["old_head"]
             self.names.update({name: versions[field] for field, name in union.items()})
         self.names.update({topology["merge_base"]: self.base, topology["head"]: self.head})

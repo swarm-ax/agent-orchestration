@@ -8,7 +8,7 @@ from tests._orch_test_support import orch, run_orch_in_process
 from tests import test_cap_update
 from tests.test_land_receipts import ReceiptFixture
 from tools import behaviour
-from tools.gate_diff_worker import fixture_union_rebase
+from tools.behaviour_git import fixture_union_rebase
 
 setUpModule = isolate_module
 
