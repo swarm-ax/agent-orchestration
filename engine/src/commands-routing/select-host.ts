@@ -12,6 +12,7 @@ import {
   projectScopedAliases,
   rankAliases,
   requireClosedAssets,
+  withoutItemPreferences,
   requireRankScalars,
 } from "./assets-shape.ts";
 export { unreadableOffer } from "./assets-shape.ts";
@@ -53,10 +54,14 @@ export type Early = (
   checkoutUnwatched: boolean,
 ) => void;
 
-// Keep the smaller, previously proven YAML subset for spellings check cannot
-// report on (e.g. quoted effort keys). Both readers use the same journal.
 /** `ownOrchestratorPrefs`: the caller reads `preferences.orchestrator` itself, so check skips it. */
-type UntrackedView = { harness: string; selectParity?: boolean; ownOrchestratorPrefs?: boolean };
+type UntrackedView = {
+  harness: string;
+  selectParity?: boolean;
+  ownOrchestratorPrefs?: boolean;
+  /** No item: the call locks nothing, so it may answer what an item call leaves to Python. */
+  lockFree?: boolean;
+};
 
 function withoutOrchestrator(assets: YamlMap): YamlMap {
   const preferences = assets.get("preferences");
@@ -68,24 +73,28 @@ function withoutOrchestrator(assets: YamlMap): YamlMap {
   return new Map(assets).set("preferences", rest);
 }
 
-function untrackedAssets(
+/** Python's view without an assets.yaml: every provider ok at policy normal. */
+function firstRunHost(path: string, inputs: SelectInputs) {
+  // Reading both records their absence, which `journal.verify` rechecks.
+  for (const file of [path, join(dirname(path), "catalog.local.yaml")])
+    if (inputs.read(file, 1 << 20) !== undefined) deferNow("a first run with local state");
+  const assets: YamlMap = new Map();
+  assets.set("providers", []);
+  return { assets, local: undefined };
+}
+
+/**
+ * Keep the smaller, previously proven YAML subset for spellings check cannot report on (e.g.
+ * quoted effort keys) or does not prove silent. Both readers use the same journal.
+ */
+function orSelectReader<T>(
   path: string,
   inputs: SelectInputs,
-  { harness, selectParity, ownOrchestratorPrefs }: UntrackedView,
-  env: RoutingEnv["env"],
+  project: (assets: YamlMap) => YamlMap,
+  full: () => T,
 ) {
   try {
-    const host = checkedAssets(
-      path,
-      0,
-      false,
-      (assets) => {
-        const checked = projectFollowups(requireRankScalars(assets, harness, env, selectParity));
-        return ownOrchestratorPrefs === true ? withoutOrchestrator(checked) : checked;
-      },
-      inputs.read,
-    );
-    return { ...host, assets: rankAliases(host.assets, harness) };
+    return full();
   } catch (error) {
     if (
       !(error instanceof Error) ||
@@ -99,12 +108,39 @@ function untrackedAssets(
     const source = inputs.read(path, 1 << 20);
     if (source === undefined) throw error;
     const assets = assetsDocument(source);
-    requireClosedAssets(projectFollowups(assets));
+    requireClosedAssets(project(assets));
     const catalog = models.loadCatalog(skillFile("catalog.yaml"), path, (file) =>
       inputs.read(file, 1 << 20),
     );
     return { assets, local: { catalog } };
   }
+}
+
+function untrackedAssets(
+  path: string,
+  inputs: SelectInputs,
+  { harness, selectParity, ownOrchestratorPrefs, lockFree }: UntrackedView,
+  env: RoutingEnv["env"],
+) {
+  const view = (assets: YamlMap) => {
+    const checked = projectFollowups(requireRankScalars(assets, harness, env, selectParity));
+    return ownOrchestratorPrefs === true ? withoutOrchestrator(checked) : checked;
+  };
+  const closed =
+    lockFree === true
+      ? (assets: YamlMap) => withoutItemPreferences(projectFollowups(assets))
+      : projectFollowups;
+  const host = orSelectReader(path, inputs, closed, () =>
+    checkedAssets(path, 0, false, view, inputs.read),
+  );
+  return { ...host, assets: rankAliases(host.assets, harness) };
+}
+
+/** Only the untracked ranking answers without an assets.yaml. */
+function isFirstRun(env: RoutingEnv, untracked: UntrackedView | undefined): boolean {
+  if (assetsPresent(env)) return false;
+  if (untracked?.lockFree !== true) deferNow("no assets file");
+  return true;
 }
 
 function loadCheckedAssets(
@@ -144,7 +180,7 @@ function read(
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
   if (given.endsWith("/") || `${env.cwd}/${given}`.split("/").includes(".."))
     deferNow("assets path form");
-  if (!assetsPresent(env)) deferNow("no assets file");
+  const firstRun = isFirstRun(env, untracked);
   const path = absolute(env.cwd, given);
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
@@ -153,7 +189,9 @@ function read(
   checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
+  const { assets, local } = firstRun
+    ? firstRunHost(path, inputs)
+    : loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
   const watchDefer =
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");

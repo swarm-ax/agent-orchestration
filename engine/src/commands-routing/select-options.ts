@@ -75,6 +75,13 @@ const EXTENDED_SELECT: Spec = {
 /** Flags that require item history, checkout validation or receipts. */
 export const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
+/** A reviewer or orchestrator ranking with no item, where Python never reads `--ui`. */
+export function uiIgnored(flags: Flags): boolean {
+  if (ITEM.some((name) => flags.has(name))) return false;
+  const role = text(flags, "--role");
+  return role === "orchestrator" || text(flags, "--implementer") !== "";
+}
+
 export function parseSelectOptions(
   original: readonly string[],
   trailingHelp = false,

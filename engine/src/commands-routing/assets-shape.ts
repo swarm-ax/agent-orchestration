@@ -57,6 +57,9 @@ const status = oneOf("ok", "low", "exhausted");
 const policy = oneOf("ending", "spend-first", "normal", "preserve", "avoid");
 const floor: Check = (v) => typeof v === "number" && v >= 0 && v <= 2147483647;
 
+const rounds: Check = (v) =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 2147483647;
+
 const closedGroup = shaped(
   new Map([
     ["name", text],
@@ -126,6 +129,23 @@ export function assetsDocument(source: string): YamlMap {
   });
   if (!(assets instanceof Map)) deferNow("assets shape");
   return assets;
+}
+
+// An item's cap reads `review` and `dispatch-check` reads `dispatch`.
+const ITEM_ONLY: ReadonlyMap<string, Check> = new Map([
+  ["dispatch", shaped(new Map([["verify", oneOf("check", "off")]]))],
+  ["review", shaped(new Map([["max_rounds", rounds]]))],
+]);
+
+/** The assets as a ranking with no item reads them: without the preferences it never looks at. */
+export function withoutItemPreferences(assets: YamlMap): YamlMap {
+  const preferences = assets.get("preferences");
+  if (!(preferences instanceof Map)) return assets;
+  const read = new Map<string, YamlValue>();
+  preferences.forEach((value, key) => {
+    if (ITEM_ONLY.get(key)?.(value) !== true) read.set(key, value);
+  });
+  return new Map(assets).set("preferences", read);
 }
 
 export function requireClosedAssets(assets: YamlMap): void {

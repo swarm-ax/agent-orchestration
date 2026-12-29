@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import type { DiscoveryAdmission } from "../host/discovery-guard.ts";
 import { parseAvailableFileContent } from "../host/discovery.ts";
 import type { SelectInputs } from "./select-journal.ts";
@@ -9,6 +10,7 @@ export { withAssetsFlag } from "../host/discovery-action.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
 export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
+import { pyStrip } from "../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   deferNow,
@@ -318,3 +320,25 @@ export function specialImplementer(flags: ReadonlyMap<string, string | true>): b
     !(flags.has("--ref") && (flags.has("--run-id") || flags.has("--implementer")))
   );
 }
+
+const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
+
+/** `_parse_rubric`, with the six scores in `RUBRIC_KEYS` order; `undefined` where Python says None. */
+export function parseRubric(text: string): Map<string, PyJson> | undefined {
+  const found = new Map<string, number>();
+  for (const part of text.split(",")) {
+    const cut = part.indexOf("=");
+    const key = pyStrip(part.slice(0, Math.max(cut, 0)));
+    const value = pyStrip(part.slice(cut + 1));
+    if (cut < 0 || !SCORES.includes(key) || found.has(key) || !["0", "1", "2"].includes(value))
+      return undefined;
+    found.set(key, Number(value));
+  }
+  if (found.size !== SCORES.length) return undefined;
+  const ordered = new Map<string, PyJson>();
+  for (const key of SCORES) ordered.set(key, found.get(key) ?? 0);
+  return ordered;
+}
+
+export const RUBRIC_REFUSAL =
+  "pass all six classify scores as --rubric size=N,uncertainty=N,deps=N,consequences=N,verification=N,coordination=N";
