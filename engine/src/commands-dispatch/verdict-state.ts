@@ -9,6 +9,7 @@ import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
+  boundCandidate,
   type DispatchRole,
   dispatchRole,
   requireFirstShorthandBind,
@@ -33,40 +34,22 @@ import {
   type Subject,
 } from "./verdict-subject.ts";
 
+export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
-export type BoundGuard = { workerRun: string };
-
-function boundCandidate(
-  accepted: Accepted,
-  ref: string,
-  isFinal: boolean,
-): BoundSelect | undefined {
-  if (accepted.selectCount === 0) return undefined;
-  if (accepted.selectCount > 1) deferNow("receipt bound");
-  const bound = accepted.bound ?? deferNow("receipt bound");
-  if (isFinal) deferNow("bound final review");
-  if (bound.row.exact_run !== true) deferNow("legacy binding");
-  if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
-    deferNow("legacy binding");
-  if (bound.row.ref_shadow !== undefined) deferNow("receipt shadow needs Python");
-  if (Object.hasOwn(bound.row, "worker") && bound.row.worker !== null)
-    deferNow("bound receipt carries worker");
-  if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
-    deferNow("receipt already bound");
-  return bound;
-}
+export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
 function checkedRun(
   prior: BoundSelect | undefined,
   supplied: string | undefined,
   allowMissing: boolean,
+  observed: boolean,
 ): string {
   const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
   // These paths report a missing turn after checking the receipt and settings.
   if (!isRunId(run) && !(allowMissing && supplied === undefined)) deferNow("worker run");
-  if (prior !== undefined && prior.row.worker_run !== run)
+  if (!observed && prior !== undefined && prior.row.worker_run !== run)
     deferNow("worker run conflicts with bound receipt");
   return run;
 }
@@ -119,11 +102,13 @@ export function requireAttempt(
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   if (!shorthand && unverifiedIdentity(row)) deferNow("unverified receipt");
-  const prior = boundCandidate(accepted, ref, range !== undefined);
+  const observed = args.flags.has("--observed");
+  const prior = boundCandidate(accepted, ref, range !== undefined, observed);
   const run = checkedRun(
     prior,
     flagValue(args, "--worker-run"),
     range !== undefined || orchestrator,
+    observed,
   );
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
@@ -139,7 +124,14 @@ export function requireAttempt(
     accepted.line !== undefined
       ? (pyJsonLoads(accepted.line) as PyObject)
       : rowToPyObject(accepted.row);
-  const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
+  const bound =
+    prior === undefined
+      ? undefined
+      : {
+          workerRun: prior.row.worker_run as string,
+          legacy: prior.row.exact_run !== true,
+          worker: typeof prior.row.worker === "string" ? prior.row.worker : undefined,
+        };
   return {
     role,
     subject: { repo, ref, identity },
@@ -260,10 +252,10 @@ function validBoundRow(
 ): boolean {
   return (
     bound !== undefined &&
-    row.exact_run === true &&
+    (row.exact_run !== true) === bound.legacy &&
     row.worker_run === bound.workerRun &&
     row.ref_shadow === undefined &&
-    (!Object.hasOwn(row, "worker") || row.worker === null) &&
+    (row.worker ?? undefined) === bound.worker &&
     row.repo === subject.repo &&
     row.ref === cleanRef(subject.ref) &&
     sameIdentity(row.ref_identity, subject.identity)

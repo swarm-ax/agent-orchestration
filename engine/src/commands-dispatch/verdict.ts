@@ -22,6 +22,7 @@ import {
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
+  observedIdentity,
   requireAttempt,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
@@ -72,6 +73,35 @@ function checkDispatchHistory(
   return history;
 }
 
+function invalidation(
+  accepted: Accepted,
+  checked: ReturnType<typeof requireAttempt>,
+  rounds: ReturnType<typeof shadowOf>["rounds"],
+  wholeLedger: boolean,
+): TailInvalidates {
+  const { assets, row } = accepted;
+  return wholeLedger
+    ? () => true
+    : buildDispatchInvalidates(
+        assets,
+        row,
+        checked.subject.repo,
+        checked.subject.ref,
+        [row.run_id, checked.run, checked.bound?.workerRun],
+        rounds,
+      );
+}
+
+function observedFlags(args: Args) {
+  return {
+    provider: flagValue(args, "--provider"),
+    model: flagValue(args, "--model"),
+    effort: flagValue(args, "--effort"),
+    tier: flagValue(args, "--service-tier"),
+    executed: flagValue(args, "--executed-model"),
+  };
+}
+
 function decide(
   args: Args,
   accepted: Accepted,
@@ -84,15 +114,15 @@ function decide(
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
-  const observed = {
-    provider: flagValue(args, "--provider"),
-    model: flagValue(args, "--model"),
-    effort: flagValue(args, "--effort"),
-    tier: flagValue(args, "--service-tier"),
-    executed: flagValue(args, "--executed-model"),
-  };
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = verified(row, observed, assets, assetsPath, file?.catalog, aliasHarness);
+  const settings = verified(
+    row,
+    observedFlags(args),
+    assets,
+    assetsPath,
+    file?.catalog,
+    aliasHarness,
+  );
   const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real, {
@@ -109,7 +139,10 @@ function decide(
   // Python reports identity differences before comparing the context flags.
   if (mismatch !== undefined)
     return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(mismatch)]);
-  const worker = file?.worker;
+  const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
+  if (refusal !== undefined)
+    return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(refusal)]);
+  const worker = file?.worker ?? checked.bound?.worker;
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory(settings, checked.run, worker)
@@ -121,26 +154,16 @@ function decide(
     receipt: checked.receipt,
     settings,
     run: checked.run,
-    ...(worker === undefined ? {} : { worker }),
+    adopted,
+    worker,
     harness,
     shadow,
     slot,
     ...(claim === undefined ? {} : { claim }),
-    ...(checked.bound === undefined ? {} : { bound: checked.bound }),
+    bound: checked.bound,
     ...(advisory === undefined ? {} : { advisory }),
   };
-  const invalidates: TailInvalidates =
-    // Shorthand admission scans the whole ledger, including unrelated repositories.
-    shorthand
-      ? () => true
-      : buildDispatchInvalidates(
-          assets,
-          row,
-          checked.subject.repo,
-          checked.subject.ref,
-          [row.run_id, checked.run, checked.bound?.workerRun],
-          rounds,
-        );
+  const invalidates = invalidation(accepted, checked, rounds, shorthand || adopted !== undefined);
   return { plan, accepted, invalidates };
 }
 

@@ -6,7 +6,7 @@ import {
   expectedRefusal,
   pristine,
 } from "./expected-refusal.ts";
-import { exclusiveObservation, normalizeObserved, requireFirstObservedBind } from "./observed.ts";
+import { exclusiveObservation, normalizeObserved, requireBinding } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -118,7 +118,7 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
-    if (inferred) requireFirstObservedBind(found);
+    requireBinding(found, file, inferred);
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))

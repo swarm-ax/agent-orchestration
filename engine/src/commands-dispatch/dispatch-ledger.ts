@@ -29,6 +29,7 @@ export type DispatchLedgerView = {
   real: string;
   entries: readonly LedgerEntry[];
   lineCount: number;
+  incompleteRunHistory?: boolean;
   malformed: 0 | 1 | 2;
   pending: GovernanceArchiveBatch["pending"];
 };
@@ -55,7 +56,10 @@ function parseActiveLine(
     return 2;
   }
   if (!isObj(parsed)) return malformed === 2 ? 2 : 1;
-  if (!DROPPED.has(parsed.event)) {
+  if (
+    !DROPPED.has(parsed.event) ||
+    (parsed.event === "gate" && ("run_id" in parsed || "worker_run" in parsed))
+  ) {
     hold(text.length);
     entries.push({ pos, row: parsed, text });
   }
@@ -111,6 +115,7 @@ export function loadDispatchLedger(
       real: scan.real,
       entries,
       lineCount: state.pos,
+      incompleteRunHistory: batch.entries.length !== batch.lineCount,
       malformed: state.malformed,
       pending: batch.pending,
     };
