@@ -30,6 +30,7 @@ const SPEC: Spec = {
   switches: [],
   required: [],
   exclusive: [["--event-file", "--snapshot"]],
+  lastWins: ["--event-file", "--snapshot", "--now"],
 };
 const LIFECYCLE_FIELDS: readonly string[] = ["state", "owner", "ref", "note"];
 const IDENTITY_FIELDS: readonly string[] = ["item", "worker", "harness", "run_id", "kind"];

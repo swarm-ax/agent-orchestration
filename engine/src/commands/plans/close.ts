@@ -23,6 +23,7 @@ const SPEC: Spec = {
   valued: { "--note": null, "--outcome": ["done", "dropped"], "--now": null },
   switches: [],
   required: [],
+  lastWins: ["--note", "--outcome", "--now"],
 };
 const NOW = pythonRegex(
   String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:Z|([+-])(\d\d):(\d\d))\Z`,

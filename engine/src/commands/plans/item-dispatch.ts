@@ -41,6 +41,17 @@ const SPEC: Spec = {
   },
   switches: ["--abandon-dispatch"],
   required: [],
+  // `--thread` is `action="append"` in Python argparse, so it must not use `lastWins`.
+  lastWins: [
+    "--dispatch",
+    "--now",
+    "--thread-harness",
+    "--worker-run",
+    "--selection",
+    "--observed",
+    "--state",
+    "--abandon-dispatch",
+  ],
 };
 const refuse = (why: string): Edit => ({ result: handled(1, ["action: " + why]) });
 
