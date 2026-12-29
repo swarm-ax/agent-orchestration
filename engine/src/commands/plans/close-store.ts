@@ -78,7 +78,10 @@ const joinRaw = (dir: string, file: string): string =>
   dir.endsWith("/") ? dir + file : `${dir}/${file}`;
 
 /** Read-only `shutil.which` check: preserves path components (`bin/..`, trailing `/`) as the OS sees them. */
-export function checkEvidence(env: PlansEnv, spec: EvidenceSpec): string | undefined {
+export function checkEvidence(
+  env: Pick<PlansEnv, "cwd" | "env">,
+  spec: EvidenceSpec,
+): string | undefined {
   if (spec === undefined) return undefined;
   if (spec.exe.includes("/")) {
     const target = isAbsolute(spec.exe) ? spec.exe : joinRaw(env.cwd, spec.exe);

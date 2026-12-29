@@ -1,4 +1,5 @@
 import { CAP, more, parseInstant, PLAN_LINE_MAX, width } from "../supervision/text.ts";
+import { rowTruthy } from "./distinct.ts";
 import type { Item } from "./evidence-item.ts";
 import type { loadBacklog } from "./host.ts";
 import { UnsupportedBacklog, type IssueKey } from "./identity.ts";
@@ -61,6 +62,35 @@ function stateNote(backlog: Backlog, items: readonly RankedItem[]): string {
   if (unknown > 0 || items.some((item) => item.staleState !== ""))
     notes.push("add issue refs to a plan and run orch.py board --reconcile");
   return notes.join("; ");
+}
+
+/** `retro_advice`: the one backlog line a retro report carries, or "". */
+export function retroAdvice(
+  backlog: Backlog,
+  rows: readonly (readonly [number, Record<string, unknown>])[],
+): string {
+  const { identity, plan, prefs, global, evidence } = backlog;
+  const scoring = { threshold: prefs.threshold, weights: prefs.weights };
+  const result = ranked(evidence.items, scoring, global, identity.target, plan);
+  if (result.status === "unsupported") throw new UnsupportedBacklog(result.reason);
+  const note = stateNote(backlog, result.items);
+  const top = result.items[0];
+  if (top === undefined) return note;
+  const stale = top.staleState !== "";
+  const reference = `backlog: #${top.ref[1]}${stale ? " (unverified)" : ""}`;
+  if (stale) return `${reference}; add issue refs to a plan and run orch.py board --reconcile`;
+  const matches = new Set<string>();
+  for (const [at, row] of rows) {
+    if (rowTruthy(row.issue)) continue;
+    const match = evidence.match(row, at);
+    if (match !== undefined) matches.add(match);
+  }
+  const found = result.items.find(
+    (item) => item.staleState === "" && matches.has(JSON.stringify(item.ref)),
+  );
+  return found === undefined
+    ? reference
+    : `${reference}; use log --event friction --issue '#${found.ref[1]}' for matching new occurrences`;
 }
 
 function compareKeys(a: IssueKey, b: IssueKey): number {

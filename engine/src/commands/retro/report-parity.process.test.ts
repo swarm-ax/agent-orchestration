@@ -25,7 +25,6 @@ await register([
   c("fractional start just inside six hours", report, { ledger: boundary }),
   c("start exactly six hours old", report, {
     ledger: rows(start({ ts: "2026-12-21T05:00:00.000000Z" })),
-    ...later,
   }),
   c("naive start and different host zone", report, {
     ledger: rows(start({ ts: "2026-12-21T10:00:00.123" })),

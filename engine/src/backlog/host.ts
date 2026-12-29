@@ -20,6 +20,8 @@ type Query = {
   plan: string | undefined;
   ledger: string | undefined;
   now: string | undefined;
+  /** Rows the caller already read, instead of the ledger's. */
+  rows?: () => ReturnType<typeof backlogRows>;
 };
 
 type LoadedBacklog = Pick<ReturnType<typeof admitBacklogConfig>, "prefs" | "global"> & {
@@ -81,7 +83,7 @@ export function loadBacklog(
     global,
   ).enabled;
   if (plans instanceof PlanReadError) onPlanError(plans, priorityEnabled);
-  const evidence = attributeBacklog(() => backlogRows(ledger), {
+  const evidence = attributeBacklog(query.rows ?? (() => backlogRows(ledger)), {
     ...config,
     repo: query.repo,
     now,

@@ -330,7 +330,7 @@ const specs: Spec[] = [
   mut("retro-check --upstream beside an assets file", [["retro-check", ...ROUTE]], {
     home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" },
   }),
-  dfr("retro-check with a ledger", "no open retro", [["retro-check", "--repo", "r"]], {
+  ro("retro-check with a ledger", [["retro-check", "--repo", "r"]], {
     home: LEDGER,
   }),
   ro("backlog with a ledger", [["backlog", "--repo", "r"]], {

@@ -94,7 +94,7 @@ function gitRepo(dir: string, policyText?: string): { base: string; head: string
   return { base, head: g("rev-parse", "HEAD") };
 }
 
-void test("live retro report matches Python and defers on stale starts or steering env", () => {
+void test("retro report matches Python for live and stale starts and defers on steering env", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -140,17 +140,16 @@ void test("live retro report matches Python and defers on stale starts or steeri
       py(work, argv, env),
     );
 
-    // stale start (> 6h ago) defers
+    // stale start (> 6h ago): no retro is running, so the report answers
     const staleTs = `${new Date(Date.now() - 7 * 3_600_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(
       ledger,
       JSON.stringify({ ts: staleTs, event: "retro", phase: "start", claim: "c1", repo: "demo" }) +
         "\n",
     );
-    assert.equal(
-      runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env }).status,
-      "defer",
-    );
+    const stale = runRetroUpstream("retro-check", argv, { cwd: work, assetsPath, env });
+    const { exitCode, stdout, stderr } = py(work, argv, env);
+    assert.deepEqual(stale, { status: "handled", exitCode, stdout, stderr });
   });
 });
 

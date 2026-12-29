@@ -11,10 +11,10 @@ import {
 import { guarded } from "../../commands-retro/types.ts";
 import { runLandingLane } from "./deferred-landing.ts";
 import { runDeferredUpstream } from "./deferred-upstream.ts";
-import { runDeferredRetroCheck } from "./deferred.ts";
 import { runReleaseDispatch } from "./dispatch-release.ts";
 import { runDispatch } from "./dispatch.ts";
 import { runFiling } from "./filing.ts";
+import { runPlainReport } from "./report.ts";
 import { runUpstream } from "./upstream.ts";
 
 export type { RetroCommandResult, RetroEnv } from "../../commands-retro/entry.ts";
@@ -38,6 +38,6 @@ export function runRetroUpstream(
           ? argv.includes("--release")
             ? guarded(() => runReleaseDispatch(argv, env))
             : runDispatch(argv, env)
-          : runDeferredRetroCheck(argv, env);
+          : runPlainReport(argv, env);
   return third;
 }

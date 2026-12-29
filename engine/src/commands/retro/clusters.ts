@@ -130,8 +130,8 @@ function buildCluster(
     if (repo !== null) repos.add(repo);
   }
   const versionKeys = new Map<string, VersionTuple>();
-  for (const [key, entry] of counts) versionKeys.set(key, entry.version);
-  for (const [key, entry] of totals) versionKeys.set(key, entry.version);
+  counts.forEach((entry, key) => versionKeys.set(key, entry.version));
+  totals.forEach((entry, key) => versionKeys.set(key, entry.version));
   const sorted = [...versionKeys.entries()].sort((a, b) => compareVersions(a[1], b[1]));
   const byVersion: (readonly [VersionTuple, VersionCell])[] = sorted.map(([key, version]) => {
     const count = counts.get(key)?.count ?? 0;

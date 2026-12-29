@@ -24,6 +24,7 @@ import {
 } from "./identity.ts";
 import { datedBacklog } from "./ledger-source.ts";
 import type { PlanEvidence } from "./plans.ts";
+import { backlogMicros } from "./timestamp.ts";
 
 type Entry = Parameters<typeof datedBacklog>[0][number];
 type Options = {
@@ -41,7 +42,11 @@ type Options = {
 type At = [stamp: number, line: number];
 type Context = [string | null, string];
 type LedgerIdentity = NonNullable<ReturnType<BacklogIdentity["ledgerIdentity"]>>;
-type Attribution = Pick<Evidence, "missing" | "excluded" | "signals"> & { items: Item[] };
+type Attribution = Pick<Evidence, "missing" | "excluded" | "signals"> & {
+  items: Item[];
+  /** `Backlog.match`: the issue a friction row at `line` belongs to, as a JSON key. */
+  match: (row: Row, line: number) => string | undefined;
+};
 
 const id = (value: unknown): string => JSON.stringify(value);
 const earlier = (a: At | Review, b: At | Review): boolean =>
@@ -246,7 +251,7 @@ class Evidence {
     return this.items.has(key) ? key : undefined;
   }
 
-  private match(row: Row, line: number, stamp?: number): string | undefined {
+  match(row: Row, line: number, stamp?: number): string | undefined {
     if (typeof row.friction_signature === "string" && this.signatures.has(row.friction_signature))
       return undefined;
     const repo = this.identity.repository(row.repo);
@@ -381,5 +386,7 @@ export function attributeBacklog(
   const items = [...model.items].map(([key, item]) =>
     item.collectCounts(plans?.blocks.get(key), plans?.owners.get(key)),
   );
-  return { items, missing, excluded, signals };
+  const match = (row: Row, line: number): string | undefined =>
+    model.match(row, line, backlogMicros(row.ts) ?? undefined);
+  return { items, missing, excluded, signals, match };
 }
