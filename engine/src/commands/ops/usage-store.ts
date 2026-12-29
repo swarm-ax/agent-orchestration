@@ -6,7 +6,6 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { archivesOf, suffixesOf } from "../ledger/reader.ts";
 import {
-  hostLine,
   LEDGER_LOCK,
   needsCreateCheck,
   prepareHostId,
@@ -37,7 +36,7 @@ const {
 export const MAPPED_USAGE_SPOOL_BYTES = 16 * 1024 * 1024;
 const SPOOL_READ_CHUNK = 64 * 1024;
 const MAX_BYTES = 1 << 20;
-const MAX_LINES = 5000;
+export const MAX_ROWS = 10_000;
 const PARTIAL = "the ledger ends in a partial row";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
@@ -138,39 +137,6 @@ function ledgerLines(text: string): string[] {
   return text.split(pythonRegex(String.raw`\r\n?|\n`));
 }
 
-function isRecorded(line: string, key: string): boolean {
-  let row: unknown;
-  try {
-    row = JSON.parse(line);
-  } catch {
-    if (line.includes(key) || line.includes("\\")) deferNow("a ledger row needs Python");
-    return false;
-  }
-  if (typeof row !== "object" || row === null || Array.isArray(row)) return false;
-  const { event, run_key: runKey } = row as Record<string, unknown>;
-  return event === "usage" && runKey === key;
-}
-
-/**
- * What Python's `append_usage` looks at before it decides: is this `run_key` already a usage row?
- * Only a plain, small, newline-terminated UTF-8 ledger is read the way Python reads it; `undefined`
- * is a ledger that ends in a partial row.
- */
-function scan(path: string, key: string): { found: boolean; fresh: boolean } | undefined {
-  const bytes = readPlain(path);
-  if (bytes === undefined || bytes.length === 0) return { found: false, fresh: true };
-  if (bytes[bytes.length - 1] !== 0x0a) return undefined;
-  let text = "";
-  try {
-    text = utf8.decode(bytes);
-  } catch {
-    return deferNow("the ledger is not UTF-8");
-  }
-  const lines = ledgerLines(text);
-  if (lines.length > MAX_LINES) return deferNow("the ledger needs Python");
-  return { found: lines.some((line) => isRecorded(line, key)), fresh: false };
-}
-
 /** The ledger path Python's store uses (`realpath`), when the directory holds no other layout. */
 type Target = { real: string; locked: boolean; missing: boolean; archives: string[] };
 
@@ -206,24 +172,35 @@ function resolveLedger(ledger: string): Target {
   return { real, locked: suffixes.includes(LEDGER_LOCK), missing: false, archives };
 }
 
-/** Bound archive evidence before the lock, then check it again under the writer's lock. */
-function archiveLines(archives: readonly string[]): string[] {
-  let remaining = MAX_BYTES;
-  const lines: string[][] = [];
+/** Read archives a block at a time, retaining only an unfinished line across reads.
+ * Keep CRLF together even when the buffer ends at CR. */
+function* archiveLines(archives: readonly string[]): Generator<string> {
+  if (!archives.length) return;
+  const block = Buffer.alloc(SPOOL_READ_CHUNK);
   for (const archive of archives) {
-    const bytes = readPlain(archive, remaining) ?? deferNow("archive disappeared");
-    remaining -= bytes.length;
-    const text = textOf(bytes, bytes.length) ?? deferNow("archive is not UTF-8");
-    if (!text.endsWith("\n")) deferNow("archive lines need Python");
-    lines.push(ledgerLines(text).slice(0, -1));
+    const fd = openPlain(archive, O_RDONLY) ?? deferNow("archive disappeared");
+    try {
+      const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+      let pending = "";
+      let ended = false;
+      for (;;) {
+        const size = fs.readSync(fd, block, 0, block.length, null);
+        if (!size) break;
+        ended = block[size - 1] === 10;
+        const text = decoder.decode(block.subarray(0, size), { stream: true });
+        const cut = text.lastIndexOf("\n") + 1;
+        if (cut === 0) {
+          pending += text;
+          continue;
+        }
+        yield* ledgerLines(pending + text.slice(0, cut)).slice(0, -1);
+        pending = text.slice(cut);
+      }
+      if (!ended) deferNow("archive lines need Python");
+    } finally {
+      closeQuietly(fd);
+    }
   }
-  return lines.flat();
-}
-
-function checkManualArchives(archives: readonly string[], key: string): boolean {
-  const lines = archiveLines(archives);
-  if (lines.length > MAX_LINES) deferNow("a manual run needs Python to check archived usage");
-  return lines.some((line) => isRecorded(line, key));
 }
 
 function writeAll(fd: number, text: string): void {
@@ -262,37 +239,15 @@ function appendRow(path: string, makeLine: () => string, fresh: boolean): void {
   }
 }
 
-/**
- * Appends one usage row unless its `run_key` is already recorded; `true` when it was written.
- * The layout, the host identity and the ledger are checked before the lock file exists. The ledger
- * is then read again under the lock.
- */
+/** Single captures count archived and active usage against the same cap as bulk imports. */
 export function appendUsage(
   ledger: string,
   env: Env,
   key: string,
-  makeLine: (host: string) => string,
-): boolean {
-  const { real, missing, archives } = resolveLedger(ledger);
-  checkManualArchives(archives, key);
-  const prepared = hostLine(env, makeLine);
-  // A writer makes the lock before it appends, so a partial row beside a lock may be one in progress.
-  if (!missing && scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
-  if (!missing) {
-    const writable = openPlain(real, O_WRONLY | O_APPEND);
-    if (writable !== undefined) closeQuietly(writable);
-  }
-  if (missing) prepareLedgerDir(real);
-  return withLedgerLock(real, () => {
-    const archived = checkManualArchives(resolveLedger(real).archives, key);
-    const seen = scan(real, key) ?? deferNow(PARTIAL);
-    if (archived || seen.found) {
-      prepareHostId(env).ensure();
-      return false;
-    }
-    appendRow(real, typeof prepared === "string" ? () => prepared : prepared, seen.fresh);
-    return true;
-  });
+  line: (host: string) => string,
+  limit = MAX_ROWS,
+): BulkStats {
+  return appendBulk(ledger, env, [{ key, line }], limit, "single");
 }
 
 const strictText = new TextDecoder("utf-8", { fatal: true });
@@ -811,10 +766,58 @@ export type BulkStats = {
   unknown: number;
   overLimit?: true;
 };
+type BatchMode = "single" | "bulk" | "defer";
 type Batch = { added: string[]; existingSize: number; stats: BulkStats };
 
 function checkBatchSize(bytes: number): void {
   if (bytes >= ROTATE_BYTES) deferNow("the capture would rotate the ledger");
+}
+
+/** Preserve the single-key reader's tolerance for unrelated malformed rows. */
+function singleLedgerRow(line: string, key: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    if (
+      line.includes(key) ||
+      line.includes("\\") ||
+      line.includes("NaN") ||
+      line.includes("Infinity")
+    )
+      deferNow("a ledger row needs Python");
+    return undefined;
+  }
+}
+
+function* usageLines(archives: readonly string[], active: string): Generator<string> {
+  yield* archiveLines(archives);
+  yield* ledgerLines(active);
+}
+
+/** Every usage row consumes capacity, even if multiple rows share an ID.
+ * Retain only the keys needed by this capture while scanning historical segments. */
+function recordedUsage(
+  archives: readonly string[],
+  text: string,
+  rows: readonly BulkRow[],
+  mode: BatchMode,
+) {
+  const wanted = new Set(rows.map((row) => row.key));
+  const recorded = new Set<string>();
+  let count = 0;
+  for (const line of usageLines(archives, text)) {
+    if (!line) continue;
+    const row = mode === "single" ? singleLedgerRow(line, rows[0]?.key ?? "") : parseJson(line);
+    if (typeof row !== "object" || row === null || Array.isArray(row)) {
+      if (mode === "single") continue;
+      return deferNow("a ledger row needs Python");
+    }
+    const { event, run_key: runKey } = row as Record<string, unknown>;
+    if (event !== "usage") continue;
+    count++;
+    if (typeof runKey === "string" && wanted.has(runKey)) recorded.add(runKey);
+  }
+  return { count, recorded };
 }
 
 /** `_usage_batch` over a strict read of the whole ledger: which rows are new, and do they fit. */
@@ -823,25 +826,13 @@ function batch(
   rows: readonly BulkRow[],
   host: string,
   limit: number,
-  reportLimit = false,
+  mode: BatchMode = "defer",
 ): Batch {
   const bytes = readPlain(path, ROTATE_BYTES) ?? Buffer.alloc(0);
   if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
   // `textOf` keeps a leading BOM: Python skips such a row as invalid JSON.
   const text = textOf(bytes, bytes.length) ?? deferNow("the ledger is not UTF-8");
-  const recorded = new Set<unknown>();
-  let count = 0;
-  for (const line of [...archiveLines(archives), ...ledgerLines(text)].filter(
-    (each) => each !== "",
-  )) {
-    const row = parseJson(line);
-    if (typeof row !== "object" || row === null || Array.isArray(row))
-      return deferNow("a ledger row needs Python");
-    const { event, run_key: runKey } = row as Record<string, unknown>;
-    if (event !== "usage") continue;
-    count++;
-    recorded.add(runKey);
-  }
+  const { count, recorded } = recordedUsage(archives, text, rows, mode);
   const newKeys = new Set<string>();
   const added: string[] = [];
   let alreadyRecorded = 0;
@@ -860,7 +851,7 @@ function batch(
       continue;
     }
     if (added.length >= available) {
-      if (!reportLimit) return deferNow("the usage row limit");
+      if (mode === "defer") return deferNow("the usage row limit");
       overLimit = true;
       break;
     }
@@ -880,6 +871,15 @@ function batch(
   return result;
 }
 
+/** Python prepares the store before the bulk generator can report a source error. */
+export function prepareBulkError(ledger: string, env: Env): void {
+  const target = resolveLedger(ledger);
+  const host = prepareHostId(env);
+  batch(target, [], "", MAX_ROWS);
+  if (target.missing) prepareLedgerDir(target.real);
+  host.ensure();
+}
+
 /** Confirms a plain, readable single-layout ledger and host identity already exist on disk. */
 export function requireExistingSingleLedger(ledger: string, env: Env): void {
   const target = resolveLedger(ledger);
@@ -887,35 +887,35 @@ export function requireExistingSingleLedger(ledger: string, env: Env): void {
     deferNow("ledger needs Python");
   const host = prepareHostId(env);
   if (host.value === undefined) deferNow("host identity needs Python");
-  batch(target, [], host.value, MAX_LINES);
+  batch(target, [], host.value, MAX_ROWS);
 }
 
-/** Appends every row whose `run_key` is new, all or none; returns `_usage_batch` counts. */
+/** Append the prefix admitted by `_usage_batch`, checking again under the writer lock. */
 export function appendBulk(
   ledger: string,
   env: Env,
   rows: readonly BulkRow[],
   limit: number,
-  reportLimit = false,
+  mode: BatchMode = "defer",
 ): BulkStats {
   const target = resolveLedger(ledger);
   const { real, missing } = target;
   const host = prepareHostId(env);
   const marker = host.value ?? crypto.randomUUID().replaceAll("-", "");
-  batch(target, rows, marker, limit, reportLimit); // everything that defers does so before the lock exists
+  try {
+    batch(target, rows, marker, limit, mode);
+  } catch (error) {
+    // A holder of the writer lock may still be appending the last row.
+    if (!(error instanceof Error && error.message === PARTIAL && resolveLedger(real).locked))
+      throw error;
+  }
   if (!missing) {
     const writable = openPlain(real, O_WRONLY | O_APPEND);
     if (writable !== undefined) closeQuietly(writable);
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    const { added, existingSize, stats } = batch(
-      resolveLedger(real),
-      rows,
-      marker,
-      limit,
-      reportLimit,
-    );
+    const { added, existingSize, stats } = batch(resolveLedger(real), rows, marker, limit, mode);
     const id = host.ensure();
     if (added.length > 0) {
       const preview = added.join("");

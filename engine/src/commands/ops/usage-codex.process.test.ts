@@ -317,7 +317,6 @@ for (const [path, why, captures] of [
   ["in/", ODD_PATH, true],
   ["in/../in", ODD_PATH, true],
   ["", "blank path", false],
-  ["missing", "only a manual single-run capture is decided without a sessions folder", false],
 ] as const)
   await test(`defers sessions '${path}'`, () => {
     const spec = {

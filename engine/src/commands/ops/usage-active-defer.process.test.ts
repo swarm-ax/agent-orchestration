@@ -35,7 +35,7 @@ const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
 const U = (...more: string[]): string[] => [...ID, ...NOW, ...more];
 const key = createHash("sha256").update('["manual", "r1"]').digest("hex");
 const row = (event: string): string => JSON.stringify({ event, run_key: key }) + "\n";
-const policy = "## Orchestration\n- Ledger: x\n";
+const policy = '## Orchestration\n- Ledger: {"daily_timezone":"Europe/Paris"}\n';
 const limits = (...lines: string[]): string =>
   `preferences:\n  ledger:\n    usage_enabled: true\n${lines.join("\n")}\n`;
 
@@ -93,11 +93,9 @@ const deferred: Case[] = [
   ),
   no("a ledger without a final newline", U(), files({ [LEDGER]: row("usage").trimEnd() })),
   no("a ledger that is not UTF-8", U(), files({ [LEDGER]: Uint8Array.from([0x7b, 0xff, 0x0a]) })),
-  no("a ledger past 1 MiB", U(), files({ [LEDGER]: row("friction").repeat(14000) })),
-  no("a ledger past 5000 lines", U(), files({ [LEDGER]: "\n".repeat(5001) })),
   no("a broken row that names the run", U(), files({ [LEDGER]: `{"run_key":"${key}",NaN}\n` })),
   no("a broken row with an escape", U(), files({ [LEDGER]: '{"a":\\u0041,\n' })),
-  ...each(["layout: single", "layout: split", "rotate_bytes: 100"], (line) =>
+  ...each(["layout: split", "rotate_bytes: 100"], (line) =>
     no(`ledger preference ${line}`, U(), files({ [`${CFG}assets.yaml`]: limits(`    ${line}`) })),
   ),
   no("a plans option that is a file", U("--plans-dir", "p"), files({ "work/p": "" })),
@@ -116,7 +114,7 @@ const deferred: Case[] = [
     cwd: "work/sub",
     files: { "work/AGENTS.md": policy, "work/sub/x": "" },
   }),
-  no("a dotted policy", U(), files({ "work/.agents/orchestration.md": "- Ledger: x\n" })),
+  no("a dotted policy", U(), files({ "work/.agents/orchestration.md": policy })),
   no("a policy that is not UTF-8", U(), files({ "work/AGENTS.md": Uint8Array.from([0xff, 0xfe]) })),
   no("a policy that is a link", U(), {
     files: { "work/real": "x" },

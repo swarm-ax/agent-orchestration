@@ -103,7 +103,7 @@ function claudeRequests(rows: Obj[], record?: RecordEvidence): Observation[] {
 }
 
 /** `--sessions`, or Claude's own projects folder; forms Python spells differently defer. */
-export function sessionsRoot(given: string | undefined, ctx: OpsContext): string {
+export function sessionsRoot(given: string | undefined, ctx: OpsContext): string | undefined {
   let root = given;
   if (root === undefined) {
     const home = ctx.env.CLAUDE_CONFIG_DIR ?? "";
@@ -120,8 +120,7 @@ export function sessionsRoot(given: string | undefined, ctx: OpsContext): string
   )
     deferNow("the sessions path form needs Python");
   const path = fromCwd(ctx.cwd, root);
-  if (fs.statSync(path, { throwIfNoEntry: false })?.isDirectory() !== true)
-    deferNow("only a manual single-run capture is decided without a sessions folder");
+  if (fs.statSync(path, { throwIfNoEntry: false })?.isDirectory() !== true) return undefined;
   return path;
 }
 
@@ -168,7 +167,7 @@ function readSession(path: string, limit: number): Buffer {
 }
 
 type Skipped = { invalid: number; undated: number };
-export type Captured = Skipped & { rows: SessionRow[] };
+export type Captured = Skipped & { rows: (SessionRow & { skipped: Skipped })[] };
 
 // Python checks IDs before timestamps. For mapped capture the entire transcript must
 // contribute matching evidence, even when only recent observations reach the ledger.
@@ -194,13 +193,13 @@ export function sessionRows(capture: Capture): Captured {
   const { source, root, limit, assets } = capture;
   const claude = source === "claude";
   const lookup = lookupIn(assets);
-  const rows: SessionRow[] = [];
+  const rows: Captured["rows"] = [];
   const counts = { invalid: 0, undated: 0 };
   for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
     const read = rowsOf(readSession(path, limit));
     for (const seen of claude ? claudeRequests(read) : codexTurns(read)) {
       if (includeObservation(seen, capture.since, counts))
-        rows.push(entryOf(source, seen.run, seen, lookup));
+        rows.push({ ...entryOf(source, seen.run, seen, lookup), skipped: { ...counts } });
     }
   }
   return { rows, ...counts };
@@ -334,7 +333,7 @@ export function mappedSessionRows(
     }
     const effective =
       record !== undefined ? resolveInferredAliases(aliases, matches, occupied) : aliases;
-    const rows: SessionRow[] = [];
+    const rows: Captured["rows"] = [];
     for (const line of spool.readLines()) {
       const seen = JSON.parse(line) as Observation;
       if (!includeObservation(seen, capture.since, counts)) continue;
@@ -345,7 +344,10 @@ export function mappedSessionRows(
         nativeAttr,
         mappedAttr,
       );
-      rows.push(entryOf(source, seen.run, seen, lookup, attr, usedMapping, alias));
+      rows.push({
+        ...entryOf(source, seen.run, seen, lookup, attr, usedMapping, alias),
+        skipped: { ...counts },
+      });
     }
     return { rows, ...counts };
   } finally {

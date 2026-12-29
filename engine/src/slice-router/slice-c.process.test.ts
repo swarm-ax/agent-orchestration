@@ -363,12 +363,10 @@ const specs: Spec[] = [
   ro("usage with telemetry on without a run identity", [["usage", "--from", "manual"]], {
     home: TELEMETRY_ON,
   }),
-  dfr(
-    "usage of another source with telemetry on",
-    "only a manual single-run capture",
-    [["usage", "--from", "claude"]],
-    { home: TELEMETRY_ON },
-  ),
+  ro("usage without the default Claude sessions directory", [["usage", "--from", "claude"]], {
+    host: true,
+    home: TELEMETRY_ON,
+  }),
   dfr("full check", "catalog and assets checks", [["check"]]),
   // The router: engine hybrid with a node slice, a node route without Node, the default engine.
   mut("engine hybrid with a node slice", [["pause", "--plan", "p.md", "--reason", "r"]], {

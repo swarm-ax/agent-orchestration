@@ -469,15 +469,11 @@ expectDefer("non-safe --quality still defers", enabledFiles, [
   "--quality",
   "rework=9007199254740993",
 ]);
-expectDefer("missing mapping file with --skip-incomplete", enabledFiles, [
-  "--from",
-  "claude",
-  "--skip-incomplete",
-  "--map-from",
-  "t3",
-  "map.json",
-  ...NOW,
-]);
+compareParity(
+  "missing sessions precede missing mapping file with --skip-incomplete",
+  enabledFiles,
+  ["--from", "claude", "--skip-incomplete", "--map-from", "t3", "map.json", ...NOW],
+);
 expectDefer("unknown --json flag", enabledFiles, U("--json"));
 expectDefer("empty glued --ref=", enabledFiles, [...U(), "--ref="]);
 expectDefer("repeated --ref defers to Python", enabledFiles, U("--ref", "first", "--ref", "ok"));

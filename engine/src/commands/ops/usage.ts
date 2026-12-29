@@ -5,7 +5,7 @@ import { preference, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, plain, type Parsed, type Spec } from "./argv.ts";
-import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
+import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 import {
   boundOf,
   checkUsageLedger,
@@ -41,6 +41,8 @@ import {
 import {
   appendBulk,
   appendUsage,
+  MAX_ROWS,
+  prepareBulkError,
   loadMapFrom,
   loadSnapshotAttribution,
   orchScriptPath,
@@ -73,7 +75,8 @@ const BULK = words(
   "--from --sessions --ledger --assets --now --plans-dir --full --input --since --skip-incomplete",
 );
 const SOURCE_BYTES = 64 * 1024 * 1024;
-const MAX_ROWS = 10_000;
+const ROW_LIMIT =
+  "action: usage row limit reached; review preferences.ledger.usage_max_rows and repo Ledger policy";
 const QUALITY_FIELDS = words("rework stall missed_notice");
 const SINGLE_RUN_SOURCES = words("codex manual t3");
 const DIGITS = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
@@ -250,8 +253,13 @@ function formatBulkResult(
   mapFrom: readonly string[] | undefined,
   parsed: Parsed,
   stats: BulkStats,
-  { invalid, undated }: Captured,
+  captured: Captured,
 ): SelectionResult {
+  // The Python generator stops at the first excess new row, including skips up to that row.
+  const consumed = stats.added + stats.alreadyRecorded + stats.inputDuplicates;
+  const skipped = stats.overLimit ? captured.rows[consumed]?.skipped : undefined;
+  const invalid = skipped?.invalid ?? captured.invalid;
+  const undated = skipped?.undated ?? captured.undated;
   const duplicates =
     mapFrom !== undefined ? stats.alreadyRecorded : stats.alreadyRecorded + stats.inputDuplicates;
   const parts = [`${stats.added} recorded`, `${duplicates} already recorded`];
@@ -263,6 +271,7 @@ function formatBulkResult(
   if (invalid > 0) parts.push(`${invalid} invalid ID(s)`);
   if (undated > 0)
     parts.push(`${undated} without a ${source === "claude" ? "response" : "terminal"} timestamp`);
+  if (stats.overLimit) return handled(1, [`usage: ${parts.join(", ")}`, ROW_LIMIT]);
   const action =
     mapFrom !== undefined && stats.alreadyRecorded > 0
       ? replayAction(source, mapFrom, parsed)
@@ -277,6 +286,15 @@ type DirectoryMode = {
 };
 type BulkMode = DirectoryMode | { source: "t3"; input: string };
 
+function missingSessions(
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+): never {
+  prepareBulkError(workspace(flags, ctx, assetsArg, false).ledger, ctx.env);
+  return finish(1, ["action: pass a readable sessions directory with --sessions"]);
+}
+
 function captureMapped(
   { source, since }: DirectoryMode,
   flags: ReadonlyMap<string, string>,
@@ -286,7 +304,7 @@ function captureMapped(
   mapFrom: readonly string[],
   limit: number,
 ): Captured | SelectionResult {
-  const root = sessionsRoot(flags.get("--sessions"), ctx);
+  const root = sessionsRoot(flags.get("--sessions"), ctx) ?? missingSessions(flags, ctx, assetsArg);
   const evidence = loadMapFrom(ctx.cwd, mapFrom, limit, tryStampOf);
   if (evidence.explicit.size === 0 && evidence.windowsByKey.size === 0) {
     const space = workspace(flags, ctx, assetsArg, false);
@@ -427,7 +445,7 @@ function recordSessions(
   } else {
     captured = sessionRows({
       source: mode.source,
-      root: sessionsRoot(flags.get("--sessions"), ctx),
+      root: sessionsRoot(flags.get("--sessions"), ctx) ?? missingSessions(flags, ctx, assetsArg),
       limit,
       since: mode.since,
       assets: resolve(ctx.cwd, assetsArg),
@@ -458,6 +476,7 @@ function recordSessions(
       ctx.env,
       bulk,
       boundOf(assets, "usage_max_rows", MAX_ROWS, policy),
+      mapFrom === undefined ? "bulk" : "defer",
     );
     return formatBulkResult(
       mode.source === "t3" ? "claude" : mode.source,
@@ -537,14 +556,23 @@ function captureT3(
   assets: YamlMap,
   limit: number,
 ): Captured {
-  const observed = t3Observations(ctx.cwd, input, limit);
+  const observed = t3Observations(ctx.cwd, input, limit, () =>
+    prepareBulkError(workspace(flags, ctx, assetsArg, false).ledger, ctx.env),
+  );
   const attr =
     observed.length > 0 ? observedAttrs(flags, ctx, assetsArg, assets, "t3").native : undefined;
   const lookup = lookupOf(flags, ctx, assetsArg);
-  const rows = observed.flatMap((seen) =>
-    seen.run === undefined ? [] : [entryOf("t3", seen.run, seen, lookup, attr?.(seen.thread))],
-  );
-  return { rows, invalid: observed.length - rows.length, undated: 0 };
+  const rows: Captured["rows"] = [];
+  let invalid = 0;
+  for (const seen of observed) {
+    if (seen.run === undefined) invalid++;
+    else
+      rows.push({
+        ...entryOf("t3", seen.run, seen, lookup, attr?.(seen.thread)),
+        skipped: { invalid, undated: 0 },
+      });
+  }
+  return { rows, invalid, undated: 0 };
 }
 
 function recordSingle(
@@ -596,14 +624,8 @@ function recordSingle(
   return written(() => {
     const line = (host: string) => lineOf(body, space, host);
     const cap = boundOf(assets, "usage_max_rows", MAX_ROWS, policy);
-    const stats =
-      cap === MAX_ROWS
-        ? { added: Number(appendUsage(space.ledger, ctx.env, key, line)), overLimit: undefined }
-        : appendBulk(space.ledger, ctx.env, [{ key, line }], cap, true);
-    if (stats.overLimit)
-      return handled(1, [
-        "action: usage row limit reached; review preferences.ledger.usage_max_rows and repo Ledger policy",
-      ]);
+    const stats = appendUsage(space.ledger, ctx.env, key, line, cap);
+    if (stats.overLimit) return handled(1, [ROW_LIMIT]);
     return handled(0, [stats.added > 0 ? "ok: usage recorded" : "ok: usage already recorded"]);
   });
 }
