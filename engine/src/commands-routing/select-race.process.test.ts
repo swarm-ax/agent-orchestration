@@ -401,7 +401,8 @@ function native(b: Box, start: () => string, result: ReturnType<typeof runSelect
 }
 
 // `beforeLock` and `locked` change the inputs of the first attempt; `reload` changes them between
-// its conflict and the reread. The retry points change them again after the one reread.
+// its conflict and the reread. The retry points change them again after the first reread, and the third
+// attempt answers.
 const points = ["beforeLock", "locked", "reload", "retry", "retryLocked"] as const;
 type Point = (typeof points)[number];
 function race(b: Box, args: string[], point: Point, change: Change) {
@@ -483,12 +484,7 @@ for (const { name, change, before, offer, expect, ignored } of cases)
         const { reloads, result, start } = race(b, args, point, change);
         const second = point.startsWith("retry");
         const unread = ignored === true && point !== "reload" && !second;
-        assert.equal(reloads, unread ? 0 : 1);
-        if (second && ignored !== true) {
-          // Out of attempts: nothing is written and Python answers.
-          assert.ok(result.reason.endsWith("changed meanwhile"), JSON.stringify(result));
-          return;
-        }
+        assert.equal(reloads, unread ? 0 : second && ignored !== true ? 2 : 1);
         resetWrite();
         assert.deepEqual(
           result,

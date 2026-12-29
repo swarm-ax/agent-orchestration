@@ -389,6 +389,12 @@ void test("a certification that resumes after its PR closed writes nothing over 
   );
 });
 
+/** The waits add up to the limit, and one more step would have passed it. */
+function assertWaited(calls: readonly { arguments: readonly unknown[] }[], limit: number): void {
+  const waited = calls.reduce((sum, { arguments: args }) => sum + Number(args[3]), 0);
+  assert.ok(waited <= limit && waited > limit - 62.5, String(waited));
+}
+
 void test("a reviews lock held past the wait prints one note and certifies nothing (l2-r1 F4)", (t) => {
   const { root, ledger, stateDb, warned, ports, write } = setup(t);
   const mark = beforePython(ledger);
@@ -403,8 +409,7 @@ void test("a reviews lock held past the wait prints one note and certifies nothi
       { ...ports, locks: boundedLock(0.2) },
     );
   });
-  assert.equal(sleep.mock.calls.length, 4);
-  assert.ok(sleep.mock.calls.every(({ arguments: args }) => args[3] === 50));
+  assertWaited(sleep.mock.calls, 200);
   assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
 });
 
@@ -431,8 +436,7 @@ void test("the production reviews lock gives up after 5 s (l2-r1 F4)", (t) => {
   underReviewsLock(join(realpathSync(root), "ledger.jsonl"), boundedLock(30), () => {
     afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, production);
   });
-  assert.equal(sleep.mock.calls.length, 100);
-  assert.ok(sleep.mock.calls.every(({ arguments: args }) => args[3] === 50));
+  assertWaited(sleep.mock.calls, 5000);
   assert.deepEqual([warned, store(stateDb).certs], [[NOTE("the reviews lock stayed busy")], []]);
 });
 

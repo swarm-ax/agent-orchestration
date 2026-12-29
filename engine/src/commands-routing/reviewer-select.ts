@@ -1,6 +1,6 @@
 // The tracked `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
-// performs at most ONE bounded re-read outside `reviews.lock.sqlite` before deferring fail-closed.
+// it releases the lock and re-reads, at most `ATTEMPTS` times in all, before deferring fail-closed.
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
@@ -47,6 +47,9 @@ export type ReviewerCall = {
   override?: SelectOverride | undefined;
   c6?: CrossFamilyC6Context | undefined;
 };
+
+/** Optimistic attempts of one `select`; they share one lock-wait budget. */
+const ATTEMPTS = 3;
 
 const SCOPE_EVENTS = new Set<unknown>([
   "implementation",
@@ -143,7 +146,6 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     observedRuns: held.roundRuns,
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
-    trackedImplementer: call.trackedImplementer,
     attempt,
   });
   saveArchiveCache(host.pending, env.env);
@@ -166,15 +168,17 @@ export function selectReviewer(
   refresh?: () => { call: ReviewerCall } | { done: RoutingResult },
 ): RoutingResult {
   return withArchiveMemo(() => {
-    try {
-      return attemptSelect(call, env, 0);
-    } catch (error) {
-      if (!isConflict(error)) throw error;
+    let current = call;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return attemptSelect(current, env, attempt);
+      } catch (error) {
+        if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
+      }
       env.selectHooks?.onReload?.();
       const next = refresh?.();
-      return next !== undefined && "done" in next
-        ? next.done
-        : attemptSelect(next?.call ?? call, env, 1);
+      if (next !== undefined && "done" in next) return next.done;
+      current = next?.call ?? current;
     }
   });
 }

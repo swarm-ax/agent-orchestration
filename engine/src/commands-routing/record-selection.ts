@@ -12,7 +12,7 @@ import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
 import { append, verifyUnderReviewsLock } from "./record-write.ts";
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
-import { deferNow, isConflict, type RoutingEnv } from "./types.ts";
+import { conflictDefer, deferNow, lockBudget, mustSurface, type RoutingEnv } from "./types.ts";
 
 /** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
 export type Recorded = { action: string; failed?: true; gateWarning?: true };
@@ -36,13 +36,25 @@ function write(
   const named = repoNamer(host.assets, where);
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const ledger = ledgerOf(host);
+  const locks = lockBudget(env);
+  const repo = named(call.repo ?? "");
+  const invalidates = call.orchestrator
+    ? undefined
+    : selectInvalidates({
+        ...c,
+        repo,
+        rawRepo: call.repo,
+        ref: call.ref,
+        assets: host.assets,
+        runIds: observed(c, runId),
+      });
   // record_floor only applies to reviewers. Other roles still pass their gate.
   if ((call.trackedImplementer || call.orchestrator) && runId === undefined) {
-    const pass = planGate(host, call.ref, named(""), call.orchestrator);
-    if (!host.journal.verify()) deferNow("implementer selection inputs changed");
+    const pass = planGate(host, call.ref, named(""), locks, call.orchestrator);
+    if (!host.journal.verify(invalidates === undefined ? {} : { invalidates }))
+      conflictDefer("implementer selection inputs changed");
     return recordedOutcome(pick.action, pass());
   }
-  const repo = named(call.repo ?? "");
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const now = localStamp(new Date(host.now.ms));
   const stamp = {
@@ -59,16 +71,6 @@ function write(
       : receiptRow(call, pick, stamp, { run: runId, rubric });
   const assetsPath = resolve(env.cwd, env.assetsPath);
   const { assets, journal } = host;
-  const invalidates = call.orchestrator
-    ? undefined
-    : selectInvalidates({
-        ...c,
-        repo,
-        rawRepo: call.repo,
-        ref: call.ref,
-        assets,
-        runIds: observed(c, runId),
-      });
   const companion = reservationRow(call, stamp, runId);
   const target = {
     companion,
@@ -78,10 +80,10 @@ function write(
     assets,
     env: env.env,
     journal,
+    locks,
     invalidates,
     hooks: env.selectHooks,
     attempt: c?.attempt,
-    lockMeter: env.lockMeter,
     wholeSnapshot: call.orchestrator,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
@@ -99,9 +101,9 @@ function observed(context: SelectTailContext | undefined, run: string | undefine
 /** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */
 export function lockCapHold(host: SelectHost, env: RoutingEnv): void {
   try {
-    verifyUnderReviewsLock(ledgerOf(host), host.journal, env.lockMeter);
+    verifyUnderReviewsLock(ledgerOf(host), host.journal, lockBudget(env));
   } catch (error) {
-    if (isConflict(error)) throw error;
+    if (mustSurface(error)) throw error;
     deferNow("the holds need Python");
   }
 }
@@ -117,7 +119,7 @@ export function recordSelection(
   try {
     return write(call, host, pick, env, context);
   } catch (error) {
-    if (isConflict(error)) throw error;
+    if (mustSurface(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "the record needs Python");
   }
 }

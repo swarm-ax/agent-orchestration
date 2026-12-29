@@ -6,7 +6,7 @@ import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, lockBudget, type RoutingEnv } from "./types.ts";
 
 // Only direct pool names are admitted, so no harness has to be
 // inferred to resolve its private aliases. Check the union for ambiguous names.
@@ -107,7 +107,7 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   const result = selectHold(call, { ...host, rows, unranked: [] }, env, at);
   if (result.hold !== undefined || result.advisories.length)
     deferNow("plan item review hold or advisory");
-  const pass = planGate(host, ref, at.repo);
+  const pass = planGate(host, ref, at.repo, lockBudget(env));
   return () => {
     if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
     pass();

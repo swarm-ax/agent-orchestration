@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
 import { createReadJournal } from "../commands/review/entry-e1.ts";
-import { boundedLock } from "../commands/review/reviews-lock.ts";
+import type { ReviewsLock } from "../commands/review/reviews-lock.ts";
 import { ledgerOf, requireNoPendingGate } from "./record-state.ts";
 import type { SelectHost } from "./select-host.ts";
 export type { SelectHost };
@@ -17,12 +17,13 @@ export const GATE_RECORD_WARNING =
  * unusable (`LandingLockUnusable`), matches `gate.passed()` by running `work` and signaling the warning. */
 export function withGatesLock<T>(
   index: string | undefined,
+  locks: ReviewsLock,
   work: () => T,
 ): { value: T; gateWarning: boolean } {
   if (index === undefined) return { value: work(), gateWarning: false };
   const state = { ran: false };
   try {
-    const value = boundedLock(30).lock(gatesLockPath(index), () => {
+    const value = locks.lock(gatesLockPath(index), () => {
       state.ran = true;
       return work();
     });
@@ -39,6 +40,7 @@ export function planGate(
   host: SelectHost,
   ref: string,
   repo: string,
+  locks: ReviewsLock,
   wholeSnapshot = false,
 ): () => boolean {
   const ledger = ledgerOf(host);
@@ -51,7 +53,7 @@ export function planGate(
   if (realpathSync.native(ledger) !== ledger) deferNow("redirected plan ledger");
   requireNoPendingGate(journal, ledger, ref, () => repo);
   return () =>
-    withGatesLock(index, () => {
+    withGatesLock(index, locks, () => {
       verify();
       return true;
     }).gateWarning;

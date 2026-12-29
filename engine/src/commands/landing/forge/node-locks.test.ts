@@ -77,14 +77,14 @@ void test("tryLock runs the work once the lock is free and is undefined while an
   assert.equal(open(), before);
 });
 
-void test("lock polls every 50 ms without limit until the holder lets go", (t) => {
+void test("lock backs off from 5 to 50 ms with jitter, without limit, until the holder lets go", (t) => {
   const path = join(scratch(t), "land.y.lock.sqlite");
   let held = tryLockDb(path);
   const waits: number[] = [];
   const locks = nodeLocks(
     clock((seconds) => {
       waits.push(seconds);
-      if (waits.length === 3) {
+      if (waits.length === 40) {
         held?.release();
         held = undefined;
       }
@@ -98,7 +98,13 @@ void test("lock polls every 50 ms without limit until the holder lets go", (t) =
     }),
     "ran",
   );
-  assert.deepEqual([waits, runs], [[0.05, 0.05, 0.05], 1]);
+  assert.deepEqual([waits.length, runs], [40, 1]);
+  const steps = waits.map((seconds, at) => (seconds * 1000) / ([5, 10, 20, 40][at] ?? 50));
+  assert.ok(
+    steps.every((ratio) => ratio >= 0.7499 && ratio <= 1.2501),
+    JSON.stringify(waits),
+  );
+  assert.ok(new Set(steps.map((ratio) => ratio.toFixed(6))).size > 1, "no jitter");
 });
 
 void test("an unusable lock file is LandingLockUnusable with Python's reason", (t) => {
