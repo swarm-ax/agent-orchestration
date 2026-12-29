@@ -456,7 +456,7 @@ ENGINE_STANDALONE = {
         "lifecycle-install.process",
         "lifecycle-projection",
         "lifecycle-supervisor.process",
-        "main",
+        "main.process",
         "node-rpc.process",
         "receipt",
         "review-pack-native.process",
