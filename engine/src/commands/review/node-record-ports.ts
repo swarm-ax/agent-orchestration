@@ -6,6 +6,7 @@ import { inputGit, nodeCapHistory, nodeCapHooks } from "./node-cap-hooks.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
+import { reconcileMergedLineage } from "./reconcile-merged.ts";
 import {
   recordReview,
   type RecordInput,
@@ -16,6 +17,8 @@ import { refRows } from "./ref-rows.ts";
 import { reviewHistoryContext } from "./review-context.ts";
 
 let dryRecord = false;
+
+type Reconciling = RecordPorts & { readonly reconcile?: (dry?: RecordedTurn) => void };
 
 function memoizeCheckout(ports: RecordPorts): RecordPorts {
   const ids = new Map<string, ReturnType<RecordPorts["checkoutIdentity"]>>();
@@ -52,7 +55,7 @@ function memoizeCheckout(ports: RecordPorts): RecordPorts {
 }
 
 /** Preflight before makedirs/lock so no Defer follows folder creation (Check #64). */
-export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTurn {
+export function runNodeRecord(inp: RecordInput, ports: Reconciling): RecordedTurn {
   const cached = memoizeCheckout(ports);
   const dryWrite = Object.assign(
     // A block, not a comma expression: scriptc 0.5.2 fails internally on the latter.
@@ -67,8 +70,9 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
     makedirs: () => undefined,
   };
   dryRecord = true;
+  let dry: RecordedTurn | undefined;
   try {
-    recordReview(
+    dry = recordReview(
       { ...inp, beforeWrite: () => undefined },
       {
         ...cached,
@@ -82,6 +86,7 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
   } finally {
     dryRecord = false;
   }
+  ports.reconcile?.(dry); // Before the reviews lock.
   try {
     return recordReview(inp, cached);
   } catch (error) {
@@ -165,7 +170,7 @@ export function nodeRecordPorts(
     print: h.Print;
     retry: (r: h.Row, runs: readonly string[]) => string;
   },
-): RecordPorts {
+): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
   const [git, batchGit, files] = [
     io.checkoutGit({ cwd: dir, env }),
@@ -223,7 +228,31 @@ export function nodeRecordPorts(
     mergeRequest: () => h.defer("--merge-from is not ported"),
     sameTarget: () => isSameTarget(inp.target, a, dir, assets, env, o.admission?.git),
   };
+  let loaded: ReturnType<RecordPorts["entries"]> = [];
+  const entries: RecordPorts["entries"] = () =>
+    (loaded = [
+      ...ad.reviewEntries(inp.path, {
+        events: ["review-round", "self-review", "escalate", "select"],
+        strict: true,
+      }),
+    ]);
+  const [ledgerPath, assetsPath] = [h.named(a.ledger), h.named(a.assets)];
+  const target = {
+    cwd,
+    ...(ledgerPath === undefined ? {} : { ledgerPath }),
+    ...(assetsPath === undefined ? {} : { assetsPath }),
+  };
   return {
+    reconcile: (dry) =>
+      reconcileMergedLineage({
+        dry,
+        tip: inp.target?.tip,
+        env,
+        repoDir: dir,
+        target,
+        entries: () => loaded,
+        aliases: () => io.repoAliases(assets.map),
+      }),
     env,
     ...(o.lockBudget === undefined ? {} : { locks: o.lockBudget }),
     repoTransfers: h.preference(assets.map, "review.repo_transfers"),
@@ -251,12 +280,7 @@ export function nodeRecordPorts(
       seen = new Set([...seen, ...copy]);
       return [...copy].filter((n) => !names.has(n));
     },
-    entries: () => [
-      ...ad.reviewEntries(inp.path, {
-        events: ["review-round", "self-review", "escalate", "select"],
-        strict: true,
-      }),
-    ],
+    entries,
     shadowMatch: (_r, ok) => ok,
     turn,
     cap: nodeCapHooks(a, dir, repo, inp, env, retry),
