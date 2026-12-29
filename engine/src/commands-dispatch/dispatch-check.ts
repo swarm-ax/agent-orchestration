@@ -68,6 +68,21 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     deferNow("a service tier other than default");
 }
 
+function refusedRef(
+  ref: string,
+  found: Parameters<typeof unprovenForeignPull>[1],
+  checkout: DispatchEnv,
+  repoDir: boolean,
+): DispatchResult | undefined {
+  // `--repo-dir` names the checkout whose remotes would prove the ref.
+  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
+  const unproven = unprovenForeignPull(ref, found, proving);
+  if (unproven !== undefined) return unproven;
+  const scoped = shorthandScope(ref, found, checkout, repoDir);
+  if (scoped.status === "defer") deferNow(scoped.reason);
+  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
+}
+
 function selectionRefusal(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
@@ -140,16 +155,8 @@ function selectionRefusal(
         deferNow("the receipt is for another repository");
     }
     if (!attemptArgs.flags.has("--final-review")) {
-      // `--repo-dir` names the checkout whose remotes would prove the ref.
-      const unproven = unprovenForeignPull(
-        ref,
-        found,
-        attemptArgs.flags.has("--repo-dir") ? { ...checkout, cwd: checkout.repoRoot } : checkout,
-      );
-      if (unproven !== undefined) return unproven;
-      const scoped = shorthandScope(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
-      if (scoped.status === "defer") deferNow(scoped.reason);
-      if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
+      const refusal = refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+      if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
   };
