@@ -50,6 +50,8 @@ type Api = {
 };
 
 const MAX_PAGES = 50;
+const CREATED_CHUNK_MS = 48 * 3_600_000;
+const CREATED_PAD_MS = 15 * 60_000;
 const QUEUE_LABELS = [CONFIG.landLabel, CONFIG.urgentLabel];
 
 function malformed(what: string): Error {
@@ -224,6 +226,16 @@ function closedPull(value: unknown) {
   };
 }
 
+function createdRanges(sinceMs: number, untilMs: number): string[] {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  let from = sinceMs - CREATED_PAD_MS;
+  if (untilMs - sinceMs <= CREATED_CHUNK_MS) return [`>=${iso(from)}`];
+  const ranges: string[] = [];
+  for (; untilMs - from > CREATED_CHUNK_MS; from += CREATED_CHUNK_MS)
+    ranges.push(`${iso(from)}..${iso(from + CREATED_CHUNK_MS)}`);
+  return [...ranges, `${iso(from)}..${iso(untilMs)}`];
+}
+
 type RestReads = {
   pullRest(number: number): Promise<RestPull>;
   pullStatusRest(number: number, window?: RestWindow): Promise<RestPullStatus>;
@@ -232,7 +244,11 @@ type RestReads = {
   queuedAtRest(number: number, window?: RestWindow): Promise<number>;
   unresolvedThreadCount(number: number): Promise<number>;
   checkRunsRest(headSha: string): Promise<CheckRunSnapshot[]>;
-  workflowRunsRest(workflowFile: string, createdSinceIso: string): Promise<WorkflowRunSnapshot[]>;
+  workflowRunsRest(
+    workflowFile: string,
+    createdSinceIso: string,
+    untilIso?: string,
+  ): Promise<{ runs: WorkflowRunSnapshot[]; truncated: boolean }>;
   runJobsRest(runId: number): Promise<WorkflowJobSnapshot[]>;
   mergedPullsSinceRest(sinceIso: string, baseBranch: string): Promise<MergedPullSnapshot[]>;
 };
@@ -267,9 +283,15 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
     what: string,
     key: string,
     parse: (row: unknown) => T,
-  ): Promise<T[]> {
+  ) {
     const rows = new Map<number, T>();
     let seen = 0;
+    let most = 0;
+    const read = (exhausted: boolean) => ({
+      rows: [...rows.values()],
+      short: seen < most,
+      exhausted,
+    });
     for (let page = 1; page <= MAX_PAGES; page++) {
       const data = object(await get(`${path}${page}`), `${what} page`);
       const { total_count: total } = data;
@@ -278,9 +300,20 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
       const found = list(data[key], `${what}s`);
       for (const row of found.map(parse)) rows.set(row.id, row);
       seen += found.length;
-      if (found.length < 100 || seen >= total) return [...rows.values()];
+      most = Math.max(most, total);
+      if (found.length < 100 || seen >= most) return read(false);
     }
-    throw new Error(`GitHub GET ${path} exceeded ${MAX_PAGES} pages`);
+    return read(true);
+  }
+  async function every<T extends { id: number }>(
+    path: string,
+    what: string,
+    key: string,
+    parse: (row: unknown) => T,
+  ): Promise<T[]> {
+    const { rows, exhausted } = await counted(path, what, key, parse);
+    if (exhausted) throw new Error(`GitHub GET ${path} exceeded ${MAX_PAGES} pages`);
+    return rows;
   }
   return {
     async pullRest(number: number): Promise<RestPull> {
@@ -324,17 +357,28 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
     async checkRunsRest(headSha: string): Promise<CheckRunSnapshot[]> {
       if (!isSha(headSha)) throw malformed("check run head sha");
       const path = `${api}/commits/${headSha}/check-runs?per_page=100&page=`;
-      return counted(path, "check run", "check_runs", (run) => checkRun(run, headSha));
+      return every(path, "check run", "check_runs", (run) => checkRun(run, headSha));
     },
-    async workflowRunsRest(workflowFile: string, createdSinceIso: string) {
+    async workflowRunsRest(
+      workflowFile: string,
+      createdSinceIso: string,
+      untilIso = new Date().toISOString(),
+    ) {
       const file = encodeURIComponent(workflowFile);
-      const since = encodeURIComponent(createdSinceIso);
-      const path = `${api}/actions/workflows/${file}/runs?created=>=${since}&per_page=100&page=`;
-      return counted(path, "workflow run", "workflow_runs", workflowRun);
+      const runs = new Map<number, WorkflowRunSnapshot>();
+      let truncated = false;
+      for (const created of createdRanges(Date.parse(createdSinceIso), Date.parse(untilIso))) {
+        const query = new URLSearchParams({ created, per_page: "100" });
+        const path = `${api}/actions/workflows/${file}/runs?${query}&page=`;
+        const found = await counted(path, "workflow run", "workflow_runs", workflowRun);
+        for (const run of found.rows) runs.set(run.id, run);
+        truncated ||= found.short || found.exhausted;
+      }
+      return { runs: [...runs.values()], truncated };
     },
     async runJobsRest(runId: number) {
       const path = `${api}/actions/runs/${runId}/jobs?per_page=100&page=`;
-      return counted(path, "workflow job", "jobs", workflowJob);
+      return every(path, "workflow job", "jobs", workflowJob);
     },
     async mergedPullsSinceRest(sinceIso: string, baseBranch: string) {
       const base = encodeURIComponent(baseBranch);

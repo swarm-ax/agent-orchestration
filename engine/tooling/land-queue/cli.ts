@@ -189,8 +189,8 @@ async function metrics(argv: readonly string[], { github, now = Date.now, out }:
   const nowMs = now();
   const startMs = nowMs - hours * 3_600_000;
   const sinceIso = new Date(startMs).toISOString();
-  const [runs, mergedPulls] = await Promise.all([
-    github.workflowRunsRest(WORKFLOW, sinceIso),
+  const [{ runs, truncated }, mergedPulls] = await Promise.all([
+    github.workflowRunsRest(WORKFLOW, sinceIso, new Date(nowMs).toISOString()),
     github.mergedPullsSinceRest(sinceIso, defaultBranch),
   ]);
   const jobsByRunId = new Map<number, Awaited<ReturnType<GitHub["runJobsRest"]>>>();
@@ -199,10 +199,23 @@ async function metrics(argv: readonly string[], { github, now = Date.now, out }:
   );
   const read = async () => {
     for (let run = pending.pop(); run !== undefined; run = pending.pop())
-      jobsByRunId.set(run.id, await github.runJobsRest(run.id));
+      jobsByRunId.set(
+        run.id,
+        await github.runJobsRest(run.id).catch((error: unknown) => {
+          pending.length = 0;
+          throw error;
+        }),
+      );
   };
   await Promise.all(Array.from({ length: JOB_READS }, read));
-  const found = computeQueueMetrics({ nowMs, hours, runs, jobsByRunId, mergedPulls });
+  const found = computeQueueMetrics({
+    nowMs,
+    hours,
+    runs,
+    jobsByRunId,
+    mergedPulls,
+    truncated,
+  });
   out(values.json === true ? JSON.stringify(found) : formatQueueMetrics(found));
   return 0;
 }

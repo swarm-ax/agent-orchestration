@@ -1,3 +1,4 @@
+import { oneLine } from "./pr-checks.ts";
 import type { MergedPullSnapshot, WorkflowJobSnapshot, WorkflowRunSnapshot } from "./rest-reads.ts";
 
 type MetricsInput = {
@@ -6,6 +7,7 @@ type MetricsInput = {
   runs: readonly WorkflowRunSnapshot[];
   jobsByRunId: ReadonlyMap<number, readonly WorkflowJobSnapshot[]>;
   mergedPulls: readonly MergedPullSnapshot[];
+  truncated?: boolean;
 };
 type Batch = {
   bisect: boolean;
@@ -19,6 +21,7 @@ type QueueMetrics = {
   windowHours: number;
   windowStartIso: string;
   windowEndIso: string;
+  truncated: boolean;
   runsScanned: number;
   idleRuns: number;
   cancelledOther: number;
@@ -56,7 +59,7 @@ const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 const BOOKKEEPING = new Set(["plan", "certify-and-land", "finalize"]);
 const FAILED = new Set(["failure", "timed_out"]);
-const RED = new Set([...FAILED, "action_required"]);
+const RED = new Set([...FAILED, "action_required", "startup_failure"]);
 const UNCLEAN = new Set([...RED, "cancelled"]);
 
 const startOf = (run: WorkflowRunSnapshot) => Date.parse(run.runStartedAt ?? run.createdAt);
@@ -66,15 +69,17 @@ export function isMeasured(run: WorkflowRunSnapshot, startMs: number, nowMs: num
   return run.status === "completed" && started >= startMs && started <= nowMs;
 }
 
-function executed(jobs: readonly WorkflowJobSnapshot[]): WorkflowJobSnapshot[] {
-  const idle = jobs.every((job) => job.name === "plan" || job.conclusion === "skipped");
-  return idle ? [] : jobs.filter((job) => job.conclusion !== "skipped" && job.startedAt !== null);
-}
+const planFailed = (jobs: readonly WorkflowJobSnapshot[]) =>
+  jobs.some((job) => job.name === "plan" && RED.has(job.conclusion ?? ""));
+const executed = (jobs: readonly WorkflowJobSnapshot[]) =>
+  jobs.filter((job) => job.conclusion !== "skipped" && job.startedAt !== null);
+const validated = (jobs: readonly WorkflowJobSnapshot[]) =>
+  executed(jobs).some((job) => job.name !== "plan");
 
 function span(run: WorkflowRunSnapshot, jobs: readonly WorkflowJobSnapshot[]) {
   const starts = jobs.map((job) => Date.parse(job.startedAt ?? ""));
   const ends = jobs.map((job) => Date.parse(job.completedAt ?? ""));
-  const timed = [...starts, ...ends].every(Number.isFinite);
+  const timed = jobs.length > 0 && [...starts, ...ends].every(Number.isFinite);
   const startMs = timed ? Math.min(...starts) : startOf(run);
   const endMs = timed ? Math.max(...ends) : Date.parse(run.updatedAt);
   return { startMs, endMs: Math.max(startMs, endMs) };
@@ -92,7 +97,7 @@ function firstFailure(jobs: readonly WorkflowJobSnapshot[]): WorkflowJobSnapshot
 function isRed(run: WorkflowRunSnapshot, jobs: readonly WorkflowJobSnapshot[]) {
   const checks = jobs.filter((job) => !BOOKKEEPING.has(job.name));
   const concluded = (set: ReadonlySet<string>) => checks.some((j) => set.has(j.conclusion ?? ""));
-  if (RED.has(run.conclusion ?? "")) return true;
+  if (RED.has(run.conclusion ?? "") || planFailed(jobs)) return true;
   if (run.conclusion === "cancelled" && concluded(FAILED)) return true;
   return run.conclusion === "success" && !concluded(UNCLEAN) ? false : undefined;
 }
@@ -102,15 +107,17 @@ function toBatch(
   jobs: readonly WorkflowJobSnapshot[],
   red: boolean,
 ): Batch {
-  const { startMs, endMs } = span(run, jobs);
+  const { startMs, endMs } = span(run, executed(jobs));
   const failure = red ? firstFailure(jobs) : undefined;
   const failedAt = Date.parse(failure?.completedAt ?? "");
+  const unstarted = planFailed(jobs) ? "plan" : "workflow";
+  const blamed = failure?.name ?? (red && !validated(jobs) ? unstarted : undefined);
   return {
     bisect: /-(?:L|R)$/u.test(run.displayTitle),
     red,
     startMs,
     endMs,
-    failedJob: failure?.name.replace(/ \(\d+\/\d+\)$/u, ""),
+    failedJob: blamed?.replace(/ \(\d+\/\d+\)$/u, ""),
     tailMs: Number.isFinite(failedAt) ? Math.max(0, endMs - failedAt) : 0,
   };
 }
@@ -156,8 +163,8 @@ export function computeQueueMetrics(input: MetricsInput): QueueMetrics {
   let idleRuns = 0;
   let cancelledOther = 0;
   for (const run of scanned) {
-    const jobs = executed(jobsByRunId.get(run.id) ?? []);
-    if (jobs.length === 0) {
+    const jobs = jobsByRunId.get(run.id) ?? [];
+    if (!RED.has(run.conclusion ?? "") && !planFailed(jobs) && !validated(jobs)) {
       idleRuns += 1;
       continue;
     }
@@ -182,6 +189,7 @@ export function computeQueueMetrics(input: MetricsInput): QueueMetrics {
     windowHours: hours,
     windowStartIso: new Date(startMs).toISOString(),
     windowEndIso: new Date(nowMs).toISOString(),
+    truncated: input.truncated ?? false,
     runsScanned: scanned.length,
     idleRuns,
     cancelledOther,
@@ -225,6 +233,9 @@ export function formatQueueMetrics(m: QueueMetrics): string {
   const rest = jobs.length - TOP_JOBS;
   return [
     `window: ${m.windowHours}h ${m.windowStartIso}..${m.windowEndIso} runs=${m.runsScanned} idle=${m.idleRuns} cancelled_other=${m.cancelledOther}`,
+    ...(m.truncated
+      ? ["warning: workflow runs were truncated by API limits; rates may be skewed"]
+      : []),
     `batches: normal_green=${b.normalGreen}/${b.normalTotal} first_try_green_rate=${percent(m.firstTryGreenRate)} bisect_green=${b.bisectGreen}/${b.bisectTotal}`,
     `duration_min: green mean=${shown(m.meanGreenMin)} p50=${shown(m.p50GreenMin)} red mean=${shown(m.meanRedMin)} p50=${shown(m.p50RedMin)}`,
     `wasted: red_batch_min=${m.redBatchMin} bisect_min=${m.bisectTotalMin} wasted_pct=${percent(m.wastedQueueTimePct)} post_failure_tail_min=${m.postFailureTailMin}`,
@@ -232,7 +243,7 @@ export function formatQueueMetrics(m: QueueMetrics): string {
     `failed_by_job:${jobs.length === 0 ? " none" : ""}`,
     ...jobs
       .slice(0, TOP_JOBS)
-      .map(([name, count]) => `  ${name}: ${count} (${percent(ratio(count, b.red))})`),
+      .map(([name, count]) => `  ${oneLine(name)}: ${count} (${percent(ratio(count, b.red))})`),
     ...(rest > 0 ? [`  (+${rest} more; see --json)`] : []),
   ].join("\n");
 }

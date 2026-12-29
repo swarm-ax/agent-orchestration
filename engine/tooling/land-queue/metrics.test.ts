@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
@@ -71,12 +72,32 @@ void test("idle wakes and superseded runs are not batches", () => {
   const superseded = run("cancelled", [], { end: 10 });
   const unstarted = run("cancelled", [["plan", "cancelled", 0, 1]]);
   unstarted.jobs = unstarted.jobs.map((j) => ({ ...j, startedAt: null }));
-  const planOnly = run("failure", [["plan", "failure", 0, 1]]);
-  const m = compute([idle, superseded, unstarted, planOnly]);
-  assert.equal(m.runsScanned, 4);
-  assert.equal(m.idleRuns, 4);
+  const m = compute([idle, superseded, unstarted]);
+  assert.equal(m.runsScanned, 3);
+  assert.equal(m.idleRuns, 3);
   assert.equal(m.batches.total, 0);
   assert.equal(m.activeQueueHours, 0);
+});
+
+void test("a failed plan is a red batch even when every other job was skipped", () => {
+  for (const conclusion of ["failure", "cancelled"]) {
+    const failed = run(conclusion, [
+      ["plan", "timed_out", 2, 12],
+      ["validate", "skipped", 12, 12],
+      ["certify-and-land", "skipped", 12, 12],
+    ]);
+    const m = compute([failed]);
+    assert.deepEqual([m.idleRuns, m.batches.red, m.meanRedMin], [0, 1, 10]);
+    assert.deepEqual(m.failedByJob, { plan: 1 });
+  }
+});
+
+void test("a failed run without jobs is a red batch of the workflow", () => {
+  for (const conclusion of ["failure", "startup_failure"]) {
+    const m = compute([run(conclusion, [], { end: 3 })]);
+    assert.deepEqual([m.idleRuns, m.batches.red, m.meanRedMin], [0, 1, 3]);
+    assert.deepEqual(m.failedByJob, { workflow: 1 });
+  }
 });
 
 void test("only completed runs that started inside the window are scanned", () => {
@@ -227,6 +248,13 @@ void test("the summary shows each metric without ANSI codes", () => {
   );
 });
 
+void test("job names cannot add terminal escapes or lines to the summary", () => {
+  const name = "validate\u001B[31mINJECT\u001B[0m\u009B2J\u001B]0;t\u0007\nspoofed: 99";
+  const text = formatQueueMetrics(compute([red(name, 14)]));
+  assert.doesNotMatch(text.replaceAll("\n", ""), /\p{Cc}/u);
+  assert.equal(text.split("\n").at(-1), "  validateINJECT spoofed: 99: 1 (100%)");
+});
+
 type Json = Record<string, unknown>;
 function forge(answer: (path: string, page: number) => unknown) {
   const reads: string[] = [];
@@ -239,7 +267,8 @@ function forge(answer: (path: string, page: number) => unknown) {
       const { pathname, search, searchParams } = new URL(url);
       const path = decodeURIComponent(pathname.replace("/repos/o/r/", "") + search);
       reads.push(path);
-      return Promise.resolve(Response.json(answer(path, Number(searchParams.get("page")))));
+      const data = answer(path, Number(searchParams.get("page")));
+      return Promise.resolve(data instanceof Response ? data : Response.json(data));
     },
   });
   return { github, reads };
@@ -272,11 +301,15 @@ void test("workflow runs and jobs are read across pages and listed once", async 
     total_count: 101,
     workflow_runs: page === 1 ? many(100, rawRun) : [rawRun(100), rawRun(101)],
   }));
-  const found = await runs.github.workflowRunsRest("land-queue.yml", at(0));
-  assert.equal(found.length, 101);
+  const { runs: found, truncated } = await runs.github.workflowRunsRest(
+    "land-queue.yml",
+    at(0),
+    at(60),
+  );
+  assert.deepEqual([found.length, truncated], [101, false]);
   assert.deepEqual(runs.reads, [
-    `actions/workflows/land-queue.yml/runs?created=>=${at(0)}&per_page=100&page=1`,
-    `actions/workflows/land-queue.yml/runs?created=>=${at(0)}&per_page=100&page=2`,
+    `actions/workflows/land-queue.yml/runs?created=>=${at(-15)}&per_page=100&page=1`,
+    `actions/workflows/land-queue.yml/runs?created=>=${at(-15)}&per_page=100&page=2`,
   ]);
   assert.deepEqual(found[0], {
     id: 1,
@@ -323,7 +356,7 @@ void test("malformed runs, jobs and counts are rejected", async () => {
   ];
   for (const answer of badRuns) {
     const f = forge(() => answer);
-    await assert.rejects(f.github.workflowRunsRest("w.yml", at(0)), /malformed/u);
+    await assert.rejects(f.github.workflowRunsRest("w.yml", at(0), at(60)), /malformed/u);
   }
   const badJobs: unknown[] = [
     ...counts.map((total_count) => ({ total_count, jobs: [] })),
@@ -336,6 +369,55 @@ void test("malformed runs, jobs and counts are rejected", async () => {
   ];
   for (const answer of badJobs)
     await assert.rejects(forge(() => answer).github.runJobsRest(1), /malformed/u);
+});
+
+void test("a long window is read in ranges of at most 48 hours", async () => {
+  const urls: string[] = [];
+  let chunk = 0;
+  const github = createGitHub({
+    repo: "o/r",
+    token: "test-token",
+    transport: (url) => {
+      urls.push(url);
+      chunk += 1;
+      const rows = [rawRun(chunk), rawRun(chunk + 1)];
+      return Promise.resolve(Response.json({ total_count: 2, workflow_runs: rows }));
+    },
+  });
+  const found = await github.workflowRunsRest("w.yml", at(0), at(168 * 60));
+  assert.deepEqual([found.runs.map((r) => r.id), found.truncated], [[1, 2, 3, 4, 5], false]);
+  const encoded = /\?created=20[\d-]+T\d\d%3A\d\d%3A[\d.]+Z\.\.20/u;
+  assert.ok(
+    urls.every((url) => encoded.test(url)),
+    urls.join(" "),
+  );
+  const ranges = urls.map((url) => new URL(url).searchParams.get("created")?.split(".."));
+  const hour = 60;
+  assert.deepEqual(ranges, [
+    [at(-15), at(48 * hour - 15)],
+    [at(48 * hour - 15), at(96 * hour - 15)],
+    [at(96 * hour - 15), at(144 * hour - 15)],
+    [at(144 * hour - 15), at(168 * hour)],
+  ]);
+});
+
+void test("runs cut off at the API result cap are reported as truncated", async () => {
+  const f = forge((_, page) =>
+    page <= 10
+      ? { total_count: 2500, workflow_runs: many(100, (n) => rawRun(page * 1000 + n)) }
+      : { total_count: 0, workflow_runs: [] },
+  );
+  const found = await f.github.workflowRunsRest("w.yml", at(0), at(60));
+  assert.deepEqual([found.runs.length, found.truncated, f.reads.length], [1000, true, 11]);
+  const endless = forge(() => ({ total_count: 1e6, workflow_runs: many(100, rawRun) }));
+  assert.equal((await endless.github.workflowRunsRest("w.yml", at(0), at(60))).truncated, true);
+  const warning = "warning: workflow runs were truncated by API limits; rates may be skewed";
+  const input = { nowMs: NOW, hours: 24, runs: [], jobsByRunId: new Map(), mergedPulls: [] };
+  const cut = computeQueueMetrics({ ...input, truncated: found.truncated });
+  assert.equal(formatQueueMetrics(cut).split("\n")[1], warning);
+  assert.equal(cut.truncated, true);
+  assert.equal(compute([]).truncated, false);
+  assert.ok(!formatQueueMetrics(compute([])).includes(warning));
 });
 
 const rawPull = (number: number, merged_at: string | null, updated_at = merged_at ?? at(30)) => ({
@@ -410,7 +492,30 @@ void test("metrics reads jobs only for completed, unskipped runs in the window",
     jobs.map((path) => Number(path.split("/")[2])).toSorted((a, b) => a - b),
     [1, ...many(20, (n) => ({ n: n + 10 })).map(({ n }) => n as number)],
   );
-  assert.ok(f.reads.some((path) => path.includes(`created=>=${at(0)}`)));
+  assert.ok(f.reads.some((path) => path.includes(`created=>=${at(-15)}`)));
+});
+
+void test("a failed job read stops the other readers", async () => {
+  let jobReads = 0;
+  const f = forge((path) => {
+    if (path.startsWith("pulls?")) return [];
+    if (path.startsWith("actions/runs/")) {
+      jobReads += 1;
+      if (jobReads === 1) return new Response("bad credentials", { status: 401 });
+      return { total_count: 0, jobs: [] };
+    }
+    return { total_count: 20, workflow_runs: many(20, rawRun) };
+  });
+  const deps: CliDeps = {
+    github: f.github,
+    repo: "o/r",
+    out: () => assert.fail("unexpected output"),
+    sleep: () => Promise.resolve(),
+    now: () => NOW,
+  };
+  await assert.rejects(runCli(["metrics"], deps), /401/u);
+  await setImmediate();
+  assert.ok(jobReads <= 6, `${jobReads} job reads`);
 });
 
 void test("metrics accepts a window of up to seven days and nothing else", async () => {
