@@ -1,9 +1,9 @@
-// reviewed_range in orch_review_inputs.py. Leave forge discovery, staged trees, and
-// git operations whose result depends on non-hermetic checkout state to Python.
+// reviewed_range in orch_review_inputs.py and capture in orch_review_candidate.py. Leave git
+// operations whose result depends on non-hermetic checkout state (promisor, replace refs,
+// fsmonitor, initialized submodules) and --from-report candidate trees to Python.
 import { lstatSync } from "node:fs";
 
-import { pyRepr } from "../../core/entry.ts";
-import { lstrip, strip } from "../../core/yaml.ts";
+import { pyRepr, strip } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { checkoutGit, type GitContext } from "../../review-pack/hermetic-git.ts";
 import { norm } from "../../reviewer-selection/entry.ts";
@@ -11,11 +11,14 @@ import { PyValueError } from "../landing/forge/errors.ts";
 import { truthy, type Row } from "./projection.ts";
 import { isCommitSha, reviewCommit, type Git } from "./refs.ts";
 import { Defer } from "./report-text.ts";
+import { promisor, resolveReviewedBase } from "./reviewed-range-base.ts";
 
 const POINTER = pythonRegex(
   String.raw`\A(?:[A-Za-z0-9][A-Za-z0-9._:-]*|https?://[^\s/@?#]+(?:/[^\s?#]*)?)\Z`,
 );
 const GIT_DIR_CHECK = "use a readable review checkout so its dirty-tree status can be recorded";
+const CANDIDATE_ONLY =
+  "use a tree SHA only for a full clean review; otherwise commit and rerun review-round with --head COMMIT_SHA";
 
 /** `_review_pointer(value)`: a result label or an http(s) link. */
 export const reviewPointer = (value: unknown): value is string =>
@@ -25,6 +28,7 @@ const OFF = new Set(["false", "no", "off", "0", ""]);
 
 const shown = (value: unknown): string => (typeof value === "string" ? pyRepr(value) : "None");
 const lower = (value: unknown): string => (typeof value === "string" ? value.toLowerCase() : "");
+const defined = (value: unknown): boolean => value !== undefined && value !== null;
 
 /** `review_head`: the head must be a full commit SHA. */
 function requireHead(value: unknown): void {
@@ -35,30 +39,7 @@ function requireHead(value: unknown): void {
   );
 }
 
-/** `_landing_merge_base`: the one merge base of `tip` and `head`, else undefined. */
-function mergeBase(git: Git, tip: string, head: string): string | undefined {
-  const result = git(["merge-base", "--all", tip, head]);
-  const base = strip(result.text);
-  return result.code === 0 && isCommitSha(base) ? base : undefined;
-}
-
-/**
- * `review_merge_base` with the checkout's target tip known (or none): the merge base to review
- * against. A base Python would reject or look up on the forge defers.
- */
-function resolvedBase(git: Git, base: string, head: string, tip: string | undefined): string {
-  if (tip !== undefined && !isCommitSha(tip)) throw new Defer("the target tip is not a SHA");
-  const merged = mergeBase(git, base, head);
-  if (tip === undefined) {
-    if (merged === base) return base;
-    throw new Defer("the default tip is read from the forge remotes");
-  }
-  // A commit is its own ancestor, so Python's `supplied == target_tip` shortcut is this call too.
-  const onTarget = git(["merge-base", "--is-ancestor", base, tip]).code === 0;
-  if (merged !== undefined && (onTarget || merged === base)) return merged;
-  throw new Defer("the base cannot be verified against the target");
-}
-
+const LEADING_SPACE = pythonRegex(String.raw`^\s+`);
 const URL_START = pythonRegex(String.raw`^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//`);
 const PATH_LIKE = pythonRegex(String.raw`[@?#=/\\]`);
 const AUTHORITY_END = pythonRegex(String.raw`[/?#]`);
@@ -70,7 +51,7 @@ function evidenceError(value: string, position: string): never {
       `--evidence${position} ${display}: ${reason}; replace with --evidence ${slug} and rerun review-round`,
     );
   };
-  const url = lstrip(value);
+  const url = value.replace(LEADING_SPACE, "");
   const prefix = URL_START.exec(url);
   if (prefix) {
     const address = url.slice(prefix[0].length);
@@ -109,19 +90,6 @@ function evidencePointers(evidence: unknown, report: unknown): string[] {
   if (pointers.length === 0 && !truthy(report))
     throw new PyValueError("pass --evidence with a result label or URL, or link the review report");
   return pointers;
-}
-
-/**
- * A promisor remote: Python's git fetches an object the checkout lacks; the checkout's never does.
- * git also counts a remote with a partial clone filter as one.
- */
-function promisor(git: Git): boolean {
-  const remotes = git([
-    "config",
-    "--get-regexp",
-    String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`,
-  ]);
-  return remotes.code === 0 && strip(remotes.stdout) !== "";
 }
 
 /**
@@ -191,15 +159,30 @@ function dirtyState(git: Git, a: Row, head: string): boolean {
   throw new PyValueError(GIT_DIR_CHECK);
 }
 
-function checkTree(git: Git, a: Row): void {
-  const kind = git(["cat-file", "-t", lower(a.head)]);
-  if (kind.code === 0 && kind.text === "tree\n") {
-    if (a.dirty === true)
-      throw new PyValueError(
-        "use a tree SHA only for a full clean review; otherwise commit and rerun review-round with --head COMMIT_SHA",
-      );
-    throw new Defer("a tree SHA is a candidate");
-  }
+/** `orch_review_candidate.capture(core, a, root, base, result, counts)`. */
+function captureCandidate(git: Git, a: Row, base: string): Row | undefined {
+  const tree = lower(a.head);
+  const kind = git(["cat-file", "-t", tree]);
+  if (kind.code !== 0 || kind.text !== "tree\n") return undefined;
+  const flagDisqualified =
+    truthy(a.dirty) ||
+    defined(a.delta_from) ||
+    truthy(a.resolves) ||
+    defined(a.rebase_from) ||
+    defined(a.merge_from);
+  if (flagDisqualified) throw new PyValueError(CANDIDATE_ONLY);
+  if (truthy(a.from_report)) throw new Defer("a tree SHA from report needs Python");
+  const hasCounts = Array.isArray(a.finding_class)
+    ? a.finding_class.length > 0
+    : truthy(a.finding_class);
+  if (a.result !== "clean" || hasCounts) throw new PyValueError(CANDIDATE_ONLY);
+  return {
+    base,
+    head: tree,
+    dirty: true,
+    _candidate: true,
+    evidence: evidencePointers(a.evidence, a.report),
+  };
 }
 
 function missing(git: Git, flag: string, value: unknown): never {
@@ -220,6 +203,7 @@ export function reviewedRange(
   a: Row,
   tip: string | undefined,
   print: (line: string) => void,
+  repoDir?: string,
 ): Row {
   requireHead(a.head);
   if (!isCommitSha(lower(a.base)))
@@ -229,11 +213,14 @@ export function reviewedRange(
   const base = reviewCommit(git, a.base);
   const head = reviewCommit(git, a.head);
   if (base !== undefined && head === undefined) {
-    checkTree(git, a);
+    const candidate = captureCandidate(git, a, base);
+    if (candidate !== undefined) return candidate;
   }
   if (base === undefined) return missing(git, "base", a.base);
   if (head === undefined) return missing(git, "head", a.head);
-  const resolved = resolvedBase(git, base, head, tip);
+  const resolution = resolveReviewedBase(git, a, repoDir, base, head, tip);
+  if (!resolution.ok) throw new PyValueError(resolution.error);
+  const resolved = resolution.base;
   if (resolved !== base) print(`review base: ${base} -> ${resolved} (merge-base)`);
   const wanted = typeof a.delta_from === "string" && a.delta_from !== "";
   const delta = wanted ? reviewCommit(git, a.delta_from) : undefined;
@@ -255,4 +242,4 @@ export function reviewedRange(
 export const checkoutRange =
   (env: GitContext["env"]) =>
   (repoDir: string, a: Row, tip: string | undefined, print: (line: string) => void): Row =>
-    reviewedRange(checkoutGit({ cwd: repoDir, env }), a, tip, print);
+    reviewedRange(checkoutGit({ cwd: repoDir, env }), a, tip, print, repoDir);
