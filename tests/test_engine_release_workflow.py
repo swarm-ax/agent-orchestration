@@ -180,7 +180,10 @@ class EngineRelease(unittest.TestCase):
         self.assertEqual(self.jobs["build"]["uses"], "./.github/workflows/engine-build.yml")
         self.assertEqual(self.jobs["build"]["with"], {
             "sha": "${{ needs.check.outputs.sha }}", "source_hash": "${{ needs.check.outputs.source_hash }}",
-            "manifest": False})
+            "manifest": False, "restore_cache": False})
+        restore, = [step for step in self.builder["build"]["steps"]
+                    if step.get("uses", "").startswith("actions/cache/restore@")]
+        self.assertEqual(restore["if"], "inputs.restore_cache")
         build = self.builder["build"]
         self.assertEqual(build["strategy"]["matrix"], {"build": list(LEGS)})
         self.tool("node", '#!/bin/bash\n[ -d "$SCRIPTC_CACHE_DIR" ] || exit 8\n'
@@ -284,7 +287,7 @@ class EngineRelease(unittest.TestCase):
                 if step.get("uses", "").startswith("actions/checkout@"):
                     self.assertIs(step["with"]["persist-credentials"], False)
         self.assertFalse(any("checkout" in step.get("uses", "") for step in self.jobs["release"]["steps"]))
-        self.assertIsNone(re.search(r"uses: actions/cache|restore-keys", SOURCE + BUILDER))
+        self.assertIsNone(re.search(r"uses: actions/cache|restore-keys", SOURCE))
 
 
 if __name__ == "__main__":

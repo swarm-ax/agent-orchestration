@@ -229,6 +229,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_engine_workflow.py", "src/config.ts"),
             ("tests/test_native_cross_job.py", "src"),
             ("tests/test_native_cross_job.py", "tooling/native-build.ts"),
+            ("tests/test_engine_publish_gates.py", "tooling/native-build.ts"),
             ("tests/test_native_pull_request_selection.py", "src/config.ts"),
             ("tests/test_native_pull_request_selection.py", "src/slice-router/host-shape/must-answer.json"),
             ("tests/test_native_pull_request_selection.py", "src/slice-router/host-shape/native-gaps.json"),
