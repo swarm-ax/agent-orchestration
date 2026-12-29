@@ -209,6 +209,20 @@ for (const [label, extra, expectedReason] of [
   });
 }
 
+for (const [label, args] of [
+  ["launch -- --paths task.launch.yaml", ["--", "--paths", "task.launch.yaml"]],
+  ["launch --paths a -- --paths b", ["--paths", "a", "--", "--paths", "b"]],
+] as const) {
+  await test(`R1: defers cleanly with zero writes: ${label}`, (t) => {
+    const ctx = box(t);
+    assert.deepEqual(runLaunch(args, ctx), {
+      status: "defer",
+      reason: "positional needs argparse",
+    });
+    assertNoWrites(ctx);
+  });
+}
+
 for (const args of [
   ["task.launch.yaml", "--repo", "orchard"],
   ["task.launch.yaml", "--repo=orchard"],

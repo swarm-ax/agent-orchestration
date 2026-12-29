@@ -49,6 +49,10 @@ function expandPaths(argv: readonly string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i] ?? "";
+    if (token === "--") {
+      out.push(...argv.slice(i));
+      break;
+    }
     if (token !== "--paths") {
       out.push(token);
       continue;
