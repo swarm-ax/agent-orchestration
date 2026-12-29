@@ -64,6 +64,8 @@ export interface Context {
   run: FleetRun;
   /** `waiting-external` claim keys already emitted by an earlier dir in this run. */
   emittedExternal?: Set<string>;
+  /** Threads that own a plan in any dir of this fleet run. */
+  fleetOwnedThreads?: Set<string>;
 }
 
 export const sha256 = (text: string): string =>
@@ -107,7 +109,7 @@ function tickDir(dir: string, ctx: Context): string | null {
     const day = read.claims.days;
     for (const key of emitted) if (!Object.hasOwn(day, key)) day[key] = now.iso.slice(0, 10);
   }
-  const result = evaluateDir(read, settings, now, ready.assets);
+  const result = evaluateDir(read, settings, now, ready.assets, ctx.fleetOwnedThreads);
   if (result === undefined) return after;
   run.notes.push(...read.snapshot.notes, ...read.notes);
   const done = record(dir, read, result, settings, now, (envelope) => envelope.recipient !== null);
@@ -189,13 +191,31 @@ function repairOf(error: unknown): string {
 /** Supervise each dir once; a dir's first operational failure is `<dir>: <repair>` in `errors`. */
 export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
   ctx.emittedExternal ??= new Set();
+  const owned = (ctx.fleetOwnedThreads ??= new Set());
   const seen = new Set<string>();
   for (const dir of dirs) {
-    const failures = ctx.run.errors.length;
     try {
       const real = realpathSync(dir);
       if (seen.has(real)) continue;
       seen.add(real);
+      for (const plan of indexPlans(dir, {
+        maxChars: ctx.ready.settings.maxChars,
+        home: ctx.options.home,
+        write: false,
+      }).plans) {
+        if (plan.owner !== null && plan.owner !== "") owned.add(plan.owner);
+      }
+    } catch {
+      // Operational errors are reported per dir in the main pass below.
+    }
+  }
+  const done = new Set<string>();
+  for (const dir of dirs) {
+    const failures = ctx.run.errors.length;
+    try {
+      const real = realpathSync(dir);
+      if (done.has(real)) continue;
+      done.add(real);
       ctx.run.stats.dirs += 1;
       superviseDir(dir, real, ctx);
     } catch (error) {

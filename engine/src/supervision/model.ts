@@ -102,6 +102,8 @@ export interface EvaluatorInput {
   hasAvailableProvider?: boolean;
   /** Pending `followups[].ref` values where `kind === "resume"` in `assets.yaml`. */
   resumeRefs?: ReadonlySet<string>;
+  /** Threads that own a plan anywhere in the current fleet run. */
+  fleetOwnedThreads?: ReadonlySet<string>;
 }
 
 export interface Observation {

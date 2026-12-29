@@ -79,6 +79,7 @@ export function evaluateDir(
   settings: Settings,
   now: Instant,
   assets?: Parameters<typeof hasAvailableProvider>[0],
+  fleetOwnedThreads?: ReadonlySet<string>,
 ): Supervision | undefined {
   return supervise(
     {
@@ -94,6 +95,7 @@ export function evaluateDir(
       hasAvailableProvider:
         assets === undefined ? false : hasAvailableProvider(assets, now.micros / 1000),
       resumeRefs: assets === undefined ? new Set() : pendingResumeRefs(assets),
+      ...(fleetOwnedThreads === undefined ? {} : { fleetOwnedThreads }),
     },
     settings.sources,
   );

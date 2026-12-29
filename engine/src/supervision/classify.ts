@@ -29,19 +29,27 @@ const PR_ISSUE_URL = pythonRegex(
 );
 const MD_LINK_URL = pythonRegex(String.raw`\[[^\]]*\]\(([^)\s]+)\)`);
 const QUALIFIED_REF = pythonRegex(String.raw`^([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)#([0-9]+)\Z`, "i");
-const BARE_NUM_REF = pythonRegex(String.raw`^#([0-9]+)\Z`);
+const BARE_NUM_REF = pythonRegex(String.raw`^(?:(?:pr|pull|issue)\s+#?|#)([0-9]+)\Z`, "i");
 const REF_SPLIT = pythonRegex(String.raw`[\s,]+`);
 const DEFAULT_FORGE_HOST = "github.com";
 
 function stripUrlTail(value: string): string {
-  let clean = value.trim();
-  const q = clean.indexOf("?");
-  if (q !== -1) clean = clean.slice(0, q);
-  const h = clean.indexOf("#");
-  if (h !== -1) clean = clean.slice(0, h);
+  const end = [value.indexOf("?"), value.indexOf("#")].reduce(
+    (min, at) => (at !== -1 && at < min ? at : min),
+    value.length,
+  );
+  let clean = value.slice(0, end).trim();
   while (clean.endsWith("/")) clean = clean.slice(0, -1);
-  if (clean.toLowerCase().endsWith(".git")) clean = clean.slice(0, -4);
-  return clean;
+  return clean.toLowerCase().endsWith(".git") ? clean.slice(0, -4) : clean;
+}
+
+function refNumber(token: string): string | undefined {
+  const clean = stripUrlTail(token);
+  const url = PR_ISSUE_URL.exec(clean);
+  if (url !== null) return url[5];
+  const qual = QUALIFIED_REF.exec(clean);
+  if (qual !== null) return qual[2];
+  return BARE_NUM_REF.exec(token.trim())?.[1];
 }
 
 function canonicalRef(raw: string, repo?: string | null): string {
@@ -51,10 +59,8 @@ function canonicalRef(raw: string, repo?: string | null): string {
   const md = MD_LINK_URL.exec(token);
   if (md !== null && md[1] !== undefined) token = md[1];
   const url = PR_ISSUE_URL.exec(stripUrlTail(token));
-  if (url !== null) {
-    const slug = `${url[2]}/${url[3]}`.toLowerCase();
-    return `${url[1]?.toLowerCase() ?? ""}|${slug}|${url[5]}`;
-  }
+  if (url !== null)
+    return `${url[1]?.toLowerCase() ?? ""}|${url[2]}/${url[3]}|${url[5]}`.toLowerCase();
   const qual = QUALIFIED_REF.exec(token);
   if (qual !== null) return `${DEFAULT_FORGE_HOST}|${qual[1]?.toLowerCase() ?? ""}|${qual[2]}`;
   const bare = BARE_NUM_REF.exec(token);
@@ -70,7 +76,11 @@ function hasResumeFollowup(
 ): boolean {
   if (refs === undefined || refs.size === 0) return false;
   const canonical = new Set<string>();
+  const numbers = new Set<string>();
   for (const ref of refs) {
+    const trimmed = ref.trim();
+    const label = BARE_NUM_REF.exec(trimmed);
+    if (label !== null && label[1] !== undefined) numbers.add(label[1]);
     const c = canonicalRef(ref, repo);
     if (c !== "") canonical.add(c);
   }
@@ -85,6 +95,8 @@ function hasResumeFollowup(
     for (const part of tokens) {
       const c = canonicalRef(part, repo);
       if (c !== "" && canonical.has(c)) return true;
+      const num = numbers.size === 0 ? undefined : refNumber(part);
+      if (num !== undefined && numbers.has(num)) return true;
     }
   }
   return false;
@@ -247,7 +259,7 @@ function linkedExternalWaits(
 function waitingExternalObservations(context: Context, plans: readonly PlanInput[]): Observation[] {
   if (context.input.hasAvailableProvider !== true) return [];
   const seen = new Set<string>();
-  const owned = new Set<string>();
+  const owned = new Set<string>(context.input.fleetOwnedThreads);
   return [
     ...ownPlanExternalWaits(context, plans, EXTERNAL_WAIT_MINUTES, seen, owned),
     ...linkedExternalWaits(context, plans, EXTERNAL_WAIT_MINUTES, seen, owned),
