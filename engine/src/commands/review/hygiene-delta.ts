@@ -8,14 +8,18 @@ import { globMatch, globRegExp } from "./glob.ts";
 import { isMap, type Row } from "./projection.ts";
 import { isSafeRef, type Git } from "./refs.ts";
 import {
-  changedPaths,
   highRiskRules,
+  parseRawDiff,
   riskPathMatcher,
   type ChangedPath,
   type HighRiskRule,
 } from "./risk-paths.ts";
 
 export const DEFAULT_HYGIENE_PATHS: readonly string[] = [];
+
+const DIFF_ARGS =
+  "diff --raw --no-renames --no-ext-diff --no-textconv --ignore-submodules=none -z".split(" ");
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 const CONTROL_OR_SPACE = pythonRegex(String.raw`[\x00-\x1f\x7f\s]`);
 const BAD_PREFIXES = ["./", "!", "/", "~"];
@@ -161,7 +165,10 @@ function stringList(value: unknown): readonly string[] | undefined {
 function diffFiles(git: Git, base: unknown, head: unknown): readonly ChangedPath[] {
   if (!isSafeRef(base) || !isSafeRef(head)) return [];
   try {
-    return changedPaths(git, base, head).filter((entry) => entry.path !== "");
+    const result = git([...DIFF_ARGS, base, head, "--"]);
+    if (result.code !== 0) return [];
+    const decoded = UTF8_FATAL.decode(result.stdoutBytes);
+    return parseRawDiff(decoded).filter((entry) => entry.path !== "");
   } catch {
     return [];
   }

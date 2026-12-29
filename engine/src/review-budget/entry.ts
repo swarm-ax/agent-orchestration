@@ -14,3 +14,10 @@ export type {
   ReviewEvent,
   TransitionResult,
 } from "./convergence.ts";
+export {
+  acceptCorrectedVerdict,
+  evaluateCarbDecision,
+  isNonblockingCorrectionOnly,
+  reconcileAdjudicatedVerdict,
+} from "./verdict-reconcile.ts";
+export type { CarbDecision } from "./verdict-reconcile.ts";

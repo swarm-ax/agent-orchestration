@@ -1,14 +1,13 @@
-// Autonomous TS integration tests for CARB convergence + cap verdict acceptance & reconciliation
-// (D-L5-hygiene-carb, 0 python3 calls). Covers all 4 AcceptVerdictCarbIntegrationTests contracts
-// from `tests/test_slice3b1_carb_hygiene.py` plus CARB divergence/outcome integration.
+// Autonomous TS integration tests for production CARB verdict acceptance & reconciliation
+// (`verdict-reconcile.ts`, D-L5-hygiene-carb, 0 python3 calls). Covers all 4
+// AcceptVerdictCarbIntegrationTests contracts from `tests/test_slice3b1_carb_hygiene.py`
+// plus CARB chaining, divergence, and outcome integration.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { recordedVerdict } from "../commands/landing/cap-cycle.ts";
 import {
-  activeCapBinding,
   foldCap,
-  transitionCap,
   type CapBinding,
   type CapFacts,
   type CapReservation,
@@ -17,13 +16,16 @@ import {
 import { PyValueError } from "../commands/landing/forge/errors.ts";
 import {
   checkDivergence,
-  projectedCounts,
   reviewOutcome,
-  truthy,
   type ReviewOptions,
   type Row,
 } from "../commands/review/entry.ts";
-import { evaluateConvergence, type ConvergenceDecision, type ConvergenceInput } from "./entry.ts";
+import {
+  acceptCorrectedVerdict,
+  evaluateCarbDecision,
+  isNonblockingCorrectionOnly,
+  reconcileAdjudicatedVerdict,
+} from "./entry.ts";
 
 const BASE = "a".repeat(40);
 const HEAD = "b".repeat(40);
@@ -79,95 +81,6 @@ function boundFixCycle(): {
   return { facts: folded, slot, options };
 }
 
-function isNonblockingCorrectionOnly(row: Row, options: Row): boolean {
-  if (truthy(row.unexecuted) || !["clean", "findings"].includes(String(row.result))) return false;
-  const counts = projectedCounts(row, options) ?? {};
-  const kinds = Object.keys(counts);
-  const allowed = options.after_cap_nonblocking;
-  return kinds.length > 0
-    ? Array.isArray(allowed) && kinds.every((k) => allowed.includes(k))
-    : row.result === "clean";
-}
-
-function evaluateSurgicalChained(input: ConvergenceInput): ConvergenceDecision {
-  const step = evaluateConvergence(input);
-  if (
-    input.state === "surgical_bound" &&
-    !step.transitionError &&
-    step.nextState === "final_pending"
-  ) {
-    return evaluateConvergence({
-      ...input,
-      state: "final_pending",
-      verdict: "clean",
-      isDelta: false,
-      hardBlocking: 0,
-      designGap: false,
-      structuralRegression: false,
-      ciHygieneOnly: false,
-      lineageV3Monolith: false,
-    });
-  }
-  return step;
-}
-
-function acceptCorrectedVerdict(
-  facts: CapFacts,
-  row: Record<string, unknown>,
-  options: Row,
-): CapFacts {
-  const binding = activeCapBinding(facts);
-  assert.ok(binding !== null, "active cap binding must exist");
-  const nonblocking = isNonblockingCorrectionOnly(row, options);
-  if (facts.fixOrigin !== null && !nonblocking) row.cap_decision = "close-and-redesign";
-  if (facts.fixOrigin !== null) {
-    const hardBlocking = nonblocking ? 0 : 1;
-    const effectiveClean = nonblocking && row.cap_decision !== "close-and-redesign";
-    const maxRounds = typeof options.max_rounds === "number" ? options.max_rounds : 3;
-    const decision = evaluateSurgicalChained({
-      state: "surgical_bound",
-      round: maxRounds,
-      maxRounds,
-      verdict: effectiveClean ? "clean" : "findings",
-      isDelta: false,
-      hardBlocking,
-      resolvedBlocking: 0,
-      newBlocking: hardBlocking,
-      consecutiveDivergingRounds: 0,
-      designGap: row.result === "design-gap",
-      structuralRegression: row.result === "regression",
-      surgicalSlotsRemaining: 0,
-    });
-    row.carb_state = decision.nextState;
-    if (decision.action === "redesign-required") row.cap_decision = "close-and-redesign";
-  }
-  const transitioned = transitionCap(facts, {
-    tag: "intent",
-    event: "RECORD",
-    evidence: {
-      tag: "verdict",
-      binding,
-      receipt: String(row.run_id),
-      clean: row.cap_decision === "land",
-    },
-  });
-  assert.equal(transitioned.tag, "facts");
-  return transitioned;
-}
-
-function reconcileAdjudicatedVerdict(
-  row: Record<string, unknown>,
-  options: Row,
-  previous: Row | null,
-): void {
-  if (previous !== null || !truthy(row.cap_cycle) || row.cap_decision !== "close-and-redesign")
-    return;
-  if (isNonblockingCorrectionOnly(row, options)) {
-    row.cap_decision = "land";
-    if (Object.hasOwn(row, "carb_state") || truthy(row.cap_cycle)) row.carb_state = "landed_review";
-  }
-}
-
 void test("nonblocking corrected verdict resolves to land and landed_review", () => {
   const { facts, slot, options } = boundFixCycle();
   const row: Record<string, unknown> = {
@@ -180,6 +93,7 @@ void test("nonblocking corrected verdict resolves to land and landed_review", ()
     finding_classes: { "follow-up": 1 },
     cap_decision: "land",
   };
+  assert.equal(isNonblockingCorrectionOnly(row, options), true);
   const nextFacts = acceptCorrectedVerdict(facts, row, options);
   assert.equal(row.cap_decision, "land");
   assert.equal(row.carb_state, "landed_review");
@@ -200,6 +114,7 @@ void test("blocking corrected verdict closes and redesigns with redesign_require
     finding_classes: { security: 1 },
     cap_decision: "land",
   };
+  assert.equal(isNonblockingCorrectionOnly(row, options), false);
   assert.throws(
     () => recordedVerdict([row], { facts, slot }, options, "run --close-and-redesign"),
     PyValueError,
@@ -226,6 +141,7 @@ void test("clean verdict with disallowed accepted-risk matches redesign_required
     finding_classes: { "accepted-risk": 1 },
     cap_decision: "land",
   };
+  assert.equal(isNonblockingCorrectionOnly(row, strictOptions), false);
   assert.throws(
     () => recordedVerdict([row], { facts, slot }, strictOptions, "run --close-and-redesign"),
     PyValueError,
@@ -250,7 +166,7 @@ void test("reconcile adjudicated verdict updates cap_decision and carb_state whe
     result: "findings",
     finding_classes: { "follow-up": 1 },
   };
-  reconcileAdjudicatedVerdict(row, options, null);
+  assert.equal(reconcileAdjudicatedVerdict(row, options, null), true);
   assert.equal(row.cap_decision, "land");
   assert.equal(row.carb_state, "landed_review");
 
@@ -262,7 +178,7 @@ void test("reconcile adjudicated verdict updates cap_decision and carb_state whe
     result: "findings",
     finding_classes: { security: 1 },
   };
-  reconcileAdjudicatedVerdict(stillBlocking, options, null);
+  assert.equal(reconcileAdjudicatedVerdict(stillBlocking, options, null), false);
   assert.equal(stillBlocking.cap_decision, "close-and-redesign");
   assert.equal(stillBlocking.carb_state, "redesign_required");
 
@@ -273,9 +189,40 @@ void test("reconcile adjudicated verdict updates cap_decision and carb_state whe
     result: "findings",
     finding_classes: { "follow-up": 1 },
   };
-  reconcileAdjudicatedVerdict(withPrev, options, { run_id: "r0" });
+  assert.equal(reconcileAdjudicatedVerdict(withPrev, options, { run_id: "r0" }), false);
   assert.equal(withPrev.cap_decision, "close-and-redesign");
   assert.equal(withPrev.carb_state, "redesign_required");
+});
+
+void test("evaluateCarbDecision chains surgical_bound clean/nonblocking to landed_review and rejects unbound accept", () => {
+  const chained = evaluateCarbDecision({
+    state: "surgical_bound",
+    round: 3,
+    maxRounds: 3,
+    verdict: "findings",
+    isDelta: false,
+    hardBlocking: 0,
+    followUpOrAccepted: 2,
+    resolvedBlocking: 0,
+    newBlocking: 0,
+    consecutiveDivergingRounds: 0,
+    designGap: false,
+    surgicalSlotsRemaining: 0,
+  });
+  assert.equal(chained.action, "land");
+  assert.equal(chained.nextState, "landed_review");
+  assert.deepEqual(chained.resolutionChain, ["surgical_bound", "final_pending", "landed_review"]);
+
+  const unbound = foldCap(
+    { run: "spend-1", coordinates: { base: BASE, head: HEAD }, patch: HEAD, target: BASE },
+    [],
+  );
+  assert.equal(unbound.tag, "facts");
+  assert.throws(
+    () =>
+      acceptCorrectedVerdict(unbound, { run_id: "w-1", result: "clean", cap_decision: "land" }, {}),
+    PyValueError,
+  );
 });
 
 void test("CARB divergence circuit-breaker integrates with reviewOutcome", () => {

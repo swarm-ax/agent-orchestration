@@ -206,7 +206,7 @@ void test("handles non-ASCII paths without git quoting", () => {
   );
 });
 
-void test("string High risk enforces class:auto-activating", () => {
+void test("string High risk enforces class:auto-activating and honors auto_activating_exclude", () => {
   const repo = makeRepo("class-auto-activating");
   const head = repo.commit(".github/workflows/ci.yml", "name: ci\n");
   const policy = {
@@ -214,30 +214,73 @@ void test("string High risk enforces class:auto-activating", () => {
     "Review-options": { hygiene_paths: [".github/workflows/"] },
   };
   assert.equal(isHygieneDelta(repo.git, repo.base, head, policy), false);
+  const excluded = {
+    "High risk": "class:auto-activating",
+    "Review-options": {
+      hygiene_paths: [".github/workflows/"],
+      auto_activating_exclude: [".github/workflows/**"],
+    },
+  };
+  assert.equal(isHygieneDelta(repo.git, repo.base, head, excluded), true);
 });
 
-void test("nodeCapHooks.hygieneDelta and annotateRound integrate cleanly without deferring", () => {
+void test("rejects submodule gitlink when High risk reaches its subtree", () => {
+  const repo = makeRepo("gitlink-subtree");
+  repo.runGit("update-index", "--add", "--cacheinfo", `160000,${repo.base},sub`);
+  repo.runGit("commit", "-m", "add gitlink");
+  const head = repo.runGit("rev-parse", "HEAD");
+  const highRiskSub = {
+    "High risk": "sub/secret.txt",
+    "Review-options": { hygiene_paths: ["**"] },
+  };
+  assert.equal(isHygieneDelta(repo.git, repo.base, head, highRiskSub), false);
+  const safeSub = {
+    "High risk": "other/**",
+    "Review-options": { hygiene_paths: ["sub"] },
+  };
+  assert.equal(isHygieneDelta(repo.git, repo.base, head, safeSub), true);
+});
+
+void test("preserves CR in filenames without universal-newline normalization", () => {
+  const repo = makeRepo("cr-filename");
+  const head = repo.commit("changes/a\rb.md", "x\n");
+  const matched = {
+    "High risk": "changes/a\rb.md",
+    "Review-options": { hygiene_paths: ["changes/"] },
+  };
+  assert.equal(isHygieneDelta(repo.git, repo.base, head, matched), false);
+  const different = {
+    "High risk": "changes/a\nb.md",
+    "Review-options": { hygiene_paths: ["changes/"] },
+  };
+  assert.equal(isHygieneDelta(repo.git, repo.base, head, different), true);
+});
+
+void test("nodeCapHooks.hygieneDelta and annotateRound enforce High risk without deferring", () => {
   const repo = makeRepo("node-cap-hooks-wiring");
   const head = repo.commit("changes/note.md", "bump: patch\n");
   const targetPolicy = { "Review-options": { hygiene_paths: ["changes/"] } };
-  const hooks = nodeCapHooks(
-    { base: repo.base, head },
-    repo.root,
-    "demo",
-    {
-      path: join(repo.root, "ledger.jsonl"),
-      record: { ref: "PR-1", base: repo.base, head, dirty: false },
-      now: "2026-12-25T10:00:00+00:00",
-      selfLimit: 2,
-      aliases: new Map(),
-      options: { max_rounds: 3 },
-      adjudicate: false,
-      coordinates: { base: repo.base, head },
-      target: { policy: targetPolicy, reviewable: true },
-    },
-    BASE_ENV,
-    () => "",
-  );
+  const makeHooks = (policy?: Record<string, unknown>) =>
+    nodeCapHooks(
+      { base: repo.base, head },
+      repo.root,
+      "demo",
+      {
+        path: join(repo.root, "ledger.jsonl"),
+        record: { ref: "PR-1", base: repo.base, head, dirty: false },
+        now: "2026-12-25T10:00:00+00:00",
+        selfLimit: 2,
+        aliases: new Map(),
+        options: { max_rounds: 3 },
+        adjudicate: false,
+        coordinates: { base: repo.base, head },
+        ...(policy === undefined ? {} : { target: { policy, reviewable: true } }),
+      },
+      BASE_ENV,
+      () => "",
+    );
+
+  const hooks = makeHooks(targetPolicy);
   assert.equal(hooks.hygieneDelta(repo.base, head), true);
   assert.deepEqual(
     annotateRound(
@@ -258,5 +301,22 @@ void test("nodeCapHooks.hygieneDelta and annotateRound integrate cleanly without
       hooks.hygieneDelta,
     ),
     { hygiene_delta: true, charge_v1: 0 },
+  );
+
+  // High risk in target policy blocks hygiene classification through nodeCapHooks.
+  const highRiskHooks = makeHooks({
+    "High risk": "changes/note.md",
+    "Review-options": { hygiene_paths: ["changes/"] },
+  });
+  assert.equal(highRiskHooks.hygieneDelta(repo.base, head), false);
+
+  // Checkout fallback roundPolicy() carries High risk from AGENTS.md.
+  repo.commit(
+    "AGENTS.md",
+    "## Orchestration\n- Repo-name: demo\n- High risk: .github/workflows/**\n",
+  );
+  assert.equal(
+    (makeHooks().roundPolicy() as Record<string, unknown>)["High risk"],
+    ".github/workflows/**",
   );
 });

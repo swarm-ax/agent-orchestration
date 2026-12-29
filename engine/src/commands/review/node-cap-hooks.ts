@@ -122,7 +122,9 @@ export const nodeCapHooks = (
     const policy = inp.target?.policy;
     if (policy !== undefined && Object.keys(policy).length > 0) return policy;
     try {
-      return ad.projectOptions(dir, false);
+      const options = ad.projectOptions(dir, false);
+      const highRisk = ad.selectedPolicy(dir)[1].fields.get("High risk");
+      return highRisk === undefined ? options : { ...options, "High risk": highRisk };
     } catch {
       return {};
     }
