@@ -528,20 +528,23 @@ for (const scenario of ["unrelated", "retry", "contended"] as const) {
     const sb = makeSandbox(scenario);
     let locks = 0;
     let time = 0;
-    const exec = DatabaseSync.prototype.exec;
+    const exec = Function.prototype.call.bind(DatabaseSync.prototype.exec) as (
+      db: DatabaseSync,
+      sql: string,
+    ) => void;
     t.mock.method(performance, "now", () => time);
     t.mock.method(Atomics, "wait", () => ((time += 5000), "timed-out"));
     const db = new DatabaseSync(sb.ledger + ".reviews.lock.sqlite");
     chmodSync(sb.ledger + ".reviews.lock.sqlite", 0o600);
-    exec.call(db, "BEGIN IMMEDIATE");
+    exec(db, "BEGIN IMMEDIATE");
     const wait = Atomics.wait;
     t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
-      exec.call(db, "ROLLBACK");
+      exec(db, "ROLLBACK");
       return wait(...args);
     });
     t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
-      exec.call(this, sql);
-      if (sql === "BEGIN IMMEDIATE" && this.location()?.endsWith(".reviews.lock.sqlite")) {
+      exec(this, sql);
+      if (sql === "BEGIN IMMEDIATE" && this.location()?.endsWith(".reviews.lock.sqlite") === true) {
         locks++;
         if (locks === 1 || scenario === "contended") {
           const row = {

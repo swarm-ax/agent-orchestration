@@ -699,7 +699,12 @@ export function loadGovernanceArchive(
     value: summary,
     hit,
     pending,
-  } = loadArchiveReduced(archivePath, options.reviewLines ? REVIEW_SPEC : GOV_SPEC, env, options);
+  } = loadArchiveReduced(
+    archivePath,
+    options.reviewLines === true ? REVIEW_SPEC : GOV_SPEC,
+    env,
+    options,
+  );
   return { archivePath, summary, hit, ...(pending !== undefined ? { pending } : {}) };
 }
 
@@ -719,7 +724,7 @@ export function loadGovernanceArchives(
     for (const [offset, row] of summary.entries) {
       entries.push([
         lineCount + offset,
-        options.reviewLines ? { ...row, archivePath, number: offset + 1 } : row,
+        options.reviewLines === true ? { ...row, archivePath, number: offset + 1 } : row,
       ]);
     }
     lineCount += summary.lineCount;

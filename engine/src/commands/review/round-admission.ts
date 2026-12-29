@@ -360,7 +360,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (
       held !== undefined ||
       latest.bases?.size !== bases?.size ||
-      (latest.bases !== undefined && [...latest.bases].some((base) => !bases?.has(base)))
+      (latest.bases !== undefined && [...latest.bases].some((base) => bases?.has(base) !== true))
     )
       throw new h.Changed("review inputs changed");
     current = fresh;
