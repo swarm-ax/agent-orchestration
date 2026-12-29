@@ -9,6 +9,7 @@ import { surfaceGate } from "./surface-gate.ts";
 import { otherRepository, surfaceInputs, surfaceLocation } from "./surface-inputs.ts";
 import {
   action,
+  orchCommand,
   flagText,
   guarded,
   handled,
@@ -88,6 +89,7 @@ function surfaceResult(
   ask: boolean,
   unknownRepo: boolean,
   notes: string[],
+  explicit: string | undefined,
 ): SelectionResult {
   const conversation = RULES.includes(rule);
   const [mode, role] = conversation ? ["conversation", "orchestrator"] : ["subagent", "worker"];
@@ -99,7 +101,7 @@ function surfaceResult(
   if (ask) return handled(3, [...head, action(APPROVAL)]);
   return handled(0, [
     ...head,
-    action("launch orchestrator conversation via orch.py launch <spec>"),
+    action(`launch orchestrator conversation via ${orchCommand(explicit, ["launch"])} <spec>`),
   ]);
 }
 
@@ -115,7 +117,11 @@ function surfaceFlags(argv: readonly string[]): ReturnType<typeof readFlags> {
   return flags;
 }
 
-export function runSurface(argv: readonly string[], env: SelectionEnv): SelectionResult {
+export function runSurface(
+  argv: readonly string[],
+  env: SelectionEnv,
+  explicit?: string,
+): SelectionResult {
   return guarded(() => {
     const flags = surfaceFlags(argv);
     // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
@@ -168,6 +174,6 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       repo: repo === "" ? null : repo,
       now: flagText(flags, "--now", ""),
     });
-    return surfaceResult(rule, ask, repo !== "" && current === undefined, notes);
+    return surfaceResult(rule, ask, repo !== "" && current === undefined, notes, explicit);
   });
 }

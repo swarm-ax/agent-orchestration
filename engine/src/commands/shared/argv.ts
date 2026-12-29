@@ -1,8 +1,7 @@
 import { pyRepr } from "../../core/entry.ts";
 import { closestMatch as closestShortChoice } from "../../parity/difflib.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { skillFile } from "../../skill-dir.ts";
-import { shellQuote } from "../../supervision/text.ts";
+import { orchCommand } from "./orch-command.ts";
 import { deferNow, finish, handled } from "./result.ts";
 
 export type Spec = {
@@ -40,6 +39,7 @@ export type ArgparseSpec = Spec & {
   positionals?: readonly string[];
   onChoiceError?: (name: string, value: string, choices: readonly string[]) => string | undefined;
   deferCloseChoice?: boolean;
+  explicitHarness?: string | undefined;
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -212,7 +212,7 @@ const actionLabel = (spec: ArgparseSpec, flag: string): string =>
       : flag;
 
 function helpExample(spec: ArgparseSpec): string {
-  return `python3 ${shellQuote(skillFile("scripts/orch.py"))} ${spec.command} --help`;
+  return orchCommand(spec.explicitHarness, [spec.command, "--help"], process.env);
 }
 
 function unknownProblem(spec: ArgparseSpec, extras: readonly string[]): string {

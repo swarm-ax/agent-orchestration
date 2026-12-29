@@ -1,10 +1,10 @@
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { statSync } from "../../regular-file.ts";
-import { shellQuote } from "../../supervision/text.ts";
 import { usageError } from "../shared/argv.ts";
+import { orchCommand } from "../shared/orch-command.ts";
 import { expandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
-import { checkoutRoot, skillFile } from "./io.ts";
+import { checkoutRoot } from "./io.ts";
 import {
   deferNow,
   handled,
@@ -27,8 +27,6 @@ function correction(
   if (at < 0) deferNow("--repo is not a directory");
   const width = argv[at]?.includes("=") === true ? 1 : 2;
   const words = [
-    "python3",
-    skillFile("scripts/orch.py", env.env),
     "policy",
     ...argv.slice(0, at),
     "--repo-dir",
@@ -39,7 +37,11 @@ function correction(
   return handled(
     2,
     [],
-    usageError("policy", "", `${message}\ncorrected example: ${words.map(shellQuote).join(" ")}`),
+    usageError(
+      "policy",
+      "",
+      `${message}\ncorrected example: ${orchCommand(explicit, words, env.env ?? process.env)}`,
+    ),
   );
 }
 

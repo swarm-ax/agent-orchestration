@@ -7,16 +7,13 @@ import { HARNESS_ID, modelledText } from "../../host/text.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile } from "../../regular-file.ts";
-import { shellQuote } from "../../supervision/text.ts";
+import { orchCommand } from "../shared/orch-command.ts";
 import { assetDiagnostics, decimalTickInterval, type Diagnostic } from "./policy-asset-layout.ts";
 import { asMap, commentLine, harnessView, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
 
 export { contextPreferences } from "./policy-asset-layout.ts";
 export { linkErrors } from "./policy-links.ts";
-
-export const orchCommand = (...words: string[]): string =>
-  ["orch.py", ...words].map(shellQuote).join(" ");
 
 const layoutWhitespace = pythonRegex(String.raw`^\ufeff|\r(?=\n)|\t`, "g");
 
@@ -313,12 +310,7 @@ export function retroPreferences(
   }
   const repair = lines.pop();
   if (repair === undefined) return [];
-  const rerun = orchCommand(
-    ...(explicit !== undefined && explicit !== "" ? ["--harness", explicit] : []),
-    "check",
-    "--assets",
-    written,
-  );
+  const rerun = orchCommand(explicit, ["check", "--assets", written]);
   return [...lines, action(`${repair} in ${written} and run ${rerun}`)];
 }
 

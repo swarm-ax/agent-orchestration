@@ -2,9 +2,9 @@ import { preference, pyRepr, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shown } from "../../supervision/text.ts";
 import { closestMatch } from "../ledger/log-refusals.ts";
-import { orchCommand } from "../selection/policy-check.ts";
 import { asMap } from "../selection/severity.ts";
 import { deferNow } from "../selection/types.ts";
+import { orchCommand } from "../shared/orch-command.ts";
 import { capped } from "./check-notes.ts";
 import { oneOf } from "./check-prefs.ts";
 
@@ -68,7 +68,7 @@ export function retroReport(
   if (typo !== "") repair = typo;
   if (repair === "") return [];
   const lines = typo === "" ? (issue === "" ? [] : [issue]) : checkErrors(errors, full);
-  const rerun = orchCommand("check", "--assets", path);
+  const rerun = orchCommand(undefined, ["check", "--assets", path]);
   const action = `action: ${repair} in ${path} and run ${rerun}`;
   if (typo !== "" && Array.from(action).length > 350) {
     const suffix = ` in ${shown(path, 80)} and rerun orch.py check with the same arguments`;

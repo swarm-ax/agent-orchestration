@@ -1,7 +1,7 @@
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { scopedLegacyRefs } from "../landing/legacy-item-refs.ts";
-import { orchCommand } from "../selection/policy-check.ts";
 import { deferNow } from "../selection/types.ts";
+import { orchCommand } from "../shared/orch-command.ts";
 import { approvalAction, approvalReport } from "./check-approvals.ts";
 import { escalationPreferences } from "./check-escalation.ts";
 import { preferenceReport } from "./check-preference-report.ts";
@@ -87,7 +87,7 @@ export function assetReport(
 
 export function policyWarning(policy: { root: string; source: string } | undefined): string[] {
   if (policy === undefined) return [];
-  const command = orchCommand("policy", "--check", "--repo", policy.root);
+  const command = orchCommand(undefined, ["policy", "--check", "--repo", policy.root]);
   return [
     `warning: Retro.cap_exempt_severity: expected off, critical, or high. fix Retro.cap_exempt_severity in ${policy.source} and run ${command}`,
   ];
