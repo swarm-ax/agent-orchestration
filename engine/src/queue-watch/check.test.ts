@@ -85,16 +85,22 @@ void test("an unreadable record does not stop the watches in other records", asy
   assert.equal(record.pending[0]?.outcome, "closed");
 });
 
-void test("an unreadable record stays reported beside another failure", async (t) => {
+void test("an unreadable record stays reported beside a 404 warning and beside another failure", async (t) => {
   const f = fixture(t);
   f.register();
   writeFileSync(join(f.dir, "watches", "a~a~1.json"), "{");
-  const { error } = await f.run(
+  const missing = await f.run(
     () => reply(200, []),
     () => reply(404),
   );
-  assert.ok(error.includes("cannot be read"));
-  assert.ok(error.includes("cannot see a watched PR"));
+  assert.ok(missing.error.includes("cannot be read"));
+  assert.ok(!missing.error.includes("cannot see a watched PR"));
+  assert.equal(missing.warnings.length, 1);
+  assert.ok((missing.warnings[0]?.message ?? "").includes("o/r#1 not found on GitHub"));
+
+  const failed = await f.run(() => reply(500));
+  assert.ok(failed.error.includes("cannot be read"));
+  assert.ok(failed.error.includes("queue watch check failed"));
 });
 
 void test("corrupt records and malformed or failed replies preserve the watch and prior ETag", async (t) => {
@@ -208,16 +214,24 @@ void test("a terminal candidate is confirmed, and merged ends quietly", async (t
   assert.deepEqual(readRecords(f.dir), []);
 });
 
-void test("only a sustained direct 404 produces an unavailable notice", async (t) => {
+void test("a single 404 watch quarantines with a warning, keeps check healthy, and ends unavailable on retry", async (t) => {
   const f = fixture(t);
   const watching = f.register();
   const absent = () => reply(404);
-  await f.run(() => reply(200, []), absent);
-  await f.run(() => reply(304));
+  const first = await f.run(() => reply(200, []), absent);
+  assert.equal(first.error, "");
+  assert.equal(first.warnings[0]?.id, watching.id);
+  assert.ok(first.warnings[0].message.includes("o/r#1 not found on GitHub"));
+  const during = await f.run(() => reply(304));
+  assert.equal(during.error, "");
+  assert.deepEqual(during.warnings, first.warnings);
   assert.equal(f.calls.length, 3);
   assert.deepEqual(readRecords(f.dir)[0]?.record?.watch, watching);
-  f.advance(DAY);
-  await f.run(() => reply(304), absent);
+  f.advance(10 * 60_000);
+  const final = await f.run(() => reply(304), absent);
+  assert.equal(final.error, "");
+  assert.equal(final.warnings[0]?.id, `${watching.id}:final`);
+  assert.ok(final.warnings[0].message.includes("marking unavailable"));
   const record = readRecords(f.dir)[0]?.record;
   assert.ok(record !== undefined);
   assert.equal(record.watch, null);
@@ -227,18 +241,54 @@ void test("only a sustained direct 404 produces an unavailable notice", async (t
   );
 });
 
+void test("a 404 watch alongside a healthy watch keeps check healthy while the healthy watch finishes", async (t) => {
+  const f = fixture(t);
+  const missingWatch = f.register({ repo: "o/r", pr: 3829 });
+  f.register({ repo: "swarm-ax/agent-orchestration", pr: 3869 });
+  const healthyPull = {
+    ...pull,
+    number: 3869,
+    state: "closed",
+    html_url: "https://github.com/swarm-ax/agent-orchestration/pull/3869",
+  };
+  const result = await f.run(
+    () => reply(200, []),
+    () => reply(404),
+    () => reply(200, []),
+    () => reply(200, healthyPull),
+  );
+  assert.equal(result.error, "");
+  assert.equal(result.warnings.length, 1);
+  assert.equal(result.warnings[0]?.id, missingWatch.id);
+  assert.ok(result.warnings[0].message.includes("o/r#3829 not found on GitHub"));
+  const records = readRecords(f.dir);
+  const missingRecord = records.find(({ record }) => record?.watch?.id === missingWatch.id)?.record;
+  assert.deepEqual(missingRecord?.watch, missingWatch);
+  const healthyRecord = records.find(({ path }) => path.includes("3869"))?.record;
+  assert.equal(healthyRecord?.watch, null);
+  assert.equal(healthyRecord.pending[0]?.outcome, "closed");
+});
+
 void test("a list 404 falls through to direct reads and starts no absence window on its own", async (t) => {
   const f = fixture(t);
   const watch = f.register();
   const absent = () => reply(404);
   const visible = () => reply(200, pull);
-  assert.equal((await f.run(absent, visible)).error, "");
+  const first = await f.run(absent, visible);
+  assert.equal(first.error, "");
+  assert.deepEqual(first.warnings, []);
   assert.deepEqual(readRecords(f.dir)[0]?.record?.watch, watch);
   f.advance(DAY);
-  assert.notEqual((await f.run(absent, absent)).error, "");
+  const second = await f.run(absent, absent);
+  assert.equal(second.error, "");
+  assert.equal(second.warnings[0]?.id, watch.id);
+  assert.ok(second.warnings[0].message.includes("o/r#1 not found on GitHub"));
   assert.deepEqual(readRecords(f.dir)[0]?.record?.pending, []);
-  f.advance(DAY);
-  await f.run(absent, absent);
+  f.advance(10 * 60_000);
+  const third = await f.run(absent, absent);
+  assert.equal(third.error, "");
+  assert.equal(third.warnings[0]?.id, `${watch.id}:final`);
+  assert.ok(third.warnings[0].message.includes("marking unavailable"));
   const record = readRecords(f.dir)[0]?.record;
   assert.ok(record !== undefined);
   assert.equal(record.watch, null);
