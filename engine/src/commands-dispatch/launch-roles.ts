@@ -47,7 +47,13 @@ function pyRealPath(raw: string): string {
       continue;
     }
     if (++hops > 40) deferNow("plan path symlink loop");
-    const target = readlinkSync(candidate);
+    let target: string;
+    try {
+      target = utf8.decode(readlinkSync(candidate, { encoding: "buffer" }));
+    } catch {
+      return deferNow("plan path needs Python");
+    }
+    if (target.includes("\0")) deferNow("plan path needs Python");
     if (target.startsWith("/")) resolved.length = 0;
     queue.unshift(...target.split("/"));
   }

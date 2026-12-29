@@ -97,23 +97,19 @@ function readPinnedNow(
   payloadPath: string,
   pyReceipt: Record<string, unknown> | undefined,
 ): number | undefined {
-  if (pyPayload !== undefined && payloadPath.endsWith(".json")) {
-    const parsed = JSON.parse(pyPayload) as { clientRequestId?: string };
-    const m = STAMP_RE.exec(parsed.clientRequestId ?? "");
-    if (m !== null) {
-      return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0);
-    }
-  }
+  const m =
+    pyPayload !== undefined && payloadPath.endsWith(".json")
+      ? STAMP_RE.exec((JSON.parse(pyPayload) as { clientRequestId?: string }).clientRequestId ?? "")
+      : null;
+  if (m !== null)
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0);
   return typeof pyReceipt?.ts === "string" ? Date.parse(pyReceipt.ts) : undefined;
 }
-
-function readLastRow(file: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1) ?? "{}") as Record<
+const readLastRow = (file: string) =>
+  JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1) ?? "{}") as Record<
     string,
     unknown
   >;
-}
-
 function stripVolatile(row: Record<string, unknown>): void {
   delete row.run_id;
   delete row.ts;
@@ -551,12 +547,38 @@ await test("F3: provider without effort_key removes stale payload and matches Py
   assert.equal(ts.stderr, py.stderr);
   assert.equal(existsSync(ctx.payload), false);
 });
-
 await test("F4: model header uses colon separator for model IDs containing colon", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY.replace("gpt-6-2-sol", '"openai:gpt-6-2-sol"'));
   writeOrchSpec(ctx, "colon model id", { available: '["codex:openai:gpt-6-2-sol"]' });
   const { pyPayload } = parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0 });
   assert.equal(pyPayload?.includes("model: codex:openai:gpt-6-2-sol @ low (rung 1 of "), true);
+});
+await test("F1c: invalid UTF-8 symlink target defers instead of decoding to U+FFFD", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY);
+  mkdirSync(join(ctx.cwd, "\uFFFD/n"), { recursive: true });
+  writeFileSync(join(ctx.cwd, "\uFFFD/wave.md"), VALID_SINGLE_PLAN);
+  const setup = spawnSync(
+    "python3",
+    [
+      "-c",
+      'import os,sys; d=sys.argv[1].encode(); os.makedirs(d+b"/\\xff/n",exist_ok=True); open(d+b"/\\xff/wave.md","wb").write(b"# W\\n\\n## Current state\\n\\n<!-- orch:paused {\\"plan\\": \\"hold\\"} -->\\n"); os.symlink(b"\\xff/n",d+b"/badlink")',
+      ctx.cwd,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(setup.status, 0, setup.stderr);
+  writeOrchSpec(ctx, "invalid utf8 symlink", { plan: "badlink/../wave.md" });
+  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.equal(py.stdout.includes("action: hold plan wave"), true);
+  assert.equal(existsSync(ctx.payload), false);
+  const ts = runLaunch(["task.launch.yaml"], ctx);
+  assert.deepEqual(ts, { status: "defer", reason: "plan path needs Python" });
+  assert.equal(existsSync(ctx.payload), false);
 });
 
 await test("compiled reviewer stays deferred for LN-5c", (t) => {
