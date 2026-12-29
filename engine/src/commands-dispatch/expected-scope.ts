@@ -41,7 +41,7 @@ export function unboundScope(
   );
   const journal = openDispatchJournal(paths, env);
   watchDispatchGit(journal, env.cwd, env.repoRoot, vars);
-  const assets = receiptAssets(env, paths.assetsPath, flagValue(args, "--harness"));
+  const assets = receiptAssets(env, paths.assetsPath, flagValue(args, "--harness"), journal);
   requireNoPause(`${paths.home}/plans`, ref, undefined, plainLabel(ref), undefined, journal);
   const aliases = repoAliases(assets);
   const repo = logCheckoutRepo({ cwd: env.repoRoot, env: vars }, aliases);

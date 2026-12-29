@@ -68,12 +68,12 @@ function checkThresholdSyntax(text: string): void {
 }
 
 /** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
-export function readAssets(path: string): YamlMap {
+export function readAssets(path: string, readBytes = readOptionalBytes): YamlMap {
   return assetsMapping(
     loadAssets(
       path,
       (file) => {
-        const bytes = readOptionalBytes(file);
+        const bytes = readBytes(file);
         if (bytes === undefined) return undefined;
         const text = bytes.toString("utf8");
         checkThresholdSyntax(text);

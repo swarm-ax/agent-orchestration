@@ -61,7 +61,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     env,
     observedFile(flagValue(args, "--observed"), env),
   );
-  const assets = receiptAssets(env, assetsPath, flagValue(args, "--harness"));
+  const assets = receiptAssets(env, assetsPath, flagValue(args, "--harness"), journal);
   checkDispatchPause(home, ref, journal);
   watchDispatchGit(journal, env.cwd, env.repoRoot, vars);
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;

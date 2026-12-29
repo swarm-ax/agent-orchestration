@@ -24,7 +24,12 @@ import {
   requirePlainChecks,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { prepareDispatchGate, record, type PreparedAttempt } from "./verdict-write.ts";
+import {
+  checkHeldGateWrite,
+  prepareDispatchGate,
+  record,
+  type PreparedAttempt,
+} from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 type DirectUse = Exclude<ObservedUse, "bound">;
@@ -119,6 +124,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
     { repo, ref },
     args.flags.has("--final-review"),
   );
+  checkHeldGateWrite(settings, view.real);
   if (use === "direct-final") requireClaimLocks(view.real, exists && settings.missing.length === 0);
   const advisory =
     harness === "t3" && settings.missing.length > 0

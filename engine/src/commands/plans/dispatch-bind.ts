@@ -44,12 +44,8 @@ export function bindSelection(
 ): { ok: true; notes: string[]; writeCheck: () => boolean } | { ok: false; error: CommandResult } {
   const { accepted, plan, invalidates, env } = sel;
   const real = accepted.view.real;
-  const assetsText = readRegularFile(accepted.assetsPath, "utf8");
-  const writer = reviewWriter(
-    real,
-    { map: accepted.assets, text: assetsText },
-    { env: env.env, skillVersion: skillVersion() },
-  );
+  const storage = { map: accepted.assets, text: readRegularFile(accepted.assetsPath, "utf8") };
+  const writer = reviewWriter(real, storage, { env: env.env, skillVersion: skillVersion() });
   writer.check();
   const verify = () => accepted.journal.verify({ invalidates });
   const state: { notes: string[] | undefined; wrote: boolean } = {
@@ -62,6 +58,7 @@ export function bindSelection(
       if (!verify()) throw new Deferral("selection tail changed");
       const bound = commitDispatchGate(
         { accepted, plan, invalidates },
+        storage,
         { ...env, lockBudget: budget },
         () => {
           if (!verify()) return false;
