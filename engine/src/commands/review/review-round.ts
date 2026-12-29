@@ -228,7 +228,7 @@ function precheckLandTurn<G>(a: Row, round: Round, ref: string, record: Row, por
   if (a.land !== true) return;
   if (ports.landCheck === undefined) throw new Defer("--land is not ported");
   const { path, repoDir, assets } = round;
-  if (record.result === "clean" && !truthy(record.dirty) && !truthy(record.unexecuted))
+  if (!truthy(record.dirty) && !truthy(record.unexecuted))
     ports.precheckLand?.({ a, path, repoDir, ref, record, assets: assets.map });
 }
 

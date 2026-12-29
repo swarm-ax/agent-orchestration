@@ -204,6 +204,21 @@ void test("F1 pre-write defer: prior dirty round, chain_plan: advisory, and AO_D
   assert.equal(withPy.status, 0, `${withPy.stdout}\n${withPy.stderr}`);
   assert.equal(withPy.stdout.trim().split("\n").at(-1), "queued");
 
+  // 1b) R2-1: Prior dirty round + non-blocking findings (--result findings --finding-class follow-up=1 --land)
+  const fxNb = makeFixture("prior-dirty-nonblocking");
+  const nbSeed = `${JSON.stringify({ ...priorRow, base: fxNb.base, head: fxNb.head })}\n`;
+  writeFileSync(fxNb.tsLedger, nbSeed);
+  const nbArgs = fxNb
+    .cleanArgs("r2-nb", fxNb.tsLedger, ["--finding-class", "follow-up=1"])
+    .map((arg) => (arg === "clean" ? "findings" : arg));
+  const nbNoPy = runNative(fxNb.repo, nbArgs, { ...fxNb.env, AO_ALLOW_PYTHON: "0" });
+  assert.equal(nbNoPy.status, 3, `STDOUT:\n${nbNoPy.stdout}\nSTDERR:\n${nbNoPy.stderr}`);
+  assert.equal(nbNoPy.stderr.includes("engine failed after writing"), false, nbNoPy.stderr);
+  assert.equal(readFileSync(fxNb.tsLedger, "utf8"), nbSeed);
+  const nbWithPy = runNative(fxNb.repo, nbArgs, fxNb.env);
+  assert.equal(nbWithPy.status, 0, `${nbWithPy.stdout}\n${nbWithPy.stderr}`);
+  assert.equal(nbWithPy.stdout.trim().split("\n").at(-1), "queued");
+
   // 2) review.chain_plan: advisory
   const fxChain = makeFixture("chain-plan", "    chain_plan: advisory\n");
   const chainNoPy = runNative(fxChain.repo, fxChain.cleanArgs("r-chain", fxChain.tsLedger), {
