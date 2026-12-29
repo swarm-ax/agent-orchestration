@@ -24,6 +24,7 @@ import {
   warnMissingProcessWeights,
 } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
+import { isGuaranteedUnrecoverable, type FileResult } from "../test-recovery.ts";
 import { loadProcessWeights } from "../test-timing/process-weights.ts";
 
 const runner = join(import.meta.dirname, "../run-tests.ts");
@@ -598,5 +599,43 @@ void test("focused files reject invalid paths and incompatible options", (t) => 
       `expected failure for ${args.join(" ")}: ${res.stdout}${res.stderr}`,
     );
     assert.match(res.stderr, expected);
+  }
+});
+
+void test("isGuaranteedUnrecoverable matches classifyTimeouts veto semantics", () => {
+  const base = {
+    file: "a.process.test.ts",
+    testName: "t",
+    startedAt: 1_000,
+    finishedAt: 2_000,
+    errorName: null,
+    errorCode: null,
+    message: "Test timed out",
+    timedOutByRunner: false,
+  };
+  const deadline = { ...base, message: "File deadline exceeded", timedOutByRunner: true };
+  const nonTimeout = { ...base, message: "Non-timeout test failure" };
+  const enospc = { ...base, errorCode: "ENOSPC", message: "no space left on device" };
+  const result = (overrides: Partial<FileResult>): FileResult => ({
+    file: "a.process.test.ts",
+    duration: 1_000,
+    timeoutMs: 180_000,
+    failed: true,
+    failures: [base],
+    summary: null,
+    ...overrides,
+  });
+  const cases: [Partial<FileResult>, boolean][] = [
+    [{ failed: false, failures: null }, false],
+    [{ failures: null }, true],
+    [{ failures: [] }, false],
+    [{}, false],
+    [{ failures: [deadline] }, false],
+    [{ failures: [nonTimeout] }, true],
+    [{ failures: [base, enospc] }, true],
+    [{ failures: [deadline, nonTimeout] }, true],
+  ];
+  for (const [overrides, expected] of cases) {
+    assert.equal(isGuaranteedUnrecoverable(result(overrides)), expected);
   }
 });
