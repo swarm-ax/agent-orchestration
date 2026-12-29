@@ -227,41 +227,29 @@ await test("R1 F5: listing still shows entries when observation cannot be saved"
   });
 });
 
-const defers: { name: string; mode?: string[]; assets?: string; reason?: string }[] = [
-  ...["assets", "catalog", "ledger"].map((key) => ({
-    name: "F2 empty " + key,
-    mode: [`--${key}=`],
-  })),
-  {
-    name: "F7 ambiguous alias",
-    assets:
-      heading.replace(provider, provider + "    aliases: [alternate]\n  - id: alternate\n") +
-      active,
-    reason: "ambiguous provider alias",
-  },
-];
-for (const { name, mode = [], assets = heading + active, reason } of defers) {
-  await test(`R1 ${name} leaves fallback to Python before writing`, (t) => {
-    const py = seed(t, assets);
-    const en = seed(t, assets);
-    const env = { AGENT_ORCHESTRATION_HARNESS: "codex" };
-    const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, mode)], {
-      encoding: "utf8",
-      env: { ...env, PATH: process.env.PATH, HOME: py, AGENT_ORCHESTRATION_ENGINE: "python" },
-    });
-    assert.equal(
-      oracle.status,
-      mode.length > 0 || reason !== undefined ? 1 : 0,
-      oracle.stdout + oracle.stderr,
-    );
-    const before = readdirSync(en);
-    const result = runFollowups(args(en, mode), { home: en, env: { ...env, HOME: en } });
-    assert.equal(result.status, "defer", JSON.stringify(result));
-    if (reason !== undefined) assert.deepEqual(result, { status: "defer", reason });
-    assert.deepEqual(readdirSync(en), before);
-    assert.equal(bytes(en, "assets.yaml")?.toString(), assets);
+for (const key of ["assets", "catalog", "ledger"]) {
+  await test(`R1 F2 empty ${key} matches Python before observing undated entries`, (t) => {
+    compare(t, [`--${key}=`], heading + active);
   });
 }
+
+await test("R1 F7 ambiguous alias leaves fallback to Python before writing", (t) => {
+  const assets =
+    heading.replace(provider, provider + "    aliases: [alternate]\n  - id: alternate\n") + active;
+  const py = seed(t, assets);
+  const en = seed(t, assets);
+  const env = { AGENT_ORCHESTRATION_HARNESS: "codex" };
+  const oracle = spawnSync("python3", ["-I", "-B", ORCH, ...args(py, [])], {
+    encoding: "utf8",
+    env: { ...env, PATH: process.env.PATH, HOME: py, AGENT_ORCHESTRATION_ENGINE: "python" },
+  });
+  assert.equal(oracle.status, 1, oracle.stdout + oracle.stderr);
+  const before = readdirSync(en);
+  const result = runFollowups(args(en, []), { home: en, env: { ...env, HOME: en } });
+  assert.deepEqual(result, { status: "defer", reason: "ambiguous provider alias" });
+  assert.deepEqual(readdirSync(en), before);
+  assert.equal(bytes(en, "assets.yaml")?.toString(), assets);
+});
 
 await test("harness tier floors override shared preferences for listing", (t) => {
   const assets = heading + active.replace("needs: any", "needs: T1") + overlay;

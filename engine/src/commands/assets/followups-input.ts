@@ -4,8 +4,16 @@ import {
   handled as handledRouting,
 } from "../../commands-routing/types.ts";
 import { strip } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import {
+  invalidArgument,
+  invalidExplicitArgument,
+  invalidKind,
+  VALID_KINDS,
+  validatePathValue,
+} from "./followups-argument-errors.ts";
 import { rejectUnknown } from "./followups-read.ts";
 import { detectHarness } from "./provider-aliases.ts";
 
@@ -62,7 +70,7 @@ function cleanRefArgs(argv: readonly string[]): {
     try {
       clean = stripUrlCredentials(value);
     } catch {
-      finish(handled(2, [], "error: invalid --ref URL; supply a valid URL without credentials\n"));
+      invalidArgument("invalid --ref URL; supply a valid URL without credentials");
     }
     if (value === clean) continue;
     safe[i] = inline ? "--ref=" + clean : clean;
@@ -88,48 +96,82 @@ export function withFollowupRefs(
 
 type Op = "add" | "done" | "rekey" | "expire" | "stale" | "restore" | "list";
 export type Args = { vals: Map<string, string>; flags: Set<string>; op: Op };
-const VALID_KINDS = new Set(["ui-review", "preferred-review", "resume"]);
 const OPS = new Set(["--add", "--expire", "--done", "--rekey", "--stale", "--restore"]);
-const BOOL = " --add --expire --on-recovery --due --full --stale ";
-const VAL =
-  " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir --available --restore ";
+const BOOL = new Set("--add --expire --on-recovery --due --full --stale".split(" "));
+const VAL = new Set(
+  "--assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir --available --restore".split(
+    " ",
+  ),
+);
+const options = [...BOOL, ...VAL, "--help", "--idempotency-key"];
+const negativeNumber = pythonRegex(String.raw`^-\.?\d`);
 
-function validateFlagValue(flag: string, val: string): void {
-  if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
-    deferNow("empty path option needs Python");
-  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
+/** Python 3.14 argparse recognizes option spellings before applying its value exceptions. */
+function isValue(token: string): boolean {
+  if (!token.startsWith("-") || token === "-") return true;
+  if (token === "--" || token.startsWith("-h")) return false;
+  const name = token.split("=", 1)[0] ?? "";
+  if (name.startsWith("--") && options.some((option) => option.startsWith(name))) return false;
+  return negativeNumber.test(token) || token.includes(" ");
 }
+
+function correctedKind(
+  argv: readonly string[],
+  at: number,
+  inline: boolean,
+  match: string,
+): string[] | undefined {
+  const corrected = [...argv];
+  corrected[inline ? at : at + 1] = inline ? `--kind=${match}` : match;
+  const validation = guarded(() => {
+    parseArgs(corrected, false);
+    return handled(0, []);
+  });
+  return validation.status === "handled" && validation.exitCode === 0 ? corrected : undefined;
+}
+
+function rememberOperation(flag: string, ops: Set<string>): void {
+  if (!OPS.has(flag)) return;
+  for (const previous of ops)
+    if (previous !== flag)
+      invalidArgument(`argument ${flag}: not allowed with argument ${previous}`);
+  ops.add(flag);
+}
+
 function readFlag(
   argv: readonly string[],
   i: number,
   vals: Map<string, string>,
   flags: Set<string>,
-  ops: string[],
+  ops: Set<string>,
+  suggest: boolean,
 ): number {
   const tok = argv[i] ?? "";
   const eq = tok.indexOf("=");
   const flag = eq === -1 ? tok : tok.slice(0, eq);
-  if (BOOL.includes(` ${flag} `)) {
-    if (eq !== -1) deferNow(`unexpected value for ${flag}`);
+  if (BOOL.has(flag)) {
+    if (eq !== -1) invalidExplicitArgument(flag, tok.slice(eq + 1));
+    rememberOperation(flag, ops);
     flags.add(flag);
-    if (OPS.has(flag)) ops.push(flag.slice(2));
     return i;
   }
-  if (!VAL.includes(` ${flag} `)) deferNow(`unsupported flag ${flag}`);
+  if (!VAL.has(flag)) deferNow(`unsupported flag ${flag}`);
   const val = eq === -1 ? argv[i + 1] : tok.slice(eq + 1);
-  if (val === undefined || (eq === -1 && val.startsWith("-")))
-    deferNow(`option value needs Python: ${flag}`);
-  validateFlagValue(flag, val);
+  if (val === undefined || (eq === -1 && !isValue(val)))
+    invalidArgument(`argument ${flag}: expected one argument`);
+  validatePathValue(flag, val);
+  if (flag === "--kind" && !VALID_KINDS.includes(val))
+    invalidKind(val, suggest ? (match) => correctedKind(argv, i, eq !== -1, match) : undefined);
+  rememberOperation(flag, ops);
   if (flag === "--needs" && val === "") vals.delete(flag);
   else vals.set(flag, val);
-  if (OPS.has(flag)) ops.push(flag.slice(2));
   return eq === -1 ? i + 1 : i;
 }
-export function parseArgs(argv: readonly string[]): Args {
+export function parseArgs(argv: readonly string[], suggest = true): Args {
   const unknown: string[] = [];
   const vals = new Map<string, string>();
   const flags = new Set<string>();
-  const ops: string[] = [];
+  const ops = new Set<string>();
   for (let i = 1; i < argv.length; i++) {
     const tok = argv[i] ?? "";
     const flag = tok.split("=")[0] ?? "";
@@ -137,12 +179,14 @@ export function parseArgs(argv: readonly string[]): Args {
       unknown.push(tok);
       while (argv[i + 1] !== undefined && argv[i + 1]?.startsWith("-") === false)
         unknown.push(argv[++i] ?? "");
-    } else i = readFlag(argv, i, vals, flags, ops);
+    } else i = readFlag(argv, i, vals, flags, ops, suggest);
   }
-  if (new Set(ops).size > 1) deferNow("conflicting followups operations");
   if (unknown.length) rejectUnknown(unknown);
-  const op = (ops[0] ?? "list") as Op;
-  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "")
-    deferNow("empty followup selector needs Python");
+  const selected = ops.values().next().value;
+  const op =
+    selected === undefined ||
+    (["--done", "--restore"].includes(selected) && vals.get(selected) === "")
+      ? "list"
+      : (selected.slice(2) as Op);
   return { vals, flags, op };
 }
