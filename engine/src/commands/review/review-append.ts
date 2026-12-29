@@ -117,12 +117,13 @@ class Held extends Error {}
 
 /** The store's append of one review row, and `check`, what defers it with no lock and no row. */
 export interface ReviewWrite {
-  /** A `companion` goes in the same write, right after its row. */
+  /** A `companion` goes in the same write, right after its row; `preceding` rows go right before it. */
   (
     row: Row,
     admit: () => string | undefined,
     ready?: () => void,
     companion?: Row,
+    preceding?: readonly Row[],
   ): string | undefined;
   /** Defers when the assets set ledger storage the port does not mirror, the skill version needs
    *  Python, the host identity is not yet created, the ledger is split or ordered, its path is not a
@@ -186,6 +187,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     admit: () => string | undefined,
     ready?: () => void,
     companion?: Row,
+    preceding?: readonly Row[],
   ) => {
     const store: { begun: boolean; seen?: Seen } = { begun: false };
     try {
@@ -198,7 +200,10 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       };
       const line = hostLine(
         env.env,
-        (id) => sealed(id, row) + (companion === undefined ? "" : sealed(id, companion)),
+        (id) =>
+          (preceding ?? []).map((prev) => sealed(id, prev)).join("") +
+          sealed(id, row) +
+          (companion === undefined ? "" : sealed(id, companion)),
       );
       unlocked(real, rotateAt);
       const admitted = () => {

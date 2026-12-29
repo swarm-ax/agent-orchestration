@@ -1,6 +1,8 @@
 // #617 B7a P4c/P10a: thin adapter facade for review-round ports (keeps module dependency counts small).
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { assetsPath } from "../../core/entry.ts";
+export { reconcileAdjudicatedVerdict } from "../../review-budget/verdict-reconcile.ts";
+export { attach, readAdjudicationRows } from "./review-adjudicate.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
 export { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 export { PyValueError } from "../landing/forge/errors.ts";
