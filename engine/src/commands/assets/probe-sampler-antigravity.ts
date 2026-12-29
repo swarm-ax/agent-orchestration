@@ -131,7 +131,16 @@ function runAgy({ commands, args, options }: AgyPlan): AgyRun {
       maxBuffer: Infinity,
     });
     // Without a pid no process started, so no request was made and the next agy may run.
-    if (res.pid !== 0) return res;
+    if (res.pid !== 0) {
+      // Read the buffers directly to preserve their types when scriptc lowers the result.
+      return {
+        status: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        signal: res.signal,
+        error: res.error,
+      };
+    }
   }
   throw new Error("no agy started");
 }
