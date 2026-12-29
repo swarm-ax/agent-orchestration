@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import hashlib
+from importlib.util import module_from_spec, spec_from_file_location
 from io import BytesIO
 import json
 import os
@@ -24,7 +25,6 @@ FIXTURES = "tests/fixtures/behaviour"
 HAPPY_PATHS = "tests/fixtures/happy-paths.json"
 BUDGETS = "tools/happy-path-budgets.json"
 CLOCK = "2026-11-20T21:00:00Z"
-GIT_COMMAND_TIMEOUT = 10
 ORCH_COMMAND_TIMEOUT = 10
 FIXTURE_POLICY = Path(".agents/orchestration.md")
 FIXTURE_GIT_ENV = {
@@ -32,6 +32,18 @@ FIXTURE_GIT_ENV = {
     "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE",
     "GIT_ALLOW_PROTOCOL", "GIT_TERMINAL_PROMPT",
 }
+
+_GIT_SPEC = spec_from_file_location("behaviour_git", Path(__file__).with_name("behaviour_git.py"))
+_GIT = module_from_spec(_GIT_SPEC)
+_GIT_SPEC.loader.exec_module(_GIT)
+GIT_COMMAND_TIMEOUT = _GIT.GIT_COMMAND_TIMEOUT
+fixture_git = _GIT.fixture_git
+fixture_target = _GIT.fixture_target
+fixture_target_advance = _GIT.fixture_target_advance
+fixture_rebase = _GIT.fixture_rebase
+fixture_squash_rebase = _GIT.fixture_squash_rebase
+fixture_merge = _GIT.fixture_merge
+fixture_automatic_merges = _GIT.fixture_automatic_merges
 
 
 def decode_json(text, source, *, diagnostic="fix JSON in"):
@@ -174,12 +186,6 @@ def fixture_env(cwd):
     }
 
 
-def fixture_git(cwd, env, *argv):
-    return subprocess.run(
-        ["git", *argv], check=True, env=env, cwd=cwd, capture_output=True, text=True, timeout=GIT_COMMAND_TIMEOUT,
-    ).stdout.strip()
-
-
 def fixture_checkout(cwd, env, *, hook_change=False):
     """Copy a reusable synthetic history for empty and policy-only checkouts."""
     home = Path(env["HOME"])
@@ -249,106 +255,6 @@ def _build_fixture_checkout(cwd, env, hook_change):
         (cwd / "index.txt").write_text("after\n", encoding="utf-8")
     fixture_git(cwd, env, "commit", "--quiet", "-am", "head")
     return base, fixture_git(cwd, env, "rev-parse", "HEAD")
-
-
-def fixture_target(cwd, env, base, *, configure=True):
-    if configure and not fixture_git(cwd, env, "remote"):
-        fixture_git(cwd, env, "remote", "add", "origin", ".")
-    fixture_git(cwd, env, "update-ref", "refs/remotes/origin/main", base)
-    fixture_git(cwd, env, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-
-
-def fixture_target_advance(cwd, env, base, head):
-    fixture_git(cwd, env, "checkout", "--quiet", "--detach", base)
-    (cwd / "release.txt").write_text("release metadata\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", "release.txt")
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "Release")
-    tip = fixture_git(cwd, env, "rev-parse", "HEAD")
-    fixture_git(cwd, env, "checkout", "--quiet", "--detach", head)
-    return tip
-
-
-def fixture_rebase(cwd, env, base, head, *, suffix="", separate_fix=True):
-    fixture_git(cwd, env, "reset", "--hard", base)
-    update = f"base-update{suffix}.txt"
-    (cwd / update).write_text("updated base\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", update)
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "new base")
-    new_base = fixture_git(cwd, env, "rev-parse", "HEAD")
-    fixture_git(cwd, env, "cherry-pick", f"{base}..{head}")
-    with (cwd / "index.txt").open("a", encoding="utf-8") as content:
-        content.write("adapted to updated base\n")
-    if separate_fix:
-        fixture_git(cwd, env, "commit", "--quiet", "-am", "adapt to updated base")
-    else:
-        fixture_git(cwd, env, "commit", "--quiet", "--amend", "-a", "--no-edit")
-    fixture_target(cwd, env, new_base)
-    return new_base, fixture_git(cwd, env, "rev-parse", "HEAD")
-
-
-def fixture_squash_rebase(cwd, env, base):
-    """Build parent P (2 commits) on base, child C1..C2 on P, squash(P)+M on base, and rebased R on M."""
-    fixture_git(cwd, env, "reset", "--hard", base)
-    (cwd / "parent.txt").write_text("parent 1\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", "parent.txt")
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "parent 1")
-    (cwd / "parent.txt").write_text("parent 2\n", encoding="utf-8")
-    fixture_git(cwd, env, "commit", "--quiet", "-am", "parent 2")
-    parent = fixture_git(cwd, env, "rev-parse", "HEAD")
-    (cwd / "child.txt").write_text("child initial\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", "child.txt")
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "child initial")
-    child1 = fixture_git(cwd, env, "rev-parse", "HEAD")
-    (cwd / "child.txt").write_text("child fixed\n", encoding="utf-8")
-    fixture_git(cwd, env, "commit", "--quiet", "-am", "child fix")
-    child2 = fixture_git(cwd, env, "rev-parse", "HEAD")
-    fixture_git(cwd, env, "reset", "--hard", base)
-    (cwd / "parent.txt").write_text("parent 2\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", "parent.txt")
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "squash parent")
-    (cwd / "main-other.txt").write_text("unrelated main\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", "main-other.txt")
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "unrelated main")
-    new_base = fixture_git(cwd, env, "rev-parse", "HEAD")
-    fixture_git(cwd, env, "cherry-pick", f"{parent}..{child2}")
-    rebased = fixture_git(cwd, env, "rev-parse", "HEAD")
-    fixture_target(cwd, env, new_base)
-    return {"parent": parent, "child1": child1, "child2": child2, "new_base": new_base, "new_head": rebased}
-
-
-
-def fixture_merge(cwd, env, base, head):
-    fixture_git(cwd, env, "checkout", "--quiet", "--detach", base)
-    (cwd / "index.txt").write_text("upstream\n", encoding="utf-8")
-    fixture_git(cwd, env, "commit", "--quiet", "-am", "upstream")
-    new_base = fixture_git(cwd, env, "rev-parse", "HEAD")
-    fixture_git(cwd, env, "checkout", "--quiet", "--detach", head)
-    merge = subprocess.run(["git", "merge", "--no-ff", "--no-commit", new_base], cwd=cwd, env=env,
-                           capture_output=True, text=True, timeout=GIT_COMMAND_TIMEOUT)
-    if merge.returncode != 1:
-        raise ValueError("expected a conflict in the merge review fixture")
-    (cwd / "index.txt").write_text("resolved\n", encoding="utf-8")
-    fixture_git(cwd, env, "add", "index.txt")
-    fixture_git(cwd, env, "commit", "--quiet", "-m", "merge upstream")
-    fixture_target(cwd, env, new_base)
-    return new_base, fixture_git(cwd, env, "rev-parse", "HEAD")
-
-
-def fixture_automatic_merges(cwd, env, base, head, count):
-    updates = []
-    for index in range(1, count + 1):
-        fixture_git(cwd, env, "checkout", "--quiet", "--detach", base)
-        path = f"upstream-{index}.txt"
-        (cwd / path).write_text("upstream update\n", encoding="utf-8")
-        fixture_git(cwd, env, "add", path)
-        fixture_git(cwd, env, "commit", "--quiet", "-m", f"base update {index}")
-        base = fixture_git(cwd, env, "rev-parse", "HEAD")
-        fixture_git(cwd, env, "checkout", "--quiet", "--detach", head)
-        fixture_git(cwd, env, "merge", "--no-ff", "--quiet", "-m", f"merge base update {index}", base)
-        head = fixture_git(cwd, env, "rev-parse", "HEAD")
-        updates.append([base, head])
-    fixture_target(cwd, env, base)
-    return updates
 
 
 def normalize_skill_update(output):
