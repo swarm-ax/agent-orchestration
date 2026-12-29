@@ -96,7 +96,7 @@ function compareFit(
         ])
           assert.ok(
             Math.abs((x as number) - (y as number)) <= 1e-12 * Math.max(1, Math.abs(y as number)),
-            `${model} ${effort} ${tier}: ${x} != ${y}`,
+            `${model} ${effort} ${tier.join("/")}: ${String(x)} != ${String(y)}`,
           );
       }
   const concrete = actual as ReturnType<typeof calibrationFit>;
@@ -197,28 +197,13 @@ function receipt(stamp: number, missing = false): Row {
         }),
   };
 }
-function reference(data: ReturnType<typeof inputs>, set: Dataset, rows: Row[]) {
-  const fitAt = (stamp: number) => {
-    const prefix = rows.filter((row) => {
-      const at = stampOf(row.ts);
-      return at !== undefined && at < stamp;
-    });
-    const prior = calibrationDataset(
-      prefix,
-      { ...options, now: stamp },
-      data.settings.unreviewedOkWeight,
-    );
-    return calibrationFit(prior, data.catalog, data.settings, stamp);
-  };
+function scoreSamples(set: Dataset, fitAt: (stamp: number) => ReturnType<typeof calibrationFit>) {
   let n = 0,
     weight = 0,
     brier = 0,
     baseBrier = 0,
     loss = 0,
-    baseLoss = 0,
-    flips = 0,
-    decisions = 0,
-    skipped = 0;
+    baseLoss = 0;
   const rungs = new Set<string>();
   for (const [original, revert] of set.samples.toSorted(([a], [b]) => a.started - b.started)) {
     if (
@@ -248,6 +233,25 @@ function reference(data: ReturnType<typeof inputs>, set: Dataset, rows: Row[]) {
     loss += sample.weightFactor * log(score);
     baseLoss += sample.weightFactor * log(base);
   }
+  return { n, weight, brier, baseBrier, loss, baseLoss, rungs };
+}
+function reference(data: ReturnType<typeof inputs>, set: Dataset, rows: Row[]) {
+  const fitAt = (stamp: number) => {
+    const prefix = rows.filter((row) => {
+      const at = stampOf(row.ts);
+      return at !== undefined && at < stamp;
+    });
+    const prior = calibrationDataset(
+      prefix,
+      { ...options, now: stamp },
+      data.settings.unreviewedOkWeight,
+    );
+    return calibrationFit(prior, data.catalog, data.settings, stamp);
+  };
+  const { n, weight, brier, baseBrier, loss, baseLoss, rungs } = scoreSamples(set, fitAt);
+  let flips = 0,
+    decisions = 0,
+    skipped = 0;
   for (const row of rows.filter((r) => r.event === "select-receipt")) {
     if (!Array.isArray(row.candidates)) {
       skipped++;

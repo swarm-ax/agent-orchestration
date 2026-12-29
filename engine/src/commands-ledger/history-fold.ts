@@ -79,21 +79,22 @@ export function strictFolds(
     );
     entry.weight = weight;
   };
+  const rebase = (stamp: number, from: number): number => {
+    if (elapsed(stamp, from) <= 256) return from;
+    const factor = 2 ** -elapsed(stamp, from);
+    evidence.decay(factor);
+    for (const entry of pending) {
+      entry.weight *= factor;
+      if (entry.weight === 0) pending.delete(entry);
+    }
+    return stamp;
+  };
   return (stamp) => {
     if (previous !== undefined && stamp < previous)
       throw new Error("IncrementalFold.advance requires non-decreasing timestamps");
     if (stamp === previous) return evidence;
     previous = stamp;
-    ref ??= stamp;
-    if (elapsed(stamp, ref) > 256) {
-      const factor = 2 ** -elapsed(stamp, ref);
-      evidence.decay(factor);
-      for (const entry of pending) {
-        entry.weight *= factor;
-        if (entry.weight === 0) pending.delete(entry);
-      }
-      ref = stamp;
-    }
+    ref = rebase(stamp, ref ?? stamp);
     while ((versions.at(-1)?.at ?? Infinity) < stamp)
       update((versions.pop() as Change).entry, false);
     while ((epochs.at(-1)?.at ?? Infinity) <= stamp) update((epochs.pop() as Change).entry, false);
