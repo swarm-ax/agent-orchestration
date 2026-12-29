@@ -10,7 +10,7 @@ on:
       bisect_depth: { type: string, default: "0", description: "Bisection depth of this batch, 0 to 4" }
       base_sha: { type: string, description: "Refuse to plan unless main is still at this commit" }
       probe_tree: { type: string, description: "Refuse to plan unless the batch has exactly this Git tree" }
-  schedule: [{ cron: "*/5 * * * *" }]
+  schedule: [{ cron: "2-57/5 * * * *" }]
 
 concurrency: { group: ao-land-queue-main, cancel-in-progress: false }
 

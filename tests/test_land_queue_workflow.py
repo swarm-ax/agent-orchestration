@@ -1,10 +1,7 @@
-"""Contract tests for the shadow and live land queue: isolation of the App token, the job graph and the trigger."""
+"""Contract tests for the shadow and live land queue: isolation of the App token, the job graph and the triggers."""
 
-import os
 from pathlib import Path
 import re
-import subprocess
-import tempfile
 import textwrap
 import unittest
 
@@ -50,7 +47,7 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
         self.assertEqual(re.findall(r"(?m)^      (\w+):", triggers), ["batch_id", "pr_numbers", "bisect_depth",
                                                                       "base_sha", "probe_tree"])
-        self.assertIn('[{ cron: "*/5 * * * *" }]', triggers)
+        self.assertIn('[{ cron: "2-57/5 * * * *" }]', triggers)
         self.assertIn("\nconcurrency: { group: ao-land-queue-main, cancel-in-progress: false }\n", self.text)
         self.assertNotIn("cancel-in-progress: true", self.text)
 
@@ -139,70 +136,15 @@ class LandQueueWorkflow(unittest.TestCase):
             ("actions", "contents", "pull-requests", "statuses", "workflows"), "write"))
 
     def test_every_action_is_pinned_and_no_expression_reaches_a_shell(self):
-        for name in ("land-queue", "land-queue-trigger"):
-            text = read(name)
-            for action in re.findall(r"(?m)^\s*(?:- )?uses: (\S+)", text):
-                self.assertRegex(action, r"^(?:\./\.github/workflows/[\w-]+\.yml|[^@]+@[0-9a-f]{40})$")
-            self.assertTrue(scripts(text))
-            for script in scripts(text):
-                self.assertNotIn("${{", script)
-            self.assertNotIn("continue-on-error", text)
+        for action in re.findall(r"(?m)^\s*(?:- )?uses: (\S+)", self.text):
+            self.assertRegex(action, r"^(?:\./\.github/workflows/[\w-]+\.yml|[^@]+@[0-9a-f]{40})$")
+        self.assertTrue(scripts(self.text))
+        for script in scripts(self.text):
+            self.assertNotIn("${{", script)
+        self.assertNotIn("continue-on-error", self.text)
 
-
-class LandQueueTrigger(unittest.TestCase):
-    def setUp(self):
-        self.text = read("land-queue-trigger")
-        self.job = jobs(self.text)["dispatch"]
-
-    def test_only_a_same_repository_land_label_dispatches(self):
-        self.assertRegex(self.text, r"\n  pull_request_target:.*\n    types: \[labeled\]\n    branches: \[main\]\n")
-        self.assertIn("\npermissions: { actions: write, contents: read }\n\n", self.text)
-        self.assertEqual(condition(self.job), " && ".join((
-            *ENABLED,
-            "(github.event.label.name == 'land' || github.event.label.name == 'land-urgent')",
-            "!github.event.pull_request.head.repo.fork",
-            "github.event.pull_request.head.repo.full_name == github.repository",
-        )))
-
-    def test_it_never_checks_out_or_runs_pull_request_code(self):
-        self.assertNotIn("uses:", self.text)
-        self.assertNotIn("secrets.", self.text)
-        self.assertEqual(re.findall(r"\$\{\{ (.*?) \}\}", self.text), ["github.token"])
-
-    def dispatch(self, *statuses, broken=False):
-        """Run the step with a fake gh that applies the real --jq filter."""
-        script = textwrap.dedent(scripts(self.text)[0].split("|\n", 1)[1])
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            rows = ", ".join('{"status": "%s"}' % status for status in statuses)
-            (root / "runs.json").write_text('{"workflow_runs": [%s]}' % rows, encoding="utf-8")
-            fake = root / "gh"
-            fake.write_text(textwrap.dedent("""\
-                #!/usr/bin/env bash
-                echo "$*" >> "$FAKE/calls"
-                [ -z "$BROKEN" ] || exit 1
-                [ "$3" = GET ] || exit 0
-                jq -r "${@: -1}" "$FAKE/runs.json"
-                """), encoding="utf-8")
-            fake.chmod(0o755)
-            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FAKE": tmp,
-                   "BROKEN": "1" if broken else "", "GITHUB_REPOSITORY": "o/r"}
-            done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
-            return done.returncode, (root / "calls").read_text(encoding="utf-8").splitlines()
-
-    def test_bursts_dispatch_one_waiting_run(self):
-        posted = "api -X POST repos/o/r/actions/workflows/land-queue.yml/dispatches -f ref=main"
-        for statuses in ((), ("completed",), ("in_progress", "completed")):
-            code, calls = self.dispatch(*statuses)
-            self.assertEqual((code, calls[1:]), (0, [posted]), statuses)
-        for waiting in ("queued", "pending", "waiting", "requested"):
-            code, calls = self.dispatch("in_progress", waiting)
-            self.assertEqual((code, len(calls)), (0, 1), waiting)
-
-    def test_a_failed_lookup_fails_the_step_without_dispatching(self):
-        code, calls = self.dispatch(broken=True)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(len(calls), 1)
+    def test_no_label_trigger_workflow(self):
+        self.assertFalse((WORKFLOWS / "land-queue-trigger.yml").exists())
 
 
 if __name__ == "__main__":
