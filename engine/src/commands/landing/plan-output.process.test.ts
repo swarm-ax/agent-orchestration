@@ -346,3 +346,83 @@ void test("land-check --plan emits canonical preflight and defers split-ref edge
     );
   }
 });
+
+const STRICT = "preferences:\n  review:\n    cross_family_high_risk: true\n";
+
+/** A run Node leaves to Python: nothing written here, and the handoff answers as Python does. */
+function assertPlanDefers(
+  fx: ReturnType<typeof fixture>,
+  label: string,
+  argv: readonly string[],
+  needle: string,
+): void {
+  const before = snapshot(fx.work);
+  const d = fx.direct(argv);
+  assert.equal(d.status, "defer", `${label}: ${JSON.stringify(d)}`);
+  assert.deepEqual(snapshot(fx.work), before, `${label}: direct call mutated work dir`);
+  const ts = fx.run("ts", argv);
+  assert.equal(ts.handedOff, true, `${label}: TS did not hand off`);
+  const py = fx.run("python", argv);
+  assert.deepEqual(
+    [ts.exitCode, ts.stdout, ts.stderr],
+    [py.exitCode, py.stdout, py.stderr],
+    `${label}: TS != Python`,
+  );
+  assert.ok(py.stdout.includes(needle), `${label}: missing "${needle}" in:\n${py.stdout}`);
+  assert.deepEqual(snapshot(fx.work), before, `${label}: mutated work dir`);
+  assertNoLocks(fx.work, label);
+}
+
+void test("land-check --plan prints a review-required hold before the retry", (t) => {
+  const fx = fixture(t);
+  writeFileSync(fx.assets, STRICT);
+  fx.resetWork();
+  appendRow(fx.ledger, {
+    ...cleanRow("item-7", fx.base, fx.head, "r-clean"),
+    reviewer: "gpt-5",
+    family: "openai",
+  });
+  const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]);
+  argv[argv.indexOf("low")] = "high";
+  assertPlanParity(fx, "review-required", argv, 0, "action: hold landing; ");
+});
+
+void test("land-check --plan sees a staged candidate behind an amended row", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  const row = (run: string) => cleanRow("item-7", fx.base, fx.head, run);
+  appendRow(fx.ledger, row("r-1"));
+  writeFileSync(join(fx.repo, "feat.txt"), "staged\n");
+  git(fx.repo, ["add", "feat.txt"]);
+  const tree = git(fx.repo, ["write-tree"]);
+  appendRow(fx.ledger, {
+    ...row("r-2"),
+    head: tree,
+    dirty: true,
+    candidate_parent: fx.head,
+    candidate_sha256: "a".repeat(64),
+    role: "reviewer",
+  });
+  appendRow(fx.ledger, row("r-1"));
+  const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]);
+  assertPlanDefers(fx, "amended candidate", argv, "git");
+});
+
+void test("land-check --plan checks ledger identity before a dirty-checkout stop", (t) => {
+  const fx = fixture(t, "## Orchestration\n- Repo-name: canonical-demo\n- Land: squash merge\n");
+  fx.resetWork();
+  appendRow(fx.ledger, cleanRow("item-7", fx.base, fx.head, "r-clean"));
+  writeFileSync(join(fx.repo, "feat.txt"), "dirty\n");
+  const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]);
+  assertPlanDefers(fx, "dirty identity", argv, "canonical");
+});
+
+void test("land-check --plan leaves an unverified project identity to Python", (t) => {
+  const fx = fixture(t, "## Orchestration\n- Land: squash merge\n");
+  writeFileSync(fx.assets, STRICT);
+  fx.resetWork();
+  appendRow(fx.ledger, cleanRow("item-7", fx.base, fx.head, "r-clean"));
+  const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]);
+  argv[argv.indexOf("low")] = "high";
+  assertPlanDefers(fx, "inferred identity", argv, "canonical");
+});

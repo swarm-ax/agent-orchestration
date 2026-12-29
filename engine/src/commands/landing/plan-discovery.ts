@@ -8,6 +8,7 @@ import type { CompositorPolicy, CompositorPreflight, CompositorPorts } from "./c
 import type { LandingInputs, LandingPolicy } from "./entry.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import * as po from "./plan-output.ts";
+import { ledgerRefKey } from "./review-authors.ts";
 
 type Emit = (line: string) => void;
 type Reminder = Parameters<typeof formatReminders>[1][number] | null | undefined;
@@ -98,7 +99,6 @@ function planRange<E extends { ready: readonly unknown[] }, A>(
     );
   }
   const ctx = [a, pre, pol] as const;
-  p.precheck?.(ctx);
   const entries = p.readReviewEntries(pol.ledgerPath);
   let steps: readonly string[] = [];
   pre.gate.protocolReminder = p.protocolReminder(a, pol, entries);
@@ -123,7 +123,9 @@ function dirtyStop<E extends { ready: readonly unknown[] }, A>(
   s: Scope,
   p: CompositorPorts<E, A>,
 ): number {
-  if (po.hasPendingCandidate(p.readReviewEntries(s.pol.ledgerPath), s.lp))
+  const entries = p.readReviewEntries(s.pol.ledgerPath);
+  const key = s.pre.item === null ? ledgerRefKey : (ref: unknown) => ref;
+  if (po.hasPendingCandidate(entries, s.lp, key))
     throw new Defer("land-check --plan candidate recovery");
   const resume = landCheckCommand(s.replay, ["--plan", "--repo", s.root], ["repo"]);
   const range = `${s.target[0]}..${s.target[1]}`;
@@ -160,6 +162,10 @@ export function planDiscovery<E extends { ready: readonly unknown[] }, A>(
     const lp = p.planPolicy?.(polRaw);
     if (!li || root === undefined || !lp) throw new Defer("land-check --plan ports");
     const git = gitAt(root);
+    p.precheck?.([a, preRaw, polRaw]);
+    // Python holds an inferred project name on a required review; that route is not ported.
+    if (lp.required && !lp.fixedRepo && po.hasRepoRows(p.readReviewEntries(polRaw.ledgerPath), lp))
+      throw new Defer("land-check --plan unverified identity");
     const target = planTarget(a, preRaw, git);
     if (target === null)
       return stop(
