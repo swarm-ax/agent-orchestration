@@ -1,13 +1,16 @@
 // What `_fast_default_actions` reads: the native tier pools (`_native_tier_pools`, `infer_probe`),
 // their homes (`probe_account_home`) and the tier each settings file sets. It prints or acts only on
-// a fast tier, so a file that sets none, or only a standard one, answers; anything else defers.
+// a fast tier. A simple root Codex assignment or Claude fastMode can also yield a correction.
 import { readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 
+import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
+import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { shellQuote, shown } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 
 type Source = "codex" | "claude";
@@ -98,39 +101,137 @@ function opened(path: string): Buffer | undefined {
   return read(() => readFileSync(path));
 }
 
-/** Whether Python would read a fast tier from `path` (`_configured_codex_tier`, `fastMode`). */
-function requireStandardFile(path: string, source: Source, kept: (tier: string) => boolean): void {
-  const bytes = opened(path);
-  if (bytes === undefined) return;
-  if (source === "codex") {
-    for (const line of bytes.toString("latin1").split("\n")) {
-      if (!TIER_WORDS.test(line)) continue;
-      const tier = TIER_LINE.exec(line);
-      if (tier === null || !kept(tier[1] ?? tier[2] ?? ""))
-        deferNow("fast tier settings need Python");
-    }
-    return;
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+const COMMENT = pythonRegex(String.raw`^[ \t]*(?:#[\x20-\x7e\t]*)?\r?\Z`);
+
+type Kept = (pool: string, tier: string, source: Source) => boolean | undefined;
+export type TierChanges = { notes: string[]; actions: string[] };
+
+function codexTier(bytes: Buffer, kept: (tier: string) => boolean | undefined): string | undefined {
+  const lines = bytes.toString("latin1").split("\n");
+  let fast: string | undefined;
+  for (const line of lines) {
+    if (!TIER_WORDS.test(line)) continue;
+    const match = TIER_LINE.exec(line);
+    const tier = match?.[1] ?? match?.[2];
+    if (tier === undefined) deferNow("fast tier settings need Python");
+    const standard = kept(tier);
+    if (standard === undefined) deferNow("fast tier settings need Python");
+    if (!standard) fast = tier;
   }
+  // Prove that tomllib and the older line reader see the same single root assignment.
+  // Other TOML forms may be invalid, shadow the tier with a profile or put it in a string.
+  if (
+    fast !== undefined &&
+    (lines.filter((line) => !COMMENT.test(line)).length !== 1 ||
+      !PRINTABLE.test(
+        bytes
+          .toString("latin1")
+          .replaceAll("\t", " ")
+          .replaceAll("\r\n", "\n")
+          .replaceAll("\n", ""),
+      ))
+  )
+    deferNow("fast tier settings need Python");
+  return fast;
+}
+
+function settingsTier(
+  path: string,
+  source: Source,
+  kept: (tier: string) => boolean | undefined,
+): string | undefined {
+  const bytes = opened(path);
+  if (bytes === undefined) return undefined;
+  if (source === "codex") return codexTier(bytes, kept);
   let settings: unknown;
   try {
-    settings = JSON.parse(bytes.toString("utf8"));
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    settings = JSON.parse(text);
   } catch {
     return deferNow("fast tier settings need Python");
   }
-  // A list holds no `fastMode`, as `_map` reads it.
-  if (settings instanceof Object && Reflect.get(settings, "fastMode") === true)
-    deferNow("fast tier settings need Python");
+  if (!(settings instanceof Object) || Reflect.get(settings, "fastMode") !== true) return undefined;
+  const standard = kept("fast");
+  if (standard === undefined) deferNow("fast tier settings need Python");
+  return standard ? undefined : "fast";
 }
 
-/** `_fast_provider_defaults` yields nothing: each tier a native pool's settings file sets is one
- * `kept` proves standard for that pool. */
-export function requireStandardSettings(
+const grantedTier = (tier: string): number =>
+  tier === "ultrafast" ? 2 : tier === "fast" || tier === "priority" ? 1 : 0;
+
+function configuredFast(view: AssetsView | undefined, pool: string): boolean {
+  const providers = view?.raw.get("providers");
+  return (
+    Array.isArray(providers) &&
+    providers.some((row) => {
+      const key = row instanceof Map ? row.get("id") : undefined;
+      return (
+        row instanceof Map &&
+        typeof key === "string" &&
+        key.toLowerCase() === pool.toLowerCase() &&
+        row.get("service_tier") === "fast"
+      );
+    })
+  );
+}
+
+function staticGrant(item: unknown): number {
+  if (!(item instanceof Map)) return 1;
+  if (item.has("when") || item.has("until"))
+    return deferNow("conditional or expiring fast tier settings need Python");
+  if ([...item.keys()].some((key) => key !== "target" && key !== "tier")) return 0;
+  const mode: unknown = item.has("tier") ? item.get("tier") : "fast";
+  return mode === "fast" || mode === "ultrafast" ? grantedTier(mode) : 0;
+}
+
+function approvedDefault(view: AssetsView | undefined, id: string, tier: string): boolean {
+  const grants = view === undefined ? undefined : preference(view.raw, "approved_fast");
+  const pool = view?.canonicalProvider(id) ?? id;
+  const matches = (value: string) => (view?.canonicalProvider(value) ?? value) === pool;
+  let grant = configuredFast(view, pool) ? 1 : 0;
+  for (const item of Array.isArray(grants) ? grants : []) {
+    const target = item instanceof Map ? item.get("target") : item;
+    if (typeof target !== "string" || !PROVIDER_ID.test(target) || !matches(target)) continue;
+    grant = Math.max(grant, staticGrant(item));
+  }
+  const needed = grantedTier(tier.toLowerCase());
+  return needed > 0 && needed <= grant;
+}
+
+function defaultChange(
+  changes: TierChanges,
+  view: AssetsView | undefined,
+  id: string,
+  path: string,
+  source: Source,
+  tier: string,
+): void {
+  if (!PRINTABLE.test(path) || !PRINTABLE.test(id)) deferNow("fast tier settings need Python");
+  const label = shown(id, 70);
+  const quoted = shellQuote(path);
+  const location = quoted.length > 140 ? `<${basename(path)} for ${label}>` : quoted;
+  if (approvedDefault(view, id, tier)) {
+    changes.notes.push(
+      `note: ${location} sets ${shown(tier, 48)} globally; apply fast per dispatch instead`,
+    );
+  } else {
+    const setting = source === "codex" ? "service_tier to default" : "fastMode to false";
+    changes.actions.push(`restore ${location} ${setting} (unapproved fast tier for ${label})`);
+  }
+}
+
+export function readTierSettings(
   view: AssetsView | undefined,
   cwd: string,
   vars: NodeJS.ProcessEnv,
-  kept: (pool: string, tier: string) => boolean,
-): void {
+  kept: Kept,
+): TierChanges {
+  const changes: TierChanges = { notes: [], actions: [] };
   for (const source of ["codex", "claude"] as const)
-    for (const [id, path] of settingsFiles(view, source, cwd, vars))
-      requireStandardFile(path, source, (tier) => kept(id, tier));
+    for (const [id, path] of settingsFiles(view, source, cwd, vars)) {
+      const tier = settingsTier(path, source, (value) => kept(id, value, source));
+      if (tier !== undefined) defaultChange(changes, view, id, path, source, tier);
+    }
+  return changes;
 }

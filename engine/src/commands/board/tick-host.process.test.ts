@@ -180,11 +180,7 @@ const cases: Case[] = [
 
   run("provider pools without a native probe", host({ "assets.yaml": "providers:\n  - id: p1\n" })),
   run("fast approvals", host({ "assets.yaml": prefs("approved_fast", "") })),
-  defers(
-    "Codex tier settings",
-    host({ ".codex/config.toml": 'service_tier = "fast"\n' }),
-    "fast tier settings need Python",
-  ),
+  run("Codex tier settings", host({ ".codex/config.toml": 'service_tier = "fast"\n' })),
   run(
     "Claude settings in their own folder",
     host({}, [thread()], {
@@ -193,12 +189,11 @@ const cases: Case[] = [
     }),
   ),
   run("a Codex home under the tilde", host({}, [thread()], { vars: { CODEX_HOME: "~/c" } })),
-  defers(
+  run(
     "an empty Codex home beside a Codex config",
     host({ ".codex/config.toml": 'service_tier = "fast"\n' }, [thread()], {
       vars: { CODEX_HOME: "" },
     }),
-    "fast tier settings need Python",
   ),
   run("a local catalog", host({ "catalog.local.yaml": "models: []\n" })),
   run("a ledger and a thread at work", host({ "ledger.jsonl": LEDGER })),
@@ -224,10 +219,52 @@ const cases: Case[] = [
       "tick or worktree preferences need Python",
     ),
   ),
-  defers(
+  run(
     "a nudge time zone",
     host({ "assets.yaml": prefs("board", "nudge_timezone: Europe/Madrid") }),
-    "board.nudge_timezone needs Python",
+  ),
+  run(
+    "a claim on the previous date in the preferred zone",
+    host({ "assets.yaml": prefs("board", "nudge_timezone: America/Los_Angeles") }, [STALLED]),
+  ),
+  run(
+    "the local nudge zone matches Python near midnight",
+    host({ "assets.yaml": prefs("board", "nudge_timezone: local") }, [STALLED], {
+      vars: { TZ: "America/Los_Angeles" },
+    }),
+  ),
+  ...["TZDIR", "PYTHONTZPATH"].map((variable) =>
+    defers(
+      `the local nudge zone with ${variable} overridden`,
+      host({ "assets.yaml": prefs("board", "nudge_timezone: local") }, [STALLED], {
+        vars: { TZ: "America/New_York", [variable]: "/nonexistent" },
+      }),
+      "configured time zone database needs Python",
+    ),
+  ),
+  run(
+    "an invalid nudge zone uses UTC",
+    host({ "assets.yaml": prefs("board", "nudge_timezone: No/Such_Zone") }, [STALLED]),
+  ),
+  run(
+    "a policy nudge zone overrides the assets zone",
+    host({ "assets.yaml": prefs("board", "nudge_timezone: America/Los_Angeles") }, [STALLED], {
+      files: { [POLICY]: '- Board: {"nudge_timezone":"UTC"}\n' },
+    }),
+  ),
+  run(
+    "policy fast flags off override the assets preference",
+    host(
+      {
+        "assets.yaml": prefs("usage", "flag_unapproved_fast: true"),
+        "ledger.jsonl":
+          '{"event":"usage","tier_thread":"t-1","source":"codex","service_tier":"fast","ts":"2026-03-04T00:00:00Z"}\n',
+      },
+      [thread()],
+      {
+        files: { [POLICY]: '- Usage: {"flag_unapproved_fast":false}\n' },
+      },
+    ),
   ),
   defers(
     "a thread ID limit",

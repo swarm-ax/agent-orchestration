@@ -9,7 +9,7 @@ import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { isAscii } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
-import { nativePools, requireStandardSettings } from "./tick-pools.ts";
+import { nativePools, readTierSettings, type TierChanges } from "./tick-pools.ts";
 
 const FIELD = "standard_service_tiers";
 const TRIPLE = ["default", "standard", "auto"];
@@ -63,13 +63,15 @@ function standard(
   provider: string,
   tier: string,
   backend: string | undefined,
-): boolean {
+): boolean | undefined {
   const names = quirk(catalog, view, provider, backend);
   const key = strip(tier);
   if (key === "") return true;
-  if (names === UNPROVEN || !isAscii(key)) return false;
+  if (names === UNPROVEN || !isAscii(key)) return undefined;
   const same = (name: YamlValue): boolean =>
     typeof name === "string" && isAscii(name) && name.toLowerCase() === key.toLowerCase();
+  if (Array.isArray(names) && names.some((name) => typeof name === "string" && !isAscii(name)))
+    return undefined;
   // Two calls, not one list: the triple stays a `string[]` on the native build.
   return Array.isArray(names) ? names.some(same) : TRIPLE.some(same);
 }
@@ -100,7 +102,7 @@ function fastRun(
     }
   } else if (native !== undefined) providers = nativePools(view, native).map(([id]) => id);
   else return false;
-  return providers.every((pool) => !standard(catalog, view, pool, tier, backend));
+  return providers.every((pool) => standard(catalog, view, pool, tier, backend) !== true);
 }
 
 /** A usage row of a thread at work: a fast one may print an action and append friction, so it defers. */
@@ -116,18 +118,18 @@ export function requireStandardRun(
   if (typeof provider === "string" && PROVIDER_ID.test(provider)) view?.canonicalProvider(provider);
 }
 
-/** `_fast_default_actions` yields nothing: no native pool's settings file sets a fast tier. */
-export function requireStandardPools(
+/** `_fast_default_actions` from native provider settings. */
+export function readPoolChanges(
   view: AssetsView | undefined,
   catalog: YamlMap,
   cwd: string,
   vars: NodeJS.ProcessEnv,
-): void {
+): TierChanges {
   // `requireStandardTiers` keeps the triple standard for every pool, so it needs no lookup.
-  requireStandardSettings(
+  return readTierSettings(
     view,
     cwd,
     vars,
-    (pool, tier) => STANDARD.has(tier) || standard(catalog, view, pool, tier, "codex"),
+    (pool, tier, source) => STANDARD.has(tier) || standard(catalog, view, pool, tier, source),
   );
 }

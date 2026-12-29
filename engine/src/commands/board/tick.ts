@@ -4,9 +4,15 @@ import { action, deferNow, handled, type SelectionResult } from "../selection/ty
 import { activeWorkerIds, claim } from "./claim.ts";
 import { codexInput, listingInput, snapshotInput } from "./input.ts";
 import { absent, plansDir, plansEntries, requireQuietHost, type BoardEnv } from "./sandbox.ts";
-import { clock, failed, RESTORE, type TickHost } from "./state.ts";
+import { clock, failed, RESTORE } from "./state.ts";
 import { isThreadId, lexical, parseTickArgs, pathArg, pathFlag, type Parsed } from "./tick-args.ts";
-import { tickHost } from "./tick-host.ts";
+import {
+  tickClock,
+  tickHost,
+  TickPolicyReadError,
+  tickScope,
+  type TickOptions,
+} from "./tick-host.ts";
 import { requirePlainInput } from "./tick-recovery.ts";
 import { savingCaches, singleTick } from "./tick-single.ts";
 
@@ -22,7 +28,7 @@ function batch(
   env: BoardEnv,
   parsed: Parsed,
   harness: string | undefined,
-  host: TickHost,
+  host: TickOptions,
 ): SelectionResult {
   const pdir = plansDir(env, pathFlag(parsed, "--plans-dir"));
   const snapshot = pathFlag(parsed, "--snapshot");
@@ -50,7 +56,8 @@ function batch(
   const names = plansEntries(pdir);
   if (names === undefined) return failed(RESTORE);
   requirePlainInput(input);
-  return claim(env, parsed, pdir, names, input, host);
+  const when = tickClock(parsed, env.env ?? process.env, host.nudgeZone);
+  return claim(env, parsed, pdir, names, input, host, when);
 }
 
 /** `tick <snapshot>`: a snapshot (and its plan) that does not exist, else `singleTick`. */
@@ -58,6 +65,7 @@ function single(env: BoardEnv, parsed: Parsed): SelectionResult {
   const path = resolve(env.cwd, pathArg(parsed.positionals[0] ?? ""));
   const plan = path.endsWith(SNAPSHOT_SUFFIX) ? path.slice(0, -SNAPSHOT_SUFFIX.length) : path;
   if (!absent(path) || !absent(plan + ".md")) return singleTick(env, parsed);
+  if (parsed.flags.has("--repo")) tickHost(env, parsed);
   requireQuietHost(env);
   return failed("restore access to valid tick and thread state files");
 }
@@ -97,9 +105,7 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
  * host with no assets or ledger, and an existing quiet one on a host with both (`singleTick`).
  * `--mine` filters to the owner and adds its child plans' health (`child-health.ts`).
  */
-export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const parsed = parseTickArgs(argv, env.env ?? process.env);
-  if (!("flags" in parsed)) return parsed;
+function runParsedTick(parsed: Parsed, env: BoardEnv): SelectionResult {
   const from = parsed.flags.get("--from");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
   const mine = parsed.flags.get("--mine");
@@ -109,10 +115,24 @@ export function runTickCommand(argv: readonly string[], env: BoardEnv): Selectio
     snapshot: pathFlag(parsed, "--snapshot"),
   };
   const refused = refusal(parsed, ask);
-  const host = batched || refused !== undefined ? tickHost(env, parsed) : undefined;
-  if (refused !== undefined) return refused;
-  if (host === undefined) return single(env, parsed);
+  if (refused !== undefined) {
+    tickHost(env, parsed);
+    return refused;
+  }
+  if (!batched) return single(env, parsed);
+  const host = tickHost(env, parsed);
   return savingCaches(env, (pendingCache) =>
     batch(env, parsed, ask.harness, { ...host, pendingCache }),
   );
+}
+
+export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
+  const parsed = parseTickArgs(argv, env.env ?? process.env);
+  if (!("flags" in parsed)) return parsed;
+  try {
+    return runParsedTick(parsed, tickScope(env, parsed));
+  } catch (error) {
+    if (error instanceof TickPolicyReadError) return refuse(error.message);
+    throw error;
+  }
 }

@@ -16,7 +16,11 @@ export function targets(
   parsed: Parsed,
 ): { path: string; plan: string; state: string } {
   const name = pathArg(parsed.positionals[0] ?? "");
-  if ([...parsed.flags.keys()].some((flag) => flag !== "--managed"))
+  if (
+    [...parsed.flags.keys()].some(
+      (flag) => !["--managed", "--now", "--assets", "--repo"].includes(flag),
+    )
+  )
     deferNow("snapshot or plan present");
   const path = resolve(env.cwd, name);
   const stem = path.slice(0, -SUFFIX.length);

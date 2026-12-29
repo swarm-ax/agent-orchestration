@@ -11,7 +11,7 @@ import { absent } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
 
 export const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9_./-]+\Z`);
-const BOARD_KEYS = ["language", "state_prefixes"];
+const BOARD_KEYS = ["language", "state_prefixes", "nudge_timezone"];
 const OPEN = ["running", "waiting", "idle"];
 const ROLES = ["implementer", "reviewer", "orchestrator"];
 

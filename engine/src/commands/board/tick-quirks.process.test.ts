@@ -15,7 +15,6 @@ const keeps = (key: string, ...extra: string[]): string =>
   `quirks:\n  ${key}: {standard_service_tiers: [${["default", "standard", "auto", ...extra].join(", ")}]}\n`;
 const pools = (...lines: string[]): string => ["providers:", ...lines].join("\n") + "\n";
 const RUN = "tier runs need Python";
-const SETTINGS = "fast tier settings need Python";
 
 const cases: Case[] = [
   // Runs of a thread at work, weighed under the native pools of their source.
@@ -260,17 +259,15 @@ const cases: Case[] = [
       "assets.yaml": pools("  - id: p\u00f6\u00f6l"),
     }),
   ),
-  defers(
+  run(
     "a fast Codex tier in single quotes",
     host({ ".codex/config.toml": "service_tier = 'fast'\n" }),
-    SETTINGS,
   ),
-  defers(
+  run(
     "a flex Codex tier once a local quirk drops it",
     host({ ".codex/config.toml": 'service_tier = "flex"\n', "catalog.local.yaml": keeps("codex") }),
-    SETTINGS,
   ),
-  defers(
+  run(
     "a flex Codex tier in a pool whose quirk drops it",
     host(
       {
@@ -279,7 +276,6 @@ const cases: Case[] = [
       },
       { files: { "codex-a/config.toml": 'service_tier = "flex"\n' } },
     ),
-    SETTINGS,
   ),
 ];
 

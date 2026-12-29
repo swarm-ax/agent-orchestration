@@ -124,7 +124,7 @@ export function managedTick(
   return { finished: false, pending: pendingDispatch, key };
 }
 
-/** `_plan_refresh_reason` for plan staleness (default 24h, UTC day). */
+/** `_plan_refresh_reason` for plan staleness (default 24h). */
 export function stalePlan(
   open: OpenPlan,
   threads: readonly Thread[],
@@ -143,6 +143,6 @@ export function stalePlan(
             !open.heldIds.has(row.id) && (row.asks || stateKind(row.state, folded) !== "done"),
         )));
   if (!active) return undefined;
-  const day = new Date(Date.parse(when.stamp)).toISOString().slice(0, 10);
+  const { day } = when;
   return { key: `plan-stale:${day}`, day };
 }

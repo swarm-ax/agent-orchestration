@@ -10,12 +10,25 @@ import { optionNames, unrecognized } from "./snapshot-tick-hints.ts";
 
 export { isThreadId, lexical, pathArg, pathFlag, type Parsed } from "./args.ts";
 
-const VALUED = ["--mine", "--from", "--snapshot", "--plans-dir", "--now"];
+const VALUED = [
+  "--mine",
+  "--from",
+  "--snapshot",
+  "--plans-dir",
+  "--now",
+  "--assets",
+  "--repo",
+  "--repo-dir",
+  "--idempotency-key",
+];
 const SWITCHES = ["--managed", "--full"];
-const PATHS = ["--snapshot", "--plans-dir"];
-const UNPORTED = ["--repo", "--repo-dir", "--assets", "--idempotency-key"];
-const ALL_LONG = [...VALUED, ...SWITCHES, ...UNPORTED];
-const VISIBLE = ["-h", "--help", ...VALUED, ...SWITCHES, "--repo", "--assets"];
+const PATHS = ["--snapshot", "--plans-dir", "--assets", "--repo", "--repo-dir"];
+const ALL_LONG = [...VALUED, ...SWITCHES];
+const VISIBLE = [
+  "-h",
+  "--help",
+  ...ALL_LONG.filter((flag) => flag !== "--idempotency-key" && flag !== "--repo-dir"),
+];
 const HARNESSES = ["codex", "t3"];
 const USAGE = "usage: orch.py tick [options]";
 const ROOT = "usage: orch.py [-h] <command> ...";
@@ -84,7 +97,7 @@ function readTickValued(
       ? invalidHarness(state, cut >= 0, value)
       : deferNow("harness choice needs argparse");
   }
-  state.flags.set(name, value);
+  state.flags.set(name === "--repo-dir" ? "--repo" : name, value);
   return undefined;
 }
 
@@ -104,7 +117,6 @@ function readTickOption(
     state.extras.push(token);
     return undefined;
   }
-  if (UNPORTED.includes(name)) deferNow("flag needs argparse");
   if (SWITCHES.includes(name)) {
     if (cut >= 0) {
       return state.plain && isAsciiText(token)
@@ -168,5 +180,6 @@ export function parseTickArgs(
       return deferNow("positional or short flag needs argparse");
     return usage(unrecognized(state.extras, VISIBLE, tickCommand("--help")), true);
   }
+  if (state.flags.has("--idempotency-key")) return deferNow("tick idempotency needs Python");
   return { flags: state.flags, positionals: state.positionals };
 }

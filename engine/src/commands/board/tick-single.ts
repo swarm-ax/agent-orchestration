@@ -3,15 +3,15 @@
 // evidence, no earlier tick state and nothing to advise. Every other shape defers to Python before
 // the lock, or, if it arises while this run waits for the lock, under it and before any write.
 import { persistReducedWrites, type PendingReducedWrite } from "../../host/ledger-cache.ts";
-import { action, handled, type SelectionResult } from "../selection/types.ts";
+import { handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import type { BoardEnv } from "./sandbox.ts";
-import { clock, type Time } from "./state.ts";
-import { tickHost } from "./tick-host.ts";
+import type { Time } from "./state.ts";
+import { tickClock, tickHost } from "./tick-host.ts";
 import { readQuiet } from "./tick-single-read.ts";
 import { capped, observedLines, record } from "./tick-single-state.ts";
 import { targets } from "./tick-single-targets.ts";
-import { worktreeSummary } from "./tick-tiers.ts";
+import { tierActionLines, tierNotices, worktreeSummary } from "./tick-tiers.ts";
 
 /** Runs a tick and saves the reduced-ledger caches it read only when it answered with success. */
 export function savingCaches(
@@ -36,9 +36,10 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
   return savingCaches(env, (pendingCache) => {
     const host = { ...tickHost(env, parsed), pendingCache };
     const read = (when: Time) => readQuiet(env, parsed, host, when);
-    read(clock(parsed, env.env ?? process.env));
+    const now = () => tickClock(parsed, env.env ?? process.env, host.nudgeZone);
+    read(now());
     const advisory = worktreeSummary(env, host);
-    const seen = record(env, parsed, state, read);
+    const seen = record(now(), state, read);
     if (seen === undefined)
       return handled(1, [
         "error: 1 problem(s); action: restore access to valid tick and thread state files",
@@ -55,20 +56,26 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
         return advice;
       return `${decision}; ${advice}`;
     };
+    const full = parsed.flags.has("--full");
+    const tierNotes = tierNotices(seen.tiers, full);
+    const decisionLines = (decision: string): string[] => {
+      const final = withHealth(decision);
+      return tierActionLines(seen.tiers, final === "none" ? "" : final, full);
+    };
     if (seen.kind === "paused")
       return handled(0, [
+        ...tierNotes,
         ...seen.health.lines,
         ...notes,
-        action(withHealth(seen.holds.join("; "))),
+        ...decisionLines(seen.holds.join("; ")),
       ]);
     if (seen.kind === "closed")
       return handled(0, [
+        ...tierNotes,
         ...seen.health.lines,
         ...notes,
-        action(
-          withHealth(
-            seen.holds.length > 0 ? seen.holds.join("; ") : "stop supervision; all items closed",
-          ),
+        ...decisionLines(
+          seen.holds.length > 0 ? seen.holds.join("; ") : "stop supervision; all items closed",
         ),
       ]);
     const advisoryLines = capped(
@@ -78,10 +85,11 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
     const combined = decision === "" ? seen.holds : [...seen.holds, decision];
     return handled(0, [
       ...advisoryLines,
+      ...tierNotes,
       ...seen.health.lines,
       ...crossings,
       ...notes,
-      action(withHealth(combined.join("; ") || "none")),
+      ...decisionLines(combined.join("; ") || "none"),
     ]);
   });
 }

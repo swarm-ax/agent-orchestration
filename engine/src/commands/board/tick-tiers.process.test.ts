@@ -111,6 +111,37 @@ const cases: Case[] = [
     "a local catalog that keeps the standard tiers",
     host({ "catalog.local.yaml": "models: []\n" }),
   ),
+  run(
+    "an approved Codex tier still gets a dispatch note",
+    host({
+      ".codex/config.toml": 'service_tier = "fast"\n',
+      "assets.yaml": "preferences: {approved_fast: [codex]}\n",
+    }),
+  ),
+  run(
+    "two global fast defaults are listed in provider order",
+    host({
+      ".codex/config.toml": 'service_tier = "fast"\n',
+      ".claude/settings.json": '{"fastMode": true}\n',
+    }),
+  ),
+  defers(
+    "a global fast default with an expiring approval",
+    host({
+      ".codex/config.toml": 'service_tier = "fast"\n',
+      "assets.yaml":
+        "preferences: {approved_fast: [{target: codex, until: 2026-03-05T00:00:00Z}]}\n",
+    }),
+    "conditional or expiring fast tier settings need Python",
+  ),
+  defers(
+    "a fast Codex tier in TOML with an unmodeled profile",
+    host({
+      ".codex/config.toml":
+        'profile = "p"\nservice_tier = "fast"\n[profiles.p]\nservice_tier = "default"\n',
+    }),
+    "fast tier settings need Python",
+  ),
   // The usage rows of the threads at work.
   run(
     "standard runs of a thread at work",
@@ -171,27 +202,19 @@ const cases: Case[] = [
     "AO_BUILD_SOURCE_TREE",
   ].map((name) => run(`${name}, which Python never reads`, host({}, { vars: { [name]: "1" } }))),
 
-  defers(
-    "a fast Codex tier",
-    host({ ".codex/config.toml": 'service_tier = "fast"\n' }),
-    "fast tier settings need Python",
-  ),
+  run("a fast Codex tier", host({ ".codex/config.toml": 'service_tier = "fast"\n' })),
   defers(
     "a Codex tier in a dotted key",
     host({ ".codex/config.toml": 'profiles.p.service_tier = "default"\n' }),
     "fast tier settings need Python",
   ),
-  defers(
-    "Claude in fast mode",
-    host({ ".claude/settings.json": '{"fastMode": true}\n' }),
-    "fast tier settings need Python",
-  ),
+  run("Claude in fast mode", host({ ".claude/settings.json": '{"fastMode": true}\n' })),
   defers(
     "Claude settings Node cannot read",
     host({ ".claude/settings.json": '{"fastMode": NaN}\n' }),
     "fast tier settings need Python",
   ),
-  defers(
+  run(
     "a pool's own fast settings",
     host(
       {
@@ -202,9 +225,8 @@ const cases: Case[] = [
       },
       { files: { "claude-a/settings.json": '{"fastMode": true}\n' } },
     ),
-    "fast tier settings need Python",
   ),
-  defers(
+  run(
     "a native pool without a probe whose groups may be avoided",
     host(
       {
@@ -219,7 +241,6 @@ const cases: Case[] = [
       },
       { files: { "codex-a/config.toml": 'service_tier = "default"\n' } },
     ),
-    "fast tier settings need Python",
   ),
   defers(
     "a home that is not absolute",
@@ -319,7 +340,7 @@ const cases: Case[] = [
     host({ ".codex/config.toml": "#" + "x".repeat(1 << 20) + "\n" }),
     "tier settings file needs Python",
   ),
-  defers(
+  run(
     "Claude settings in CLAUDE_CONFIG_DIR in fast mode",
     host(
       {},
@@ -328,9 +349,8 @@ const cases: Case[] = [
         vars: { CLAUDE_CONFIG_DIR: "claude-a" },
       },
     ),
-    "fast tier settings need Python",
   ),
-  defers(
+  run(
     "a pool with an empty home falls back to CODEX_HOME",
     host(
       { "assets.yaml": pools("  - id: pool-codex", '    probe: {kind: codex, codex_home: ""}') },
@@ -339,14 +359,12 @@ const cases: Case[] = [
         vars: { CODEX_HOME: "codex-a" },
       },
     ),
-    "fast tier settings need Python",
   ),
-  defers(
+  run(
     "an empty CODEX_HOME falls back to the default home",
     host({ ".codex/config.toml": 'service_tier = "fast"\n' }, { vars: { CODEX_HOME: "" } }),
-    "fast tier settings need Python",
   ),
-  defers(
+  run(
     "a native pool named Claude beside a pool with its own home",
     host(
       {
@@ -359,7 +377,6 @@ const cases: Case[] = [
       },
       { files: { "claude-a/settings.json": "{}\n" } },
     ),
-    "fast tier settings need Python",
   ),
   defers(
     "a pool whose ID another pool claims as an alias",
@@ -404,7 +421,7 @@ const cases: Case[] = [
     "a fast run of a plan's thread the snapshot does not show",
     host({ "ledger.jsonl": usage("fast") }, {}, []),
   ),
-  defers(
+  run(
     "a native pool whose probe names no kind",
     host(
       {
@@ -423,7 +440,6 @@ const cases: Case[] = [
         },
       },
     ),
-    "fast tier settings need Python",
   ),
   defers(
     "a fast run under an escaped key",

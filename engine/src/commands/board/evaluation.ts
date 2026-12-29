@@ -6,14 +6,14 @@ import {
   type ConversationRow,
   type PlanInput,
 } from "../../supervision/entry.ts";
-import { action, deferNow } from "../selection/types.ts";
+import { deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
-import { itemLabel, requireNoTierActions, worktreeSummary } from "./tick-tiers.ts";
+import { itemLabel, readTierChanges, tierLines, worktreeSummary } from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work (`self-assigned` is #498).
@@ -104,6 +104,7 @@ export function report(
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
   let advisory: string | undefined;
+  let changes: ReturnType<typeof readTierChanges> | undefined;
   when.claim = (claimed) => {
     const found = evaluate({
       now: when.stamp,
@@ -131,7 +132,7 @@ export function report(
       ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full, mine),
       ...health.lines,
       ...(advisory === undefined ? [] : ["note: " + advisory]),
-      action(found.decisions.join("; ") || "none"),
+      ...(changes === undefined ? [] : tierLines(changes, found.decisions.join("; "), full)),
     );
     const stalled = found.alerts.some(
       (alert) =>
@@ -149,8 +150,7 @@ export function report(
     );
     return { days: found.days, alerts: found.alerts, stalled, active, selected: found.selected };
   };
-  // Every alert, claimed or not, must be one the blocks can print, and the tier actions must have
-  // nothing to say: decided before the lock.
+  // Validate every alert and read tier changes before the claim lock.
   const first = when.claim({});
   const scopedAlerts =
     mine === undefined
@@ -158,7 +158,7 @@ export function report(
       : first.alerts.filter((alert) => alert.owning_thread === mine);
   requireRecoverable(scopedAlerts, pdir);
   beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
-  requireNoTierActions(env, host, first.active);
+  changes = readTierChanges(env, host, first.active);
   advisory = worktreeSummary(env, host);
   return lines;
 }

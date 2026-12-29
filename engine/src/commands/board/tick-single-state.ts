@@ -2,10 +2,9 @@
 import { PLAN_LINE_MAX, shellQuote, width } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
-import type { Parsed } from "./args.ts";
-import type { BoardEnv } from "./sandbox.ts";
 import { writeAtomic } from "./snapshot.ts";
-import { clock, type Time } from "./state.ts";
+import type { Time } from "./state.ts";
+import type { TierChanges } from "./tick-pools.ts";
 import { isNonRegularFile } from "./tick-quality.ts";
 import type { Thread } from "./tick-single-inputs.ts";
 import type { StaleHint } from "./tick-single-plan.ts";
@@ -17,7 +16,7 @@ type ReviewSummary = {
 };
 
 /** What the state and the output come from. */
-export type Seen =
+export type Seen = { tiers: TierChanges } & (
   | { kind: "paused"; holds: readonly string[]; health: HealthSummary }
   | { kind: "closed"; holds: readonly string[]; health: HealthSummary }
   | {
@@ -29,7 +28,8 @@ export type Seen =
       stale: StaleHint | undefined;
       review: ReviewSummary;
       health: HealthSummary;
-    };
+    }
+);
 
 const quoted = (pairs: readonly string[][]): string =>
   `[${pairs.map((pair) => `[${pair.map((v) => JSON.stringify(v)).join(", ")}]`).join(", ")}]`;
@@ -77,12 +77,10 @@ export function observedLines(
  * Python's exit 1.
  */
 export function record(
-  env: BoardEnv,
-  parsed: Parsed,
+  when: Time,
   statePath: string,
   read: (when: Time) => Seen,
 ): Seen | undefined {
-  const when = clock(parsed, env.env ?? process.env);
   const lock = statePath + ".lock.sqlite";
   let locked: ReturnType<typeof holdLockDb>;
   try {
