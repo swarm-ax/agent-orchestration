@@ -230,6 +230,8 @@ export function nodeRecordPorts(
         allowSameFamily,
         chainAutomaticMerges: inp.options.chain_automatic_merges === true,
         crossFamilyHighRisk: inp.options.cross_family_high_risk,
+        hasTextOnlyPaths:
+          Array.isArray(inp.options.text_only_paths) && inp.options.text_only_paths.length > 0,
       },
     });
   };

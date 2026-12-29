@@ -17,7 +17,10 @@ type Row = g.Row;
 type Range = g.Range;
 type Options = g.Options;
 type NumRow = readonly [number, Row];
-export type OldRangeCtx = rd.PairCtx & { readonly crossFamilyHighRisk?: unknown };
+export type OldRangeCtx = rd.PairCtx & {
+  readonly crossFamilyHighRisk?: unknown;
+  readonly hasTextOnlyPaths?: boolean;
+};
 
 function defer(msg: string): never {
   throw new Defer(msg);
@@ -43,6 +46,9 @@ function mergeChainSource(earlier: readonly NumRow[], target: Range): Range | un
     : undefined;
 }
 
+const ANC = (git: g.Git, a: string, b: string) => g.isAnc(git, a, b);
+const REV_LIST: readonly string[] = ["rev-list", "--first-parent", "--parents", "--reverse"];
+
 /** Automatic-merge chain from an earlier reviewed range to `target` (orch_merge_review._landing_merge_chain). */
 function autoMergeChain(
   ctx: OldRangeCtx,
@@ -51,20 +57,14 @@ function autoMergeChain(
 ): { source: Range; mergeHeads: ReadonlySet<string> } | undefined {
   if (ctx.chainAutomaticMerges !== true) return undefined;
   const source = mergeChainSource(earlier, target);
-  if (source === undefined) return undefined;
   if (
-    !g.isAnc(ctx.git, source[1], target[1]) ||
-    !g.isAnc(ctx.git, source[0], source[1]) ||
-    !g.isAnc(ctx.git, source[0], target[0])
+    source === undefined ||
+    !ANC(ctx.git, source[1], target[1]) ||
+    !ANC(ctx.git, source[0], source[1]) ||
+    !ANC(ctx.git, source[0], target[0])
   )
     return undefined;
-  const rv = ctx.git([
-    "rev-list",
-    "--first-parent",
-    "--parents",
-    "--reverse",
-    `${source[1]}..${target[1]}`,
-  ]);
+  const rv = ctx.git([...REV_LIST, `${source[1]}..${target[1]}`]);
   const lines = rv.code === 0 && rv.text.trim() !== "" ? rv.text.trim().split("\n") : [];
   const cs = lines.map((l) => l.split(" "));
   if (!cs.some((c) => c.length >= 3)) return undefined;
@@ -99,24 +99,17 @@ function deltaRequirements(
 ): { required: Set<string>; resolved: Set<string> } {
   const [base, head, delta] = [String(row.base), String(row.head), String(row.delta_from)];
   const before = earlier.filter(([m]) => m < n);
-  const ranges = g.deltaCoverage(
-    ctx.git,
-    ctx.repoDir,
-    earlier.map(([, r]) => r),
-    base,
-    delta,
-    head,
-  );
+  const rows = earlier.map(([, r]) => r);
+  const ranges = g.deltaCoverage(ctx.git, ctx.repoDir, rows, base, delta, head);
   const resolved = new Set<string>();
   const seenRanges = new Set<string>([g.rKey(base, delta)]);
   for (const [m, prior] of [...before].reverse()) {
     if (prior.dirty !== false || !seenRanges.has(g.rKey(prior.base, prior.head))) continue;
     if (g.truthy(prior.delta_from)) seenRanges.add(g.rKey(prior.base, prior.delta_from));
-    if (!g.blocks(prior, m, options)) {
-      for (const run of g.resList(prior)) {
-        const k = runKey(run);
-        if (k !== undefined) resolved.add(k);
-      }
+    if (g.blocks(prior, m, options)) continue;
+    for (const run of g.resList(prior)) {
+      const k = runKey(run);
+      if (k !== undefined) resolved.add(k);
     }
   }
   const required = new Set<string>();
@@ -319,6 +312,34 @@ function matchOldRange(
   });
 }
 
+function checkStrayOpen(
+  ctx: OldRangeCtx,
+  bound: readonly NumRow[],
+  matchOld: readonly NumRow[],
+  old: Range,
+  cleared: ReadonlySet<string>,
+  options: Options,
+): void {
+  const isCleanFull = (p: Row) =>
+    !g.truthy(p.delta_from) &&
+    !g.hasRangeDiff(p) &&
+    p.result === "clean" &&
+    !g.truthy(p._implementer_run);
+  const lastFull = matchOld.reduce((max, [m, p]) => (isCleanFull(p) ? Math.max(max, m) : max), 0);
+  const matchSet = new Set(matchOld.map(([m]) => m));
+  const stray = bound.some(
+    ([m, p]) =>
+      p.dirty === false &&
+      m > lastFull &&
+      !matchSet.has(m) &&
+      g.blocks(p, m, options) &&
+      !cleared.has(runKey(p.run_id) ?? "") &&
+      !cleared.has(String(p.run_id)) &&
+      (p.base === old[0] || (g.isSha(p.head) && ANC(ctx.git, p.head, old[1]))),
+  );
+  if (stray) defer("contained historical finding needs Python");
+}
+
 export function findOldReady(
   ctx: OldRangeCtx,
   row: Row,
@@ -331,6 +352,7 @@ export function findOldReady(
     earlier.some(([m, r]) => g.blocks(r, m, options))
   )
     defer("chained range-diff historical evidence needs Python");
+  if (ctx.hasTextOnlyPaths === true) defer("text_only_paths historical range-diff needs Python");
   const bound = earlier.filter(([, p]) => g.truthy(p.base));
   const chain = autoMergeChain(ctx, bound, old);
   const reviewed: Range = chain === undefined ? old : chain.source;
@@ -344,6 +366,9 @@ export function findOldReady(
   }
   if (matchOld.some(([, p]) => !reviewRowShape(p) || typeof p.run_id !== "string"))
     g.fail("repair the malformed review evidence on the previously reviewed range");
+  const lastExact = bound.filter(([, p]) => sameRange(p, old)).at(-1)?.[1];
+  if (lastExact !== undefined && lastExact.dirty !== false)
+    defer("dirty exact review on old range needs Python");
   const finIdx = matchOld.findLastIndex(
     ([, p]) =>
       p.cap_decision === "land" &&
@@ -363,28 +388,7 @@ export function findOldReady(
   const active = eligible.filter(([, p]) => !resolved.has(String(p.run_id)));
   if (active.some(([m, p]) => g.blocks(p, m, options)))
     g.fail(`resolve all findings on ${old[0]}..${old[1]} before using --rebase-from`);
-  const lastFull = matchOld.reduce(
-    (max, [m, p]) =>
-      !g.truthy(p.delta_from) &&
-      !g.hasRangeDiff(p) &&
-      p.result === "clean" &&
-      !g.truthy(p._implementer_run)
-        ? Math.max(max, m)
-        : max,
-    0,
-  );
-  const matchSet = new Set(matchOld.map(([m]) => m));
-  const strayOpen = bound.some(
-    ([m, p]) =>
-      p.dirty === false &&
-      m > lastFull &&
-      !matchSet.has(m) &&
-      g.blocks(p, m, options) &&
-      !deltaResolved.has(runKey(p.run_id) ?? "") &&
-      !resolved.has(String(p.run_id)) &&
-      (p.base === old[0] || (g.isSha(p.head) && g.isAnc(ctx.git, p.head, old[1]))),
-  );
-  if (strayOpen) defer("contained historical finding needs Python");
+  checkStrayOpen(ctx, bound, matchOld, old, new Set([...deltaResolved, ...resolved]), options);
   const ready = active.filter(
     ([m, p]) => !g.blocks(p, m, options) && !g.truthy(p._implementer_run),
   );

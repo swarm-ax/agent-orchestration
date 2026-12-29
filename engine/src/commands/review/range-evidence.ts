@@ -28,6 +28,7 @@ export interface RangeEvidenceContext {
   readonly allowSameFamily: (fam: string) => boolean;
   readonly chainAutomaticMerges?: boolean;
   readonly crossFamilyHighRisk?: unknown;
+  readonly hasTextOnlyPaths?: boolean;
 }
 
 const defer = (msg: string): never => {
