@@ -42,9 +42,8 @@ function satisfiedVersion(raw: string): boolean {
   return true;
 }
 
-/** The target's tip, and the target itself when its policy turns the correction cycle on. Defers
- * when that cannot be told, or when only another source may turn the cycle on. Python reads the
- * target's policy from a fetched ref, or asks the remote. */
+/** The target's tip, and the target when its policy turns the correction cycle on; defers when that
+ * is unclear. Python reads the target's policy from a fetched ref, or asks the remote. */
 export function targetCorrection(
   assets: YamlMap,
   env: DispatchEnv,
@@ -100,7 +99,9 @@ export function targetCorrection(
         const options = raw === undefined ? {} : reviewOptionsField(raw);
         if (options?.post_cap_fix_review === "once") {
           seen.once = true;
-          return targetPolicy(env.repoRoot, tip, readGit);
+          const read = targetPolicy(env.repoRoot, tip, readGit);
+          const parsed = prod === undefined ? read.parsed : { ...read.parsed, "Prod-remote": prod };
+          return { ...read, parsed };
         }
         const minimum = policy.fields.get("Skill-version");
         if (

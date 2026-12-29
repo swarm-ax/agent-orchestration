@@ -267,6 +267,7 @@ run("a ranged receipt without --final-review", [
 
 const verified = { rc: 0, says: "none; dispatch verified" };
 const consumed = { rc: 3, says: "action: run orch.py review-round --cap" };
+const UNDATED = { cycle: undefined, ts: undefined };
 const T3 = "run:thread:thread%3Aabc:turn%3A1";
 run("a bound final review", [
   { name: "replays its claim", ...verified, ledger: bound(claimed()) },
@@ -326,6 +327,19 @@ run("a bound final review", [
     says: "with --selection=sel-9 and --worker-run=run-1",
     ledger: bound(claimed({ selection: "sel-9" })),
   },
+  ...(
+    [
+      ["an exact replay", bound(claimed(UNDATED))],
+      ["an unclaimed slot", lines(ranged(), ...rounds(3), cap(UNDATED), select())],
+      ["another selection", bound(claimed({ ...UNDATED, selection: "sel-9" }))],
+    ] as const
+  ).map(([name, ledger]) => ({
+    name: `${name} of a decision without cycle and ts defers`,
+    defers: true,
+    rc: 1,
+    says: "restore the timestamp of the original review-cap decision",
+    ledger,
+  })),
   {
     name: "a recorded verdict holds before the context flags",
     ...consumed,
@@ -435,6 +449,36 @@ const corrected = (...tail: Fields[]): Partial<Case> => ({
     ...tail,
   ),
 });
+/** `origin`'s policy turns the cycle on and names `upstream`, whose own policy is `policy`. */
+const redirected =
+  (policy: string) =>
+  (repo: Checkout): void => {
+    pull(ONCE)(repo);
+    repo.git("remote", "add", "upstream", "git@github.com:o/up.git");
+    for (const [remote, text] of [
+      ["origin", NAMED],
+      ["upstream", policy],
+    ] as const) {
+      repo.git("checkout", "-q", "--detach", once.base);
+      repo.commit("AGENTS.md", text);
+      repo.git("update-ref", `refs/remotes/${remote}/main`, "HEAD");
+      repo.git("symbolic-ref", `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/main`);
+    }
+    repo.git("checkout", "-q", "--detach", once.head);
+  };
+const NAMED = `${ONCE}- Prod-remote: upstream\n`;
+/** The same cycle under a ref no remote matches: the default remote anchors it and may redirect. */
+const redirect = (policy: string): Partial<Case> => {
+  const parsed = (corrected(verdict()).ledger ?? "").trimEnd().split("\n");
+  const rows = parsed.map((line) => JSON.parse(line) as Fields);
+  // A local ref cannot prove its binding, so the receipt has none.
+  const unbound = rows.filter((row) => row.event !== "select");
+  return {
+    prepare: redirected(policy),
+    args: final({ "--ref": "task-1", "--base": once.base, "--head": once.head }),
+    ledger: lines(...unbound.map((row) => ({ ...row, ref: "task-1", ref_identity: undefined }))),
+  };
+};
 const recorded = { rc: 3, says: "action: rerun land-check for the recorded final verdict\n" };
 run("a correction cycle", [
   { name: "a landed verdict holds", ...recorded, ...corrected(verdict()) },
@@ -463,6 +507,26 @@ run("a correction cycle", [
     rc: 3,
     says: "restore the bound final verdict",
     ...corrected(verdict({ cap_cycle: "e".repeat(32) })),
+  },
+  {
+    name: "a target that confirms the redirect defers",
+    defers: true,
+    ...recorded,
+    ...redirect(NAMED),
+  },
+  {
+    name: "a redirect its target does not confirm defers",
+    defers: true,
+    rc: 3,
+    says: "restore post_cap_fix_review to once",
+    ...redirect(ONCE),
+  },
+  {
+    name: "a redirect to a target without the cycle defers",
+    defers: true,
+    rc: 3,
+    says: "restore post_cap_fix_review to once",
+    ...redirect(`${POLICY}- Prod-remote: upstream\n`),
   },
   {
     name: "a closed cap defers",

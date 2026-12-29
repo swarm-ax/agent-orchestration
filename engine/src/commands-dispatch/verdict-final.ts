@@ -27,7 +27,6 @@ const CAP_FIELDS = (
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** The call whose slot is judged. */
 export type FinalCall = {
   args: ReturnType<typeof readArgs>;
   accepted: Assets;
@@ -72,6 +71,8 @@ function claimSlot(
   if (last.get("decision") !== "final-review") deferNow("the cap decided otherwise");
   if (last.get("base") !== slot.base || last.get("head") !== slot.head)
     deferNow("the decision pins another range");
+  const cycle = text(last.get("cycle")) || text(last.get("ts"));
+  if (cycle === "") deferNow("a decision without its cycle");
   if (prior !== undefined || last.has("worker_run") || last.has("selection")) {
     // A shadowed history marks the rows, and a missing turn is reported before the slot.
     if (round || slot.run === "") deferNow("the final review is bound");
@@ -80,8 +81,6 @@ function claimSlot(
     return { shadowed: false, rounds, stop };
   }
   if (rounds.some(used)) deferNow("a round used the final review or the turn");
-  const cycle = text(last.get("cycle")) || text(last.get("ts"));
-  if (cycle === "") deferNow("a decision without its cycle");
   const claim = new Map<string, PyJson>(
     CAP_FIELDS.filter((key) => last.has(key)).map((key) => [key, last.get(key) as PyJson]),
   );
