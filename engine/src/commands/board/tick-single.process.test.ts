@@ -317,15 +317,6 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
   ],
   ["a quota thread", [], () => writeFileSync(snapshot, threads(owner.replace("running", "quota")))],
   ["tick preferences", [], () => edit(assets, "preferences:\n", "preferences:\n  tick: {}\n")],
-  [
-    "a review round with implementer",
-    [],
-    () =>
-      appendFileSync(
-        ledger,
-        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings","implementer":"openai:gpt-5@medium","finding_classes":{"correctness":1}}\n`,
-      ),
-  ],
   ["a malformed snapshot", [], () => writeFileSync(snapshot, "{")],
 ];
 
@@ -604,4 +595,120 @@ void test("single tick prints the approved global tier notice before child healt
   const crossing = oracle.stdout.indexOf("crossing:");
   assert.ok(notice >= 0 && notice < health && health < crossing, oracle.stdout);
   assert.deepEqual(native, oracle);
+});
+
+void test("single tick emits implementer escalation advisory matching Python", () => {
+  const configure = (rows: string, prefs = "") => {
+    unpaused();
+    writeFileSync(assets, prefs);
+    writeFileSync(ledger, rows);
+  };
+  const baseRows = [
+    JSON.stringify({
+      ts: now,
+      event: "select",
+      role: "implementer",
+      repo: "orchard",
+      ref: "item-7",
+      provider: "codex",
+      model: "gpt-5",
+      effort: "medium",
+      effective: "codex:gpt-5@medium",
+      complexity: "moderate",
+      risk: "normal",
+    }),
+    JSON.stringify({
+      ts: now,
+      event: "review-round",
+      repo: "orchard",
+      ref: "item-7",
+      run_id: "rev-1",
+      base: "aaa",
+      head: "bbb",
+      result: "findings",
+      implementer: "gpt-5",
+      finding_classes: { "regression-vs-base": 2, nit: 4 },
+    }),
+    JSON.stringify({
+      ts: now,
+      event: "review-round",
+      repo: "orchard",
+      ref: "item-7",
+      run_id: "rev-2",
+      base: "aaa",
+      head: "ccc",
+      result: "findings",
+      implementer: "gpt-5",
+      finding_classes: { security: 1 },
+    }),
+  ];
+  const args = ["harvest.threads.json", "--now", now];
+  build(() => configure(baseRows.join("\n") + "\n"));
+  const native = engine(args);
+  build(() => configure(baseRows.join("\n") + "\n"));
+  const oracle = python(args);
+  assert.equal(oracle.outcome.code, 0, oracle.outcome.stderr);
+  assert.ok(
+    oracle.outcome.stdout.includes("advisory: rev-2 for item-7; run:"),
+    oracle.outcome.stdout,
+  );
+  assert.ok(oracle.outcome.stdout.includes("--current codex:gpt-5@medium"), oracle.outcome.stdout);
+  assert.ok(oracle.outcome.stdout.includes("--findings 3"), oracle.outcome.stdout);
+  assert.deepEqual(native.outcome, oracle.outcome);
+
+  // Without a prior select row, placeholder hints are emitted verbatim.
+  const noSelect = baseRows.slice(1).join("\n") + "\n";
+  build(() => configure(noSelect));
+  const nativeNoSel = engine(args);
+  build(() => configure(noSelect));
+  const oracleNoSel = python(args);
+  assert.deepEqual(nativeNoSel.outcome, oracleNoSel.outcome);
+
+  // An escalate event resets counts before it, and updated run_id keeps its first position.
+  const afterEscalate =
+    [
+      baseRows[0],
+      baseRows[1],
+      JSON.stringify({
+        ts: now,
+        event: "escalate",
+        role: "implementer",
+        repo: "orchard",
+        ref: "item-7",
+      }),
+      JSON.stringify({
+        ts: now,
+        event: "review-round",
+        repo: "orchard",
+        ref: "item-7",
+        run_id: "rev-1",
+        base: "aaa",
+        head: "bbb",
+        result: "findings",
+        implementer: "gpt-5",
+        finding_classes: { "data-loss": 3 },
+      }),
+    ].join("\n") + "\n";
+  build(() => configure(afterEscalate));
+  const nativeReset = engine(args);
+  build(() => configure(afterEscalate));
+  const oracleReset = python(args);
+  assert.ok(!oracleReset.outcome.stdout.includes("escalate --role"), oracleReset.outcome.stdout);
+  assert.deepEqual(nativeReset.outcome, oracleReset.outcome);
+
+  // Custom escalation.findings integer threshold applies; float falls back to 3.
+  const twoFindings = [baseRows[0], baseRows[1]].join("\n") + "\n";
+  build(() => configure(twoFindings, "preferences: {escalation: {findings: 2}}\n"));
+  const nativeCustom = engine(args);
+  build(() => configure(twoFindings, "preferences: {escalation: {findings: 2}}\n"));
+  const oracleCustom = python(args);
+  assert.ok(oracleCustom.outcome.stdout.includes("--findings 2"), oracleCustom.outcome.stdout);
+  assert.deepEqual(nativeCustom.outcome, oracleCustom.outcome);
+
+  build(() => configure(twoFindings, "preferences: {escalation: {findings: 2.0}}\n"));
+  const nativeFloat = engine(args);
+  build(() => configure(twoFindings, "preferences: {escalation: {findings: 2.0}}\n"));
+  const oracleFloat = python(args);
+  assert.ok(!oracleFloat.outcome.stdout.includes("escalate --role"), oracleFloat.outcome.stdout);
+  assert.deepEqual(nativeFloat.outcome, oracleFloat.outcome);
 });
