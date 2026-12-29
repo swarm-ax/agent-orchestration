@@ -178,7 +178,7 @@ function cleanCheck(
     pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
   const driftLines = discoveryDriftLines(drift, every);
   const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
-  const tiers = accountTierReport(ctx, assets, catalog, now, every);
+  const tiers = accountTierReport(ctx, full, assets, catalog, now, every);
   const stale = staleInstalls(ctx, flags.get("--lockfile"), now);
   if (tiers === undefined) return deferNow("host report");
   const policy = checkPolicy(ctx, assets, every, tiers.actions.length > 0);

@@ -16,17 +16,41 @@ export function reprYaml(value: YamlValue): string {
   return deferNow("numeric diagnostic needs the full check");
 }
 
-const POLICY = "ending|spend-first|normal|preserve|avoid";
-function removeInvalidPolicy(row: YamlMap, location: string, errors: string[]): void {
-  const value = row.get("policy");
-  if (value === undefined || (typeof value === "string" && POLICY.split("|").includes(value)))
+const CHOICES = {
+  policy: "ending|spend-first|normal|preserve|avoid",
+  status: "ok|low|exhausted",
+  service_tier: "default|fast|fast-when-approved",
+};
+
+function checkChoice(
+  row: YamlMap,
+  field: keyof typeof CHOICES,
+  location: string,
+  errors: string[],
+  inherited?: YamlValue,
+): void {
+  const value = row.has(field) ? row.get(field) : inherited;
+  const choices = CHOICES[field];
+  if (value === undefined || (typeof value === "string" && choices.split("|").includes(value)))
     return;
-  if (Array.isArray(row.get("groups"))) deferNow("inherited group policy needs the full check");
-  errors.push(`${location}.policy: ${reprYaml(value)} not in ${POLICY}`);
-  row.delete("policy");
+  errors.push(`${location}.${field}: ${reprYaml(value)} not in ${choices}`);
+  row.delete(field);
 }
 
-function groupFields(pool: YamlMap, id: string): string[] {
+function checkLimit(pool: YamlMap, key: string, location: string, errors: string[]): void {
+  const limit = pool.get(key);
+  if (limit === undefined || (Number.isInteger(limit) && Number(limit) >= 1)) return;
+  if (limit !== null) errors.push(`${location}.${key}: expected a positive integer or null`);
+  pool.delete(key);
+}
+
+function groupFields(
+  pool: YamlMap,
+  id: string,
+  location: string,
+  errors: string[],
+  inherited: YamlValue | undefined,
+): string[] {
   const groups = pool.get("groups");
   pool.delete("groups");
   if (groups === undefined || groups === null) return [];
@@ -44,6 +68,9 @@ function groupFields(pool: YamlMap, id: string): string[] {
       deferNow("group name needs the full check");
     const group = new Map<string, YamlValue>();
     raw.forEach((item, key) => group.set(key, item));
+    const at = `${location}.groups[${name}]`;
+    checkChoice(group, "policy", at, errors, inherited);
+    checkChoice(group, "status", at, errors);
     valid.push(group);
     const models = group.get("models");
     if (Array.isArray(models)) {
@@ -73,14 +100,12 @@ export function providerReport(assets: YamlMap, path: string): ProviderReport {
     const pool = new Map<string, YamlValue>();
     raw.forEach((item, key) => pool.set(key, item));
     const location = `${path}: providers[${id}]`;
-    removeInvalidPolicy(pool, location, errors);
-    fields.push(...groupFields(pool, id));
-    const limit = raw.get("tpm_limit");
-    if (limit === null) pool.delete("tpm_limit");
-    else if (limit !== undefined && (!Number.isInteger(limit) || Number(limit) < 1)) {
-      errors.push(`${location}.tpm_limit: expected a positive integer or null`);
-      pool.delete("tpm_limit");
-    }
+    checkChoice(pool, "policy", location, errors);
+    checkChoice(pool, "status", location, errors);
+    checkChoice(pool, "service_tier", location, errors);
+    checkLimit(pool, "max_concurrent", location, errors);
+    fields.push(...groupFields(pool, id, location, errors, raw.get("policy")));
+    checkLimit(pool, "tpm_limit", location, errors);
     if (PROVIDER_ID.test(id)) {
       const key = id.toLowerCase();
       if (seen.has(key))

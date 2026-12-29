@@ -29,6 +29,64 @@ const providers = (...rows: string[]): Partial<Case> =>
 const handled = (name: string, extra: Partial<Case>): Case => ({ name, ...extra });
 
 const cases: Case[] = [
+  handled("a different harness cannot supply standard tiers via a scoped alias", {
+    args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
+    env: { AGENT_ORCHESTRATION_HARNESS: "t3" },
+    files: {
+      "work/a.yaml": "providers: [{id: custom, aliases: {codex: [claude]}}]\n",
+      "work/catalog.yaml": "quirks: {custom: {standard_service_tiers: [fast]}}\nmodels: []\n",
+      "home/.claude/settings.json": '{"fastMode":true}',
+    },
+  }),
+  handled("default Codex account uses the canonical pool's standard tiers", {
+    args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
+    files: {
+      "work/a.yaml": "providers: [{id: custom, aliases: [codex]}]\n",
+      "work/catalog.yaml": "quirks: {custom: {standard_service_tiers: [priority]}}\nmodels: []\n",
+      "home/.codex/config.toml": 'service_tier = "priority"',
+    },
+  }),
+  handled("default Claude account uses the canonical pool's standard tiers", {
+    args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
+    files: {
+      "work/a.yaml": "providers: [{id: custom, aliases: [claude]}]\n",
+      "work/catalog.yaml": "quirks: {custom: {standard_service_tiers: [fast]}}\nmodels: []\n",
+      "home/.claude/settings.json": '{"fastMode":true}',
+    },
+  }),
+  handled("Claude pool overrides the default account", {
+    args: ["--assets", "a.yaml"],
+    files: {
+      "work/a.yaml":
+        "providers: [{id: custom, probe: {kind: claude, config_dir: './pool a'}}]\npreferences: {approved_fast: [custom]}\n",
+      "work/pool a/settings.json": '{"fastMode":true}',
+      "home/.claude/settings.json": '{"fastMode":true}',
+    },
+  }),
+  handled("Codex repairs precede Claude repairs", {
+    args: ["--assets", "a.yaml"],
+    files: {
+      "work/a.yaml": "providers: [{id: claude}, {id: codex}]\n",
+      "home/.claude/settings.json": '{"fastMode":true}',
+      "home/.codex/config.toml": 'service_tier="fast"',
+    },
+  }),
+  handled("Claude fast is standard for the configured backend", {
+    args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
+    files: {
+      "work/a.yaml": "providers: []\n",
+      "work/catalog.yaml": "quirks: {claude: {standard_service_tiers: [FAST]}}\nmodels: []\n",
+      "home/.claude/settings.json": '{"fastMode":true}',
+    },
+  }),
+  handled("only a top-level boolean enables fast mode", {
+    args: ["--assets", "a.yaml"],
+    files: {
+      "work/a.yaml": "providers: []\n",
+      "home/.claude/settings.json": '{"fastMode":1,"nested":{"fastMode":true}}',
+    },
+  }),
+
   ...[
     "groups: 5",
     "groups: [5]",
@@ -39,6 +97,14 @@ const cases: Case[] = [
     "groups: [{name: sample, models: 5}]",
     "groups: [{name: sample, models: [5]}]",
     "groups: [{name: sample, models: [{id: sample}], policy: avoid}]",
+    "status: unknown",
+    "service_tier: turbo",
+    "service_tier: null",
+    "max_concurrent: false",
+    "max_concurrent: null",
+    "groups: [{name: sample, policy: other, status: bogus}]",
+    "policy: []\n    groups: [{name: inherited}, {name: explicit, policy: normal}]",
+    "policy: other\n    status: bad\n    service_tier: slow\n    max_concurrent: 0\n    groups: [{name: g, status: bad}]\n    tpm_limit: -1",
     "tpm_limit: 0",
   ].map((value) => handled(value, providers(`id: pool-a\n    ${value}`))),
   handled("case-folded pool ID", providers("{id: pool-a}", "{id: Pool-A}")),
@@ -161,6 +227,53 @@ for (const spec of cases) {
         stdout: run.stdout,
         stderr: run.stderr,
       });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const backend of ["claude", "codex"]) {
+  await test(`check respects harness-scoped ${backend} aliases in ts and hybrid`, async () => {
+    const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");
+    const dir = mkdtempSync(join(tmpdir(), "check-alias-"));
+    try {
+      const claude = backend === "claude";
+      const env = lay(dir, {
+        name: backend,
+        env: claude ? { T3CODE_THREAD_ID: "x" } : { AGENT_ORCHESTRATION_HARNESS: "t3" },
+        files: {
+          "work/a.yaml": `providers: [{id: my-${backend}, service_tier: fast, aliases: {codex: [${backend}]}}]\n`,
+          ...(claude
+            ? { "home/.claude/settings.json": '{"fastMode":true}' }
+            : { "home/.codex/config.toml": 'service_tier = "priority"' }),
+        },
+      });
+      const cwd = join(dir, "work");
+      const args = ["check", "--assets", "a.yaml"];
+      const options = { cwd, encoding: "utf8", timeout: 30000 } as const;
+      const python = spawnSync("python3", ["-I", orch, ...args], {
+        ...options,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+      });
+      assert.ok(python.stdout.includes(`unapproved fast tier for ${backend}`), python.stdout);
+      for (const engine of ["ts", "hybrid"]) {
+        const cli = spawnSync(process.execPath, [testCliEntry(), ...args], {
+          ...options,
+          env: {
+            ...env,
+            AO_ENGINE: engine,
+            AO_PYTHON_CLI: orch,
+            AO_HARNESS_DISCOVERY_FILE: "export.json",
+            PATH: "",
+          },
+        });
+        assert.deepEqual(
+          [cli.status, cli.stdout, cli.stderr],
+          [python.status, python.stdout, python.stderr],
+          engine,
+        );
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -3,7 +3,8 @@ import { basename } from "node:path";
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { effectiveAssets } from "../../host/harness-view.ts";
+import { effectiveAssets, type HarnessAssets } from "../../host/harness-view.ts";
+import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { approvalExpiry } from "../../reviewer-selection/quota.ts";
@@ -36,8 +37,28 @@ export type DefaultTier = {
   provider: string;
   path: string;
   profile: string | undefined;
+  claude?: boolean;
   tier: string;
 };
+
+export function tierView(ctx: Parameters<typeof openThread>[0], assets: YamlMap): HarnessAssets {
+  return effectiveAssets(assets, openThread(ctx).harness);
+}
+
+export function tierPool(view: HarnessAssets, provider: string): YamlMap | undefined {
+  const canonical = view.canonicalProvider(provider);
+  const rows = view.assets.get("providers");
+  const pool = Array.isArray(rows)
+    ? rows.find((row) => row instanceof Map && row.get("id") === canonical)
+    : undefined;
+  return pool instanceof Map ? pool : undefined;
+}
+
+export function standardTier(tier: string, configured: YamlValue | undefined): boolean {
+  const value = casefold(strip(tier));
+  const names = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
+  return value === "" || names.some((name) => typeof name === "string" && casefold(name) === value);
+}
 
 function rank(tier: string): number {
   const label = casefold(strip(tier));
@@ -97,23 +118,19 @@ export function capped(lines: string[], full: boolean): string[] {
 
 export function tierReport(
   defaults: readonly DefaultTier[],
-  assets: YamlMap,
+  view: HarnessAssets,
   now: number,
   full: boolean,
 ): { notes: string[]; actions: string[] } | undefined {
   if (defaults.length === 0) return { notes: [], actions: [] };
-  const view = effectiveAssets(assets, undefined);
   const canonicalProvider = (id: string) => view.canonicalProvider(id);
-  const rows = view.assets.get("providers");
   const notes = new Set<string>();
   const actions = new Set<string>();
   for (const setting of defaults) {
     const { provider } = setting;
-    const pool = Array.isArray(rows)
-      ? rows.find((row) => row instanceof Map && row.get("id") === canonicalProvider(provider))
-      : undefined;
-    const standing = pool instanceof Map && pool.get("service_tier") === "fast" ? 1 : 0;
-    const grants = grantsFor(assets, provider, now, canonicalProvider);
+    const pool = tierPool(view, provider);
+    const standing = pool?.get("service_tier") === "fast" ? 1 : 0;
+    const grants = grantsFor(view.assets, provider, now, canonicalProvider);
     if (grants === undefined) return undefined;
     const line = tierLine(setting, standing, grants);
     if (line.note !== undefined) notes.add(line.note);
@@ -136,7 +153,7 @@ export function tierReport(
 }
 
 function tierLine(
-  { provider, path, profile, tier }: DefaultTier,
+  { provider, path, profile, tier, claude }: DefaultTier,
   standing: number,
   grants: Grant[],
 ): { note?: string; action?: string } {
@@ -162,13 +179,17 @@ function tierLine(
     };
   } else {
     const field =
-      profile === undefined
-        ? "service_tier"
-        : `profiles.${shown(unprintable.test(profile) ? asciiBody(profile) : profile, 50)}.service_tier`;
+      claude === true
+        ? "fastMode"
+        : profile === undefined
+          ? "service_tier"
+          : `profiles.${shown(unprintable.test(profile) ? asciiBody(profile) : profile, 50)}.service_tier`;
     const reason =
       expiry === undefined
         ? `unapproved fast tier for ${label}`
         : `approval for ${label} expired at ${expiry.expiry}`;
-    return { action: `restore ${location} ${field} to default (${reason})` };
+    return {
+      action: `restore ${location} ${field} to ${claude === true ? "false" : "default"} (${reason})`,
+    };
   }
 }

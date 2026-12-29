@@ -1,9 +1,8 @@
 import { isStandardTier } from "../../commands-dispatch/verdict-settings.ts";
-import { strip, type YamlMap } from "../../core/yaml.ts";
+import type { YamlMap } from "../../core/yaml.ts";
 import { providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { casefold } from "../../plan-catalog/states.ts";
-import type { DefaultTier } from "./check-tier-report.ts";
+import { standardTier, type DefaultTier } from "./check-tier-report.ts";
 import { readIfPresent } from "./files.ts";
 
 const basic = String.raw`"(?:[^"\\\x00-\x08\x0a-\x1f\x7f]|\\["\\btnfr]|\\u[\da-fA-F]{4}|\\U[\da-fA-F]{8})*"`;
@@ -114,11 +113,12 @@ export function codexDefault(
   if (found === undefined) return undefined;
   const setting = configuredCodexTier(found);
   if (setting === undefined) return undefined;
+  const canonical = pool?.get("id");
   const configured = providerQuirk(
     catalog,
     pool,
     provider,
-    provider,
+    typeof canonical === "string" ? canonical : provider,
     "standard_service_tiers",
     "codex",
   );
@@ -133,9 +133,5 @@ export function codexDefault(
       });
     return standard ? undefined : null;
   }
-  const value = casefold(strip(setting.tier));
-  const names = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
-  return value === "" || names.some((name) => typeof name === "string" && casefold(name) === value)
-    ? undefined
-    : { provider, path, ...setting };
+  return standardTier(setting.tier, configured) ? undefined : { provider, path, ...setting };
 }

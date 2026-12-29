@@ -254,7 +254,7 @@ const cases: Case[] = [
   deferred("native override", host({}, { env: { AO_NATIVE: "0" } })),
   handled("stale install record", host(lock("2001-01-01T00:00:00+00:00"))),
   handled("fast codex tier", host({ "home/.codex/config.toml": 'service_tier = "fast"\n' })),
-  deferred("fast claude mode", host({ "home/.claude/settings.json": '{"fastMode": true}' })),
+  handled("fast claude mode", host({ "home/.claude/settings.json": '{"fastMode": true}' })),
   handled("old gh", host({}, { oldGh: true })),
   handled("old gh with --full", {
     ...host({}, { oldGh: true }),
@@ -309,7 +309,7 @@ const cases: Case[] = [
   deferred("F2 quoted block key", prefs("report_acks: nope\n  'report_acks': true")),
   deferred("F3 malformed lockfile", host(record({ skills: "broken" }))),
   deferred("F3 impossible date", host(lock("2027-02-29T00:00:00Z"))),
-  deferred(
+  handled(
     "F4 nested fastMode",
     host({ "home/.claude/settings.json": '{"fastMode":true,"nested":{"fastMode":false}}' }),
   ),
