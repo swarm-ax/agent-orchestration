@@ -52,6 +52,76 @@ void test("a rotation after the snapshot reads the segments as they were", () =>
   assert.deepEqual(during("readSync"), ["1", "2"]);
 });
 
+function created(at: "listing" | "end", stable: boolean): [string[], boolean] {
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  const write = (): void => fs.writeFileSync(real, "1\n");
+  const list = fs.readdirSync as (...args: unknown[]) => unknown;
+  if (at === "listing") {
+    mock.method(fs, "readdirSync", (...args: unknown[]) => {
+      if (!fs.existsSync(real)) write();
+      return list(...args);
+    });
+    syncBuiltinESMExports();
+  }
+  try {
+    const request = { stable, ...(at === "end" ? { afterRead: write } : {}) };
+    const lines = [...ledgerLines(real, request)].map((line) => line.text);
+    return [lines, fs.existsSync(real)];
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+const firstWrites = [
+  ["listing", false],
+  ["listing", true],
+  ["end", true],
+] as const;
+for (const [at, stable] of firstWrites)
+  void test(`a first write at the ${at} is no rotation (stable=${String(stable)})`, () => {
+    assert.deepEqual(created(at, stable), [["1"], true]);
+  });
+
+void test("an active file that never opens yet keeps its name defers after one reopen", () => {
+  let opened = 0;
+  const open = fs.openSync as (...args: unknown[]) => unknown;
+  mock.method(fs, "openSync", (...args: unknown[]) => {
+    if (!String(args[0]).endsWith("ledger.jsonl")) return open(...args);
+    opened++;
+    throw Object.assign(new Error("ENOENT: injected"), { code: "ENOENT" });
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => read("1\n"), { message: "ledger rotated while reading" });
+    assert.equal(opened, 2);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("an active file appearing beside history defers", () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  fs.writeFileSync(`${real}.archive-0000000000000001`, "1\n");
+  const list = fs.readdirSync as (...args: unknown[]) => unknown;
+  mock.method(fs, "readdirSync", (...args: unknown[]) => {
+    fs.writeFileSync(real, "2\n");
+    return list(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => [...ledgerLines(real)], { message: "ledger rotated while reading" });
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 /** Streams a ledger whose active file holds `content`. */
 function read(content: string | Buffer): string[] {
   const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
