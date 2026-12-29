@@ -15,7 +15,7 @@ const ALIASES = new Map([
   ["daily", "1d"],
 ]);
 const DAY = 86_400_000;
-const CADENCES = new Map([
+export const CADENCES = new Map([
   ["session", DAY / 4.8],
   ["5h", DAY / 4.8],
   ["daily", DAY],
@@ -26,7 +26,7 @@ const CADENCES = new Map([
   ["30d", 30 * DAY],
 ]);
 
-const windowsOf = (scope: YamlMap): YamlMap[] => {
+export const windowsOf = (scope: YamlMap): YamlMap[] => {
   const windows = scope.get("windows");
   return Array.isArray(windows) ? windows.filter((one): one is YamlMap => one instanceof Map) : [];
 };

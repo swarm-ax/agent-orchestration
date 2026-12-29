@@ -39,6 +39,8 @@ export type RankCall = {
   untracked?: boolean;
   /** Only ranking-context notes survive replacement of the baseline pick. */
   overrideBaseline?: boolean;
+  /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
+  onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
 };
 
 /**
@@ -330,11 +332,8 @@ export function implementerOffers(
 
 function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog } = host;
-  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = scanItemOffers(
-    call,
-    host,
-    false,
-  );
+  const offers = scanItemOffers(call, host, false);
+  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = offers;
   if (author === undefined) return deferNow("unknown implementer");
   const sorted = [...meet];
   const order = (rows: Row[]) => {
@@ -389,6 +388,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
         : {}),
     };
   }
+  call.onEmpty?.(offers);
   return deferNow("no reviewer meets the tier");
 }
 

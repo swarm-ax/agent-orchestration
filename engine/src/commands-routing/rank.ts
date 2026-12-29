@@ -35,6 +35,8 @@ export type Selection = {
   complexity: string;
   risk: string;
   pairs: readonly string[];
+  /** The offers before exclusions. */
+  discovery: readonly string[];
 };
 
 export type Context = {

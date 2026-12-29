@@ -93,7 +93,10 @@ export function rankImplementer(
 ): ImplementerRank | undefined {
   const { rankedOffers, evidence } = offers(call, host);
   const { scan, grants, poolId, hasCooldown } = rankedOffers;
-  if (scan.rows.length === 0) return undefined;
+  if (scan.rows.length === 0) {
+    call.onEmpty?.(rankedOffers);
+    return undefined;
+  }
   const { row, rows, measured, notes } = ranked(scan, evidence, harness);
   previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
