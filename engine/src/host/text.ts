@@ -34,6 +34,18 @@ export const SEPARATORS = pythonRegex(String.raw`[\\/]`);
 export const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 export const HARNESS_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 
+const SINGLE_LINE_ESCAPES = pythonRegex(String.raw`[\x7f-\x9f\u2028\u2029]`, "g");
+
+/** Quote a provider ID for a single-line diagnostic. */
+export function quoteProviderId(id: string): string {
+  return PROVIDER_ID.test(id)
+    ? `'${id}'`
+    : JSON.stringify(id).replace(
+        SINGLE_LINE_ESCAPES,
+        (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      );
+}
+
 export const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Defers text that some supported Python may read, strip, match or print another way. */

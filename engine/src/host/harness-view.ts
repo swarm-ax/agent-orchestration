@@ -8,7 +8,7 @@ import { markDecimal } from "../core/yaml-decimals.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { inferProbe, UNPROVEN } from "./quirks.ts";
-import { HARNESS_ID, interpreted, PROVIDER_ID, pyPrintable } from "./text.ts";
+import { HARNESS_ID, interpreted, PROVIDER_ID, pyPrintable, quoteProviderId } from "./text.ts";
 import { openThread } from "./thread.ts";
 
 /** Scope (`undefined` for every harness) to casefolded alias to the pools that claim it. */
@@ -291,11 +291,6 @@ export function effectiveAssets(source: YamlMap, harness: string | undefined): H
   };
 }
 
-/** A provider ID as `repr` spells it. */
-function quoted(id: string): string {
-  return PROVIDER_ID.test(id) ? `'${id}'` : deferNow("a provider ID needs Python's repr");
-}
-
 /**
  * The collision errors of `configuration_issues`: repeated pool IDs, then each alias that leads to
  * a second pool.
@@ -310,7 +305,7 @@ export function aliasCollisions(assets: YamlMap): string[] {
   for (const pool of pools) {
     const id = pool.get("id");
     if (seen.has(casefold(id)))
-      errors.push(`assets providers: duplicate canonical provider ID ${quoted(id)}`);
+      errors.push(`assets providers: duplicate canonical provider ID ${quoteProviderId(id)}`);
     seen.add(casefold(id));
     ids.add(id);
   }
@@ -324,7 +319,7 @@ export function aliasCollisions(assets: YamlMap): string[] {
       const options = aliasOwners(targets, scope, alias);
       for (const id of ids) if (casefold(id) === alias) options.add(id);
       if (options.size > 1)
-        errors.push(`${path}: ${quoted(alias)} points to more than one shared pool`);
+        errors.push(`${path}: ${quoteProviderId(alias)} points to more than one shared pool`);
     }
   }
   return errors;
