@@ -117,5 +117,8 @@ For a pay-per-use provider, set `budget_usd` and `budget_window` (a quota durati
 A reading for that window can supply `spent_usd` or `used_percent`, along with `observed_at` and `resets_at`.
 Use the projection to conserve spending. Existing pay-per-use eligibility and approval rules still apply.
 
+## Item refs
+From the first `select`, write a pull request or issue as `owner/repo#N` (`host/owner/repo#N` when the host is needed), never `PR-N`: a `PR-N` ref is accepted at first and later blocks the final review. `PR-42` in command help examples is a placeholder: substitute the item's real ref. Give `#` only the item's own number; name a part of a larger item, such as a slice of a shared parent issue, with a local label without `#` (`618-ln5b`).
+
 ## Tool needs
 Check `references/harnesses.md` before choosing a provider when the task requires browser, device, or network tools.

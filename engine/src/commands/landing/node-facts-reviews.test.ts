@@ -98,7 +98,7 @@ function makePolicy(overrides: Partial<LandingPolicy> = {}): LandingPolicy {
     highRisk: false,
     approvalAssets: EMPTY_ASSETS,
     options: { max_rounds: 3 },
-    now: new Date("2026-12-25T10:00:00Z"),
+    now: { ms: Date.parse("2026-12-25T10:00:00Z"), offsetMinutes: 0 },
     legacyItemRef: null,
     ...overrides,
   } as unknown as LandingPolicy;
@@ -288,7 +288,7 @@ void test("nodeTargetReader, nodePreflightFacts, and nodePolicyFacts wire real N
       ledgerPath,
     });
     assert.equal(pol.isWorkTree(), true);
-    assert.equal(pol.now().toISOString(), "2026-12-25T10:00:00.000Z");
+    assert.deepEqual(pol.now(), { ms: Date.parse("2026-12-25T10:00:00Z"), offsetMinutes: 0 });
     assert.equal(pol.router.admissionHold("demo"), null);
     assert.deepEqual(pol.legacyItemRefs(new Map()), []);
     assert.equal(pol.legacyItemRefs(new Map([["x", 1]])), null);
@@ -508,6 +508,7 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
       Worktrees: { retire: "advise" },
       "Owner-language": "en",
       Ledger: { usage_enabled: true },
+      Surface: { delegate_high_risk: true, orchestrator_min_phases: 2 },
     };
     const body = Object.entries(fields)
       .map(([k, v]) => `- ${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
@@ -526,6 +527,7 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
       "Publish-mode: invalid",
       'Ledger: {"usage_enabled":"true"}',
       'Worktrees: {"retire":"invalid"}',
+      'Surface: {"orchestrator_min_phases":0}',
       "High risk: ../unsafe/**",
     ])
       assert.throws(() => read("- " + line), Defer);

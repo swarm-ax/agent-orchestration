@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
+import type { Now } from "../../reviewer-selection/quota.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { followupSummary, isExpired } from "./followups-read.ts";
@@ -18,7 +19,7 @@ type Scope = {
   p: ParsedLiveProbe;
   harness: string | undefined;
   nowIso: string;
-  now: { ms: number };
+  now: Now;
   raw: string;
 };
 

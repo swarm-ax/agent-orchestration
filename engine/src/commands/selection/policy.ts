@@ -272,8 +272,11 @@ function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv):
 /** `orch.py policy`; a field or repair the port cannot reproduce exactly defers. */
 export function runPolicy(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guardedUtf8(env, () => {
+    const args = argv.map((arg) =>
+      arg === "--repo-dir" || arg.startsWith("--repo-dir=") ? "--repo" + arg.slice(10) : arg,
+    );
     const flags = readFlags(
-      argv,
+      args,
       [
         "--repo",
         "--assets",
@@ -284,14 +287,14 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       ],
       ["--full", "--check"],
     );
-    const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
+    const names = args.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
     if (new Set(names).size !== names.length) deferNow("repeated flag");
     const requirement = flags.get("--review-required");
     if (requirement !== undefined && requirement !== "yes" && requirement !== "no")
       deferNow("argparse choice");
     if (requirement !== undefined && flags.has("--check")) deferNow("exclusive modes");
     if ([...flags.values()].includes("")) deferNow("empty value");
-    contextFlags(flags, argv);
+    contextFlags(flags, args);
     steeringInputs(flags, env);
     const given = flagText(flags, "--repo", "");
     // Python expands `~`, keeps a leading `//` and rebuilds a path whose `..` crosses a missing part.

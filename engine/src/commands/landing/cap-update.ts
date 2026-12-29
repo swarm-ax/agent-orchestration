@@ -7,7 +7,7 @@ import { freshContextEligible } from "../review/review-models.ts";
 import { authors, updatedRangeAction } from "./cap-eligibility.ts";
 import * as ld from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
-import { loadCat, nowOf, type RC } from "./node-reviews.ts";
+import { loadCat, type RC } from "./node-reviews.ts";
 import { scopeRows } from "./review-authors.ts";
 
 type Row = rev.Row;
@@ -103,7 +103,7 @@ function independent(
   const floor = models.authorFloor(catalog, assets, author.get("id"), risk, bound.complexity);
   const exposed = new Set(models.families(offered));
   const usable = new Set(
-    models.families(models.usableModels(catalog, assets, offers, nowOf(lp.now), floor, poolId)),
+    models.families(models.usableModels(catalog, assets, offers, lp.now, floor, poolId)),
   );
   const families = new Set<string>();
   let excluded = false;
@@ -161,7 +161,7 @@ export function updateRange(
     assets,
     options,
     parsed,
-    now: nowOf(lp.now),
+    now: lp.now,
     catalogPath: rev.catalogFile(rc.pre.catalogPath),
     assetsPath,
   };

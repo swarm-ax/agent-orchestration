@@ -140,10 +140,8 @@ const cases: Case[] = [
     env: handedOff,
   },
   {
-    name: "implementer at the review cap defers",
+    name: "implementer at the review cap",
     ledger: lines(imp(), ...rounds(3)),
-    defers: true,
-    refused: true,
     env: handedOff,
   },
   {

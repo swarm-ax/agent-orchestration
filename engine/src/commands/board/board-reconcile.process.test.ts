@@ -563,3 +563,17 @@ void test("friction naming nothing does not turn a reconciliation into a ranking
       name,
     );
 });
+
+void test("reconcile on a stale owned plan without lagging rows defers for nudge offers", () => {
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      mtime: new Date("2026-03-01T00:00:00Z"),
+      plans: {
+        "alpha.md": plan("acme/widgets", [row("a1", "in progress", "")], "- Owner thread: owner-1"),
+      },
+    },
+    "stale owned plan with no lagging rows",
+  );
+});

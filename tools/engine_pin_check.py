@@ -43,7 +43,7 @@ def strict_rows(text):
 
 
 def changed_rows(root, run, base):
-    """Rows of the working-tree engine.txt that the merge-base with `base` lacks (all rows of a new file)."""
+    """Rows of the working-tree engine.txt that the merge-base with `base` lacks (all rows of a new file, none without it)."""
     merge_base = git_output(root, run, "merge-base", base, "HEAD").strip()
     rc, before = run(["git", "show", f"{merge_base}:{PIN}"], root)
     if rc and "does not exist" not in before and "exists on disk, but not in" not in before:
@@ -51,9 +51,7 @@ def changed_rows(root, run, base):
     try:
         after = Path(root, PIN).read_bytes().decode("utf-8")
     except FileNotFoundError:
-        if rc:
-            return []
-        raise ValueError(f"engine.txt must exist; action: restore it with git checkout {merge_base} -- {PIN}") from None
+        return []
     if not rc and before == after:
         return []
     old = set() if rc else set(before.splitlines())

@@ -176,7 +176,6 @@ export function trackedOverride(flags: Flags): SelectOverride | undefined {
     text(flags, "--complexity") === "" ||
     text(flags, "--risk") === "" ||
     (!implicit && available === "") ||
-    available.startsWith("@") ||
     OVERRIDE_EXCLUDED.some((name) => flags.has(name))
   )
     return undefined;

@@ -4,11 +4,11 @@ import { catalogModels, loadCatalog, truthy } from "../../reviewer-selection/ent
 import { repoOf } from "../ledger/log-repo.ts";
 import { Defer, defer } from "../review/node-round-helpers.ts";
 import { catalogFile } from "../review/review-identity.ts";
-import { parseField, splitItems } from "../selection/policy-fields.ts";
+import { parseField, splitItems, SURFACE } from "../selection/policy-fields.ts";
 import type { Json } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 
-export { repoOf };
+export { repoOf, SURFACE };
 
 function rejectSpecial(name: string, key: string): void {
   if (name === "__proto__") defer(key);

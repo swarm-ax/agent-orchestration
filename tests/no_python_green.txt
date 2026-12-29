@@ -1,0 +1,38 @@
+# Grow-only green list of Python test cases verified proven green against the
+# bundled Node engine with ORCH_BIN, AO_ALLOW_PYTHON=0, orch_calls >= 1 per case,
+# defers == 0, blocked_imports == 0, fallbacks == 0, and failing under the
+# broken exit-99 engine control.
+#
+# Rules:
+#   - Sorted, unique, one tests/test_*.py::Class.test_method entry per line.
+#   - Only grow: never remove an entry without an explicit retirement decision.
+#   - Zero-call passing cases are reported as not-exercised (not listed here).
+#
+# Run:            python3 tools/no_python_green.py
+# Check:          python3 tools/no_python_green.py --check --base origin/main
+# Control broken: python3 tools/no_python_green.py --control-broken
+# Discover:       python3 tools/no_python_green.py --discover --write-manifest
+tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_excludes_an_instance_named_unknown
+tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_exclusions_are_capped
+tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_policy_is_identical_for_structured_and_free_text
+tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_policy_keys
+tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_reads_legacy_rows_without_a_provider
+tests/test_harness_conformance.py::HarnessConformance.test_claude
+tests/test_ledger_writes.py::TestLedgerWrites.test_failure_dry_run_matches_real_call_without_creating_files
+tests/test_ledger_writes.py::TestLedgerWrites.test_policy_instructs_implementers_and_reviewers_to_isolate_probes
+tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_preserves_non_retry_actions
+tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_readable_provider_keeps_same_model_retry
+tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_redirects_unreadable_group_policy
+tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_redirects_unreadable_provider_to_select
+tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_refusal_switch_preserves_exclusions_and_original_select
+tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_refusal_unreadable_provider_respects_family_limit
+tests/test_policy_read_errors_cli.py::PolicyReadErrorsCLI.test_failure_uses_subdirectory_known_failures
+tests/test_policy_read_errors_cli.py::PolicyReadErrorsCLI.test_review_round_uses_subdirectory_review_options
+tests/test_repo.py::TestRealRepo.test_repo_orchestration_policy_stays_valid
+tests/test_retro_dispatch_paths.py::TestRetroDispatchPaths.test_retro_help_keeps_shared_options_visible
+tests/test_retro_stack.py::LedgerAndSupervisionTests.test_failure_records_one_friction_per_item_and_error
+tests/test_review_cap.py::ReviewCapTests.test_failure_accepts_encoded_run
+tests/test_review_convergence.py::ReviewConvergenceTests.test_land_check_repo_identity_action_keeps_findings_after_a_rename_on_main
+tests/test_review_convergence.py::ReviewConvergenceTests.test_refusal_retries_reworded_brief_then_switches
+tests/test_review_convergence.py::ReviewConvergenceTests.test_refusals_match_complete_values_in_dotted_sdk_fields
+tests/test_review_convergence.py::ReviewConvergenceTests.test_refusals_require_structured_fields_and_extend_local_catalog

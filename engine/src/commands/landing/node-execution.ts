@@ -171,8 +171,8 @@ export const nodeStatusPorts = (
     ...io(o),
     ...worktrees,
     landingAdvice: (args, head, plan) => {
-      // Only a confirmed merge consumes the plan. Python reports the original
-      // assets error before recording lineage, even if the adapter succeeded.
+      // Only a confirmed merge consumes the plan. The merge stands, so unlike Python's assets
+      // error the caller's `adviceAfterMerge` turns this into the inspect hint.
       if (assets === undefined) throw new Defer("merged status needs readable assets");
       return worktrees.landingAdvice(args, head, plan);
     },

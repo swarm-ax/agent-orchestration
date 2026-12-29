@@ -293,7 +293,7 @@ export function nodeCompositorPorts(
       const [a, pre, pol] = [ctx[0], ctx[1] as NodePre, ctx[2] as NodePol];
       nf.p9a.nodeLandingPrecheck(envO)(ctx);
       const catalog = nr.loadCat(pre, existsSync);
-      const now = nr.nowOf(pol.lp.now);
+      const now = pol.lp.now;
       if (ld.given(a, "available")) ld.standingEmergencyAccess(pol.assets, catalog, now);
       if (ld.given(a, "receipt") && a["operation"] === "merge" && !pol.lp.queue) {
         const advice = nf.p9a.nodeAdvicePorts(envO);

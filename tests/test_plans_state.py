@@ -11,6 +11,13 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tests._isolation import isolate_module, run_cli  # noqa: E402
+
+setUpModule = isolate_module
+
 ORCH = ROOT / "skills" / "agent-orchestration" / "scripts" / "orch.py"
 ASSETS_EXAMPLE = ROOT / "skills" / "agent-orchestration" / "assets" / "assets.example.yaml"
 
@@ -32,9 +39,8 @@ def _write_plan(path: Path, rows: list[str], *, repo: str | None = None) -> None
 def _run_orch(assets: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["AGENT_ORCHESTRATION_ASSETS"] = str(assets)
-    env["AO_ENGINE"] = "python"
-    return subprocess.run(
-        [sys.executable, str(ORCH), *args],
+    return run_cli(
+        str(ORCH), *args,
         env=env,
         capture_output=True,
         text=True,

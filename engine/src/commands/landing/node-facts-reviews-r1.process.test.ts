@@ -341,7 +341,7 @@ void test("F4: nested revalidation inside nodeApprovedLanding writes merges:['NE
       highRisk: false,
       approvalAssets: emptyAssets,
       options: { max_rounds: 3 },
-      now: new Date("2026-12-25T10:00:00Z"),
+      now: { ms: Date.parse("2026-12-25T10:00:00Z"), offsetMinutes: 0 },
       legacyItemRef: null,
     } as unknown as RC["pol"]["lp"];
     const a: Record<string, unknown> = {

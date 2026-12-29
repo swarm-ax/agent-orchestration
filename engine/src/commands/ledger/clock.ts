@@ -1,4 +1,5 @@
 import { pythonRegex } from "../../parity/regex.ts";
+import type { Now } from "../../reviewer-selection/quota.ts";
 import { deferNow } from "../shared/result.ts";
 
 const ISO = pythonRegex(
@@ -42,6 +43,13 @@ export function flagStamp(text: string): string {
   )
     return deferNow("--now needs argparse");
   return stamp([year, month, day, hour, minute, second], zone.startsWith("-") ? -offset : offset);
+}
+
+/** The instant of a `flagStamp` or `localStamp` text, keeping the offset it was written with. */
+export function stampToNow(iso: string): Now {
+  const zone = iso.slice(19);
+  const minutes = Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6));
+  return { ms: Date.parse(iso), offsetMinutes: zone.startsWith("-") ? -minutes : minutes };
 }
 
 /** The local wall clock with its UTC offset, as `datetime.now().astimezone().isoformat()`. */

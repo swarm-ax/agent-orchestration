@@ -22,8 +22,11 @@ from .repo_release_weights import WEIGHTS_RUN_TRAILER, refresh_release_weights, 
 from .repo_checks import run_checks
 from .repo_engine_release import EnginePending, preview_engine, publish_engine
 from .repo_common import CHANGELOG_PATH, ORCH_ENTRY, capped, load_repo_tool, sh
+from .repo_github_rest import PollBackoff, open_pull_url
 from .repo_golden import GOLDEN_DIR
-from .repo_land_queue import LAND_CLI, LAND_QUEUE, LANDED, adopt_release, land_release_status, observe_queue, on_hold
+from .repo_land_queue import (
+    LAND_CLI, LAND_QUEUE, LANDED, adopt_release, land_release_status, observe_queue, on_hold, poll_pull, read_land_pull,
+)
 from .repo_lock import file_lock
 from .repo_versions import (
     BUMP_LEVELS, RELEASE_CUT, RELEASE_WEIGHTS, SEMVER, changed_paths, commit_parents, git_files,
@@ -199,10 +202,7 @@ def publish_release_commit(root, run, state):
 
 
 def find_open_release_pr(root, run, state, target):
-    return release_step(root, run, [
-        "gh", "pr", "list", "--repo", state["repo"], "--head", target, "--base", state["branch"],
-        "--state", "open", "--json", "url,isCrossRepository", "--jq", "[.[] | select(.isCrossRepository | not)][0].url // empty",
-    ])
+    return open_pull_url(root, run, state["repo"], state["branch"], target)
 
 
 def open_release_pr(root, run, state):
@@ -229,8 +229,11 @@ def release_pr_status(root, run, state, active, *, stop_on_close=False):
     match = re.fullmatch(rf"https://github\.com/{re.escape(state['repo'])}/pull/([1-9]\d*)", active["url"], re.I)
     if not match:
         raise SavedQueueReleaseError("release PR URL does not belong to the target GitHub repository")
-    data = release_graphql(root, run, QUEUE_PR_QUERY, owner=owner, name=name, number=int(match[1]))
-    pr = data["repository"]["pullRequest"]
+    if state.get("queue") == LAND_QUEUE:
+        pr = read_land_pull(root, run, state["repo"], int(match[1]))
+    else:
+        data = release_graphql(root, run, QUEUE_PR_QUERY, owner=owner, name=name, number=int(match[1]))
+        pr = data["repository"]["pullRequest"]
     if pr is None:
         raise SavedQueueReleaseError(f"GitHub cannot find the saved release PR {active['url']}")
     if stop_on_close and manually_closed_release(pr, active):
@@ -463,6 +466,7 @@ def queued_release(root, run, state, wait_seconds, out, full):
         if base != state["origin"]:
             validate_cut_version(root, run, state, base, pending_release_commit(root, base, run))
     replaced = seen_open = False
+    backoff = PollBackoff()
     while True:
         if not active or not ("url" in active or "merged" in active):
             active = adopt_release(root, run, state, active, base) or active
@@ -492,7 +496,7 @@ def queued_release(root, run, state, wait_seconds, out, full):
             resume_queue_pr(root, run, state, active)
             seen_open = True
         stop_on_close = replaced or seen_open
-        pr = release_pr_status(root, run, state, active, stop_on_close=stop_on_close)
+        pr = poll_pull(root, run, state, active, stop_on_close=stop_on_close)
         url = active["url"]
         if stop_on_close and manually_closed_release(pr, active):
             if [key for key in ("enqueued_at", "land_admitted") if active.pop(key, None)]:
@@ -549,7 +553,7 @@ def queued_release(root, run, state, wait_seconds, out, full):
         if remaining <= 0:
             out(f"ok: release PR {url} ({status}); action: rerun {state['resume']} to resume")
             return 0
-        time.sleep(min(10, remaining))
+        time.sleep(backoff.delay((url, state["queue"], pr["state"], status), remaining))
 
 
 def replace_queue_release(root, run, active, pr, *, recut, base=None, pinned=False):

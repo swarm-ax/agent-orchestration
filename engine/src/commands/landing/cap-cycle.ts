@@ -30,8 +30,7 @@ function nonblocking(row: Row, options: Row) {
     : row.result === "clean";
 }
 
-function correction(input: Input, spend: Row, current: Range) {
-  const { rc, seen, ref, command } = input;
+function cycleOf({ rc, seen, ref }: Input, spend: Row) {
   const env = rc.o.env;
   const git = rev.reviewGit(rc.exec, { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) });
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, { ...rc.pre.li.target });
@@ -40,20 +39,28 @@ function correction(input: Input, spend: Row, current: Range) {
     if (error || kind === "unknown") throw new Defer("cap version unavailable");
     return kind === "patch-changed";
   };
-  const { facts, slots, slot } = replayReservations(seen.snapshots, spend, patchChanged);
+  return { patchChanged, ...replayReservations(seen.snapshots, spend, patchChanged) };
+}
+
+/** The final round of the active slot. An inconsistent record raises Python's `ValueError`. */
+export function recordedVerdict(
+  rounds: readonly Row[],
+  { facts, slot }: Pick<ReturnType<typeof replayReservations>, "facts" | "slot">,
+  options: Row,
+  close: string,
+): Row | undefined {
   const cycle = facts.active?.cycle;
   const matches = (r: Row) => rev.sameRun(r.run_id, slot.worker_run);
-  if (seen.rounds.some((r) => rev.truthy(r.cap_cycle) && (r.cap_cycle !== cycle || !matches(r))))
+  if (rounds.some((r) => rev.truthy(r.cap_cycle) && (r.cap_cycle !== cycle || !matches(r))))
     return invalid(
       "restore the bound final verdict and its original reservation, then rerun land-check",
     );
-  const final = seen.rounds.find(
+  const final = rounds.find(
     (r) => rev.truthy(r.cap_decision) && !rev.capRebaseReceipt(r) && matches(r),
   );
-  const close = command("--close-and-redesign");
   if (final) {
     const clean = final.cap_decision === "land";
-    if (facts.fixOrigin && clean && !nonblocking(final, rc.pol.lp.options))
+    if (facts.fixOrigin && clean && !nonblocking(final, options))
       invalid("corrected review has findings; " + close);
     if (
       !same(final, slot) ||
@@ -66,7 +73,20 @@ function correction(input: Input, spend: Row, current: Range) {
     if (!binding) throw new Defer("missing cap binding");
     const evidence = { tag: "verdict" as const, binding, receipt: String(final.run_id), clean };
     checked(c.transitionCap(facts, { tag: "intent", event: "RECORD", evidence }));
-    if (clean && slot.cap_v1 === 1) validate(rc, spend, slot, final, !!facts.fixOrigin);
+  }
+  return final;
+}
+
+function correction(input: Input, spend: Row, current: Range) {
+  const { rc, seen, ref, command } = input;
+  const replayed = cycleOf(input, spend);
+  const { patchChanged, facts, slots, slot } = replayed;
+  const cycle = facts.active?.cycle;
+  const close = command("--close-and-redesign");
+  const final = recordedVerdict(seen.rounds, replayed, rc.pol.lp.options, close);
+  if (final) {
+    if (final.cap_decision === "land" && slot.cap_v1 === 1)
+      validate(rc, spend, slot, final, !!facts.fixOrigin);
     return final;
   }
   if (cycle === undefined) return {};

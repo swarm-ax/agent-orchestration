@@ -41,11 +41,19 @@ export type PreparedAttempt = ReadyAttempt | DispatchResult;
 type Committed = { status: "done"; current: ReadyAttempt; write: ReviewWrite; notes: string[] };
 type LoopOutcome = DispatchResult | Committed;
 
+function adviceLabel({ ref, identity }: Plan["subject"]): string {
+  if (!ref.includes("://")) return ref;
+  const { authority, repo_path: path, item_id: item } = identity;
+  if (typeof authority !== "string" || typeof path !== "string" || typeof item !== "string")
+    return "unverified";
+  return `${authority}/${path}#${item}`;
+}
+
 export function adviceOf({ shadow, subject }: Pick<Plan, "shadow" | "subject">): string[] {
   if (shadow === undefined) return [];
   const mark = shadowMark(shadow);
   return [
-    `advisory: ${subject.ref} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
+    `advisory: ${adviceLabel(subject)} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
   ];
 }
 
@@ -83,7 +91,12 @@ function bind(
   env: WriteEnv,
   hooks: DispatchHooks | undefined,
   beforeVerify?: () => void,
-): Committed | undefined {
+): LoopOutcome | undefined {
+  const { stop } = cur.plan;
+  if (stop !== undefined) {
+    beforeVerify?.();
+    return verifyJournal(cur) ? handled(stop.exitCode, [action(stop.text)]) : undefined;
+  }
   const notes = commitDispatchGate(
     cur,
     env,
@@ -111,7 +124,7 @@ function serialized(
   if (!sameTarget(initial, next)) tailChanged();
   if (next.plan.run === "") return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
-  const box: { out?: Committed | undefined } = {};
+  const box: { out?: LoopOutcome | undefined } = {};
   withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
     requireFastLock(env.lockBudget);
     box.out = bind(next, write, env, hooks, () => {
@@ -140,7 +153,7 @@ function commitLocked(
     const write = makeWriter(cur.accepted, real, env);
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
-    const box: { out?: Committed | undefined } = {};
+    const box: { out?: LoopOutcome | undefined } = {};
     withDispatchLocks(real, cur.plan.role === "implementer", env.lockBudget, () => {
       hooks?.insideLock?.(attempt);
       const tracked = trackConflict(initial, cur, () => conflicts++);

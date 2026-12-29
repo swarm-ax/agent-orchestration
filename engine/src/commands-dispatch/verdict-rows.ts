@@ -3,7 +3,7 @@ import { unverified } from "../commands/ledger/attempt.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
-import type { Slot } from "./verdict-range.ts";
+import type { Slot, Stop } from "./verdict-range.ts";
 import type { DispatchRole } from "./verdict-role.ts";
 import type { verified } from "./verdict-settings.ts";
 import type { BoundGuard } from "./verdict-state.ts";
@@ -22,6 +22,8 @@ export type Plan = {
   slot: Slot | undefined;
   /** The bound `review-cap` claim row for a final review, when claiming an unbound slot. */
   claim?: Row | undefined;
+  /** Why the slot refuses this dispatch, answered under the reviews lock. */
+  stop?: Stop | undefined;
   /** The reader whose identity comparison produces an advisory and marks both rows. */
   shadow: "cap" | "dispatch" | undefined;
   /** Set when replaying a receipt already bound to this turn. */

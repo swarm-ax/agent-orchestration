@@ -59,7 +59,7 @@ export function unsafe(path: string, why: string, action: string): UnsafeShardPa
   return new UnsafeShardPath(`Unsafe shard path ${path}: ${why}; action: ${action}`);
 }
 
-function checkDir(fs: ShardFs, path: string): void {
+export function checkDir(fs: ShardFs, path: string): void {
   const info = fs.lstat(path);
   if (info?.kind !== "directory") throw unsafe(path, "not a directory", `rm ${path}`);
   if (info.uid !== fs.uid) throw unsafe(path, "owned by another user", `rm -r ${path}`);

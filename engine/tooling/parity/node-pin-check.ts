@@ -143,6 +143,8 @@ export function checkNodePin(
 ): NodePinResult {
   const options: NodePinOptions =
     typeof optionsOrTags === "function" ? { listTags: optionsOrTags } : (optionsOrTags ?? {});
+  // The signed engine replaced the bundled one; a pin that comes back is still checked.
+  if (![PIN_REL, BUNDLE_REL].some((path) => existsSync(join(root, path)))) return { ok: true };
   const row = readPinRow(root);
   if (typeof row === "string") return { ok: false, error: row };
   const bundle = readValidatedBundle(root, row);
@@ -197,6 +199,10 @@ if (import.meta.main) {
     process.exitCode = 1;
   } else {
     if (result.warning !== undefined) console.warn(`warning: node-pin-check: ${result.warning}`);
-    console.log(`ok: node bundle pin verified (${result.version} ${result.sha256?.slice(0, 12)})`);
+    console.log(
+      result.version === undefined
+        ? "ok: the skill bundles no Node engine"
+        : `ok: node bundle pin verified (${result.version} ${result.sha256?.slice(0, 12)})`,
+    );
   }
 }

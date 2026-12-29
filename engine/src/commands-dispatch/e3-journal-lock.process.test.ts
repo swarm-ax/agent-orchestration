@@ -205,7 +205,7 @@ void test("E3 retries once on a relevant write then succeeds, and skips serializ
   });
 });
 
-void test("E3 archived receipt matches Python and never persists governance cache on defer", () => {
+void test("E3 archived receipt matches Python and never persists governance cache on a defer or hold", () => {
   const archiveName = "ledger.jsonl.archive-0000000000000001";
   const argv = flags();
   const res = withBox(
@@ -223,15 +223,20 @@ void test("E3 archived receipt matches Python and never persists governance cach
     },
   );
 
-  withBox(
-    { name: "archive-defer", ledger: "", files: { [archiveName]: lines(receipt(), ...rounds(3)) } },
-    (box, env) => {
+  const decided = round({ event: "review-cap", decision: "final-review" });
+  for (const [status, extra] of [
+    ["defer", [decided]],
+    ["handled", []],
+  ] as const) {
+    const files = { [archiveName]: lines(receipt(), ...rounds(3), ...extra) };
+    withBox({ name: `archive-${status}`, ledger: "", files }, (box, env) => {
       const cacheFile = cachePathForArchive(join(box.home, archiveName), box.env);
       const out = runHooked(argv, env);
-      assert.equal(out.status, "defer");
+      assert.equal(out.status, status);
+      if (out.status === "handled") assert.equal(out.exitCode, 3);
       if (cacheFile !== undefined) assert.equal(existsSync(cacheFile), false);
-    },
-  );
+    });
+  }
 });
 
 void test("E3 GIT_EDITOR and GIT_PAGER stay native via watchPlainGit and match Python", () => {

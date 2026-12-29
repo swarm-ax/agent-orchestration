@@ -13,7 +13,7 @@ import {
 } from "./crdt.ts";
 import type { Clock, PlanItem, PlanState } from "./crdt.ts";
 import { openCatalog, transaction } from "./database.ts";
-import { readStable, replaceChecked, scanDirectory } from "./files.ts";
+import { readStableRetry, replaceChecked, scanDirectory } from "./files.ts";
 import type { IndexedEntry, ReadBytes } from "./files.ts";
 import { computeGraphDepth } from "./graph.ts";
 import { withPlanLock } from "./lock.ts";
@@ -182,7 +182,7 @@ export class PlanCatalog {
     try {
       if (existing?.rollback !== undefined && !resume)
         return deferred(known, "Markdown rollback is active");
-      const file = readStable(join(this.root, name), this.#readBytes);
+      const file = readStableRetry(join(this.root, name), this.#readBytes);
       const full = digest(file.bytes);
       if (existing?.rollback !== undefined && full !== existing.rollback)
         return deferred(
@@ -217,7 +217,7 @@ export class PlanCatalog {
     const { pending } = snapshot;
     if (!pending) return deferred(snapshot.digest, "Projection intent changed; retry sync");
     const path = join(this.root, name);
-    const file = readStable(path, this.#readBytes);
+    const file = readStableRetry(path, this.#readBytes);
     const full = digest(file.bytes);
     if (full !== pending.target) {
       if (full !== pending.base)
@@ -227,7 +227,7 @@ export class PlanCatalog {
         throw new Error("Projection no longer matches the stored intent");
       replaceChecked(path, file, rendered.bytes, this.#readBytes);
       this.#afterReplace?.();
-      if (digest(readStable(path, this.#readBytes).bytes) !== pending.target)
+      if (digest(readStableRetry(path, this.#readBytes).bytes) !== pending.target)
         return deferred(snapshot.digest, "Markdown changed after projection replace");
     }
     snapshot.digest = pending.digest;
@@ -275,7 +275,7 @@ export class PlanCatalog {
           const snapshot = this.#get(name);
           if (!snapshot)
             return deferred("", "Synchronize the plan before entering Markdown rollback");
-          const { bytes } = readStable(path, this.#readBytes);
+          const { bytes } = readStableRetry(path, this.#readBytes);
           const table = readTable(bytes);
           if (snapshot.rollback !== undefined)
             return deferred(snapshot.digest, "Markdown rollback is active");
@@ -315,7 +315,7 @@ export class PlanCatalog {
           const existing = this.#get(name);
           if (existing?.rollback !== undefined)
             return deferred(existing.digest, "Markdown rollback is active");
-          const current = readStable(path, this.#readBytes);
+          const current = readStableRetry(path, this.#readBytes);
           if (digest(current.bytes) !== base) return deferred(existing?.digest ?? "", conflict);
           const before = parseTable(current.bytes);
           const snapshot = existing ?? initial(before);
@@ -335,7 +335,7 @@ export class PlanCatalog {
         this.#afterReplace?.();
         return transaction(this.#db, () => {
           const snapshot = this.#get(name);
-          const current = parseTable(readStable(path, this.#readBytes).bytes);
+          const current = parseTable(readStableRetry(path, this.#readBytes).bytes);
           if (!snapshot || !settle(snapshot, current))
             return deferred(snapshot?.digest ?? "", "Markdown changed after commit; retry sync");
           this.#write(name, snapshot);

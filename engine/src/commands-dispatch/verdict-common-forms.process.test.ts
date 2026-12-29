@@ -257,18 +257,6 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "bound final-review replay defers",
-    prepare: (repo) => void pull(repo),
-    ledger: lines(
-      receipt({ ...range, review_families: ["claude"] }),
-      ...rounds(3),
-      capDecision,
-      boundSelect(range),
-    ),
-    args: [...t3({ "--base": range.base, "--head": range.head }), "--final-review"],
-    defers: true,
-  },
-  {
     name: "bound worker_run conflict defers",
     ledger: lines(receipt(), boundSelect()),
     args: t3({ "--worker-run": "run-2" }),
@@ -587,6 +575,21 @@ const cases: Case[] = [
     args: t3(noSettings),
     ledger: lines(receipt(), boundSelect({ worker: 123 })),
     defers: true,
+  },
+  {
+    name: "unbound generated item id under a paused plan defers",
+    args: ["--ref", "i-79403a38", "--expected", "claude:claude-opus-5-5@high"],
+    files: {
+      "plans/p.md": `## Current state
+| Item | State | PR / issue | Needs owner |
+| --- | --- | --- | --- |
+| Prune | pending | #12 | |
+
+<!-- orch:paused {"ref #12":"wait"} -->
+`,
+    },
+    defers: true,
+    refused: true,
   },
 ];
 
