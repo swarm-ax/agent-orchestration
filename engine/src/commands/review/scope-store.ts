@@ -8,12 +8,12 @@ import * as h from "./node-round-helpers.ts";
 import { rereadOnce } from "./read-journal.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
-import { filedLabel, needsFirstLock, prior, type Receipt } from "./scope-prior.ts";
+import { filedLabel, newLabelDefer, prior, type Receipt } from "./scope-prior.ts";
 
 export function recordScope(
   path: string,
   config: h.RoundAssets,
-  env: h.Env,
+  where: { cwd: string; env: h.Env },
   typed: Receipt,
   now: unknown,
   lines: string[],
@@ -49,9 +49,10 @@ export function recordScope(
     const real = ledgerPath(path, true);
     const state = rereadOnce(() => prior(real, row, raw));
     if (state === "identity" || state === "multiple") return held(state);
-    if (needsFirstLock(real, raw)) return { status: "defer", reason: "scope first receipt" };
+    const python = newLabelDefer(real, raw, where);
+    if (python !== undefined) return { status: "defer", reason: python };
     const version = h.installedVersion();
-    const write = reviewWriter(real, config, { env, skillVersion: version });
+    const write = reviewWriter(real, config, { env: where.env, skillVersion: version });
     const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, raw) };
     write.check();
     appendPreflight(real);

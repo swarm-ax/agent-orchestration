@@ -1,10 +1,13 @@
 // Which `scope --ref` labels the engine files itself, and what the ledger already holds for one.
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { relative } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { reviewsLockPath } from "../landing/forge/state-files.ts";
 import { plainLabel, safeRef } from "../ledger/attempt.ts";
+import { toplevel, type Where } from "../ledger/log-repo.ts";
+import { LEDGER_LOCK } from "../ledger/store.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 
@@ -81,9 +84,29 @@ export function filedLabel(raw: string): string | undefined {
   return known && !UNPROVEN.test(clean) ? clean : undefined;
 }
 
-/**
- * A new label is answered only beside an initialised reviews lock: taking a missing or empty one
- * writes it, which a late defer could not undo.
- */
-export const needsFirstLock = (real: string, raw: string): boolean =>
-  !safeRef(raw) && (statSync(reviewsLockPath(real), { throwIfNoEntry: false })?.size ?? 0) === 0;
+// Initialised, in rollback mode (header bytes 18 and 19) and at user_version 1 (offset 60): taking
+// such a lock leaves its bytes as they are. Read as bytes, since SQLite may write on open.
+function settled(lock: string): boolean {
+  if (!statSync(lock, { throwIfNoEntry: false })?.isFile()) return false;
+  const head = readFileSync(lock);
+  return (
+    head.length >= 100 &&
+    head.toString("latin1", 0, 16) === "SQLite format 3\0" &&
+    head[18] === 1 &&
+    head[19] === 1 &&
+    head.readUInt32BE(60) === 1
+  );
+}
+
+/** Why Python must file a new label, decided without opening or writing anything. */
+export function newLabelDefer(real: string, raw: string, where: Where): string | undefined {
+  if (safeRef(raw)) return undefined;
+  // Python writes the receipt before it takes the diff, which a ledger in the checkout is part of.
+  const top = toplevel(where);
+  if (top === undefined || !relative(top, real).startsWith("../"))
+    return "scope ledger inside checkout";
+  // Any other lock would be created, initialised or converted, and a late defer cannot undo that.
+  return [reviewsLockPath(real), real + LEDGER_LOCK].every(settled)
+    ? undefined
+    : "scope lock setup";
+}

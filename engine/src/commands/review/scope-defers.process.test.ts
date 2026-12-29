@@ -2,7 +2,15 @@
 // repository, ledger folder and assets untouched. Under-lock deferrals are in scope-race.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -59,10 +67,24 @@ const transfers = file("transfers.yaml", "preferences:\n  review:\n    repo_tran
 function ledger(name: string, rows: readonly object[], locked = true): string {
   const path = file(name, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
   if (locked) underReviewsLock(realpathSync(path), undefined, () => undefined);
+  // The write lock is the same one-table guard database.
+  if (locked) copyFileSync(`${path}.reviews.lock.sqlite`, `${path}.write.lock.sqlite`);
   return path;
 }
 const empty = ledger("empty.jsonl", []);
 const unlocked = ledger("unlocked.jsonl", [], false);
+const writeless = ledger("writeless.jsonl", [], false);
+underReviewsLock(realpathSync(writeless), undefined, () => undefined);
+const wal = ledger("wal.jsonl", []);
+// Header bytes 18 and 19 are 2 in a database left in WAL mode.
+const header = readFileSync(`${wal}.reviews.lock.sqlite`);
+header.fill(2, 18, 20);
+writeFileSync(`${wal}.reviews.lock.sqlite`, header);
+const inner = repository("inner");
+const within = join(inner, "receipts.jsonl");
+writeFileSync(within, "");
+underReviewsLock(realpathSync(within), undefined, () => undefined);
+copyFileSync(`${within}.reviews.lock.sqlite`, `${within}.write.lock.sqlite`);
 const range = { event: "implementation", repo: "widget", ref: "topic" };
 const other = ledger("identity.jsonl", [{ ...range, ref: "topic" }]);
 const unreadable = file("bad.jsonl", "{bad\n");
@@ -205,7 +227,15 @@ const CASES: readonly Case[] = [
   ["label", "scope non-local ref", receipt({ "--ref": "o/r" })],
   ["ledger", "scope receipt identity", receipt({ "--ledger": other })],
   ["ledger", "scope receipt multiple", receipt({ "--ledger": twice() })],
-  ["ledger", "scope first receipt", receipt({ "--ref": "item 1", "--ledger": unlocked })],
+  ["ledger", "scope lock setup", receipt({ "--ref": "item 1", "--ledger": unlocked })],
+  ["ledger", "scope lock setup", receipt({ "--ref": "item 1", "--ledger": writeless })],
+  ["ledger", "scope lock setup", receipt({ "--ref": "item 1", "--ledger": wal })],
+  [
+    "ledger",
+    "scope ledger inside checkout",
+    receipt({ "--ref": "item 1", "--ledger": "receipts.jsonl" }),
+    inner,
+  ],
   ["ledger", "scope ledger preflight", receipt({ "--ledger": unreadable })],
   ["ledger", "scope ledger preflight", receipt(), plain, { host: "!" }],
 ];
@@ -213,11 +243,13 @@ const CASES: readonly Case[] = [
 for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)
   void test(`scope defers in ${phase}: ${reason}`, () => {
     const before = tree(box);
+    const typed = [...argv];
     const result = runScopeCommand(argv, {
       cwd,
       env: overrides.host === undefined ? env : { ...env, AO_HOST_ID: overrides.host },
       exec: overrides.exec,
     });
     assert.deepEqual(result, { status: "defer", reason });
+    assert.deepEqual(argv, typed);
     assert.deepEqual(tree(box), before);
   });

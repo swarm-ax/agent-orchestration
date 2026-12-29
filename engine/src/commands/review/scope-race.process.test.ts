@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   appendFileSync,
   mkdirSync,
   mkdtempSync,
@@ -51,6 +52,8 @@ function ledger(): { dir: string; path: string } {
   const path = join(dir, "ledger.jsonl");
   writeFileSync(path, "");
   underReviewsLock(realpathSync(path), undefined, () => undefined);
+  // The write lock is the same one-table guard database.
+  copyFileSync(`${path}.reviews.lock.sqlite`, `${path}.write.lock.sqlite`);
   return { dir, path };
 }
 const receipt = {
@@ -81,7 +84,7 @@ function raced(ref: string, meanwhile: Meanwhile) {
   const result = recordScope(
     path,
     { map: new Map(), text: "" },
-    mine,
+    { cwd: repo, env: mine },
     { ...receipt, ref },
     "2026-12-01T00:00:00Z",
     [],

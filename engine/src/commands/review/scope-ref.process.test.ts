@@ -1,7 +1,15 @@
 // `scope --ref` labels that Python files under a cleaned key with a local identity.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -61,6 +69,8 @@ function seeded(rows: readonly object[], locked = true): string {
   const path = join(box, `ledger-${String(boxes++)}.jsonl`);
   writeFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
   if (locked) underReviewsLock(realpathSync(path), undefined, () => undefined);
+  // The write lock is the same one-table guard database.
+  if (locked) copyFileSync(`${path}.reviews.lock.sqlite`, `${path}.write.lock.sqlite`);
   return path;
 }
 type Row = Record<string, unknown>;
