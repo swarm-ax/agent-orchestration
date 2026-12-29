@@ -115,8 +115,8 @@ function checkDepth(line: string): void {
 
 export function rollout(path: string): Record<string, unknown> | undefined {
   const text = readText(path);
-  // Python's json.loads(bytes) detects UTF-16 without a BOM from a NUL in the first two bytes.
-  if (text.slice(0, 2).includes("\0")) return deferNow("Codex rollout encoding needs Python");
+  // Python's json.loads(bytes) detects UTF-16/32 without a BOM per line from NUL bytes.
+  if (text.includes("\0")) return deferNow("Codex rollout encoding needs Python");
   // The original characters still reach the record parser. Only the ignore-case search needs
   // a separate guard for Python's special folds.
   try {

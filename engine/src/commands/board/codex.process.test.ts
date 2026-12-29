@@ -208,6 +208,24 @@ await runCases([
     },
   ),
   tick(
+    "Codex UTF-16LE line after UTF-8 lines defers",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]:
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          Buffer.from(
+            '{"timestamp":"2026-12-01T10:05:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}}',
+            "utf16le",
+          ).toString("latin1"),
+      },
+      defers: true,
+      reason: "Codex rollout encoding needs Python",
+    },
+  ),
+  tick(
     "Codex nonempty sessions directory filters rollouts",
     ["--plans-dir", "p", "--from", "codex", "sessions"],
     {
