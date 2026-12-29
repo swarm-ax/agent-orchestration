@@ -5,8 +5,6 @@ import { record } from "../contracts.ts";
 import { adviseRetry, invalidKeyMessage, validKey } from "../rpc-idempotency.ts";
 import { takeKey } from "../slice-router/rpc-gates.ts";
 
-export { blankPathOption };
-
 type PipeCaller = { env: NodeJS.ProcessEnv; pipe?: boolean; durable?: boolean | undefined };
 type Reply = {
   jsonrpc: string;

@@ -1,16 +1,23 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
-import { helpText, mayColourUsage } from "./commands/shared/help.ts";
-import { parseScope } from "./commands/shared/namespace.ts";
+import { helpText } from "./commands/shared/help.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
 import {
-  blankPathOption,
   invalidSoleKey,
   pipeBoardAction,
   pipeKeyedHelp,
   pipeRefusal,
   pipeSnapshotBlankPath,
 } from "./pipe/rpc-pipe.ts";
+import {
+  admitCommand,
+  isValidRpcId,
+  notRunReply,
+  parserReply,
+  resolveCaller,
+  usageError,
+  type RpcReply as Reply,
+} from "./rpc-batch.ts";
 import {
   hasKey,
   adviseRetry,
@@ -21,7 +28,6 @@ import {
   validFrictionPrefix,
 } from "./rpc-idempotency.ts";
 import {
-  directory,
   resetWrite,
   withSyncMode,
   writeGuard,
@@ -36,8 +42,20 @@ import {
   takeKey,
 } from "./slice-router/rpc-gates.ts";
 
-const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
-const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
+const supported = new Set([
+  "severity",
+  "classify",
+  "surface",
+  "history",
+  "plan-check",
+  "backlog",
+  "scope",
+  "policy",
+  "check",
+  "item",
+  "log",
+  "snapshot",
+]);
 type RpcOptions = { durable?: boolean | undefined };
 type Caller = {
   cwd: string;
@@ -45,12 +63,6 @@ type Caller = {
   permit?: Permit;
   pipe?: boolean;
 } & RpcOptions;
-type Reply = {
-  jsonrpc: string;
-  id: unknown;
-  result?: unknown;
-  error?: { code: number; message: string; data?: string | undefined };
-};
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
   id,
@@ -61,38 +73,6 @@ type Action = Reply | typeof defer | (() => Reply | typeof defer);
 const invalid = () => error(null, -32600, "Invalid Request");
 const failure = (id: unknown) => error(id, -32603, "Internal error");
 const paramsError = (id: unknown, data?: string) => error(id, -32602, "Invalid params", data);
-
-function usageError(id: unknown, data: string, caller: Caller): Reply | typeof defer {
-  // The isolated Python worker honours NO_COLOR before FORCE_COLOR.
-  return (caller.env.NO_COLOR ?? "") === "" && mayColourUsage(caller.env)
-    ? defer
-    : paramsError(id, data);
-}
-
-function admit(
-  command: string,
-  argv: string[],
-  id: unknown,
-  caller: Caller,
-): Reply | boolean | typeof defer {
-  if (command === "scope") {
-    const parsed = parseScope(["scope", ...argv], { cwd: caller.cwd, home: caller.env.HOME });
-    if (parsed.status === "handled") return paramsError(id, parsed.stderr);
-    if (parsed.status === "defer") return defer;
-    const ns = parsed.namespace;
-    return ns.ref === null && ns.author === null && ns.author_role === null;
-  }
-  if (command === "board")
-    return (
-      argv.includes("--json") &&
-      !argv.some((arg) =>
-        ["--nudge", "--publish", "--ack-version", "--reconcile", "--forge-repo"].includes(
-          arg.split("=")[0] ?? "",
-        ),
-      )
-    );
-  return readOnly.has(command);
-}
 
 function invoke(
   command: string,
@@ -189,62 +169,6 @@ function withHarness(caller: Caller, harness: string | null): Caller {
   return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
-function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
-  if (!blankPathOption(argv, ["--out", "--assets", "--repo", "--repo-dir"])) return undefined;
-  // Only answer when no earlier option can change argparse's first error.
-  const [option, adapter, listing, out] = argv;
-  if (
-    option !== "--from" ||
-    (adapter !== "t3" && adapter !== "codex") ||
-    listing === undefined ||
-    listing.startsWith("-")
-  )
-    return defer;
-  if (
-    (out === "--out" && argv.length === 5) ||
-    (out?.startsWith("--out=") === true && argv.length === 4)
-  )
-    return paramsError(id, "--out requires a non-empty path");
-  return defer;
-}
-
-function parserReply(
-  command: string,
-  argv: string[],
-  id: unknown,
-  caller: Caller,
-): Reply | typeof defer | undefined {
-  if (argv.includes("--help") || argv.includes("-h")) {
-    const stdout = helpText(command, argv, caller.env);
-    return stdout === undefined
-      ? defer
-      : { jsonrpc: "2.0", id, result: { status: 0, stdout, stderr: "", writes: false } };
-  }
-  const flags: readonly string[] = cli.orch[command as keyof typeof cli.orch];
-  if (argv.some((arg) => arg.startsWith("--") && !flags.includes(arg.split("=")[0] ?? "")))
-    return defer;
-  if (argv.length === 0 && (command === "item" || command === "plan-check")) {
-    const usage =
-      command === "item"
-        ? helpText("item", ["--help"], caller.env)?.split("\n")[0]
-        : "usage: orch.py plan-check <plan.md> [options]";
-    return usage === undefined
-      ? defer
-      : usageError(
-          id,
-          `${usage}\norch.py ${command}: error: the following arguments are required: plan\n`,
-          caller,
-        );
-  }
-  if (command === "snapshot" && argv.length === 0)
-    return usageError(
-      id,
-      "usage: orch.py snapshot [options]\norch.py snapshot: error: the following arguments are required: LISTING\n",
-      caller,
-    );
-  return command === "snapshot" && caller.pipe !== true ? snapshotPathError(argv, id) : undefined;
-}
-
 function keyedAction(
   command: string,
   argv: string[],
@@ -293,7 +217,7 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
-  const answer = parserReply(command, argv, id, caller);
+  const answer = parserReply(command, argv, id, caller, defer);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
@@ -311,9 +235,10 @@ function commandAction(
       id,
       `usage: orch.py ${command} [options]\norch.py ${command}: error: argument --idempotency-key: expected one argument\n`,
       caller,
+      defer,
     );
   if (method === "query") {
-    const allowed = admit(command, argv, id, caller);
+    const allowed = admitCommand(command, argv, id, caller, defer);
     if (typeof allowed !== "boolean") return allowed;
     if (!allowed || keyed) return error(id, -32602, "Use mutate for commands that can write state");
   }
@@ -327,7 +252,7 @@ function commandAction(
   const board = pipeBoardAction(
     command,
     caller,
-    () => admit(command, argv, id, caller) === true,
+    () => admitCommand(command, argv, id, caller, defer) === true,
     () => invoke(command, argv, id, caller),
   );
   if (board !== undefined) return board;
@@ -341,7 +266,7 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const bad = { action: invalid(), notify: false, id: null, mutation: false };
   if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;
   const { id = null, method, params = {} } = item;
-  if (id !== null && typeof id !== "string" && !JSON.isRawJSON(id)) return bad;
+  if (!isValidRpcId(id)) return bad;
   if (!caller && !method) return bad;
   const action = caller
     ? prepare(method, params, id, caller, batch)
@@ -351,9 +276,6 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
     caller?.durable === true && method === "mutate" && record(params) && hasKey(params.argv);
   return { action, notify: !Object.hasOwn(item, "id"), id, mutation, advise };
 }
-
-const notRun = (id: unknown): Reply =>
-  error(id, -32000, "Not run: the batch holds a refused --ref; send this request on its own");
 
 // A handler can still defer after inspecting its host. Until every item can
 // be preflighted, never start a mutation alongside another batch item.
@@ -369,42 +291,18 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
     let response: Reply | typeof defer;
     try {
       const unsafe = held && (mutation || action === defer);
-      response = unsafe ? notRun(id) : typeof action === "function" ? action() : action;
+      response = unsafe ? notRunReply(id) : typeof action === "function" ? action() : action;
     } catch {
       response = failure(id);
     }
     if (response === defer) {
       if (!held) return undefined;
-      response = notRun(id);
+      response = notRunReply(id);
     }
     if (advise === true && response.error) adviseRetry(response.error);
     if (!notify) replies.push(response);
   }
   return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
-}
-
-function resolveCaller(context: unknown): (Caller & { mask?: number }) | undefined {
-  const ctx = context === null ? {} : context;
-  if (!record(ctx) || Object.keys(ctx).some((key) => !["env", "umask", "cwd"].includes(key)))
-    return undefined;
-  const cwd = directory(ctx.cwd);
-  if (cwd === undefined) return undefined;
-  const { env, umask: mask } = ctx;
-  if (env === undefined && mask === undefined) return { cwd, env: process.env };
-  if (!record(env) || typeof mask !== "number" || !Number.isInteger(mask) || mask < 0 || mask > 511)
-    return undefined;
-  if (
-    !Object.entries(env).every(
-      ([key, v]) =>
-        key !== "" &&
-        !key.includes("=") &&
-        !key.includes("\0") &&
-        typeof v === "string" &&
-        !v.includes("\0"),
-    )
-  )
-    return undefined;
-  return { cwd, env: env as NodeJS.ProcessEnv, mask };
 }
 
 /** Undefined is a pre-effect deferral. An empty string is a completed notification. */

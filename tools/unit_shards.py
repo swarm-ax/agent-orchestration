@@ -414,6 +414,7 @@ ENGINE_STANDALONE = {
         "lifecycle-sanitize",
         "lifecycle-stdin",
         "lifecycle-supervisor",
+        "rpc-batch",
         "rpc-executor",
         "rpc-idempotency",
         "rpc-key-validation",
