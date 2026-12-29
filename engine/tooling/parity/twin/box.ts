@@ -58,7 +58,7 @@ export const REFUSAL =
   "the twin replay needs bwrap with user namespaces; action: run it where `bwrap --ro-bind / / true` works";
 
 /** The bwrap options of `copy`'s box for `call`; its command goes after them, on bwrap's line. */
-export function boxArgs(copy: Copy, real: Real, call: Boxed): string[] {
+export function boxArgs(copy: Copy, real: Real | Binds, call: Boxed): string[] {
   const runtime = `/run/user/${process.getuid?.() ?? 0}`;
   const words = (call.words ?? []).flatMap((word) => [word, word.slice(word.indexOf("=") + 1)]);
   const named = [call.cwd, ...call.command, ...words]
@@ -71,7 +71,7 @@ export function boxArgs(copy: Copy, real: Real, call: Boxed): string[] {
     ["--ro-bind", "/", "/", "--dev", "/dev", "--ro-bind-try", "/dev/shm", "/dev/shm"],
     ["--proc", "/proc", "--tmpfs", "/tmp", ...shown],
     existsSync(runtime) ? ["--tmpfs", runtime] : [],
-    bound(copy, real).flatMap(([at, from]) => ["--bind", from, at]),
+    ("config" in real ? bound(copy, real) : real).flatMap(([at, from]) => ["--bind", from, at]),
     ["--bind", copy.tmp, copy.tmp, "--chdir", call.cwd, ...env],
     ["--unshare-net", "--unshare-pid", "--new-session", "--die-with-parent"],
   ].flat();
@@ -104,7 +104,7 @@ export const bwrapWorks = (): boolean =>
   bwrap(["--ro-bind", "/", "/", "--unshare-net"], ["true"], 10_000).status === 0;
 
 /** Runs one side of a call in its box; the box dies with the run at `timeoutMs`. */
-export function inBox(copy: Copy, real: Real, call: Boxed, timeoutMs: number): Ran {
+export function inBox(copy: Copy, real: Real | Binds, call: Boxed, timeoutMs: number): Ran {
   const done = bwrap(boxArgs(copy, real, call), call.command, timeoutMs);
   const started = /"exit-code"/u.test(String(done.output[3] ?? ""));
   // spawnSync cuts a run whose pipes hold more than `maxBuffer` bytes in all, and says so.
