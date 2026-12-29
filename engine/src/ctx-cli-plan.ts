@@ -18,12 +18,12 @@ export async function readPlanTable(
   assertWellFormedNoNul(operand, flag);
   if (!operand.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
   const path = join(realpathSync(dirname(operand)), basename(operand));
-  const { readStable } = await import("./plan-catalog/files.ts");
+  const { readStableRetry } = await import("./plan-catalog/files.ts");
   const { parseTable } = await import("./plan-catalog/boundary.ts");
   const { importTable } = await import("./plan-catalog/projection.ts");
   const { nextClock } = await import("./plan-catalog/crdt.ts");
   const { extractPlanRepo } = await import("./plan-catalog/queries.ts");
-  const bytes = readStable(path, readFileSync).bytes;
+  const bytes = readStableRetry(path, readFileSync).bytes;
   const table = parseTable(bytes);
   if (!table) throw new SessionContextError("Add an Items table inside Current state");
   return {
@@ -42,7 +42,7 @@ async function readCheckedPlan(options: Options) {
   assertWellFormedNoNul(file, "--file");
   if (!file.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
   const path = join(realpathSync(dirname(file)), basename(file));
-  const { readStable } = await import("./plan-catalog/files.ts");
+  const { readStableRetry } = await import("./plan-catalog/files.ts");
   const { parseTable } = await import("./plan-catalog/boundary.ts");
   const { importTable } = await import("./plan-catalog/projection.ts");
   const { nextClock } = await import("./plan-catalog/crdt.ts");
@@ -52,7 +52,7 @@ async function readCheckedPlan(options: Options) {
     validateItemMarkersNoBom,
     validateSingleCurrentState,
   } = await import("./plan-catalog/queries.ts");
-  const rawBytes = readStable(path, readFileSync).bytes;
+  const rawBytes = readStableRetry(path, readFileSync).bytes;
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes);
@@ -123,11 +123,11 @@ export async function planReadyCommand(options: Options): Promise<string> {
 }
 
 async function checkTable(path: string): Promise<void> {
-  const { readStable } = await import("./plan-catalog/files.ts");
+  const { readStableRetry } = await import("./plan-catalog/files.ts");
   const { parseTable } = await import("./plan-catalog/boundary.ts");
   let table;
   try {
-    table = parseTable(readStable(path, readFileSync).bytes);
+    table = parseTable(readStableRetry(path, readFileSync).bytes);
   } catch (error) {
     throw new SessionContextError(error instanceof Error ? error.message : String(error));
   }

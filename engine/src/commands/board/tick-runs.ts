@@ -66,6 +66,17 @@ export function requireNoFastRuns(
 ): void {
   if (active.size === 0) return;
   checkCatalog(view, catalog);
+  readFastRuns(view, catalog, ledger, active, options, true);
+}
+
+function readFastRuns(
+  view: AssetsView | undefined,
+  catalog: YamlMap,
+  ledger: string,
+  active: ReadonlySet<string>,
+  options: FastRunsOptions,
+  retry: boolean,
+): void {
   const fail = (_kind: string, reason: string): never => deferNow(reason);
   const real = located(ledger, fail);
   if (real === undefined) return;
@@ -77,7 +88,12 @@ export function requireNoFastRuns(
       const now = named(real, fail);
       return now?.ino === activeSeg?.stat.ino && now?.dev === activeSeg?.stat.dev;
     };
-    if (!current()) deferNow("ledger rotated while reading");
+    const firstWrite = (): boolean => retry && activeSeg === undefined && listed.length === 0;
+    if (!current()) {
+      if (!firstWrite()) deferNow("ledger rotated while reading");
+      readFastRuns(view, catalog, ledger, active, options, false);
+      return;
+    }
     staged = checkArchives(view, catalog, active, listed, options);
     if (activeSeg !== undefined)
       scanTierFd(activeSeg.fd, (row, thread, tier) => {
@@ -85,8 +101,11 @@ export function requireNoFastRuns(
       });
     options.afterRead?.();
     const after = archivesOf(real, fail);
-    if (!current() || after.join("\n") !== listed.join("\n"))
-      deferNow("ledger rotated while reading");
+    if (!current() || after.join("\n") !== listed.join("\n")) {
+      if (!firstWrite() || after.length > 0) deferNow("ledger rotated while reading");
+      readFastRuns(view, catalog, ledger, active, options, false);
+      return;
+    }
   } finally {
     if (activeSeg !== undefined) closeSync(activeSeg.fd);
   }
