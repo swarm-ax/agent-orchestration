@@ -15,6 +15,8 @@ type ScopeCommandContext = { cwd: string; home?: string | undefined; env: Env };
 const defer = (reason: string): CommandResult => ({ status: "defer", reason });
 
 const unprintable = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
+const workType = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const signalName = pythonRegex(String.raw`^[\w.-]+\Z`);
 const language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 
 function ownerLanguage(config: ReturnType<typeof taskAssets>, tag: string | undefined) {
@@ -36,17 +38,13 @@ function brief(
       "action: pass a one-line --outcome and --stop criterion for the implementation brief",
     ]);
   const owner = ownerLanguage(config, fields.get("Owner-language"));
-  const raw = fields.get("Tick");
-  const tick = raw === undefined ? undefined : typed("Tick", raw)?.[0];
-  if (tick && [...tick.keys()].some((key) => key !== "interval_minutes"))
-    return defer("scope custom brief options");
   const local = preference(config, "tick");
   const minutes = preference(config, "tick.interval_minutes");
   const fallback =
     positive(minutes) && local instanceof Map && !isWholeDecimal(local, "interval_minutes")
       ? minutes
       : 30;
-  const interval = tick?.get("interval_minutes");
+  const interval = projectInterval(fields.get("Tick"));
   const implement = fields.get("Implement");
   const review = fields.get("Review");
   return handled(0, [
@@ -87,6 +85,35 @@ function duplicateProvider(config: ReturnType<typeof taskAssets>): string | unde
 
 const positive = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v > 0 && v < 2 ** 31;
+
+function validTickOption(key: string, value: unknown): boolean {
+  switch (key) {
+    case "jitter_seconds":
+      return value === 0 || positive(value);
+    case "stall_minutes_by_work_type":
+      return (
+        value instanceof Map &&
+        [...value].every(
+          ([work, bound]) => typeof work === "string" && workType.test(work) && positive(bound),
+        )
+      );
+    case "signals":
+      return (
+        Array.isArray(value) &&
+        value.every((name) => typeof name === "string" && signalName.test(name))
+      );
+    default:
+      return positive(value);
+  }
+}
+
+/** Python discards the entire Tick map if any recognized option is invalid. */
+function projectInterval(raw: string | undefined): unknown {
+  const tick = raw === undefined ? undefined : typed("Tick", raw)?.[0];
+  return tick && [...tick].every(([key, value]) => validTickOption(key, value))
+    ? tick.get("interval_minutes")
+    : undefined;
+}
 
 export function routeTask(
   a: Row,
@@ -129,7 +156,6 @@ function highRisk(a: Row, root: string, ctx: ScopeCommandContext): CommandResult
         ? setting
         : preference(config, "surface.delegate_high_risk") === true;
     if (!delegate) return undefined;
-    if (policy.invalidFields.size > 0) return defer("scope invalid brief policy");
     return brief(a, policy.fields, config);
   } catch {
     return defer("scope task policy unavailable");

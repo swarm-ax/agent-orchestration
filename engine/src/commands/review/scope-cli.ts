@@ -5,7 +5,7 @@ import { readRegularFile, statSync } from "../../regular-file.ts";
 import { parseScope } from "../shared/namespace.ts";
 import { globRegExp } from "./glob.ts";
 import { isSafeRef, reviewGit } from "./refs.ts";
-import { compatibility } from "./round-policy.ts";
+import { scopeWarnings } from "./scope-policy.ts";
 import { scopeReceipt } from "./scope-receipt.ts";
 import { routeTask } from "./scope-task.ts";
 import { runScope, type ScopeRequest } from "./scope.ts";
@@ -82,15 +82,32 @@ export function runScopeCommand(
   const expect = readExpect(ns.expect);
   if (expect === undefined) return defer("scope invalid --expect glob needs Python");
   const root = typeof ns.repo === "string" && ns.repo !== "" ? ns.repo : ctx.cwd;
+  let warnings: string;
   try {
-    compatibility(root, { ...ctx.env });
+    warnings = scopeWarnings(root, { ...ctx.env }, ctx.home ?? ctx.env.HOME ?? "");
   } catch {
     return defer("scope compatibility warning needs Python");
   }
-  const task = routeTask(ns, root, ctx);
-  if (task !== undefined) return task;
+  const result =
+    routeTask(ns, root, ctx) ?? diffScope(ns, ctx, root, scopeRequest(ns, base, expect), argv);
+  return result.status === "handled"
+    ? {
+        status: "handled",
+        exitCode: result.exitCode,
+        stdout: warnings + result.stdout,
+        stderr: result.stderr,
+      }
+    : result;
+}
+
+function diffScope(
+  ns: Readonly<Record<string, unknown>>,
+  ctx: ScopeCommandContext,
+  root: string,
+  request: ScopeRequest,
+  argv: readonly string[],
+): ScopeCommandResult {
   const receipt = ns.author !== null || ns.author_role !== null || ns.ref !== null;
-  const request = scopeRequest(ns, base, expect);
   const git = reviewGit(ctx.exec ?? spawnTextExec, {
     cwd: root,
     env: receipt ? { ...ctx.env, GIT_OPTIONAL_LOCKS: "0" } : ctx.env,
@@ -109,8 +126,16 @@ export function runScopeCommand(
       },
     );
     if (receipt && range !== undefined) {
-      if (outcome.code !== 0) return defer("scope receipt diff failed");
-      return scopeReceipt(ns, ctx, root, git, range, outcome.lines, ["scope", ...argv]);
+      const result = scopeReceipt(ns, ctx, root, git, range, outcome.lines, ["scope", ...argv]);
+      // Python prints the receipt before reporting a failed diff.
+      return result.status === "handled" && result.exitCode === 0
+        ? {
+            status: "handled",
+            exitCode: outcome.code,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }
+        : result;
     }
     return {
       status: "handled",

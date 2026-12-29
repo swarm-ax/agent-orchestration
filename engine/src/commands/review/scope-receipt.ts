@@ -67,7 +67,17 @@ export function scopeReceipt(
       effort: parsed[2],
       family: group,
     };
-    if (preference(config.map, "review.repo_transfers") !== undefined)
+    const transfers = preference(config.map, "review.repo_transfers");
+    if (transfers !== undefined && (!(transfers instanceof Map) || transfers.size > 0))
+      return defer("scope repo transfers");
+    const overlays = config.map.get("harnesses");
+    if (
+      overlays instanceof Map &&
+      [...overlays.values()].some(
+        (overlay) =>
+          overlay instanceof Map && preference(overlay, "review.repo_transfers") !== undefined,
+      )
+    )
       return defer("scope repo transfers");
     const ledgerArg = h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl");
     const path = resolve(ctx.cwd, ledgerArg);

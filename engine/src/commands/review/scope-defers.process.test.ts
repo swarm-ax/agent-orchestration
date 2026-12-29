@@ -108,11 +108,6 @@ function crissCross(): { dir: string; base: string; head: string } {
 }
 const criss = crissCross();
 
-/** Real git, except that `diff` exits 1. */
-const failedDiff: Exec = (request) =>
-  request.args.includes("diff")
-    ? { kind: "exit", status: 1, stdout: Buffer.from(""), stderr: Buffer.from("") }
-    : spawnTextExec(request);
 /** Real git, except that `diff` throws. */
 const thrownDiff: Exec = (request) =>
   request.args.includes("diff") ? assert.fail("diff unavailable") : spawnTextExec(request);
@@ -160,22 +155,18 @@ const CASES: readonly Case[] = [
   ["flags", "scope implementation receipt needs Python", [...HEAD, "--ledger", empty]],
   ["flags", "scope unsafe base needs Python", ["--base", "a..b"]],
   ["flags", "scope invalid --expect glob needs Python", [...HEAD, "--expect", "[z-a]"]],
-  [
-    "policy",
-    "scope compatibility warning needs Python",
-    HEAD,
-    repository("outdated", "- Skill-version: >=999.0.0"),
-  ],
-  [
-    "task",
-    "scope invalid brief policy",
-    brief,
-    repository("invalid", `${surface(delegated)}\n- Owner-language: `),
-  ],
   ["task", "scope task policy unavailable", [...brief, "--assets", state], delegatedRepo],
   ["git", "scope diff needs Python", HEAD, plain, { exec: thrownDiff }],
-  ["git", "scope receipt diff failed", receipt(), plain, { exec: failedDiff }],
-  ["receipt", "scope repo transfers", receipt({ "--assets": transfers })],
+  [
+    "receipt",
+    "scope repo transfers",
+    receipt({
+      "--assets": file(
+        "configured-transfers.yaml",
+        "preferences:\n  review:\n    repo_transfers: {github.com/acme/old: github.com/acme/widget}\n",
+      ),
+    }),
+  ],
   ["receipt", "scope author configuration", receipt({ "--catalog": join(box, "absent.yaml") })],
   ["ledger", "scope receipt identity", receipt({ "--ledger": other })],
   ["ledger", "scope receipt multiple", receipt({ "--ledger": twice() })],
@@ -256,6 +247,34 @@ const native: [string, string[], string, typeof codex?][] = [
   ],
   ["invalid bool", brief, repository("option", surface('{"delegate_high_risk": "yes"}'))],
   ["invalid sibling", brief, repository("zero", surface('{"orchestrator_min_hours":0}'))],
+  [
+    "custom tick options",
+    brief,
+    repository(
+      "custom-tick",
+      surface(delegated) +
+        '\n- Tick: {"interval_minutes":12,"jitter_seconds":0,"stall_minutes_by_work_type":{"reviewer":7},"signals":["check-memory"]}',
+    ),
+  ],
+  [
+    "invalid tick sibling restores local interval",
+    harnessBrief,
+    repository(
+      "invalid-tick",
+      surface(delegated) + '\n- Tick: {"interval_minutes":12,"signals":["bad name"]}',
+    ),
+    codex,
+  ],
+  ["empty brief field", brief, repository("invalid", `${surface(delegated)}\n- Owner-language: `)],
+  ["outdated install", HEAD, repository("outdated", "- Skill-version: >=999.0.0")],
+  [
+    "unknown policy options before delegated brief",
+    brief,
+    repository(
+      "unknown",
+      surface(delegated) + '\n- Board: {"state_prefixes":{"z":[],"a":[]},"future":7}',
+    ),
+  ],
   ["tick", brief, repository("tick", surface(delegated) + '\n- Tick: {"interval_minutes":12}')],
   [
     "local settings",
@@ -285,12 +304,18 @@ for (const [name, argv, cwd, caller] of native)
       },
       encoding: "utf8",
     });
-    assert.deepEqual(runScopeCommand(argv, { cwd, env: { ...env, ...caller, AO_ENGINE: "ts" } }), {
-      status: "handled",
-      exitCode: py.status,
-      stdout: py.stdout,
-      stderr: py.stderr,
-    });
+    assert.deepEqual(
+      runScopeCommand(argv, {
+        cwd,
+        env: { ...env, ...caller, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+      }),
+      {
+        status: "handled",
+        exitCode: py.status,
+        stdout: py.stdout,
+        stderr: py.stderr,
+      },
+    );
     assert.deepEqual(tree(box), before);
   });
 
@@ -314,4 +339,68 @@ void test("scope handles o/r natively with exact Python parity and AO_ALLOW_PYTH
     stdout: py.stdout,
     stderr: py.stderr,
   });
+});
+
+const nodeCli = new URL("../../cli.ts", import.meta.url).pathname;
+
+function output(command: string, argv: string[], cwd: string, extra: NodeJS.ProcessEnv) {
+  const result = spawnSync(command, argv, {
+    cwd,
+    env: { ...env, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", ...extra },
+    encoding: "utf8",
+  });
+  assert.ifError(result.error);
+  return [result.status, result.stdout, result.stderr];
+}
+
+for (const failDiff of [false, true])
+  void test(`scope CLI matches Python with an empty transfer map and diff failure=${failDiff}`, () => {
+    const bin = join(box, "git-bin");
+    if (failDiff) {
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "git"),
+        '#!/bin/sh\nif [ "$2" = diff ]; then exit 1; fi\nexport PATH="${PATH#*:}"\nexec git "$@"\n',
+        { mode: 0o755 },
+      );
+    }
+    const path = failDiff ? `${bin}:${env.PATH}` : env.PATH;
+    const flags = (engine: string) =>
+      receipt({
+        "--assets": transfers,
+        "--ledger": file(`diff-${failDiff}-${engine}.jsonl`, ""),
+        "--ref": "o/r",
+        "--now": "2026-12-01T00:00:00Z",
+      });
+    const expected = output("python3", [oracle, "scope", ...flags("py")], plain, {
+      AO_ENGINE: "python",
+      PATH: path,
+    });
+    assert.equal(expected[0], failDiff ? 1 : 0, expected.join("\n"));
+    assert.ok(String(expected[1]).startsWith("implementation receipt:"));
+    const actual = output(process.execPath, [nodeCli, "scope", ...flags("ts")], plain, {
+      AO_ENGINE: "ts",
+      AO_ALLOW_PYTHON: "0",
+      PATH: path,
+    });
+    assert.deepEqual(actual, expected);
+  });
+
+void test("scope CLI prints project-installed compatibility warnings with Python disabled", () => {
+  const dir = repository(
+    "project's repo",
+    '- Tick: {"new_option":true}\n- Skill-version: >=999.0.0',
+  );
+  writeFileSync(join(dir, "skills-lock.json"), '{"skills":{"agent-orchestration":{}}}');
+  const argv = ["scope", ...HEAD];
+  const expected = output("python3", [oracle, ...argv], dir, { AO_ENGINE: "python" });
+  assert.equal(expected[0], 0, expected.join("\n"));
+  assert.ok(String(expected[1]).includes("npx skills update agent-orchestration -p"));
+  assert.deepEqual(
+    output(process.execPath, [nodeCli, ...argv], dir, {
+      AO_ENGINE: "ts",
+      AO_ALLOW_PYTHON: "0",
+    }),
+    expected,
+  );
 });
