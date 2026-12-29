@@ -36,9 +36,22 @@ void test("decideNativeSelection table covers equal, different, host inputs, wor
         changedPaths: [
           "engine/README.md",
           "engine/src/commands/review/other.process.test.ts",
+          "engine/tooling/test-timing/weights.d/slow.json",
           "skills/agent-orchestration/engine-changes/0123456789abcdef",
           "skills/agent-orchestration/references/review.md",
         ],
+        priorHost: false,
+        nativeTests: NATIVE_TESTS_FIXTURE,
+        hostClosure: HOST_CLOSURE_FIXTURE,
+      },
+      { run_suite: "false", run_host: "false", run_cross: "false" },
+    ],
+    [
+      "weights.d fragment alone does not trigger native-linux-host",
+      {
+        baseHash: "aaa",
+        headHash: "aaa",
+        changedPaths: ["engine/tooling/test-timing/weights.d/slow.json"],
         priorHost: false,
         nativeTests: NATIVE_TESTS_FIXTURE,
         hostClosure: HOST_CLOSURE_FIXTURE,
