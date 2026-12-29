@@ -289,12 +289,14 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
     const help = wantsHelp ? helpText("select", [last], host.env) : undefined;
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
     if (wantsHelp) deferNow("flag needs argparse");
+    const env = selectEnvironment(flags, host);
     const invalidRef = invalidForgeRef(text(flags, "--ref"));
-    if (invalidRef !== undefined)
+    if (invalidRef !== undefined) {
+      requireEmptySandbox(env);
       return handled(1, [
         action(`use ${localRefAdvice(invalidRef)}, or a numeric forge ref such as '...#618'`),
       ]);
-    const env = selectEnvironment(flags, host);
+    }
     if (flags.has("--override") || flags.has("--reason")) {
       const refused = selectOverrideRefusal(flags, env);
       if (refused !== undefined) return refused;

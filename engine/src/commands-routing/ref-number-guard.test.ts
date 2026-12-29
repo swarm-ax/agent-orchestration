@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import test from "node:test";
 
 import { invalidForgeRef } from "../commands/shared/forge-ref.ts";
@@ -32,3 +32,25 @@ void test("forge suffixes require positive integers and URLs are untouched", () 
   for (const ref of ["#1", "repo#618", "618-ln5b", "https://example.test/#part"])
     assert.equal(invalidForgeRef(ref), undefined);
 });
+
+for (const kind of ["paused plan", "review history"]) {
+  void test(`select defers an invalid ref with ${kind}`, () => {
+    const dir = realpathSync(mkdtempSync("/tmp/ref-held-"));
+    try {
+      const ref = "#gh-min-version";
+      if (kind === "paused plan") {
+        mkdirSync(`${dir}/plans`);
+        writeFileSync(
+          `${dir}/plans/p.md`,
+          `# Plan\n\n## Current state\n<!-- orch:paused {"ref ${ref}": "wait"} -->\n`,
+        );
+      } else {
+        writeFileSync(`${dir}/ledger.jsonl`, JSON.stringify({ event: "review-round", ref }) + "\n");
+      }
+      const env = { cwd: dir, repoRoot: dir, assetsPath: `${dir}/assets.yaml`, env: { HOME: dir } };
+      assert.equal(runSelect(["--ref", ref], env).kind, "defer");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
