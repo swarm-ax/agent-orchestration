@@ -7,8 +7,8 @@ import {
   type Unavailable,
   type VersionFacts,
 } from "../landing/version-observation.ts";
+import * as mrs from "./merge-resolution-sources.ts";
 import * as d from "./range-delta-git.ts";
-import { Defer } from "./report-text.ts";
 import { reviewRowShape } from "./resolutions.ts";
 
 export type PairCtx = {
@@ -64,9 +64,6 @@ const fullFixCmd = (
 const PRESERVE: readonly string[] = ["assets", "catalog", "ledger"];
 const REV_TAIL =
   ' --run-id "$REVIEW_RUN_ID" --reviewer "$REVIEWER" --from-report "$REVIEW_REPORT_FILE" --evidence "$REVIEW_EVIDENCE"';
-const defer = (msg: string): never => {
-  throw new Defer(msg);
-};
 export const sourceCmd = (ctx: PairCtx, ref: string, old: Range, impl?: string): string => {
   const args = ["--repo-dir", ctx.repoDir, "--ref", ref, "--base", old[0], "--head", old[1]];
   if (impl !== undefined) args.push("--implementer", impl);
@@ -149,11 +146,14 @@ function rebasedResolution(
 ): boolean | null | Unavailable {
   const obs = new VersionObservation(git, repoDir, cur[1]);
   obs.loadObjects({ base: old[0], head: old[1] }, { base: cur[0], head: cur[1] });
-  const [r1, r2] = [readLinearSpan(obs, git, old), readLinearSpan(obs, git, cur)];
-  if (r1.kind === "merge" || r2.kind === "merge") return null;
+  const r1 = readLinearSpan(obs, git, old);
   if (r1.kind === "unavailable") return r1.error;
+  if (r1.kind === "merge") return null;
+  if (r1.kind === "invalid") return false;
+  const r2 = readLinearSpan(obs, git, cur);
   if (r2.kind === "unavailable") return r2.error;
-  if (r1.kind === "invalid" || r2.kind === "invalid") return false;
+  if (r2.kind === "merge") return null;
+  if (r2.kind === "invalid") return false;
   if (r1.fact.base === r2.fact.base || r1.count !== r2.count) return false;
   const mb = git(["merge-base", "--all", r1.fact.base, r2.fact.base]);
   const shared = mb.text.trim();
@@ -191,21 +191,30 @@ export function emptyDeltaAction(
     reason =
       status === 0 ? `delta ${delta}..${head} is empty` : `cannot read delta ${delta}..${head}`;
   }
-  const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
   const cur: Range = [base, head];
-  const covered = new Set<string>();
-  for (const t of rejected) {
-    const src: Range = [String(t.base), String(t.head)];
-    if ((src[0] === base && d.sameTreeSucc(ctx.git, src[1], head)) || obs.preserves(src, cur))
-      covered.add(d.rKey(src[0], src[1]));
-    else if (src[0] !== base && (status === 0 || status === 1))
-      defer("merge-resolution delta recovery is not ported");
+  const covered = mrs.reviewedMergeSources(ctx.git, cur, verified, { options });
+  const srcs = rejected.map((t): Range => [String(t.base), String(t.head)]);
+  const uncov = srcs.filter((s) => !covered.has(d.rKey(s[0], s[1])) && s[0] !== base);
+  const pend =
+    status === 0 || status === 1
+      ? mrs.pendingMergeResolutions(ctx, row, cur, uncov, verified, options)
+      : undefined;
+  for (const k of pend?.covered ?? []) covered.add(k);
+  const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
+  for (const src of srcs) {
+    const k = d.rKey(src[0], src[1]);
+    if (
+      !covered.has(k) &&
+      ((src[0] === base && d.sameTreeSucc(ctx.git, src[1], head)) || obs.preserves(src, cur))
+    )
+      covered.add(k);
   }
   const resolves = rejected
     .filter((t) => covered.has(d.rKey(t.base, t.head)))
     .map((t) => String(t.run_id));
+  const prefix = (pend?.steps ?? []).map((s) => `${s}; then `).join("");
   const ids = rejected.map((t) => String(t.run_id)).join(", ");
-  return `${reason}; cannot resolve ${ids} from this delta; verify the fixes with a full review: ${fullFixCmd(ctx, row, base, head, resolves)}`;
+  return `${reason}; cannot resolve ${ids} from this delta; ${prefix}verify the fixes with a full review: ${fullFixCmd(ctx, row, base, head, resolves)}`;
 }
 
 export function validateResolutionRanges(
@@ -220,7 +229,11 @@ export function validateResolutionRanges(
     ? d.deltaCoverage(ctx.git, ctx.repoDir, hist, ex[0], String(delta), ex[1])
     : new Set<string>();
   const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
-  for (const [m, prior] of res) validateOne(ctx, row, prior, m, options, covered, obs);
+  let mergeSources: Set<string> | undefined;
+  const getMergeSources = () =>
+    (mergeSources ??= mrs.reviewedMergeSources(ctx.git, ex, hist, { options }));
+  for (const [m, prior] of res)
+    validateOne(ctx, row, prior, m, options, covered, obs, getMergeSources);
 }
 
 function checkRebasedCrossBase(ctx: PairCtx, row: Row, src: Range, ex: Range): boolean {
@@ -241,6 +254,7 @@ function validateOne(
   options: d.Options,
   covered: ReadonlySet<string>,
   obs: VersionObservation,
+  getMergeSources: () => ReadonlySet<string>,
 ): void {
   const [ex, delta] = [[String(row.base), String(row.head)] as Range, row.delta_from];
   const src: Range = [String(prior.base), String(prior.head)];
@@ -249,14 +263,11 @@ function validateOne(
   if (!d.truthy(delta) && d.blocks(prior, round, options)) {
     if (
       (src[0] === ex[0] && d.sameTreeSucc(ctx.git, src[1], ex[1])) ||
-      d.automaticMerge(ctx.git, src, ex)
+      d.automaticMerge(ctx.git, src, ex) ||
+      getMergeSources().has(d.rKey(src[0], src[1])) ||
+      (row.result === "clean" && mrs.fullReviewAfterTargetMerges(ctx.git, ctx.repoDir, src, ex))
     )
       return;
-    const hasMerge =
-      src[0] !== ex[0] &&
-      d.isAnc(ctx.git, src[1], ex[1]) &&
-      ctx.git(["rev-list", "--merges", "-1", `${src[1]}..${ex[1]}`]).text.trim() !== "";
-    if (hasMerge) defer("merge-resolution history is not ported");
   }
   if (checkRebasedCrossBase(ctx, row, src, ex)) return;
   const run = String(prior.run_id);
