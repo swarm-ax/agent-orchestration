@@ -81,7 +81,7 @@ export function surfaceGate(
     resolvedRepo: repoForGate ?? aliases.get(key) ?? key,
     typedInputs: true,
     inputs: new Map<string, PyJson>([
-      ["rules", triggers],
+      ["rules", triggers.map((fires): PyJson => fires)],
       ["preference", pref],
       ["policy", policy.fields.get("Conversations") ?? null],
     ]),
