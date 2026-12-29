@@ -4,7 +4,11 @@ import { deferNow, type DispatchEnv } from "./result.ts";
 import { sameIdentity } from "./verdict-subject.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
 
-export { metered, reviewsLockBudget, ReviewsLockTimeoutError } from "../commands/review/reviews-lock.ts";
+export {
+  metered,
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+} from "../commands/review/reviews-lock.ts";
 export { withDispatchLocks } from "./verdict-retro.ts";
 
 export type WriteEnv = DispatchEnv & { lockBudget: ReviewsLockBudget };
@@ -18,8 +22,12 @@ export function sameTarget(first: ReadyAttempt, next: ReadyAttempt): boolean {
   );
 }
 
+export function tailChanged(): never {
+  return deferNow("the ledger changed meanwhile");
+}
+
 export function requireFastLock(budget: ReviewsLockBudget): void {
-  if (budget.lockWaitMs >= SERIAL_WAIT_MS) deferNow("the ledger changed meanwhile");
+  if (budget.lockWaitMs >= SERIAL_WAIT_MS) tailChanged();
 }
 
 // A failed host check, malformed tail or cross-item dependency can invalidate the

@@ -46,6 +46,7 @@ for (const name of ["reviews", "retro", "gates"]) {
     if (name === "gates") writeFileSync(ledger + ".gates.json", "{}\n");
     const path = ledger + "." + (name === "gates" ? "gates.json" : name) + ".lock.sqlite";
     const held = hold(path);
+    const lockMeter = { waitMs: 0, attempts: 0 };
     let now = 0;
     t.mock.method(performance, "now", () => now);
     t.mock.method(Atomics, "wait", (_a: unknown, _i: unknown, _v: unknown, ms: number) => {
@@ -56,6 +57,7 @@ for (const name of ["reviews", "retro", "gates"]) {
     try {
       const result = runDispatchCheck(flags(), {
         ...env,
+        lockMeter,
         env: { ...env.env, AO_REVIEWS_LOCK_TIMEOUT_MS: "100" },
       });
       assert.deepEqual(result, {
@@ -64,7 +66,8 @@ for (const name of ["reviews", "retro", "gates"]) {
         stderr: "",
         stdout: `action: ${name} lock busy for >0.1s (${path}); check active orch processes and rerun dispatch-check\n`,
       });
-      assert.equal(now, 100);
+      assert.ok(now >= 100 && now < 101);
+      assert.deepEqual(lockMeter, { waitMs: Math.round(now), attempts: 1 });
       assert.equal(readFileSync(ledger, "utf8"), start);
     } finally {
       held.release();
@@ -80,6 +83,7 @@ for (const [wait, fourth] of [
   void test(`three same-PR conflicts with ${wait} ms waited and ${fourth} ms on the last lock`, (t) => {
     const { ledger, env, start } = fixture(t);
     const lockBudget = reviewsLockBudget(env.env);
+    const lockMeter = { waitMs: 0, attempts: 0 };
     const path = ledger + ".reviews.lock.sqlite";
     const reloads: number[] = [];
     let now = 0;
@@ -97,7 +101,7 @@ for (const [wait, fourth] of [
     });
     const out = runDispatchCheck(
       flags(),
-      { ...env, lockBudget },
+      { ...env, lockBudget, lockMeter },
       {
         onLedgerRead: (inside) => {
           assert.equal(inside, false);
@@ -120,6 +124,7 @@ for (const [wait, fourth] of [
     );
     assert.equal(lockBudget.lockWaitMs, wait + fourth);
     assert.equal(reads, wait === 5000 ? 3 : 4);
+    assert.deepEqual(lockMeter, { waitMs: wait + fourth, attempts: reads });
     if (wait + fourth < 5000) {
       assert.deepEqual(reloads, [1, 2, 3]);
       assert.equal(out.status, "handled");

@@ -10,7 +10,6 @@ import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts"
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
-  deferNow,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
@@ -20,6 +19,7 @@ import { commitDispatchGate } from "./verdict-gate.ts";
 import {
   withDispatchLocks,
   requireFastLock,
+  tailChanged,
   sameTarget,
   trackConflict,
   type WriteEnv,
@@ -108,7 +108,7 @@ function serialized(
   if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
   const next = rebuild();
   if ("status" in next) return next;
-  if (!sameTarget(initial, next)) deferNow("the ledger changed meanwhile");
+  if (!sameTarget(initial, next)) tailChanged();
   if (next.plan.run === "") return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
   const box: { out?: Committed | undefined } = {};
@@ -119,7 +119,7 @@ function serialized(
       hooks?.onReload?.(MAX_ATTEMPTS, true);
     });
   });
-  if (box.out === undefined) deferNow("the ledger changed meanwhile");
+  if (box.out === undefined) tailChanged();
   return box.out;
 }
 
@@ -148,7 +148,7 @@ function commitLocked(
     });
     if (box.out !== undefined) return box.out;
   }
-  if (conflicts !== MAX_ATTEMPTS) deferNow("the ledger changed meanwhile");
+  if (conflicts !== MAX_ATTEMPTS) tailChanged();
   return serialized(initial, rebuild, env, hooks);
 }
 
