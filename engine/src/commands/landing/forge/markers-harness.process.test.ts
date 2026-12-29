@@ -51,8 +51,8 @@ def env(values):
             os.environ[key] = value
 
 def bounded(script, clock, deadline):
-    # Until L2a ports Python's jittered backoff, the wait polls here as boundedLock does: every
-    # 50 ms, within the deadline. Python also reads the clock once for the ceiling a deadline replaces.
+    # Python's jittered backoff is pinned to boundedLock's 50 ms poll, within the deadline.
+    # Python also reads the clock once for the ceiling a deadline replaces.
     calls, sleeps, readings = [], [], ([] if deadline is None else [0.0]) + list(clock)
     @contextlib.contextmanager
     def lock(path, blocking=True):
