@@ -239,6 +239,7 @@ function checkShorthandScope(
   accepted: ScopeReceipt,
   env: ScopeEnv,
   namedCheckout: boolean,
+  byName: boolean,
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
@@ -257,21 +258,28 @@ function checkShorthandScope(
     defer("checkout root needs Python");
   const aliases = repoAliases(assets);
   let matchesCheckout: boolean | undefined;
-  const inProject = (): boolean => (matchesCheckout ??= repoOf("", where, aliases) === row.repo);
+  // `--repo-name` names the project itself, which the checkout then need not be of.
+  const inProject = (): boolean =>
+    byName || (matchesCheckout ??= repoOf("", where, aliases) === row.repo);
   const foreign = foreignShorthand(
     row,
     aliases,
     { ...where, cwd: top ?? where.cwd },
     accepted.journal,
   );
+  // The checkout's history proves nothing about a named project.
   const otherRepo = (entry: Record<string, unknown>): boolean =>
+    !byName &&
     top === where.cwd &&
     SHORT_NUMBER.test(ref) &&
     preference(assets, "review.legacy_item_refs") === undefined &&
     inProject() &&
     foreign(entry);
   const implementations = scanScopeLedger(view, row, ref, inProject, otherRepo);
-  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
+  if (implementations.length > 0) {
+    if (byName) defer("other rows name the requested item");
+    requireNoPlanTransfer(implementations, where);
+  }
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   return inProject() ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
 }
@@ -287,9 +295,10 @@ export function shorthandScope(
   accepted: ScopeReceipt,
   env: ScopeEnv,
   namedCheckout = false,
+  byName = false,
 ): ShorthandScopeDecision {
   try {
-    return checkShorthandScope(ref, accepted, env, namedCheckout);
+    return checkShorthandScope(ref, accepted, env, namedCheckout, byName);
   } catch (error) {
     return {
       status: "defer",

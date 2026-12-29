@@ -15,8 +15,8 @@ import {
   handled,
   withoutPython,
 } from "./result.ts";
-import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
 import { unprovenForeignPull } from "./verdict-foreign.ts";
+import { shorthandScope } from "./verdict-repo-name.ts";
 import {
   canonicalRepo,
   numbered,
@@ -24,6 +24,8 @@ import {
   suffixedSubject,
   type Subject,
 } from "./verdict-subject.ts";
+
+export { namedRepository } from "./verdict-repo-name.ts";
 
 // The spellings of a proven claim. `github.com/o/r#N` and a pull URL have their own reader.
 const CLAIMED = pythonRegex(
@@ -137,25 +139,18 @@ function claimRefusal(
   return related ? undefined : handled(1, [action("pass the same --ref used for select")]);
 }
 
-/** `--repo-name` on a receipt: only the repository the receipt names is modelled. */
-export function requireRepoName(repoName: string | undefined, accepted: Accepted): void {
-  if (repoName === undefined) return;
-  if (accepted.row.exact_shorthand === true) deferNow("a shorthand receipt");
-  if (!matchesRepoName(repoName, accepted.row.repo, accepted.assets))
-    deferNow("the receipt is for another repository");
-}
-
 function refusedRef(
   ref: string,
   found: Accepted,
   checkout: DispatchEnv,
   repoDir: boolean,
+  byName: boolean,
 ): DispatchResult | undefined {
   // `--repo-dir` names the checkout whose remotes would prove the ref.
   const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
   const unproven = unprovenForeignPull(ref, found, proving);
   if (unproven !== undefined) return unproven;
-  const scoped = shorthandScope(ref, found, checkout, repoDir);
+  const scoped = shorthandScope(ref, found, checkout, repoDir, byName);
   if (scoped.status === "defer") deferNow(scoped.reason);
   return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
@@ -166,9 +161,10 @@ export function plainRefusal(
   accepted: Accepted,
   flags: ReadonlyMap<string, string | boolean>,
   checkout: DispatchEnv,
+  byName: boolean,
 ): DispatchResult | undefined {
   return (
     claimRefusal(ref, accepted, flags) ??
-    refusedRef(ref, accepted, checkout, flags.has("--repo-dir"))
+    refusedRef(ref, accepted, checkout, flags.has("--repo-dir"), byName)
   );
 }

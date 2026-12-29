@@ -1,0 +1,332 @@
+// `--repo-name` on `dispatch-check --selection`: the engine against `orch.py` for a shorthand
+// receipt named by its own repository and for a pull request named by another one, and a defer for
+// the rest.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
+import {
+  assets,
+  flags,
+  identity,
+  lines,
+  receipt,
+  ref,
+  pull,
+  rounds,
+  runCases,
+  shasOf,
+  type Case,
+  type Fields,
+} from "./verdict-harness.process.test.ts";
+
+/** The checkout of another repository with its own remote. */
+const foreign = { repoName: "s", remote: "https://github.com/o/s.git" };
+
+const unverified = {
+  version: 1,
+  kind: "unverified",
+  item_kind: "unknown",
+  item_id: "12",
+  claim: "",
+};
+const short = receipt({ ref: "#12", exact_shorthand: true, ref_identity: unverified });
+const named = (name: string, over: Record<string, string | null> = {}): string[] =>
+  flags({ "--ref": "#12", "--repo-name": name, ...over });
+const bare = (over: Fields = {}): Fields =>
+  receipt({
+    event: "select",
+    ref: "#12",
+    ref_identity: undefined,
+    run_id: "old-1",
+    worker_run: "turn-1",
+    ...over,
+  });
+const shorthand = (name: string, spec: Partial<Case> = {}): Case => ({
+  name: `shorthand ${name}`,
+  args: named("r"),
+  ledger: lines(short),
+  ...spec,
+});
+
+const aliasOld = assets.replace(
+  "preferences:\n",
+  "preferences:\n  ledger:\n    repo_aliases:\n      old: r\n",
+);
+const elsewhere: [string, Partial<Case>][] = [
+  ["a renamed checkout", { history: ["former"] }],
+  [
+    "a second remote",
+    { prepare: ({ git }) => void git("remote", "add", "fork", "https://github.com/p/r.git") },
+  ],
+  ["configured aliases", { files: { "assets.yaml": aliasOld } }],
+];
+const own: Case[] = [
+  ...elsewhere.map(([name, spec]) => shorthand(`named in ${name}`, spec)),
+  shorthand("named by an alias", { args: named("old"), files: { "assets.yaml": aliasOld } }),
+  shorthand("named by an alias from another checkout", {
+    ...foreign,
+    args: named("old"),
+    files: { "assets.yaml": aliasOld },
+  }),
+  shorthand("named in a checkout that once had another name", {
+    ...foreign,
+    history: ["r"],
+  }),
+  shorthand("named by its repository"),
+  shorthand("named from another checkout", foreign),
+  shorthand("named from another checkout with --repo-dir", {
+    ...foreign,
+    args: named("r", { "--repo-dir": "." }),
+  }),
+  shorthand("implementer named from another checkout", {
+    ...foreign,
+    ledger: lines({ ...short, role: "implementer" }),
+  }),
+  shorthand("named beside work rows", { ledger: lines(short, bare()) }),
+  shorthand("named beside work rows from another checkout", {
+    ...foreign,
+    ledger: lines(short, bare()),
+  }),
+  shorthand("named with a mismatched --ref", { args: named("r", { "--ref": "#13" }) }),
+];
+
+const shorthandDoubts: Case[] = [
+  // Python adds `advisory: unresolved input; ...` under --full.
+  shorthand("named with --full", { args: [...named("r"), "--full"], defers: true }),
+  shorthand("without --repo-name and with --full", {
+    args: [...flags({ "--ref": "#12" }), "--full"],
+    defers: true,
+  }),
+  // The checkout's history proves no foreign row for a named project.
+  shorthand("named beside another repository's work row", {
+    ledger: lines(short, bare({ repo: "q", run_id: "old-2" })),
+    defers: true,
+  }),
+  shorthand("named by another repository", { args: named("zzz"), defers: true, refused: true }),
+  shorthand("named by another repository beside pull rounds", {
+    args: named("zzz"),
+    ledger: lines(short, ...rounds(3)),
+    defers: true,
+    refused: true,
+  }),
+  shorthand("named by a path", { args: named("o/r"), defers: true }),
+  shorthand("named beside a round", {
+    ledger: lines(short, ...rounds(3).map((row) => ({ ...row, ref: "#12" }))),
+    defers: true,
+  }),
+  shorthand("named beside another repository's round", {
+    ...foreign,
+    ledger: lines(short, { ...rounds(1)[0], repo: "s", ref: "#12", ref_identity: undefined }),
+    defers: true,
+  }),
+  shorthand("named beside an implementation", {
+    ...foreign,
+    ledger: lines(short, bare({ event: "implementation", ref: "#99" })),
+    defers: true,
+  }),
+];
+
+const HOLD = pythonRegex("name the canonical project");
+const url = "https://github.com/o/r/pull/12";
+const other = (over: Record<string, string | null> = {}): string[] =>
+  flags({ "--repo-name": "zzz", ...over });
+const work = (over: Fields = {}): Fields =>
+  receipt({ event: "select", run_id: "old-1", worker_run: "turn-1", ...over });
+const held = (name: string, spec: Partial<Case> = {}): Case => ({
+  name: `pull request ${name}`,
+  args: other(),
+  oracleOutput: HOLD,
+  ...spec,
+});
+
+const holds: Case[] = [
+  ...elsewhere.slice(0, 2).map(([name, spec]) => held(`in ${name}`, spec)),
+  held("named by a former name of the checkout", { history: ["zzz"] }),
+  held("beside another project's ledger row", {
+    ledger: lines(receipt(), work({ repo: "zzz", ref: "item-9", ref_identity: undefined })),
+  }),
+  held("named by another repository"),
+  held("implementer named by another repository", {
+    ledger: lines(receipt({ role: "implementer" })),
+  }),
+  held("beside its own rows and rounds", { ledger: lines(receipt(), work(), ...rounds(5)) }),
+  held("beside another item's rows", {
+    ledger: lines(receipt(), work({ repo: "zzz", ref: "item-1", ref_identity: undefined })),
+  }),
+  held("beside a gate and a skill friction", {
+    ledger: lines(
+      receipt(),
+      { event: "gate", repo: "r", ref, gate: "other", state: "held" },
+      { event: "friction", repo: "r", ref, component: "skill:agent-orchestration" },
+    ),
+  }),
+  held("without settings", {
+    args: other({
+      "--provider": null,
+      "--model": null,
+      "--effort": null,
+      "--service-tier": null,
+      "--worker-run": null,
+    }),
+  }),
+  held("with --full", { args: [...other(), "--full"] }),
+  held("by its pull URL", {
+    args: other({ "--ref": url }),
+    ledger: lines(
+      receipt({
+        ref: cleanRef(url),
+        ref_identity: { ...identity, proof: { fetch: "github.com/o/r", route: "pull" } },
+      }),
+    ),
+  }),
+];
+
+const doubt = (name: string, spec: Partial<Case> = {}): Case => ({
+  name: `pull request ${name}`,
+  args: other(),
+  defers: true,
+  ...spec,
+});
+const holdDoubts: Case[] = [
+  doubt("with configured aliases", { files: { "assets.yaml": aliasOld } }),
+  doubt("named by a path", { args: other({ "--repo-name": "o/r" }) }),
+  doubt("named in upper case", { args: other({ "--repo-name": "R" }) }),
+  doubt("of a ref of 64 characters", {
+    args: other({ "--ref": `github.com/o/${"r".repeat(48)}#12` }),
+    remote: `https://github.com/o/${"r".repeat(48)}.git`,
+    ledger: lines(
+      receipt({
+        ref: `github.com-o-${"r".repeat(48)}#12`.slice(0, 64),
+        ref_identity: {
+          ...identity,
+          repo_path: `o/${"r".repeat(48)}`,
+          proof: { fetch: `github.com/o/${"r".repeat(48)}` },
+        },
+      }),
+    ),
+  }),
+  // Python lists only a declared `Repo-name` as verified, not one read from the remote.
+  doubt("in a checkout without a Repo-name", {
+    prepare: ({ work: top }) => writeFileSync(join(top, "AGENTS.md"), "## Orchestration\n"),
+  }),
+  doubt("from a directory declaring another name", {
+    cwd: "sub",
+    prepare: ({ work: top }) => {
+      mkdirSync(join(top, "sub"), { recursive: true });
+      writeFileSync(join(top, "sub/AGENTS.md"), "## Orchestration\n\n- Repo-name: zeta\n");
+    },
+  }),
+  doubt("from a directory without a policy", { cwd: "sub" }),
+  doubt("beside a local plan's implementation and round", {
+    ledger: lines(
+      receipt(),
+      ...["implementation", "review-round"].map((event) => ({
+        event,
+        repo: "r",
+        ref: "plan:work",
+        run_id: "plan-1",
+        base: "a".repeat(40),
+        head: "b".repeat(40),
+        ts: "2026-03-01T11:00:00+00:00",
+      })),
+    ),
+  }),
+  doubt("from another checkout", foreign),
+  doubt("by the checkout's name from another checkout", {
+    ...foreign,
+    args: other({ "--repo-name": "s" }),
+  }),
+  doubt("with --repo-dir", { args: other({ "--repo-dir": "." }) }),
+  doubt("with --ledger", { args: other({ "--ledger": "ledger.jsonl" }) }),
+  doubt("with --catalog", { args: other({ "--catalog": "catalog.yaml" }) }),
+  doubt("of a final review", { args: [...other(), "--final-review"] }),
+  doubt("without its receipt", { ledger: "" }),
+  ...(
+    [
+      ["another repository's row of the item", work({ repo: "q" })],
+      ["a row of the requested repository", work({ repo: "zzz" })],
+      ["an old bare row", work({ ref: "#12", ref_identity: undefined })],
+      ["a review cap", work({ event: "review-cap", decision: "final-review" })],
+      ["an implementation", work({ event: "implementation" })],
+      ["a pinned row", work({ pinned: true })],
+      ["a shadow mark", work({ ref_shadow: [] })],
+      ["a parent link", work({ amends: "x" })],
+      ["linked issues", work({ ref: "#99", linked_issues: ["github.com/o/r#12"] })],
+      ["an identity correction", { event: "identity-correction", repo: "r", ref: "x" }],
+      ["a plan", { event: "plan", repo: "r", ref: "plan:x" }],
+    ] as [string, Fields][]
+  ).map(([name, row]) => doubt(`beside ${name}`, { ledger: lines(receipt(), row) })),
+];
+
+// Python asks its identity admission before it reads the receipt whenever --repo-name is given, so a
+// matching name does not settle the answer: a final review's range retry, or a non-final ok beside
+// a local plan's implementation, would pass a hold.
+const range = shasOf();
+const plan: Fields[] = ["implementation", "review-round"].map((event) => ({
+  event,
+  repo: "r",
+  ref: "plan:work",
+  run_id: "plan-1",
+  ...range,
+  ts: "2026-03-01T11:00:00+00:00",
+}));
+const otherRounds = (name: string): Fields[] =>
+  rounds(3).map((row) => ({ ...row, repo: "s", ref: name, ref_identity: undefined }));
+const implementer = receipt({ role: "implementer" });
+const shortImplementer = { ...short, role: "implementer" };
+const final = (name: string): string[] => [
+  ...flags({ "--ref": name, "--repo-name": "r", "--base": range.base, "--head": range.head }),
+  "--final-review",
+];
+const beside = (name: string, spec: Partial<Case> & { args: string[] }): Case => ({
+  name,
+  defers: true,
+  oracleOutput: pythonRegex("action: hold review"),
+  prepare: (repo) => void pull(repo),
+  ...spec,
+});
+const matching: Case[] = [
+  beside("final review of a shorthand implementer beside another repository's rounds", {
+    args: final("#12"),
+    ledger: lines(shortImplementer, ...rounds(3).map((row) => ({ ...row, repo: "s" }))),
+  }),
+  beside("final review of a shorthand implementer beside a local plan", {
+    args: final("#12"),
+    ledger: lines(shortImplementer, ...plan),
+  }),
+  beside("final review of a pull implementer beside another repository's rounds", {
+    args: final(ref),
+    ledger: lines(implementer, ...otherRounds(ref)),
+  }),
+  beside("final review of a pull implementer beside a local plan", {
+    args: final(ref),
+    ledger: lines(implementer, ...plan),
+  }),
+  beside("final review under another ref beside another repository's rounds", {
+    args: final("github.com/o/r#13"),
+    ledger: lines(implementer, ...otherRounds("github.com/o/r#13")),
+  }),
+  ...(["implementer", "reviewer"] as const).map((role) =>
+    beside(`a pull ${role} beside a local plan`, {
+      args: flags({ "--repo-name": "r" }),
+      ledger: lines(receipt({ role }), ...plan),
+    }),
+  ),
+];
+
+// Python refuses a bare number that select did not mark, whatever repository is named. The engine
+// reads the marker into the receipt, so a named repository must not carry it to an answer.
+const unmarked: Case[] = ["reviewer", "implementer", "orchestrator"].flatMap((role) =>
+  [{}, foreign].map((checkout, index) => ({
+    name: `unmarked bare number ${role} named ${index === 0 ? "in its" : "from another"} checkout`,
+    args: named("r", { "--ref": "12" }),
+    ledger: lines(receipt({ role, ref: "12", ref_identity: unverified })),
+    defers: true,
+    oracleOutput: pythonRegex("pass the same --ref used for select"),
+    ...checkout,
+  })),
+);
+
+await runCases([...own, ...shorthandDoubts, ...holds, ...holdDoubts, ...matching, ...unmarked]);
