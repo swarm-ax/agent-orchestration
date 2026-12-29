@@ -3,8 +3,9 @@ import os
 import tempfile
 import unittest
 
-from tests._isolation import isolate_module
+from tests._isolation import isolate_module, run_cli
 from tests._orch_test_support import (
+    ORCH,
     CATALOG_PATH,
     _Args,
     _hours_ago,
@@ -54,6 +55,13 @@ class TestQualityEscalation(unittest.TestCase):
         base.update(kw)
         rc, out = _run(orch.escalate_cmd, _Args(**base))
         return rc, out.rstrip("\n").split("\n")
+
+    def esc_current_pair(self, current, available, role="implementer"):
+        extra = ["--coordination", "0"] if role == "orchestrator" else ["--complexity", "standard", "--risk", "low"]
+        result = run_cli(ORCH, "escalate", "--role", role, "--ref", "PR-7", "--cause", "rework",
+                         "--current", current, "--available", available, *extra,
+                         env={"AGENT_ORCHESTRATION_ASSETS": self.assets}, capture_output=True, text=True)
+        return result.returncode, (result.stdout + result.stderr).rstrip("\n").split("\n")
 
     def rows(self):
         if not os.path.exists(self.ledger):
@@ -372,11 +380,15 @@ class TestQualityEscalation(unittest.TestCase):
         self.assertTrue(lines[-1].startswith("action: close or park the PR"), lines)
 
     def test_current_pair_added_by_catalog_id(self):
-        rc, lines = self.esc("antigravity:Orchestrator (Argon)@high", "antigravity:gemini-4-hydrogen", role="orchestrator", coordination=0)
-        self.assertNotIn("not in catalog", "\n".join(lines))
+        rc, lines = self.esc_current_pair("antigravity:Orchestrator (Argon)@high", "antigravity:gemini-4-hydrogen", role="orchestrator")
+        self.assertEqual(rc, 1, lines)
+        self.assertEqual(lines, [
+            "error: --current does not match current discovery",
+            "action: fix --current or run select with current discovery and rerun escalate",
+        ])
 
     def test_current_pair_missing_from_available_is_rejected(self):
-        rc, lines = self.esc("codex:gpt-6-2-sol@medium", "claude:claude-opus-5-5")
+        rc, lines = self.esc_current_pair("codex:gpt-6-2-sol@medium", "claude:claude-opus-5-5")
         self.assertEqual(rc, 1, lines)
         self.assertIn("--current does not match current discovery", lines[0])
         self.assertNotIn("gpt-6-2-sol", "\n".join(lines))

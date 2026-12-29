@@ -6,8 +6,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from tests._isolation import isolate_module
-from tests._orch_test_support import CATALOG_PATH, _Args, _RepoPolicyFixture, _git, orch, _run_orch
+from tests._isolation import isolate_module, run_cli
+from tests._orch_test_support import ORCH, CATALOG_PATH, _Args, _RepoPolicyFixture, _git, orch, _run_orch
 
 setUpModule = isolate_module
 
@@ -281,23 +281,15 @@ class TestRepoPolicy(_RepoPolicyFixture, unittest.TestCase):
         prev = os.getcwd()
         try:
             os.chdir(sub)
-            rc, out = _run_orch(orch.policy_cmd, _Args(repo=None, check=False, full=True, assets=self.assets, catalog=CATALOG_PATH))
+            result = run_cli(ORCH, "policy", "--assets", self.assets, "--full", capture_output=True, text=True)
+            rc, out = result.returncode, result.stdout + result.stderr
             self.assertEqual(rc, 0, out)
             self.assertIn("policy: .agents/orchestration.md", out)
-            rc, out = _run_orch(
-                orch.failure_cmd,
-                _Args(
-                    message="pod evicted",
-                    role="implementer",
-                    ref="PR-1",
-                    known=None,
-                    repo=None,
-                    ledger=os.path.join(self.tmp.name, "ledger.jsonl"),
-                    assets=self.assets,
-                    now="2026-11-20T21:00:00Z",
-                    full=True,
-                ),
-            )
+            result = run_cli(ORCH, "failure", "pod evicted", "--role", "implementer",
+                             "--ref", "PR-1", "--ledger", os.path.join(self.tmp.name, "ledger.jsonl"),
+                             "--assets", self.assets, "--now", "2026-11-20T21:00:00Z", "--full",
+                             capture_output=True, text=True)
+            rc, out = result.returncode, result.stdout + result.stderr
             self.assertEqual(rc, 0, out)
             self.assertIn("known: pod evicted", out)
         finally:
