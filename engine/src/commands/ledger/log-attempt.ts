@@ -1,20 +1,54 @@
 // One `log` select or complete: what it takes from the ledger, its rungs and its row.
 import type { CommandResult } from "../shared/result.ts";
-import { sealParts, type LedgerMutationEnv } from "./common.ts";
-import { failureSignal, type Row } from "./log-item.ts";
+import { appendPreflight, sealParts, type LedgerMutationEnv } from "./common.ts";
+import { failureSignal, type Seen } from "./log-item.ts";
 import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
-import { rungsOf } from "./log-rungs.ts";
-import { carried, fullNotes, placeOf, warningsOf } from "./log-select.ts";
+import { rungsOf, type Rungs } from "./log-rungs.ts";
+import { carried, checkSelect, fullNotes, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt } from "./log-write.ts";
 
-const roleOf = (flags: Flags, event: string, prior: Row | undefined): string =>
+const needsSafeTarget = (flags: Flags): boolean => flags.has("--full") || flags.has("--catalog");
+
+type ReportCompletion = {
+  selected: Seen | undefined;
+  rungs: Rungs;
+  check: () => boolean;
+  retry: string;
+};
+
+function attemptInputs(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  checked: LogCheckout,
+  event: string,
+  place: ReturnType<typeof placeOf>,
+  report: ReportCompletion | undefined,
+) {
+  const { target, item, attempt } = place;
+  if (needsSafeTarget(flags)) safeAttemptTarget(target, checked);
+  if (report !== undefined) appendPreflight(target.real, target.rotateAt);
+  const selected = report?.selected;
+  if (selected !== undefined) {
+    checkSelect(selected, item.own);
+    attempt.select = selected;
+  }
+  const handback = report === undefined ? handbackCheck(flags, event, checked, place) : undefined;
+  const prior = handback?.prior ?? attempt.select?.row;
+  const role = report === undefined ? roleOf(flags, event, prior) : "implementer";
+  const copies = event === "complete" && role === "orchestrator" && !flags.has("--effective");
+  const rungFlags =
+    handback === undefined ? flags : new Map(flags).set("--effective", handback.effective);
+  const rungs =
+    report?.rungs ?? rungsOf(rungFlags, env, role, copies ? carried(prior, "effective") : "");
+  return { prior, role, rungs, check: report?.check ?? handback?.check };
+}
+
+const roleOf = (flags: Flags, event: string, prior: Seen["row"] | undefined): string =>
   text(flags, "--role") ||
   (event === "complete" && prior === undefined ? "unknown" : "implementer");
-
-const needsSafeTarget = (flags: Flags): boolean => flags.has("--full") || flags.has("--catalog");
 
 export function logAttempt(
   flags: Flags,
@@ -23,18 +57,12 @@ export function logAttempt(
   event: string,
   ref: string,
   forge: Parameters<typeof placeOf>[5],
+  report?: ReportCompletion,
 ): CommandResult {
   const receipt = receiptOf(flags, event);
   const place = placeOf(flags, env, checked, event, ref, forge);
   const { assets, repo, ts, target, item, attempt } = place;
-  if (needsSafeTarget(flags)) safeAttemptTarget(target, checked);
-  const handback = handbackCheck(flags, event, checked, place);
-  const prior = handback?.prior ?? attempt.select?.row;
-  const role = roleOf(flags, event, prior);
-  const copies = event === "complete" && role === "orchestrator" && !flags.has("--effective");
-  const rungFlags =
-    handback === undefined ? flags : new Map(flags).set("--effective", handback.effective);
-  const rungs = rungsOf(rungFlags, env, role, copies ? carried(prior, "effective") : "");
+  const { prior, role, rungs, check } = attemptInputs(flags, env, checked, event, place, report);
   if (rungs.refusal !== undefined) return rungs.refusal;
   if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
   const failure = failureOf(flags, item.ref, role);
@@ -74,6 +102,7 @@ export function logAttempt(
     line,
     notes,
     flags,
-    handback?.check,
+    check,
+    report?.retry,
   );
 }
