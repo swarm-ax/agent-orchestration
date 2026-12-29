@@ -426,3 +426,17 @@ void test("land-check --plan leaves an unverified project identity to Python", (
   argv[argv.indexOf("low")] = "high";
   assertPlanDefers(fx, "inferred identity", argv, "canonical");
 });
+
+void test("land-check --plan holds an unnamed project with the arguments as given", (t) => {
+  const fx = fixture(t, "## Orchestration\n- Land: squash merge\n");
+  fx.resetWork();
+  appendRow(fx.ledger, { repo: "orchard", ref: "item-7", event: "select" });
+  assertPlanParity(fx, "unnamed", fx.baseArgs("item-7"), 1, "name the canonical project");
+  assertPlanParity(
+    fx,
+    "unnamed with range",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    1,
+    "name the canonical project",
+  );
+});
