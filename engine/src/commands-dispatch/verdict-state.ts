@@ -36,7 +36,7 @@ import {
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
-export type BoundGuard = { workerRun: string };
+export type BoundGuard = { workerRun: string; worker?: string };
 
 function boundCandidate(
   accepted: Accepted,
@@ -51,7 +51,11 @@ function boundCandidate(
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
     deferNow("legacy binding");
   if (bound.row.ref_shadow !== undefined) deferNow("receipt shadow needs Python");
-  if (Object.hasOwn(bound.row, "worker") && bound.row.worker !== null)
+  if (
+    Object.hasOwn(bound.row, "worker") &&
+    bound.row.worker !== null &&
+    typeof bound.row.worker !== "string"
+  )
     deferNow("bound receipt carries worker");
   if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
     deferNow("receipt already bound");
@@ -91,6 +95,15 @@ function workerSubject(
   return PULL.exec(ref) !== null || PULL_URL.exec(ref) !== null
     ? subjectOf(ref, repo, assets, where, ancestry.evidence)
     : localSubjectOf(ref, repo, assets, where);
+}
+
+function boundGuard(prior: BoundSelect | undefined): BoundGuard | undefined {
+  if (prior === undefined) return undefined;
+  const worker = typeof prior.row.worker === "string" ? prior.row.worker : undefined;
+  return {
+    workerRun: prior.row.worker_run as string,
+    ...(worker === undefined ? {} : { worker }),
+  };
 }
 
 /** The receipt, ref and run of a supported dispatch. */
@@ -139,7 +152,7 @@ export function requireAttempt(
     accepted.line !== undefined
       ? (pyJsonLoads(accepted.line) as PyObject)
       : rowToPyObject(accepted.row);
-  const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
+  const bound = boundGuard(prior);
   return {
     role,
     subject: { repo, ref, identity },
@@ -258,12 +271,14 @@ function validBoundRow(
   subject: Subject,
   bound: BoundGuard | undefined,
 ): boolean {
+  const rowWorker = row.worker === null ? undefined : row.worker;
   return (
     bound !== undefined &&
     row.exact_run === true &&
     row.worker_run === bound.workerRun &&
     row.ref_shadow === undefined &&
-    (!Object.hasOwn(row, "worker") || row.worker === null) &&
+    (rowWorker === undefined || typeof rowWorker === "string") &&
+    rowWorker === bound.worker &&
     row.repo === subject.repo &&
     row.ref === cleanRef(subject.ref) &&
     sameIdentity(row.ref_identity, subject.identity)
