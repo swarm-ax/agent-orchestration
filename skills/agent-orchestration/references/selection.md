@@ -118,7 +118,7 @@ A reading for that window can supply `spent_usd` or `used_percent`, along with `
 Use the projection to conserve spending. Existing pay-per-use eligibility and approval rules still apply.
 
 ## Item refs
-Write `--ref` as `#N` or `owner/repo#N` for the item's own pull request or issue number. Name a part of a larger item, such as a slice of a shared parent issue, with a local label without `#` (`618-ln5b`).
+From the first `select`, write a pull request or issue as `owner/repo#N` (`host/owner/repo#N` when the host is needed), never `PR-N`: a `PR-N` ref is accepted at first and later blocks the final review. Give `#` only the item's own number; name a part of a larger item, such as a slice of a shared parent issue, with a local label without `#` (`618-ln5b`).
 
 ## Tool needs
 Check `references/harnesses.md` before choosing a provider when the task requires browser, device, or network tools.
