@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
-import { landing, preserves } from "./delta-ranges.ts";
+import { landing, preserves, watchRecovery } from "./delta-ranges.ts";
 import { LandingError } from "./stop.ts";
 
 const GIT_ENV = {
@@ -189,3 +189,16 @@ for (const [name, history, expected] of [
     }
     assert.deepEqual([outcome, replays()], [expected, 0]);
   });
+void test("recovery cannot initiate the first replay after the last journal check", () => {
+  let calls = 0;
+  const watch = watchRecovery(
+    () => {
+      calls++;
+      throw new Error("unexpected replay");
+    },
+    () => false,
+  );
+  assert.equal(watch.enter?.(), false);
+  assert.throws(() => watch.git(["merge-tree", "--write-tree"]));
+  assert.equal(calls, 0);
+});

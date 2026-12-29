@@ -359,8 +359,8 @@ export function nodeCompositorPorts(
           if (again && read !== true) return;
           if (read === null || read === false) rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
-          if (!p8.checkCap(rc, alternate))
-            nr.checkRanges(() => ({ ...rc, git: nf.rangeSnapshot(rc.git), catalog }), rows, a);
+          const mk = () => ({ ...rc, git: nf.rangeSnapshot(rc.git), catalog });
+          if (!p8.checkCap(rc, alternate)) nr.checkRanges(mk, rows, a, snap.refreshIfChanged);
         },
       });
       const { followups, decidedAssets } = pre;

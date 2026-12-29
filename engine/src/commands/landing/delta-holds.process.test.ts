@@ -268,3 +268,22 @@ void test("contained blocking deltas require an indexed finding, unlike direct p
     );
   }
 });
+void test("a scoped reviewer requiring a catalog defers before predecessor replay", (t) => {
+  const fx = fixture(t);
+  const base = fx.edit("shared", "base\n");
+  const old = fx.edit("shared", "old\n");
+  fx.at(base);
+  const up = fx.edit("shared", "up\n");
+  const prior = fx.edit("shared", "changed\n");
+  const last = fx.edit("shared", "later\n");
+  const rows = [
+    { ...fx.conflict(old)[0], base },
+    fx.review("old", old, { ...findings, role: "reviewer" }, base),
+    fx.review("one", prior, {}, up),
+    fx.review("last", last, { delta_from: prior }, up),
+  ];
+  assert.deepEqual(fx.native(rows, up).actual, {
+    status: "defer",
+    reason: "scoped predecessor qualification",
+  });
+});

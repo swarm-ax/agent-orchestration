@@ -20,6 +20,7 @@ import {
   type DeltaWalk,
   type Pair,
 } from "./delta-ranges-walk.ts";
+import { checkRecoveryHistory, recover, type AuthorPass } from "./delta-recovery.ts";
 
 const openRows = (w: DeltaWalk): Pair[] => w.rows.filter(([, row]) => !w.ready(row));
 /** Whether a finding of another base may belong to the chain. */
@@ -45,8 +46,8 @@ function fullDecides(w: DeltaWalk, matching: readonly Pair[]): boolean {
     !w.scoped(head)
   );
 }
-/** Before any replay: leave to Python the open findings that several destinations share. */
-export function checkOpen(w: DeltaWalk, matching: readonly Pair[]): void {
+/** Keep the existing single-chain decision unless it would defer. */
+function recoveryRoute(w: DeltaWalk, matching: readonly Pair[]): string | undefined {
   // A chained merge right after the reviewed head has a check of its own.
   const merged = matching.some(([, row]) => {
     const span = { base: String(row.delta_from), head: String(row.head) };
@@ -59,13 +60,26 @@ export function checkOpen(w: DeltaWalk, matching: readonly Pair[]): void {
   if (open.some(([, row]) => !rev.truthy(row.run_id))) defer("missing delta run");
   const exact = matching.every(([, row]) => keyOf(rangeOf(row)) === keyOf(w.target));
   if (matching.every(([, row]) => !deltaOf(row))) {
-    if (!fullDecides(w, matching)) defer("full review over delta history");
+    if (!fullDecides(w, matching)) return "full review over delta history";
   } else if (
     !(exact && matching.length === 1) &&
     !directMerge(w.all, w.all[0] ?? {}, w.target.head)
   )
-    defer("multiple delta destinations");
-  if (reaches(w, open)) defer("cross-base delta");
+    return "multiple delta destinations";
+  if (reaches(w, open)) return "cross-base delta";
+  return undefined;
+}
+/** Only former deferrals need the wider walk. Check its exclusions before delta advice. */
+export function checkOpen(
+  w: DeltaWalk,
+  matching: readonly Pair[],
+  authorPass: AuthorPass,
+): (beforeReplay: () => void) => rev.Row[] {
+  const reason = recoveryRoute(w, matching);
+  if (reason === undefined)
+    return (beforeReplay) => chainFindings(w, matching, authorPass, beforeReplay);
+  const plan = checkRecoveryHistory(w, matching, reason, authorPass);
+  return (beforeReplay) => recover(w, matching, plan, beforeReplay);
 }
 /** Python also carries findings back to a predecessor that the landing range matches. */
 function returns(w: DeltaWalk, heads: readonly string[]): boolean {
@@ -151,7 +165,12 @@ function recoveryReason(
   return undefined;
 }
 /** The findings that the one delta of the landing leaves open on its chain. */
-export function chainFindings(w: DeltaWalk, matching: readonly Pair[]): rev.Row[] {
+function chainFindings(
+  w: DeltaWalk,
+  matching: readonly Pair[],
+  authorPass: AuthorPass,
+  beforeReplay: () => void,
+): rev.Row[] {
   const [open, pair] = [openRows(w), matching.find(([, row]) => deltaOf(row) !== undefined)];
   const delta = pair && deltaOf(pair[1]);
   if (open.length === 0 || !pair || !delta) return [];
@@ -161,6 +180,10 @@ export function chainFindings(w: DeltaWalk, matching: readonly Pair[]): rev.Row[
   if (!ready && !w.covers(delta.base, delta.from, n)) defer("blocking delta without coverage");
   const { heads, first } = w.chain(n, delta);
   const reason = recoveryReason(w, open, heads, delta, ready);
+  if (reason !== undefined && (w.crossed || w.all.some((r) => w.scoped(r.head)))) {
+    const plan = checkRecoveryHistory(w, matching, reason, authorPass);
+    return recover(w, matching, plan, beforeReplay);
+  }
   if (reason !== undefined) return ready ? defer(reason) : inherited(w, heads, first, reason);
   if (ready) return [];
   if (returns(w, Array.from(heads))) defer("contained recovery target");

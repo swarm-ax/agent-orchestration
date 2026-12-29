@@ -33,6 +33,7 @@ export class DeltaWalk {
   readonly crossed: boolean;
   readonly from: Source;
   private readonly known = new Map<string, ReadonlySet<string>>();
+  private onRead: (() => void) | undefined;
   readonly target: Range;
   private readonly scopes: ReadonlySet<unknown> | undefined;
 
@@ -64,10 +65,17 @@ export class DeltaWalk {
     if (this.scoped(row.head)) defer("scoped predecessor qualification");
     return true;
   }
+  guardReads(check: () => void): void {
+    this.onRead = check;
+  }
+  cached(range: Range, ...flags: string[]): ReadonlySet<string> | undefined {
+    return this.known.get([...flags, keyOf(range)].join(" "));
+  }
   commits(range: Range, ...flags: string[]): ReadonlySet<string> {
     const key = [...flags, keyOf(range)].join(" ");
     const known = this.known.get(key);
     if (known) return known;
+    this.onRead?.();
     const out = this.from.git(["rev-list", ...flags, keyOf(range)]);
     if (out.code !== 0) return defer("unreadable delta history");
     const commits = new Set(out.text.split("\n").filter(Boolean));

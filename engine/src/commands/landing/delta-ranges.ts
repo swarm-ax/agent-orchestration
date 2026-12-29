@@ -5,11 +5,12 @@ import { emptyDeltaAction } from "../review/range-diff-git.ts";
 import { defer } from "./complex-ref.ts";
 import { checkAuthors } from "./delta-ranges-authors.ts";
 import { emptyDelta, listed } from "./delta-ranges-evidence.ts";
-import { chainFindings, checkOpen } from "./delta-ranges-open.ts";
+import { checkOpen } from "./delta-ranges-open.ts";
 import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./delta-ranges-walk.ts";
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 export { byAuthor } from "./delta-ranges-walk.ts";
+export { watchRecovery } from "./delta-recovery.ts";
 export { automatic, preserves } from "./replay-probe.ts";
 export {
   classifyRows,
@@ -103,15 +104,20 @@ export function landing(
   target: DeltaWalk["target"],
   lines: string[],
   _probe: boolean,
+  ledgerChanged?: () => boolean,
 ): { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] } {
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
-  const c = { rc, lines, walk: new DeltaWalk({ o, pre, pol, git, entries }, rows, target) };
-  const checkPass = checkAuthors({ ...rc }, c.walk, matching, lines);
+  const walk = new DeltaWalk({ o, pre, pol, git, entries, ledgerChanged }, rows, target);
+  const c = { rc, lines, walk };
+  const authorPass = checkAuthors({ ...rc }, c.walk, matching, lines);
   if (matching.length === 0) defer("stale delta history");
-  checkOpen(c.walk, matching);
+  const findings = checkOpen(c.walk, matching, authorPass);
   const reviews = deltaReviews(c, matching);
-  const inherited = chainFindings(c.walk, matching);
-  if (inherited.length === 0 && reviews.every(([, row]) => c.walk.ready(row))) checkPass(reviews);
+  const mayPass = () => {
+    if (reviews.every(([, row]) => c.walk.ready(row))) authorPass.check(reviews);
+  };
+  const inherited = findings(mayPass);
+  if (inherited.length === 0) mayPass();
   return { reviews, inheritedFindings: inherited, head: target.head, lines };
 }

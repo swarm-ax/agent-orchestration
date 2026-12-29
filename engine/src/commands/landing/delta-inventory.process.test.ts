@@ -371,7 +371,6 @@ void test("cross-base findings followed by full reviews", (t) => {
   const final = fx.git("rev-parse", "HEAD");
   fx.git("cherry-pick", next);
   const carried = fx.git("rev-parse", "HEAD");
-  const full = "full review over delta history";
 
   const regression = { result: "regression", finding_classes: { "regression-vs-base": 1 } };
   const range = (base: string, head: string, extra = {}) => ({ base, head, extra });
@@ -384,40 +383,54 @@ void test("cross-base findings followed by full reviews", (t) => {
   const last = range(lastBase, final);
   // Two pairs have identical row shapes. Keep the sample order for comparison.
   const cases = [
-    [3, [original, delta, blocked, blocked]],
-    [3, [original, delta, blocked]],
-    [3, [original, delta, blocked]],
-    [3, [original, range(up, rebased, regression), resolved, last]],
-    [4, [original, delta, range(old, third, { ...findings, delta_from: second }), clean]],
+    [3, 7, [original, delta, blocked, blocked]],
+    [3, 7, [original, delta, blocked]],
+    [3, 7, [original, delta, blocked]],
+    [3, 8, [original, range(up, rebased, regression), resolved, last]],
+    [3, 9, [original, delta, range(old, third, { ...findings, delta_from: second }), clean]],
     [
-      4,
+      3,
+      10,
       [original, blocked, range(up, next, { ...findings, delta_from: rebased }), laterClean, last],
     ],
-    [3, [original, delta, clean]],
-    [3, [original, blocked, resolved, last]],
-    [1, [original, blocked, range(up, next, { ...regression, delta_from: rebased }), laterClean]],
-    [5, [original, delta, blocked, range(lastBase, final, findings)]],
-    [4, [original, range(old, second, { ...regression, delta_from: first }), delta, clean]],
-    [1, [original, range(old, second, { delta_from: first }), blocked, range(up, next, findings)]],
-    [2, [original, delta, blocked, laterClean]],
-    [3, [original, delta, clean]],
+    [3, 7, [original, delta, clean]],
+    [3, 8, [original, blocked, resolved, last]],
+    [
+      0,
+      2,
+      [original, blocked, range(up, next, { ...regression, delta_from: rebased }), laterClean],
+    ],
+    [3, 12, [original, delta, blocked, range(lastBase, final, findings)]],
+    [3, 9, [original, range(old, second, { ...regression, delta_from: first }), delta, clean]],
+    [
+      3,
+      2,
+      [original, range(old, second, { delta_from: first }), blocked, range(up, next, findings)],
+    ],
+    [0, 4, [original, delta, blocked, laterClean]],
+    [3, 7, [original, delta, clean]],
   ] as const;
-  function check(history: readonly ReturnType<typeof range>[], count: number, reason = full) {
+  function check(history: readonly ReturnType<typeof range>[], count: number, code: number) {
     const target = history.at(-1);
     assert.ok(target);
+    // Each comparison starts without the previous Python hold or receipt.
+    const dir = dirname(fx.ledger);
+    for (const file of readdirSync(dir))
+      if (file.startsWith("ledger.jsonl.") || file === "receipt")
+        rmSync(join(dir, file), { recursive: true, force: true });
     fx.at(target.head);
     fx.check(
       history.map(({ base, head, extra }, i) => fx.review(String(i), head, extra, base)),
-      reason,
+      code,
       count,
       target.base,
     );
   }
-  for (const [count, history] of cases) check(history, count);
+  for (const [code, count, history] of cases) check(history, count, code);
   check(
     [original, clean, range(up, next, { delta_from: rebased }), range(lastBase, carried)],
-    3,
-    "multiple delta destinations",
+    6,
+    0,
   );
 });
 type Row = Record<string, unknown>;

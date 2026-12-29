@@ -1,10 +1,10 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import * as deltas from "./delta-ranges.ts";
-import type { RC } from "./node-reviews.ts";
+import { byCodePoint } from "./forge/py-value.ts";
+import type { Catalog, RC } from "./node-review-context.ts";
 import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 import { reviewDecisions } from "./review-rows-gate.ts";
@@ -23,15 +23,6 @@ const SPLIT_LINES = pythonRegex(
   String.raw`[^\n\v\f\x1c-\x1e\x85\u2028\u2029]*[\n\v\f\x1c-\x1e\x85\u2028\u2029]|[^\n\v\f\x1c-\x1e\x85\u2028\u2029]+`,
   "g",
 );
-function byCodePoint(a: string, b: string): number {
-  const [x, y] = [Array.from(a), Array.from(b)];
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const diff = (x[i]?.codePointAt(0) ?? 0) - (y[i]?.codePointAt(0) ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return x.length - y.length;
-}
-
 function front(git: Git, oid: string): string[] | null {
   const out = git(["cat-file", "blob", oid]);
   if (out.code !== 0) return null;
@@ -182,6 +173,7 @@ export function fullRanges(
   base: string,
   head: string,
   probe = false,
+  moved?: () => boolean,
 ): Match {
   const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
   const target = { base, head };
@@ -240,7 +232,7 @@ export function fullRanges(
     )
       return stale(rc, rows, target, paths, open);
     const lines = reports(text, equiv, target, rc);
-    return deltas.landing(rc, rows, reviews, target, lines, probe);
+    return deltas.landing(rc, rows, reviews, target, lines, probe, moved);
   }
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
@@ -335,18 +327,20 @@ function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void
   }
 }
 
+type CheckCtx = () => RC & { catalog: Catalog };
 // A stale rebase without a matching review still needs Python. Decide before reviews.lock.
-export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[], a: Row): void {
+export function checkRanges(ctx: CheckCtx, rows: Row[], a: Row, moved?: () => boolean): void {
   const exact = rows.every((r) => r.base === a.base && r.head === a.head);
   if (exact && !rows.some(deltas.hasEvidence)) {
     for (const r of rows) if (r.cap_decision === "land") rev.identifiedReviewRun(r);
     return;
   }
-  const rawRc = context();
+  const rawRc = ctx();
   // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
   const legacy = rawRc.pol.lp.legacyItem;
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
-  const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
+  const w = deltas.watchRecovery(deltas.strict(rawRc.git), moved);
+  const rc = { ...rawRc, git: w.git };
   if (
     rows.some(
       (r) => rev.truthy(r.cap_decision) && !(r.cap_decision === "land" && r.result === "clean"),
@@ -364,14 +358,13 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
     const checked = classify(rc, rows);
-    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true);
-    checkRecovery({ ...rc, git: deltas.matcherGit(rc.git, checked) }, reviews, inheritedFindings, {
-      base,
-      head,
-    });
+    const m = fullRanges({ ...rc }, checked, base, head, true, w.enter);
+    const mg = deltas.matcherGit(rc.git, checked);
+    checkRecovery({ ...rc, git: mg }, m.reviews, m.inheritedFindings, { base, head });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
+  w.finish();
 }
 
 export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { text: string }[] {
@@ -385,13 +378,17 @@ export function recoveryCommands(rc: RC, q: { rows: Rows; fix: boolean }): { tex
       (target[0] !== r.base || target[1] === r.head || r.dirty !== false)
     )
       return [{ text: fix(rc, { base: String(target[0]), head: String(target[1]) }, []) }];
-    const key = label(range(r));
+    const key = label(range(r)) + (Array.isArray(target) && !q.fix ? ":contained" : "");
     groups.set(key, [...(groups.get(key) ?? []), r]);
   }
   return [...groups.values()].flatMap((group) => {
     const r = group[0];
     if (!r) return [];
     const to = r._landing_target;
+    if (!q.fix && !Array.isArray(to)) {
+      group.sort((a, b) => byCodePoint(String(a.run_id), String(b.run_id)));
+      return [{ text: fix(rc, range(r), group) }];
+    }
     const head: unknown = !q.fix && Array.isArray(to) ? to[1] : null;
     return [{ text: fix(rc, { base: r.base, head }, group, String(r.head)) }];
   });

@@ -57,7 +57,7 @@ void test("a delta from a commit that this checkout lacks", (t) => {
 for (const [name, extra, code] of [
   ["that is a delta", { delta_from: "head" }, 0],
   ["that resolves findings", { resolves: ["one"] }, 0],
-  ["whose findings the range contains", findings, undefined],
+  ["whose findings the range contains", findings, 3],
 ] as const)
   void test("a delta beside a review of another base " + name, (t) => {
     const fx = reviewOnly(t);
@@ -65,8 +65,7 @@ for (const [name, extra, code] of [
     const delta = { ...fx.first, head, run_id: "two", delta_from: fx.head };
     const inner = { ...cleanRow(ref, fx.head, head, "three"), ...extra };
     if ("delta_from" in extra) Object.assign(inner, { delta_from: fx.head });
-    if (code === undefined) fx.defers([fx.first, delta, inner], "cross-base delta");
-    else fx.parity([fx.first, delta, inner], code, "");
+    fx.parity([fx.first, delta, inner], code, code ? "review findings: three" : "");
   });
 
 void test("a cross-range row without a run or with an unreadable shape", (t) => {
