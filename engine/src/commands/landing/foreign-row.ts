@@ -12,7 +12,6 @@ import * as f from "./forge/entry.ts";
 const OTHER_ITEM = pythonRegex(
   String.raw`^(?:#|PR-|[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+){0,2}#|https:-github\.com-[A-Za-z0-9_.-]+-(?:pull|issues)-)([1-9][0-9]*)\Z`,
 );
-const CANONICAL = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
 const IDENTITY = ["claim", "local_id", "item_id"];
 
@@ -66,10 +65,9 @@ export function foreignRows(
   const raw = reviewOnlyForgeRef(a, p.ref);
   const subject = raw === undefined ? p : Object.assign({}, p, { ref: raw });
   const base = ld.optStr(a, "base")?.toLowerCase() ?? "";
-  const number = ld.parseForgeItem(subject.ref)?.itemId;
+  const number = ld.parseForgeItem(subject.ref)?.itemId ?? "";
   if (
-    number === undefined ||
-    !CANONICAL.test(number) ||
+    !OTHER_ITEM.test("#" + number) || // no number, or a padded one
     Math.max(subject.ref.length, p.ref.length) >= 64 || // a cut key can end in another number
     p.repo === null ||
     p.legacyItem ||
