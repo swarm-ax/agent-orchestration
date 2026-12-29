@@ -36,6 +36,8 @@ const SPEC: Spec = {
   valued: { "--complete-event": null, "--thread": null, "--state": null, "--now": null },
   switches: [],
   required: [],
+  // `--thread` is `action="append"` in Python argparse, so it must not use `lastWins`.
+  lastWins: ["--complete-event", "--state", "--now"],
 };
 type Event = { item: string; thread: string; step: string; target: string; key: string };
 type Context = { env: PlansEnv; host: m.Host; stamp: string; event: Event };

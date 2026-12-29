@@ -185,4 +185,36 @@ await runCases([
       }),
     },
   },
+  {
+    name: "lifecycle repeated --snapshot uses last value",
+    args: ["lifecycle", "p.md", "--snapshot", "missing.json", "--snapshot", "s.json", ...NOW],
+    files: { ...basePlan, "s.json": emptySnap },
+  },
+  {
+    name: "lifecycle repeated --now uses last value",
+    args: ["lifecycle", "p.md", "--snapshot", "s.json", "--now", "garbage", ...NOW],
+    files: { ...basePlan, "s.json": emptySnap },
+  },
+  {
+    name: "lifecycle repeated --event-file uses last value",
+    args: ["lifecycle", "p.md", "--event-file", "missing.json", "--event-file", "e.json", ...NOW],
+    files: {
+      ...basePlan,
+      "e.json": JSON.stringify({
+        item: "a",
+        worker: "t-2",
+        harness: "t3",
+        run_id: "run-1",
+        kind: "milestone",
+        event_id: "event%2D1",
+        note: "progress",
+      }),
+    },
+  },
+  {
+    name: "lifecycle --event-file and --snapshot clash still defers",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", "--snapshot", "s.json", ...NOW],
+    files: { ...basePlan, "e.json": "{}", "s.json": emptySnap },
+    defers: true,
+  },
 ]);

@@ -878,3 +878,46 @@ void test("dispatch 7-flag shape with --worker-run and --state no longer defers 
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+void compare({
+  ...base,
+  name: "dispatch repeated --dispatch, --abandon-dispatch, and --now use last values",
+  args: [
+    "p.md",
+    "a",
+    "--dispatch",
+    "old",
+    "--dispatch",
+    "review",
+    "--abandon-dispatch",
+    "--abandon-dispatch",
+    "--now",
+    "garbage",
+    ...NOW,
+  ],
+});
+
+void test("dispatch repeated --thread still defers because argparse appends it", () => {
+  const threadArgs = [
+    "p.md",
+    "a",
+    "--dispatch",
+    "review",
+    "--thread",
+    "t-1",
+    "--thread",
+    "t-2",
+    ...NOW,
+  ];
+  const c: Case = { ...base, name: "dispatch repeated --thread defers", args: threadArgs };
+  const box = build(c);
+  try {
+    const before = snapshot(box.dir);
+    const ts = guardDefer(["item", ...threadArgs], () => runPlansItem(threadArgs, envOf(box, c)));
+    assert.equal(ts.status, "defer");
+    assert.equal(ts.reason, "repeated flag");
+    assert.deepEqual(snapshot(box.dir), before);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

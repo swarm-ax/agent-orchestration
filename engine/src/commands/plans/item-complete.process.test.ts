@@ -128,6 +128,42 @@ await runCases([
       ),
     },
   }),
+  complete("repeated --complete-event, --state, and --now use last values", undefined, [], {
+    args: [
+      "p.md",
+      "a",
+      "--complete-event",
+      "old",
+      "--complete-event",
+      "r",
+      "--thread",
+      "child",
+      "--state",
+      "pending",
+      "--state",
+      "done",
+      "--now",
+      "garbage",
+      ...NOW,
+    ],
+  }),
+  complete("repeated --thread still defers because argparse appends it", undefined, [], {
+    args: [
+      "p.md",
+      "a",
+      "--complete-event",
+      "r",
+      "--thread",
+      "child",
+      "--thread",
+      "other",
+      "--state",
+      "done",
+      ...NOW,
+    ],
+    defers: true,
+    reason: "repeated flag",
+  }),
 ]);
 
 void test("Python and TypeScript completions preserve both rows and both receipts", async () => {
