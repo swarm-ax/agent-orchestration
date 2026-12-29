@@ -271,6 +271,25 @@ for (const form of forms) {
   });
 }
 
+void test("an unbound dispatch mismatch defers before any write", () => {
+  build(false);
+  const argv = [
+    "--ref",
+    "item-7",
+    "--expected",
+    "claude:claude-opus-5-5@high",
+    "--provider",
+    "claude",
+    "--model",
+    "claude-opus-5-5",
+    "--effort",
+    "low",
+  ];
+  const initial = tree(box);
+  assert.equal(port("dispatch-check", argv).status, "defer");
+  assert.deepEqual(tree(box), initial);
+});
+
 void test("a checkout change is visible even with a saved fixture index", () => {
   build(false);
   const path = env.PATH ?? "";
