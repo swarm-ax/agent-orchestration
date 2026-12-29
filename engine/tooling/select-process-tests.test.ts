@@ -25,10 +25,9 @@ import {
   selectProcessTests,
 } from "./select-process-tests.ts";
 
-const FULL_SHARDS = Array.from(
-  { length: MAX_PROCESS_SHARDS },
-  (_, index) => `${index + 1}/${MAX_PROCESS_SHARDS}`,
-);
+const expectedShards = (count: number) =>
+  Array.from({ length: count }, (_, index) => `${index + 1}/${count}`);
+const FULL_SHARDS = expectedShards(MAX_PROCESS_SHARDS);
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const ENGINE_ROOT = join(REPO_ROOT, "engine");
@@ -342,7 +341,11 @@ void test("weights.d fragments select declared tests plus the selector test, eve
     });
     assert.equal(res.full, true, label);
     assert.equal(res.files.length, allFiles.length, label);
-    assert.deepEqual(res.shards, ["1/5", "2/5", "3/5", "4/5", "5/5"], label);
+    assert.deepEqual(
+      res.shards,
+      expectedShards(Math.min(MAX_PROCESS_SHARDS, allFiles.length)),
+      label,
+    );
   }
 });
 
@@ -410,7 +413,7 @@ void test("selectProcessTests fails closed on symlinked weights.d fragments", (t
   });
   assert.equal(res.full, true);
   assert.equal(res.files.length, allFiles.length);
-  assert.deepEqual(res.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(res.shards, expectedShards(Math.min(MAX_PROCESS_SHARDS, allFiles.length)));
 });
 
 void test("fail-closed branches: non-PR events, missing/bad base, parse error, global inputs, unknown paths", () => {
@@ -502,7 +505,10 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
   });
   assert.equal(parseBroken.full, true);
   assert.equal(parseBroken.files.length, 4);
-  assert.deepEqual(parseBroken.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(
+    parseBroken.shards,
+    expectedShards(Math.min(MAX_PROCESS_SHARDS, parseBroken.files.length)),
+  );
 });
 
 void test("reverse import closure, subtree union, and must-answer union work independently", () => {
