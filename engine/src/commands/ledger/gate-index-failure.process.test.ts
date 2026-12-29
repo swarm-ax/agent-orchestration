@@ -440,3 +440,48 @@ void test("review-round warns and exits 0 when index lock creation fails with EN
     resetWrite();
   }
 });
+
+void test("review-round with unexecuted items warns and exits 3 when index lock creation fails with ENOSPC after row", (t: TestContext) => {
+  const s = setupRepo(t);
+  fs.writeFileSync(s.assets, ASSETS + "preferences:\n  evidence_store:\n    enabled: false\n");
+  const report = join(s.state, "rep.md");
+  fs.writeFileSync(report, "VERDICT: findings\nFINDINGS: other=1\nUNEXECUTED: test pending\n");
+  const lock = fs.realpathSync(s.ledger) + ".gates.json.lock.sqlite";
+  const lines: string[] = [];
+  const origOpen = fs.openSync;
+  mock.method(fs, "openSync", (...args: unknown[]) => {
+    if (args[0] === lock) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC", errno: -28 });
+    return (origOpen as (...a: unknown[]) => number)(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const a = {
+      ref: "PR-1",
+      run_id: "run-1",
+      base: s.sha,
+      head: s.sha,
+      evidence: ["unit:passed"],
+      from_report: report,
+      now: NOW,
+    };
+    const code = runReviewRound(
+      a,
+      nodeRoundPorts(a, {
+        env: s.env,
+        cwd: s.repo,
+        print: (line) => lines.push(line),
+      }),
+    );
+    t.assert.strictEqual(code, 3);
+    t.assert.deepStrictEqual(lines, [
+      `warning: head already in target main of origin; run git -C ${s.repo} fetch origin && git -C ${s.repo} remote set-head origin --auto, or rerun with --adapter github`,
+      WARN,
+      `action: hold required verification (test pending); set CROSS_FAMILY_OFFERS to current offers outside the implementer's family and run orch.py select --role reviewer --repo-dir ${s.repo} --ref PR-1 --base ${s.sha} --head ${s.sha} --implementer "$IMPLEMENTER" --risk "$REVIEW_RISK" --available "$CROSS_FAMILY_OFFERS"; dispatch a full review covering the items and record with orch.py review-round --repo-dir ${s.repo} --repo demo --ref PR-1 --base ${s.sha} --head ${s.sha} --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID" --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"; or have the owner run "\${EDITOR:-vi}" ${s.assets} and append {"repo": "demo", "ref": "PR-1", "base": "${s.sha}", "head": "${s.sha}", "approval": "OWNER_WAIVER_REF", "verification": ["test pending"]} to preferences.review.authorized_exceptions using the waiver link after the owner enables Review-options.allow_authorized_exception on the target`,
+    ]);
+    t.assert.strictEqual(fs.readFileSync(s.ledger, "utf8").trim().split("\n").length, 1);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    resetWrite();
+  }
+});

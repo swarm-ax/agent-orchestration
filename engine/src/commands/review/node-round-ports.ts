@@ -32,6 +32,18 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
+  const recordGateSafe = (
+    gates: ReturnType<typeof io.nodeGatePorts>,
+    data: io.Gate,
+    hold: Parameters<typeof io.recordGate>[2],
+  ) => {
+    try {
+      io.recordGate(gates, data, hold);
+    } catch (error) {
+      if (!(error instanceof h.Defer) && h.deferralReason(error) === undefined) throw error;
+      gates.print(io.GATE_RECORD_WARNING);
+    }
+  };
   return {
     print,
     home: env.HOME,
@@ -108,7 +120,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       grants: new Map(),
     }),
     hold: (gate, reason) =>
-      io.recordGate(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason }),
+      recordGateSafe(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason }),
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
     checkoutRef: (root, ref) =>
@@ -142,14 +154,6 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         inputs: () => io.forge.toPy(inputs as never),
         ...(manual === undefined ? {} : { manual }),
       });
-      const record = (data: io.Gate, hold: Parameters<typeof io.recordGate>[2]) => {
-        try {
-          io.recordGate(gates, data, hold);
-        } catch (error) {
-          if (!(error instanceof h.Defer) && h.deferralReason(error) === undefined) throw error;
-          gates.print(io.GATE_RECORD_WARNING);
-        }
-      };
       return ad.finishRecording(
         { ...input, bundle: () => undefined },
         {
@@ -157,8 +161,8 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
           write: out.write,
           fixRetry: retries.fixRetry,
           observe: () => undefined,
-          hold: (reason, inputs) => record(g(inputs), { reason }),
-          passed: (inputs, manual) => record(g(inputs, manual), null),
+          hold: (reason, inputs) => recordGateSafe(gates, g(inputs), { reason }),
+          passed: (inputs, manual) => recordGateSafe(gates, g(inputs, manual), null),
         },
       );
     },
