@@ -57,6 +57,7 @@ export function historyAssets(
   guard: (file: string) => void = () => {},
   aliases = false,
   scoped = false,
+  validateProviders = true,
 ): HistoryAssets &
   Pick<LogAssets, "assets" | "rotateAt"> & { text?: string; hasLedgerPolicy?: boolean } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
@@ -66,7 +67,17 @@ export function historyAssets(
   const view =
     aliases && aliased(assets) ? (scoped ? assetView(host, assets) : openAssets(host)) : undefined;
   if (assets.has("harnesses")) deferNow("harness overlays need Python");
-  requirePlainProviders(assets, text, view !== undefined);
+  const providers = assets.get("providers");
+  const auditAssets =
+    !validateProviders && Array.isArray(providers)
+      ? new Map(assets).set(
+          "providers",
+          providers.map((pool) =>
+            pool instanceof Map ? new Map([...pool].filter(([key]) => key !== "models")) : pool,
+          ),
+        )
+      : assets;
+  requirePlainProviders(auditAssets, text, view !== undefined);
   // Python holds the listing when the checkout's repository policy cannot be read. Its Git gets
   // the whole environment: a Git state variable the engine drops can move the checkout root.
   if (hasDroppedGitStateEnv(env)) deferNow("GIT_* variables need Python");
