@@ -1,0 +1,29 @@
+# Grow-only green list of Python tests verified 100% green against the bundled
+# Node engine with ORCH_BIN and AO_ALLOW_PYTHON=0 (no Python fallback).
+#
+# Rules:
+#   - Sorted, unique, one repo-relative tests/test_*.py path per line.
+#   - Only grow: never remove an entry without an explicit retirement decision.
+#
+# Run:   python3 tools/no_python_green.py
+# Check: python3 tools/no_python_green.py --check --base origin/main
+tests/test_calibration_walkforward_551.py
+tests/test_coordinator_routing.py
+tests/test_daemon_durability.py
+tests/test_gate_boundary.py
+tests/test_gate_contract.py
+tests/test_gates_lock.py
+tests/test_gh_min_version.py
+tests/test_group_policy_regressions.py
+tests/test_landing_lock_paths.py
+tests/test_launch_brief.py
+tests/test_orch_handoff.py
+tests/test_orch_live_telemetry.py
+tests/test_orch_scope.py
+tests/test_plans_state.py
+tests/test_quota_sample.py
+tests/test_receipt_cli.py
+tests/test_retro_hold_window.py
+tests/test_slice3a1_items_antibodies.py
+tests/test_slice3b1_carb_hygiene.py
+tests/test_worktrees.py
