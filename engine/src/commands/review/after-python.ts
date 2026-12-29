@@ -14,7 +14,7 @@
 import { realpathSync } from "node:fs";
 
 import { MalformedRowError, reviewEntries } from "./ledger-read.ts";
-import { authorKeys, certifyRound, uncertified } from "./lineage-round.ts";
+import { authorKeys, certifyRound, uncertified, type CertifyInput } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
@@ -32,7 +32,7 @@ import { reviewRow } from "./row-types.ts";
 export interface BridgeInvocation {
   readonly repo: string;
   readonly ref: string;
-  readonly runId?: string;
+  readonly runId?: string | undefined;
 }
 
 export interface BridgePorts {
@@ -125,8 +125,8 @@ function certify(row: Row, earlier: readonly Row[], lineage: RoundLineage, judge
   // round clean, and a replayed run certifies nothing.
   const n = earlier.filter((review) => review.event === "review-round").length + 1;
   const outcome = reviewOutcome(row, n, options);
-  const rows = [...earlier, row].map((review, index) => [index, review] as const);
-  const input = { repo, prRef: ref, row, outcome, replayed, rows, options };
+  const rows = [...earlier, row].map((review, index): readonly [unknown, Row] => [index, review]);
+  const input: CertifyInput = { repo, prRef: ref, row, outcome, replayed, rows, options };
   if (!judged.elsewhere) {
     const certified = certifyRound(input, lineage.certify);
     if (certified.kind === "warning") lineage.warn(certified.message);

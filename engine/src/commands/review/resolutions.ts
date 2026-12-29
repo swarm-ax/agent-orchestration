@@ -176,7 +176,9 @@ export function checkResolutions(
   runs: readonly string[],
   rows: readonly Row[],
   retry: Retry,
-  counts: readonly number[] = numberedRounds([...rows.slice(0, n - 1), row], options),
+  counts: readonly number[] = numberedRounds([...rows.slice(0, n - 1), row], {
+    round_counting: options.round_counting,
+  }),
 ): ResolutionCheck {
   if (!Object.hasOwn(row, "run_id")) throw new TypeError("a resolving review needs a run_id");
   const runId = row.run_id;

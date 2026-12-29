@@ -93,7 +93,19 @@ export function closeForRedesign(input: RedesignClose, ports: RedesignPorts): st
     const { store } = access;
     const { repo, prRef } = input;
     stage = "read";
-    const range = closedRange(input, certifiedHeads(store, repo, prRef));
+    const range = closedRange(
+      input,
+      certifiedHeads(
+        {
+          db: store.db,
+          path: store.path,
+          read: (fn) => store.read(fn),
+          close: () => store.close(),
+        },
+        repo,
+        prRef,
+      ),
+    );
     if (range === undefined) return notRecorded("the closing has no range");
     stage = "range";
     const metrics = ports.metrics(range.base, range.head);
@@ -106,7 +118,16 @@ export function closeForRedesign(input: RedesignClose, ports: RedesignPorts): st
     // The check and the closing share one write transaction, so no other closing slips between.
     const note = store.tx((db) => {
       const view = joined(store, db);
-      const own = listRecentPrLineage(view, repo, 0).find((entry) => entry.prRef === prRef);
+      const own = listRecentPrLineage(
+        {
+          db: view.db,
+          path: view.path,
+          read: (fn) => view.read(fn),
+          close: () => view.close(),
+        },
+        repo,
+        0,
+      ).find((entry) => entry.prRef === prRef);
       if (own !== undefined && own.closedHeadSha !== range.head) return CLOSED;
       recordInferredLineage(view, { ...closing, closedHeadSha: range.head, nowMs });
       return undefined;
