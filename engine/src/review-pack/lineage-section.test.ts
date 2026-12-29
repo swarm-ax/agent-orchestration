@@ -140,7 +140,7 @@ const stubRange = (numstat: Uint8Array): HermeticRange => ({
   blobsPresent: () => new Set(),
 });
 
-void test("collectMetrics matches golden Python vectors for mixed, docs-only, generated-only, and edge numstat inputs", () => {
+void test("collectMetrics matches golden Python vectors for mixed, docs-only, and generated-only numstat inputs, and enforces TS edge guards", () => {
   // Generated once from skills/agent-orchestration/scripts/orch_review_lineage.py (no Python at runtime).
   const mixedNumstat = [
     "1\t0\tREADME.md",

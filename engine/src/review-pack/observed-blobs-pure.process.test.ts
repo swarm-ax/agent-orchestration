@@ -123,6 +123,7 @@ void test("observeBlobs enforces C1-C12, C14 rules without Python at runtime", (
     "pkg/../target.py",
     "C:/foo.py",
     "pkg\\a.py",
+    "pkg/back\\slash.py",
     "a\0b",
     "./pkg/target.py",
     "pkg//target.py",
@@ -168,6 +169,16 @@ void test("observeBlobs enforces C1-C12, C14 rules without Python at runtime", (
     assert.equal(path in seen, false, `${path} must not be observed`);
   }
 
+  // Golden merge-base fingerprints match Python verbatim (kills base-vs-merge and __proto__ mutants).
+  assert.equal(
+    seen["top.py"]?.[1],
+    "8d68db91df331e5ca4dff8eabfbed03eb14901c5b603aab6f76a3d82859ff84a",
+  );
+  assert.equal(
+    seen["pkg/target.py"]?.[1],
+    "4eda9166d494a56992fe6956e837fbbc55aea94790f973e11a31e4462455f657",
+  );
+
   // Absent-base-tree golden fingerprints match Python verbatim.
   assert.equal(
     seen["newdir/x.py"]?.[1],
@@ -182,7 +193,7 @@ void test("observeBlobs enforces C1-C12, C14 rules without Python at runtime", (
   write("pkg/target.py", "VALUE = 999\n");
   const headTarget = commit("edit target only");
   const afterTarget = observed(cwd, base, headTarget, ["pkg/target.py"]);
-  assert.equal(afterTarget["pkg/target.py"]?.[1], seen["pkg/target.py"]?.[1]);
+  assert.equal(afterTarget["pkg/target.py"]?.[1], seen["pkg/target.py"][1]);
 
   // Missing local blob object is never observed (C10).
   const gone = git(["rev-parse", `${head}:gone/x.py`]);
@@ -191,7 +202,7 @@ void test("observeBlobs enforces C1-C12, C14 rules without Python at runtime", (
 });
 
 void test("observeBlobs and collapseCertifiedBlobs handle subdir invalidation, literal colon, and SHA-256", (t) => {
-  const { cwd, git, write, commit } = repository("collapse-pure");
+  const { cwd, write, commit } = repository("collapse-pure");
   write("pkg/target.py", "VALUE = 1\n");
   write("pkg/sub/helper.py", "H = 1\n");
   write(":notes.py", "X = 1\n");
@@ -285,6 +296,4 @@ void test("observeBlobs and collapseCertifiedBlobs handle subdir invalidation, l
       sha.git(["rev-parse", `${shaBase}:pkg`]),
     ),
   );
-  // Ensure git helper isn't reported unused in the sha1 block.
-  assert.equal(git(["rev-parse", "--verify", base]), base);
 });
