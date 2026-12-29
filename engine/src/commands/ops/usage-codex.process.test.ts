@@ -54,6 +54,20 @@ const CODEX = ["--from", "codex", "--sessions", "in", ...NOW];
 
 const codex: Scenario[] = [
   {
+    name: "valid since on empty Codex directory",
+    args: ["--sessions", ".", "--since", "2026-01-01T00:00:00Z"],
+  },
+  {
+    name: "Codex since uses terminal time and counts missing timestamps",
+    files: rollout(
+      turn("equal"),
+      started("early") + done("early", {}, "2026-12-20T09:00:03.499999Z"),
+      started("missing") + done("missing").replace('"2026-12-20T09:00:03.500Z"', "null"),
+    ),
+    args: ["--sessions", "in", "--since", "2026-12-20T09:00:03.5Z"],
+    runs: 2,
+  },
+  {
     name: "Codex CRLF ledger and sessions",
     files: {
       ...rollout(turn("t1").replaceAll("\n", "\r\n")),
@@ -241,7 +255,7 @@ const codex: Scenario[] = [
 const assetsAbove = `../${CFG}assets.yaml`;
 const codexOdd: Scenario[] = [
   ...[
-    ["--since", "2026-12-01T00:00:00Z"],
+    ["--since", "20261201T000000Z"],
     ["--map-from", "x"],
   ].map((args) => ({
     name: args.join(" "),

@@ -32,7 +32,7 @@ export type Observation = {
 
 const BLANK = pythonRegex(String.raw`^[\t\r\x0b\x0c ]*\Z`);
 const STAMP = pythonRegex(
-  String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{3}(?:[0-9]{3})?)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+  String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{1,6})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
 
 /** `_map`: a JSON object, or empty. `parseJson` wraps floats in an object, which is not one. */
