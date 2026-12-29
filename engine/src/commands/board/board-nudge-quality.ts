@@ -7,12 +7,12 @@ import { dirname, join, resolve } from "node:path";
 import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
 import { openPolicy } from "../../host/policy.ts";
+import { parsePolicyLedgerMap } from "../assets/failure-config.ts";
 import { appendBestEffort } from "../ledger/store.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { NUDGE_STATE, type NudgeQualityLedger } from "./nudge.ts";
 import type { BoardEnv } from "./sandbox.ts";
-import { formatQualityLines } from "./tick-quality-label.ts";
-import { prepareQualityClaims, QUALITY_CLAIM_WARNING } from "./tick-quality.ts";
+import { formatQualityLines, prepareQualityClaims, QUALITY_CLAIM_WARNING } from "./tick-quality.ts";
 
 export type { NudgeQualityLedger } from "./nudge.ts";
 
@@ -24,19 +24,13 @@ function allowsNudgeQualityClaims(env: BoardEnv): boolean {
   if (policy.invalidFields.has("Ledger")) return false;
   const rawLedger = policy.fields.get("Ledger");
   if (rawLedger === undefined) return true;
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(rawLedger);
+    JSON.parse(rawLedger);
   } catch {
     return false;
   }
-  return !(
-    typeof parsed === "object" &&
-    parsed !== null &&
-    !Array.isArray(parsed) &&
-    Object.hasOwn(parsed, "usage_enabled") &&
-    (parsed as Record<string, unknown>).usage_enabled === false
-  );
+  const ledger = parsePolicyLedgerMap(rawLedger);
+  return ledger !== undefined && ledger.usage_enabled !== false;
 }
 
 /**

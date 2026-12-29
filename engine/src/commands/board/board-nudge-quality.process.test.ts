@@ -1,23 +1,34 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 
 import { runBoardCommand } from "./board.ts";
 import { plan, row } from "./host-harness.process.test.ts";
 
+const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
+const SCRIPTS = join(REPO_ROOT, "skills/agent-orchestration/scripts");
+
 function makeFixture(opts: { assets?: string; policy?: string; stalePlan?: boolean }) {
   const dir = mkdtempSync(join(tmpdir(), "board-nudge-quality-"));
   const home = join(dir, "home");
   const repo = join(dir, "repo");
-  const plans = join(home, "plans");
+  const configDir = join(home, ".config", "agent-orchestration");
+  const plans = join(configDir, "plans");
+  const assetsPath = join(configDir, "assets.yaml");
   mkdirSync(plans, { recursive: true });
   mkdirSync(join(repo, ".agents"), { recursive: true });
-  writeFileSync(
-    join(home, "assets.yaml"),
-    opts.assets ?? "preferences: {ledger: {usage_enabled: true}}\n",
-  );
+  writeFileSync(assetsPath, opts.assets ?? "preferences: {ledger: {usage_enabled: true}}\n");
   if (opts.policy !== undefined) {
     writeFileSync(join(repo, ".agents", "orchestration.md"), opts.policy);
   }
@@ -30,15 +41,20 @@ function makeFixture(opts: { assets?: string; policy?: string; stalePlan?: boole
   const env = {
     cwd: repo,
     home,
-    assetsPath: join(home, "assets.yaml"),
-    env: { HOME: home, PATH: process.env.PATH ?? "/usr/bin:/bin", TZ: "UTC" },
+    assetsPath,
+    env: {
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      TZ: "UTC",
+    },
   };
   return {
     dir,
     home,
     repo,
     plans,
-    ledgerPath: join(home, "ledger.jsonl"),
+    ledgerPath: join(configDir, "ledger.jsonl"),
     nudgePath: join(plans, ".board-nudges.json"),
     env,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
@@ -105,5 +121,120 @@ void test("board --nudge skips quality ledger when repo policy disables Ledger.u
     assert.throws(() => readFileSync(fx.ledgerPath, "utf8"), { code: "ENOENT" });
   } finally {
     fx.cleanup();
+  }
+});
+
+function runPyBoard(fx: ReturnType<typeof makeFixture>, argv: string[]) {
+  const proc = spawnSync(
+    "python3",
+    [join(SCRIPTS, "orch.py"), "board", "--plans-dir", fx.plans, ...argv],
+    {
+      cwd: fx.repo,
+      env: { ...fx.env.env, AO_NO_ENGINE: "1", LANG: "C.UTF-8" },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(proc.error, undefined);
+  return { exitCode: proc.status ?? 1, stdout: proc.stdout, stderr: proc.stderr };
+}
+
+void test("F2: invalid Ledger policies skip quality ledger matching real orch.py", () => {
+  const invalidPolicies = [
+    '- Ledger: {"usage_enabled": "no"}\n',
+    "- Ledger: null\n",
+    "- Ledger: 0\n",
+    "- Ledger: []\n",
+    '- Ledger: {"daily_min_ratio": 9}\n',
+    '- Ledger: {"daily_min_ratio": 9, "usage_enabled": true}\n',
+  ];
+  const argv = ["--nudge", "--now", "2026-04-01T00:00:00+00:00"];
+  for (const policy of invalidPolicies) {
+    const tsFx = makeFixture({ policy });
+    const pyFx = makeFixture({ policy });
+    try {
+      const tsRes = runBoardCommand(["--plans-dir", tsFx.plans, ...argv], tsFx.env);
+      const pyRes = runPyBoard(pyFx, argv);
+      assert.equal(tsRes.kind, "handled", policy);
+      assert.equal(tsRes.exitCode, pyRes.exitCode, policy);
+      assert.equal(tsRes.stderr, pyRes.stderr, policy);
+      assert.equal(
+        tsRes.stdout.replaceAll(tsFx.plans, "<PDIR>").replaceAll(tsFx.env.assetsPath, "<ASSETS>"),
+        pyRes.stdout.replaceAll(pyFx.plans, "<PDIR>").replaceAll(pyFx.env.assetsPath, "<ASSETS>"),
+        policy,
+      );
+      assert.equal(existsSync(tsFx.ledgerPath), false, `TS wrote ledger for ${policy}`);
+      assert.equal(existsSync(pyFx.ledgerPath), false, `PY wrote ledger for ${policy}`);
+      assert.equal(
+        readFileSync(tsFx.nudgePath, "utf8"),
+        readFileSync(pyFx.nudgePath, "utf8"),
+        policy,
+      );
+    } finally {
+      tsFx.cleanup();
+      pyFx.cleanup();
+    }
+  }
+});
+
+void test("F1: --mine --nudge rejects bad .skill-versions.json and wrong --ack-version before claiming", () => {
+  const cases: { name: string; argv: string[]; versions?: string; expectDefer?: boolean }[] = [
+    {
+      name: "invalid version string in .skill-versions.json",
+      argv: ["--mine", "owner-1", "--nudge", "--now", "2026-04-01T00:00:00+00:00"],
+      versions: '{"owner-1": "bad"}\n',
+    },
+    {
+      name: "corrupt JSON in .skill-versions.json defers cleanly",
+      argv: ["--mine", "owner-1", "--nudge", "--now", "2026-04-01T00:00:00+00:00"],
+      versions: "{bad",
+      expectDefer: true,
+    },
+    {
+      name: "wrong --ack-version 0.0.1",
+      argv: [
+        "--mine",
+        "owner-1",
+        "--nudge",
+        "--ack-version",
+        "0.0.1",
+        "--now",
+        "2026-04-01T00:00:00+00:00",
+      ],
+    },
+  ];
+  for (const tc of cases) {
+    const tsFx = makeFixture({});
+    const pyFx = makeFixture({});
+    try {
+      if (tc.versions !== undefined) {
+        writeFileSync(join(tsFx.plans, ".skill-versions.json"), tc.versions);
+        writeFileSync(join(pyFx.plans, ".skill-versions.json"), tc.versions);
+      }
+      if (tc.expectDefer === true) {
+        assert.throws(
+          () => runBoardCommand(["--plans-dir", tsFx.plans, ...tc.argv], tsFx.env),
+          tc.name,
+        );
+      } else {
+        const tsRes = runBoardCommand(["--plans-dir", tsFx.plans, ...tc.argv], tsFx.env);
+        const pyRes = runPyBoard(pyFx, tc.argv);
+        assert.equal(tsRes.kind, "handled", tc.name);
+        assert.equal(tsRes.exitCode, 1, tc.name);
+        assert.equal(tsRes.exitCode, pyRes.exitCode, tc.name);
+        assert.equal(tsRes.stderr, pyRes.stderr, tc.name);
+        assert.equal(
+          tsRes.stdout.replaceAll(tsFx.plans, "<PDIR>").replaceAll(tsFx.env.assetsPath, "<ASSETS>"),
+          pyRes.stdout.replaceAll(pyFx.plans, "<PDIR>").replaceAll(pyFx.env.assetsPath, "<ASSETS>"),
+          tc.name,
+        );
+        assert.equal(existsSync(pyFx.nudgePath), false, `PY wrote nudge for ${tc.name}`);
+        assert.equal(existsSync(pyFx.ledgerPath), false, `PY wrote ledger for ${tc.name}`);
+      }
+      assert.equal(existsSync(tsFx.nudgePath), false, `TS wrote nudge for ${tc.name}`);
+      assert.equal(existsSync(tsFx.ledgerPath), false, `TS wrote ledger for ${tc.name}`);
+    } finally {
+      tsFx.cleanup();
+      pyFx.cleanup();
+    }
   }
 });

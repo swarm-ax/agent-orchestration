@@ -307,6 +307,7 @@ function guardNudges(ctx: Ctx, views: readonly BoardStatus[], publishing: boolea
 function runPlainSections(
   ctx: Ctx,
   env: BoardEnv,
+  vars: NodeJS.ProcessEnv,
   pdir: string,
   all: readonly Plan[],
   views: readonly BoardStatus[],
@@ -314,7 +315,12 @@ function runPlainSections(
   flow: Flow | undefined,
   rank: Rank | undefined,
   nudgeOpts: NudgeOpts | undefined,
-): { flowed: readonly string[]; ranked: ReturnType<Rank> | undefined; early?: SelectionResult } {
+): {
+  flowed: readonly string[];
+  ranked: ReturnType<Rank> | undefined;
+  preVer?: ReturnType<typeof skillVersionNotes> | undefined;
+  early?: SelectionResult;
+} {
   const flowed =
     flow?.(
       views.map((view) => view.plan),
@@ -322,12 +328,20 @@ function runPlainSections(
     ) ?? [];
   // A reconciliation has written its caches by now, so it never ranks: nothing may defer then.
   const ranked = rank?.(owner === undefined ? all : views.map((view) => view.plan), ctx.nowIso);
-  if (ctx.parsed.flags.has("--nudge") && views.some((v) => v.stale && v.plan.owner !== null))
+  const willNudge =
+    ctx.parsed.flags.has("--nudge") && views.some((v) => v.stale && v.plan.owner !== null);
+  let preVer: ReturnType<typeof skillVersionNotes> | undefined;
+  if (willNudge) {
     preflightReconcile(ctx, all, views);
+    if (owner !== undefined && ctx.page === undefined) {
+      preVer = skillVersionNotes(vars, ctx.parsed, pdir, owner, views.length > 0);
+      if (preVer.kind === "exit") return { flowed, ranked, early: preVer.result };
+    }
+  }
   const nudged = resolveNudges(ctx, env, pdir, views, nudgeOpts);
   if ("kind" in nudged) return { flowed, ranked, early: nudged };
   ctx.nudge = nudged;
-  return { flowed, ranked };
+  return { flowed, ranked, preVer };
 }
 
 export function planBoard(
@@ -390,7 +404,7 @@ export function planBoard(
       publish,
     );
   }
-  const plain = runPlainSections(ctx, env, pdir, all, views, owner, flow, rank, nudgeOpts);
+  const plain = runPlainSections(ctx, env, vars, pdir, all, views, owner, flow, rank, nudgeOpts);
   if (plain.early !== undefined) return plain.early;
   return report(
     ctx,
@@ -406,6 +420,7 @@ export function planBoard(
       proposal: plain.ranked?.proposal,
     },
     publish,
+    plain.preVer,
   );
 }
 
@@ -492,9 +507,10 @@ function ownerSection(
   tracked: boolean,
   needsOwner: readonly Line[],
   commands: ReadonlyMap<string, string>,
+  preVer?: ReturnType<typeof skillVersionNotes>,
 ) {
   if (owner === undefined) return undefined;
-  const ver = skillVersionNotes(vars, ctx.parsed, pdir, owner, tracked);
+  const ver = preVer ?? skillVersionNotes(vars, ctx.parsed, pdir, owner, tracked);
   if (ver.kind === "exit") return { exit: ver.result };
   const pending = needsOwner
     .filter((l) => !commands.has(`${l.row.id} ${l.view.plan.slug}`))
@@ -603,6 +619,7 @@ function report(
   owner: OwnerOpts | undefined,
   health: Health & { proposal?: Proposal | null | undefined },
   publish?: PublishFn,
+  preVer?: ReturnType<typeof skillVersionNotes>,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -635,7 +652,7 @@ function report(
   const exported = emitPageOrPublish(ctx, projection, publish);
   if (exported !== undefined && "kind" in exported) return exported;
   const reviewNotes = exported?.notes ?? [];
-  const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
+  const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands, preVer);
   if (ov !== undefined && "exit" in ov) return ov.exit;
   const rank = (l: Line) =>
     ov?.del.dueRows.has(l.row) === true ? 0 : l.row.group === "needs-owner" ? 1 : 2;

@@ -143,13 +143,10 @@ export function parsePolicyRefusal(raw: string | undefined): Record<string, unkn
   return out;
 }
 
-export function parsePolicyLedger(raw: string | undefined): {
-  category?: string;
-  severity?: string;
-} {
+export function parsePolicyLedgerMap(raw: string | undefined): Record<string, unknown> | undefined {
   const isTz = (v: unknown) =>
     typeof v === "string" && (v === "local" || v === "UTC" || isValidZone(v));
-  const obj = checkMap(raw, {
+  return checkMap(raw, {
     daily_min_ratio: (v) => typeof v === "number" && v >= 0 && v <= 1,
     daily_min_baseline_rows: isPos,
     daily_timezone: isTz,
@@ -159,6 +156,13 @@ export function parsePolicyLedger(raw: string | undefined): {
     usage_source_bytes: isPos,
     usage_max_rows: isPos,
   });
+}
+
+export function parsePolicyLedger(raw: string | undefined): {
+  category?: string;
+  severity?: string;
+} {
+  const obj = parsePolicyLedgerMap(raw);
   if (obj === undefined) return {};
   const [cat, sev] = [obj.friction_default_category, obj.friction_default_severity];
   return {
