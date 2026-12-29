@@ -426,6 +426,13 @@ void test("checkLanding: reviews_lock errors, admissionHold, clearing, github CI
   );
   assert.ok(pGh.events.includes("confirmObserved"));
   assert.equal(revalidateLedgerDecision([a5, pre, pol], pGh), null);
+  const router = {
+    admissionHold: (repo: string | null) => (repo === null ? "name the project" : null),
+    bundle: () => null,
+  };
+  const inferred = { ...pol, repo: "inferred", fixedRepo: false, router };
+  assert.equal(revalidateLedgerDecision([a5, pre, inferred], pGh)?.rc, 3);
+  assert.equal(revalidateLedgerDecision([a5, pre, { ...inferred, fixedRepo: true }], pGh), null);
 });
 
 void test("checkedReviews, validReminder, runIsolatedAdvisories, formatReminders, and landOneCall", () => {
