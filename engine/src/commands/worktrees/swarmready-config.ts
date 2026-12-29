@@ -35,7 +35,7 @@ export function registered(root: string, env: NodeJS.ProcessEnv): Registered {
     return result;
   };
   const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
-  const roots = [root, printedPath(common.stdout)];
+  const roots = [root, printedPath(common.stdoutBytes)];
   let nonUtf8 = false;
   const listing = git("worktree", "list", "--porcelain", "-z").stdoutBytes;
   for (let start = 0, end = 0; end < listing.length; end++) {
@@ -87,11 +87,7 @@ function heldBy(path: string, opened: fs.Stats, roots: string[]): boolean {
 }
 
 /** Reads the file through one descriptor, so what is checked is what is read. */
-function trustedBytes(
-  path: string,
-  roots: string[],
-  platform: NodeJS.Platform,
-): Uint8Array | undefined {
+function trustedBytes(path: string, roots: string[]): Uint8Array | undefined {
   const reject = () => new Error(`fix or remove ${path}`);
   const listed = fs.lstatSync(path, { throwIfNoEntry: false });
   if (listed === undefined) return undefined;
@@ -107,7 +103,8 @@ function trustedBytes(
     const opened = fs.fstatSync(fd);
     const same = opened.dev === listed.dev && opened.ino === listed.ino;
     if (!safe(opened) || !same || opened.nlink !== 1) throw reject();
-    if (platform === "linux" && within(fs.readlinkSync(`/proc/self/fd/${fd}`), roots))
+    // The host, not the requested platform: only a real Linux has procfs.
+    if (process.platform === "linux" && within(fs.readlinkSync(`/proc/self/fd/${fd}`), roots))
       throw reject();
     if (heldBy(path, opened, roots)) throw reject();
     const bytes = fs.readFileSync(fd);
@@ -125,7 +122,6 @@ function trustedBytes(
 export function userPreferences(
   env: NodeJS.ProcessEnv,
   excluded: string[],
-  platform: NodeJS.Platform,
 ): Record<string, unknown> {
   const xdg = env.XDG_CONFIG_HOME ?? "";
   const home = env.HOME ?? "";
@@ -136,7 +132,7 @@ export function userPreferences(
   const roots = excluded.flatMap((root) => [resolve(root), canonical(resolve(root))]);
   if (within(path, roots) || within(join(canonical(dirname(path)), "worktree.json"), roots))
     throw new Error(`move ${path} outside the repository and its worktrees`);
-  const bytes = trustedBytes(path, roots, platform);
+  const bytes = trustedBytes(path, roots);
   if (bytes === undefined) return {};
   let found: unknown;
   try {

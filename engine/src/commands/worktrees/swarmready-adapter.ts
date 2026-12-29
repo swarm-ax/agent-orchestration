@@ -161,7 +161,7 @@ export async function retireWorktrees(input: RetireRequest): Promise<RetireRepor
     if (!read.ok) return stop(read.action.replace("action:", prefix));
     const { policy } = read;
     const git = registered(root, env);
-    const user = userPreferences(env, git.roots, platform);
+    const user = userPreferences(env, git.roots);
     const offBy =
       policy.offBy ?? (user.retire === "off" ? "retire in swarmready/worktree.json" : undefined);
     if (request.operation === "retire" && offBy !== undefined)
