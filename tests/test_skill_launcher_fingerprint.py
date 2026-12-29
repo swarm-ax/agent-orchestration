@@ -584,7 +584,7 @@ class SignedNodeBundle(unittest.TestCase):
                 self.assertIn("already installed", again.stdout)
                 [native] = self.cache.rglob("orch")
                 native.unlink()
-                self.assertEqual(self.orch("probe", **offline).stdout, "bundle absent probe\n")
+                self.assertEqual(self.orch("probe", **offline).stdout, "bundle offline probe\n")
                 [bundle] = self.cache.rglob("orch.mjs")
                 bundle.write_text("echo planted\n")
                 self.assertNotIn("planted", self.orch("probe", **offline).stdout)

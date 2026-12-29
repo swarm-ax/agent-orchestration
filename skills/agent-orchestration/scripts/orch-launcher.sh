@@ -18,15 +18,16 @@ manual() {
 # failure leaves .told for one later call to report.
 outcome() {
   if [ "$1" = ok ]; then
-    rm -f "$entry/.retry" "$entry/.told"
+    rm -f "${pending:-$entry}/.retry" "${pending:-$entry}/.told"
     set -- installed native null
   else
     if "$background" && now=$(date +%s); then
-      printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"$entry/.retry"
-      [ "$count" != 0 ] || : >"$entry/.told"
+      printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"${pending:-$entry}/.retry"
+      [ "$count" != 0 ] || : >"${pending:-$entry}/.told"
     fi
     set -- fallback python "\"$1\""
   fi
+  [ -n "$target" ] || return 0
   # The record is about the native engine: `board` accepts no other target.
   [ "$target" != node-bundle ] || signed_row "$host" && [ "$target" != node-bundle ] || return 0
   stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) && health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
@@ -40,8 +41,8 @@ outcome() {
 due() {
   count=0
   reason=error
-  [ -f "$entry/.retry" ] || return 0
-  { IFS=' ' read -r next count reason <"$entry/.retry"; } 2>/dev/null || :
+  [ -f "${pending:-$entry}/.retry" ] || return 0
+  { IFS=' ' read -r next count reason <"${pending:-$entry}/.retry"; } 2>/dev/null || :
   case $count in ''|*[!0-9]*) count=0 ;; esac
   case $next in ''|*[!0-9]*) return 0 ;; esac
   now=$(date +%s) || return 0
@@ -216,7 +217,7 @@ try_node_miss() {
   elif ! clean_cache; then
     node_reason=sandbox
   else
-    dir=$entry
+    dir=${pending:-$entry}
     while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
     if [ ! -w "${dir:-/}" ]; then
       node_reason=sandbox
@@ -239,14 +240,14 @@ try_node_miss() {
         node_reason=blocked
       else
         if due; then ready=true; else ready=false; fi
-        if [ -f "$entry/.told" ] && rm "$entry/.told" 2>/dev/null; then
+        if [ -f "${pending:-$entry}/.told" ] && rm "${pending:-$entry}/.told" 2>/dev/null; then
           case $reason in ''|*[!a-z_]*) reason=error ;; esac
           tell "the background engine download failed ($reason)"
         fi
         if "$ready"; then
           probe=true
-          if safe_cache 2>/dev/null; then
-            if [ ! -e "$entry/.install" ] || stale "$entry/.install"; then
+          if safe_install_cache 2>/dev/null; then
+            if [ ! -e "${pending:-$entry}/.install" ] || stale "${pending:-$entry}/.install"; then
               spawn_install
             fi
             node_reason=absent
@@ -270,7 +271,7 @@ try_node_miss() {
 # reports the missing engine, as the one that removes .told reports a failure.
 # It prepares the cache folders as an install would.
 asked() {
-  [ ! -e "$entry/.asked" ] && (umask 077; install=true probe=false; safe_cache && set -C && : >"$entry/.asked") 2>/dev/null
+  [ ! -e "${pending:-$entry}/.asked" ] && (umask 077; install=true probe=false; safe_install_cache && set -C && : >"${pending:-$entry}/.asked") 2>/dev/null
 }
 
 # A miss: start one detached install and let the fallback answer at once. No
@@ -282,7 +283,7 @@ background() {
   bg_started=false
   [ -z "${AO_OFFLINE:-}" ] && { command -v curl || command -v wget; } >/dev/null || return 0
   clean_cache || return 0
-  dir=$entry
+  dir=${pending:-$entry}
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || return 0
   if ! wanted; then
@@ -296,15 +297,15 @@ background() {
     return 0
   fi
   if due; then ready=true; else ready=false; fi
-  if [ -f "$entry/.told" ] && rm "$entry/.told" 2>/dev/null; then
+  if [ -f "${pending:-$entry}/.told" ] && rm "${pending:-$entry}/.told" 2>/dev/null; then
     case $reason in ''|*[!a-z_]*) reason=error ;; esac
     tell "the background engine download failed ($reason)"
   fi
   "$ready" || return 0
   # A live install holds the lock: a later miss starts nothing until it is old.
-  if [ -e "$entry/.install" ] && ! stale "$entry/.install"; then bg_started=true; return 0; fi
+  if [ -e "${pending:-$entry}/.install" ] && ! stale "${pending:-$entry}/.install"; then bg_started=true; return 0; fi
   probe=true
-  safe_cache 2>/dev/null || return 0
+  safe_install_cache 2>/dev/null || return 0
   bg_started=true
   # Python closes every inherited descriptor above 2 (sh can name only 0-9) and
   # starts a session of its own, so no harness pipe or wrapper's flock waits for
@@ -350,7 +351,7 @@ nap() {
 # Clear .told when reporting a failed background install so a later fallback
 # call does not repeat it.
 report_failed() {
-  rm -f "$entry/.told" 2>/dev/null || :
+  rm -f "${pending:-$entry}/.told" 2>/dev/null || :
   case $reason in ''|*[!a-z_]*) reason=error ;; esac
   manual "the background engine download failed ($reason)"
 }
@@ -376,7 +377,7 @@ wait_install() {
   [ -z "${AO_OFFLINE:-}" ] || manual 'Python is unavailable and AO_OFFLINE is set'
   { command -v curl || command -v wget; } >/dev/null || manual 'Python is unavailable; install curl or wget'
   clean_cache || manual 'Python is unavailable; choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks'
-  dir=$entry
+  dir=${pending:-$entry}
   while [ -n "$dir" ] && [ ! -d "$dir" ]; do dir=${dir%/*}; done
   [ -w "${dir:-/}" ] || manual 'Python is unavailable; choose a writable AO_BIN_CACHE_DIR'
   if ! wanted; then
@@ -391,10 +392,10 @@ wait_install() {
       manual "Python is unavailable and $setting is $choice"
     fi
   fi
-  ! [ -f "$entry/.retry" ] || due || report_failed
+  ! [ -f "${pending:-$entry}/.retry" ] || due || report_failed
   probe=true
-  safe_cache 2>/dev/null || manual "Python is unavailable; ${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
-  if [ ! -e "$entry/.install" ] || stale "$entry/.install"; then
+  safe_install_cache 2>/dev/null || manual "Python is unavailable; ${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
+  if [ ! -e "${pending:-$entry}/.install" ] || stale "${pending:-$entry}/.install"; then
     spawn_install
   fi
   wait_seconds=${AO_ENGINE_WAIT_SECONDS:-60}
@@ -409,8 +410,9 @@ wait_install() {
   nap_cmd=
   nap_ms=0
   while :; do
-    verified 2>/dev/null && run_native "$native" "$@"
-    ! [ -f "$entry/.retry" ] || due || report_failed
+    [ -z "$pending" ] || run_signed_cached "$@"
+    [ -z "$native" ] || { verified 2>/dev/null && run_native "$native" "$@"; }
+    ! [ -f "${pending:-$entry}/.retry" ] || due || report_failed
     [ "$waited" -lt "$limit" ] || break
     if [ -n "$start" ] && cur=$(date +%s 2>/dev/null); then
       case $cur in ''|*[!0-9]*) ;; *) [ "$cur" -lt $((start + wait_seconds)) ] || break ;; esac
@@ -482,6 +484,21 @@ safe_cache() {
     directory "$parent" parent || return 1
   done
   directory "$cache" private && directory "$cache/$version" private && directory "$entry" private
+}
+
+# Before the signed answer supplies an asset path, misses share an identity
+# directory for the install lock and retry state.
+safe_install_cache() {
+  if [ -z "$pending" ]; then
+    safe_cache
+  else
+    saved_version=$version saved_entry=$entry
+    version=signed entry=$pending
+    cache_status=0
+    safe_cache || cache_status=$?
+    version=$saved_version entry=$saved_entry
+    return "$cache_status"
+  fi
 }
 
 metadata() {
@@ -617,7 +634,9 @@ lock_takeover() {
   stale "$lock" || return 1
   rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
   # So is a download nobody wrote to for as long: its group was killed.
-  find "$cache/$version" -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
+  sweep=$cache/$version
+  [ -z "$pending" ] || sweep=$cache
+  find "$sweep" -maxdepth 3 -type f \( -name '.orch.*' -o -name '.verified.*' \) -mmin +10 -exec rm -f {} + 2>/dev/null
   lock_create
 }
 
@@ -628,8 +647,8 @@ lock_release() {
   [ "$owner" != "$token" ] || rm -f "$lock" || :
 }
 
-install_pin() {
-  lock=$entry/.install
+take_install_lock() {
+  lock=$1/.install
   held=false
   tmp=
   suffix=$(mktemp -u XXXXXXXX 2>/dev/null) || suffix=0
@@ -641,8 +660,19 @@ install_pin() {
     ! "$background" || exit 0  # a second background caller leaves at once
     sleep 1
   done
+}
+
+install_pin() {
+  "$held" || take_install_lock "$entry"
   # Under the lock, a finished install or a .retry not yet due ends a background one.
-  if "$background"; then ! verified && due || exit 0; fi
+  if "$background"; then
+    if [ -z "$pending" ]; then
+      ! verified && due || exit 0
+    elif [ -z "$source_hash" ] && verified; then
+      outcome ok
+      exit 0
+    fi
+  fi
   ensure_engine
   # The Node bundle of the same answer serves the calls that cannot use the binary.
   if [ -n "$source_hash" ] && [ "$host" != node-bundle ] && node_26; then
@@ -658,7 +688,7 @@ install_pin() {
   if [ -n "$source_hash" ]; then
     tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") &&
       printf '%s\n' "$answer" | while read -r row; do printf '%s\n' "${row% *}"; done >"$tmp" &&
-      mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
+      [ ! -d "$cache/identity-$id" ] && mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
   fi
   outcome ok
   "$background" || printf 'ok: installed %s\n' "$native"
@@ -733,17 +763,30 @@ no_build() {
   exit 0
 }
 
-# AO_ENGINE_FINGERPRINT (off by default) looks the engine up by the signed
-# identity of this folder. `install` asks and records the answer; every other
-# call only reads that record and never uses the network. Returning leaves the
-# choice to engine.txt; `require` makes install fail instead.
+run_signed_cached() {
+  # Use a subshell for the lookup so a miss preserves the legacy pin.
+  cached=$(read_record && signed_row "$host" && verified 2>/dev/null && printf '%s\n' "$native") || return 1
+  run_native "$cached" "$@"
+}
+
+# Normal calls only read the signed record. On a miss the detached installer
+# resolves it under the same identity lock that the waiter observes.
 signed_engine() {
   if [ "$install" = false ]; then
-    if read_record && signed_row "$host"; then verified 2>/dev/null && run_native "$native" "$@"; fi
-    source_hash= bytes=
+    run_signed_cached "$@"
+    skill_identity && pending=$cache/signed/$id
     return 0
   fi
-  ! "$background" || return 0
+  if "$background" && skill_identity; then
+    pending=$cache/signed/$id
+    safe_install_cache 2>/dev/null || manual 'choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks'
+    take_install_lock "$pending"
+    due || exit 0
+    if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then
+      outcome ok
+      exit 0
+    fi
+  fi
   resolved=0
   resolve_rows || resolved=$?
   if [ "$resolved" = 5 ]; then
@@ -760,6 +803,8 @@ signed_engine() {
   if [ "$resolved" = 4 ]; then
     # The identity names one engine for good, so a verified record needs no new answer.
     if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then
+      pending=$cache/signed/$id
+      outcome ok
       printf 'ok: the signed engine is already installed; the network gave no answer\n'
       exit 0
     fi
@@ -775,6 +820,7 @@ signed_engine() {
     return 0
   fi
   [ "$resolved" = 0 ] && signed_row "$host" || manual 'the signed engine answer for this skill folder was rejected'
+  pending=$cache/signed/$id
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   install_pin
 }
@@ -813,13 +859,28 @@ engine_only_fail() {
   exit 1
 }
 
+engine_miss() {
+  if "$engine_only"; then
+    try_node_miss "$@" || :
+    background "${1:-}"
+    engine_only_fail miss
+  elif has_python; then
+    background "${1:-}"
+  else
+    try_node_miss "$@" || wait_install "$@"
+  fi
+}
+
 skill_main() {
   if [ "${1:-}" = discover ] && [ "${2:-}" = --hook ]; then
     export AO_ENGINE_INSTALL=off
     (skill_dispatch "$@") >/dev/null 2>&1 || :
     exit 0
   fi
-  skill_dispatch "$@"
+  case ${1:-}:${2:-}:${AO_ENGINE_FINGERPRINT:-} in
+    install:--background:1|install:--background:require) skill_dispatch "$@" >/dev/null 2>&1 ;;
+    *) skill_dispatch "$@" ;;
+  esac
 }
 
 skill_dispatch() {
@@ -835,7 +896,7 @@ skill_dispatch() {
   skill=${scripts%/*}
   install=false
   bundle=
-  source_hash= bytes=
+  source_hash= bytes= pending= entry= native= target=
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
@@ -855,7 +916,7 @@ skill_dispatch() {
     Darwin-arm64) host=darwin-arm64 ;;
     *)
       if [ "${1:-}" = install ]; then
-        case ${AO_ENGINE_FINGERPRINT:-}:${2:-} in *:--background) ;; 1:*|require:*) node_26 && host=node-bundle ;; esac
+        case ${AO_ENGINE_FINGERPRINT:-} in 1|require) node_26 && host=node-bundle ;; esac
         if [ -z "$host" ]; then
           [ "${AO_ENGINE_FINGERPRINT:-}" != require ] || manual "no engine build for $os $arch"
           no_build
@@ -912,12 +973,14 @@ skill_dispatch() {
   fi
   problem=
   case ${AO_ENGINE_FINGERPRINT:-} in 1|require) signed_engine "$@" ;; esac
+  had_pin=false
   if [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
       case $version in ''|.|..|*[!0-9.]*) break ;; esac
       case $sha in *[!a-f0-9]*) break ;; esac
       [ "${#sha}" = 64 ] || break
+      had_pin=true
       entry=$cache/$version/$target-${sha%"${sha#????????????}"}
       native=$entry/orch
       marker=$native.verified
@@ -938,20 +1001,13 @@ skill_dispatch() {
         fi
         printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
       elif [ "$required" = false ]; then
-        if "$engine_only"; then
-          try_node_miss "$@" 3<&- || :
-          background "${1:-}"
-          engine_only_fail miss
-        elif has_python; then
-          background "${1:-}"
-        else
-          try_node_miss "$@" 3<&- || wait_install "$@" 3<&-
-        fi
+        engine_miss "$@" 3<&-
       fi
       break
     done 3<"$scripts/engine.txt"
   fi
   [ "$install" = false ] || manual 'no engine pin for this host'
+  if [ -n "$pending" ] && ! "$had_pin" && ! "$required"; then engine_miss "$@"; fi
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
   if "$engine_only"; then
     node_ok && run_node_exec absent "$@"
