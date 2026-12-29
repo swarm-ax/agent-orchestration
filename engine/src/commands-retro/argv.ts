@@ -22,9 +22,6 @@ const rules: Rules = {
   value: (value) => word.test(value),
 };
 
-/** Whether `value` is a non-empty, unpadded printable ASCII token safe for strict parsing. */
-export const isFlagWord = (value: string): boolean => word.test(value);
-
 /** Shared strict args reader (`repeat` and `positionals`), with an opt-in value rule. */
 export const parseArgs = (spec: ArgsSpec, argv: readonly string[], admit?: Rules["value"]): Args =>
   parseArgsWith(

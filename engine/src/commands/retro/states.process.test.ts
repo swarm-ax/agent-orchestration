@@ -249,7 +249,7 @@ const cases: Case[] = [
   c("a ledger of 1 MiB", timed(), tracked(BOUND + " ".repeat((1 << 20) - BOUND.length), live)),
   c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), { ...live, ...later })),
   // anything else the oracle reads defers and leaves the sandbox alone
-  c("assets present", via(), { ...later, home: { "assets.yaml": "providers: []\n" } }),
+  c("assets present", via(), { home: { "assets.yaml": "providers: []\n" } }),
   c("assets link", via(), { ...later, links: { home: { "assets.yaml": "missing.yaml" } } }),
   c("assets under a file", via(), { ...later, files: { f: "" }, assetsEnv: "work/f/assets.yaml" }),
   c("assets directory is a file", via(), { ...later, files: { "../home/.config": "x" } }),
@@ -321,7 +321,7 @@ const cases: Case[] = [
   c("dotted policy", via(), { ...later, files: { ".agents/orchestration.md": "Retro: off\n" } }),
   c("bare repository", via(), { ...later, files: { HEAD: "ref: refs/heads/main\n" } }),
   c("git variable", via(), { ...later, env: { GIT_DIR: "/x" } }),
-  c("engine variable", via(), { ...later, env: { AO_ENGINE: "node" } }),
+  c("engine variable", via(), { env: { AO_ENGINE: "node" } }),
   c("orchestration variable", via(), { ...later, env: { AGENT_ORCHESTRATION_HARNESS: "codex" } }),
   c(
     "TZ differs from the process",

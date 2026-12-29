@@ -1,7 +1,6 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import {
   deferNow,
   guarded,
@@ -10,30 +9,22 @@ import {
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { flagStamp } from "../ledger/clock.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { active, at, snapshot } from "./dispatch-decide.ts";
 import { get, openRetro, parseRows, readLedger, type Row } from "./ledger.ts";
+import { reportInputs, reportTime } from "./report-inputs.ts";
 
 export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
 const UNSAFE_REF = pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`);
 const EDGE_DASH = pythonRegex(String.raw`^-+|-+\Z`);
-const NAIVE_TS = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`);
-const DIGIT = pythonRegex(String.raw`^[0-9]`);
-const DAY_MS = 86_400_000;
-const RETRO_START_TIMEOUT_MS = 6 * 3_600_000;
 
-const REPORT_SPEC: Spec = {
-  command: "retro-check",
-  usageTail: " (scale: --full --help)",
-  valued: { "--repo": null, "--now": null },
-  switches: [],
-  required: ["--repo"],
-  exclusive: [],
-};
+const DAY_MS = 86_400_000;
+
+const RETRO_START_TIMEOUT_MS = 6 * 3_600_000;
+const DIGIT = pythonRegex(String.raw`^[0-9]`);
 
 function requireNoSteering(env: RetroEnv): void {
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
@@ -73,15 +64,6 @@ export function requireCleanArchives(dir: string, blocked: ReadonlySet<string>):
   return archives.sort();
 }
 
-function formatStarted(stamp: string): string {
-  const iso = NAIVE_TS.test(stamp) ? stamp + "+00:00" : stamp;
-  const parsed = Date.parse(flagStamp(iso));
-  if (Number.isNaN(parsed)) deferNow("retro start timestamp needs Python");
-  if (iso.endsWith("Z")) return iso.slice(0, -1) + "+00:00";
-  if (iso.endsWith("-00:00")) return iso.slice(0, -6) + "+00:00";
-  return iso;
-}
-
 function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): number {
   const events = rows.filter(
     (row) =>
@@ -116,20 +98,9 @@ function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): n
   return exempt.size;
 }
 
-function nowFromFlags(flags: ReturnType<typeof parseFlags>): number {
-  const raw = flagText(flags, "--now");
-  if (raw === undefined) return Date.now();
-  const parsed = Date.parse(flagStamp(raw));
-  if (Number.isNaN(parsed)) deferNow("timestamp needs Python");
-  return parsed;
-}
-
 function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResult {
-  const flags = parseFlags(REPORT_SPEC, argv);
+  const { repo, rawNow } = reportInputs(argv);
   requireNoSteering(env);
-  if ((env.env ?? {}).TZ !== process.env.TZ) deferNow("TZ differs");
-  const repo = flagText(flags, "--repo") ?? "";
-  if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
   const assetsPath = resolveAssets(env);
   requirePlainAssets(assetsPath, repo);
   requirePlainPolicy(resolve(env.cwd), env.env);
@@ -142,13 +113,11 @@ function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResu
   if (marker === undefined) deferNow("no open retro");
   const stamp = get(marker, "ts");
   if (typeof stamp !== "string" || !DIGIT.test(stamp)) deferNow("retro start timestamp");
-  const now = nowFromFlags(flags);
-  const started = Date.parse(flagStamp(NAIVE_TS.test(stamp) ? stamp + "Z" : stamp));
-  if (Number.isNaN(started) || now - started >= RETRO_START_TIMEOUT_MS)
-    deferNow("retro start is not live");
+  const { now, display, elapsedMicros } = reportTime(stamp, rawNow);
+  if (elapsedMicros >= RETRO_START_TIMEOUT_MS * 1000) deferNow("retro start is not live");
   const exempt = exemptDispatchCount(rows, repo, now);
   const lines = exempt > 0 ? [`exempt dispatches: ${exempt} in the last 24 h`] : [];
-  lines.push(`action: retro already running (started ${formatStarted(stamp)})`);
+  lines.push(`action: retro already running (started ${display})`);
   return handled(0, lines);
 }
 

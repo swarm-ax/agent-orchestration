@@ -44,6 +44,11 @@ function requireRegularOrAbsent(path: string): void {
  */
 export function quietSpot(env: RetroEnv): Spot {
   if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  return quietFiles(env);
+}
+
+/** Filesystem checks shared by callers that have already checked steering variables. */
+function quietFiles(env: RetroEnv): Spot {
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   const assets = resolve(env.cwd, env.assetsPath);
@@ -63,4 +68,12 @@ export function quietSpot(env: RetroEnv): Spot {
   requireRegularOrAbsent(ledger);
   requireRegularOrAbsent(lock);
   return { dir, ledger, lock };
+}
+
+/** With plain assets the ledger may be absent, but an existing lock must still be regular. */
+export function upstreamLock(env: RetroEnv, assets: string, ledger: string): string {
+  if (isAbsent(assets)) return quietFiles(env).lock;
+  const lock = realPathOf(ledger) + ".retro.lock.sqlite";
+  requireRegularOrAbsent(lock);
+  return lock;
 }
