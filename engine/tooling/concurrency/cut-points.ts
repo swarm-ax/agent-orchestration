@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -27,6 +35,7 @@ export type PersistentResult<T> = {
   readonly outcome: CutPointOutcome<T>;
 };
 export type SandboxSetup<S> = () => TempDir & { readonly state: S };
+export type PickCuts = (cuts: readonly CutPoint[]) => readonly CutPoint[];
 export type AssertCutOptions = { readonly allowUnfired?: boolean };
 
 export class MutationBudgetExceededError extends Error {
@@ -160,10 +169,34 @@ function shot<S>(index: number, mutate: (s: S, r: string, cut?: CutPoint) => voi
   };
 }
 
+const isLockCut = (cut: CutPoint): boolean => cut.op.startsWith("sqlite.exec:");
+
+export const cutsNear =
+  (operation: RegExp, first: number, last: number): PickCuts =>
+  (cuts) => {
+    const groups = Map.groupBy(
+      cuts.filter((cut) => isLockCut(cut) || operation.test(`${cut.op} ${cut.target}`)),
+      (cut) => `${cut.op} ${cut.target}`,
+    );
+    const kept = [...groups.values()].flatMap((group) =>
+      group.filter((cut, at) => isLockCut(cut) || at < first || at >= group.length - last),
+    );
+    return kept.sort((a, b) => a.index - b.index);
+  };
+
+export const untilLocked =
+  (pick: PickCuts): PickCuts =>
+  (cuts) => {
+    const locked = cuts.findIndex((cut) => cut.op === "sqlite.exec:after");
+    assert.ok(locked >= 0, "no BEGIN IMMEDIATE cut point");
+    return pick(cuts.slice(0, locked + 1));
+  };
+
 export function runCutPointMatrix<S, T>(
   setup: SandboxSetup<S>,
   run: (state: S, root: string) => T,
   mutate: (state: S, root: string, cut?: CutPoint) => void,
+  pick: PickCuts = (cuts) => cuts,
 ): CutPointReport<T> {
   const { cutPoints, outcome: before } = discoverCutPoints(setup, run);
   const after = withBox(
@@ -174,7 +207,7 @@ export function runCutPointMatrix<S, T>(
       return captureSync(() => run(b.state, b.root));
     },
   );
-  const runs = cutPoints.map((cutPoint) => {
+  const runs = pick(cutPoints).map((cutPoint) => {
     const s = shot(cutPoint.index, mutate);
     const outcome = execSyncHook(setup, run, s.hook);
     return { cutPoint, outcome, fired: s.didFire() };
@@ -274,6 +307,21 @@ export const mutateLedgerRotate = (
 };
 
 export const mutatePlanAtomicRewrite = writeAtomic;
+
+export function mutateSiblingBranch(gitDir: string, sha: string): void {
+  const config = join(gitDir, "config");
+  const section = '[branch "sibling"]\n\tremote = origin\n\tmerge = refs/heads/sibling\n';
+  writeAtomic(config, readFileSync(config, "utf8") + section);
+  writeAtomic(join(gitDir, "refs", "heads", "sibling"), `${sha}\n`);
+}
+
+export const mutateUnrelatedAssets = (path: string): void =>
+  writeAtomic(path, `${readFileSync(path, "utf8")}updated: 2026-12-25\n`);
+
+export const mutateLedgerAppend = (path: string, line: string): void =>
+  existsSync(path)
+    ? appendFileSync(path, line.endsWith("\n") ? line : `${line}\n`)
+    : mutateLedgerFirstCreate(path, line);
 
 export function makeCutPointTempDir(prefix = "ao-cut-point-"): TempDir {
   const root = mkdtempSync(join(tmpdir(), prefix));
