@@ -409,7 +409,6 @@
   "src/commands/landing/version-union-fixture.process.test.ts": 0.2,
   "src/commands/ledger/blank-path.process.test.ts": 0.7,
   "src/commands/ledger/builders.process.test.ts": 0.3,
-  "src/commands/ledger/burst-128.process.test.ts": 31.6,
   "src/commands/ledger/create.process.test.ts": 0.8,
   "src/commands/ledger/cut-points.process.test.ts": 0.4,
   "src/commands/ledger/fresh-host-guards.process.test.ts": 0.6,

@@ -75,6 +75,7 @@ export const NATIVE_TESTS = new Set([
 ]);
 export const EXCLUSIVE_TESTS = new Set([
   "src/daemon.process.test.ts",
+  "src/commands/ledger/burst-128.process.test.ts",
   // The smoke test snapshots the repository and must not overlap Python-writing tests.
   "tooling/no-python-bundle-smoke.process.test.ts",
 ]);
