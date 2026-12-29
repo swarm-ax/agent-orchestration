@@ -36,7 +36,7 @@ def engine_tag(root, run, version, repo, deadline=0):
         tags = git_output(root, run, "tag", "--list", "engine-v*", "--merged", "HEAD").split()
         query = within(run, deadline)
         for older in older_engines([tag.removeprefix("engine-v") for tag in tags], version):
-            if (found := built(older)) and retry_until(deadline, lambda: complete_engine(root, query, repo, older)):
+            if (found := built(older)) and retry_until(deadline, lambda older=older: complete_engine(root, query, repo, older)):
                 return found
         missing = f"engine-v{version} tag or complete older engine release"
     raise ValueError(f"no {missing} was built from this tree's engine/; "
