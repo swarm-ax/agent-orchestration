@@ -135,14 +135,19 @@ function tableLine(plan: string, failure: string): number {
   return found + 1 || 1;
 }
 type RowFailure = { line: number; message: string };
-/** Every data row the strict reader would refuse, not only the first. */
-function rowFailures({ source, start, end, columns }: Table): RowFailure[] {
+type ItemRow = { id: string; cells: string[]; line?: number };
+/**
+ * Every data row the strict reader would refuse, not only the first, and every row of the header's
+ * width, which the lenient table drops when its ID repeats.
+ */
+function rowFailures({ source, start, end, columns }: Table) {
   const at = columns.findIndex(({ key }) => key === "id");
   const lines = source.slice(start, end).split("\n");
   const header = lines.findIndex((row) => row.trimStart().startsWith("|"));
   const first = source.slice(0, start).split("\n").length + header + 2;
   const seen = new Set<string>();
   const failures: RowFailure[] = [];
+  const rows: ItemRow[] = [];
   for (const [i, raw] of lines.slice(header + 2).entries()) {
     if (!raw.trimStart().startsWith("|")) break;
     const row = tableCells(raw);
@@ -151,14 +156,20 @@ function rowFailures({ source, start, end, columns }: Table): RowFailure[] {
     if (row.length !== columns.length) message = "row width differs from header";
     else if (!itemId.test(id)) message = `invalid item ID ${JSON.stringify(id)}`;
     else if (seen.has(id)) message = `duplicate item ID ${id}`;
-    seen.add(id);
+    if (row.length === columns.length) {
+      seen.add(id);
+      rows.push({ id, cells: row, line: first + i });
+    }
     if (message !== undefined)
       failures.push({ line: first + i, message: `Invalid Items table: ${message}` });
   }
-  return failures;
+  return { bad: failures, rows };
 }
-/** The table's good rows and every bad one; throws when the table itself cannot be read. */
-function readTable(path: string, input: Buffer): { table?: Table; bad: RowFailure[] } {
+/** The table, its rows and every bad one; throws when the table itself cannot be read. */
+function readTable(
+  path: string,
+  input: Buffer,
+): { table?: Table; bad: RowFailure[]; rows?: ItemRow[] } {
   try {
     const table = parseTable(input);
     return table === undefined ? { bad: [] } : { table, bad: [] };
@@ -169,8 +180,10 @@ function readTable(path: string, input: Buffer): { table?: Table; bad: RowFailur
     } catch {
       lenient = undefined;
     }
-    const bad = lenient === undefined ? [] : rowFailures(lenient);
-    if (lenient !== undefined && bad.length > 0) return { table: lenient, bad };
+    if (lenient !== undefined) {
+      const found = rowFailures(lenient);
+      if (found.bad.length > 0) return { table: lenient, ...found };
+    }
     const line = tableLine(input.toString("utf8"), reason(error));
     throw new Error(`${path}:${line}: ${reason(error)}`);
   }
@@ -271,7 +284,7 @@ function unlocated(
 function itemClaims(path: string, input: Buffer, current: boolean, context: PlanContext): Claim[] {
   const { repo, prefixes, matches } = context;
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
-  const { table, bad } = readTable(path, input);
+  const { table, bad, rows: read } = readTable(path, input);
   if (table === undefined) {
     if (receipt !== undefined || current) throw new Error("missing Items table");
     return [];
@@ -287,7 +300,9 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
     line,
     message: `${message}; action: fix line ${line} of ${path}`,
   }));
-  const claims = [...table.rows].flatMap(([id, cells]) => {
+  const items: ItemRow[] = read ?? [...table.rows].map(([id, cells]) => ({ id, cells }));
+  const claims = items.flatMap(({ id, cells, line }) => {
+    const lineOf = () => line ?? itemLine(table, id);
     const field = (key: string) => decode(cells[fields.indexOf(key)] ?? "");
     try {
       if (!text(field("state"))) throw new Error("missing item state");
@@ -308,14 +323,14 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
       if (rows.length === 0 && running) {
         const threads = field("threads").split(",");
         for (const { thread } of anchors) if (text(thread)) threads.push(thread);
-        const at = `${path}:${itemLine(table, id)}`;
+        const at = `${path}:${lineOf()}`;
         unlocated({ at, path, id }, threads, context.ids);
       }
       return activeClaims(rows, id, repo);
     } catch (error) {
       const message = reason(error);
       const action = message.includes("action:") ? "" : `; action: fix item ${id} in ${path}`;
-      failures.push({ line: itemLine(table, id), message: `${message}${action}` });
+      failures.push({ line: lineOf(), message: `${message}${action}` });
       return [];
     }
   });

@@ -5,6 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 const leading = pythonRegex(String.raw`^[ \t]*`);
 const marker = pythonRegex(String.raw`^([-*+]|\d{1,9}[.)])( +|\t|\Z)`);
 const fenceOpen = pythonRegex("^(`{3,}(?=[^`]*\\Z)|~{3,})");
+const atx = pythonRegex(String.raw`^#{1,6}(?: |\Z)`);
 const heading = pythonRegex(String.raw`^(?:#{1,6}(?: |\Z)|\||(?:[-*_] *){3,}\Z)`);
 
 type State = { items: number[]; fence: { run: string; base: number } | undefined; open: boolean };
@@ -66,7 +67,8 @@ export function proseLines(plan: string): string[] {
       state.open = false;
       return false;
     }
-    const lazy = state.open && !marker.test(rest) && !fenceOpen.test(rest);
+    // A heading interrupts a paragraph, so one left of a list item ends the list.
+    const lazy = state.open && !marker.test(rest) && !fenceOpen.test(rest) && !atx.test(rest);
     while (!lazy && indent < (state.items.at(-1) ?? 0)) state.items.pop();
     return !code(state, indent, rest);
   });

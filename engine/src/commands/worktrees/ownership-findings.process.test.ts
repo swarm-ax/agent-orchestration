@@ -304,6 +304,26 @@ void test("ownership reports ragged, duplicate and semantic row failures togethe
   }
 });
 
+for (const [label, first] of [
+  ["a ragged row", "| a | in progress |"],
+  ["a duplicated row", "| a | in progress | ok | |"],
+] as const) {
+  void test(`ownership checks a row that shares its ID with ${label}`, (t) => {
+    const fx = fixture(t);
+    const plan = join(fx.plans, "p.md");
+    writeFileSync(
+      plan,
+      "## Current state\n| ID | State | Branch | Threads |\n| --- | --- | --- | --- |\n" +
+        `${first}\n| a | in progress | bad..name | |\n`,
+    );
+    const { output, stderr } = run(fx);
+    assert.equal(output.complete, false);
+    const found = stderr.split("\n").find((row) => row.includes("invalid ownership branch"));
+    assert.ok(found?.includes(`plans: ${plan}:5: `) === true, stderr);
+    assert.ok(found.includes("action: "), stderr);
+  });
+}
+
 for (const [label, example] of [
   ["a fenced branch name", "```\nmain\n```"],
   ["an indented local link", "Example:\n\n    https://example.test/owner/repo/pull/1"],
@@ -311,6 +331,7 @@ for (const [label, example] of [
   ["an indented numbered local link", "Example:\n\n    1. https://example.test/owner/repo/pull/1"],
   ["a fence indented inside a list", "- a\n  - b\n\n    ```\n    - merge into main\n    ```"],
   ["indented code inside a list item", "- step\n\n      - merge into main"],
+  ["indented code after a heading that ends a list", "- step\n# Heading\n\n    merge into main"],
 ] as const) {
   void test(`ownership ignores ${label} when attributing a foreign plan`, (t) => {
     const fx = remoteFixture(t);
