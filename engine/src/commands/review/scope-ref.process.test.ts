@@ -426,6 +426,40 @@ void test("non-local scope repeat, author conflict, and cross-repo hold (rc = 3)
       extra: ["--assets", aliasAssets],
       expectCode: 1,
     },
+    {
+      name: "R2-F2 repeat via PR URL conflicts with advisory",
+      ref: "https://github.com/org/ghrepo/pull/42",
+      seed: ghRow,
+      extra: [] as string[],
+      expectCode: 1,
+    },
+    {
+      name: "R2-F3 prior URL vs canonical ref diff effort prints canonical advisory",
+      ref: "github.com/org/ghrepo#42",
+      seed:
+        JSON.stringify({
+          event: "implementation",
+          repo: "ghrepo",
+          ref: "https:-github.com-org-ghrepo-pull-42",
+          base: ghRepo.base,
+          head: ghRepo.head,
+          role: "implementer",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "low",
+          family: "anthropic",
+          ref_identity: {
+            version: 1,
+            authority: "github.com",
+            repo_path: "org/ghrepo",
+            kind: "pr",
+            item_id: "42",
+            proof: { fetch: "github.com/org/ghrepo", route: "pull" },
+          },
+        }) + "\n",
+      extra: [] as string[],
+      expectCode: 1,
+    },
   ];
 
   const pyInputs = scenarios.map((sc, idx) => {
@@ -483,4 +517,40 @@ void test("F5 malformed, credentialed, bracketed, and spaced URLs defer without 
     for (const secret of ["pass", "secret"]) assert.ok(!JSON.stringify(got).includes(secret));
     assert.equal(existsSync(ledger), false);
   }
+});
+
+void test("R2-F1 GitLab issues/7 and merge_requests/7 are separate receipts (rc=0)", () => {
+  const seed =
+    JSON.stringify({
+      event: "implementation",
+      repo: "glrepo",
+      ref: "https:-gitlab.com-org-sub-glrepo---issues-7",
+      base: glRepo.base,
+      head: glRepo.head,
+      role: "implementer",
+      provider: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      family: "anthropic",
+      ref_identity: {
+        version: 1,
+        authority: "gitlab.com",
+        repo_path: "org/sub/glrepo",
+        kind: "issue",
+        item_id: "7",
+        proof: { fetch: "gitlab.com/org/sub/glrepo", route: "issues" },
+      },
+    }) + "\n";
+  const mrRef = "https://gitlab.com/org/sub/glrepo/-/merge_requests/7";
+  const pyLedger = join(box, "py-r2f1.jsonl");
+  const [expCode, expStdout, expStderr] = runPy([
+    { cwd: glRepo.dir, argv: scopeArgs(glRepo, mrRef, pyLedger), ledger: pyLedger, seed },
+  ])[0] as [number, string, string, string];
+  assert.equal(expCode, 0);
+  const tsLedger = join(box, "ts-r2f1.jsonl");
+  writeFileSync(tsLedger, seed);
+  const got = runTs(glRepo.dir, scopeArgs(glRepo, mrRef, tsLedger));
+  assert.equal(got.status, "handled", JSON.stringify(got));
+  assert.deepEqual([got.exitCode, got.stdout, got.stderr], [expCode, expStdout, expStderr]);
+  assert.equal(readFileSync(tsLedger, "utf8").trim().split("\n").length, 2);
 });

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { refIdentity, safeRef } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import type { CommandResult } from "../shared/result.ts";
-import { reviewEntries } from "./ledger-read.ts";
+import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
@@ -25,7 +25,7 @@ type Receipt = Record<string, string> & {
   family: string;
 };
 
-type EntryMap = ReadonlyMap<string, unknown>;
+type EntryMap = Entry[1];
 
 function matchEntry(entry: EntryMap, row: Receipt, expectedId: RefIdentity, aliases: Aliases) {
   const id = entry.get("ref_identity");
@@ -65,13 +65,14 @@ function prior(
     if (kind === "identity") return { state: "identity" };
     if (seen) return { state: "multiple" };
     seen = true;
-    const forgeAlias = kind === "forge-alias";
-    conflict = Object.keys(row).some((key) =>
-      key === "ref" && forgeAlias ? false : entry.get(key) !== row[key],
-    );
-    const entryRef = entry.get("ref");
-    if (forgeAlias && typeof entryRef === "string") {
-      advisory = `advisory: ${entryRef} (scope) current=distinct shadow=same\n`;
+    conflict = Object.keys(row).some((key) => entry.get(key) !== row[key]);
+    if (
+      kind === "forge-alias" &&
+      typeof expectedId.authority === "string" &&
+      typeof expectedId.repo_path === "string" &&
+      typeof expectedId.item_id === "string"
+    ) {
+      advisory = `advisory: ${expectedId.authority}/${expectedId.repo_path}#${expectedId.item_id} (scope) current=distinct shadow=same\n`;
     }
   }
   const state = conflict ? "conflict" : seen ? "repeat" : "new";

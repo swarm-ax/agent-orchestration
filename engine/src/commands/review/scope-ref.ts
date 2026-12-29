@@ -83,11 +83,12 @@ export function sameForgeItem(
   if (typeof expected.authority !== "string" || typeof expected.repo_path !== "string") {
     return false;
   }
-  if (typeof expected.item_id !== "string") return false;
+  if (typeof expected.item_id !== "string" || typeof expected.kind !== "string") return false;
   return (
     actual.get("authority") === expected.authority &&
     actual.get("repo_path") === expected.repo_path &&
-    actual.get("item_id") === expected.item_id
+    actual.get("item_id") === expected.item_id &&
+    actual.get("kind") === expected.kind
   );
 }
 
