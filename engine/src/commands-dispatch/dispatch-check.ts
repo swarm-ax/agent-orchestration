@@ -139,7 +139,7 @@ function selectionRefusal(
         deferNow("the receipt is for another repository");
     }
     if (!attemptArgs.flags.has("--final-review")) {
-      const scoped = shorthandScope(ref, found, checkout);
+      const scoped = shorthandScope(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
       if (scoped.status === "defer") deferNow(scoped.reason);
       if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
     }
