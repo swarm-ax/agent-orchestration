@@ -335,7 +335,7 @@ void test("the ledger burst is exclusive and has no process shard weight", () =>
   assert.equal(processWeights.has(burst), false);
   const exclusive = selectTestGroups({ group: "exclusive" }, engineRoot);
   assert.equal(exclusive[0]?.[2], 1);
-  assert.ok(exclusive[0]?.[1].includes(burst));
+  assert.ok(exclusive[0][1].includes(burst));
   const process = selectTestGroups({ group: "process", shard: "1/1" }, engineRoot);
   assert.equal(process[0]?.[1].includes(burst), false);
 });
