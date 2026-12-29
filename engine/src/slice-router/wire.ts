@@ -4,7 +4,7 @@ import { writeSync } from "node:fs";
 
 import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
-import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
+import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
   LockMeter,
   noteHandlerError,
@@ -203,6 +203,16 @@ function refuse(options: WireOptions, reason: string): number {
   return 1;
 }
 
+function refuseDeferred(
+  options: WireOptions,
+  [command = "", ...argv]: readonly string[],
+  reason: string,
+): number {
+  const { code, text } = deferredRefusal(command, argv, reason);
+  write(options.stderr, process.stderr, text);
+  return code;
+}
+
 function noteFailure(options: WireOptions, env: Env, command: string): void {
   const message = failureNote(env, command);
   if (message === undefined) return;
@@ -259,7 +269,7 @@ async function answer(
       const handlerFailed = result.reason.startsWith("handler failed:");
       const info = handlerFailed ? takeHandlerError() : undefined;
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
-      if (options.allowPython === false) return refuse(options, result.reason);
+      if (options.allowPython === false) return refuseDeferred(options, argv, result.reason);
       if (handlerFailed) noteFailure(options, env, command);
       if (call.shadow) countRun(env, command, ms, 0);
       record({

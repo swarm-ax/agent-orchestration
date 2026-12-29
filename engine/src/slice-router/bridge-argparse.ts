@@ -1,11 +1,12 @@
-type Kind = "b" | "s" | "e" | "o" | "i" | "h";
+type Kind = "b" | "s" | "e" | "a" | "o" | "i" | "h";
 type Flag = { name: string; kind: Kind; choices?: readonly string[] };
-type Spec = {
+export type Spec = {
   flags: readonly Flag[];
   byName: ReadonlyMap<string, Flag>;
   req: readonly string[];
   mutex: readonly string[];
-  maxPos: 0 | 1;
+  minPos: number;
+  maxPos: number;
   alias: boolean;
 };
 const HELP: Flag = { name: "--help", kind: "h" };
@@ -16,27 +17,56 @@ const COMMON = "!full assets now catalog idempotency-key";
 function parseFlag(tok: string): Flag {
   const c0 = tok[0] ?? "";
   const kind: Kind =
-    c0 === "!" ? "b" : c0 === "+" ? "e" : c0 === "?" ? "o" : c0 === "#" ? "i" : "s";
+    c0 === "!"
+      ? "b"
+      : c0 === "+"
+        ? "e"
+        : c0 === "*"
+          ? "a"
+          : c0 === "?"
+            ? "o"
+            : c0 === "#"
+              ? "i"
+              : "s";
   const body = kind === "s" ? tok : tok.slice(1);
   const eq = body.indexOf("=");
   const name = `--${eq < 0 ? body : body.slice(0, eq)}`;
   return eq < 0 ? { name, kind } : { name, kind, choices: body.slice(eq + 1).split("|") };
 }
-function spec(def: string, req = "", mutex = "", maxPos: 0 | 1 = 0, alias = false): Spec {
+/** One command's argparse surface. `flags` marks each name's kind: `!` none, `+` one or more,
+ * `*` any number, `?` optional, `#` int; `req` and `mutex` are spelled as `spec` takes them. */
+export function buildSpec({
+  flags: def,
+  req,
+  mutex,
+  min,
+  max,
+  alias,
+}: {
+  flags: string;
+  req: string;
+  mutex: string;
+  min: number;
+  max: number;
+  alias: boolean;
+}): Spec {
   const flags: Flag[] = [
     { name: "-h", kind: "h" },
     HELP,
-    ...`${COMMON} ${def}`.split(" ").map(parseFlag),
+    ...def.split(" ").filter(Boolean).map(parseFlag),
   ];
   return {
     flags,
     byName: new Map(flags.map((f) => [f.name, f])),
     req: req ? req.split(" ").map((r) => `--${r}`) : [],
     mutex: mutex ? mutex.split(" ") : [],
-    maxPos,
+    minPos: min,
+    maxPos: max,
     alias,
   };
 }
+const spec = (def: string, req = "", mutex = "", max = 0, alias = false): Spec =>
+  buildSpec({ flags: `${COMMON} ${def}`, req, mutex, min: 0, max, alias });
 const SPECS: Readonly<Record<string, Spec>> = {
   select: spec(
     `!final-review !ui !fail-on-low base head repo-dir run-id rubric repo plan plans-dir ledger available override reason prefer-family ref implementer current exclude-provider +paths surface-rule=owner-steers|other-repo|stacked|phases|children|hours|bounded-work|harness role=${ROLES} complexity=${TIERS} risk=${RISKS} #coordination=0|1|2 fallback=proceed|defer|ask below-tier=stage|wait|proceed phase=plan|review|supervise`,
@@ -113,19 +143,32 @@ function mark(name: string, sp: Spec, seen: Set<string>, next: number): number |
   seen.add(name);
   return next;
 }
+/** The index of the last value that follows the flag at `at`. */
+function lastValue(argv: readonly string[], at: number, sp: Spec): number {
+  let next = at;
+  while (isVal(argv[next + 1], sp)) next++;
+  return next;
+}
+/** `+` and `*`: an inline value is the whole list; only `+` needs one. */
+function consumeMany(
+  f: Flag,
+  inline: string | undefined,
+  last: number,
+  at: number,
+  sp: Spec,
+  seen: Set<string>,
+): number | "error" {
+  if (inline !== undefined) return mark(f.name, sp, seen, at);
+  return f.kind === "e" && last === at ? "error" : mark(f.name, sp, seen, last);
+}
 function consume(m: FlagMatch, argv: readonly string[], at: number, sp: Spec, seen: Set<string>) {
   const { flag: f, inline } = m;
   if (f.kind === "h" || f.kind === "b")
     return inline !== undefined ? "error" : f.kind === "h" ? "help" : mark(f.name, sp, seen, at);
   if (f.kind === "o")
     return mark(f.name, sp, seen, inline === undefined && isVal(argv[at + 1], sp) ? at + 1 : at);
-  if (f.kind === "e") {
-    if (inline !== undefined) return mark(f.name, sp, seen, at);
-    if (!isVal(argv[at + 1], sp)) return "error";
-    let next = at + 1;
-    while (isVal(argv[next + 1], sp)) next++;
-    return mark(f.name, sp, seen, next);
-  }
+  if (f.kind === "e" || f.kind === "a")
+    return consumeMany(f, inline, lastValue(argv, at, sp), at, sp, seen);
   const v = inline ?? (isVal(argv[at + 1], sp) ? argv[at + 1] : undefined);
   if (v === undefined) return "error";
   if (f.kind === "i" ? badInt(v, f.choices) : f.choices !== undefined && !f.choices.includes(v))
@@ -140,6 +183,10 @@ export function hasProvenArgparseError(
 ): boolean {
   const sp = SPECS[cmd];
   if (sp === undefined) return false;
+  return argparseRejects(sp, sub, forInj && cmd === "escalate" ? "--available" : undefined);
+}
+/** `hasProvenArgparseError` over any spec; `waived` names a required flag added later. */
+export function argparseRejects(sp: Spec, sub: readonly string[], waived?: string): boolean {
   const seen = new Set<string>();
   let pos = 0;
   let deferred = false;
@@ -160,8 +207,5 @@ export function hasProvenArgparseError(
     if (step === "error") return true;
     i = step;
   }
-  return (
-    deferred ||
-    sp.req.some((r) => !(forInj && cmd === "escalate" && r === "--available") && !seen.has(r))
-  );
+  return deferred || pos < sp.minPos || sp.req.some((r) => r !== waived && !seen.has(r));
 }
