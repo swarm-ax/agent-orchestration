@@ -1,7 +1,8 @@
 // Differential test: Python _run_git and runGit return the same code and text.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import childProcess, { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -132,4 +133,90 @@ void test("UTF-8 stdin preserves a BOM and non-ASCII text and rejects malformed 
   assert.equal(result.kind, "exit");
   assert.deepEqual(result.stdout, input);
   assert.equal(run(Uint8Array.of(0xff)).kind, "error");
+});
+
+void test("long PATH launches the resolved git directly on successive calls", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "core-git-long-path-"));
+  const git = join(cwd, "git");
+  const path = [...Array.from({ length: 64 }, (_, i) => join(cwd, `missing-${i}`)), cwd].join(":");
+  const launched: string[] = [];
+  const original = spawnSync;
+  const mock = t.mock.method(childProcess, "spawnSync", (...args: Parameters<typeof original>) => {
+    const [file] = args;
+    launched.push(file);
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    writeFileSync(git, "#!/bin/sh\necho resolved\n", { mode: 0o755 });
+    for (let i = 0; i < 2; i++) {
+      assert.equal(runGit(spawnUtf8Exec, [], { cwd, env: { PATH: path } }).text, "resolved\n");
+    }
+    assert.deepEqual(launched, [git, git]);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+void test("git lookup respects PATH order, explicit env, and the child cwd", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "core-git-path-"));
+  const fixture = (directory: string, name: string, mode = 0o755) => {
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "git"), `#!/bin/sh\necho ${name}\n`, { mode });
+  };
+  const other = join(cwd, "other");
+  const run = (PATH: string, dir = cwd) => runGit(spawnUtf8Exec, [], { cwd: dir, env: { PATH } });
+  try {
+    fixture(cwd, "empty");
+    fixture(join(cwd, "bin"), "relative");
+    fixture(join(other, "bin"), "other");
+    fixture(join(cwd, "denied"), "denied", 0o644);
+    mkdirSync(join(cwd, "directory", "git"), { recursive: true });
+    mkdirSync(join(cwd, "broken"));
+    writeFileSync(join(cwd, "broken", "git"), "#!/missing/interpreter\n", { mode: 0o755 });
+    assert.equal(run("denied:directory:bin:").text, "relative\n");
+    assert.equal(run("broken:bin").text, "relative\n");
+    assert.equal(run("bin").text, "relative\n");
+    assert.equal(run("bin", other).text, "other\n");
+    assert.equal(run("").text, "empty\n");
+    assert.equal(run(join(other, "bin")).text, "other\n");
+    assert.deepEqual([run("missing").code, run("missing").text], [127, "spawnSync git ENOENT"]);
+    assert.equal(run("denied:directory").text, "spawnSync git EACCES");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+void test("git lookup sees PATH entry and permission changes within one process", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "core-git-path-changes-"));
+  const first = join(cwd, "first", "git");
+  const second = join(cwd, "second", "git");
+  const install = (file: string, label: string) =>
+    writeFileSync(file, `#!/bin/sh\necho ${label}\n`, { mode: 0o755 });
+  const run = () => runGit(spawnUtf8Exec, [], { cwd, env: { PATH: "first:second" } });
+  try {
+    mkdirSync(join(cwd, "first"));
+    mkdirSync(join(cwd, "second"));
+    install(second, "second");
+    assert.equal(run().text, "second\n");
+    install(first, "first");
+    assert.equal(run().text, "first\n");
+
+    rmSync(second);
+    assert.equal(run().text, "first\n");
+    install(second, "second");
+    rmSync(first);
+    assert.equal(run().text, "second\n");
+    install(first, "first");
+    assert.equal(run().text, "first\n");
+
+    chmodSync(first, 0o644);
+    assert.equal(run().text, "second\n");
+    chmodSync(first, 0o755);
+    assert.equal(run().text, "first\n");
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
