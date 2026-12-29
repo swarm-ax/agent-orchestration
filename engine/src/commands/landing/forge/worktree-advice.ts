@@ -1,14 +1,16 @@
-// `orch_worktrees.landing_advice` (B5f): what a merge adds about the head branch's worktree. Python
-// reads its settings after the merge; here `advicePlan` reads them before any effect of the call,
-// so that only git reads follow the merge and nothing after it defers. `retire: auto` under
-// GitHub, which removes worktrees, defers there, as do a policy `Worktrees` field (its typed
-// grammar is not ported), an unreadable policy, harness overlays and the hour settings, which
-// Python reads as ints a JS number cannot tell from floats.
+// `orch_worktrees.landing_advice` (B5f): what a merge adds about the head branch's worktree.
+// `advicePlan` reads the settings before any effect of the call, so that only git reads and the
+// retirement follow the merge and nothing after it defers. `retire: auto` under GitHub retires the
+// branch's checkout through `swarmready`, never downloading it: without one, or when it fails, every
+// worktree is kept. An unreadable policy, harness overlays and, when nothing is retired, the hour
+// settings, which Python reads as ints a JS number cannot tell from floats, defer before the merge.
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { preference, runGit } from "../../../core/entry.ts";
 import type { Policy, YamlMap } from "../../../core/entry.ts";
 import { splitLines, strip } from "../../../core/yaml.ts";
 import { Defer } from "../../review/report-text.ts";
+import { retireBranch, type Retire } from "../../worktrees/landing-retire.ts";
+import { worktreePolicy } from "../../worktrees/worktree-policy.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import { checkedView } from "../entry.ts";
@@ -17,7 +19,6 @@ import type { LocalGitPorts } from "./local-git.ts";
 
 /** What `landing_advice` returns for any OSError, SubprocessError, ValueError or TypeError. */
 export const INSPECT = "; inspect worktrees with orch.py worktrees";
-const KEYS = new Set(["retire", "min_idle_hours", "advise_over"]);
 
 /** What the advice reads before the merge. */
 export interface AdvicePorts {
@@ -26,12 +27,17 @@ export interface AdvicePorts {
   readonly assets: (a: LandArgs) => YamlMap;
   /** `_selected_repo_policy(core, repo_dir, check_fs=False)` as `loadPolicy` reads it. */
   readonly policy: (repoDir: string) => Policy;
+  /** The file `assets` reads, absolute. */
+  readonly assetsFile: (a: LandArgs) => string;
   /** `core._default_repo_dir(directory)`. */
   readonly repoDir: (directory: string) => string;
 }
 
-/** The advice's text when its settings decide it, else the checkout whose worktrees git lists. */
-export type AdvicePlan = { readonly text: string } | { readonly repoDir: string };
+/** The advice's text when its settings decide it, else the checkout whose worktrees git lists;
+ * `assetsFile` is set when the branch's checkout is to be retired. */
+export type AdvicePlan =
+  | { readonly text: string }
+  | { readonly repoDir: string; readonly assetsFile?: string };
 
 /** `core._assets_at(...)` where the engine reads the same view. */
 function assetsOf(ports: AdvicePorts, a: LandArgs): YamlMap {
@@ -47,17 +53,15 @@ function assetsOf(ports: AdvicePorts, a: LandArgs): YamlMap {
   return assets;
 }
 
-/** `options(core, assets, policy)["retire"]` without a policy override, or null for its
- * ValueError. */
-function retireOf(assets: YamlMap): string | null {
+/** The effective `retire` of `options(core, assets, policy)`, or null for its ValueError. */
+function retireOf(assets: YamlMap, override: string | undefined): string | null {
+  const found = worktreePolicy(assets, override);
+  return found.ok ? found.policy.retire : null;
+}
+
+function readsHours(assets: YamlMap): boolean {
   const space = preference(assets, "worktrees");
-  if (space === undefined || space === null) return "advise";
-  if (!(space instanceof Map) || [...space.keys()].some((key) => !KEYS.has(key))) return null;
-  const retire = space.has("retire") ? space.get("retire") : "advise";
-  if (retire !== "advise" && retire !== "auto" && retire !== "off") return null;
-  if (space.has("min_idle_hours") || space.has("advise_over"))
-    throw new Defer("Python reads the worktree hours as ints a JS number cannot tell from floats");
-  return retire;
+  return space instanceof Map && (space.has("min_idle_hours") || space.has("advise_over"));
 }
 
 /** What `landing_advice(core, a, head)` decides before its git reads; it reads, never writes. */
@@ -66,15 +70,15 @@ export function advicePlan(ports: AdvicePorts, a: LandArgs): AdvicePlan {
   const repoDir = ports.repoDir(repo === "" ? "." : repo);
   const assets = assetsOf(ports, a);
   const policy = ports.policy(repoDir);
-  if (policy.errors.length > 0) throw new Defer("Python reads this policy for the worktree advice");
-  if (policy.fields.has("Worktrees") || policy.invalidFields.has("Worktrees"))
-    throw new Defer("the policy's Worktrees override needs its typed grammar");
-  const retire = retireOf(assets);
+  if (policy.errors.length > 0 || policy.invalidFields.has("Worktrees"))
+    throw new Defer("Python reads this policy for the worktree advice");
+  const retire = retireOf(assets, policy.fields.get("Worktrees"));
   if (retire === null) return { text: INSPECT };
+  const retiring = retire === "auto" && a["adapter"] === "github";
+  if (!retiring && readsHours(assets))
+    throw new Defer("Python reads the worktree hours as ints a JS number cannot tell from floats");
   if (retire === "off") return { text: "" };
-  if (retire === "auto" && a["adapter"] === "github")
-    throw new Defer("retire: auto removes worktrees after the merge");
-  return { repoDir };
+  return retiring ? { repoDir, assetsFile: ports.assetsFile(a) } : { repoDir };
 }
 
 const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -129,6 +133,7 @@ export function landingAdvice(
   plan: AdvicePlan,
   a: LandArgs,
   head: string,
+  retire?: Retire,
 ): string {
   if ("text" in plan) return plan.text;
   const args = ["for-each-ref", "--format=%(refname:short)", "--points-at", head, "refs/heads/"];
@@ -151,5 +156,15 @@ export function landingAdvice(
     return "";
   const words = ["orch.py", "worktrees", "--retire", "--branch", branch];
   if (a["adapter"] === "github") words.push("--adapter", "github");
-  return "; from another checkout of the repository run " + words.map(shellQuote).join(" ");
+  const command = "from another checkout of the repository run " + words.map(shellQuote).join(" ");
+  const { assetsFile } = plan;
+  if (assetsFile === undefined) return "; " + command;
+  const where = { repoDir: plan.repoDir, assetsFile };
+  const report = retireBranch(git.env, where, branch, retire);
+  if (report.disabled === true) return "";
+  const note = report.line === undefined ? "" : "; " + report.line;
+  if (!report.ok || report.failed === true) return `${note}; ${command}`;
+  return `; retired ${report.retired} worktree(s); ${command} to retry kept worktrees${note}`;
 }
+
+export type { Retire } from "../../worktrees/landing-retire.ts";

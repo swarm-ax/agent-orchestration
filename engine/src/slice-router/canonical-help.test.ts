@@ -16,7 +16,6 @@ const commands = [
   "report",
   "scope",
   "usage",
-  "worktrees",
 ] as const;
 
 async function run(argv: string[], over: Partial<WireOptions>) {

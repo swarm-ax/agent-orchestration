@@ -315,8 +315,8 @@ Repository policy for the agent-orchestration skill; it overrides the skill's de
 
 ## Worktrees
 
-Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to override `preferences.worktrees`. Both thresholds are non-negative integers. Board and tick use the last full `scripts/orch worktrees` summary to advise when the locally eligible detached count exceeds `advise_over`. Run `scripts/orch worktrees` to refresh the count. Summaries expire after one hour.
+Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to override `preferences.worktrees`. Both thresholds are non-negative integers. `scripts/orch worktrees` lists and retires checkouts through `swarmready`, which needs the TypeScript engine. Board and tick advise, from the cached `swarmready` summary, when the eligible count exceeds `advise_over`; on Linux an unfiltered `scripts/orch worktrees` refreshes it. When `swarmready` is missing or fails, every checkout is kept; follow the printed line.
 
 - **`advise` (default)**: follow the retirement command after merge.
-- **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available. Follow the printed command when a manual step remains.
+- **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available, with an installed `swarmready` only (it downloads nothing). On macOS it lists candidates; retire each with `scripts/orch worktrees --retire --path <checkout>`. Follow the printed command when a manual step remains.
 - **`off`**: retirement is disabled, including explicit `--retire` calls. A user preference of `off` takes precedence over repository policy.

@@ -337,25 +337,25 @@ void test("O20: what only GitHub or the queue reads does not defer an executable
   for (const [a, input] of cases) assert.deepEqual(execute(a, input).got, PASSED);
 });
 
-void test("O22: the worktree advice prints only when it says something; a late Defer prints nothing", () => {
+void test("O22: the worktree advice prints only when it says something", () => {
   const quiet = execute(A, {}, { advice: () => "" });
   assert.deepEqual([quiet.got, quiet.lines], [PASSED, ["merged"]]);
-  // The admission file's advisory waits for the end of the call, so a Defer discards it.
-  const late = execute(
-    A,
-    {},
-    {
-      write: (path: string) => {
-        if (path === SAVED[1]) throw new PyOSError("EACCES");
+});
+
+void test("land-check: advice that throws after the landing is the inspect hint, never a Defer", () => {
+  for (const error of [new Error("boom"), new Defer("late"), new PyOSError("EACCES")]) {
+    const run = execute(
+      A,
+      {},
+      {
+        advice: () => {
+          throw error;
+        },
       },
-      advice: () => {
-        throw new Defer("a late defer");
-      },
-    },
-  );
-  assert.ok(late.got instanceof Defer);
-  assert.ok(late.events.some((event) => event[0] === "write" && event[1] === SAVED[1]));
-  assert.deepEqual([late.lines, late.a], [[], A]);
+    );
+    assert.deepEqual(run.got, PASSED);
+    assert.deepEqual(run.lines, ["advisory: inspect worktrees with orch.py worktrees", "merged"]);
+  }
 });
 
 void test("O24: a fresh retry's queue decides its required checks before the marker clears", () => {

@@ -21,7 +21,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { tryLockDb } from "../commands/shared/lock-db.ts";
-import { detectTarget, hostInfo } from "./manifest.ts";
+import { detectTarget, hostInfo } from "./host-info.ts";
 
 const launcher = new URL("../../../bin/orch", import.meta.url).pathname;
 const TREE = "c".repeat(40);

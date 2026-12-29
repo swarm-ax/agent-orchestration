@@ -226,7 +226,7 @@ void test("macOS automatic retirement only previews and names the commands", asy
   assert.deepEqual(shapes, ["inventory"]);
   assert.equal(
     report.line,
-    "note: macOS does not retire automatically; kept as candidates pending a process check: '/w/a b'; retiring them through orch worktrees --path arrives with G10-c",
+    "note: macOS does not retire automatically; kept as candidates pending a process check: '/w/a b'; retire each with orch worktrees --retire --path <checkout>",
   );
 });
 

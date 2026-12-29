@@ -588,8 +588,6 @@
   "src/commands/shared/namespace.process.test.ts": 3.7,
   "src/commands/shared/standalone-help.process.test.ts": 10.7,
   "src/commands/worktrees/ownership.process.test.ts": 9.7,
-  "src/commands/worktrees/retire.process.test.ts": 2.5,
-  "src/commands/worktrees/worktrees.process.test.ts": 17.6,
   "src/core/assets-roots.process.test.ts": 0.3,
   "src/core/assets.process.test.ts": 0.9,
   "src/core/git-exec.process.test.ts": 0.7,

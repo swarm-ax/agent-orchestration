@@ -73,13 +73,13 @@ const DEFERS: Record<string, readonly string[]> = {
   status: [ARGPARSE],
   tick: [ARGPARSE],
   usage: [ARGPARSE],
-  worktrees: ["worktrees arguments need Python"],
 };
 /** `_READ_ONLY` in `orch_command_dispatcher.py`: a key changes nothing they could repeat. */
 const READ_ONLY = ["backlog", "classify", "history", "plan-check", "severity", "surface"];
 const RETIRED = ["correct-identity", "export-sessions", "rebalance", "schedule-codex"];
-/** Never routed to TypeScript: Python answers them, keyed or not. */
-const UNROUTED = ["hook", "runtime-evidence"];
+/** Never routed to the slices, keyed or not: `worktrees` is engine only and ignores a key; Python
+ * answers the others. */
+const UNROUTED = ["hook", "runtime-evidence", "worktrees"];
 
 void test("every command is a pinned mutator, read-only, retired or never routed", () => {
   const known = [...Object.keys(DEFERS), ...READ_ONLY, ...RETIRED, ...UNROUTED];

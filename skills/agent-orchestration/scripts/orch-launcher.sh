@@ -976,11 +976,28 @@ signed_engine() {
 # Commands the engine answers for everyone; delete one here to give it back to Python.
 RELEASED='check item log snapshot'
 # Commands only the engine has: never handed to Python.
-ENGINE_ONLY='discover review-pack'
+ENGINE_ONLY='discover review-pack worktrees'
 
 engine_only_fail() {
-  [ "$engine_command" != worktrees ] ||
-    manual 'worktrees ownership requires the TypeScript engine; enable the engine and retry'
+  if [ "$engine_command" = worktrees ]; then
+    case $1 in
+      pin)
+        cause='disabled by python pin'
+        action='remove the python pin'
+        if [ -n "${what:-}" ]; then cause="cannot read $what"; action=$edit; fi ;;
+      disabled) cause='no native engine or Node 26 bundle can run it here'
+        action='unset AO_NATIVE and enable the native engine or install the Node 26 bundle' ;;
+      miss)
+        if [ "${bg_started:-false}" = true ]; then cause='installing in background'; else cause='not installed'; fi
+        action="run sh \"$scripts/orch\" install" ;;
+      marker) cause='invalid engine marker'
+        action="run sh \"$scripts/orch\" install" ;;
+      require) cause='AO_NATIVE=require needs a verified engine'
+        action="unset AO_NATIVE or run sh \"$scripts/orch\" install" ;;
+    esac
+    printf 'note: worktrees requires the TypeScript engine (%s); 0 worktrees were deleted\naction: %s and rerun\n' "$cause" "$action" >&2
+    exit 1
+  fi
   if [ "$engine_command" = review-pack ]; then
     case $1 in
       pin)
@@ -1049,7 +1066,6 @@ skill_dispatch() {
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
-  if [ "${1:-}:${2:-}" = worktrees:ownership ]; then engine_only=true; fi
   if "$engine_only"; then
     unset _AO_RELEASED
     engine_command=$1
@@ -1073,6 +1089,7 @@ skill_dispatch() {
         fi
       else
         if "$engine_only"; then
+          [ "${AO_NATIVE:-}:$engine_command" != require:worktrees ] || engine_only_fail require
           [ "${AO_NATIVE:-}" != require ] || manual 'AO_NATIVE=require needs a verified engine'
           if node_ok; then
             [ "${AO_NATIVE:-}" != 0 ] || run_node_exec disabled "$@"
@@ -1138,9 +1155,13 @@ skill_dispatch() {
       fi
       verified 2>/dev/null && run_native "$native" "$@" 3<&-
       if [ -e "$native" ] || [ -h "$native" ]; then
-        if [ "$required" = true ]; then manual 'invalid engine marker'; fi
+        if [ "$required" = true ]; then
+          [ "${engine_command:-}" != worktrees ] || engine_only_fail marker
+          manual 'invalid engine marker'
+        fi
         if "$engine_only"; then
           node_ok && run_node_exec blocked "$@" 3<&-
+          [ "$engine_command" != worktrees ] || engine_only_fail marker
           manual 'invalid engine marker'
         fi
         if ! has_python; then
@@ -1156,6 +1177,7 @@ skill_dispatch() {
   fi
   [ "$install" = false ] || manual 'no engine for this host; unset AO_ENGINE_FINGERPRINT to install the signed engine'
   if [ -n "$pending" ] && ! "$had_pin" && ! "$required"; then engine_miss "$@"; fi
+  [ "$required:${engine_command:-}" != true:worktrees ] || engine_only_fail require
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
   if "$engine_only"; then
     node_ok && run_node_exec absent "$@"

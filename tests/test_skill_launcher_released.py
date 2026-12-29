@@ -51,6 +51,45 @@ class ReleasedCommands(unittest.TestCase):
                         result.stdout, f"engine|released=1|engine=|{' '.join(argv)}\n".encode()
                     )
 
+    def test_worktrees_is_engine_only_and_every_failure_deletes_nothing(self):
+        (self.scripts / "orch.py").write_text("import sys\nsys.exit(97)\n")
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            for argv in (["worktrees"], ["worktrees", "--retire"], ["worktrees", "ownership"]):
+                with self.subTest(shell=name, argv=argv):
+                    result = self.call(*argv)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, f"engine|released=|engine=|{' '.join(argv)}\n".encode())
+            for env, cause, action in (
+                ({"AO_ENGINE": "python"}, "disabled by python pin", "remove the python pin"),
+                (
+                    {"AO_NATIVE": "0"},
+                    "no native engine or Node 26 bundle can run it here",
+                    "unset AO_NATIVE and enable the native engine or install the Node 26 bundle",
+                ),
+            ):
+                with self.subTest(shell=name, env=env):
+                    result = self.call("worktrees", "--retire", **env)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                    self.assertEqual(
+                        result.stderr.decode(),
+                        f"note: worktrees requires the TypeScript engine ({cause}); "
+                        f"0 worktrees were deleted\naction: {action} and rerun\n",
+                    )
+        self.final.unlink()
+        self.final.with_name("orch.verified").unlink()
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            for env, cause in (
+                ({}, "not installed"),
+                ({"AO_NATIVE": "require"}, "AO_NATIVE=require needs a verified engine"),
+            ):
+                with self.subTest(shell=name, cause=cause):
+                    result = self.call("worktrees", "--retire", AO_ENGINE_INSTALL="off", **env)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                    self.assertIn(f"({cause}); 0 worktrees were deleted\n".encode(), result.stderr)
+                    self.assertIn(f'run sh "{self.scripts}/orch" install and rerun\n'.encode(), result.stderr)
+
     def test_commands_off_list_and_inherited_signal_stay_in_python(self):
         probe_py = self.scripts / "orch.py"
         probe_py.write_text(

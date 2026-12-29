@@ -52,7 +52,6 @@ const DISPATCHED_COMMANDS: readonly string[] = [
   "failure",
   "followups",
   "probe",
-  "worktrees",
   "land-check",
 ];
 

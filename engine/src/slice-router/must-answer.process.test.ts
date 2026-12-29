@@ -191,8 +191,9 @@ void test("the list covers every dispatcher command and every documented form", 
     forms.some(
       ({ args }) => args[0] === command && words.every((word) => formWords(args).includes(word)),
     );
+  // `worktrees` is engine only and never dispatched to a slice, so it has no row to compare.
   const missing = documentedForms(join(root, "skills/agent-orchestration"), listed).filter(
-    ([command, ...words]) => !has(command, words),
+    ([command, ...words]) => command !== "worktrees" && !has(command, words),
   );
   assert.deepEqual(missing, [], "add these documented forms to host-shape/must-answer.json");
   // A receipt changes what `select` reads and writes for every role, though no one mention says so.

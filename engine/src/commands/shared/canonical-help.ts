@@ -207,6 +207,7 @@ options:
   --repo, --repo-dir DIR
   --retire
   --branch BRANCH
+  --path DIR              one checkout; not with --branch
   --adapter {github}
   --full                  print every detail line and remove the list caps
   --assets ASSETS

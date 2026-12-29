@@ -122,13 +122,6 @@ export function assetUrl(asset: Asset, version: string, base: string | undefined
   return `${mirror.href.replace(TRAILING_SLASHES, "")}/engine-v${version}/${name}`;
 }
 
-export function hostInfo(): Host {
-  const { platform, arch } = process;
-  if (platform !== "linux") return { platform, arch };
-  const report = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
-  return { platform, arch, glibc: report.header?.glibcVersionRuntime };
-}
-
 export function detectTarget({ platform, arch, glibc }: Host): string {
   if (platform === "win32")
     throw new InstallError(

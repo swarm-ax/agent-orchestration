@@ -15,7 +15,7 @@ import {
 } from "./files.ts";
 import { collectGarbage, currentLink, type GcReport } from "./gc.ts";
 import { fallback, writeHealth, type Fallback, type Outcome, type Release } from "./health.ts";
-import * as spec from "./manifest.ts";
+import * as spec from "./host-info.ts";
 import { checkPin } from "./pin.ts";
 
 const { InstallError } = spec;

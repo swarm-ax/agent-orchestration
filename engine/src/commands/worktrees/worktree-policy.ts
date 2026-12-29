@@ -49,7 +49,7 @@ function userSettings(assets: YamlMap): Map<string, YamlValue> | undefined {
 }
 
 /** Merges the parsed assets and the repository's raw `Worktrees` value. */
-function worktreePolicy(assets: YamlMap, repoValue: string | undefined): PolicyResult {
+export function worktreePolicy(assets: YamlMap, repoValue: string | undefined): PolicyResult {
   const user = userSettings(assets);
   const repo = repoValue === undefined ? new Map<string, unknown>() : override(repoValue);
   if (user === undefined || repo === undefined) return { ok: false, action: ACTION };
