@@ -1,9 +1,9 @@
 // A preserved patch still needs an independent review selected after the original verdict.
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
+import { capBinding, independentReviewer } from "../review/node-cap-update.ts";
 import { Defer } from "../review/report-text.ts";
-import { freshContextEligible } from "../review/review-models.ts";
-import { authors, capAuthor, updatedRangeAction } from "./cap-eligibility.ts";
+import { authors, updatedRangeAction } from "./cap-eligibility.ts";
 import * as ld from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { loadCat, type RC } from "./node-reviews.ts";
@@ -11,44 +11,6 @@ import { scopeRows } from "./review-authors.ts";
 
 type Row = rev.Row;
 const discovery = (a: Row) => ({ available: a.available, reviewDiscovery: a.review_discovery });
-
-function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boolean) {
-  const { aliases } = rc.pol.lp;
-  const sameRange = (entry: Row) =>
-    entry.role === "reviewer" && entry.base === row.base && entry.head === row.head;
-  const matchesReviewer = (entry: Row) =>
-    (entry.provider ?? null) === (row.provider ?? null) &&
-    (entry.effort ?? null) === (row.effort ?? null) &&
-    typeof entry.model === "string" &&
-    matches(entry.model);
-  const receipts = new Map<unknown, unknown>();
-  let started = false;
-  for (const [, raw] of rc.entries ?? []) {
-    if (
-      ld.aliasRepo(raw.get("repo"), aliases) !== row.repo ||
-      rev.capRefKey(raw.get("ref")) !== rev.capRefKey(row.ref)
-    )
-      continue;
-    const entry = rev.reviewRow(raw, { allowFloat: true });
-    const { event, run_id: run, worker_run: worker } = entry;
-    if (event === "review-round") {
-      if (rev.sameRun(run, row.run_id)) break;
-      if (rev.sameRun(run, final.run_id)) started = true;
-    }
-    if (!started || !sameRange(entry)) continue;
-    const key = run ?? null;
-    if (event === "select-receipt") receipts.set(key, entry.rung);
-    if (event !== "select") continue;
-    if (!rev.sameRun(worker, row.run_id)) {
-      if (rev.truthy(worker)) return undefined;
-      continue;
-    }
-    const rung = receipts.get(key);
-    if (rev.truthy(rung) && rev.pyEquals(rung, entry.requested) && matchesReviewer(entry))
-      return entry;
-  }
-  return undefined;
-}
 
 export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   const { lp, ledgerPath } = rc.pol;
@@ -74,7 +36,14 @@ export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   const reviewer = resolve(row.model);
   const author = typeof row.implementer === "string" ? resolve(row.implementer) : undefined;
   if (!reviewer || !author || author !== resolve(primary)) return false;
-  const bound = binding(rc, row, final, (name) => resolve(name) === reviewer);
+  const bound = capBinding(
+    rc.entries ?? [],
+    aliases,
+    row,
+    final,
+    (name) => resolve(name) === reviewer,
+    undefined,
+  );
   if (!bound) return false;
   return independent(rc, final, bound, names, catalog, author, reviewer);
 }
@@ -104,28 +73,20 @@ function independent(
   const usable = new Set(
     models.families(models.usableModels(catalog, assets, offers, lp.now, floor, poolId)),
   );
-  const families = new Set<string>();
-  let excluded = false;
-  for (const name of names) {
-    const { author: model, family } = capAuthor(catalog, name);
-    if (!freshContextEligible(model, reviewer)) excluded = true;
-    families.add(family);
-  }
-  if (families.size > 1)
-    for (const family of families) {
-      exposed.add(family);
-      usable.add(family);
-    }
-  const family = models.family(reviewer);
   const policy = rev.truthy(final.cap_cycle)
     ? rc.pre.li.target.policy
     : rev.projectOptions(rc.pre.repoDir, false);
   const explicit = rev.explicitCrossFamily(policy);
-  return (
-    !excluded &&
-    (!families.has(family ?? "") ||
-      rev.sameFamilyAllowed(required, options, explicit, exposed, family, usable))
-  );
+  return independentReviewer({
+    names,
+    catalog,
+    reviewer,
+    required,
+    options,
+    explicit,
+    exposed,
+    usable,
+  });
 }
 
 export function updateRange(
