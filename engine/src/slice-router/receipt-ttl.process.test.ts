@@ -72,7 +72,7 @@ const INVALID = [
 ]
   .join(" ")
   .split(" ");
-const CASES: readonly [string, string][] = [
+const CASES: [string, string][] = [
   ["876000", "run orch.py select"],
   ["2147483647", "run orch.py select"],
   ["1", "receipt expired"],
