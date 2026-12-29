@@ -53,11 +53,11 @@ void test("a delta from a commit that this checkout lacks", (t) => {
   fx.defers([delta], "non-commit delta object");
 });
 
-// Each row of another base could change the delta walk in Python.
-for (const [name, extra] of [
-  ["that is a delta", { delta_from: "head" }],
-  ["that resolves findings", { resolves: ["one"] }],
-  ["whose findings the range contains", findings],
+// Python walks the deltas of one base. A finding of another base can still reach the landing.
+for (const [name, extra, code] of [
+  ["that is a delta", { delta_from: "head" }, 0],
+  ["that resolves findings", { resolves: ["one"] }, 0],
+  ["whose findings the range contains", findings, undefined],
 ] as const)
   void test("a delta beside a review of another base " + name, (t) => {
     const fx = reviewOnly(t);
@@ -65,7 +65,8 @@ for (const [name, extra] of [
     const delta = { ...fx.first, head, run_id: "two", delta_from: fx.head };
     const inner = { ...cleanRow(ref, fx.head, head, "three"), ...extra };
     if ("delta_from" in extra) Object.assign(inner, { delta_from: fx.head });
-    fx.defers([fx.first, delta, inner], "cross-base delta");
+    if (code === undefined) fx.defers([fx.first, delta, inner], "cross-base delta");
+    else fx.parity([fx.first, delta, inner], code, "");
   });
 
 void test("a cross-range row without a run or with an unreadable shape", (t) => {

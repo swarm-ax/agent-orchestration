@@ -1,275 +1,116 @@
+// land-check over delta histories (orch_review_deltas.py, orch_review_ranges.py).
 import * as rev from "../review/entry.ts";
+import { deltaResolutionIssues } from "../review/range-delta-git.ts";
+import { emptyDeltaAction } from "../review/range-diff-git.ts";
 import { defer } from "./complex-ref.ts";
-import { directMerge, listed, ready, span } from "./delta-ranges-evidence.ts";
+import { checkAuthors } from "./delta-ranges-authors.ts";
+import { emptyDelta, listed } from "./delta-ranges-evidence.ts";
+import { chainFindings, checkOpen } from "./delta-ranges-open.ts";
+import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./delta-ranges-walk.ts";
 import type { RC } from "./node-reviews.ts";
-import { automatic, mergeUpdate, preserves } from "./replay-probe.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
-import { strict } from "./version-observation.ts";
-export { automatic, preserves, strict };
-export { classifyRows, directMerge, hasEvidence } from "./delta-ranges-evidence.ts";
-const { hasFullCoverage } = rev;
+export { automatic, preserves } from "./replay-probe.ts";
+export {
+  classifyRows,
+  directMerge,
+  hasEvidence,
+  matcherGit,
+  strict,
+} from "./delta-ranges-evidence.ts";
 type Row = rev.Row;
-type Rows = readonly Row[];
-type Pair = readonly [number, Row];
-type Options = rev.ReviewOptions;
-type Context = { rc: RC; probe: boolean; rows: readonly Pair[]; options: Options; lines: string[] };
-function scoped(c: Context, head: unknown) {
-  return (
-    c.rc.pol.lp.required ||
-    c.rc.entries?.some(([, r]) => r.get("event") === "implementation" && r.get("head") === head) ===
-      true
-  );
-}
-// Only earlier rows establish edges. Concurrent findings still contribute requirements.
-function history(c: Context, n: number, row: Row) {
-  const heads = new Set([row.delta_from]);
-  const resolved = new Set<string>();
-  const spans = [row];
-  for (const [, prior] of c.rows.filter(([i]) => i < n).reverse()) {
-    if (!heads.has(prior.head)) continue;
-    if (rev.truthy(prior.delta_from)) {
-      heads.add(prior.delta_from);
-      spans.push(prior);
-    }
-    if (listed(prior).length) {
-      if (scoped(c, prior.head)) defer("scoped predecessor qualification");
-      for (const run of listed(prior)) resolved.add(run);
-    }
-  }
-  for (const s of spans) {
-    const path = c.rc.git([
-      "rev-list",
-      "--ancestry-path",
-      String(s.delta_from) + ".." + String(s.head),
-    ]);
-    if (path.code !== 0) defer("unreadable delta history");
-    const commits = new Set(path.text.trim().split("\n"));
-    for (const [, other] of c.rows) {
-      if (other.head === s.head || !commits.has(String(other.head))) continue;
-      if (listed(other).length) defer("nested delta qualification");
-      if (["findings", "regression", "design-gap"].includes(String(other.result)))
-        heads.add(other.head);
-    }
-  }
-  const required = c.rows.filter(
-    ([, r]) => heads.has(r.head) && !ready(r, c.options) && !resolved.has(String(r.run_id)),
-  );
-  return { required, heads };
-}
-function advice(c: Context, [n, row]: Pair, targets: readonly Pair[] | null): never {
-  const { rc, lines } = c;
+type Context = { rc: RC; walk: DeltaWalk; lines: string[] };
+type Pending = { pair: Pair; runs: string[] | null };
+type Fix = { base?: string; head?: string; from?: string; resolves?: string[]; amend?: string };
+
+const argsOf = (rc: RC) => ({ ...rc.a, cmd: "review-round" });
+function fixCommand({ rc }: Context, { base, head, from, resolves = [], amend }: Fix): string {
   const { repo, ref } = rc.pol.lp;
-  const spec = {
-    repo: repo ?? "",
-    ref,
-    repoDir: rc.pre.repoDir,
-    base: row.base,
-    head: row.head,
-    rebase: null,
-  };
-  const cmd = (resolves: string[], delta: unknown = null, amend?: string) =>
-    rev.reviewFixCommand({ ...rc.a, cmd: "review-round" }, { ...spec, resolves, delta }, amend);
-  const from = String(row.delta_from),
-    head = String(row.head);
-  if (!targets)
-    throw new LandingAdviceError(
-      "restore the review of " + from + " or review the full range and record with " + cmd([]),
-      [cmd([])],
-      lines,
-    );
-  const ids = targets.map(([, r]) => String(r.run_id));
-  const issue = targets.some(([, r]) => rev.resolutionTarget(r)) ? span(rc.git, row) : null;
-  if (issue !== null) {
-    if (targets.some(([, r]) => r.head !== from || !rev.resolutionTarget(r)))
-      defer("indirect delta recovery");
-    // empty_delta_resolution_action names the row's own claim, which a review-only ref keeps unflattened.
-    const own = { ...spec, repo: String(row.repo), ref: String(row.ref), delta: null };
-    const base = String(row.base);
-    const resolves =
-      issue.endsWith(" is empty") ||
-      preserves(rc.git, { base, head: from }, { base, head }, c.probe)
-        ? ids
-        : [];
-    const full = rev.reviewFixCommand({ ...rc.a, cmd: "review-round" }, { ...own, resolves });
-    const message =
-      issue +
-      "; cannot resolve " +
-      ids.join(", ") +
-      " from this delta; verify the fixes with a full review: " +
-      full;
-    throw new LandingAdviceError(message, [full], lines);
+  const at = { repo: repo ?? "", ref, repoDir: rc.pre.repoDir, base, head };
+  return rev.reviewFixCommand(argsOf(rc), { ...at, delta: from, rebase: null, resolves }, amend);
+}
+/** `empty_delta_resolution_action`: the full review that a delta unable to resolve `runs` needs. */
+function fullReview({ rc, walk, lines }: Context, row: Row, runs: readonly string[]): void {
+  const targets = walk.rows.filter(([, r]) => runs.includes(runOf(r)) && rev.resolutionTarget(r));
+  emptyDelta(rc.git, String(row.delta_from), String(row.head));
+  const context = { git: rc.git, repoDir: rc.pre.repoDir, commandArgs: argsOf(rc) };
+  const message = emptyDeltaAction(context, row, targets, walk.options, walk.all);
+  if (message === undefined) return;
+  const full = message.split("verify the fixes with a full review: ").slice(1).join("");
+  throw new LandingAdviceError(message, [full], lines);
+}
+/** `_delta_review_action`. */
+function advise(c: Context, { pair, runs }: Pending): never {
+  const { walk, lines } = c;
+  const [n, row] = pair;
+  const [range, from] = [rangeOf(row), String(row.delta_from)];
+  if (!runs) {
+    const full = fixCommand(c, { ...range });
+    const action = `restore the review of ${from} or review the full range and record with ${full}`;
+    throw new LandingAdviceError(action, [full], lines);
   }
-  const runs = ids.sort();
+  fullReview(c, row, runs);
+  const command = fixCommand(c, { ...range, from, resolves: runs });
+  let action = `re-review ${from}..${range.head} for ${runs.join(", ")} and record with ${command}`;
   const missing = runs.filter((id) => !listed(row).includes(id));
-  const command = cmd(runs, from);
-  let action =
-    "re-review " + from + ".." + head + " for " + runs.join(", ") + " and record with " + command;
-  const canAmend = targets.every(
-    ([i, r]) =>
-      !missing.includes(String(r.run_id)) ||
-      (i < n && rev.resolutionTarget(r) && rev.resolutionIssue(row, r, i, c.options) === undefined),
-  );
-  if (
-    canAmend &&
-    !rev.truthy(row._implementer_run) &&
-    rev.resolutionSourceReady(row, n, c.options)
-  ) {
-    const run = String(row.run_id);
-    action =
-      "if review " +
-      run +
-      " verified " +
-      missing.join(", ") +
-      ", amend with " +
-      cmd(missing, null, run) +
-      "; otherwise " +
-      action;
+  const resolvable = ([m, r]: Pair) =>
+    m < n && rev.resolutionTarget(r) && rev.resolutionIssue(row, r, m, walk.options) === undefined;
+  const ids = new Set(walk.rows.filter(resolvable).map(([, r]) => r.run_id));
+  const run = !rev.truthy(row._implementer_run) && typeof row.run_id === "string" ? row.run_id : "";
+  const source = run !== "" && rev.resolutionSourceReady(row, n, walk.options);
+  if (source && missing.length > 0 && missing.every((id) => ids.has(id))) {
+    const amend = fixCommand(c, { resolves: missing, amend: run });
+    action = `if review ${run} verified ${missing.join(", ")}, amend with ${amend}; otherwise ${action}`;
   }
   throw new LandingAdviceError(action, [command], lines);
 }
-function checkSpans(c: Context, head: string) {
-  let directIssue = false;
-  const rows = c.rows.map(([, r]) => r);
-  for (const [, r] of c.rows) {
-    if (!rev.truthy(r.delta_from)) continue;
-    const issue = span(c.rc.git, r);
-    if (issue === null) continue;
-    directIssue = true;
-    if (!directMerge(rows, rows[0] ?? {}, head)) defer("indirect non-linear or empty delta");
-    if (!ready(r, c.options)) defer("nonblocking merge history");
+/** `_needs_pending_delta`: whether the reviews that stand alone leave the pending delta to decide. */
+function decides({ rc, walk }: Context, eligible: readonly Pair[], { pair, runs }: Pending) {
+  const row = pair[1];
+  if (eligible.length === 0) return true;
+  if (runs !== null && eligible.every(([, r]) => runs.includes(runOf(r)))) {
+    if (emptyDelta(rc.git, String(row.delta_from), String(row.head))) return true;
+    const open = eligible.map(([, r]) => r);
+    return deltaResolutionIssues(rc.git, rc.pre.repoDir, row, open, walk.all).length > 0;
   }
-  return directIssue;
+  // A wider review can replace same-head fixes only when it qualifies.
+  if (eligible.every(([, r]) => listed(r).length > 0)) defer("competing delta qualification");
+  return false;
 }
-function unresolved(pairs: readonly Pair[]) {
-  const resolved = new Set(pairs.flatMap(([, r]) => listed(r)));
-  return pairs.filter(([, r]) => !resolved.has(String(r.run_id)));
-}
-function checkContained(c: Context, r: Row, heads: ReadonlySet<unknown>) {
-  const first = c.rows.find(([, x]) => heads.has(x.head))?.[0] ?? 0;
-  for (const [i, x] of c.rows) {
-    if (x.head === r.head || ready(x, c.options)) continue;
-    if (!heads.has(x.head)) defer("finding outside delta history");
-    if (i > first && scoped(c, r.head)) defer("scoped contained finding");
-    if (i > first && !ready(r, c.options)) defer("contained recovery target");
-  }
-}
-function evaluate(c: Context, matching: readonly Pair[]) {
+/** `_landing_delta_reviews`. */
+function deltaReviews(c: Context, matching: readonly Pair[]): Pair[] {
+  const { walk } = c;
   const eligible: Pair[] = [];
-  let pending: { pair: Pair; required: readonly Pair[] | null } | undefined;
-  const inherited = new Set<Row>();
+  let pending: Pending | undefined;
   for (const pair of matching) {
-    const [n, r] = pair;
-    if (!rev.truthy(r.delta_from)) {
-      eligible.push(pair);
-      continue;
+    const [n, row] = pair;
+    const delta = deltaOf(row);
+    if (!delta || !walk.ready(row)) eligible.push(pair);
+    else if (!walk.covers(delta.base, delta.from, n)) pending = { pair, runs: null };
+    else {
+      const runs = walk.needs(n, delta);
+      if (runs.every((run) => listed(row).includes(run))) eligible.push(pair);
+      else pending = { pair, runs };
     }
-    if (
-      !hasFullCoverage(
-        c.rows.filter(([i]) => i < n).map(([index, row]): [unknown, rev.Row] => [index, row]),
-        r.base,
-        r.delta_from,
-      )
-    ) {
-      if (!ready(r, c.options)) defer("blocking delta without coverage");
-      pending = { pair, required: null };
-      continue;
-    }
-    const { required, heads } = history(c, n, r);
-    if (ready(r, c.options) && required.some(([, x]) => !listed(r).includes(String(x.run_id)))) {
-      pending = { pair, required };
-      continue;
-    }
-    checkContained(c, r, heads);
-    if (!ready(r, c.options)) for (const [, x] of required) inherited.add(x);
-    eligible.push(pair);
   }
-  if (pending) {
-    if (!eligible.length) advice(c, pending.pair, pending.required);
-    if (
-      pending.required &&
-      eligible.every(([, x]) => pending.required?.some(([, y]) => x === y) === true) &&
-      span(c.rc.git, pending.pair[1]) !== null
-    )
-      advice(c, pending.pair, pending.required);
-    defer("competing delta qualification");
-  }
-  return { reviews: unresolved(eligible), inheritedFindings: [...inherited] };
-}
-/** The rows of the landing base. Python keys every delta range by its base, so a plain review of
- * another base counts only if a range of this walk preserves it or contains its open findings. */
-function sameBase(
-  c: Omit<Context, "rows">,
-  rows: Rows,
-  matching: readonly Pair[],
-  target: { base: string; head: string },
-): Pair[] {
-  const { probe } = c;
-  const numbered = rows.map((r, i): Pair => [i + 1, r]);
-  const other = numbered.filter(([, r]) => r.base !== target.base);
-  if (!other.length) return numbered;
-  const same = numbered.filter(([, r]) => r.base === target.base);
-  const sources = same.flatMap(([, r]) =>
-    rev.truthy(r.delta_from) ? [{ base: target.base, head: String(r.delta_from) }] : [],
-  );
-  const commits = (base: string, head: string) => {
-    const out = c.rc.git(["rev-list", base + ".." + head]);
-    if (out.code !== 0) return defer("cross-base delta");
-    return out.text.split("\n").filter(Boolean);
-  };
-  const landed = new Set(commits(target.base, target.head));
-  const reaches = ([n, r]: Pair) => {
-    const old = { base: String(r.base), head: String(r.head) };
-    if (matching.some(([m]) => m === n) || rev.truthy(r.delta_from)) return true;
-    if (Object.hasOwn(r, "resolves") || Object.hasOwn(r, "scope")) return true;
-    const blocks = !ready(r, c.options);
-    const open = blocks ? commits(old.base, old.head) : [];
-    if (open.length && open.every((sha) => landed.has(sha))) return true;
-    return [target, ...sources].some(
-      (s) =>
-        // An unsure probe reaches: delegate here, not after the lock.
-        preserves(c.rc.git, old, s, probe, true) ||
-        // Topology alone: a remerge diff would replay before the lock. Python reads it.
-        (blocks && (preserves(c.rc.git, s, old, probe, true) || mergeUpdate(c.rc.git, s, old))) ||
-        automatic(c.rc.git, old, s, probe, true),
-    );
-  };
-  // The carried and full-review branches below read the rows by position.
-  if (!matching.some(([, r]) => rev.truthy(r.delta_from)) || other.some(reaches))
-    defer("cross-base delta");
-  return same;
+  if (pending && decides(c, eligible, pending)) advise(c, pending);
+  return unresolved(eligible);
 }
 export function landing(
   rc: RC,
-  rows: Rows,
+  rows: readonly Row[],
   matching: readonly Pair[],
-  target: { base: string; head: string },
+  target: DeltaWalk["target"],
   lines: string[],
-  probe: boolean,
+  _probe: boolean,
 ): { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] } {
-  if (!matching.length) return defer("stale delta history");
-  const { head } = target;
-  if (rows.some((r) => rev.runKey(r.run_id) === undefined)) defer("missing delta run");
-  const options = rc.pol.lp.options as unknown as Options;
-  const context = { rc, options, lines, probe };
-  const c = { ...context, rows: sameBase(context, rows, matching, target) };
-  const directIssue = checkSpans(c, head);
-  if (directIssue && c.rows.length !== rows.length) defer("cross-base delta");
-  if (matching.some(([, r]) => r.head !== head) && !directIssue) defer("carried delta");
-  const hasDelta = matching.some(([, r]) => rev.truthy(r.delta_from));
-  if (matching.length > 1 && hasDelta && !directIssue) defer("multiple delta destinations");
-  if (!hasDelta && rows.some((r) => r.head !== head)) {
-    if (
-      matching.some(
-        ([, r]) =>
-          r.result === "clean" && !rev.truthy(r._implementer_run) && r.role !== "implementer",
-      ) &&
-      rows.at(-1)?.head === head &&
-      !rows.slice(matching[0]?.[0] ?? 0).some((r) => r.head !== head) &&
-      !scoped(c, head)
-    )
-      return { reviews: unresolved(matching), inheritedFindings: [], head, lines };
-    defer("full review over delta history");
-  }
-  const { reviews, inheritedFindings } = evaluate(c, matching);
-  return { reviews, inheritedFindings, head, lines };
+  if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
+  const { o, pre, pol, git, entries } = rc;
+  const c = { rc, lines, walk: new DeltaWalk({ o, pre, pol, git, entries }, rows, target) };
+  const checkPass = checkAuthors({ ...rc }, c.walk, matching, lines);
+  if (matching.length === 0) defer("stale delta history");
+  checkOpen(c.walk, matching);
+  const reviews = deltaReviews(c, matching);
+  const inherited = chainFindings(c.walk, matching);
+  if (inherited.length === 0 && reviews.every(([, row]) => c.walk.ready(row))) checkPass(reviews);
+  return { reviews, inheritedFindings: inherited, head: target.head, lines };
 }

@@ -1,6 +1,8 @@
 import * as rev from "../review/entry.ts";
+import { deltaResolutionIssues, diffStatus } from "../review/range-delta-git.ts";
 import { defer } from "./complex-ref.ts";
 import { strict } from "./version-observation.ts";
+export { strict };
 type Git = rev.Git;
 type Row = rev.Row;
 type Rows = readonly Row[];
@@ -25,45 +27,34 @@ export function directMerge(rows: Rows, r: Row, head: string): boolean {
     last.base === r.base
   );
 }
-// Python checks the first-parent chain separately from the ancestry path of each finding.
-// Only a direct predecessor can use the simple unreviewed-merge recovery below.
-export function span(git: Git, row: Row): string | null {
-  const from = String(row.delta_from),
-    head = String(row.head);
-  const range = from + ".." + head;
-  const result = git(["rev-list", "--first-parent", "--parents", range]);
-  const commits = result.text
-    .trim()
-    .split("\n")
-    .map((line) => line.split(" "));
-  if (result.code !== 0 || commits.at(-1)?.at(-1) !== from) return defer("non-descendant delta");
-  const diff = git([
-    "diff",
-    "--quiet",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-submodules=none",
-    from,
-    head,
-    "--",
-  ]);
-  // Empty diffs take precedence over merge history in empty_delta_resolution_action.
-  if (diff.code === 0) return "delta " + range + " is empty";
-  // checkSpans admits only the direct pair for merge recovery. Neither row can
-  // certify an intervening merge. Match _ancestry_merges order, including side branches.
-  if (diff.code === 1 && commits.every((c) => c.length === 2)) return null;
-  const history =
-    diff.code === 1
-      ? git(["rev-list", "--ancestry-path", "--parents", "--topo-order", "--reverse", range])
-      : undefined;
-  const merge = history?.text
-    .trim()
-    .split("\n")
-    .findLast((line) => line.split(" ").length > 2);
-  if (history?.code !== 0 || merge === undefined) return defer("unreadable delta");
-  return "delta " + range + " spans unreviewed merge " + merge.split(" ")[0];
+/** `_delta_diff_status`: whether the delta is empty. Git compares two known commits or defers. */
+export function emptyDelta(git: Git, from: string, head: string): boolean {
+  const status = diffStatus(git, from, head);
+  if (status !== 0 && status !== 1) defer("unreadable delta");
+  return status === 0;
 }
-
+/** Whether `head` is off the first-parent line of `from`: a rebase, an amend or a side branch. */
+function rewritten(git: Git, from: string, head: string): boolean {
+  const line = git(["rev-list", "--first-parent", "--parents", from + ".." + head]);
+  return line.code !== 0 || !line.text.trimEnd().endsWith(" " + from);
+}
+/** The Git of the range matcher before the lock. A history with a rewritten fix often defers later,
+ * so it defers here rather than replay first. */
+export function matcherGit(git: Git, rows: Rows): Git {
+  if (!rows.some((row) => row._rewritten === true)) return git;
+  return (args, input) =>
+    args[0] === "merge-tree" || args.includes("--remerge-diff")
+      ? defer("replay of a rewritten delta")
+      : git(args, input);
+}
+/** `_filter_delta_resolutions`: a delta resolves a blocking finding only when Git shows the fix. */
+function deltaResolves(git: Git, row: Row, targets: readonly Row[], checked: Rows, o: Options) {
+  const blocking = targets.filter((target) => !ready(target, o));
+  if (blocking.length > 0 && emptyDelta(git, String(row.delta_from), String(row.head)))
+    return targets.filter((target) => !blocking.includes(target));
+  const issues = deltaResolutionIssues(git, ".", row, blocking, checked);
+  return targets.filter((target) => !issues.some(([rejected]) => rejected === target));
+}
 export function classifyRows(
   raw: Git,
   rows: Rows,
@@ -73,7 +64,8 @@ export function classifyRows(
   const counts = rev.numberedRounds(rows, { ...options });
   const targets = new Map<string, Pair>();
   const git = strict(raw);
-  return rows.map((rawRow, i) => {
+  const checked: Row[] = [];
+  for (const [i, rawRow] of rows.entries()) {
     const run = rev.runKey(rawRow.run_id);
     const author = run !== undefined && authors.has(run);
     const row: Record<string, unknown> = {
@@ -85,17 +77,19 @@ export function classifyRows(
       defer("non-commit delta object");
     if (Object.hasOwn(row, "resolves")) {
       const eligible = !author && rev.resolutionSourceReady(row, i + 1, options);
-      row.resolves = eligible
-        ? listed(row).filter((id) => {
-            const target = targets.get(id);
-            if (!target || rev.resolutionIssue(row, target[1], target[0], options) !== undefined)
-              return false;
-            if (!rev.truthy(row.delta_from) || ready(target[1], options)) return true;
-            return span(git, row) === null;
-          })
-        : [];
+      const found = (eligible ? listed(row) : []).flatMap((id) => {
+        const [n, target] = targets.get(id) ?? [0, undefined];
+        return target && rev.resolutionIssue(row, target, n, options) === undefined ? [target] : [];
+      });
+      if (rev.truthy(row.delta_from) && found.some((target) => !ready(target, options)))
+        row._rewritten = rewritten(git, String(row.delta_from), String(row.head));
+      const fixed = rev.truthy(row.delta_from)
+        ? deltaResolves(git, row, found, checked, options)
+        : found;
+      row.resolves = fixed.map((target) => String(target.run_id));
     }
+    checked.push(row);
     if (run !== undefined && rev.resolutionTarget(row)) targets.set(run, [i + 1, row]);
-    return row;
-  });
+  }
+  return checked;
 }

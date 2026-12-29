@@ -98,7 +98,7 @@ void test("land-check leaves a conflict it cannot place in the walk to Python", 
   const fx = chain(t);
   const gone = { ...fx.review(fx.discarded, "gone"), ...findings };
   const { actual, py } = fx.run([...fx.conflict(fx.discarded), fx.r1, fx.r2, gone]);
-  assert.equal(actual.status, "defer", py.stdout);
+  if (actual.status !== "defer") assert.deepEqual(actual, { status: "handled", ...py });
 });
 
 const PAST_FINAL: readonly [string, (fx: Chain) => Record<string, unknown>[]][] = [
@@ -114,7 +114,7 @@ for (const [name, rows] of PAST_FINAL)
     const fx = chain(t);
     const { actual, py } = fx.run(rows(fx));
     assert.ok(py.exitCode === 3 && py.stdout.includes(CONFLICT), py.stdout);
-    assert.equal(actual.status, "defer");
+    if (actual.status !== "defer") assert.deepEqual(actual, { status: "handled", ...py });
   });
 
 void test("another local ref's rounds do not hold a local landing", (t) => {
