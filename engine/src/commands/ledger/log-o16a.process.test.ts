@@ -203,6 +203,13 @@ const cases: Case[] = [
     ...policy('## Orchestration\n\n- Repo-name: r\n- Ledger: {"friction_default_severity":"P1"}\n'),
     has: rx`"severity":"P1"`,
   }),
+  c("friction without a Ledger policy never derives the checkout's repository", [bare], {
+    setup: (box) => {
+      checkout(box);
+      git(box, "remote", "add", "origin", "https://example.com/team/huerto-\u00f1.git");
+    },
+    has: rx`"event":"friction"`,
+  }),
 
   c("a claim keeps deferred rows", [claimed("--defer-rows", "1")], {
     ...open(note, start),

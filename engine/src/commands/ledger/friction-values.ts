@@ -41,15 +41,18 @@ function policyDefaults(
   assets: LogAssets,
 ): Readonly<Record<string, string>> {
   if (checkout === undefined) return {};
-  // Without `--repo-dir` Python derives the checkout's repository from its top level.
-  const root = flags.has("--repo-dir")
-    ? checkout
-    : { ...checkout, cwd: toplevel(checkout) ?? checkout.cwd };
-  if (logCheckoutRepo(root, assets.repoKey) !== repo) return {};
+  const explicit = flags.has("--repo-dir");
+  if (explicit && logCheckoutRepo(checkout, assets.repoKey) !== repo) return {};
   const policy = checkoutPolicy(checkout);
   const raw = policy.fields.get("Ledger");
   if (policy.invalidFields.has("Ledger")) deferNow("friction defaults come from policy");
   if (raw === undefined) return {};
+  // Without `--repo-dir` Python derives the repository from the top level. Only a policy makes it
+  // matter, and deriving it can defer.
+  if (!explicit) {
+    const root = { ...checkout, cwd: toplevel(checkout) ?? checkout.cwd };
+    if (logCheckoutRepo(root, assets.repoKey) !== repo) return {};
+  }
   let value: unknown;
   try {
     value = JSON.parse(raw);
