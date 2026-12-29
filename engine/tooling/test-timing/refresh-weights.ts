@@ -139,6 +139,14 @@ export function writeFileAtomic(
   }
 }
 
+export function collectExistingTestFiles(engineRoot: string): Set<string> {
+  return new Set(
+    globSync("**/*.test.ts", { cwd: engineRoot, exclude: ["**/node_modules/**"] }).map((file) =>
+      file.replaceAll("\\", "/"),
+    ),
+  );
+}
+
 function runCli(): void {
   const { values } = parseArgs({
     options: {
@@ -149,15 +157,12 @@ function runCli(): void {
   });
   const timingDir = import.meta.dirname;
   const engineRoot = resolve(timingDir, "../..");
-  const existingFiles = new Set(
-    globSync("**/*.test.ts", { cwd: engineRoot, exclude: ["**/node_modules/**"] }).filter(
-      isShardedProcessTest,
-    ),
-  );
+  const allExistingFiles = collectExistingTestFiles(engineRoot);
   const loaded = loadProcessWeights(timingDir);
   const logs = values.log.map((path) => readFileSync(path, "utf8"));
   if (values["github-output"] !== undefined) {
-    const overrides = computeLandWeightOverrides(logs, loaded.weights, existingFiles);
+    const shardedExistingFiles = new Set([...allExistingFiles].filter(isShardedProcessTest));
+    const overrides = computeLandWeightOverrides(logs, loaded.weights, shardedExistingFiles);
     const payload = JSON.stringify(overrides);
     if (Buffer.byteLength(payload) > MAX_WEIGHT_OVERRIDES_BYTES) {
       console.warn("warning: land process weights exceed the size limit; using checked-in weights");
@@ -178,12 +183,12 @@ function runCli(): void {
   const refreshed = computeRefreshedWeights({
     observed,
     snapshot: loaded.snapshot,
-    existingFiles,
+    existingFiles: allExistingFiles,
   });
   const absorbed = findAbsorbedFragments({
     fragments: loaded.fragments,
     observed,
-    existingFiles,
+    existingFiles: allExistingFiles,
   });
   const mode = values.write ? "write" : "dry-run";
   console.log(
