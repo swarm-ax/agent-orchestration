@@ -48,13 +48,13 @@ void test("the candidate hash comes from Git objects without running the candida
     return git("rev-parse", "HEAD");
   };
   // The plan step, run as the workflow runs it. Neither case reaches the network.
-  const plan = (workflowSha: string) => {
+  const plan = (workflowSha: string, base = "HEAD") => {
     const output = join(root, "..", `${root.split("/").at(-1)}-output`);
     t.after(() => rmSync(output, { force: true }));
     writeFileSync(output, "");
     const env = {
       PATH: process.env["PATH"],
-      BASE_SHA: git("rev-parse", "HEAD"),
+      BASE_SHA: base === "HEAD" ? git("rev-parse", "HEAD") : base,
       CANDIDATE_SHA: git("rev-parse", "HEAD"),
       GITHUB_SHA: workflowSha,
       GITHUB_REPOSITORY: "o/r",
@@ -75,7 +75,14 @@ void test("the candidate hash comes from Git objects without running the candida
   rmSync(join(root, "engine/src/native.ts"));
   commit("no native");
   assert.throws(() => candidateSourceHash(root, "HEAD"), /Missing required engine source/u);
-  assert.deepEqual(plan(old), { status: 1, output: "" });
+  // A defect of the content passes the plan step without a hash or a build, so the suites run.
+  const defect = { status: 0, output: "source_hash=\nengine_build=\nhash_defect=true\n" };
+  assert.deepEqual(plan(old), defect);
+  write("engine/src/native.ts", "const = ;\n");
+  commit("syntax error");
+  assert.deepEqual(plan(old), defect);
+  // A Git error is not one: the step fails.
+  assert.deepEqual(plan(old, "0".repeat(40)), { status: 1, output: "" });
 });
 
 void test("the release lookup treats only a 404 as absent", async () => {

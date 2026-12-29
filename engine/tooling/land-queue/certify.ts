@@ -2,6 +2,8 @@ import { admit } from "./admission.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input, Plan, sharedSteps } from "./coordinator.ts";
 import {
+  DEADLINE_MS,
+  within,
   producerRecord,
   prebuildable,
   publishBeforeLanding,
@@ -40,14 +42,9 @@ export type Ops = {
   save: (wal: ActiveWal, old: Sha) => ReturnType<SaveBatch>;
 };
 
-/** The open pulls when the batch may still land on its base; otherwise it is ejected or abandoned. */
-async function certifiable(
-  cycle: Cycle,
-  wal: ActiveWal,
-  mainTip: string,
-  eject: (rejection: Rejection) => Promise<void>,
-) {
-  const { github, log, steps } = cycle;
+/** What keeps the batch from landing on its base right now. It only reads. */
+async function eligibility(cycle: Cycle, wal: ActiveWal, mainTip: string) {
+  const { github, steps } = cycle;
   const members = wal.pulls.filter((pull) => pull.external !== true);
   // A base that this queue retargeted reads as the original one; any other base of that pull blocks.
   const retargeted = new Map(
@@ -61,7 +58,21 @@ async function certifiable(
   const pulls = steps.selectPulls(open, wal, []);
   const found = steps.blockersOf({ ...wal, pulls: members }, pulls);
   const blockers = new Map(found.map((b) => [b.number, b.reason]));
-  if (mainTip === wal.baseSha && blockers.size === 0) return open;
+  return { open, pulls, blockers, eligible: mainTip === wal.baseSha && blockers.size === 0 };
+}
+
+class Ineligible extends Error {}
+
+/** The open pulls when the batch may still land on its base; otherwise it is ejected or abandoned. */
+async function certifiable(
+  cycle: Cycle,
+  wal: ActiveWal,
+  mainTip: string,
+  eject: (rejection: Rejection) => Promise<void>,
+) {
+  const { log } = cycle;
+  const { open, pulls, blockers, eligible } = await eligibility(cycle, wal, mainTip);
+  if (eligible) return open;
   log.push("GREEN but NOT certifiable", ...[...blockers].map(([n, why]) => `- #${n}: ${why}`));
   if (mainTip !== wal.baseSha) log.push("- main moved during validation");
   const siblingLanded = mainTip !== wal.baseSha && cycle.own.lane !== undefined;
@@ -91,6 +102,34 @@ async function postCertificates(cycle: Cycle, wal: ActiveWal, engine: Input["eng
   });
 }
 
+type Refresh = () => ReturnType<typeof certifiable>;
+
+/**
+ * The open pulls after the publication; undefined when the batch may no longer land, and the reason
+ * when the publication cannot be confirmed.
+ */
+async function publishEligible(
+  cycle: Cycle,
+  wal: ActiveWal,
+  engine: NonNullable<Input["engine"]>,
+  { deadline, mainNow, refresh }: { deadline: number; mainNow: () => string; refresh: Refresh },
+) {
+  // Checked between the run lookup and the dispatch: a hold, a review or a push can arrive at any
+  // time, and nothing is published for a batch that may no longer land.
+  const confirm = async () => {
+    if (!(await eligibility(cycle, wal, mainNow())).eligible)
+      throw new Ineligible("the batch is no longer eligible; nothing was dispatched");
+  };
+  try {
+    const candidate = { ...cycle.input, baseSha: wal.baseSha };
+    await publishBeforeLanding(cycle, candidate, engine, { deadline, confirm });
+  } catch (error) {
+    if (error instanceof Ineligible && (await refresh()) === undefined) return undefined;
+    return cycle.clean(String(error));
+  }
+  return refresh();
+}
+
 /** Returns why the engine could not be published; the batch then stays held and nothing lands. */
 export async function certify(
   cycle: Cycle,
@@ -111,12 +150,21 @@ export async function certify(
   let open = await certifiable(cycle, wal, mainTip, ops.eject.bind(null, wal, refSha));
   if (open === undefined) return undefined;
   let { engine } = input;
+  // One wall clock for every call of the publication.
+  const deadline = cycle.now() + DEADLINE_MS;
   const stale =
     engine !== undefined &&
     prebuildable(repo, baseSha, candidateSha) &&
     staleBuilder(repo, cycle.workflowSha, baseSha);
   if (engine !== undefined && stale) {
-    if (!(await github.releasePublished(`engine-src-${engine.sourceHash}`))) {
+    let released: boolean;
+    try {
+      const lookup = github.releasePublished(`engine-src-${engine.sourceHash}`);
+      released = await within(cycle.now, deadline, lookup);
+    } catch (error) {
+      return cycle.clean(String(error));
+    }
+    if (!released) {
       await ops.abandon(wal, refSha);
       log.push("NOT landed: this run has older build workflows than main; no pull is blamed");
       await ops.continueQueue(wal);
@@ -127,17 +175,11 @@ export async function certify(
   }
   await postCertificates(cycle, wal, engine);
   if (engine !== undefined) {
-    // A hold, a review or a push can arrive at any time before the publication and during it.
-    open = await refresh(wal, refSha);
-    if (open === undefined) return undefined;
-    let published: boolean;
-    try {
-      published = await publishBeforeLanding(cycle, { ...input, baseSha }, engine);
-    } catch (error) {
-      return cycle.clean(String(error));
-    }
-    if (published) open = await refresh(wal, refSha);
-    if (open === undefined) return undefined;
+    const gate = { deadline, mainNow, refresh: () => refresh(wal, refSha) };
+    const after = await publishEligible(cycle, wal, engine, gate);
+    if (typeof after === "string") return after;
+    if (after === undefined) return undefined;
+    open = after;
   }
   const target = { github, repo, remote: REMOTE, defaultBranch: MAIN };
   const writeWal = (_repo: string, _remote: string, next: ActiveWal, old: Sha) =>

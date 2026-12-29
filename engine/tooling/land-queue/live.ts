@@ -330,6 +330,12 @@ export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<s
   let { nowMs } = verdict;
   let decision: typeof verdict.decision & { rerun?: false } = verdict.decision;
   let unpublished: string | undefined;
+  // Green suites do not make an engine publishable: the batch is split or ejected like a red one.
+  if (decision.action === "pass" && input.engine?.defect === true) {
+    const action = wal.pulls.length > 1 ? "bisect" : "eject";
+    decision = { action, failureClass: "functional-defect" };
+    verdict.failed.push("- the engine sources cannot be hashed; the plan job names the error");
+  }
   if (decision.action === "pass") {
     unpublished = await certify(cycle, wal, refSha, certification(cycle, wal));
     if (unpublished !== undefined) {

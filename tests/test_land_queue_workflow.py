@@ -153,6 +153,9 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertIn("        if: &publishing >-\n          steps.plan.outputs.has_batch == 'true' && "
                       "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", plan)
         self.assertEqual(plan.count("if: *publishing\n"), 2)
+        self.assertIn("      hash_defect: ${{ steps.engine.outputs.hash_defect }}\n", plan)
+        self.assertIn("      HASH_DEFECT: ${{ needs.plan.outputs.hash_defect }}\n", self.jobs["certify-and-land"])
+        self.assertIn('--hash-defect="$HASH_DEFECT"', coordinator(self.jobs["certify-and-land"]))
         hashing = plan.split("      - name: Compute the candidate source hash\n", 1)[1]
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
         self.assertNotIn("steps.app", hashing)

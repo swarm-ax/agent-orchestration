@@ -69,12 +69,18 @@ function build(options: Options) {
   const [owner, name] = repo.split("/");
   const api = `/repos/${repo}`;
   const cache = new Map<string, { etag: string; data: unknown }>();
-  async function request<T>(verb: string, path: string, body?: object, retry = verb !== "POST") {
+  async function request<T>(
+    verb: string,
+    path: string,
+    body?: object,
+    retry = verb !== "POST",
+    until = Infinity,
+  ) {
     const url = `https://api.github.com${path}`;
     const cached = verb === "GET" ? cache.get(url) : undefined;
     const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` };
     if (cached) Object.assign(headers, { "if-none-match": cached.etag });
-    const deadline = now() + retryBudgetMs;
+    const deadline = Math.min(now() + retryBudgetMs, until);
     for (let delay = baseDelayMs; ; delay = Math.min(2 * delay, 30_000)) {
       let status = 0;
       let detail: string;
@@ -131,6 +137,8 @@ function build(options: Options) {
     throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
   }
   type Match = { batchId?: string; headSha?: string; sinceMs?: number; dispatchedAtMs?: number };
+  // `confirm` rejects to stop the dispatch; no dispatch starts or continues after `deadline`.
+  type Dispatch = Match & { deadline?: number; confirm?: () => Promise<void> };
   type Run = Record<"created_at" | "head_sha", string> &
     Partial<Record<"display_title" | "name", string>> & { id: number };
   async function findDispatchedRun(file: string, ref: string, match: Match) {
@@ -170,10 +178,14 @@ function build(options: Options) {
     ...restReads({ repo, get: (path) => request("GET", path), threads }),
     findDispatchedRun,
     wakeWorkflow,
-    async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {
+    async dispatchWorkflow(file: string, ref: string, match: Dispatch, inputs: object) {
+      const { deadline = Infinity, confirm, dispatchedAtMs = -Infinity } = match;
       const existing = await findDispatchedRun(file, ref, match);
-      if (existing === undefined && now() - (match.dispatchedAtMs ?? -Infinity) >= 300_000)
-        await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
+      if (existing !== undefined || now() - dispatchedAtMs < 300_000) return existing;
+      await confirm?.();
+      if (now() >= deadline) throw new Error(`${file} was not dispatched before its deadline`);
+      const path = workflowPath(file, "dispatches");
+      await request("POST", path, { ref, inputs }, false, deadline);
       return existing;
     },
     rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),

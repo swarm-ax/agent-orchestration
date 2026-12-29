@@ -3,6 +3,7 @@ import { appendFileSync } from "node:fs";
 
 import {
   computeSourceHash,
+  parseAst,
   snapshotAtCommit,
   sourceInputSelectionPaths,
 } from "../engine-source-hash.ts";
@@ -14,7 +15,7 @@ const WORKFLOW = "engine-publish.yml";
 const POLL_MS = 10_000;
 // Wall-clock time for one publication, inside the 15 minutes of certify-and-land, so that the retry
 // state is still saved when it runs out.
-const DEADLINE_MS = 10 * 60_000;
+export const DEADLINE_MS = 10 * 60_000;
 // The land run executes its build workflow from its own commit, not from the batch base.
 const LAND_RUN_WORKFLOWS = [".github/workflows/engine-build.yml", `.github/workflows/${WORKFLOW}`];
 // A batch that changes one of these cannot be built or checked ahead of main: engine-publish.yml
@@ -33,14 +34,27 @@ export const prebuildable = (repo: string, base: string, candidate: string): boo
 export const staleBuilder = (repo: string, workflowSha: string, base: string): boolean =>
   git(repo, ["diff", "--name-only", workflowSha, base, "--", ...LAND_RUN_WORKFLOWS]) !== "";
 
+/** The content of a commit cannot be hashed: a fault of its pull requests, not of this run. */
+class CandidateDefect extends Error {}
+// A RangeError is the stack running out on a source that nests too deep.
+const CONTENT_ERROR = /^(?:parse error in|dynamic [\w-]+ pin in) /u;
+
 /** The source hash of a commit, computed by this checkout's code from the commit's Git objects. */
 export function candidateSourceHash(repo: string, commit: string): string {
+  // A parser that does not load is a setup error: it fails here, before any content is judged.
+  parseAst("");
   const selected = sourceInputSelectionPaths();
   const specs = ["engine", ...selected.filter((path) => !path.startsWith("engine/"))];
   const snapshot = snapshotAtCommit(repo, commit, new Map(), specs, new Set(selected));
   if (!snapshot.files.has("engine/src/native.ts"))
-    throw new Error(`Missing required engine source engine/src/native.ts in ${commit}`);
-  return computeSourceHash(snapshot).fullHash;
+    throw new CandidateDefect(`Missing required engine source engine/src/native.ts in ${commit}`);
+  try {
+    return computeSourceHash(snapshot).fullHash;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    if (!(error instanceof RangeError) && !CONTENT_ERROR.test(error.message)) throw error;
+    throw new CandidateDefect(error.message);
+  }
 }
 
 /** The producer record that guard 4 of engine-publish.yml recomputes from its inputs. */
@@ -63,8 +77,11 @@ export type PublicationDeps = {
 type Candidate = Record<"baseSha" | "candidateSha", string> &
   Record<"runId" | "runAttempt", number>;
 
+/** What bounds the publication: its wall-clock end, and the check that precedes its dispatch. */
+export type Gate = { deadline: number; confirm: () => Promise<void> };
+
 /** `work`, or a rejection when the wall clock reaches `deadline` first. */
-async function within<T>(now: () => number, deadline: number, work: Promise<T>): Promise<T> {
+export async function within<T>(now: () => number, deadline: number, work: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const expired = new Promise<never>((_, reject) => {
     const fail = () => reject(new Error(`${WORKFLOW} timed out`));
@@ -82,22 +99,27 @@ async function publish(
   deps: PublicationDeps,
   { candidateSha, runId, runAttempt }: Candidate,
   prebuilt: Prebuilt,
+  { deadline, confirm }: Gate,
 ): Promise<void> {
   const { github, actions, now, sleep } = deps;
   const requestId = `land-${runId}-${runAttempt}`;
   const match = { batchId: requestId, sinceMs: now() - 60_000 };
-  const deadline = now() + DEADLINE_MS;
   const bounded = <T>(work: Promise<T>) => within(now, deadline, work);
   const { artifact, digest } = prebuilt;
   let id = await bounded(
-    github.dispatchWorkflow(WORKFLOW, CONFIG.defaultBranch, match, {
-      ref: candidateSha,
-      publish: "true",
-      land_run_id: String(runId),
-      prebuilt_artifact: artifact,
-      prebuilt_digest: digest,
-      request_id: requestId,
-    }),
+    github.dispatchWorkflow(
+      WORKFLOW,
+      CONFIG.defaultBranch,
+      { ...match, deadline, confirm },
+      {
+        ref: candidateSha,
+        publish: "true",
+        land_run_id: String(runId),
+        prebuilt_artifact: artifact,
+        prebuilt_digest: digest,
+        request_id: requestId,
+      },
+    ),
   );
   while (now() < deadline) {
     await sleep(POLL_MS);
@@ -118,10 +140,11 @@ export async function publishBeforeLanding(
   deps: PublicationDeps,
   candidate: Candidate,
   prebuilt: Prebuilt,
+  gate: Gate,
 ): Promise<boolean> {
   if (!prebuildable(deps.repo, candidate.baseSha, candidate.candidateSha)) return false;
   if (prebuilt.sourceHash === "") throw new Error("the candidate source hash is unknown");
-  await publish(deps, candidate, prebuilt);
+  await publish(deps, candidate, prebuilt, gate);
   return true;
 }
 
@@ -135,14 +158,26 @@ async function main(env: NodeJS.ProcessEnv): Promise<void> {
   const [base, candidate] = [need("BASE_SHA"), need("CANDIDATE_SHA")];
   const github = createGitHub({ repo: need("GITHUB_REPOSITORY"), token: need("GH_TOKEN") });
   const [output, workflowSha] = [need("GITHUB_OUTPUT"), need("GITHUB_SHA")];
-  // An error fails the plan job here: without the hash, certification refuses the batch anyway.
-  const hash = candidateSourceHash(process.cwd(), candidate);
+  const ahead = prebuildable(process.cwd(), base, candidate);
+  let [hash, defect] = ["", ""];
+  try {
+    hash = candidateSourceHash(process.cwd(), candidate);
+  } catch (error) {
+    // Any other error fails the plan job. A defect of the content must not: the suites run, and the
+    // queue then splits the batch or ejects the pull request, without ever certifying it.
+    if (!(error instanceof CandidateDefect)) throw error;
+    console.log(`::warning::${error.message.replaceAll(/[\r\n]+/gu, " ")}`);
+    // A batch that changes the producer is hashed by its own rules, after it lands.
+    if (ahead) defect = "hash_defect=true\n";
+  }
   const build =
-    prebuildable(process.cwd(), base, candidate) &&
-    !staleBuilder(process.cwd(), workflowSha, base) &&
-    !(await github.releasePublished(`engine-src-${hash}`));
-  appendFileSync(output, `source_hash=${hash}\nengine_build=${build}\n`);
-  console.log(`source_hash=${hash} engine_build=${build}`);
+    hash === ""
+      ? ""
+      : ahead &&
+        !staleBuilder(process.cwd(), workflowSha, base) &&
+        !(await github.releasePublished(`engine-src-${hash}`));
+  appendFileSync(output, `source_hash=${hash}\nengine_build=${build}\n${defect}`);
+  console.log(`source_hash=${hash} engine_build=${build} ${defect.trim()}`);
 }
 
 if (import.meta.main) await main(process.env);

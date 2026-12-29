@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
 
 import { GREEN } from "./coordinator-harness.process.test.ts";
-import { prebuildable, producerRecord } from "./engine-publication.ts";
-import type { CommitStatus } from "./github.ts";
+import { candidateSourceHash, prebuildable, producerRecord } from "./engine-publication.ts";
+import { createGitHub, GitHubError, type CommitStatus } from "./github.ts";
 import { DONE, liveFixture } from "./live-harness.process.test.ts";
 
 const HASH = "a".repeat(64);
@@ -42,18 +42,25 @@ async function batch(
   github.releasePublished = () => Promise.resolve(state.published);
   github.findDispatchedRun = (workflow) =>
     Promise.resolve(workflow === "engine-publish.yml" ? 900 : undefined);
-  github.dispatchWorkflow = (workflow, ref, match, inputs) => {
-    f.dispatches.push({ batchId: match.batchId, inputs: inputs as Record<string, string> });
-    if (workflow !== "engine-publish.yml") return Promise.resolve(undefined);
+  github.dispatchWorkflow = async (workflow, ref, match, inputs) => {
+    const sent = { batchId: match.batchId, inputs: inputs as Record<string, string> };
+    if (workflow !== "engine-publish.yml") f.dispatches.push(sent);
+    if (workflow !== "engine-publish.yml") return undefined;
     assert.equal(ref, "main");
+    f.before.get("lookup")?.();
+    await (match as { confirm?: () => Promise<void> }).confirm?.();
+    f.dispatches.push(sent);
     f.before.get("publish")?.();
-    return Promise.resolve(undefined);
+    return undefined;
   };
-  actions.run = () =>
+  // Run 900 is the publication; every other run is a land queue turn.
+  actions.run = (id) =>
     Promise.resolve(
-      state.conclusion === undefined
-        ? { status: "in_progress", run_attempt: 1 }
-        : { status: "completed", run_attempt: 1, conclusion: state.conclusion },
+      id !== 900
+        ? f.runs.get(id)
+        : state.conclusion === undefined
+          ? { status: "in_progress", run_attempt: 1 }
+          : { status: "completed", run_attempt: 1, conclusion: state.conclusion },
     );
   const published = () => f.dispatches.filter((sent) => sent.inputs["request_id"] !== undefined);
   return { f, state, statuses, published };
@@ -252,4 +259,96 @@ void test("a run with older build workflows reuses a release without its artifac
   assert.equal(published()[0]?.inputs["prebuilt_digest"], "");
   const record = producerRecord("refs/heads/land/batch-b10", REUSED);
   assert.equal(statuses[0]?.description, record);
+});
+
+void test("a candidate that cannot be hashed is split until its pull is ejected", async (t) => {
+  const { f, published } = await batch(t, {}, "f1", (fixture) => {
+    fixture.moveMain("engine/src/native.ts", "export {};\n");
+    fixture.open(2, { file: "engine/src/native.ts", text: "const = ;\n" });
+  });
+  const main = f.tip();
+  // What the plan step and the certification job make of one candidate.
+  const engineOf = (lane?: 0 | 1) => {
+    try {
+      return { ...BUILT, sourceHash: candidateSourceHash(f.bare, f.active(lane).candidateSha) };
+    } catch (error) {
+      assert.match(String(error), /parse error in engine\/src\/native\.ts/u);
+      return { sourceHash: "", artifact: "", digest: "", defect: true };
+    }
+  };
+  assert.match(await f.finalize(10, GREEN, { engine: engineOf() }), /^FAIL: functional-defect/mu);
+  assert.deepEqual([f.tip(), published()], [main, []]);
+  f.runs.set(11, { status: "in_progress", run_attempt: 1 });
+  f.runs.set(12, { status: "in_progress", run_attempt: 1 });
+  const left = await f.probe(11, 0);
+  const right = await f.probe(12, 1);
+  await f.finalize(12, GREEN, {
+    ...right,
+    command: "finalize",
+    candidateSha: f.active(1).candidateSha,
+    engine: engineOf(1),
+  });
+  assert.deepEqual(f.pulls.find((pull) => pull.number === 2)?.labels, []);
+  assert.equal(f.tip(), main);
+  const healthy = f.active(0).candidateSha;
+  await f.finalize(11, GREEN, {
+    ...left,
+    command: "finalize",
+    candidateSha: healthy,
+    engine: engineOf(0),
+  });
+  assert.equal(f.tip(), healthy);
+});
+
+void test("eligibility lost during the run lookup sends no dispatch", async (t) => {
+  const { f, published } = await batch(t);
+  const main = f.tip();
+  f.before.set("lookup", () => f.edit(1, { labels: ["land", "hold"] }));
+  assert.match(await f.finalize(10, GREEN, { engine: BUILT }), /NOT certifiable[^]*hold-label/u);
+  assert.deepEqual(published(), []);
+  assert.equal(f.tip(), main);
+});
+
+void test("the dispatch is confirmed after the run lookup and never sent late", async () => {
+  for (const [late, refused] of [
+    [false, false],
+    [true, false],
+    [false, true],
+  ] as const) {
+    let now = 0;
+    const calls: string[] = [];
+    const github = createGitHub({
+      repo: "o/r",
+      token: "t",
+      now: () => now,
+      transport: (_, init) => {
+        calls.push(String(init.method));
+        const body = init.method === "GET" ? JSON.stringify({ workflow_runs: [] }) : null;
+        return Promise.resolve(new Response(body, { status: body === null ? 204 : 200 }));
+      },
+    });
+    const confirm = () => {
+      calls.push("confirm");
+      if (late) now = 1000;
+      return refused ? Promise.reject(new Error("held")) : Promise.resolve();
+    };
+    const match = { batchId: "b", deadline: 1000, confirm };
+    const sent = github.dispatchWorkflow("engine-publish.yml", "main", match, {});
+    if (late || refused) await assert.rejects(sent, late ? /deadline/u : /held/u);
+    else await sent;
+    assert.deepEqual(calls, ["GET", "confirm", ...(late || refused ? [] : ["POST"])]);
+  }
+});
+
+void test("a failed release lookup of a stale run uses the publication retries", async (t) => {
+  const { f, statuses, published } = await batch(t, {}, "f1", newerBuilder);
+  f.deps.github.releasePublished = () => Promise.reject(new GitHubError(500, "failed (500)"));
+  const main = f.tip();
+  const finalize = () => f.finalize(10, GREEN, { engine: BUILT });
+  await assert.rejects(finalize(), /engine not published[^]*500[^]*RETRY/u);
+  assert.equal(f.active().infraRetries, 1);
+  await assert.rejects(finalize(), /BACKOFF/u);
+  assert.ok((f.active().notBeforeMs ?? 0) > f.deps.now());
+  assert.deepEqual([statuses, published(), f.comments], [[], [], []]);
+  assert.equal(f.tip(), main);
 });

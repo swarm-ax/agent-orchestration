@@ -91,4 +91,7 @@ export type BisectOutcome = { nextEntries: readonly BatchEntry[]; nextDepth: num
 );
 
 /** What the queue knows about the engine of its candidate; empty strings for what it does not. */
-export type Prebuilt = Record<"sourceHash" | "artifact" | "digest", string>;
+export type Prebuilt = Record<"sourceHash" | "artifact" | "digest", string> & {
+  /** The candidate's content cannot be hashed: it is split or ejected, never certified. */
+  defect?: boolean;
+};

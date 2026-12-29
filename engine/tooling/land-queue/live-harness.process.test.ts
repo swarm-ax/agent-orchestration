@@ -27,7 +27,7 @@ import {
 export const DONE = { status: "completed", run_attempt: 1 };
 type Job = typeof OOM;
 type PullSnapshot = Awaited<ReturnType<LiveDeps["github"]["pull"]>>;
-type Over = Partial<PullSnapshot> & { file?: string };
+type Over = Partial<PullSnapshot> & { file?: string; text?: string };
 type Dispatch = { batchId: string | undefined; inputs: Record<string, string> };
 type Hook = "update" | "post-update";
 type LiveFixture = Record<"repo" | "bare", string> & {
@@ -235,10 +235,10 @@ export function liveFixture(t: TestContext): LiveFixture {
     git: (...args) => run(bare, ...args),
     edit,
     hook,
-    open: (number, { file = `f${number}`, ...over } = {}) => {
+    open: (number, { file = `f${number}`, text = `${number}\n`, ...over } = {}) => {
       const baseRef = over.baseRef ?? "main";
       const headRef = `b${number}`;
-      const headSha = commit(headRef, baseRef, file, `${number}\n`);
+      const headSha = commit(headRef, baseRef, file, text);
       const pull: PullSnapshot = {
         number,
         title: `PR ${number}`,

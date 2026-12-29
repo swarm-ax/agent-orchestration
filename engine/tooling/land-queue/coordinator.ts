@@ -14,7 +14,7 @@ import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 import type { AdmittedPull, Prebuilt, PullSnapshot } from "./types.ts";
 const FLAGS =
   "mode lane batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree " +
-  "engine-publish source-hash prebuilt-artifact prebuilt-digest";
+  "engine-publish source-hash hash-defect prebuilt-artifact prebuilt-digest";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
@@ -310,6 +310,7 @@ export function parseCommand(
     sourceHash: read("source-hash", /^(?:[0-9a-f]{64})?$/u),
     artifact: read("prebuilt-artifact", /^(?:[1-9]\d{0,19})?$/u),
     digest: read("prebuilt-digest", /^(?:[0-9a-f]{64})?$/u),
+    ...(read("hash-defect", /^(?:true)?$/u) === "true" && { defect: true }),
   };
   return {
     ...(read("engine-publish", /^(?:true|false)?$/u) === "true" ? { engine } : {}),
