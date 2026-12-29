@@ -103,8 +103,19 @@ const cases: Case[] = [
     name: "cross-repo at the cap",
     ledger: lines(receipt(), ...rounds(3)),
     ...elsewhere,
-    defers: true,
-    refused: true,
+  },
+  {
+    name: "cross-repo at the cap ignores the checkout's cap options",
+    ledger: lines(receipt(), ...rounds(3)),
+    policy: 'Review-options: {"max_rounds": 9, "on_cap": "ask"}',
+    ...elsewhere,
+  },
+  {
+    name: "cross-repo at the cap with --repo-dir",
+    ledger: lines(receipt(), ...rounds(3)),
+    args: flags({ "--repo-dir": "." }),
+    policy: 'Review-options: {"on_cap": "ask"}',
+    ...elsewhere,
   },
   {
     name: "cross-repo beside the checkout's own round",
