@@ -5,7 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { isList } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
-import { lockedStamp, type Instant } from "./forge-cache.ts";
+import { admitCache, lockedStamp, type Instant } from "./forge-cache.ts";
 import { cachePath, updateCache } from "./forge-file.ts";
 import {
   graphql,
@@ -262,8 +262,8 @@ export function writeIssueSignatures(
   return incomplete;
 }
 
-/** `reconcile_issue_signatures`: every repository is read before one locked write. The caller has
- * admitted the cache (`admitCache`). */
+/** `reconcile_issue_signatures`: the cache is admitted, then every repository is read before one
+ * locked write. */
 export function reconcileIssueSignatures(
   ctx: ForgeContext,
   options: ForgeOptions,
@@ -271,5 +271,7 @@ export function reconcileIssueSignatures(
   repos: Iterable<string>,
   oldest?: string,
 ): Set<string> {
-  return writeIssueSignatures(ctx, readIssueSignatures(ctx, options, repos, oldest), now, oldest);
+  const wanted = new Set(repos);
+  if (wanted.size > 0) admitCache(cachePath(ctx), wanted);
+  return writeIssueSignatures(ctx, readIssueSignatures(ctx, options, wanted, oldest), now, oldest);
 }
