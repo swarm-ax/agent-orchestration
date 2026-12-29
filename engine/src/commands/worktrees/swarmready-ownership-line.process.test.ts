@@ -145,3 +145,21 @@ void test("an unregistered path shows its next command before a failing ownershi
   assert.equal(report.failed, true);
   assert.equal(report.retired, 0);
 });
+
+void test("a failed ownership source keeps the scoped checkout and explains the failure", async (t) => {
+  const path = "/w/a";
+  const { report } = await withOwnership(
+    t,
+    ': > "$AO_INTERNAL_WORKTREE_OWNERSHIP_STATUS/sessions"',
+    {
+      path,
+      sessionsCommand: '["exporter"]',
+    },
+  );
+  assert.deepEqual(report.rows, [
+    row(path, { reason: "unknown-orchestration-owner", ownership: "unknown" }),
+  ]);
+  assert.equal(report.failed, true);
+  assert.equal(report.retired, 0);
+  assert.ok((report.line ?? "").includes("ownership check failed"), report.line);
+});
