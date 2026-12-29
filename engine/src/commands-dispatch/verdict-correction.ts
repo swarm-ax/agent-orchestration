@@ -2,12 +2,12 @@
 // preferences, the checkout's policy and the policy of the pull request's target.
 import { readFileSync } from "node:fs";
 
+import { targetPolicy } from "../commands-routing/select-target-policy.ts";
 import { checkoutForgeRemotes } from "../commands/landing/forge/remotes.ts";
 import { gatherTarget } from "../commands/landing/target-gather.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
-import { policyAtCommit } from "../commands/review/policy-at-commit.ts";
-import { reviewOptionsField } from "../commands/review/round-policy.ts";
+import { policyAtCommit, reviewOptionsField } from "../commands/review/entry.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { checkoutGit } from "../core/git-checkout.ts";
 import { Defer, deferNow, flagValue, type DispatchEnv, type readArgs } from "./result.ts";
@@ -42,13 +42,14 @@ function satisfiedVersion(raw: string): boolean {
   return true;
 }
 
-/** Defers unless neither the preferences nor any policy the target could be read from turn the
- * correction cycle on. Python reads the target's policy from a fetched ref, or asks the remote. */
-export function requireNoCorrection(
+/** The target's tip, and the target itself when its policy turns the correction cycle on. Defers
+ * when that cannot be told, or when only another source may turn the cycle on. Python reads the
+ * target's policy from a fetched ref, or asks the remote. */
+export function targetCorrection(
   assets: YamlMap,
   env: DispatchEnv,
   args: ReturnType<typeof readArgs>,
-): string | undefined {
+): { tip: string | undefined; once?: ReturnType<typeof gatherTarget> } {
   // An explicit null is not "never": Python refuses it.
   const mode = preference(assets, "review.post_cap_fix_review");
   if (mode !== undefined && mode !== "never") deferNow("the correction cycle needs Python");
@@ -73,6 +74,7 @@ export function requireNoCorrection(
     throw new Defer("target needs Python");
   };
   const redirects: string[] = [];
+  const seen = { once: false };
   const target = gatherTarget({
     root: env.repoRoot,
     git: readGit,
@@ -96,6 +98,10 @@ export function requireNoCorrection(
         // Keep every other error and any potentially active correction with Python.
         const raw = policy.fields.get("Review-options");
         const options = raw === undefined ? {} : reviewOptionsField(raw);
+        if (options?.post_cap_fix_review === "once") {
+          seen.once = true;
+          return targetPolicy(env.repoRoot, tip, readGit);
+        }
         const minimum = policy.fields.get("Skill-version");
         if (
           policy.errors.some(
@@ -120,6 +126,8 @@ export function requireNoCorrection(
       },
     },
   });
+  if (redirects.length > 0 && target.tip === null) deferNow("the Prod-remote target is unknown");
+  if (seen.once) return { tip: target.tip ?? undefined, once: target };
   for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
     let text = "";
     try {
@@ -131,6 +139,5 @@ export function requireNoCorrection(
     if (UNMODELLED.some((word) => folded.includes(word)))
       deferNow("the checkout policy may turn the correction cycle on");
   }
-  if (redirects.length > 0 && target.tip === null) deferNow("the Prod-remote target is unknown");
-  return target.tip ?? undefined;
+  return { tip: target.tip ?? undefined };
 }

@@ -1,20 +1,20 @@
-// The first dispatch of a final review whose range the `review-cap` decision pins, with
-// `post_cap_fix_review` off: `claim_final_range` and the row it binds beside the receipt. The
-// corrected-candidate cycle (`post_cap_fix_review: once`), a range that moved and a bound slot are
-// Python's.
+// The dispatch of a final review whose range the `review-cap` decision pins, with
+// `post_cap_fix_review` off: `claim_final_range` and the row it binds beside the receipt, or its
+// replay. A range that moved is Python's, and so is a corrected-candidate cycle
+// (`post_cap_fix_review: once`) without its verdict.
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import type { Row } from "../commands/review/projection.ts";
 import { sameRun } from "../commands/review/resolutions.ts";
-import type { YamlMap } from "../core/entry.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { requireNoCorrection } from "./verdict-correction.ts";
-import { type BudgetOptions, capped } from "./verdict-holds.ts";
+import { targetCorrection } from "./verdict-correction.ts";
+import { claimedSlot, requireExactTurns } from "./verdict-final-bound.ts";
+import { recordedCycle, type Source as Assets, type Target } from "./verdict-final-cycle.ts";
+import { budgetHistory, type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
-import { markShadow } from "./verdict-rows.ts";
+import { markShadow, type Plan } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
 export { otherRef } from "./verdict-other-ref.ts";
-export { mismatchedImplementerRange } from "./verdict-implementer-range.ts";
+export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-range.ts";
 export { finalCheckout, finalFlags } from "./verdict-range.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
@@ -27,32 +27,59 @@ const CAP_FIELDS = (
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-/** The `review-cap` row that claims the final review, evaluated on preloaded entries. Its
- * decision must be unbound and pin this range, and no round may have used it or the turn. */
+/** The call whose slot is judged. */
+export type FinalCall = {
+  args: ReturnType<typeof readArgs>;
+  accepted: Assets;
+  env: DispatchEnv;
+  slot: Slot | undefined;
+  /** The target, when its policy turns the correction cycle on. */
+  once?: Target;
+};
+export type FinalHistory = Pick<Plan, "claim" | "stop"> & { shadowed: boolean; rounds: PyObject[] };
+
+/** The `review-cap` row that claims the final review, evaluated on preloaded entries, when its
+ * decision is unbound and pins this range. A used slot gives a stop, or nothing to claim. */
 function claimSlot(
   entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget: BudgetOptions,
-  slot: Slot,
+  call: FinalCall & { slot: Slot },
   now: string,
-): { claim: Row; shadowed: boolean; rounds: PyObject[] } {
+  prior: BoundGuard | undefined,
+): FinalHistory {
+  const { slot, once } = call;
   const caps: PyObject[] = [];
-  const { rounds, round } = scanItem(entries, run, subject, caps, true);
+  const { rounds, round, other } = scanItem(entries, run, subject, caps, true, prior);
+  const { repo, ref } = subject;
+  if (once !== undefined) {
+    if (round || other || slot.run === "") deferNow("the correction cycle needs Python");
+    requireExactTurns(rounds, slot.run);
+    const history = { caps, rounds, repo, ref };
+    const stop = recordedCycle(once, slot, history, call.accepted, call.env);
+    return { shadowed: false, rounds, stop };
+  }
   // Python validates the rounds whatever their count; the decision, not the count, admits.
-  capped(rounds, { repo: subject.repo, ref: subject.ref }, budget);
+  capped(rounds, { repo, ref }, budget);
+  requireExactTurns(rounds, slot.run);
   const used = (row: PyObject): boolean => {
     const turn = text(row.get("run_id"));
-    if (turn.includes("%") || slot.run.includes("%")) deferNow("an encoded run ID");
     return row.has("cap_decision") || (slot.run !== "" && sameRun(turn, slot.run));
   };
-  if (rounds.some(used)) deferNow("a round used the final review or the turn");
   const last = caps.at(-1) ?? deferNow("no review-cap decision");
   if (caps.some((row) => row.has("cap_v1"))) deferNow("a correction cycle");
   if (last.get("decision") !== "final-review") deferNow("the cap decided otherwise");
   if (last.get("base") !== slot.base || last.get("head") !== slot.head)
     deferNow("the decision pins another range");
-  if (last.has("worker_run") || last.has("selection")) deferNow("the final review is bound");
+  if (prior !== undefined || last.has("worker_run") || last.has("selection")) {
+    // A shadowed history marks the rows, and a missing turn is reported before the slot.
+    if (round || slot.run === "") deferNow("the final review is bound");
+    const history = budgetHistory(rounds, { repo, ref });
+    const stop = claimedSlot(last, history, call, repo, prior !== undefined);
+    return { shadowed: false, rounds, stop };
+  }
+  if (rounds.some(used)) deferNow("a round used the final review or the turn");
   const cycle = text(last.get("cycle")) || text(last.get("ts"));
   if (cycle === "") deferNow("a decision without its cycle");
   const claim = new Map<string, PyJson>(
@@ -67,22 +94,23 @@ function claimSlot(
   };
   for (const [key, value] of Object.entries(bound)) claim.set(key, value);
   if (round) markShadow(claim);
-  return { claim: claim as unknown as Row, shadowed: round, rounds };
+  return { claim: claim as unknown as Plan["claim"], shadowed: round, rounds };
 }
 
-/** The final review a dispatch of `run` would claim, once the correction cycle is ruled out. */
+/** The final review a dispatch of `run` would claim, and the target of a correction cycle. */
 export function finalSlot(
   args: ReturnType<typeof readArgs>,
   run: string,
-  assets: YamlMap,
+  accepted: FinalCall["accepted"],
   env: DispatchEnv,
   ancestryTip?: { value?: string },
-): Slot | undefined {
+): FinalCall {
   const range = finalRange(args);
-  if (range === undefined) return undefined;
-  const tip = requireNoCorrection(assets, env, args);
+  if (range === undefined) return { args, accepted, env, slot: undefined };
+  const { tip, once } = targetCorrection(accepted.assets, env, args);
   if (ancestryTip !== undefined && tip !== undefined) ancestryTip.value = tip;
-  return { ...range, run, selection: flagValue(args, "--selection") ?? "" };
+  const slot = { ...range, run, selection: flagValue(args, "--selection") ?? "" };
+  return { args, accepted, env, slot, ...(once === undefined ? {} : { once }) };
 }
 
 /** The admission before the first byte: whether another repository's round shares the number,
@@ -92,11 +120,13 @@ export function shadowOf(
   run: unknown,
   subject: Subject,
   budget: BudgetOptions,
-  slot: Slot | undefined,
+  call: FinalCall,
   now: string,
   bound?: BoundGuard,
-): { shadowed: boolean; rounds: PyObject[]; claim?: Row } {
-  if (slot !== undefined) return claimSlot(entries, run, subject, budget, slot, now);
+): FinalHistory {
+  const { slot } = call;
+  if (slot !== undefined)
+    return claimSlot(entries, run, subject, budget, { ...call, slot }, now, bound);
   // Without a budget: the caller turns a used-up cap into its hold.
   const { rounds, round } = requireFreshPull(entries, run, subject, undefined, bound);
   return { shadowed: round, rounds };

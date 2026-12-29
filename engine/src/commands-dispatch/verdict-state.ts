@@ -54,7 +54,9 @@ function boundCandidate(
   if (accepted.selectCount === 0) return undefined;
   if (accepted.selectCount > 1) deferNow("receipt bound");
   const bound = accepted.bound ?? deferNow("receipt bound");
-  if (isFinal) deferNow("bound final review");
+  const { role, base, head } = accepted.row;
+  if (isFinal && (role !== "reviewer" || bound.row.base !== base || bound.row.head !== head))
+    deferNow("bound final review");
   if (bound.row.exact_run !== true) deferNow("legacy binding");
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
     deferNow("legacy binding");

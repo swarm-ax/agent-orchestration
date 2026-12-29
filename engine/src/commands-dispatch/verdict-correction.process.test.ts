@@ -7,7 +7,7 @@ import process from "node:process";
 import test from "node:test";
 
 import { readArgs } from "./result.ts";
-import { requireNoCorrection } from "./verdict-correction.ts";
+import { targetCorrection } from "./verdict-correction.ts";
 
 const PROD = "## Orchestration\n\n- Repo-name: r\n- Prod-remote: upstream\n";
 const ONCE = '- Review-options: {"post_cap_fix_review": "once"}\n';
@@ -42,9 +42,13 @@ void test("the Prod-remote target's policy is read", () => {
     const args = ["--ref", "task-1", "--base", base, "--head", head];
     const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
     const parsed = readArgs(args, ["--ref", "--base", "--head"], []);
-    assert.throws(() => requireNoCorrection(new Map(), where, parsed), {
-      message: "target policy needs Python",
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
+      message: "the Prod-remote target is unknown",
     });
+    const confirmed = new Map([["preferences", new Map([["prod_remote", "upstream"]])]]);
+    const { tip, once } = targetCorrection(confirmed, where, parsed);
+    assert.equal(tip, git("rev-parse", "refs/remotes/upstream/main"));
+    assert.deepEqual(once?.policy["Review-options"], { post_cap_fix_review: "once" });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
