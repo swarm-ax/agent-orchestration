@@ -209,6 +209,7 @@ void test("check run links are web links or nothing", async () => {
     name: "a",
     status: "completed",
     conclusion: "success",
+    startedAt: null,
     completedAt: "2026-01-01T00:00:00Z",
     htmlUrl: fallback,
   });

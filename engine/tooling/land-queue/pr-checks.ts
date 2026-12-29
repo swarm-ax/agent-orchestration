@@ -21,15 +21,20 @@ const finishedAt = ({ status, completedAt }: CheckRunSnapshot) =>
 const supersedes = (next: CheckRunSnapshot, held: CheckRunSnapshot) =>
   next.id > held.id || (next.id === held.id && finishedAt(next) > finishedAt(held));
 
-export function evaluatePrChecks(
-  runs: readonly CheckRunSnapshot[],
-  requiredChecks: readonly string[] = DEFAULT_REQUIRED_PR_CHECKS,
-): Verdict {
+export function latestCheckRuns(runs: readonly CheckRunSnapshot[]): Map<string, CheckRunSnapshot> {
   const latest = new Map<string, CheckRunSnapshot>();
   for (const run of runs) {
     const held = latest.get(run.name);
     if (held === undefined || supersedes(run, held)) latest.set(run.name, run);
   }
+  return latest;
+}
+
+export function evaluatePrChecks(
+  runs: readonly CheckRunSnapshot[],
+  requiredChecks: readonly string[] = DEFAULT_REQUIRED_PR_CHECKS,
+): Verdict {
+  const latest = latestCheckRuns(runs);
   const passed: string[] = [];
   const pending: PendingCheck[] = [];
   const failed: FailedCheck[] = [];
@@ -56,6 +61,8 @@ const didNotRun = ({ conclusion }: FailedCheck) => ["skipped", "neutral"].includ
 function actionsRunId({ htmlUrl }: FailedCheck, repo: string): string | undefined {
   const url = URL.parse(htmlUrl ?? "");
   if (url?.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com") return undefined;
+  if (repo === "")
+    return /^\/[^/]+\/[^/]+\/actions\/runs\/([1-9]\d*)(?:\/|$)/u.exec(url.pathname)?.[1];
   const prefix = `/${repo}/actions/runs/`.toLowerCase();
   if (!url.pathname.toLowerCase().startsWith(prefix)) return undefined;
   return /^([1-9]\d*)(?:\/|$)/u.exec(url.pathname.slice(prefix.length))?.[1];
@@ -63,8 +70,9 @@ function actionsRunId({ htmlUrl }: FailedCheck, repo: string): string | undefine
 
 function rerunHint(failed: readonly FailedCheck[], repo: string): string {
   const ids = [...new Set(failed.flatMap((check) => actionsRunId(check, repo) ?? []))];
-  const commands = ids.map((id) => `gh run rerun ${id} --failed --repo ${repo}`);
-  const command = commands.join(" && ") || `gh run rerun <run-id> --failed --repo ${repo}`;
+  const flag = repo === "" ? "" : ` --repo ${repo}`;
+  const commands = ids.map((id) => `gh run rerun ${id} --failed${flag}`);
+  const command = commands.join(" && ") || `gh run rerun <run-id> --failed${flag}`;
   return `if flaky, run ${command}; if already fixed on main, merge or rebase origin/main`;
 }
 

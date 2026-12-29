@@ -168,6 +168,17 @@ export function liveFixture(t: TestContext): LiveFixture {
     actionsStatus: { postStatus: statusBy("actions") },
     github: {
       statusesRest: () => Promise.resolve([]),
+      checkRunsRest: () =>
+        Promise.resolve(
+          ["validate", "typescript", "Native engine (ubuntu-22.04)"].map((name, index) => ({
+            id: index + 1,
+            name,
+            status: "completed",
+            conclusion: "success",
+            completedAt: null,
+            htmlUrl: null,
+          })),
+        ),
       openPulls: () => {
         act("openPulls");
         settle();

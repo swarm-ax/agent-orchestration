@@ -1,3 +1,4 @@
+import { checkAdmission } from "./admission-checks.ts";
 import type { GitHub } from "./github.ts";
 import { reviewGateProblem } from "./review-gate.ts";
 import { DEFAULT_CONFIG, requireInt } from "./types.ts";
@@ -5,6 +6,7 @@ import type {
   AdmissionResult,
   AdmittedPull,
   Descendant,
+  PlannedBatch,
   PullSnapshot,
   QueueConfig,
 } from "./types.ts";
@@ -55,6 +57,38 @@ export function withAncestors<P extends Link>(
   return [...found];
 }
 
+type ScreenOutcome =
+  | { kind: "wait"; reason: string }
+  | { kind: "eject"; reason: string; doom: boolean }
+  | { kind: "link"; parent: number | undefined };
+
+function screenPull(
+  pull: PullSnapshot,
+  pulls: readonly PullSnapshot[],
+  config: QueueConfig,
+  headProblem: (pull: PullSnapshot) => string | undefined,
+): ScreenOutcome {
+  const parents = parentsOf(pull, pulls, config.defaultBranch);
+  const [parent] = parents;
+  const isParent = ({ number }: Descendant) => parents.some((other) => other.number === number);
+  let reason = rejection(pull, config);
+  if (reason === undefined && pull.baseRef !== config.defaultBranch) {
+    if (parent === undefined) reason = "unknown-base-branch";
+    else if (cascadeDescendants([pull.number], pulls, config.defaultBranch).some(isParent))
+      reason = "base-branch-cycle";
+    else if (parents.some((other) => other.number !== parent.number))
+      reason = "ambiguous-base-branch";
+  }
+  if (reason !== undefined) return { kind: "eject", reason, doom: reason === "base-branch-cycle" };
+  if (pull.prCheckDecision?.kind === "wait")
+    return { kind: "wait", reason: pull.prCheckDecision.reason };
+  if (pull.prCheckDecision?.kind === "eject")
+    return { kind: "eject", reason: pull.prCheckDecision.reason, doom: true };
+  const problem = headProblem(pull);
+  if (problem !== undefined) return { kind: "eject", reason: problem, doom: true };
+  return { kind: "link", parent: parent?.number };
+}
+
 export function admit(
   pulls: readonly PullSnapshot[],
   config: QueueConfig = DEFAULT_CONFIG,
@@ -69,24 +103,24 @@ export function admit(
   const doomed = new Set(repeated);
   const cascade = (roots: number[]) => cascadeDescendants(roots, pulls, config.defaultBranch);
   for (const pull of pulls.filter((item) => !repeated.has(item.number))) {
-    const parents = parentsOf(pull, pulls, config.defaultBranch);
-    const [parent] = parents;
-    const isParent = ({ number }: Descendant) => parents.some((other) => other.number === number);
-    let reason = rejection(pull, config);
-    if (reason === undefined && pull.baseRef !== config.defaultBranch) {
-      if (parent === undefined) reason = "unknown-base-branch";
-      else if (cascade([pull.number]).some(isParent)) reason = "base-branch-cycle";
-      else if (parents.some((other) => other.number !== parent.number))
-        reason = "ambiguous-base-branch";
-    }
-    const problem = reason === undefined ? headProblem(pull) : undefined;
-    if (problem !== undefined || reason === "base-branch-cycle") doomed.add(pull.number);
-    reason ??= problem;
-    if (reason !== undefined) result.ejected.push({ number: pull.number, reason });
-    else linked.push({ pull, parent: parent?.number });
+    const outcome = screenPull(pull, pulls, config, headProblem);
+    if (outcome.kind === "wait")
+      result.waiting.push({ number: pull.number, reason: outcome.reason });
+    else if (outcome.kind === "eject") {
+      if (outcome.doom) doomed.add(pull.number);
+      result.ejected.push({ number: pull.number, reason: outcome.reason });
+    } else linked.push({ pull, parent: outcome.parent });
   }
   const fallen = new Map(cascade([...doomed]).map((item) => [item.number, item.ancestor]));
-  const unready = new Set(cascade(result.ejected.map((item) => item.number)).map((i) => i.number));
+  result.waiting = result.waiting.filter((item) => {
+    const ancestor = fallen.get(item.number);
+    if (ancestor === undefined) return true;
+    result.ejected.push({ number: item.number, reason: `ancestor-ejected:#${ancestor}` });
+    return false;
+  });
+  const unready = new Set(
+    cascade([...result.ejected, ...result.waiting].map((item) => item.number)).map((i) => i.number),
+  );
   for (const { pull, parent } of linked) {
     const { number } = pull;
     const ancestor = fallen.get(number);
@@ -119,8 +153,25 @@ export function cascadeDescendants(
   return queue.slice(failed.length);
 }
 
-export const requiresReviewGate = (): boolean =>
-  process.env["LAND_QUEUE_REQUIRE_REVIEW_GATE"] === "true";
+const requiresReviewGate = (): boolean => process.env["LAND_QUEUE_REQUIRE_REVIEW_GATE"] === "true";
+
+export async function withPrCheckDecisions(
+  candidates: readonly PullSnapshot[],
+  github: Pick<GitHub, "checkRunsRest">,
+  now: () => number,
+  skip = false,
+): Promise<PullSnapshot[]> {
+  if (skip) return [...candidates];
+  const eligible = new Set(admit(candidates).admitted.map(({ pull }) => pull.number));
+  const pulls: PullSnapshot[] = [];
+  for (const pull of candidates) {
+    const prCheckDecision = eligible.has(pull.number)
+      ? await checkAdmission(pull, (head) => github.checkRunsRest(head), now())
+      : undefined;
+    pulls.push(prCheckDecision === undefined ? pull : { ...pull, prCheckDecision });
+  }
+  return pulls;
+}
 
 type ReviewDecision = { number: number; reason: string; defer: boolean };
 
@@ -152,4 +203,25 @@ export async function reviewDecisions(
     if (reason !== undefined) decisions.push({ number, reason, defer: false });
   }
   return decisions;
+}
+
+export function rejectionReasons(
+  open: PullSnapshot[],
+  batch: PlannedBatch,
+  blocked: Set<number>,
+): Map<number, string[]> {
+  const reasons = new Map<number, string[]>();
+  for (const { number, reason } of batch.ejected) reasons.set(number, [reason]);
+  for (const { number, action, reason, files } of batch.conflicts)
+    if (action === "eject")
+      reasons.set(number, [reason, ...files.slice(0, 20).map((file) => `- ${file}`)]);
+  if (!requiresReviewGate()) return reasons;
+  for (const { number, headSha } of open) {
+    const lines = reasons.get(number);
+    if (lines && (blocked.has(number) || lines[0] === "invalid-land-head"))
+      lines.push(
+        `action: node engine/tooling/land-queue/cli.ts enqueue ${number} --head ${headSha}`,
+      );
+  }
+  return reasons;
 }
