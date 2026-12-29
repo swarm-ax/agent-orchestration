@@ -175,11 +175,15 @@ void test("checkHotspotAdvisories uses merge-base on diverged branch and fails o
     git(origin, "commit", "-m", "unrelated change");
 
     git(origin, "checkout", "main");
-    writeRel(origin, "engine/knip.json", '{\n  "a": 1,\n  "b": 2\n}\n');
+    writeRel(origin, "engine/knip.json", "{}\n");
     git(origin, "add", ".");
-    git(origin, "commit", "-m", "upstream knip change");
+    git(origin, "commit", "-m", "upstream knip shrink");
 
     git(origin, "checkout", "feature/unrelated");
+    const rawVsBase = git(origin, "diff", "--numstat", "main", "HEAD", "--", "engine/knip.json")
+      .trim()
+      .split("\t");
+    assert.ok(Number(rawVsBase[0]) > Number(rawVsBase[1]));
     assert.deepEqual(checkHotspotAdvisories(origin, { includeWorkingTree: false }), []);
 
     git(origin, "checkout", "main");
