@@ -238,6 +238,19 @@ export function logCheckoutRepo(
   return path === undefined || REPO.test(path) ? path : deferNow(DERIVE);
 }
 
+/** Note events can use the checkout directory when it has no origin. */
+export function logNoteRepo(
+  where: Where,
+  alias: (name: string) => string,
+): { repo: string | undefined; fallback: boolean } {
+  if (
+    toplevel(where) !== undefined &&
+    git(where, ["config", "--get", "remote.origin.url"]).code === 1
+  )
+    return { repo: logCheckoutRepo(where, alias), fallback: true };
+  return { repo: repoOf("", where, alias), fallback: false };
+}
+
 /**
  * `_log_repo` without `--repo` for `item`, also outside a checkout: there the folder's `Repo-name`,
  * else the folder's name, else `undefined` (`None`) for a name that looks like a worktree and has no
