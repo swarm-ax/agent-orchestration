@@ -1,0 +1,143 @@
+// #618 L4a: review-round prepares outside the reviews lock, so what appears while it waits must
+// end in a defer, and its lock wait must reach the call's meter apart from its own work.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs, {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, test, type TestContext } from "node:test";
+
+import { scratchRoot } from "../../tooling/scratch-root.ts";
+import { dispatchSliceB } from "./entry.ts";
+import { LockMeter, readRecords, recordCall } from "./record.ts";
+
+const box = realpathSync(mkdtempSync(join(scratchRoot(), "rr-lock-")));
+after(() => rmSync(box, { recursive: true, force: true }));
+
+function sandbox(name: string) {
+  const dir = join(box, name);
+  mkdirSync(dir, { recursive: true });
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: dir,
+    XDG_STATE_HOME: join(dir, "state"),
+    AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
+    AO_HOST_ID: "host-l4a",
+    AO_LEDGER_INDEX: "0",
+    AO_LEDGER_CACHE: "0",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.invalid",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.invalid",
+  };
+  const ledger = join(dir, "ledger.jsonl");
+  writeFileSync(join(dir, "assets.yaml"), "preferences:\n  runtime:\n    engine: ts\n");
+  writeFileSync(join(dir, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+  writeFileSync(ledger, "");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, stdio: "pipe" });
+  git("init", "-q", "-b", "main", "--template=");
+  git("add", "AGENTS.md");
+  git("commit", "-qm", "base");
+  return { dir, env, ledger };
+}
+
+const SELF = ["--self", "--run-id", "s1"];
+
+function review(sb: ReturnType<typeof sandbox>, lockMeter?: LockMeter, form = SELF) {
+  return dispatchSliceB(
+    "review-round",
+    [...form, "--ref", "topic", "--repo-dir", sb.dir, "--ledger", sb.ledger],
+    {
+      cwd: sb.dir,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env: sb.env,
+        nativeAvailable: false,
+        nodeAvailable: true,
+        ...(lockMeter ? { lockMeter } : {}),
+      },
+    },
+  );
+}
+
+/** Holds the reviews lock of `ledger` until the first wait, on a clock only the waits move. */
+function contend(t: TestContext, ledger: string, step: number, releaseAt: number) {
+  const path = ledger + ".reviews.lock.sqlite";
+  writeFileSync(path, "");
+  chmodSync(path, 0o600);
+  const db = new DatabaseSync(path);
+  db.exec("BEGIN IMMEDIATE");
+  let time = 0;
+  let held = true;
+  t.mock.method(performance, "now", () => time);
+  t.mock.method(Atomics, "wait", () => {
+    if (held && time >= releaseAt) {
+      db.exec("ROLLBACK");
+      held = false;
+    }
+    time += step;
+    return "timed-out";
+  });
+  t.after(() => db.close());
+}
+
+// The self-review writes through `recordReview`, `--cap` through `runCapLock`: each retries with a
+// fresh admission. The first line is not JSON at all; Python reads the second and `JSON.parse` not.
+for (const [name, line] of [
+  ["not-json", "not-json\n"],
+  ["mark", '\uFEFF{"event":"usage"}\n'],
+] as const) {
+  for (const [path, form] of [
+    ["self-review", SELF],
+    ["cap", ["--cap"]],
+  ] as const) {
+    void test(`a ${name} row landing during the ${path} lock wait defers`, (t) => {
+      const sb = sandbox(`${name}-${path}`);
+      contend(t, sb.ledger, 1000, 0);
+      const wait = Atomics.wait;
+      let appended = false;
+      t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+        if (!appended) fs.appendFileSync(sb.ledger, line);
+        appended = true;
+        return wait(...args);
+      });
+      assert.deepEqual(review(sb, undefined, [...form]), {
+        status: "defer",
+        reason: "review inputs changed",
+      });
+      assert.equal(readFileSync(sb.ledger, "utf8"), line);
+    });
+  }
+}
+
+void test("review-round meters its lock wait apart from its own work", (t) => {
+  const sb = sandbox("meter");
+  contend(t, sb.ledger, 1000, 4000);
+  const meter = new LockMeter();
+  assert.equal(review(sb, meter).status, "handled");
+  assert.equal(meter.waitMs, 5000);
+  recordCall(sb.env, ["review-round", "--self"], Date.now() - 9000, { exit: 0 }, meter);
+  const [row] = readRecords(sb.env).records;
+  assert.equal(row?.lock_wait_ms, 5000);
+  assert.ok(row.ms - row.lock_wait_ms >= 4000, JSON.stringify(row));
+});
+
+void test("review-round meters the wait of a lock it gave up on", (t) => {
+  const sb = sandbox("meter-timeout");
+  contend(t, sb.ledger, 1000, Infinity);
+  const meter = new LockMeter();
+  const result = review(sb, meter);
+  assert.equal(result.status === "handled" && result.exitCode, 1, JSON.stringify(result));
+  assert.equal(meter.waitMs, 30_000);
+  assert.equal(readFileSync(sb.ledger, "utf8"), "");
+});
