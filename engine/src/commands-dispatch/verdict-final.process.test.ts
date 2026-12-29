@@ -172,6 +172,16 @@ const directFinal = {
   ],
 };
 
+function advance({ git }: Checkout, fork: string): string {
+  const moved = git("commit-tree", `${fork}^{tree}`, "-p", fork, "-m", "advance");
+  git("update-ref", "refs/remotes/origin/main", moved);
+  return moved;
+}
+const forked = shasOf((repo) => {
+  const pulled = pull(repo);
+  return { base: advance(repo, pulled.base), head: pulled.head };
+});
+
 const urlRef = "https://github.com/o/r/pull/12";
 const urlIdentity = { ...identity, proof: { fetch: "github.com/o/r", route: "pull" } };
 const urlRows = () =>
@@ -238,6 +248,20 @@ const cases: Case[] = [
   observed(true),
   observed(false),
   directFinal,
+  {
+    ...directFinal,
+    name: "base Python rewrites without selection",
+    ledger: lines(...rounds(3), cap(forked)),
+    args: directFinal.args.map(
+      (value) => ({ [base]: forked.base, [head]: forked.head })[value] ?? value,
+    ),
+    prepare(repo: Checkout) {
+      directFinal.prepare?.(repo);
+      advance(repo, base);
+    },
+    defers: true,
+    refused: true,
+  },
   {
     ...directFinal,
     name: "already claimed without selection",

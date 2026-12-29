@@ -15,7 +15,7 @@ import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verd
 
 export { otherRef } from "./verdict-other-ref.ts";
 export { mismatchedImplementerRange } from "./verdict-implementer-range.ts";
-export { finalCheckout, finalFlags } from "./verdict-range.ts";
+export { finalCheckout, finalFlags, requireKeptBase } from "./verdict-range.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
 

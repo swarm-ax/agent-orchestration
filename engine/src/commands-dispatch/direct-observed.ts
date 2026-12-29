@@ -9,7 +9,7 @@ import {
   type DispatchResult,
   type readArgs,
 } from "./result.ts";
-import { finalSlot, shadowOf } from "./verdict-final.ts";
+import { finalSlot, requireKeptBase, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate } from "./verdict-holds.ts";
 import { observationAdvisory, verified, observedFlags } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
@@ -47,6 +47,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     ? (observed.run ?? deferNow("final review turn"))
     : "";
   const slot = finalSlot(args, run, assets, env, tip);
+  if (slot !== undefined) requireKeptBase(slot, env);
   const { shadowed, claim } = shadowOf(
     view.entries.map(({ row, text }) => ({ row, text })),
     false,
