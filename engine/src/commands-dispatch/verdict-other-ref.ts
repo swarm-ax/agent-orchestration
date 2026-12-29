@@ -19,7 +19,7 @@ import {
   ownPolicy,
   PULL,
   sameIdentity,
-  subjectOf,
+  dispatchSubjectOf,
 } from "./verdict-subject.ts";
 
 const plainLocal = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
@@ -113,7 +113,7 @@ export function otherRef(
   const fail = (): never => deferNow("the receipt names another ref");
   const repo = requireLocalReceipt(accepted, ref);
   if (ambiguousHistory(accepted, repo)) fail();
-  const subject = subjectOf(
+  const subject = dispatchSubjectOf(
     ref,
     repo,
     assets,

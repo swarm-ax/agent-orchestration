@@ -95,10 +95,9 @@ export function subjectOf(
   const urlMatch = PULL_URL.exec(ref);
   const [, path = "", number = ""] =
     urlMatch ?? PULL.exec(ref) ?? deferNow("ref form needs the claim rules");
-  // Python's claim strips a `.git` suffix from either spelling.
   if (
-    path.endsWith(".git") ||
-    (urlMatch !== null && path.split("/").some((part) => part === "." || part === ".."))
+    urlMatch !== null &&
+    (path.endsWith(".git") || path.split("/").some((part) => part === "." || part === ".."))
   )
     deferNow("ref form needs the claim rules");
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
@@ -139,6 +138,18 @@ export function subjectOf(
     sameRow,
     unverifiedReceipt,
   };
+}
+
+/** `subjectOf` for `dispatch-check`: Python's claim strips a `.git` suffix from either spelling. */
+export function dispatchSubjectOf(
+  ref: string,
+  repo: string,
+  assets: YamlMap,
+  env: DispatchEnv,
+  evidence?: OtherItemEvidence,
+): Subject {
+  if (PULL.exec(ref)?.[1]?.endsWith(".git") === true) deferNow("ref form needs the claim rules");
+  return subjectOf(ref, repo, assets, env, evidence);
 }
 
 export function localSubjectOf(
