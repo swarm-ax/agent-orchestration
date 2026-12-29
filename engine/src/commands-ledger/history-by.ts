@@ -283,6 +283,11 @@ function needsTierActionCheck(row: Row): boolean {
   return hasProvider || row.source === "codex" || row.source === "claude";
 }
 
+function escalatedFrom(row: Record<string, unknown>, raw: string): string {
+  if (raw !== "" && !isAscii(raw)) deferNow("grouping needs Python");
+  return raw === "" ? rowRung(row) : raw;
+}
+
 function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Group[] {
   const retain = retention();
   const groups = new Map<string, Group>();
@@ -310,9 +315,7 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
     if (ref === null) continue;
     if (row.event === "escalate" && typeof row.from === "string") {
       retain(line.length);
-      if (row.from !== "" && !isAscii(row.from)) deferNow("grouping needs Python");
-      const from = row.from === "" ? rowRung(row) : row.from;
-      groupOf(groups, from, lookup).escalations++;
+      groupOf(groups, escalatedFrom(row, row.from), lookup).escalations++;
     }
     if (row.event !== "select" && row.event !== "complete") continue;
     retain(line.length);
