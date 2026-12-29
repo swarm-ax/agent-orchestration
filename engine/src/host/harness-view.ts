@@ -254,11 +254,14 @@ export function effectiveAssets(source: YamlMap, harness: string | undefined): H
   const routines = overlayRoutines(scope);
   const review = preferences.get("review");
   const required = review instanceof Map ? review.get("cross_family_high_risk") : undefined;
-  if (preferences.size > 0 || routines.size > 0)
+  if (preferences.size > 0 || routines.size > 0) {
     raw.set(
       "preferences",
       mergePreferences(raw.get("preferences"), mergePreferences(routines, preferences)),
     );
+    // The slot holds a map now, whatever scalar the file wrote there.
+    markDecimal(raw, "preferences", false);
+  }
   // Aliases as they were on opening: a later edit of the view does not reach the index.
   const { index, owners, canonicalProvider } = poolLookup(
     rowsOf(pools).map(({ id, aliases }) => ({

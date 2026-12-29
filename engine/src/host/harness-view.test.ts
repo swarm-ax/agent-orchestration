@@ -164,3 +164,10 @@ harnesses: {t3: {providers: {alpha: {service_tier: fast}}, preferences: {own: 2.
   assert.equal(isWholeDecimal(view.assets.get("providers") as YamlValue[], "1"), true);
   assert.equal(isWholeDecimal(view.assets.get("preferences") as YamlMap, "own"), true);
 });
+
+void test("a preferences map replacing a decimal scalar drops its mark", () => {
+  const text = "preferences: 7.0\nharnesses: {t3: {preferences: {own: 2.0}}}\n";
+  const view = effectiveAssets(assets(undefined, text), "t3");
+  assert.equal(isWholeDecimal(view.assets, "preferences"), false);
+  assert.equal(isWholeDecimal(view.assets.get("preferences") as YamlMap, "own"), true);
+});
