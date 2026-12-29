@@ -64,7 +64,7 @@ const cases: Case[] = [
   c("inside a checkout", ["history", "--ref", "X"], { inRepo: true }),
   c("usage without evidence", ["history", "--usage"]),
   c("models without evidence", ["history", "--models"]),
-  c("by", ["history", "--by", "model"], later),
+  c("by", ["history", "--by", "model"]),
   c("ledger flag", ["history", "--ledger", "x.jsonl"], later),
   c("path-like ref is cleaned", ["history", "--ref", "../x"], later),
   c("ref with a space", ["history", "--ref", "two words"], later),
