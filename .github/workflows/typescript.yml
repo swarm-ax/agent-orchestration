@@ -535,7 +535,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '["1/4","2/4","3/4","4/4"]') }}
+        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]') }}
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}

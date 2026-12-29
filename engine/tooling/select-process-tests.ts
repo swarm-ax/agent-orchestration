@@ -18,8 +18,9 @@ import {
   parseWeightFragment,
 } from "./test-timing/process-weights.ts";
 
-export const MAX_PROCESS_SHARDS = 4;
+export const MAX_PROCESS_SHARDS = 8;
 export const TARGET_SHARD_WEIGHT = 1400;
+export const MAX_SHARD_WEIGHT_BUDGET = 2000;
 export const MUST_ANSWER_TEST = "src/slice-router/must-answer.process.test.ts";
 
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;
@@ -80,6 +81,7 @@ export type ProcessSelectionResult = {
   shards: readonly string[];
   shardCount: number;
   totalWeight: number;
+  budgetAdvisory?: string | undefined;
 };
 
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -196,6 +198,31 @@ export function computeShardPlan(
   };
 }
 
+export function budgetAdvisory(
+  files: readonly string[],
+  shards: readonly string[],
+  totalWeight: number,
+  weights: ReadonlyMap<string, number>,
+): string | undefined {
+  if (shards.length === 0) return undefined;
+  const buckets = Array.from({ length: shards.length }, () => ({ weight: 0, count: 0 }));
+  const weighted = files.map((file) => ({ weight: weights.get(file) ?? DEFAULT_PROCESS_WEIGHT }));
+  weighted.sort((a, b) => b.weight - a.weight);
+  for (const { weight } of weighted) {
+    const bucket = buckets.reduce((best, next) =>
+      next.weight < best.weight || (next.weight === best.weight && next.count < best.count)
+        ? next
+        : best,
+    );
+    bucket.weight += weight;
+    bucket.count++;
+  }
+  const maxShardWeight = Math.max(...buckets.map((bucket) => bucket.weight));
+  return maxShardWeight > MAX_SHARD_WEIGHT_BUDGET
+    ? `maxShardWeight=${maxShardWeight}s exceeds MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s; shards=${shards.length} totalWeight=${totalWeight}s`
+    : undefined;
+}
+
 function gitChangedPaths(repoRoot: string, base: string): string[] {
   if (base === "" || base.startsWith("-")) throw new Error(`invalid diff base: ${base}`);
   const raw = execFileSync(
@@ -231,7 +258,15 @@ function buildResult(
   reason: string,
   weights: ReadonlyMap<string, number>,
 ): ProcessSelectionResult {
-  return { full, reason, files, ...computeShardPlan(files, full, weights) };
+  const plan = computeShardPlan(files, full, weights);
+  const advisory = budgetAdvisory(files, plan.shards, plan.totalWeight, weights);
+  return {
+    full,
+    reason,
+    files,
+    ...plan,
+    ...(advisory === undefined ? {} : { budgetAdvisory: advisory }),
+  };
 }
 
 function resolveChangedPaths(
@@ -534,6 +569,7 @@ function runCli(): void {
     const candidates = candidateProcessTests(discoverEngineFiles(join(repoRoot, "engine")));
     result = buildResult(candidates, true, `selector error: ${String(error)}`, new Map());
   }
+  if (result.budgetAdvisory !== undefined) console.warn(`advisory: ${result.budgetAdvisory}`);
   const errPrefix = [
     "missing ",
     "git diff failed",
