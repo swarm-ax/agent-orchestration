@@ -94,12 +94,7 @@ function eventLine(event: object): string {
     return `${JSON.stringify(key)}:${encoded}`;
   });
   const line = `{${fields.join(",")}}\n`;
-  let ascii = "";
-  for (let i = 0; i < line.length; i++) {
-    const unit = line.charCodeAt(i);
-    ascii += unit < 0x7f ? line.charAt(i) : `\\u${unit.toString(16).padStart(4, "0")}`;
-  }
-  return ascii;
+  return store.escapeJsonAscii(line);
 }
 
 function prepareSamples(

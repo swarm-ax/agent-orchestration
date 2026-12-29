@@ -1,5 +1,3 @@
-// Pure builders for stalled-claim quality-ledger rows (`_usage_item_label`, `_clean_ref`,
-// `orch_usage.thread_key`, and `_quality_claim_rows`).
 import { createHash, randomUUID } from "node:crypto";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -7,6 +5,9 @@ import { forgeMatches } from "../../plan-catalog/pauses.ts";
 import { trimNoBom } from "../../plan-catalog/queries.ts";
 import type { SelectedBlock } from "../../supervision/entry.ts";
 import { pyDumps } from "../../supervision/text.ts";
+// Pure builders for stalled-claim quality-ledger rows (`_usage_item_label`, `_clean_ref`,
+// `orch_usage.thread_key`, and `_quality_claim_rows`).
+import { rowLine } from "../ledger/note.ts";
 import type { Time } from "./state.ts";
 
 const PLAIN_RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
@@ -98,13 +99,12 @@ export function formatQualityLines(
   host: string,
   version: string,
 ): string[] {
-  return rows.map(
-    (row) =>
-      JSON.stringify({
-        ...row,
-        host_id: host,
-        idempotency_key: randomUUID().replaceAll("-", ""),
-        skill_version: version,
-      }) + "\n",
+  return rows.map((row) =>
+    rowLine({
+      ...row,
+      host_id: host,
+      idempotency_key: randomUUID().replaceAll("-", ""),
+      skill_version: version,
+    }),
   );
 }

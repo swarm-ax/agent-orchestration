@@ -18,6 +18,7 @@ import {
 } from "../ledger/common.ts";
 import { logAssets } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
+import { rowLine } from "../ledger/note.ts";
 import { deferOnUnsafeLock, holdingLockDb } from "../shared/lock-db.ts";
 import { guarded, handled, type CommandResult } from "../shared/result.ts";
 import { retroArgs } from "./start-args.ts";
@@ -51,12 +52,12 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
       writeWithHost(
         target,
         (host) =>
-          JSON.stringify({
+          rowLine({
             ...row,
             host_id: host,
             idempotency_key: seal.key,
             skill_version: seal.version,
-          }) + "\n",
+          }),
         env,
       );
       return handled(0, [`action: run retro for ${repo}; finish with --claim ${opened}`]);
@@ -84,12 +85,7 @@ function close(
     writeWithHost(
       target,
       (host) =>
-        JSON.stringify({
-          ...row,
-          host_id: host,
-          idempotency_key: seal.key,
-          skill_version: seal.version,
-        }) + "\n",
+        rowLine({ ...row, host_id: host, idempotency_key: seal.key, skill_version: seal.version }),
       env,
     );
     // Routes exist only for an approved `retro.upstream_auto`, which always prints the line.

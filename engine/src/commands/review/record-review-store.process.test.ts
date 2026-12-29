@@ -493,11 +493,11 @@ void test("the writer's check defers on what defers its write and needs no row, 
   const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
   assert.equal(check(fresh), undefined);
   assert.equal(check(ledger()), undefined);
-  for (const env of [
-    { ...seal, env: {} },
-    { ...seal, env: { AO_HOST_ID: "not a host id" } },
-  ])
-    assert.throws(() => check(fresh, env), Defer, JSON.stringify(env));
+  assert.throws(() => check(fresh, { ...seal, env: {} }), Defer);
+  const state = join(temp, "review-writer-state");
+  mkdirSync(join(state, "agent-orchestration"), { recursive: true });
+  writeFileSync(join(state, "agent-orchestration", "host-id"), "");
+  assert.throws(() => check(fresh, { ...seal, env: { XDG_STATE_HOME: state } }), Defer);
   const version = { message: "the skill version needs Python" };
   assert.throws(() => check(fresh, { ...seal, skillVersion: "dev" }), version);
   // Ledger preferences the append does not mirror defer too: a key outside its list, a split

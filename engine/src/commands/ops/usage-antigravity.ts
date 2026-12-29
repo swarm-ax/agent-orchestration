@@ -8,7 +8,7 @@ import { removeMarkedFile, writeAtomic } from "../board/snapshot.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 import { Deferral, tryStampOf } from "./usage-codex.ts";
-import { appendBulk, UsageWriteFailed, type BulkRow } from "./usage-store.ts";
+import { appendBulk, rowLine, UsageWriteFailed, type BulkRow } from "./usage-store.ts";
 
 type Cursor = { dev: number; ino: number; offset: number; generation: number };
 type Cursors = Record<string, Cursor>;
@@ -114,7 +114,7 @@ function rowOf(
   return {
     key,
     line: (host) =>
-      JSON.stringify({
+      rowLine({
         event: "usage",
         run_key: key,
         source: "antigravity",
@@ -126,7 +126,7 @@ function rowOf(
         host_id: host,
         idempotency_key: randomUUID().replaceAll("-", ""),
         skill_version: version,
-      }) + "\n",
+      }),
   };
 }
 

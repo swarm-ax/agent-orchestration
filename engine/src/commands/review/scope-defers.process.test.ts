@@ -72,6 +72,8 @@ copyFileSync(`${within}.reviews.lock.sqlite`, `${within}.write.lock.sqlite`);
 const range = { event: "implementation", repo: "widget", ref: "topic" };
 const other = ledger("identity.jsonl", [{ ...range, ref: "topic" }]);
 const unreadable = file("bad.jsonl", "{bad\n");
+mkdirSync(join(home, ".local/state/agent-orchestration"), { recursive: true });
+writeFileSync(join(home, ".local/state/agent-orchestration/host-id"), "");
 
 /** Two receipts for the range a receipt run would record. */
 function twice(): string {
@@ -184,7 +186,7 @@ const CASES: readonly Case[] = [
     inner,
   ],
   ["ledger", "scope ledger preflight", receipt({ "--ledger": unreadable })],
-  ["ledger", "scope ledger preflight", receipt(), plain, { host: "!" }],
+  ["ledger", "scope ledger preflight", receipt(), plain, { host: "" }],
 ];
 
 for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)

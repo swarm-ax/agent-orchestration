@@ -2,6 +2,7 @@
 // request as JSON on stdin under the landing deadline. Its failures sort as the queue needs them:
 // a pending hold, an unknown outcome, a retry, or the operation's own `ValueError`.
 import { plainPath } from "../../../commands-dispatch/pycompat.ts";
+import { stringifyJsonAscii } from "../../../core/json-ascii.ts";
 import { Defer } from "../../review/report-text.ts";
 import { adapterQueueRejected, isPendingChecksRejection } from "./classify.ts";
 import {
@@ -45,13 +46,7 @@ export function pyDumps(value: PyJson): string {
     value.forEach((item, key) => members.push(`${pyDumps(key)}: ${pyDumps(item)}`));
     return `{${members.join(", ")}}`;
   }
-  const text = JSON.stringify(value);
-  let ascii = "";
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    ascii += code < 0x7f ? text.charAt(index) : "\\u" + code.toString(16).padStart(4, "0");
-  }
-  return ascii;
+  return stringifyJsonAscii(value);
 }
 
 /** `json.dumps(value, separators=(",", ":"))`: `pyDumps` without the spaces after the separators. */
