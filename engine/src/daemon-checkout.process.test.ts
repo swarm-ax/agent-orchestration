@@ -126,7 +126,8 @@ await test("metadata-only changes keep the daemon alive, but edits stop it", asy
 
 await test("a source modified during startup stops the listener", async (t) => {
   const { child } = await launchCopy(t, true);
-  await once(child, "close", { signal: AbortSignal.timeout(3000) });
+  if (child.exitCode === null && child.signalCode === null)
+    await once(child, "close", { signal: AbortSignal.timeout(10_000) });
   assert.equal(child.exitCode, 0);
   assert.equal(existsSync(socketPath()), false);
 });

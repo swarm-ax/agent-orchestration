@@ -85,7 +85,7 @@ echo '[{"state":"'$state'","headRefOid":"${git("rev-parse", "HEAD")}","headRefNa
       },
     });
   }
-  function effects(cacheDir = dir) {
+  function effects(cacheDir = dir, window?: { beforeSec: number; afterSec: number }) {
     const file = readdirSync(cacheDir).find(
       (name) => name.startsWith(".worktrees-") && lstatSync(join(cacheDir, name)).isFile(),
     );
@@ -96,7 +96,13 @@ echo '[{"state":"'$state'","headRefOid":"${git("rev-parse", "HEAD")}","headRefNa
       const raw = readFileSync(path, "utf8");
       const stamp = pythonRegex(String.raw`"at":([0-9]+(?:\.[0-9]+)?),`).exec(raw)?.[1];
       assert.equal(lstatSync(path).mode & 0o777, 0o600);
-      assert.ok(Math.abs(Date.now() / 1000 - Number(stamp)) < 30);
+      const at = Number(stamp);
+      assert.ok(Number.isFinite(at));
+      if (window !== undefined) {
+        assert.ok(at >= window.beforeSec - 1 && at <= window.afterSec + 1);
+      } else {
+        assert.ok(at > 0 && at <= Math.ceil(Date.now() / 1000) + 1);
+      }
       data = raw.replace('"at":' + stamp + ",", '"at":<time>,');
       rmSync(join(cacheDir, file));
     }
@@ -112,37 +118,49 @@ echo '[{"state":"'$state'","headRefOid":"${git("rev-parse", "HEAD")}","headRefNa
   }
   function compare(args: string[], cwd = repo, before = () => {}, cacheDir = dir) {
     before();
+    const beforeOracleSec = Math.floor(Date.now() / 1000);
     const oracle = spawnSync("python3", [cli, "worktrees", ...args], {
       cwd,
       env,
       encoding: "utf8",
     });
-    const expected = effects(cacheDir);
+    const afterOracleSec = Math.ceil(Date.now() / 1000);
+    const expected = effects(cacheDir, { beforeSec: beforeOracleSec, afterSec: afterOracleSec });
     before();
+    const beforeNativeSec = Math.floor(Date.now() / 1000);
     const actual = native(args, cwd);
+    const afterNativeSec = Math.ceil(Date.now() / 1000);
     assert.deepEqual(actual, {
       status: "handled",
       exitCode: oracle.status,
       stdout: oracle.stdout,
       stderr: oracle.stderr,
     });
-    assert.deepEqual(effects(cacheDir), expected);
+    assert.deepEqual(
+      effects(cacheDir, { beforeSec: beforeNativeSec, afterSec: afterNativeSec }),
+      expected,
+    );
     const binary = process.env.AO_WORKTREES_BINARY;
     if (binary !== undefined) {
       before();
       const stub = join(dir, "stub.py");
       if (!existsSync(stub)) writeFileSync(stub, "import sys; sys.exit(97)\n");
+      const beforeBinSec = Math.floor(Date.now() / 1000);
       const result = spawnSync(binary, ["worktrees", ...args], {
         cwd,
         env: { ...env, AO_ENGINE: "ts", AO_PYTHON_CLI: stub },
         encoding: "utf8",
         timeout: 15000,
       });
+      const afterBinSec = Math.ceil(Date.now() / 1000);
       assert.deepEqual(
         [result.status, result.stdout, result.stderr],
         [oracle.status, oracle.stdout, oracle.stderr],
       );
-      assert.deepEqual(effects(cacheDir), expected);
+      assert.deepEqual(
+        effects(cacheDir, { beforeSec: beforeBinSec, afterSec: afterBinSec }),
+        expected,
+      );
     }
     return oracle.stdout;
   }
