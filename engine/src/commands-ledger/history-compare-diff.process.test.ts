@@ -99,6 +99,24 @@ const cases: Case[] = [
   ["since without offset", PAIR, shared, ["--since", "2026-12-01T00:00:00"], 1],
   ["combined filters", PAIR, shared, ["--complexity", "standard", "--risk", "high"]],
   ["empty filter", PAIR, shared, ["--complexity", "trivial"]],
+  [
+    "repeated flags keep the last value",
+    "model-a,missing",
+    shared,
+    [
+      `--compare=${PAIR}`,
+      "--since=2026-12-11T00:00:00Z",
+      "--since",
+      "2026-12-01T00:00:00Z",
+      "--complexity=hard",
+      "--complexity",
+      "standard",
+      "--risk=low",
+      "--risk=high",
+      "--now",
+      NOW,
+    ],
+  ],
   ["weighted strata, ties and coverage", PAIR, shared],
   ["multiple review rounds", PAIR, reviewed],
   [
@@ -193,7 +211,9 @@ await test("history comparison leaves argparse choices and their errors to Pytho
       ["--complexity", "small"],
       ["--risk", "urgent"],
     ] as const) {
-      const args = ["--compare", PAIR, "--now", NOW, flag, value];
+      // A later valid repeat does not excuse the bad one.
+      const good = flag === "--risk" ? "high" : "hard";
+      const args = ["--compare", PAIR, "--now", NOW, flag, value, flag, good];
       const before = snapshot(cwd);
       const result = runLedgerCommand("history", Object.freeze(args.slice()), {
         cwd,
