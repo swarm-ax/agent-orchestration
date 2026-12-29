@@ -31,6 +31,8 @@ export function runReviewRoundCommand(
 ): ScopeCommandResult {
   const help = helpText("review-round", argv, ctx.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
+    return { status: "defer", reason: "idempotency_key is not ported" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
   let safe;
   try {

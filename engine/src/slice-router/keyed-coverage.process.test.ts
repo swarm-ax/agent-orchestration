@@ -35,6 +35,7 @@ const GATE_DEFERS: readonly string[] = [
   "land-check --risk low",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
+  "review-round --ref github.com/maintainers/orchard#7 --run-id run-rev-2 --base {base} --head {head} --evidence diff --result findings --findings 1",
   "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",
   "land-check --ref item-7 --risk low --target github.com/maintainers/orchard#7 --adapter github --operation merge --assets absent.yaml",
 ];
