@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -142,6 +143,13 @@ const answered: ReadonlyArray<readonly [string, () => void]> = [
     "an unlisted thread ref",
     () => writeFileSync(snapshot, threads(owner.replace("item-7", "item-999"))),
   ],
+  [
+    "a hold on an item absent from the table",
+    () => {
+      edit(plan, '"item item-9"', '"item item-999"');
+      writeFileSync(snapshot, threads(owner.replace("item-7", "item-999")));
+    },
+  ],
   ["empty dispatch receipts", () => writeFileSync(join(work, "harvest.md.dispatch.json"), "{}\n")],
   [
     "a pending dispatch receipt reserving the ready item",
@@ -197,6 +205,14 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
   ],
   ["a quota thread", [], () => writeFileSync(snapshot, threads(owner.replace("running", "quota")))],
   ["a child plan", [], () => writeFileSync(join(work, "child.md"), "- Reports to: t-1\n")],
+  [
+    "a paused plan with a child plan",
+    [],
+    () => {
+      edit(plan, '"item item-9"', '"plan"');
+      writeFileSync(join(work, "child.md"), "- Reports to: t-1\n");
+    },
+  ],
   ["a child plan linked by an open row", [], () => delegating("pendiente")],
   ["tick preferences", [], () => edit(assets, "preferences:\n", "preferences:\n  tick: {}\n")],
   [
@@ -225,6 +241,67 @@ void test("orch.py reports the child plan that an open row links", () => {
   const { stdout } = python(["harvest.threads.json"]).outcome;
   assert.ok(stdout.includes("child health: t-9 | plan graft "), stdout);
 });
+
+for (const [label, root, stem, over] of [
+  ["short", existsSync("/tmp") ? "/tmp" : tmpdir(), "h", false],
+  ["long", base, "h".repeat(120), true],
+] as const)
+  void test(`stale managed tick keeps ${over ? "long" : "short"} actions matching orch.py (${label} path)`, () => {
+    const dir = mkdtempSync(join(root, "ts-"));
+    try {
+      const snapName = `${stem}.threads.json`;
+      const planPath = join(dir, `${stem}.md`);
+      const snapPath = join(dir, snapName);
+      const runIn = (fn: () => Run["outcome"]): Run["outcome"] => {
+        build(() => {});
+        mkdirSync(dir, { recursive: true });
+        rmSync(join(dir, `${stem}.tick.json`), { force: true });
+        rmSync(join(dir, `${stem}.tick.json.lock.sqlite`), { force: true });
+        copyFileSync(plan, planPath);
+        copyFileSync(snapshot, snapPath);
+        utimesSync(planPath, 1_700_000_000, 1_700_000_000);
+        return fn();
+      };
+      const mine = runIn(() => {
+        const result = guardDefer(["tick", "--managed", snapName], () =>
+          guarded(() =>
+            runTickCommand(["--managed", snapName], { cwd: dir, home, assetsPath: assets, env }),
+          ),
+        );
+        if (result.kind === "defer")
+          return { code: null, stdout: "", stderr: `deferred: ${result.reason}` };
+        return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+      });
+      const oracle = runIn(() => {
+        const done = spawnSync("python3", [orch, "tick", "--managed", snapName], {
+          cwd: dir,
+          encoding: "utf8",
+          timeout: 60_000,
+          env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+        });
+        return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+      });
+      assert.equal(mine.code, 0, mine.stderr);
+      assert.deepEqual(mine, oracle);
+      const folded = mine.stdout.includes("follow the listed actions in order");
+      assert.equal(folded, over, mine.stdout);
+      if (over) {
+        const lines = mine.stdout.split("\n");
+        const firstCrossing = lines.findIndex((line) => line.startsWith("crossing: "));
+        assert.ok(
+          lines[firstCrossing]?.startsWith("crossing: wake orchestrator") ?? false,
+          lines[firstCrossing],
+        );
+        assert.ok(
+          lines[firstCrossing + 1]?.startsWith("crossing: run orch.py item ready ") ?? false,
+          lines[firstCrossing + 1],
+        );
+        assert.equal(lines[firstCrossing + 2], "crossing: plan Items need a refresh");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
 for (const repo of [
   "wt-orchard",

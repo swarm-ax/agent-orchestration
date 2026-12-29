@@ -9,7 +9,7 @@ import type { BoardEnv } from "./sandbox.ts";
 import { clock, type Time } from "./state.ts";
 import { tickHost } from "./tick-host.ts";
 import { readQuiet } from "./tick-single-read.ts";
-import { record, staleAction } from "./tick-single-state.ts";
+import { observedLines, record } from "./tick-single-state.ts";
 import { targets } from "./tick-single-targets.ts";
 import { worktreeSummary } from "./tick-tiers.ts";
 
@@ -52,12 +52,7 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
           seen.holds.length > 0 ? seen.holds.join("; ") : "stop supervision; all items closed",
         ),
       ]);
-    const crossings = seen.stale === undefined ? [] : ["crossing: plan Items need a refresh"];
-    const actions: string[] = [];
-    if (seen.stale !== undefined)
-      actions.push(`wake orchestrator for 1 threshold crossing(s); ${staleAction(plan)}`);
-    if (seen.ready !== undefined || seen.pending) actions.push(`run orch.py item ready ${plan}`);
-    const decision = actions.join("; then ");
+    const { crossings, decision } = observedLines(plan, seen);
     const combined = decision === "" ? seen.holds : [...seen.holds, decision];
     return handled(0, [...crossings, ...notes, action(combined.join("; ") || "none")]);
   });

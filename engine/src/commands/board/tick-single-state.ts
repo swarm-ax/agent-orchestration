@@ -1,5 +1,5 @@
 // The state file of the single snapshot tick (`tick-single.ts`), written under Python's lock.
-import { shellQuote } from "../../supervision/text.ts";
+import { PLAN_LINE_MAX, shellQuote, width } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import type { Parsed } from "./args.ts";
@@ -27,8 +27,26 @@ const quoted = (pairs: readonly string[][]): string =>
   `[${pairs.map((pair) => `[${pair.map((v) => JSON.stringify(v)).join(", ")}]`).join(", ")}]`;
 
 /** `_plan_refresh_action` for a stale plan. */
-export const staleAction = (plan: string): string =>
+const staleAction = (plan: string): string =>
   `record the current state: fill <item-id> and <current-state>, then run orch.py item ${shellQuote(plan)} '<item-id>' --state '<current-state>'`;
+
+/** `_observe_tick`'s crossing lines and action decision, honoring `PLAN_LINE_MAX`. */
+export function observedLines(
+  plan: string,
+  seen: Extract<Seen, { kind: "observed" }>,
+): { crossings: string[]; decision: string } {
+  const details = seen.stale === undefined ? [] : ["plan Items need a refresh"];
+  const actions: string[] = [];
+  if (seen.stale !== undefined)
+    actions.push(`wake orchestrator for 1 threshold crossing(s); ${staleAction(plan)}`);
+  if (seen.ready !== undefined || seen.pending) actions.push(`run orch.py item ready ${plan}`);
+  const joined = actions.join("; then ");
+  const overLimit = actions.length > 1 && width("action: " + joined) > PLAN_LINE_MAX;
+  return {
+    crossings: (overLimit ? [...actions, ...details] : details).map((line) => "crossing: " + line),
+    decision: overLimit ? "follow the listed actions in order" : joined,
+  };
+}
 
 /**
  * `get_now`, then `_observe_tick`'s first state write under the permanent lock, from what `read`

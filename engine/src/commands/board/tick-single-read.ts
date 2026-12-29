@@ -16,11 +16,11 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
   requireDefaults(host);
   const snap = readThreads(path);
   const open = openPlan(plan, host, snap);
+  requireNoChildPlans(plan, host, snap.owner);
   if (open.paused) {
     requireNoTierActions(env, host, new Set());
     return { kind: "paused", holds: open.holds };
   }
-  requireNoChildPlans(plan, host, snap.owner);
   const managed = parsed.flags.has("--managed")
     ? managedTick(plan, open, open.threads, host)
     : undefined;

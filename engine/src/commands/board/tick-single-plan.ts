@@ -66,6 +66,7 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
   const rows = graphRows(layout);
   project(rows, host.assets?.board.folded);
   const threads = threadsOf(layout);
+  const rowIds = new Set(layout.rows.map((row) => row.id));
   const heldThreads = new Set<string>();
   for (const row of layout.rows) {
     const cell = threads(row);
@@ -75,7 +76,9 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
       for (const id of cell) heldThreads.add(id);
     }
   }
-  const openThreads = snap.threads.filter((t) => !held(records, t.ref) && !heldThreads.has(t.id));
+  const openThreads = snap.threads.filter(
+    (t) => !(rowIds.has(t.ref) && held(records, t.ref)) && !heldThreads.has(t.id),
+  );
   const holds = [...records.keys()].map((key) => holdOf(path, key));
   return {
     rows,
