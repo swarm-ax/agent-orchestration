@@ -89,7 +89,12 @@ function unconfirmed(answer: Answer, targets: string[]): SwarmreadyRow[] {
   const message = String(answer.failure);
   return targets
     .filter((path) => !answered.has(path))
-    .map((path) => ({ verdict: "indeterminate", reason: "indeterminate", message, path }));
+    .map((path): SwarmreadyRow => ({
+      verdict: "indeterminate",
+      reason: "indeterminate",
+      message,
+      path,
+    }));
 }
 
 /** `--apply --path` leaves the advisory alone, so an unfiltered preview refreshes it. */
