@@ -283,6 +283,7 @@ function recordTurn<G>(
     adjudicate,
     coordinates,
     target,
+    repoDir,
     // Python holds a row with unexecuted items for its verification after the write: its action is
     // rendered first, so a row the port cannot render defers before the write (b4i-r1 F1).
     writing: (row: Row) => {
