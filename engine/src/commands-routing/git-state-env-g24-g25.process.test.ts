@@ -131,7 +131,7 @@ void test("G24: log-repo, checkout, history-assets, shorthand-scope, and usage a
     row: {
       event: "select-receipt",
       run_id: "r1",
-      ref: "item-1",
+      ref: "#1",
       repo: "demo-repo",
       role: "reviewer",
       exact_shorthand: true,
@@ -145,10 +145,10 @@ void test("G24: log-repo, checkout, history-assets, shorthand-scope, and usage a
       pending: [],
     },
   };
-  const allowed = shorthandScope("item-1", receipt, { cwd: repo, repoRoot: repo, env: keptEnv });
+  const allowed = shorthandScope("#1", receipt, { cwd: repo, repoRoot: repo, env: keptEnv });
   assert.deepEqual(allowed, { status: "allow" });
   for (const [key, val] of DROPPED_STATE_SAMPLES) {
-    const deferred = shorthandScope("item-1", receipt, {
+    const deferred = shorthandScope("#1", receipt, {
       cwd: repo,
       repoRoot: repo,
       env: { ...baseEnv, [key]: val },

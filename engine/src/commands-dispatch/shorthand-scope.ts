@@ -8,7 +8,13 @@ import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.t
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { type DispatchLedgerView, type ReadJournal, watchDispatchGit } from "./dispatch-ledger.ts";
-import { sameIdentity, unverified, wellFormedShadow } from "./verdict-subject.ts";
+import {
+  CONTROLS,
+  hasParentLink,
+  sameIdentity,
+  unverified,
+  wellFormedShadow,
+} from "./verdict-subject.ts";
 
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9._])?\Z`);
@@ -138,6 +144,38 @@ function harmlessOtherReport(
   return entry.ref_identity === undefined || sameIdentity(entry.ref_identity, unverified(number));
 }
 
+const INERT_EVENTS = new Set([
+  "select-receipt",
+  "select",
+  "select-floor",
+  "dispatch-check",
+  "complete",
+  "escalate",
+  "friction",
+]);
+const ROW_CONTROLS = [
+  ...CONTROLS,
+  "blocking",
+  "parent_conflict",
+  "base",
+  "head",
+  "old_base",
+  "old_head",
+  "delta_from",
+  "candidate_parent",
+];
+
+function inertRow(
+  entry: Record<string, unknown>,
+  receipt: ScopeReceipt["row"],
+  inProject: () => boolean,
+): boolean {
+  if (typeof entry.event !== "string" || !INERT_EVENTS.has(entry.event)) return false;
+  if (entry.run_id !== undefined && entry.run_id === receipt.run_id) return false;
+  if (hasParentLink(entry) || ROW_CONTROLS.some((field) => Boolean(entry[field]))) return false;
+  return entry.repo === receipt.repo && inProject();
+}
+
 function implementationRow(entry: Record<string, unknown>): Record<string, unknown> {
   const base = entry.base;
   return typeof base === "string" ? { ...entry, base: base.trim().toLowerCase() } : entry;
@@ -148,6 +186,7 @@ function scanScopeLedger(
   receipt: ScopeReceipt["row"],
   assets: YamlMap,
   ref: string,
+  inProject: () => boolean,
 ): Record<string, unknown>[] {
   if (view.malformed !== 0) defer("ledger line needs Python");
   const matches = refMatcher(ref);
@@ -166,6 +205,7 @@ function scanScopeLedger(
     if (labels.some((label) => !ASCII.test(label) || label.includes("%")))
       defer("ledger label needs Python");
     if (labelMatches(entry.ref, labels, matches)) {
+      if (inertRow(entry, receipt, inProject)) continue;
       if (receipt.ref !== ref && harmlessOtherReport(entry, receipt, assets)) continue;
       defer("other rows name the requested item");
     }
@@ -177,7 +217,8 @@ function scanScopeLedger(
 export const shorthandIdentity = (ref: string): ReturnType<typeof unverified> =>
   unverified(NUMERIC_SHORTHAND.exec(ref)?.[1] ?? "");
 
-function requirePlainOrchestrator(row: ScopeReceipt["row"]): void {
+function requirePlainShorthand(row: ScopeReceipt["row"], requested: string): void {
+  if (row.role !== "orchestrator" && row.ref !== requested) return;
   const ref = row.ref;
   if (typeof ref !== "string" || !EXACT_SHORTHAND.test(ref) || cleanRef(ref) !== ref)
     defer("unrecognized exact shorthand receipt");
@@ -192,6 +233,20 @@ function requirePlainGitEnv(vars: Readonly<Record<string, string | undefined>>):
       defer("relative Git selectors need Python");
 }
 
+function watchCheckout(
+  { row, journal }: ScopeReceipt,
+  env: ScopeEnv,
+  vars: Readonly<Record<string, string | undefined>>,
+): void {
+  const watch = (into: ReadJournal): void => watchDispatchGit(into, env.cwd, env.repoRoot, vars);
+  if (row.role === "orchestrator") return watch(journal ?? defer("no read journal"));
+  try {
+    if (journal !== undefined) watch(journal);
+  } catch {
+    return;
+  }
+}
+
 function checkShorthandScope(
   ref: string,
   accepted: ScopeReceipt,
@@ -199,32 +254,29 @@ function checkShorthandScope(
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
-  const orchestrator = row.role === "orchestrator";
-  if (orchestrator) requirePlainOrchestrator(row);
+  requirePlainShorthand(row, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
   if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
-  if (orchestrator)
-    watchDispatchGit(accepted.journal ?? defer("no read journal"), env.cwd, env.repoRoot, vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");
   const where = { cwd: env.cwd, env: vars };
   const top = toplevel(where);
+  watchCheckout(accepted, env, vars);
   if (
     realpathSync.native(top ?? resolve(env.cwd)) !==
     realpathSync.native(resolve(env.cwd, env.repoRoot))
   )
     defer("checkout root needs Python");
-  const implementations = scanScopeLedger(view, row, assets, ref);
-  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
-  if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  return repoOf("", where, alias) === row.repo
-    ? { status: "allow" }
-    : { status: "refuse", message: SCOPE_REFUSAL };
+  const inProject = (): boolean => repoOf("", where, alias) === row.repo;
+  const implementations = scanScopeLedger(view, row, assets, ref, inProject);
+  if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
+  if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
+  return inProject() ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
 }
 
 export function matchesRepoName(raw: string, repo: unknown, assets: YamlMap): boolean {

@@ -123,10 +123,11 @@ await runCases([
     defers: true,
   },
   {
-    name: "exact shorthand orchestrator defers another receipt for the same item",
-    ledger: lines(selection, { ...selection, run_id: "sel%2D1" }),
+    name: "exact shorthand orchestrator reads past another receipt for the same item",
+    ledger: lines(selection, { ...selection, run_id: "sel-0" }),
     args: flags({ "--ref": ref }),
-    defers: true,
+    strictState: true,
+    oracleOnlyCache: "identity",
   },
   {
     name: "exact shorthand orchestrator defers a bound replay",
@@ -149,10 +150,11 @@ await runCases([
     defers: true,
   },
   {
-    name: "exact shorthand orchestrator defers a shadowed row naming the item",
+    name: "exact shorthand orchestrator reads past a shadowed row naming the item",
     ledger: lines(selection, { ...elsewhere[0], ref }),
     args: flags({ "--ref": ref }),
-    defers: true,
+    strictState: true,
+    oracleOnlyCache: "identity",
   },
   {
     name: "exact shorthand final range remains deferred",
