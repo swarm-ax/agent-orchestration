@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { parsePolicyKnownFailures } from "../assets/failure-config.ts";
+import { dispatchPolicyField, parseField } from "./policy-fields.ts";
 import { runPolicy } from "./policy.ts";
 
 const valid = "ok: policy valid (1 field)";
@@ -261,4 +262,36 @@ void test("holds nothing but warns or repairs the minimum skill version", () => 
   assert.ok(!output(run(["- Skill-version: >=0.0.0"]), 0).includes("requires"));
   const bad = output(run(["- Skill-version: ~1.2.3"]), 1);
   assert.match(bad, pythonRegex(String.raw`action: edit AGENTS\.md: replace the Skill-version`));
+});
+
+// `parseField` and `dispatchPolicyField` are what every command but `policy` reads fields with.
+void test("keeps the other commands' parsers deferring what only policy answers", () => {
+  const cases: [string, string, string][] = [
+    ["Board", '{"state_prefixes":{}}', "unknown policy option"],
+    ["Board", '{"state_prefixes":{"later":["n"]}}', "unknown policy option"],
+    ["Supervision", '{"child_health":{"enabled":true}}', "unknown policy option"],
+    ["Surface", '{"nope":1}', "unknown policy option"],
+    ["Review-options", '{"looser_review":true}', "unknown policy option"],
+    ["Review-options", '{"post_cap_fix_review":true}', "strict policy options"],
+    ["Skill-version", ">=99.0.0", "typed policy field"],
+  ];
+  for (const [key, value, message] of cases)
+    for (const read of [parseField, dispatchPolicyField])
+      assert.throws(() => read(key, value, "."), { message }, `${key}: ${value}`);
+});
+
+void test("accepts an empty state prefix map and defers a HOME the lock path could escape", () => {
+  assert.ok(output(run(['- Board: {"state_prefixes":{}}']), 0).endsWith(valid + "\n"));
+  const home = mkdtempSync(join(tmpdir(), "policy-home-"));
+  try {
+    writeFileSync(join(home, "AGENTS.md"), "## Orchestration\n- Skill-version: >=99.0.0\n");
+    const result = runPolicy(["--repo", home], {
+      cwd: home,
+      assetsPath: join(home, "assets.yaml"),
+      env: { HOME: `${home}/link/..`, LANG: "C.UTF-8" },
+    });
+    assert.deepEqual(result, { kind: "defer", reason: "home directory needs Python" });
+  } finally {
+    rmSync(home, { force: true, recursive: true });
+  }
 });

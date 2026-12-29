@@ -266,10 +266,6 @@ const MAPS = new Map<string, Record<string, Check>>([
   [
     "Board",
     {
-      state_prefixes: (value: unknown) => {
-        if (isRecord(value) && Object.keys(value as object).length === 0) return true;
-        return deferNow("Board state prefixes");
-      },
       language: matches(re(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`)),
       stale_hours: count,
       owner_question_reminder_hours: count,

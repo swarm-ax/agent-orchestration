@@ -38,6 +38,9 @@ export function dropUnknown(
     if (nested !== undefined) kept[option] = keep(value, nested, [option]);
     else if (field === "Review-options" && option === "by_harness") deferNow("by_harness options");
   }
+  const prefixes = kept.state_prefixes;
+  if (field === "Board" && isMap(prefixes) && Object.keys(prefixes).length === 0)
+    delete kept.state_prefixes;
   if (dropped.some((path) => path.some((name) => !plainName.test(name))))
     deferNow("unknown policy option");
   const order = (path: readonly string[]) => path.join("\0");
@@ -108,7 +111,8 @@ export function compatibilityWarnings(
   const current = installed === undefined ? undefined : version(installed);
   const outdated = required !== undefined && (current === undefined || older(current, required));
   if (unknown.length === 0 && !outdated) return [];
-  if (home?.startsWith("/") !== true) return deferNow("home directory needs Python");
+  if (home?.startsWith("/") !== true || home.split("/").includes(".."))
+    return deferNow("home directory needs Python");
   const update = updateInstruction(dir, home);
   const source = policy.source ?? "AGENTS.md";
   const lines = unknown.map(
