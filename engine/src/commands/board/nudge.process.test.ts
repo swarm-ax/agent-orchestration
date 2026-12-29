@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { CAP, more } from "../../supervision/text.ts";
+import { runBoardCommand } from "./board.ts";
 import {
   BOARD_NUDGE_ERROR,
   BOARD_NUDGE_NOTE,
@@ -501,5 +511,117 @@ void test("CAS retry deduplicates telemetry rows and serialization defers before
       { message: "integer-like key order needs Python" },
     );
     assert.equal(appendCalled, false);
+  });
+});
+
+void test("board --nudge end-to-end matches Python parity on claim, rerun, and corrupt state", () => {
+  const mtime = new Date("2026-03-01T00:00:00Z");
+  const now = "2026-04-01T00:00:00+00:00";
+  const planText = [
+    "# Plan",
+    "",
+    "## Current state (rewrite in place)",
+    "",
+    "Owner thread: owner-1",
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | After | Updated |",
+    "|---|---|---|---|---|---|---|",
+    "| n1 | Item n1 | running |  | no | | |",
+    "",
+  ].join("\n");
+
+  const makeBox = (base: string, corruptState?: string) => {
+    const home = join(base, "home");
+    const work = join(base, "work");
+    const pdir = join(home, "plans");
+    const assetsPath = join(home, "assets.yaml");
+    mkdirSync(pdir, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(assetsPath, "providers: []\n");
+    const planPath = join(pdir, "n.md");
+    writeFileSync(planPath, planText);
+    utimesSync(planPath, mtime, mtime);
+    if (corruptState !== undefined) writeFileSync(join(pdir, NUDGE_STATE), corruptState);
+    const bin = join(base, "bin");
+    mkdirSync(bin, { recursive: true });
+    const gh = join(bin, "gh");
+    writeFileSync(gh, "#!/bin/sh\nexit 1\n");
+    chmodSync(gh, 0o755);
+    const env: NodeJS.ProcessEnv = {
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      LANG: "C.UTF-8",
+    };
+    return { home, work, pdir, assetsPath, env };
+  };
+
+  const runPy = (box: ReturnType<typeof makeBox>, args: string[]) => {
+    const proc = spawnSync("python3", [join(SCRIPTS, "orch.py"), "board", ...args], {
+      cwd: box.work,
+      env: { ...box.env, AO_NO_ENGINE: "1" },
+      encoding: "utf8",
+    });
+    assert.equal(proc.error, undefined);
+    return { exitCode: proc.status ?? 1, stdout: proc.stdout, stderr: proc.stderr };
+  };
+
+  withTmp((root) => {
+    const tsBox = makeBox(join(root, "ts"));
+    const pyBox = makeBox(join(root, "py"));
+    const tsArgs = ["--plans-dir", tsBox.pdir, "--nudge", "--now", now];
+    const pyArgs = ["--plans-dir", pyBox.pdir, "--nudge", "--now", now];
+
+    // 1. Initial claim writes .board-nudges.json and matches Python stdout/stderr/exitCode.
+    const ts1 = runBoardCommand(tsArgs, {
+      home: tsBox.home,
+      cwd: tsBox.work,
+      assetsPath: tsBox.assetsPath,
+      env: tsBox.env,
+    });
+    const py1 = runPy(pyBox, pyArgs);
+    assert.equal(ts1.kind, "handled");
+    assert.equal(ts1.exitCode, py1.exitCode);
+    assert.equal(ts1.stderr, py1.stderr);
+    assert.equal(
+      ts1.stdout.replaceAll(tsBox.pdir, "<PDIR>"),
+      py1.stdout.replaceAll(pyBox.pdir, "<PDIR>"),
+    );
+    assert.equal(
+      readFileSync(join(tsBox.pdir, NUDGE_STATE), "utf8"),
+      readFileSync(join(pyBox.pdir, NUDGE_STATE), "utf8"),
+    );
+
+    // 2. Same-day rerun deduplicates identically.
+    const ts2 = runBoardCommand(tsArgs, {
+      home: tsBox.home,
+      cwd: tsBox.work,
+      assetsPath: tsBox.assetsPath,
+      env: tsBox.env,
+    });
+    const py2 = runPy(pyBox, pyArgs);
+    assert.equal(ts2.kind, "handled");
+    assert.equal(ts2.exitCode, py2.exitCode);
+    assert.equal(ts2.stderr, py2.stderr);
+    assert.equal(
+      ts2.stdout.replaceAll(tsBox.pdir, "<PDIR>"),
+      py2.stdout.replaceAll(pyBox.pdir, "<PDIR>"),
+    );
+
+    // 3. Corrupt state exits 1 with exact Python error line.
+    const tsBad = makeBox(join(root, "ts-bad"), "{bad json");
+    const pyBad = makeBox(join(root, "py-bad"), "{bad json");
+    const ts3 = runBoardCommand(["--plans-dir", tsBad.pdir, "--nudge", "--now", now], {
+      home: tsBad.home,
+      cwd: tsBad.work,
+      assetsPath: tsBad.assetsPath,
+      env: tsBad.env,
+    });
+    const py3 = runPy(pyBad, ["--plans-dir", pyBad.pdir, "--nudge", "--now", now]);
+    assert.equal(ts3.kind, "handled");
+    assert.equal(ts3.exitCode, 1);
+    assert.equal(ts3.exitCode, py3.exitCode);
+    assert.equal(ts3.stdout, py3.stdout);
+    assert.equal(ts3.stderr, py3.stderr);
   });
 });

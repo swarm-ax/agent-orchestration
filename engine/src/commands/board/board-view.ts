@@ -49,6 +49,77 @@ export type BoardProjection = {
   backlog: readonly string[];
 };
 type RenderPage = (projection: BoardProjection) => SelectionResult;
+export type NudgeOpts = {
+  timezone: string;
+  usageLedgerEnabled: boolean;
+  nudgeDay: (nowIso: string, timezone?: string) => string;
+  nudgeCandidates: (
+    plans: readonly {
+      name: string;
+      stale: boolean;
+      lagCount: number;
+      owningThread: string | null;
+    }[],
+    day: string,
+    ctx: {
+      cwd: string;
+      pdir: string;
+      assetsPath?: string | undefined;
+      plansDir?: string | undefined;
+    },
+  ) => readonly {
+    name: string;
+    key: string;
+    thread: string;
+    reason: "lag" | "stale";
+    action: string;
+  }[];
+  boardNudges: (
+    candidates: readonly {
+      name: string;
+      key: string;
+      thread: string;
+      reason: "lag" | "stale";
+      action: string;
+    }[],
+    day: string,
+    pdir: string,
+    claim: boolean,
+    lineLimit: number | undefined,
+    nowIso?: string,
+  ) =>
+    | {
+        kind: "ok";
+        nudges: readonly {
+          name: string;
+          key: string;
+          thread: string;
+          reason: "lag" | "stale";
+          action: string;
+        }[];
+        extra: number;
+        note: string | undefined;
+      }
+    | { kind: "error"; action: string };
+  nudgeDecisionPart: (
+    claim: boolean,
+    hasNudges: boolean,
+    note: string | undefined,
+    claimCommand: string,
+  ) => string | undefined;
+  formatNudgeLines: (
+    nudges: readonly {
+      name: string;
+      key: string;
+      thread: string;
+      reason: "lag" | "stale";
+      action: string;
+    }[],
+    extra: number,
+    full: boolean,
+  ) => string[];
+};
+type NudgeState = { lines: string[]; note: string | undefined; action: string | undefined };
 type Ctx = {
   now: number;
   nowIso: string;
@@ -57,6 +128,7 @@ type Ctx = {
   folded: StatePrefixes | undefined;
   page: RenderPage | undefined;
   rec?: ReconcileResult | undefined;
+  nudge?: NudgeState | undefined;
 };
 type Line = { view: BoardStatus; row: Row; held: boolean };
 
@@ -157,6 +229,71 @@ function itemLine(
   return line + said;
 }
 
+function claimBoardCommand(parsed: Parsed): string {
+  const keep = ["--mine", "--plans-dir", "--assets", "--now", "--forge-repo"];
+  const parts = [
+    "orch.py",
+    "board",
+    "--nudge",
+    ...(parsed.flags.has("--full") ? ["--full"] : []),
+    ...keep.flatMap((f) => {
+      const value = parsed.flags.get(f);
+      return typeof value === "string" ? [f, value] : [];
+    }),
+  ];
+  return parts.map(shellQuote).join(" ");
+}
+
+function resolveNudges(
+  ctx: Ctx,
+  env: BoardEnv,
+  pdir: string,
+  views: readonly BoardStatus[],
+  owner: OwnerOpts | undefined,
+  opts: NudgeOpts | undefined,
+): NudgeState | SelectionResult {
+  const staleOwned = views.filter((view) => view.stale && view.plan.owner !== null);
+  if (staleOwned.length === 0) return { lines: [], note: undefined, action: undefined };
+  if (ctx.page !== undefined || owner !== undefined) deferNow("nudge offers need Python");
+  const claim = ctx.parsed.flags.has("--nudge");
+  if (claim && opts?.usageLedgerEnabled === true) deferNow("nudge quality ledger needs Python");
+  if (opts === undefined) return { lines: [], note: undefined, action: undefined };
+  const day = opts.nudgeDay(ctx.nowIso, opts.timezone);
+  const flagStr = (name: string): string | undefined => {
+    const value = ctx.parsed.flags.get(name);
+    return typeof value === "string" ? value : undefined;
+  };
+  const candidates = opts.nudgeCandidates(
+    staleOwned.map((view) => ({
+      name: view.plan.slug,
+      stale: view.stale,
+      lagCount: 0,
+      owningThread: view.plan.owner,
+    })),
+    day,
+    { cwd: env.cwd, pdir, assetsPath: flagStr("--assets"), plansDir: flagStr("--plans-dir") },
+  );
+  const res = opts.boardNudges(
+    candidates,
+    day,
+    pdir,
+    claim,
+    ctx.full ? undefined : CAP,
+    ctx.nowIso,
+  );
+  if (res.kind === "error") return handled(1, [`error: 1 problem(s); action: ${res.action}`]);
+  return {
+    lines: opts.formatNudgeLines(res.nudges, res.extra, ctx.full),
+    note: res.note,
+    action: opts.nudgeDecisionPart(
+      claim,
+      res.nudges.length > 0,
+      res.note,
+      claimBoardCommand(ctx.parsed),
+    ),
+  };
+}
+
 export function planBoard(
   env: BoardEnv,
   parsed: Parsed,
@@ -175,6 +312,7 @@ export function planBoard(
     nowIso: string,
     all: readonly Plan[],
   ) => ReconcileResult,
+  nudgeOpts?: NudgeOpts,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -190,8 +328,12 @@ export function planBoard(
       (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
     )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
-  if (views.some((view) => view.stale && view.plan.owner !== null))
-    deferNow("nudge offers need Python");
+  const staleOwned = views.filter((view) => view.stale && view.plan.owner !== null);
+  if (reconcile === undefined && staleOwned.length > 0) {
+    if (ctx.page !== undefined || owner !== undefined) deferNow("nudge offers need Python");
+    if (ctx.parsed.flags.has("--nudge") && nudgeOpts?.usageLedgerEnabled === true)
+      deferNow("nudge quality ledger needs Python");
+  }
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   let flowed: readonly string[];
   let ranked: ReturnType<Rank> | undefined;
@@ -214,6 +356,9 @@ export function planBoard(
       deferNow("backlog ranking needs Python");
     // A reconciliation has written its caches by now, so it never ranks: nothing may defer then.
     ranked = rank?.(all, nowIso);
+    const nudged = resolveNudges(ctx, env, pdir, views, owner, nudgeOpts);
+    if ("kind" in nudged) return nudged;
+    ctx.nudge = nudged;
   }
   return report(ctx, pdir, vars, all, views, advisory, owner, {
     lines: [...flowed, ...(ranked?.lines ?? []), ...health.lines],
@@ -284,6 +429,7 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
       : []),
     ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
     ...(ctx.rec?.nudges === undefined ? [] : [ctx.rec.nudges.action]),
+    ...(ctx.nudge?.action === undefined ? [] : [ctx.nudge.action]),
     ...(counts.advice === null ? [] : [counts.advice]),
     ...(ctx.rec?.flowActions ?? []),
   ];
@@ -326,8 +472,10 @@ function ownerSection(
 
 const boardTail = (ctx: Ctx, advisory: string | undefined): string[] => [
   ...(ctx.rec?.notes ?? []).map((n) => "note: " + n),
+  ...(ctx.nudge?.note === undefined ? [] : ["note: " + ctx.nudge.note]),
   ...(advisory === undefined ? [] : ["note: " + advisory]),
   ...(ctx.rec?.nudges?.lines ?? []),
+  ...(ctx.nudge?.lines ?? []),
 ];
 
 const ageLinesOf = (ctx: Ctx, views: readonly BoardStatus[]): string[] => {

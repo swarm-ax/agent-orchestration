@@ -8,9 +8,15 @@ import { planBoard } from "./board-view.ts";
 import {
   boardBacklog,
   boardFlow,
+  boardNudges,
   clock,
+  formatNudgeLines,
   makeBoardReconcile,
   noAlerts,
+  NUDGE_STATE,
+  nudgeCandidates,
+  nudgeDay,
+  nudgeDecisionPart,
   requirePortedSections,
   withProposal,
 } from "./extras.ts";
@@ -177,6 +183,15 @@ function showBoard(
     boardFlow(env, assets),
     rank,
     rec,
+    {
+      timezone: extras?.nudgeTimezone ?? "UTC",
+      usageLedgerEnabled: extras?.usageLedgerEnabled ?? false,
+      nudgeDay,
+      nudgeCandidates,
+      boardNudges,
+      nudgeDecisionPart,
+      formatNudgeLines,
+    },
   );
 }
 
@@ -189,7 +204,7 @@ const reconcileHook = (
   makeBoardReconcile(
     env,
     parsed.flags,
-    !absent(resolve(pdir, ".board-nudges.json")),
+    !absent(resolve(pdir, NUDGE_STATE)),
     assets?.raw,
     assets?.board.folded,
     assets?.board.prefixes.pending?.[0] ?? "pending",

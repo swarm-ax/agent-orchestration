@@ -998,7 +998,7 @@
   },
   {
     "args": ["board", "--nudge"],
-    "expect": "deferred: nudge claims need Python",
+    "expect": "handled",
     "stage": 3
   },
   {

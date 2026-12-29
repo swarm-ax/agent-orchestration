@@ -14,7 +14,9 @@ import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 export const NUDGE_STATE = ".board-nudges.json";
+/** @public Used by nudge.process.test.ts. */
 export const BOARD_NUDGE_NOTE = "board nudge state unreadable; repair it before claiming nudges";
+/** @public Used by nudge.process.test.ts. */
 export const BOARD_NUDGE_ERROR = "restore access to valid board nudge state";
 
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
@@ -38,12 +40,13 @@ export type NudgeCandidate = {
 export type NudgeCommandContext = {
   cwd: string;
   pdir: string;
-  assetsPath?: string;
-  defaultAssetsPath?: string;
-  repo?: string;
-  plansDir?: string;
-  harness?: string;
+  assetsPath?: string | undefined;
+  defaultAssetsPath?: string | undefined;
+  repo?: string | undefined;
+  plansDir?: string | undefined;
+  harness?: string | undefined;
 };
+/** @public Used by nudge.process.test.ts. */
 export type NudgeClaimRow = {
   event: "board-nudge";
   ts: string;
@@ -200,7 +203,10 @@ function parseBoardStateText(text: string, path: string): BoardStateRead {
     : validateBoardState(loaded, path);
 }
 
-/** `_read_board_state`: loads and validates `.board-nudges.json`. Missing file gives `{ days: {} }`. */
+/**
+ * `_read_board_state`: loads and validates `.board-nudges.json`. Missing file gives `{ days: {} }`.
+ * @public Used by nudge.process.test.ts.
+ */
 export function readBoardNudgeState(path: string): { state: Json; days: Record<string, string> } {
   const parsed = parseBoardStateText(readState(path, MISSING_STATE).text, path);
   if (parsed.kind === "invalid") throw new Error(parsed.message);
@@ -218,7 +224,10 @@ function unclaimed(
   return { emitted, extra: available.length - emitted.length };
 }
 
-/** `_quality_claim_rows` for `event = "board-nudge"`. */
+/**
+ * `_quality_claim_rows` for `event = "board-nudge"`.
+ * @public Used by nudge.process.test.ts.
+ */
 export function buildBoardNudgeClaimRows(
   statePath: string,
   emitted: readonly NudgeCandidate[],
