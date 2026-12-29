@@ -57,7 +57,7 @@ export type LaunchInput = {
 };
 
 function launchRepo(
-  { fields, repoDir, env }: LaunchInput,
+  { fields, repoDir, env }: Pick<LaunchInput, "fields" | "repoDir" | "env">,
   aliases: ReturnType<typeof repoAliases>,
 ) {
   const named = fields.get("Repo-name");
@@ -69,6 +69,18 @@ function launchRepo(
     // Non-ASCII repository names need Python's validation.
   }
   return deferNow("Repo-name needs Python");
+}
+
+export function launchRepoBase(
+  rawBase: string,
+  spec: ParsedLaunchSpec,
+  assets: YamlMap,
+  fields: ReadonlyMap<string, string>,
+  repoDir: string,
+  env: DispatchEnv,
+): string {
+  if (!spec.compiled) return rawBase;
+  return launchRepo({ fields, repoDir, env }, repoAliases(assets)) ?? rawBase;
 }
 
 export function compileLaunch(

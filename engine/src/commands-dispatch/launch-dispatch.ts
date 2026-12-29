@@ -24,20 +24,17 @@ import {
 } from "./launch-payload.ts";
 import { resolveLaunchHarness, resolveLaunchModel } from "./launch-resolve.ts";
 import {
+  checkLaunchPause,
   checkManagedPlan,
-  checkPlanPause,
   computePhaseRef,
   defaultAssetsPath,
-  escalationFindings,
   finalizeHeader,
   formatResolveFailure,
-  launchRepoBase,
   orchestratorHeaderLines,
   resolvePlanPath,
   reviewerDegradation,
 } from "./launch-roles.ts";
 import { readCatalogSpec, type LaunchWorkspace, type ParsedLaunchSpec } from "./launch-spec.ts";
-import { requireNoPause } from "./pause-check.ts";
 import { deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
 type ResolvedOffer = Extract<ReturnType<typeof resolveLaunchModel>, { kind: "resolved" }>;
@@ -218,15 +215,14 @@ function buildPayload(
   const now = new Date();
   const clientRequestId = `launch-${slug}-${r.provider}-${r.model}-${r.effort}-${utcStamp(now)}`;
   const rawBase = basename(trimEdge(repoDir, (c) => c === "/" || c === "\\")) || "unknown";
-  const repoBase = launchRepoBase(rawBase, spec, assets, policyFields, repoDir, env);
+  const repoBase = briefs.launchRepoBase(rawBase, spec, assets, policyFields, repoDir, env);
   const phaseRef = computePhaseRef(spec, options.ref, clientRequestId);
-  const base = buildHeader(
-    spec,
-    r.displayRef,
-    r,
-    reviewerDegradation(r).degLine,
-    escalationFindings(assets),
-  );
+  const rawFindings: unknown = preference(assets, "escalation.findings");
+  const findings =
+    typeof rawFindings === "number" && Number.isInteger(rawFindings) && rawFindings >= 1
+      ? rawFindings
+      : 3;
+  const base = buildHeader(spec, r.displayRef, r, reviewerDegradation(r).degLine, findings);
   const header = finalizeHeader(base, spec, planPath, selfReview, lang, phaseRef, repoBase, env);
   const compiled = spec.compiled
     ? briefs.compileLaunch({ ...input, phaseRef }, header, selfReview, now)
@@ -342,8 +338,7 @@ export function dispatchLaunch(
   const specAbs = resolve(env.cwd, specPath);
   const planPath = spec.plan !== undefined ? resolvePlanPath(specAbs, spec.plan) : undefined;
   const slug = slugOf(spec.title);
-  if (planPath !== undefined) checkPlanPause(planPath);
-  else requireNoPause(join(dirname(resolve(env.assetsPath)), "plans"), options.ref ?? slug);
+  checkLaunchPause(planPath, env, options.ref ?? slug);
   if (planPath !== undefined) {
     const failed = checkManagedPlan(
       planPath,

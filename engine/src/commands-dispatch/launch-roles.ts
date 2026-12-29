@@ -4,12 +4,10 @@ import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { runPlanCheck } from "../commands-plans/plan-check.ts";
-import { aliasRepo, repoAliases, validRepoName } from "../commands/landing/identity.ts";
-import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
-import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanupStaleLaunchPayloads, safeRealPath } from "./launch-payload.ts";
 import type { LaunchResolveResult } from "./launch-resolve.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
+import { requireNoPause } from "./pause-check.ts";
 import { shellQuote } from "./pycompat.ts";
 import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
@@ -70,7 +68,16 @@ export function resolvePlanPath(specAbs: string, plan: string): string {
   return pyRealPath(isAbsolute(plan) ? plan : `${dirname(specAbs)}/${plan}`);
 }
 
-export function checkPlanPause(planPath: string): void {
+export function checkLaunchPause(
+  planPath: string | undefined,
+  env: DispatchEnv,
+  ref: string,
+): void {
+  if (planPath !== undefined) checkPlanPause(planPath);
+  else requireNoPause(join(dirname(resolve(env.assetsPath)), "plans"), ref);
+}
+
+function checkPlanPause(planPath: string): void {
   let info;
   try {
     info = statSync(planPath);
@@ -127,11 +134,6 @@ export function defaultAssetsPath(env: DispatchEnv): string {
 
 function isCustomAssets(env: DispatchEnv): boolean {
   return safeRealPath(env.assetsPath) !== safeRealPath(defaultAssetsPath(env));
-}
-
-export function escalationFindings(assets: YamlMap): number {
-  const raw: unknown = preference(assets, "escalation.findings");
-  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 ? raw : 3;
 }
 
 export function reviewerDegradation(r: ResolvedOffer): {
@@ -230,29 +232,6 @@ function multiItemPlanLines(planPath: string, env: DispatchEnv): string[] {
     "completion: commit the verified result with item --complete-event <run-id> --thread <child-id> --state <state>; follow its action",
     "fallback: use tick --managed with the plan's thread snapshot; see references/supervision.md",
   ];
-}
-
-export function launchRepoBase(
-  rawBase: string,
-  spec: ParsedLaunchSpec,
-  assets: YamlMap,
-  policyFields: ReadonlyMap<string, string>,
-  repoDir: string,
-  env: DispatchEnv,
-): string {
-  if (!spec.compiled) return rawBase;
-  const aliases = repoAliases(assets);
-  const alias = (n: string) => aliasRepo(n, aliases) ?? n;
-  const named = policyFields.get("Repo-name");
-  if (named === undefined) {
-    return logCheckoutRepo({ cwd: repoDir, env: env.env ?? {} }, alias) ?? rawBase;
-  }
-  try {
-    if (validRepoName(named)) return alias(named);
-  } catch {
-    // Non-ASCII repository names need Python's validation.
-  }
-  return deferNow("Repo-name needs Python");
 }
 
 export function computePhaseRef(

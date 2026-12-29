@@ -2,11 +2,9 @@
 // Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import { rankLadder } from "../commands-routing/ladder-rank.ts";
 import { candRef, offerRef } from "../commands-routing/rank.ts";
-import { sameFamily } from "../commands-routing/reviewer-identity.ts";
-import { rankReviewer } from "../commands-routing/reviewer-rank.ts";
+import { rankReviewer, sameFamily } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
-import type { RoutingEnv } from "../commands-routing/types.ts";
 import {
   Defer,
   exposedModels,
@@ -32,6 +30,7 @@ import { deferNow, type DispatchEnv } from "./result.ts";
 export { classifyRubric, effortOptionKey, t3SelectionOptions };
 export { resolveLaunchHarness };
 
+type RoutingEnv = Parameters<typeof loadSelectHost>[0];
 type LaunchResolveInput = {
   spec: ParsedLaunchSpec;
   env: DispatchEnv;
