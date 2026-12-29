@@ -22,7 +22,13 @@ export { sameIdentity, parseGithubRemote };
 export { CONTROLS, hasParentLink };
 export { unverified } from "../commands/ledger/attempt.ts";
 export { selectHistoryRow, type History, wellFormedShadow } from "../host/select-history.ts";
-export { dispatchReviewRow, noteElsewhere, noteOwn, requireSettled } from "../host/select-doubt.ts";
+export {
+  dispatchReviewRow,
+  noteElsewhere,
+  noteOwn,
+  plainSelectIgnore,
+  requireSettled,
+} from "../host/select-doubt.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(

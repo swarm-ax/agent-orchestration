@@ -24,6 +24,7 @@ import {
   type History,
   noteElsewhere,
   noteOwn,
+  plainSelectIgnore,
   requireSettled,
   PULL,
   PULL_URL,
@@ -302,7 +303,7 @@ function selectionHistory(
   if (!differs(row, subject)) return;
   const history = selectHistoryRow(row, subject);
   if (history === "round") rounds.push(parsedRow(source));
-  return history;
+  return history ?? (plainSelectIgnore(row, subject, source.text) ? "uncertain" : undefined);
 }
 
 function itemHistory(
