@@ -6,6 +6,8 @@ import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
 import {
   directory,
+  hasKey,
+  adviseRetry,
   encode,
   deferOptions,
   keyedCommands,
@@ -20,8 +22,14 @@ const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
 type Permit = (command: string, argv: readonly string[]) => boolean;
-type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit };
-type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit } & RpcOptions;
+type RpcOptions = { durable?: boolean | undefined };
+type Reply = {
+  jsonrpc: string;
+  id: unknown;
+  result?: unknown;
+  error?: { code: number; message: string; data?: string | undefined };
+};
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
   id,
@@ -144,7 +152,7 @@ function prepare(
 
 function withHarness(caller: Caller, harness: string | null): Caller {
   if (harness === null || harness.trim() === "") return caller;
-  return { cwd: caller.cwd, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
+  return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
@@ -171,6 +179,7 @@ function parserReply(
   argv: string[],
   id: unknown,
   caller: Caller,
+  method: string,
 ): Reply | typeof defer | undefined {
   if (argv.includes("--help") || argv.includes("-h")) {
     const stdout = helpText(command, argv, caller.env);
@@ -180,7 +189,14 @@ function parserReply(
   }
   const flags: readonly string[] = cli.orch[command as keyof typeof cli.orch];
   if (argv.some((arg) => arg.startsWith("--") && !flags.includes(arg.split("=")[0] ?? "")))
-    return defer;
+    return method === "mutate" &&
+      command === "log" &&
+      argv.some(
+        (arg) =>
+          arg.startsWith("--") && !flags.some((flag) => flag.startsWith(arg.split("=")[0] ?? "")),
+      )
+      ? paramsError(id)
+      : defer;
   if (argv.length === 0 && (command === "item" || command === "plan-check")) {
     const usage =
       command === "item"
@@ -227,9 +243,12 @@ function keyedAction(
     const reply = keyedMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
-    return reply.code === -32603
-      ? failure(id)
-      : error(id, -32000, "Command could not complete; check inputs and local state");
+    const response =
+      reply.code === -32603
+        ? failure(id)
+        : error(id, -32000, "Command could not complete; check inputs and local state");
+    if (caller.durable === true && response.error) adviseRetry(response.error, reply.message);
+    return response;
   };
 }
 
@@ -240,7 +259,7 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
-  const answer = parserReply(command, argv, id, caller);
+  const answer = parserReply(command, argv, id, caller, method);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
@@ -278,7 +297,7 @@ function commandAction(
   return () => invoke(command, argv, id, caller);
 }
 
-type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean };
+type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean; advise?: boolean };
 function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const bad = { action: invalid(), notify: false, id: null, mutation: false };
   if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;
@@ -289,7 +308,9 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
     ? prepare(method, params, id, caller, batch)
     : error(id, -32602, "Invalid cwd");
   const mutation = method === "mutate" && !(typeof action === "object" && refused.has(action));
-  return { action, notify: !Object.hasOwn(item, "id"), id, mutation };
+  const advise =
+    caller?.durable === true && method === "mutate" && record(params) && hasKey(params.argv);
+  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, advise };
 }
 
 const notRun = (id: unknown): Reply =>
@@ -305,7 +326,7 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
   if (blocked && !held) return undefined;
   const replies: Reply[] = [];
 
-  for (const { action, notify, id, mutation } of steps) {
+  for (const { action, notify, id, mutation, advise } of steps) {
     let response: Reply | typeof defer;
     try {
       const unsafe = held && (mutation || action === defer);
@@ -317,6 +338,7 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
       if (!held) return undefined;
       response = notRun(id);
     }
+    if (advise === true && response.error) adviseRetry(response.error);
     if (!notify) replies.push(response);
   }
   return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
@@ -350,7 +372,7 @@ function resolveCaller(context: unknown): (Caller & { mask?: number }) | undefin
 export function executeRpc(
   raw: Uint8Array,
   context: unknown = null,
-  permit?: Permit,
+  options: Permit | RpcOptions = {},
 ): string | undefined {
   let request: unknown;
   try {
@@ -363,7 +385,10 @@ export function executeRpc(
   const mask = caller?.mask;
   const previous = typeof mask === "number" ? process.umask(mask) : undefined;
   try {
-    return execute(request, caller && permit ? { ...caller, permit } : caller);
+    return execute(
+      request,
+      caller && { ...caller, ...(typeof options === "function" ? { permit: options } : options) },
+    );
   } finally {
     if (previous !== undefined) process.umask(previous);
   }

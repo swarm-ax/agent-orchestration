@@ -96,8 +96,17 @@ async function nodeMain(): Promise<number | undefined> {
 }
 
 async function entry(): Promise<number | undefined> {
+  if (process.argv[2] === "--rpc-worker") {
+    const mode = process.argv[3];
+    if (
+      process.argv.length === 3 ||
+      (process.argv.length === 4 && (mode === "--durable" || mode === "--no-durable"))
+    )
+      return (await import("./rpc-worker.ts")).rpcWorker(
+        mode === undefined ? undefined : mode === "--durable",
+      );
+  }
   if (process.argv.length === 3) {
-    if (process.argv[2] === "--rpc-worker") return (await import("./rpc-worker.ts")).rpcWorker();
     if (
       process.platform !== "win32" &&
       process.argv[2] === "--rpc" &&

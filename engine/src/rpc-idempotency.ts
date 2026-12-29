@@ -24,7 +24,7 @@ export function directory(cwd: unknown): string | undefined {
   return undefined;
 }
 
-type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; durable?: boolean | undefined };
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
@@ -99,23 +99,23 @@ export function validFrictionPrefix(argv: string[], env: NodeJS.ProcessEnv): boo
   }
 }
 
-/**
- * Whether this call syncs its own writes under `durability: on`; `undefined` leaves it to Python. An
- * RPC worker shares the daemon group's syncs, so only the direct CLI does.
- */
-function syncsAlone(assets: string, fallback: string, cli: boolean): boolean | undefined {
+/** A daemon pins the barrier. Standalone RPC and CLI use the default assets, never --assets. */
+function syncsAlone(
+  assets: string,
+  fallback: string,
+  pinned: boolean | undefined,
+): boolean | undefined {
   let durable = false;
   for (const path of new Set([assets, fallback])) {
     if (!fs.existsSync(path)) continue;
     const info = fs.statSync(path);
     if (!info.isFile() || info.size > 1048576) return undefined;
-    // Python's CLI reads durability from the default assets, not from --assets.
-    if (cli && path !== fallback) continue;
+    if (path !== fallback || pinned !== undefined) continue;
     const setting = durability(path);
-    if (cli && setting === "on") durable = true;
+    if (setting === "on") durable = true;
     else if (setting !== "off") return undefined;
   }
-  return durable;
+  return pinned ?? durable;
 }
 
 const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
@@ -156,7 +156,7 @@ export function keyedMutation(
     // The item handler sees the selected assets as its default and cannot carry
     // a different --assets path into the follow-up command saved in the receipt.
     if (command === "item" && assets !== fallback) return;
-    const durable = syncsAlone(assets, fallback, cli !== undefined);
+    const durable = syncsAlone(assets, fallback, caller.durable);
     if (durable === undefined) return;
     const root = join(dirname(physical(assets)), ".idempotency");
     const ledger = physical(
@@ -198,6 +198,25 @@ export function deferOptions(argv: string[], harness: string | null, method: str
   return (
     method === "mutate" &&
     (harness !== null || argv.includes("--help") || argv.includes("-h")) &&
-    argv.some((arg) => arg.split("=")[0] === "--idempotency-key")
+    hasKey(argv)
   );
+}
+
+export function hasKey(argv: unknown): boolean {
+  return (
+    Array.isArray(argv) &&
+    argv.some(
+      (arg: unknown) => typeof arg === "string" && arg.split("=")[0] === "--idempotency-key",
+    )
+  );
+}
+
+export function adviseRetry(error: { code: number; message: string }, detail?: string): void {
+  if (error.message.includes("; action: ")) return;
+  error.message +=
+    "; action: " +
+    (detail ??
+      (error.code === -32602
+        ? "correct the command and its arguments, then retry"
+        : "check whether the mutation ran before retrying"));
 }

@@ -4,7 +4,7 @@ import process from "node:process";
 import { executeRpc } from "./rpc-executor.ts";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-function reply(line: Buffer): string {
+function reply(line: Buffer, durable: boolean | undefined): string {
   const tab = line.indexOf(9);
   let context: unknown = false;
   if (tab >= 0) {
@@ -14,22 +14,23 @@ function reply(line: Buffer): string {
       context = false;
     }
   }
-  return (executeRpc(line.subarray(tab + 1), context) ?? '{"status":"defer"}') + "\n";
+  return (executeRpc(line.subarray(tab + 1), context, { durable }) ?? '{"status":"defer"}') + "\n";
 }
 
-export async function rpcWorker(): Promise<number> {
+export async function rpcWorker(durable?: boolean): Promise<number> {
   const parts: Buffer[] = [];
   for await (const chunk of process.stdin) {
     if (!Buffer.isBuffer(chunk)) throw new Error("Expected binary RPC input");
     let start = 0;
     for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, start)) {
       parts.push(chunk.subarray(start, end));
-      if (!process.stdout.write(reply(Buffer.concat(parts)))) await once(process.stdout, "drain");
+      if (!process.stdout.write(reply(Buffer.concat(parts), durable)))
+        await once(process.stdout, "drain");
       parts.length = 0;
       start = end + 1;
     }
     if (start < chunk.length) parts.push(chunk.subarray(start));
   }
-  if (parts.length) process.stdout.write(reply(Buffer.concat(parts)));
+  if (parts.length) process.stdout.write(reply(Buffer.concat(parts), durable));
   return 0;
 }

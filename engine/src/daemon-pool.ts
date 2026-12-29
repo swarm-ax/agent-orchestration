@@ -73,7 +73,9 @@ function spawnLaneWorker(durable: boolean, kind: "python" | "ts" = "python"): La
   const python = ts ? undefined : interpreter();
   const child = spawn(
     ts ? process.execPath : (python?.path ?? "python3"),
-    ts ? [workerCli, "--rpc-worker"] : ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
+    ts
+      ? [workerCli, "--rpc-worker", durable ? "--durable" : "--no-durable"]
+      : ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
     {
       stdio: ["pipe", "pipe", "inherit"],
       detached: process.platform !== "win32",
@@ -365,7 +367,7 @@ export class LanePool {
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Server shutting down"));
     if (signal?.aborted === true)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Request cancelled"));
-    const tsBackend = this.opts.backend === "ts" && !this.durable;
+    const tsBackend = this.opts.backend === "ts";
     const key = opt?.key ?? "default";
     const python = opt?.python === true || !tsBackend || this.shouldReusePython(key, request);
     const blocked = python ? this.blockPython(line, request, tsBackend, opt?.guard) : undefined;
