@@ -2,39 +2,54 @@ import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { scopedLegacyRefs } from "../landing/legacy-item-refs.ts";
 import { orchCommand } from "../selection/policy-check.ts";
 import { deferNow } from "../selection/types.ts";
+import { approvalAction, approvalReport } from "./check-approvals.ts";
+import { escalationPreferences } from "./check-escalation.ts";
 import { preferenceReport } from "./check-preference-report.ts";
 import { plainPreferences } from "./check-prefs.ts";
 import { providerReport } from "./check-provider-report.ts";
 import { checkErrors, reportedRetroKey, retroReport } from "./check-retro-report.ts";
-export {
-  escalationPreferences,
-  groupWarnings,
-  plainAssets,
-  rejected,
-  transferring,
-} from "./check-data.ts";
+export { groupWarnings, plainAssets, rejected, transferring } from "./check-data.ts";
 
 export function assetReport(
   assets: YamlMap,
   safe: YamlMap,
   example: YamlMap,
+  catalog: YamlMap,
   path: string,
   full: boolean,
   tzpath: string | undefined,
-): { projected: YamlMap; retro: string[]; errors: string[] } {
+): { projected: YamlMap; retro: string[]; errors: string[]; approvalProviders: string[] } {
   if (tzpath !== undefined && typeof preference(assets, "ledger.daily_timezone") === "string")
     deferNow("custom time zone database needs the full check");
-  const providers = providerReport(safe, path);
+  const escalation = escalationPreferences(safe);
+  const providers = providerReport(escalation.assets, path);
   const prefs = preferenceReport(providers.assets, path);
+  if (escalation.namespace.length > 0 && prefs.scopes.length > 0)
+    deferNow("inherited escalation namespace needs the full check");
+  const approvals = approvalReport(assets, catalog);
+  prefs.copy.delete("approved_emergency");
+  prefs.copy.delete("approved_fast");
+  const approvalPrefs = prefs.copy.get("approvals");
+  if (approvalPrefs instanceof Map && approvalPrefs.has("reset_drop_margin")) {
+    const rest = new Map<string, YamlValue>();
+    approvalPrefs.forEach((value, key) => rest.set(key, value));
+    rest.delete("reset_drop_margin");
+    prefs.copy.set("approvals", rest);
+  }
   const errors = [
     ...prefs.read,
     ...providers.errors,
     ...providers.layout,
-    ...(providers.layout.length === 0 ? prefs.scopes.flatMap((scope) => scope.errors) : []),
-    ...prefs.errors,
     ...(scopedLegacyRefs(assets)
       ? ["assets: put preferences.review.legacy_item_refs in base assets.yaml"]
       : []),
+    ...(providers.layout.length === 0 ? prefs.scopes.flatMap((scope) => scope.errors) : []),
+    ...approvals.errors,
+    ...escalation.namespace,
+    ...prefs.errors,
+    ...escalation.orchestrator,
+    ...prefs.phase,
+    ...escalation.phase,
     ...providers.fields,
   ];
   const retro = retroReport(assets, path, errors, full);
@@ -55,14 +70,19 @@ export function assetReport(
   const action = prefs.read.length
     ? `in ${path}, write preferences.models as a map with avoid: [model-id, ...] using the intended IDs, fix any other reported errors, and rerun`
     : "fix the entries above in catalog.yaml or assets.yaml and rerun check";
-  if (errors.length > 0) {
-    const lines = [
-      ...checkErrors(errors, full),
-      `error: ${errors.length} problem(s); action: ${action}`,
-    ];
-    return { projected: providers.assets, retro, errors: lines };
-  }
-  return { projected: providers.assets, retro, errors };
+  const lines =
+    errors.length === 0
+      ? []
+      : [
+          ...checkErrors(errors, full),
+          approvalAction(errors, path) ?? `error: ${errors.length} problem(s); action: ${action}`,
+        ];
+  return {
+    projected: providers.assets,
+    retro,
+    errors: lines,
+    approvalProviders: approvals.missing,
+  };
 }
 
 export function policyWarning(policy: { root: string; source: string } | undefined): string[] {

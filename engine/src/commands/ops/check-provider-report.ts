@@ -1,5 +1,6 @@
 import { pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
+import { truthy } from "../../reviewer-selection/catalog.ts";
 import { deferNow } from "../selection/types.ts";
 
 export function reprYaml(value: YamlValue): string {
@@ -44,6 +45,14 @@ function checkLimit(pool: YamlMap, key: string, location: string, errors: string
   pool.delete(key);
 }
 
+function groupName(name: YamlValue | undefined, id: string, values: string[]): string {
+  if (typeof name === "string") return name;
+  const label = reprYaml(name ?? null);
+  if (name !== undefined && name !== null)
+    values.push(`assets ${id} group ${label}: name must be a string`);
+  return label;
+}
+
 function groupFields(
   pool: YamlMap,
   id: string,
@@ -60,25 +69,29 @@ function groupFields(
     valid: YamlValue[] = [];
   for (const raw of groups) {
     const name = raw instanceof Map ? raw.get("name") : undefined;
-    if (name === undefined || name === null || name === "") {
+    const label = groupName(name, id, values);
+    if (!(raw instanceof Map) || !truthy(name)) {
       shapes.push(`assets ${id}: group missing name`);
       continue;
     }
-    if (!(raw instanceof Map) || typeof name !== "string")
-      deferNow("group name needs the full check");
     const group = new Map<string, YamlValue>();
-    raw.forEach((item, key) => group.set(key, item));
-    const at = `${location}.groups[${name}]`;
+    raw.forEach((value, key) => group.set(key, value));
+    const at = `${location}.groups[${label}]`;
     checkChoice(group, "policy", at, errors, inherited);
     checkChoice(group, "status", at, errors);
-    valid.push(group);
     const models = group.get("models");
-    if (Array.isArray(models)) {
-      if (models.length > 0 && models.every((model) => typeof model === "string")) continue;
-      if (models.length > 0)
-        values.push(`assets ${id} group ${name}: models must contain only strings`);
-    } else if (models !== undefined && models !== null)
-      shapes.push(`assets ${id} group ${name}: models must be a list`);
+    if (models !== undefined && models !== null && !Array.isArray(models))
+      shapes.push(`assets ${id} group ${label}: models must be a list`);
+    if (typeof name !== "string") {
+      if ([...group.keys()].some((key) => !["name", "policy", "status", "models"].includes(key)))
+        deferNow("invalid group name with other group fields needs the full check");
+      continue;
+    }
+    valid.push(group);
+    if (Array.isArray(models) && models.length > 0) {
+      if (models.every((model) => typeof model === "string")) continue;
+      values.push(`assets ${id} group ${label}: models must contain only strings`);
+    }
     group.delete("models");
   }
   pool.set("groups", valid);

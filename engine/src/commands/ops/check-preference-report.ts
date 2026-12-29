@@ -90,7 +90,10 @@ function without(scope: YamlMap, path: string): void {
   }
 }
 
-function scopeReport(assets: YamlMap, prefix: string): { copy: YamlMap; errors: string[] } {
+function scopeReport(
+  assets: YamlMap,
+  prefix: string,
+): { copy: YamlMap; errors: string[]; phase: string[] } {
   const source = assets.get("preferences");
   if (source !== null && source !== undefined && !(source instanceof Map))
     deferNow("preferences need the full check");
@@ -103,15 +106,16 @@ function scopeReport(assets: YamlMap, prefix: string): { copy: YamlMap; errors: 
     if (invalid) errors.push(`${prefix}.${path}: expected ${expected}`);
     if (invalid || path !== "ledger.repo_aliases") without(copy, path);
   }
+  const phase: string[] = [];
   const overlap = preference(assets, "plans.overlap");
   if (overlap !== undefined) {
     if (!oneOf("off advisory hold")(overlap)) {
       const shown = typeof overlap === "string" ? overlap : reprYaml(overlap);
-      errors.push(`${prefix}.plans.overlap: bad value ${shown} (expected off|advisory|hold)`);
+      phase.push(`${prefix}.plans.overlap: bad value ${shown} (expected off|advisory|hold)`);
     }
     without(copy, "plans.overlap");
   }
-  return { copy, errors };
+  return { copy, errors, phase };
 }
 
 export function preferenceReport(
@@ -121,10 +125,11 @@ export function preferenceReport(
   copy: YamlMap;
   read: string[];
   errors: string[];
+  phase: string[];
   scopes: ReturnType<typeof scopeReport>[];
 } {
   const read: string[] = [];
-  const { copy, errors } = scopeReport(assets, "assets preferences");
+  const { copy, errors, phase } = scopeReport(assets, "assets preferences");
   const models = copy.get("models");
   if (copy.has("models") && !(models instanceof Map)) {
     read.push(`${path}: preferences.models: must be a map`);
@@ -139,8 +144,8 @@ export function preferenceReport(
     read.push(`${path}: preferences.models.avoid: expected a list of non-empty strings`);
   }
   without(copy, "models.avoid");
-  const scopes = overlayReports(assets.get("harnesses"), errors.length === 0);
-  return { copy, read, errors, scopes };
+  const scopes = overlayReports(assets.get("harnesses"), errors.length === 0 && phase.length === 0);
+  return { copy, read, errors, phase, scopes };
 }
 
 function overlayReports(
@@ -149,7 +154,7 @@ function overlayReports(
 ): ReturnType<typeof scopeReport>[] {
   const scopes: ReturnType<typeof scopeReport>[] = [];
   if (!(harnesses instanceof Map)) {
-    if (harnesses === undefined || harnesses === null) return scopes;
+    if (harnesses === undefined) return scopes;
     deferNow("harnesses need the full check");
   }
   for (const name of harnesses.keys()) {
