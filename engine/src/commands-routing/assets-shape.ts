@@ -3,10 +3,11 @@ import { lstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import {
+  isEmptyProviders,
   selectApprovalPreferenceRules,
   selectApprovalProviderRules,
   selectPreferencesRule,
-  selectQuotaRules,
+  selectProviderRules,
   selectRootRules,
 } from "../commands/ops/check-data.ts";
 import {
@@ -64,16 +65,6 @@ const floor: Check = (v) => typeof v === "number" && v >= 0 && v <= 2147483647;
 const rounds: Check = (v) =>
   typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 2147483647;
 
-const closedGroup = shaped(
-  new Map([
-    ["name", text],
-    ["models", listOf(text)],
-    ["policy", policy],
-    ["status", status],
-    ...selectQuotaRules(true),
-  ]),
-  ["name", "models"],
-);
 const effortList: Check = (v) =>
   listOf(oneOf(...EFFORTS))(v) && (v as YamlValue[]).every((e, i, all) => all.indexOf(e) === i);
 const modelEfforts: Check = (v) =>
@@ -86,12 +77,13 @@ const provider = shaped(
     ["pay_per_use", oneOf(true, false)],
     ["efforts", effortList],
     ["model_efforts", modelEfforts],
-    ...selectQuotaRules(false),
-    ["groups", listOf(closedGroup)],
+    ...selectProviderRules(),
     ...selectApprovalProviderRules(),
   ]),
   ["id", "status"],
 );
+const providersValue: Check = (value) =>
+  isEmptyProviders(value) || (Array.isArray(value) && value.every(provider));
 const avoidList: Check = (value) => Array.isArray(value) && value.every(text);
 const CLOSED_PREFERENCES = new Map<string, Check>([
   ["tier_floors", shaped(new Map(["T1", "T2", "T3", "T4"].map((tier) => [tier, floor])))],
@@ -105,7 +97,7 @@ const ASSETS = shaped(
   new Map([
     ["version", oneOf(1)],
     ["updated", prose],
-    ["providers", listOf(provider)],
+    ["providers", providersValue],
     ...selectRootRules(),
     ["preferences", selectPreferencesRule(CLOSED_PREFERENCES)],
   ]),

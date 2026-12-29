@@ -10,6 +10,7 @@ import {
   norm,
   parseTime,
   resolveModel,
+  truthy,
 } from "../../reviewer-selection/entry.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { withoutPython } from "../shared/standalone.ts";
@@ -167,26 +168,72 @@ const CHECK_GROUP: Record<string, Rule> = {
   ...quotaRules(MODEL_QUOTA, "check"),
   policy,
 };
+const anyValue: Rule = () => true;
+const aliasList: Rule = (value) =>
+  Array.isArray(value) && value.every((item) => typeof item === "string" && PROVIDER_ID.test(item));
+const selectAliases: Rule = aliasList;
+const selectProbe: Rule = (value) => {
+  if (!(value instanceof Map) || !value.has("home")) return true;
+  return value.get("kind") === "antigravity" && text(value.get("home") ?? null);
+};
+const selectGroupQuota: Readonly<Record<string, QuotaRule>> = { ...QUOTA, ...MODEL_QUOTA };
+const selectGroupItem: Rule = (value) => {
+  if (!(value instanceof Map)) return true;
+  if (truthy(value.get("name"))) {
+    if (value.has("policy") && !policy(value.get("policy") ?? null)) return false;
+    if (value.has("status") && !status(value.get("status") ?? null)) return false;
+  }
+  for (const key of value.keys()) {
+    if (["name", "models", "policy", "status"].includes(key)) continue;
+    if (!Object.hasOwn(selectGroupQuota, key)) return false;
+    if (selectGroupQuota[key]?.select(value.get(key) ?? null) !== true) return false;
+  }
+  return true;
+};
+const selectGroups: Rule = (value) => !Array.isArray(value) || value.every(selectGroupItem);
+
+const PROVIDER_CONFIG = {
+  aliases: {
+    check: list((value) => typeof value === "string" && PROVIDER_ID.test(value)),
+    select: selectAliases,
+  },
+  effort_key: { check: text, select: anyValue },
+  groups: {
+    check: (value) => Array.isArray(value) && value.every((group) => shaped(group, CHECK_GROUP)),
+    select: selectGroups,
+  },
+  manual_reset: { check: bool, select: anyValue },
+  plan: { check: scalar, select: anyValue },
+  policy_note: { check: scalar, select: anyValue },
+  probe: {
+    check: (value) => {
+      if (!(value instanceof Map) || value.get("kind") !== "antigravity" || !value.has("home"))
+        return probe(value);
+      const rest = new Map([...value].filter(([key]) => key !== "home"));
+      return probe(rest) && text(value.get("home") ?? null);
+    },
+    select: selectProbe,
+  },
+  resets: { check: scalar, select: anyValue },
+} satisfies Record<string, QuotaRule>;
+
 const serviceTier = oneOf("default fast fast-when-approved");
 const CHECK_PROVIDER: Record<string, Rule> = {
   ...PROVIDER,
   ...checkQuota,
-  aliases: list((value) => typeof value === "string" && PROVIDER_ID.test(value)),
-  effort_key: text,
+  ...quotaRules(PROVIDER_CONFIG, "check"),
   service_tier: serviceTier,
   model_efforts: (value) => value instanceof Map && [...value.values()].every(efforts),
-  groups: (value) => Array.isArray(value) && value.every((group) => shaped(group, CHECK_GROUP)),
-  probe: (value) => {
-    if (!(value instanceof Map) || value.get("kind") !== "antigravity" || !value.has("home"))
-      return probe(value);
-    const rest = new Map([...value].filter(([key]) => key !== "home"));
-    return probe(rest) && text(value.get("home") ?? null);
-  },
 };
 
-/** The closed reader keeps its own identity rules and uses the selection quota rules. */
-export function selectQuotaRules(group: boolean): [string, Rule][] {
-  return Object.entries(quotaRules(group ? { ...QUOTA, ...MODEL_QUOTA } : QUOTA, "select"));
+/** Python treats null or an empty mapping at root `providers` as an empty list. */
+export function isEmptyProviders(value: YamlValue): boolean {
+  return value === null || (value instanceof Map && value.size === 0);
+}
+
+/** The closed reader keeps its own identity rules and uses the shared quota and config rules. */
+export function selectProviderRules(): [string, Rule][] {
+  return Object.entries(quotaRules({ ...QUOTA, ...PROVIDER_CONFIG }, "select"));
 }
 
 /** Shared provider service-tier rule for the closed assets reader (matches `CHECK_PROVIDER`). */
