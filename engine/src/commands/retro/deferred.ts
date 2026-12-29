@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { backlogMicros } from "../../backlog/timestamp.ts";
 import {
   deferNow,
   guarded,
@@ -9,10 +10,10 @@ import {
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { gateStats, reportGateFriction } from "../ledger/gate-stats.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
-import { active, at, snapshot } from "./dispatch-decide.ts";
-import { get, openRetro, parseRows, readLedger, type Row } from "./ledger.ts";
+import { active, snapshot } from "./dispatch-decide.ts";
+import { get, retroWindow, parseRows, readLedger, type Row } from "./ledger.ts";
 import { reportInputs, reportTime } from "./report-inputs.ts";
 
 export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
@@ -41,10 +42,14 @@ export function resolveAssets(env: RetroEnv): string {
   return resolve(env.cwd, env.assetsPath);
 }
 
-export function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): string[] {
-  if (isAbsent(dir) || !lstatSync(dir).isDirectory()) return [];
+export function requireCleanArchives(
+  dir: string,
+  blocked: ReadonlySet<string>,
+  gates?: Row[],
+): string[] {
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) return [];
   const archives: string[] = [];
-  for (const name of readdirSync(dir)) {
+  for (const name of readdirSync(dir).sort()) {
     if (
       name.startsWith("ledger.jsonl.rollup") ||
       name.startsWith("ledger.jsonl.usage.jsonl") ||
@@ -57,11 +62,12 @@ export function requireCleanArchives(dir: string, blocked: ReadonlySet<string>):
     if (text === undefined) continue;
     for (const row of parseRows(text)) {
       const event = get(row, "event");
+      if (event === "gate") gates?.push(row);
       if (typeof event === "string" && blocked.has(event))
         deferNow("archive contains relevant retro event");
     }
   }
-  return archives.sort();
+  return archives;
 }
 
 function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): number {
@@ -75,13 +81,13 @@ function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): n
   const latest = snapshot(events, now);
   const exempt = new Set<string>();
   for (const row of events) {
-    const stamp = at(row.ts);
+    const stamp = backlogMicros(row.ts);
     if (
       row.event === "dispatch-exempt" &&
       !Object.hasOwn(row, "reservation_state") &&
-      stamp !== undefined &&
-      stamp <= now &&
-      now - stamp < DAY_MS
+      stamp !== null &&
+      stamp <= now * 1000 &&
+      now * 1000 - stamp < DAY_MS * 1000
     ) {
       exempt.add(String(row.ref));
     }
@@ -105,18 +111,29 @@ function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResu
   requirePlainAssets(assetsPath, repo);
   requirePlainPolicy(resolve(env.cwd), env.env);
   const dir = dirname(assetsPath);
-  requireCleanArchives(dir, new Set(["retro", "dispatch-exempt"]));
+  const history: Row[] = [];
+  requireCleanArchives(dir, new Set(["retro", "dispatch-exempt"]), history);
   const text = readLedger(join(dir, "ledger.jsonl"));
   if (text === undefined) deferNow("ledger absent");
   const rows = parseRows(text);
-  const marker = openRetro(rows, repo);
+  const { open: marker, since } = retroWindow(rows, repo);
   if (marker === undefined) deferNow("no open retro");
   const stamp = get(marker, "ts");
   if (typeof stamp !== "string" || !DIGIT.test(stamp)) deferNow("retro start timestamp");
   const { now, display, elapsedMicros } = reportTime(stamp, rawNow);
   if (elapsedMicros >= RETRO_START_TIMEOUT_MS * 1000) deferNow("retro start is not live");
   const exempt = exemptDispatchCount(rows, repo, now);
-  const lines = exempt > 0 ? [`exempt dispatches: ${exempt} in the last 24 h`] : [];
+  const lines: string[] = [];
+  const stats = gateStats(history.concat(rows), {
+    repo,
+    since: backlogMicros(since),
+    ref: "",
+    routes: new Map(),
+  });
+  reportGateFriction(stats, { gate_manual_clear_ratio: 0.3, gate_min_resolved: 3 }, (line) =>
+    lines.push(line),
+  );
+  if (exempt > 0) lines.push(`exempt dispatches: ${exempt} in the last 24 h`);
   lines.push(`action: retro already running (started ${display})`);
   return handled(0, lines);
 }

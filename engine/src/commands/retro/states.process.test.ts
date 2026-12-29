@@ -99,13 +99,20 @@ const cases: Case[] = [
     retro("--repo", "demo-app", "--claim", "c", "--upstream", TRACKER),
     { workName: "demo-app" },
   ),
-  c("lock already there", via(), { home: { "ledger.jsonl.retro.lock.sqlite": "" } }),
+  c("public lock already there", via(), {
+    ...later,
+    umask: 0o022,
+    home: { "ledger.jsonl.retro.lock.sqlite": "" },
+  }),
   c("private empty lock already there", via(), {
     home: { "ledger.jsonl.retro.lock.sqlite": "" },
     prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0o600),
   }),
   c("lock file of an earlier release", via(), { home: { "ledger.jsonl.retro.lock": "" } }),
-  c("lock with content", via(), { home: { "ledger.jsonl.retro.lock.sqlite": "kept" } }),
+  c("private lock with content", via(), {
+    umask: 0o077,
+    home: { "ledger.jsonl.retro.lock.sqlite": "kept" },
+  }),
   c("linked home", via(), { linkedHome: true }),
   c("linked home with a ledger", timed(), tracked(BOUND, { linkedHome: true })),
   c(
@@ -142,10 +149,12 @@ const cases: Case[] = [
   c("umask 027 with a ledger", via(), { umask: 0o027, ledger: BOUND, ...live }),
   c("ledger without a trailing newline", via(), { ledger: JSON.stringify(start()) }),
   c("lock is read-only", via(), {
+    ...later,
     home: { "ledger.jsonl.retro.lock.sqlite": "" },
     prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0o400),
   }),
   c("lock without access", via(), {
+    ...later,
     needsUser: true,
     home: { "ledger.jsonl.retro.lock.sqlite": "" },
     prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0),
@@ -296,6 +305,20 @@ const cases: Case[] = [
   }),
   c("other ledger names", via(), { ...later, home: { "ledger.txt": "" } }),
   c("plans present", via(), { ...later, home: { "plans/p.md": "x" } }),
+  c("WAL symlink with plain assets", via(), {
+    ...later,
+    home: { "assets.yaml": "providers: []\n" },
+    links: { home: { "ledger.jsonl.retro.lock.sqlite-wal": "assets.yaml" } },
+  }),
+  c("SHM directory with plain assets", via(), {
+    ...later,
+    home: { "assets.yaml": "providers: []\n", "ledger.jsonl.retro.lock.sqlite-shm/x": "kept" },
+  }),
+  c("public journal with plain assets", via(), {
+    ...later,
+    umask: 0o022,
+    home: { "assets.yaml": "providers: []\n", "ledger.jsonl.retro.lock.sqlite-journal": "kept" },
+  }),
   c("lock link", via(), {
     ...later,
     links: { home: { "ledger.jsonl.retro.lock.sqlite": "elsewhere" } },

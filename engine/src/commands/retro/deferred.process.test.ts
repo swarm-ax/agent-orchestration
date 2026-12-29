@@ -1379,3 +1379,44 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
     assert.deepEqual(readdirSync(cfg).sort(), afterDirty);
   });
 });
+
+for (const stamp of ["gate", "2026-12-20T11:00:00.000001Z", "2026-12-21T11:00:00.000500Z"]) {
+  void test(`live report matches Python for ${stamp}`, () =>
+    withBox((box) => {
+      const dir = join(box, ".config/agent-orchestration");
+      mkdirSync(dir, { recursive: true });
+      const repo = "demo";
+      const ts = "2026-12-21T10:00:00Z";
+      const marker = { ts, repo, event: "retro", phase: "start", claim: "c1" };
+      const gates = Array.from({ length: 4 }, (_, i) =>
+        ["held", "resolved-followups-done"].map((reason) => ({
+          ts,
+          event: "gate",
+          gate: "land-check",
+          reason,
+          ref: `demo/${i}`,
+        })),
+      ).flat();
+      const events =
+        stamp === "gate" ? gates : [{ ts: stamp, event: "dispatch-exempt", repo, ref: "9" }];
+      writeFileSync(
+        join(dir, "ledger.jsonl"),
+        [...events, marker].map((row) => JSON.stringify(row)).join("\n") + "\n",
+      );
+      const argv = ["--repo", repo, "--now", "2026-12-21T11:00:00+00:00"];
+      const env = makeEnv(box);
+      const result = runRetroUpstream("retro-check", argv, {
+        cwd: box,
+        assetsPath: join(dir, "assets.yaml"),
+        env,
+      });
+      assert.equal(result.status, "handled");
+      const { exitCode, stdout, stderr } = result;
+      assert.deepEqual({ exitCode, stdout, stderr }, py(box, argv, env));
+      if (stamp === "gate")
+        assert.ok(
+          stdout.startsWith("gate friction: land-check manual clears 4/4 (100% > 30%)\naction:"),
+        );
+      else assert.equal(stdout.includes("exempt dispatches:"), stamp.endsWith("001Z"));
+    }));
+}

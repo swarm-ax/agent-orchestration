@@ -66,14 +66,21 @@ function quietFiles(env: RetroEnv): Spot {
   const ledger = join(dir, "ledger.jsonl");
   const lock = realPathOf(ledger) + ".retro.lock.sqlite";
   requireRegularOrAbsent(ledger);
-  requireRegularOrAbsent(lock);
+  deferOnUnsafeLock(lock);
   return { dir, ledger, lock };
 }
 
-/** With plain assets the ledger may be absent, but an existing lock must still be regular. */
+function deferOnUnsafeLock(lock: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const file = lstatSync(lock + suffix, { throwIfNoEntry: false });
+    if (file && (!file.isFile() || (file.mode & 0o7777) !== 0o600))
+      deferNow("unsafe retro lock or sidecar");
+  }
+}
+
 export function upstreamLock(env: RetroEnv, assets: string, ledger: string): string {
   if (isAbsent(assets)) return quietFiles(env).lock;
   const lock = realPathOf(ledger) + ".retro.lock.sqlite";
-  requireRegularOrAbsent(lock);
+  deferOnUnsafeLock(lock);
   return lock;
 }
