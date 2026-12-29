@@ -19,9 +19,6 @@ import { frames } from "../src/daemon-frames.ts";
 import { helloMismatch, direct, isolate, mutation, query } from "./daemon-fixture.ts";
 
 const binary = process.argv[2];
-const options = {
-  skip: binary === undefined && "run pnpm test:daemon-native to build the native RPC executable",
-};
 const raw = query(1);
 const identity = checkoutIdentity(process.cwd());
 const hello = (result = identity, id = 0) => JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n";
@@ -141,7 +138,10 @@ exec python3 "$@"
 const success = (stdout: string) => ({ code: 0, stdout, stderr: "" });
 
 for (const mode of ["on", "auto"]) {
-  void test("A2 native remote " + mode, options, async (t) => {
+  void test("A2 native remote " + mode, async (t) => {
+    // capability: the native RPC executable must be built
+    if (binary === undefined)
+      return t.skip("run pnpm test:daemon-native to build the native RPC executable");
     const f = fixture(t, mode);
     let workers = 0;
     await f.listen((request) => {
@@ -154,7 +154,10 @@ for (const mode of ["on", "auto"]) {
     assert.deepEqual(result, success(direct(raw)));
   });
 
-  void test("A8 native kill switch " + mode, options, async (t) => {
+  void test("A8 native kill switch " + mode, async (t) => {
+    // capability: the native RPC executable must be built
+    if (binary === undefined)
+      return t.skip("run pnpm test:daemon-native to build the native RPC executable");
     const f = fixture(t, mode);
     await f.listen(() => "");
     const kill = { AO_NO_DAEMON: "1" };
@@ -167,7 +170,10 @@ for (const mode of ["on", "auto"]) {
 }
 
 for (const mode of ["", "off", "on"]) {
-  void test("A1 native direct routes " + (mode || "absent"), options, async (t) => {
+  void test("A1 native direct routes " + (mode || "absent"), async (t) => {
+    // capability: the native RPC executable must be built
+    if (binary === undefined)
+      return t.skip("run pnpm test:daemon-native to build the native RPC executable");
     const f = fixture(t, mode);
     await f.listen(() => "");
     if (mode !== "on") assert.deepEqual(await f.run(), success(direct(raw)));
@@ -182,43 +188,40 @@ for (const mode of ["", "off", "on"]) {
 }
 
 for (const failure of ["A3 missing", "A4 refused", "A5 denied"]) {
-  void test(
-    failure,
-    {
-      ...options,
-      skip:
-        options.skip !== false
-          ? options.skip
-          : failure === "A5 denied" && process.getuid?.() === 0 && "requires unprivileged user",
-    },
-    async (t) => {
-      const f = fixture(t);
-      if (failure !== "A3 missing") {
-        const server = await f.listen(() => "");
-        if (failure === "A4 refused") {
-          renameSync(f.path, f.path + ".old");
-          server.close();
-          renameSync(f.path + ".old", f.path);
-        } else {
-          const denied = f.dir + "/denied";
-          mkdirSync(denied);
-          renameSync(f.path, denied + "/socket");
-          symlinkSync(denied + "/socket", f.path);
-          chmodSync(denied, 0);
-          mkdirSync(f.counter);
-        }
+  void test(failure, async (t) => {
+    // capability: the native RPC executable must be built
+    if (binary === undefined)
+      return t.skip("run pnpm test:daemon-native to build the native RPC executable");
+    // capability: permission denial requires an unprivileged user
+    if (failure === "A5 denied" && process.getuid?.() === 0)
+      return t.skip("requires unprivileged user");
+    const f = fixture(t);
+    if (failure !== "A3 missing") {
+      const server = await f.listen(() => "");
+      if (failure === "A4 refused") {
+        renameSync(f.path, f.path + ".old");
+        server.close();
+        renameSync(f.path + ".old", f.path);
+      } else {
+        const denied = f.dir + "/denied";
+        mkdirSync(denied);
+        renameSync(f.path, denied + "/socket");
+        symlinkSync(denied + "/socket", f.path);
+        chmodSync(denied, 0);
+        mkdirSync(f.counter);
       }
-      try {
-        assert.deepEqual(await f.run(), success(direct(raw)));
-      } finally {
-        if (failure === "A5 denied") chmodSync(f.dir + "/denied", 0o700);
-      }
-      assert.equal(f.count(), 1);
-      assert.equal(f.connections(), 0);
-      if (failure !== "A5 denied") assert.equal(readFileSync(f.counter).length, 1);
-      if (failure === "A3 missing") assert.equal(existsSync(f.path), false);
-    },
-  );
+    }
+    try {
+      assert.deepEqual(await f.run(), success(direct(raw)));
+    } finally {
+      // capability: permission denial requires an unprivileged user
+      if (failure === "A5 denied") chmodSync(f.dir + "/denied", 0o700);
+    }
+    assert.equal(f.count(), 1);
+    assert.equal(f.connections(), 0);
+    if (failure !== "A5 denied") assert.equal(readFileSync(f.counter).length, 1);
+    if (failure === "A3 missing") assert.equal(existsSync(f.path), false);
+  });
 }
 
 const skew =
@@ -238,7 +241,10 @@ const invalid: Record<string, [greeting: string, prefix: string | undefined]> = 
   "A10 timeout": [hello(), undefined],
 };
 for (const [name, [greeting, prefix]] of Object.entries(invalid)) {
-  void test(name, options, async (t) => {
+  void test(name, async (t) => {
+    // capability: the native RPC executable must be built
+    if (binary === undefined)
+      return t.skip("run pnpm test:daemon-native to build the native RPC executable");
     const f = fixture(t);
     const expected = direct(raw);
     await f.listen(() => (prefix === undefined ? undefined : prefix + expected), f.path, greeting);
@@ -247,7 +253,10 @@ for (const [name, [greeting, prefix]] of Object.entries(invalid)) {
   });
 }
 
-void test("A7 keyed commit then EOF replays original bytes", options, async (t) => {
+void test("A7 keyed commit then EOF replays original bytes", async (t) => {
+  // capability: the native RPC executable must be built
+  if (binary === undefined)
+    return t.skip("run pnpm test:daemon-native to build the native RPC executable");
   const f = fixture(t);
   const ledger = f.dir + "/ledger.jsonl";
   const input = "\r\n" + mutation(ledger) + "\n";
@@ -266,7 +275,10 @@ void test("A7 keyed commit then EOF replays original bytes", options, async (t) 
   assert.deepEqual(readFileSync(ledger), committed);
 });
 
-void test("A9 unsafe inputs stay local", options, async (t) => {
+void test("A9 unsafe inputs stay local", async (t) => {
+  // capability: the native RPC executable must be built
+  if (binary === undefined)
+    return t.skip("run pnpm test:daemon-native to build the native RPC executable");
   const f = fixture(t);
   await f.listen(() => "");
   const unkeyed = mutation(f.dir + "/ledger")
@@ -302,7 +314,10 @@ async function diagnose(f: ReturnType<typeof fixture>, health: string) {
   return { ...info, ...helloMismatch(line, identity) };
 }
 
-void test("A11 native query matches a live foreground daemon", options, async (t) => {
+void test("A11 native query matches a live foreground daemon", async (t) => {
+  // capability: the native RPC executable must be built
+  if (binary === undefined)
+    return t.skip("run pnpm test:daemon-native to build the native RPC executable");
   const f = fixture(t);
   const child = f.start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
@@ -322,7 +337,10 @@ void test("A11 native query matches a live foreground daemon", options, async (t
   assert.equal(existsSync(f.counter), false);
 });
 
-void test("A11 PATH lookup checks the actual parent of a symlink target", options, async (t) => {
+void test("A11 PATH lookup checks the actual parent of a symlink target", async (t) => {
+  // capability: the native RPC executable must be built
+  if (binary === undefined)
+    return t.skip("run pnpm test:daemon-native to build the native RPC executable");
   const f = fixture(t);
   const child = f.start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });

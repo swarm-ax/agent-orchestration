@@ -169,6 +169,7 @@ await test("fast and slow deferred mutations report missing Python before caller
 });
 
 await test("Node daemon without Python matches a keyed log and replay where flock is available", async (t) => {
+  // capability: keyed writes require flock
   if (!existsSync("/usr/bin/flock")) return t.skip("keyed writes require flock");
   const { dir, start } = isolate(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });

@@ -17,21 +17,19 @@ const engine = fileURLToPath(new URL("../../..", import.meta.url));
 const probe = join(engine, "tooling", "parity", "tick-runs-native-probe.ts");
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
 
-void test(
-  "the native build defers on ledger lines nested too deep to decide",
-  { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the native probe here" },
-  () => {
-    const root = mkdtempSync(join(tmpdir(), "orch-tick-runs-native-"));
-    try {
-      const binary = join(root, "tick-runs");
-      const build = buildNativeProbe(engine, root, probe, binary);
-      assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-      const native = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
-      const deep = "JSON nests too deep to decide Python's RecursionError\n";
-      assert.equal(native.stdout, deep.repeat(2), native.stderr);
-      assert.equal(native.status, 0, native.stderr);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
+void test("the native build defers on ledger lines nested too deep to decide", (t) => {
+  // capability: clang is not on PATH, so scriptc cannot build the native probe here
+  if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the native probe here");
+  const root = mkdtempSync(join(tmpdir(), "orch-tick-runs-native-"));
+  try {
+    const binary = join(root, "tick-runs");
+    const build = buildNativeProbe(engine, root, probe, binary);
+    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+    const native = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
+    const deep = "JSON nests too deep to decide Python's RecursionError\n";
+    assert.equal(native.stdout, deep.repeat(2), native.stderr);
+    assert.equal(native.status, 0, native.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

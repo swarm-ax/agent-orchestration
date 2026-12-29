@@ -320,37 +320,35 @@ void test("a FIFO as a dir's snapshot or claim state is that dir's error; it nev
 
 const ULIMIT = spawnSync("bash", ["-c", "ulimit -f 1"]).status === 0;
 
-void test(
-  "an outbox append the file size limit cuts short keeps the envelope pending and the cursor still",
-  { skip: !ULIMIT && "ulimit -f is unavailable in bash here, so this case did not run" },
-  () => {
-    const { root, dirs } = fleetHome(["a"]);
-    try {
-      const [a = ""] = dirs;
-      mkdirSync(a);
-      writeFileSync(join(a, "sample.md"), PLAN);
-      writeFileSync(join(a, ".conversations.snapshot.json"), SNAPSHOT);
-      const outbox = join(a, ".supervision.envelopes.jsonl");
-      const held = JSON.stringify({ pad: "x".repeat(989) }) + "\n";
-      writeFileSync(outbox, held);
-      // Under `ulimit -f 1` a file stops at 1024 bytes, so the envelope's append is cut short.
-      const limited = run(root, ["tick", "--now", NOW], {}, "ulimit -f 1");
-      assert.equal(limited.status, 0, limited.stderr);
-      assert.equal(limited.stdout, "", "an envelope not delivered is not printed");
-      assert.deepEqual(errorLines(limited.stderr), [
-        `error: ${a}: restore write access to regular state files in ${a}`,
-      ]);
-      assert.equal(readFileSync(outbox, "utf8"), held, "no torn line is left behind");
-      const state = JSON.parse(readFileSync(join(a, ".conversations.local.json"), "utf8")) as {
-        pending: string[];
-      };
-      assert.equal(state.pending.length, 1, "the envelope is still to deliver");
-      assert.equal(existsSync(join(a, ".supervision.cursor.json")), false, "the cursor is still");
-      const retry = run(root, ["tick", "--now", NOW]);
-      assert.equal(retry.status, 0, retry.stderr);
-      assert.equal(readFileSync(outbox, "utf8").split("\n").length, 3, "delivered once on retry");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
+void test("an outbox append the file size limit cuts short keeps the envelope pending and the cursor still", (t) => {
+  // capability: ulimit -f is unavailable in bash here, so this case did not run
+  if (!ULIMIT) return t.skip("ulimit -f is unavailable in bash here, so this case did not run");
+  const { root, dirs } = fleetHome(["a"]);
+  try {
+    const [a = ""] = dirs;
+    mkdirSync(a);
+    writeFileSync(join(a, "sample.md"), PLAN);
+    writeFileSync(join(a, ".conversations.snapshot.json"), SNAPSHOT);
+    const outbox = join(a, ".supervision.envelopes.jsonl");
+    const held = JSON.stringify({ pad: "x".repeat(989) }) + "\n";
+    writeFileSync(outbox, held);
+    // Under `ulimit -f 1` a file stops at 1024 bytes, so the envelope's append is cut short.
+    const limited = run(root, ["tick", "--now", NOW], {}, "ulimit -f 1");
+    assert.equal(limited.status, 0, limited.stderr);
+    assert.equal(limited.stdout, "", "an envelope not delivered is not printed");
+    assert.deepEqual(errorLines(limited.stderr), [
+      `error: ${a}: restore write access to regular state files in ${a}`,
+    ]);
+    assert.equal(readFileSync(outbox, "utf8"), held, "no torn line is left behind");
+    const state = JSON.parse(readFileSync(join(a, ".conversations.local.json"), "utf8")) as {
+      pending: string[];
+    };
+    assert.equal(state.pending.length, 1, "the envelope is still to deliver");
+    assert.equal(existsSync(join(a, ".supervision.cursor.json")), false, "the cursor is still");
+    const retry = run(root, ["tick", "--now", NOW]);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.equal(readFileSync(outbox, "utf8").split("\n").length, 3, "delivered once on retry");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

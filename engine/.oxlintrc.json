@@ -34,12 +34,12 @@
           "swarmready/no-fixed-listen-ports",
           "swarmready/no-internal-barrels",
           "swarmready/no-short-runtime-timeouts",
+          "swarmready/no-skipped-node-tests",
           "swarmready/no-wall-clock-assertions",
           "swarmready/require-suppression-reason",
           "test-timing/no-file-handoff-by-existence",
           "test-timing/no-long-fixed-sleeps",
           "test-timing/no-real-time-sleeps",
-          "test-timing/no-skipped-node-tests",
           "test-timing/no-unit-child-processes",
           "typescript/await-thenable",
           "typescript/ban-ts-comment",
@@ -159,7 +159,6 @@
         "swarmready/no-file-handoff-by-existence": "off",
         "swarmready/no-long-fixed-sleeps": "off",
         "swarmready/no-real-time-sleeps": "off",
-        "swarmready/no-skipped-node-tests": "off",
         "swarmready/no-unit-child-processes": "off"
       }
     }
