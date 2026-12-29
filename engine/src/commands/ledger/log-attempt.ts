@@ -10,6 +10,21 @@ import { carried, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt } from "./log-write.ts";
 
+function inheritedTier(
+  prior: ReturnType<typeof placeOf>["attempt"]["select"],
+  receipt: ReturnType<typeof receiptOf>,
+  flags: Flags,
+): { service_tier: string; quota_multiplier: 1 | null } {
+  const row = prior?.row;
+  if (flags.has("--service-tier") || row?.get("service_tier") !== "ultrafast")
+    return { service_tier: receipt.tier, quota_multiplier: receipt.multiplier };
+  return {
+    service_tier: "ultrafast",
+    quota_multiplier:
+      !row.has("quota_multiplier") || row.get("quota_multiplier") === null ? null : 1,
+  };
+}
+
 export function logAttempt(
   flags: Flags,
   env: LedgerMutationEnv,
@@ -33,8 +48,7 @@ export function logAttempt(
   const signal = failureSignal(flags, env, ts, repo, item.ref);
   const tail = {
     ...identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs),
-    service_tier: receipt.tier,
-    quota_multiplier: receipt.multiplier,
+    ...inheritedTier(attempt.select, receipt, flags),
     ...failure.inferred,
     ...(rungs.mismatch ? { mismatch: true } : {}),
     ...(signal === undefined ? {} : { friction_signature: signal.signature }),
@@ -51,6 +65,8 @@ export function logAttempt(
       idempotency_key: seal.key,
       skill_version: seal.version,
     }) + (signal?.line(host) ?? "");
+  // Validate inherited row values before any directory or lock can be created.
+  line("");
   const notes = [...failure.warnings, ...warnings, ...failure.notes];
   return writeAttempt(target, env, { event, repo, ref: item.ref, role }, line, notes, flags);
 }

@@ -1,4 +1,4 @@
-// The `log` flags that describe the selection itself: `--rubric` and `--service-tier` on a select,
+// The `log` flags that describe the selection: `--rubric` and `--service-tier` on an attempt,
 // and the `--run-id` a row stores; what Python prices from the catalog defers.
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { rubricOf } from "../../commands-routing/record-rows.ts";
@@ -30,10 +30,9 @@ export function receiptOf(flags: Flags, event: string): Receipt {
   const badRun = flags.has("--run-id") && !stored ? run : undefined;
 
   const rubric = text(flags, "--rubric");
-  if (rubric !== "" && event !== "select") deferNow("--rubric off a select");
   // `fast` is priced from the catalog and the pool's probe; only these two need neither.
   const tier = text(flags, "--service-tier");
-  if (tier !== "" && (event !== "select" || (tier !== "default" && tier !== "ultrafast")))
+  if (tier !== "" && tier !== "default" && tier !== "ultrafast")
     deferNow("service tier needs Python");
   return {
     rubric: rubric === "" ? undefined : Object.fromEntries(rubricOf(rubric)),

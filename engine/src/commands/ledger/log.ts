@@ -46,7 +46,7 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--ledger": null,
   "--component": null,
 };
-const LOG_SWITCHES: readonly string[] = ["--ui", "--provisional", "--unlinked"];
+const LOG_SWITCHES: readonly string[] = ["--ui", "--provisional", "--unlinked", "--handback"];
 const LOG: Spec = {
   command: "log",
   valued: LOG_VALUED,
@@ -88,6 +88,12 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     if (checked === undefined) {
       stampOf(flags, env);
       return refuse("pass an existing checkout with --repo-dir");
+    }
+    if (
+      flags.has("--handback") &&
+      (event !== "complete" || text(flags, "--role") !== "orchestrator" || !ref || !outcome)
+    ) {
+      deferNow("handback validation order");
     }
     const forge = refForm(flags, event, ref);
     if (event === "revert") return logRevert(flags, env, checked.root);

@@ -56,14 +56,15 @@ export function rubricOf(prior: Row | undefined): object | undefined {
     : undefined;
 }
 
-/** What the port copies from a select; a row that carries more (tiers, identity) defers. */
+/** What the port copies from a select; a row that carries unmodelled values defers. */
 function checkSelect({ row, line }: Seen, own: object): void {
   const tier = row.get("service_tier");
   const identity = row.get("ref_identity");
   const rubric = rubricOf(row);
   if (
-    (tier !== undefined && tier !== "default") ||
+    (tier !== undefined && tier !== "default" && tier !== "ultrafast") ||
     (row.has("quota_multiplier") &&
+      !(tier === "ultrafast" && row.get("quota_multiplier") === null) &&
       (row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line))) ||
     (identity !== undefined && JSON.stringify(identity) !== JSON.stringify(own)) ||
     // Python copies the mapping: one JSON writes differently from the stored text defers.
