@@ -10,6 +10,7 @@ import { GATE_RECORD_WARNING, recordGate, type Gate, type Hold } from "./gate-st
 type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   inputs: PyJson;
   omitInputs?: boolean;
+  allowPolicyErrors?: boolean;
   now: string;
   root: string;
   hold?: Hold;
@@ -30,7 +31,12 @@ export function prepareCommandGate(
   ledger: string,
   decision: Decision,
 ): (commit?: () => boolean) => string[] {
-  const { assets, env, repo } = gateContext(scope, decision.root, decision.repo);
+  const { assets, env, repo } = gateContext(
+    scope,
+    decision.root,
+    decision.repo,
+    decision.allowPolicyErrors,
+  );
   const precise = decision.preciseNow;
   const now =
     precise === undefined

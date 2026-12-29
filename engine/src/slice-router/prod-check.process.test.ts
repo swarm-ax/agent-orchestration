@@ -149,14 +149,22 @@ for (const checkout of ["--repo", "--repo-dir"]) {
   for (const name of ["host-a", "HOST-A.", "deploy/live/app/backend", "deploy/test/app"]) {
     for (const exception of [false, true]) {
       const production = !name.startsWith("deploy/test");
-      const flags = [checkout, ".", "--target", name, ...(exception ? ["--plan-exception"] : [])];
+      const flags = [
+        checkout,
+        ".",
+        "--target",
+        name,
+        ...(production && !exception ? now : []),
+        ...(exception ? ["--plan-exception"] : []),
+      ];
       void test(`generated ${checkout} ${name} exception=${exception}`, () => {
         scenario(flags, {
           policy: prod,
           ...(production && !exception
             ? {
-                reason: "prod-check pending-land writes gate telemetry",
                 action: "wait for the carrying PR",
+                exitCode: 3,
+                writes: true,
               }
             : {}),
         });
@@ -218,10 +226,11 @@ void test("real-shape malformed observation", () =>
 void test("real-shape observation needs an offset", () =>
   scenario([...target, "--observation-until", "2026-12-21T12:00:00"]));
 void test("real-shape malformed policy", () =>
-  scenario(target, {
+  scenario([...target, ...now], {
     policy: prod + "- Prod: repeated\n",
-    reason: "prod-check prod-policy writes gate telemetry",
     action: "repair repo policy",
+    exitCode: 3,
+    writes: true,
   }));
 void test("real-shape landed verification", () =>
   scenario([...target, "--landed"], {
@@ -252,8 +261,9 @@ void test("real-shape incident remains subject to an observation window", () =>
     ],
     {
       policy: prod,
-      reason: "prod-check observation-window writes gate telemetry",
       action: "observe until 2026-12-20T07:00:01-05:00",
+      exitCode: 3,
+      writes: true,
     },
   ));
 void test("real-shape explicit observation approval", () =>
@@ -269,10 +279,11 @@ void test("real-shape explicit observation approval", () =>
     { policy: prod },
   ));
 void test("real-shape production approval needed after plan exception", () =>
-  scenario([...target, "--plan-exception"], {
+  scenario([...target, ...now, "--plan-exception"], {
     policy: prod + "- Prod-changes: ask\n",
-    reason: "prod-check prod-approval writes gate telemetry",
     action: "authorize the production change",
+    exitCode: 3,
+    writes: true,
   }));
 void test("real-shape production change approved", () =>
   scenario([...target, "--plan-exception", "--change-approved"], {
@@ -334,10 +345,11 @@ void test("real-shape valid bracket pattern is left to Python fnmatch", () =>
     reason: "prod-check complex Prod pattern",
   }));
 void test("real-shape path separator and question mark matching", () =>
-  scenario(["--repo-dir", ".", "--target", "deploy\\live\\new\\app"], {
+  scenario(["--repo-dir", ".", "--target", "deploy\\live\\new\\app", ...now], {
     policy: "- Prod: deploy/live/old/../?ew/*\n",
-    reason: "prod-check pending-land writes gate telemetry",
     action: "wait for the carrying PR",
+    exitCode: 3,
+    writes: true,
   }));
 void test("real-shape exact end of the observation window passes", () =>
   scenario(

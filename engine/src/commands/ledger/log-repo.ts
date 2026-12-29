@@ -87,7 +87,7 @@ export function logCheckout(given: string, where: Where): LogCheckout | undefine
   return { root, input };
 }
 
-function policyAt(root: string): Policy {
+function policyAt(root: string, allowErrors = false): Policy {
   const read: PolicyRead = (file) => {
     const path = join(root, file);
     if (isAbsent(path)) return undefined;
@@ -96,7 +96,9 @@ function policyAt(root: string): Policy {
     return bytes;
   };
   const policy = loadPolicy(root, read);
-  return policy.errors.length === 0 ? policy : deferNow("repository policy needs Python");
+  return allowErrors || policy.errors.length === 0
+    ? policy
+    : deferNow("repository policy needs Python");
 }
 
 /** The repository policy of the checkout (or of `cwd` outside one); any diagnostic defers. */
@@ -218,8 +220,12 @@ export function reviewCheckoutRepo(
 }
 
 /** The policy, origin, common Git directory and directory basename of an explicit checkout. */
-export function logCheckoutRepo(where: Where, alias: (name: string) => string): string | undefined {
-  const named = policyAt(where.cwd).fields.get("Repo-name");
+export function logCheckoutRepo(
+  where: Where,
+  alias: (name: string) => string,
+  allowPolicyErrors = false,
+): string | undefined {
+  const named = policyAt(where.cwd, allowPolicyErrors).fields.get("Repo-name");
   if (named !== undefined)
     return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
   const lookup: LookupAlias = (name) => {

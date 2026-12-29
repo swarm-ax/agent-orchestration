@@ -143,24 +143,26 @@ const cases: Case[] = [
     state: "{\n",
   },
   ...[
-    { name: "pending landing", args: [], policy: production },
+    { name: "pending landing", args: [], policy: production, hold: false },
     {
       name: "the observation window",
       args: ["--plan-exception", "--observation-until", "2026-12-25T10:00:00.123-03:00"],
       policy: production,
+      hold: false,
     },
     {
       name: "production approval",
       args: ["--plan-exception"],
       policy: production + "- Prod-changes: ask\n",
+      hold: false,
     },
-    { name: "unverified landing", args: ["--landed"], policy: production },
-  ].map(({ name, args, policy }): Case => ({
-    name: `prod-check defers a hold for ${name}`,
+    { name: "unverified landing", args: ["--landed"], policy: production, hold: true },
+  ].map(({ name, args, policy, hold }): Case => ({
+    name: `prod-check ${hold ? "defers" : "records"} a hold for ${name}`,
     args: [...target, ...args],
     policy,
     state: prodPending,
-    hold: true,
+    hold,
   })),
   {
     name: "prod-check preserves the escaped checkout-derived gate scope",

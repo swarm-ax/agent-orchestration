@@ -29,7 +29,12 @@ export function indexedLedger(scope: Scope): string | undefined {
 
 type Context = { assets: { map: YamlMap; text: string }; env: RoutingEnv; repo: string };
 
-export function gateContext(scope: Scope, root: string, named?: string): Context {
+export function gateContext(
+  scope: Scope,
+  root: string,
+  named?: string,
+  allowPolicyErrors = false,
+): Context {
   const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
   const assets = {
     map: missing ? new Map<string, YamlValue>() : openAssets(scope).raw,
@@ -40,7 +45,7 @@ export function gateContext(scope: Scope, root: string, named?: string): Context
   const lookup = (name: string) => aliases.get(name) ?? name;
   const repo =
     named === undefined
-      ? logCheckoutRepo({ cwd: root, env: scope.env }, lookup)
+      ? logCheckoutRepo({ cwd: root, env: scope.env }, lookup, allowPolicyErrors)
       : lookup(repoKey(named));
   if (repo === undefined) return deferNow("repo name");
   return {

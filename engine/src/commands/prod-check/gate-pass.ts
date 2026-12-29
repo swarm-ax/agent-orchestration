@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { parseInstant, type Instant } from "../../supervision/text.ts";
+import { parseInstant, shellQuote, type Instant } from "../../supervision/text.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { localStamp } from "../ledger/clock.ts";
 import { prepareCommandGate } from "../ledger/command-gate.ts";
@@ -82,6 +82,9 @@ function productionGateInputs(
   return { inputs, grants };
 }
 
+export const policyRepairAction = (repo: string): string =>
+  `repair repo policy with orch.py policy --check --repo-dir ${shellQuote(repo)} before classifying this target`;
+
 export function gatePass(
   flags: Flags,
   scope: Scope,
@@ -90,6 +93,7 @@ export function gatePass(
   clock: () => GateTime,
   prod?: Production,
   holdReason?: string,
+  omitInputs = false,
 ): string[] {
   const indexed = indexedLedger(scope);
   const ledger =
@@ -110,7 +114,8 @@ export function gatePass(
     now: "",
     ...(time === undefined ? {} : { preciseNow: time.iso }),
     ...(holdReason === undefined ? {} : { hold: { reason: holdReason } }),
-    inputs,
+    ...(omitInputs ? { omitInputs: true, allowPolicyErrors: true } : {}),
+    inputs: omitInputs ? null : inputs,
     grants,
   })(() => true);
 }
