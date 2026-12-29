@@ -94,7 +94,7 @@ function gitRepo(dir: string, policyText?: string): { base: string; head: string
   return { base, head: g("rev-parse", "HEAD") };
 }
 
-void test("live retro report matches Python and defers on stale, exempt, or steering env", () => {
+void test("live retro report matches Python and defers on stale starts or steering env", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -566,7 +566,7 @@ void test("r1 differential parity regressions for F1-F8 against orch.py", () => 
   });
 });
 
-void test("dispatch release matches Python when missing and defers with zero writes when present", () => {
+void test("dispatch release matches missing claims, releases once and checks layout before locking", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -694,6 +694,7 @@ void test("dispatch release matches Python when missing and defers with zero wri
       skillVersion: "0.0.0",
     });
     assert.equal(splitRes.status, "defer");
+    assert.deepEqual(readdirSync(cfg4).sort(), ["assets.yaml", "ledger.jsonl"]);
     assert.equal(readFileSync(ledger4, "utf8").trim().split("\n").length, 1);
   });
 });
@@ -1020,15 +1021,13 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
     );
     assert.ok(f9.stdout.includes("+00:00"));
 
-    // F5: dispatch containing '/' still defers; omitted --claim is handled natively
-    assert.equal(
-      runRetroUpstream(
-        "retro-check",
-        ["--repo", "demo", "--dispatch", "org/repo#12", "--claim", "c-1", "--release"],
-        { cwd: work, assetsPath, env },
-      ).status,
-      "defer",
-    );
+    for (const label of ["org/repo#12", "/tmp/private/12", "./work/12/"]) {
+      const args = ["--repo", "demo", "--dispatch", label, "--claim", "c-1", "--release"];
+      const released = runRetroUpstream("retro-check", args, { cwd: work, assetsPath, env });
+      assert.equal(released.status, "handled");
+      const { exitCode, stdout, stderr } = released;
+      assert.deepEqual({ exitCode, stdout, stderr }, py(work, args, env));
+    }
     const omittedClaim = runRetroUpstream(
       "retro-check",
       ["--repo", "demo", "--dispatch", "12", "--release"],
@@ -1440,3 +1439,61 @@ for (const stamp of ["gate", "2026-12-20T11:00:00.000001Z", "2026-12-21T11:00:00
       else assert.equal(stdout.includes("exempt dispatches:"), stamp.endsWith("001Z"));
     }));
 }
+
+void test("live report replays archived confirmations at microsecond precision without writing", () =>
+  withBox((box) => {
+    const dir = join(box, ".config/agent-orchestration");
+    mkdirSync(dir, { recursive: true });
+    const repo = "demo";
+    const ts = "2026-12-21T10:00:00Z";
+    const marker = { repo, ts, event: "retro", phase: "start", claim: "c1" };
+    const confirmed = (ref: string, stamp: string) => ({
+      repo,
+      ts: stamp,
+      ref,
+      event: "dispatch-exempt",
+      reservation_state: "confirmed",
+    });
+    const archive = join(dir, "ledger.jsonl.archive-0000000000000001");
+    const rows = [
+      marker,
+      confirmed("inside", "2026-12-20T11:00:00.000001Z"),
+      confirmed("boundary", "2026-12-20T11:00:00Z"),
+      confirmed("future", "2026-12-21T11:00:00.000001Z"),
+      confirmed("released", ts),
+      confirmed("still-live", ts),
+    ];
+    const json = (items: readonly unknown[]) =>
+      items.map((item) => JSON.stringify(item)).join("\n") + "\n";
+    writeFileSync(archive, json(rows));
+    const argv = ["--repo", repo, "--now", "2026-12-21T11:00:00Z"];
+    const env = makeEnv(box);
+    for (const count of [3, 2]) {
+      if (count === 2)
+        writeFileSync(
+          join(dir, "ledger.jsonl"),
+          json([
+            { ...confirmed("released", ts), reservation_state: "released" },
+            {
+              ...confirmed("still-live", "2026-12-21T11:00:00.000001Z"),
+              reservation_state: "released",
+            },
+          ]),
+        );
+      const before = readdirSync(dir);
+      const result = runRetroUpstream("retro-check", argv, {
+        cwd: box,
+        assetsPath: join(dir, "assets.yaml"),
+        env,
+      });
+      assert.equal(result.status, "handled");
+      const { exitCode, stdout, stderr } = result;
+      assert.equal(
+        stdout,
+        `exempt dispatches: ${count} in the last 24 h\naction: retro already running (started 2026-12-21T10:00:00+00:00)\n`,
+      );
+      assert.deepEqual(readdirSync(dir), before);
+      assert.equal(readFileSync(archive, "utf8"), json(rows));
+      assert.deepEqual({ exitCode, stdout, stderr }, py(box, argv, env));
+    }
+  }));
