@@ -3,7 +3,6 @@
 // left, and no thread gets a surface rule.
 import { dirname, join, resolve } from "node:path";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { capActions, histories } from "../review/board-caps.ts";
 import { readAssetsFile } from "../review/node-round-helpers.ts";
@@ -12,8 +11,8 @@ import { reviewOptions } from "../review/round-options.ts";
 import { projectOptions } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
+import { hasLoneSurrogate } from "./board-decisions.ts";
 
-const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
 type Host = { assetsPath: string; cwd: string; env?: NodeJS.ProcessEnv | undefined };
 
 /** The `advisory:` notes Python appends to a board page that lists plans. */
@@ -43,9 +42,8 @@ export function reviewAdvisories(env: Host, assets: string | true | undefined): 
   };
   return found
     .flatMap(([ref, history]) => capActions(ref, history, options, command, env))
-    .map((action) =>
-      unprintable.test(action)
-        ? deferNow("board review advisory text needs Python")
-        : "advisory: " + action,
-    );
+    .map((action) => {
+      if (hasLoneSurrogate(action)) deferNow("board review advisory text needs Python");
+      return "advisory: " + action;
+    });
 }

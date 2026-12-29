@@ -62,6 +62,18 @@ const answers: Spec[] = [
   json("rows without a ref", rounds(4, { ref: " " }), { python: quiet }),
   json("a row's own round number", rounds(3, { _cap_round: 1 }), { python: "decision needed" }),
   json("a ref to quote", rounds(3, { ref: "a b's" }), { python: "review cap" }),
+  // The harness writes latin1, so these are the UTF-8 bytes of the letter.
+  json("a ref that is not ASCII", rounds(3, { ref: Buffer.from("ñ").toString("latin1") }), {
+    python: "review cap",
+  }),
+  json(
+    "a supplementary Unicode ref",
+    rounds(3, { ref: Buffer.from("review 🚀").toString("latin1") }),
+    {
+      python: "review cap",
+    },
+  ),
+  json("a ref with a newline", rounds(3, { ref: "a\nb" }), { python: "review cap" }),
   json("the configured cap", rounds(2), {
     assets: "providers: []\npreferences: {review: {max_rounds: 1}}\n",
     python: "exceed cap 1",
@@ -84,13 +96,18 @@ const answers: Spec[] = [
 ];
 
 const defers: Spec[] = [
+  json("a lone high surrogate in a ref", rounds(3, { ref: "\ud800" }), {
+    defers: "board review advisory text needs Python",
+  }),
+  json("a lone low surrogate in a ref", rounds(3, { ref: "\udc00" }), {
+    defers: "board review advisory text needs Python",
+  }),
+  json("a lone surrogate in a decision", [cap({ decision: "\ud800" })], {
+    defers: "board review advisory text needs Python",
+  }),
   json("a row behind a byte order mark", [], {
     home: { "ledger.jsonl": Buffer.from(`\uFEFF${ledger(cap())}`).toString("latin1") },
     defers: "a review row starts with a byte order mark",
-  }),
-  // The harness writes latin1, so these are the UTF-8 bytes of the letter.
-  json("a ref that is not ASCII", rounds(3, { ref: Buffer.from("ñ").toString("latin1") }), {
-    defers: "board review advisory text needs Python",
   }),
   json("a decision that is not text", [cap({ decision: 3 })], {
     defers: "review row field decision is not canonical",
