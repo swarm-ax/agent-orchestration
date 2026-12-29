@@ -17,7 +17,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
-import { deferNow } from "../shared/result.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
   checkHostIdCreatable,
@@ -166,7 +166,8 @@ function allow(path: string, mode: number): void {
   try {
     accessSync(path, mode);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("ledger path is not writable");
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      throw new Deferral("ledger path is not writable", { cause: error });
   }
 }
 
@@ -215,16 +216,24 @@ function openPlain(path: string, flags = OPEN): number {
       markWrite(path);
       return openPlain(path, OPEN | constants.O_CREAT);
     }
+    if (fd >= 0) release(fd);
+    throw new Deferral("ledger path is not a plain file", { cause: error });
   }
   if (fd >= 0) closeSync(fd);
   return deferNow("ledger path is not a plain file");
 }
 
+/** An optional acquisition port for a caller that already owns the command's wait budget. */
+export interface LedgerLock {
+  lock<T>(path: string, work: () => T): T;
+}
+
 /**
  * Runs `work` under the writers' lock of `real`. A lock that is unusable or busy defers before any
- * write, and a release that fails is ignored: the row may be on disk, so it cannot end in a retry.
+ * write by default. A supplied lock port reports failures and spends its own wait budget.
  */
-export function withLedgerLock<T>(real: string, work: () => T): T {
+export function withLedgerLock<T>(real: string, work: () => T, locks?: LedgerLock): T {
+  if (locks !== undefined) return locks.lock(real + LEDGER_LOCK, work);
   let held: ReturnType<typeof holdLockDb>;
   try {
     held = holdLockDb(real + LEDGER_LOCK);
@@ -377,23 +386,28 @@ export function appendLine(
   guard?: () => void,
   ready?: () => void,
   rotateAt?: number,
+  locks?: LedgerLock,
 ): void {
   if (isAbsent(dirname(real))) {
     guard?.();
     prepareLedgerDir(real);
   }
-  const fd = withLedgerLock(real, () => {
-    guard?.();
-    const opened = openLedger(real, durable, rotateAt);
-    try {
-      ready?.();
-      writeRow(opened, resolveLine(lineOf), real);
-      return opened;
-    } catch (error) {
-      release(opened);
-      throw error;
-    }
-  });
+  const fd = withLedgerLock(
+    real,
+    () => {
+      guard?.();
+      const opened = openLedger(real, durable, rotateAt);
+      try {
+        ready?.();
+        writeRow(opened, resolveLine(lineOf), real);
+        return opened;
+      } catch (error) {
+        release(opened);
+        throw error;
+      }
+    },
+    locks,
+  );
   syncAndRelease(fd, durable);
 }
 

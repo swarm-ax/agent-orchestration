@@ -1,10 +1,12 @@
 // The lock-wait budget of one command: what it counts, when it ends, and how it is set.
 import assert from "node:assert/strict";
-import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import fs, { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { readLockTable } from "../../commands-routing/select-lock-action.ts";
 import { gatesLockPath, reviewsLockPath } from "../landing/forge/state-files.ts";
 import { tryLockDb } from "../shared/lock-db.ts";
 import {
@@ -142,4 +144,27 @@ void test("AO_REVIEWS_LOCK_TIMEOUT_MS is a positive integer, else 30 s; a deadli
     ],
     [1_000, 200, 0, 0, 0],
   );
+});
+
+await test("the lock table reader continues after a procfs-sized short read", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "select-lock-table-"));
+  const path = join(home, "locks");
+  const lines = "1: POSIX ADVISORY READ 111 00:10:111 0 EOF\n".repeat(145);
+  const last = "146: POSIX ADVISORY WRITE 222 00:10:222 0 EOF";
+  writeFileSync(path, lines + last + "\n");
+  const read = fs.readSync;
+  const short = t.mock.method(
+    fs,
+    "readSync",
+    (fd: number, buffer: Buffer, offset: number, length: number, position: number | null) =>
+      read(fd, buffer, offset, Math.min(length, 4095), position),
+  );
+  syncBuiltinESMExports();
+  try {
+    assert.equal(readLockTable(path)?.includes(last), true);
+  } finally {
+    short.mock.restore();
+    syncBuiltinESMExports();
+    rmSync(home, { recursive: true, force: true });
+  }
 });

@@ -15,6 +15,7 @@ import {
   ledgerPath,
   prepareHostId,
   rolledUp,
+  type LedgerLock,
 } from "../ledger/store.ts";
 import { isMap, put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
@@ -108,6 +109,7 @@ export interface WriterEnv {
   /** fsync the row (default true). */
   readonly durable?: boolean;
   readonly key?: () => string;
+  readonly locks?: LedgerLock;
 }
 
 /** The admission's hold, thrown inside the writers' lock so that nothing is written. */
@@ -209,7 +211,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         store.begun = true;
         ready?.();
       };
-      appendLine(real, line, env.durable !== false, admitted, begin, rotateAt);
+      appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
       return undefined;
     } catch (error) {
       if (error instanceof Held) return error.message;

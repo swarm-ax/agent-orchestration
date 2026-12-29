@@ -4,9 +4,12 @@ import assert from "node:assert/strict";
 import {
   appendFileSync,
   closeSync,
+  existsSync,
   openSync,
   readFileSync,
   realpathSync,
+  mkdirSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import test from "node:test";
@@ -17,7 +20,9 @@ import {
   provenRound,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { quoteSingleLine } from "../commands/assets/lock.ts";
 import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { reviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { tryLockDb } from "../commands/shared/lock-db.ts";
 import { runSelect } from "./entry.ts";
@@ -44,8 +49,22 @@ function hold(path: string) {
   assert.ok(held !== undefined, "the lock is not free");
   return held;
 }
-const busy = (name: string, path: string) =>
-  `action: ${name} lock busy for >0.2s (${path}); check active orch processes and rerun select\n`;
+function assertBusy(
+  result: ReturnType<typeof runSelect>,
+  name: string,
+  path: string,
+  args: readonly string[],
+) {
+  assert.equal(result.kind, "handled", JSON.stringify(result));
+  assert.equal(result.exitCode, 1, result.stdout);
+  assert.equal(result.stderr, "");
+  assert.ok(result.stdout.includes(`action: ${name} lock busy (${path})`), result.stdout);
+  assert.ok(result.stdout.includes("shared lock wait budget exhausted (200 ms)"), result.stdout);
+  const command = ["orch.py", "select", ...args].map(quoteSingleLine).join(" ");
+  assert.ok(result.stdout.includes(`rerun ${command}`), result.stdout);
+  assert.ok(result.stdout.includes("AO_REVIEWS_LOCK_TIMEOUT_MS"), result.stdout);
+  assert.ok(!result.stdout.includes("restore ledger access"), result.stdout);
+}
 const withLimit = (b: Box) => ({ ...b.env.env, AO_REVIEWS_LOCK_TIMEOUT_MS: "200" });
 
 for (const [name, args, rows] of [
@@ -63,8 +82,7 @@ for (const [name, args, rows] of [
         const lockBudget = reviewsLockBudget(env);
         const lockMeter = { waitMs: 0, attempts: 0 };
         const result = runSelect([...args, ...BOUND], { ...b.env, env, lockBudget, lockMeter });
-        const stdout = busy("reviews", lockOf(b));
-        assert.deepEqual(result, { kind: "handled", exitCode: 1, stdout, stderr: "" });
+        assertBusy(result, "reviews", lockOf(b), [...args, ...BOUND]);
         assert.ok(lockBudget.lockWaitMs >= 200, String(lockBudget.lockWaitMs));
         assert.deepEqual(lockMeter, { waitMs: lockBudget.lockWaitMs, attempts: 1 });
         assert.equal(readFileSync(b.ledger, "utf8"), start);
@@ -86,8 +104,7 @@ await test("a gates lock held past the budget stops an unbound implementer selec
       const lockMeter = { waitMs: 0, attempts: 0 };
       const result = runSelect(IMPLEMENTER, { ...b.env, env: withLimit(b), lockMeter });
       assert.ok(lockMeter.waitMs >= 200, String(lockMeter.waitMs));
-      const stdout = busy("gates", gatesLockPath(index));
-      assert.deepEqual(result, { kind: "handled", exitCode: 1, stdout, stderr: "" });
+      assertBusy(result, "gates", gatesLockPath(index), IMPLEMENTER);
       assert.equal(readFileSync(b.ledger, "utf8"), "");
     } finally {
       held.release();
@@ -128,15 +145,126 @@ await test("attempts share one budget, and the lock is free while select reads a
       },
     });
     held?.release();
-    assert.deepEqual(
-      [result, reloads, waits.length],
-      [{ kind: "handled", exitCode: 1, stdout: busy("reviews", lockOf(b)), stderr: "" }, 1, 2],
-    );
+    assertBusy(result, "reviews", lockOf(b), [...IMPLEMENTER, ...BOUND]);
+    assert.deepEqual([reloads, waits.length], [1, 2]);
     const [first = 0, second = 0] = waits.map((all) => all.reduce((sum, ms) => sum + ms, 0));
     assert.ok(first >= 56 && first + second <= 201, `${first} + ${second}`);
     assert.ok(lockBudget.lockWaitMs >= 200, String(lockBudget.lockWaitMs));
     assert.equal(readFileSync(b.ledger, "utf8"), jsonLine(provenRound(0)));
   }));
+
+await test("the ledger writer spends the reviews lock's remaining budget", (t) =>
+  fixture((b) => {
+    const path = realpathSync.native(b.ledger) + LEDGER_LOCK;
+    const ledger = hold(path);
+    const reviews = hold(lockOf(b));
+    const wait = Atomics.wait.bind(Atomics);
+    let reviewsWait = 0;
+    let ledgerWait = 0;
+    t.mock.method(
+      Atomics,
+      "wait",
+      (array: Int32Array, index: number, value: number, ms: number) => {
+        if (reviewsWait < 45) {
+          reviewsWait += ms;
+          if (reviewsWait >= 45) reviews.release();
+        } else {
+          // Fail promptly if the ledger starts a fresh, independent wait.
+          ledgerWait += ms;
+          assert.ok(reviewsWait + ledgerWait <= 201, `${reviewsWait} + ${ledgerWait}`);
+        }
+        return wait(array, index, value, ms);
+      },
+    );
+    try {
+      const lockMeter = { waitMs: 0, attempts: 0 };
+      const result = runSelect([...REVIEWER, ...BOUND], { ...b.env, env: withLimit(b), lockMeter });
+      assertBusy(result, "ledger", path, [...REVIEWER, ...BOUND]);
+      assert.ok(ledgerWait > 0);
+      assert.ok(lockMeter.waitMs >= 200, String(lockMeter.waitMs));
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+    } finally {
+      reviews.release();
+      ledger.release();
+    }
+  }));
+
+await test("a fresh select creates its ledger in a writable directory", () =>
+  fixture((b) => {
+    unlinkSync(b.ledger);
+    const result = runSelect([...REVIEWER, ...BOUND], b.env);
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0, result.stdout);
+    assert.ok(readFileSync(b.ledger, "utf8").includes('"event":"select-receipt"'));
+  }));
+
+await test("an unsafe ledger lock sidecar defers before opening the reviews lock", () =>
+  fixture((b) => {
+    mkdirSync(b.ledger + LEDGER_LOCK + "-journal");
+    const result = runSelect([...REVIEWER, ...BOUND], b.env);
+    assert.deepEqual(result, { kind: "defer", reason: "Python names an unsafe lock sidecar" });
+    assert.ok(!existsSync(lockOf(b)));
+    assert.ok(!existsSync(b.ledger + LEDGER_LOCK));
+  }));
+
+const EXHAUSTED_ASSETS = [
+  "version: 1",
+  "providers:",
+  "  - id: claude",
+  "    status: exhausted",
+  "  - id: codex",
+  "    status: exhausted",
+  "",
+].join("\n");
+
+for (const [name, lockPath] of [
+  ["reviews", lockOf],
+  ["gates", (b: Box) => gatesLockPath(realpathSync.native(b.ledger) + ".gates.json")],
+  ["ledger", (b: Box) => realpathSync.native(b.ledger) + LEDGER_LOCK],
+] as const) {
+  await test(`quota holds report a busy ${name} lock before recording a follow-up`, (t) =>
+    fixture((b) => {
+      writeFileSync(b.env.assetsPath, EXHAUSTED_ASSETS);
+      const path = lockPath(b);
+      const held = hold(path);
+      // Bound the old gate/ledger waits when this test runs against the base branch.
+      const wait = Atomics.wait.bind(Atomics);
+      let waited = 0;
+      t.mock.method(
+        Atomics,
+        "wait",
+        (array: Int32Array, index: number, value: number, ms: number) => {
+          waited += ms;
+          if (waited > 201) held.release();
+          return wait(array, index, value, ms);
+        },
+      );
+      try {
+        const args = [...IMPLEMENTER, ...BOUND];
+        assertBusy(runSelect(args, { ...b.env, env: withLimit(b) }), name, path, args);
+        assert.equal(readFileSync(b.env.assetsPath, "utf8"), EXHAUSTED_ASSETS);
+        assert.equal(readFileSync(b.ledger, "utf8"), "");
+        assert.ok(!existsSync(b.ledger + ".gates.json"));
+      } finally {
+        held.release();
+      }
+    }));
+}
+
+for (const extra of [BOUND, []]) {
+  await test(`a quota hold records its follow-up and gate when all locks are free (${extra.length ? "bound" : "unbound"})`, () =>
+    fixture((b) => {
+      writeFileSync(b.env.assetsPath, EXHAUSTED_ASSETS);
+      const args = [...IMPLEMENTER, ...extra];
+      const result = runSelect(args, { ...b.env, env: withLimit(b) });
+      assert.equal(result.kind, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 4);
+      assert.ok(readFileSync(b.env.assetsPath, "utf8").includes("kind: resume"));
+      const [line = ""] = readFileSync(b.ledger, "utf8").split("\n");
+      assert.equal((JSON.parse(line) as { event: string }).event, "gate");
+      assert.ok(existsSync(b.ledger + ".gates.json"));
+    }));
+}
 
 const stamp = (minutes: number) =>
   new Date(Date.now() + minutes * 60_000).toISOString().replace("Z", "+00:00");
