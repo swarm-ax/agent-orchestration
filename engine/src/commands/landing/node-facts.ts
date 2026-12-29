@@ -8,7 +8,7 @@ import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { defaultClosing, readLedger } from "./node-reviews.ts";
+import { defaultClosing, readLedger, planRefusal } from "./node-reviews.ts";
 import {
   checkoutDiagnostics,
   nodeCheckoutGit,
@@ -156,7 +156,12 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     const ctx = { git, aliases: ld.repoAliases(as), repoDir: d, ledger: lp, catalog, links };
     const original = router;
     router = {
-      admissionHold: (repo) => ld.planRefusal(a, repo, opts.entries?.() ?? readLedger(lp), ctx),
+      admissionHold: (repo) => {
+        const decision = planRefusal(a, repo, opts.entries?.() ?? readLedger(lp), ctx);
+        if (decision !== null && typeof decision !== "string")
+          return defer("plan transfer requires bound reviews");
+        return decision;
+      },
       bundle: () => original.bundle(),
     };
   }

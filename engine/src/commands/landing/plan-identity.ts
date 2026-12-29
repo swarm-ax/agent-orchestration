@@ -2,11 +2,10 @@
 import { isAscii, isPrintable, pyStrip } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex as rx } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import type { Entry } from "../review/ledger-read.ts";
 import { isTelemetry } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
 import { isPrintableText } from "./forge/forge-text.ts";
-import { isDict } from "./forge/py-json.ts";
+import { isDict, type PyObject } from "./forge/py-json.ts";
 import { discover } from "./ledger-witnesses.ts";
 import { isPlainRef } from "./plain-ref.ts";
 
@@ -20,7 +19,7 @@ export const local = (ref: string): boolean => isAscii(ref) && isPlainRef(ref) &
 
 type Identity = { kind: "local"; label: string } | { kind: "forge" } | { kind: "unknown" };
 
-function forgeProof(id: Entry[1], target: string): boolean {
+function forgeProof(id: PyObject, target: string): boolean {
   const proof = id.get("proof");
   const [repo, item] = target.split("#");
   return (
@@ -35,7 +34,7 @@ function forgeProof(id: Entry[1], target: string): boolean {
   );
 }
 
-export function identity(row: Entry[1], target: string): Identity {
+export function identity(row: PyObject, target: string): Identity {
   const ref = row.get("ref");
   const id = row.get("ref_identity");
   const unknown: Identity = { kind: "unknown" };
@@ -68,7 +67,7 @@ function localLabel(label: unknown, ref: string): label is string {
 }
 
 // A friction row can prove a repository move before any plan decision.
-export function outsidePlan(row: Entry[1], target: string): boolean {
+export function outsidePlan(row: PyObject, target: string): boolean {
   const event = row.get("event");
   if (isTelemetry(event)) return true;
   if (row.get("component") === "skill:agent-orchestration") return true;
@@ -79,11 +78,20 @@ export function outsidePlan(row: Entry[1], target: string): boolean {
     (ref === target || ref === undefined || ref === null || ref === "")
   )
     return true;
+  const id = row.get("ref_identity");
+  if (isDict(id) && id.get("kind") === "pr" && id.get("version") === 1) {
+    const item = id.get("item_id");
+    if (typeof item === "string" && rx(String.raw`^[1-9][0-9]*\Z`).test(item)) {
+      const canonical = target.split("#")[0] + "#" + item;
+      if (canonical.length < 64 && ref === cleanRef(canonical) && forgeProof(id, canonical))
+        return true;
+    }
+  }
   if (identity(row, target).kind === "unknown") throw new Defer("plan transfer friction identity");
   return true;
 }
 
-export function unboundCap(row: Entry[1]): boolean {
+export function unboundCap(row: PyObject): boolean {
   return (
     row.get("event") === "review-cap" &&
     !row.has("base") &&

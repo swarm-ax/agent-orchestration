@@ -32,6 +32,7 @@ import {
   contributingScope,
   type ScopeContext,
   observationOnly,
+  deferredFields,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -44,6 +45,7 @@ export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
 export { transfersSet } from "../shared/standalone.ts";
+export { planRefusal } from "./plan-overlap.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -57,10 +59,6 @@ type G = rev.Git;
 type Apart = (row: Row) => boolean;
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
-const deferredFields =
-  "scope old_base old_head candidate_sha256 candidate_manifest_sha256 unexecuted adjudication_ids".split(
-    " ",
-  );
 const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);

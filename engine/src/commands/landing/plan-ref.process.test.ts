@@ -19,6 +19,7 @@ import {
   appendRow,
   cleanRow,
   makeAdapter,
+  github,
   makeRepoFixture,
   git,
 } from "./node-compositor-fixture.test.ts";
@@ -294,52 +295,6 @@ for (const [rows, extra, reason, message] of [
   });
 }
 
-function github(fx: ReturnType<typeof fixture>, invalidLink = false, empty = false) {
-  const { base, head, calls, bin } = fx;
-  const pull = {
-    number: 7,
-    state: "open",
-    draft: false,
-    head: { sha: head },
-    base: { ref: "main", sha: base, repo: { full_name: "org/demo" } },
-  };
-  const branch = { ref: "refs/heads/main", object: { type: "commit", sha: base } };
-  const links = {
-    data: {
-      repository: {
-        pullRequest: {
-          headRefOid: head,
-          baseRefName: "main",
-          closingIssuesReferences: {
-            nodes: empty
-              ? []
-              : [
-                  { number: 42, repository: { nameWithOwner: "org/demo" } },
-                  ...(invalidLink
-                    ? [{ number: "ABC-7", repository: { nameWithOwner: "o/r" } }]
-                    : []),
-                ],
-            pageInfo: { hasNextPage: false, endCursor: null },
-          },
-        },
-      },
-    },
-  };
-  writeFileSync(
-    join(bin, "gh"),
-    `#!/bin/sh
-case "$*" in
-*/pulls/*) echo pull >> '${calls}'; echo '${JSON.stringify(pull)}';;
-*/git/ref/*) echo branch >> '${calls}'; echo '${JSON.stringify(branch)}';;
-*closingIssuesReferences*) echo links >> '${calls}'; echo '${JSON.stringify(links)}';;
-*) echo unexpected >> '${calls}'; exit 1;;
-esac
-`,
-    { mode: 0o755 },
-  );
-  return { ...fx.env, PATH: bin + ":" + process.env.PATH };
-}
-
 for (const [label, variant, expected] of [
   ["plan_x", "single", "--plan-ref plan_x"],
   ["tâche", "single", "--plan-ref 'tâche'"],
@@ -490,6 +445,7 @@ for (const route of [
   "discovery",
   "transfer",
   "local",
+  "same-repo",
   "target",
   "skill",
   "exact",
@@ -528,6 +484,19 @@ for (const route of [
             repo_path: "oldorg/demo",
             item_id: "7",
             proof: { fetch: "github.com/oldorg/demo" },
+          },
+        });
+      else if (route === "same-repo")
+        appendRow(fx.ledger, {
+          ...friction,
+          ref: "github.com-org-demo#99",
+          ref_identity: {
+            version: 1,
+            kind: "pr",
+            authority: "github.com",
+            repo_path: "org/demo",
+            item_id: "99",
+            proof: { fetch: "github.com/org/demo" },
           },
         });
       else if (move) appendRow(fx.ledger, friction);

@@ -115,3 +115,53 @@ export function makeAdapter(path: string, body: string): string {
   chmodSync(path, 0o755);
   return path;
 }
+
+export function github(
+  fx: Pick<RepoFixture, "base" | "head" | "env"> & { calls: string; bin: string },
+  invalidLink = false,
+  empty = false,
+): Record<string, string> {
+  const { base, head, calls, bin } = fx;
+  const pull = {
+    number: 7,
+    state: "open",
+    draft: false,
+    head: { sha: head },
+    base: { ref: "main", sha: base, repo: { full_name: "org/demo" } },
+  };
+  const branch = { ref: "refs/heads/main", object: { type: "commit", sha: base } };
+  const links = {
+    data: {
+      repository: {
+        pullRequest: {
+          headRefOid: head,
+          baseRefName: "main",
+          closingIssuesReferences: {
+            nodes: empty
+              ? []
+              : [
+                  { number: 42, repository: { nameWithOwner: "org/demo" } },
+                  ...(invalidLink
+                    ? [{ number: "ABC-7", repository: { nameWithOwner: "o/r" } }]
+                    : []),
+                ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    },
+  };
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/bin/sh
+case "$*" in
+*/pulls/*) echo pull >> '${calls}'; echo '${JSON.stringify(pull)}';;
+*/git/ref/*) echo branch >> '${calls}'; echo '${JSON.stringify(branch)}';;
+*closingIssuesReferences*) echo links >> '${calls}'; echo '${JSON.stringify(links)}';;
+*) echo unexpected >> '${calls}'; exit 1;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  return { ...fx.env, PATH: bin + ":" + process.env.PATH };
+}
