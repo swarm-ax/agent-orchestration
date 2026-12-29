@@ -87,13 +87,15 @@ void test("preflight defers invalid flags, assets and Priority before reading th
     read.mock.resetCalls();
     const badClock = box.argv.slice(0, -1).concat("invalid");
     assert.equal(runRetroCommand("backlog", badClock, box).status, "defer");
+    assert.ok(!read.mock.calls.some(({ arguments: args }) => args[0] === box.ledger));
     fs.mkdirSync(join(box.cwd, "plans"));
     fs.writeFileSync(
       join(box.cwd, "plans", "p.md"),
       "## Current state\n| Item | Needs owner |\n| Legacy | no |\n",
     );
-    assert.equal(runRetroCommand("backlog", [...box.argv, "--plan", "p"], box).status, "defer");
+    assert.equal(runRetroCommand("backlog", [...box.argv, "--plan", "p"], box).status, "handled");
     fs.unlinkSync(join(box.cwd, "plans", "p.md"));
+    read.mock.resetCalls();
     fs.writeFileSync(box.assetsPath, "preferences: {backlog: {unknown_key: 1}}\n");
     assert.equal(runRetroCommand("backlog", box.argv, box).status, "defer");
     fs.writeFileSync(box.assetsPath, assets);

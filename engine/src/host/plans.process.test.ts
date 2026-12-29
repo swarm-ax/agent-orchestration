@@ -194,7 +194,7 @@ void test("what is not read exactly defers", () => {
     { "w.md": "## Current state\n\n| ID | Work | Needs owner |\n|-|-|-|\n" },
     undefined,
     (at) => {
-      defers(() => open(at), "column needs Python");
+      assert.deepEqual(open(at).plans?.[0]?.rows, []);
     },
   );
   using({}, undefined, (at) => {
@@ -218,6 +218,7 @@ void test("what is not read exactly defers", () => {
     defers(() => open(at), "plan path needs Python");
   });
   using({ "r.md": ASKED.replace("Rejected decisions", "Asked at") }, undefined, (at) => {
-    defers(() => open(at), "repeated column needs Python");
+    const [repeated] = open(at).plans ?? [];
+    assert.equal(repeated?.rows?.length, 1);
   });
 });

@@ -217,6 +217,16 @@ const recorded: Spec[] = [
     links: { "b.md": "a.md" },
     python: "also: b/a1",
   },
+  {
+    name: "a pause record over an invalid item ID",
+    plans: { "h.md": plan([row("#1", "pending")], paused({ "item x": "y" })) },
+  },
+  {
+    name: "a pause record over repeated item IDs",
+    plans: {
+      "h.md": plan([row("d", "pending", "#1"), row("d", "done", "#2")], paused({ plan: "y" })),
+    },
+  },
 ];
 
 const unported: Spec[] = [
@@ -225,18 +235,6 @@ const unported: Spec[] = [
     assets: "preferences: {board: {forge_batch_size: 2}}\n",
     plans: PLANS,
     defers: "board.forge_batch_size needs Python",
-  },
-  {
-    name: "a pause record over an invalid item ID",
-    plans: { "h.md": plan([row("#1", "pending")], paused({ "item x": "y" })) },
-    defers: "pause records over this plan need Python",
-  },
-  {
-    name: "a pause record over repeated item IDs",
-    plans: {
-      "h.md": plan([row("d", "pending", "#1"), row("d", "done", "#2")], paused({ plan: "y" })),
-    },
-    defers: "pause records over repeated item IDs need Python",
   },
 ];
 

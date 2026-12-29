@@ -2,8 +2,7 @@ import { board, runCases, tick, type Case } from "./harness.process.test.ts";
 
 // The batch tick reads its plans with the board's reader (`openPlans`), as Python reads both
 // with `_read_plan`: the plans the supervision reader could not take in full now answer as the
-// oracle does, and what the reader still cannot model defers before any write. The board keeps
-// its own deferrals for the same plans.
+// oracle does, and what the reader still cannot model defers before any write.
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
 const rule = (columns: number): string => "|" + " --- |".repeat(columns);
 const table = (head: string[], rows: string[][]): string[] => [
@@ -56,9 +55,6 @@ const run = (name: string, extra: Partial<Case>): Case =>
   tick(name, ["--snapshot", "s.json", ...NOW], extra);
 const defers = (name: string, plans: Record<string, string>, reason: string): Case =>
   run(name, host(plans, { mutates: false, defers: true, reason }));
-const boardDefers = (name: string, text: string, reason: string): Case =>
-  board(name, [], { home: { "plans/p.md": text }, homeDirs: ["plans"], defers: true, reason });
-
 const outside = [
   "# plan",
   "",
@@ -153,20 +149,18 @@ const cases: Case[] = [
       ),
     }),
   ),
-  defers(
+  run(
     "a pause record over repeated item IDs with two refs",
-    {
+    host({
       "p.md": plan(
         [item("a-1", "#3"), item("a-1", "a-2", "t-2"), item("a-2", "", "t-2")],
         [paused({ "item a-1": "x" })],
       ),
-    },
-    "pause records over repeated item IDs need Python",
+    }),
   ),
-  defers(
-    "a harness cell Python reads with a number in it",
-    { "p.md": plan([item("a-1", "", "t-1, t-2", '{"t-1": NaN, "t-2": "t3"}')]) },
-    "harness cell needs Python",
+  run(
+    "a harness cell with a non-finite JSON number",
+    host({ "p.md": plan([item("a-1", "", "t-1, t-2", '{"t-1": NaN, "t-2": "t3"}')]) }),
   ),
   board("board over a harness cell Python reads with a number in it", [], {
     home: { "plans/p.md": plan([item("a-1", "", "t-1", '{"t-1": NaN, "t-2": "t3"}')]) },
@@ -177,7 +171,7 @@ const cases: Case[] = [
     home: { "plans/p.md": decisions },
     homeDirs: ["plans"],
   }),
-  boardDefers("board over a week date", week, "week date needs Python"),
+  board("board over a week date", [], { home: { "plans/p.md": week }, homeDirs: ["plans"] }),
   board("board over a pause record", [], { home: { "plans/p.md": refHold }, homeDirs: ["plans"] }),
 ];
 
