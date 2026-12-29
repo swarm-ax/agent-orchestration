@@ -9,7 +9,7 @@ import type { Parsed } from "./args.ts";
 import { BATCH, seconds } from "./board-plans.ts";
 import { quietLedger } from "./extras-ledger.ts";
 import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extras-worktree.ts";
-import { absent, type BoardEnv } from "./sandbox.ts";
+import type { BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
 export { boardBacklog } from "./board-backlog.ts";
@@ -62,8 +62,6 @@ export function requirePortedSections(
   const usageLedgerEnabled = preference(assets.raw, "ledger.usage_enabled") === true;
   const assetsFile = resolve(env.cwd, env.assetsPath);
   const dir = dirname(assetsFile);
-  // Issue flow, filed priorities and open signals come from the forge cache.
-  if (!reconcile && !absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
   if (args.flags.has("--mine") || reconcile) checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");

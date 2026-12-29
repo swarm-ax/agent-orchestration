@@ -171,17 +171,36 @@ const edges: Spec[] = [
     stdoutIncludes: "action: nudge owner-1 for alpha (stale plan);",
   },
   {
-    name: "mine with forge cache defers before any write",
+    name: "mine with empty forge cache delivers questions",
     args: ["--mine", "owner-1"],
     plans: OWNED,
     home: { ".forge-states.json": "{}" },
-    defers: "forge cache needs Python",
   },
   {
     name: "mine with --json returns the questions without delivery",
     args: ["--mine", "owner-1", "--json"],
     plans: OWNED,
     stdoutIncludes: '"needs_owner":1',
+  },
+  {
+    name: "JSON --ack-version records version and delivered questions",
+    args: ["--mine", "owner-1", "--json", "--ack-version", CURRENT_VERSION],
+    plans: OWNED,
+    stdoutIncludes: "bring the 1 owner decision(s) to the owner",
+  },
+  {
+    name: "JSON --ack-version with a stale cursor records the version only",
+    args: [
+      "--mine",
+      "owner-1",
+      "--json",
+      "--ack-version",
+      CURRENT_VERSION,
+      "--cursor",
+      "p1-0000000000000000",
+    ],
+    plans: OWNED,
+    expectExit: 1,
   },
   {
     name: "F3: stored null version acknowledgement acts as no ack",

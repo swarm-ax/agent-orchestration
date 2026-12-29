@@ -242,7 +242,6 @@ const adversarial: Spec[] = [
     name: "forge cache",
     plans: PLANS,
     home: { ".forge-states.json": "{}" },
-    defers: "forge cache needs Python",
   },
   {
     name: "stale worktree advisory",

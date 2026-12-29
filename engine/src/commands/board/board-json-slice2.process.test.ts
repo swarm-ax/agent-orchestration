@@ -210,15 +210,15 @@ function syntheticProjection(mtime: number, age: number): BoardProjection {
   };
 }
 
-void test("boardPage formats age >= 1e8 below 1e16 and defers at >= 1e16 or year 0000", () => {
+void test("boardPage formats Python scientific notation and rejects dates outside year 1–9999", () => {
   const env = { cwd: "/tmp", home: "/tmp", assetsPath: "assets.yaml", env: {} };
   const parsed = { flags: new Map<string, string | true>() };
   const res = boardPage(env, parsed, "/tmp/plans", "en", syntheticProjection(planMtime, 1e8));
   assert.equal(res.kind, "handled");
   assert.ok(res.stdout.includes('"age_hours":100000000.0'), res.stdout);
-  assert.throws(() =>
-    boardPage(env, parsed, "/tmp/plans", "en", syntheticProjection(planMtime, 1e16)),
-  );
+  const large = boardPage(env, parsed, "/tmp/plans", "en", syntheticProjection(planMtime, 1e16));
+  assert.equal(large.kind, "handled");
+  assert.ok(large.stdout.includes('"age_hours":1e+16'), large.stdout);
   // Year 0000 is representable in JS Date but not in Python datetime.
   const year0000 = Date.parse("0000-01-01T00:00:00Z") / 1000;
   assert.throws(() => boardPage(env, parsed, "/tmp/plans", "en", syntheticProjection(year0000, 1)));

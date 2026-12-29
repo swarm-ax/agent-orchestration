@@ -48,6 +48,7 @@ export type Plan = {
   paused: boolean;
   /** The item IDs a pause record holds. */
   held: ReadonlySet<string>;
+  itemHolds?: ReadonlyMap<string, string>;
   pauseReasons?: ReadonlyMap<string, string>;
 };
 

@@ -11,7 +11,11 @@ import { plan, row } from "./owner-harness.process.test.ts";
 // An input the ranking depends on that changes once the plans are being read leaves `board` to
 // Python. Each file is published at the second open of the plan: the ranking's own read.
 const published = [
-  { file: ".forge-states.json", text: "{}\n", reason: "forge cache needs Python" },
+  {
+    file: ".forge-states.json",
+    text: "{}\n",
+    reason: "forge cache changed while the board was read",
+  },
   {
     file: "assets.yaml",
     text: "providers: []\npreferences: {backlog: {auto_signal_threshold: 9}}\n",

@@ -7,7 +7,7 @@ import { pyRepr } from "../../core/entry.ts";
 import { shown } from "../../supervision/text.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
-import { boardItem, boardJsonOutput, PyFloat } from "./board-json-output.ts";
+import { boardJsonOutput, boardPlanData } from "./board-json-output.ts";
 import type { BoardProjection } from "./board-view.ts";
 import { writeAtomicText } from "./owner-lock.ts";
 import { safePath, type BoardEnv } from "./sandbox.ts";
@@ -106,24 +106,22 @@ export function publishBoard(
   projection: BoardProjection,
   beforeWrite?: () => SelectionResult | undefined,
   afterWrite?: () => SelectionResult | undefined,
+  admittedNotes?: readonly string[],
 ): PublishOutcome {
   const {
     views,
     skipped,
     needsOwner,
-    asked,
     close,
     decision,
     advisory,
     backlog,
     stalledConversations,
-    lagIdsByPlan,
-    incompletePlans,
-    nudgeByPlan,
     extraNotes,
   } = projection;
   // Build the payload outside the filesystem try/catch so Deferral propagates instead of becoming rc=1.
-  const reviewNotes = views.length === 0 ? [] : reviewAdvisories(env, assetsFlag);
+  const reviewNotes =
+    admittedNotes ?? (views.length === 0 ? [] : reviewAdvisories(env, assetsFlag));
   const notes = [
     ...(extraNotes ?? []),
     ...(advisory === undefined ? [] : [advisory]),
@@ -138,21 +136,7 @@ export function publishBoard(
     language,
     decision,
     notes,
-    plans: views.map((view) => ({
-      plan: view.plan.slug,
-      has_items: view.plan.rows !== undefined,
-      last_updated_at:
-        new Date(Math.floor(view.plan.mtime) * 1000).toISOString().slice(0, 19) + "+00:00",
-      age_hours: new PyFloat(view.age),
-      stale: view.stale,
-      lag_count: lagIdsByPlan?.get(view.plan.slug)?.size ?? 0,
-      owning_thread: view.plan.owner,
-      forge_incomplete: incompletePlans?.has(view.plan.slug) ?? false,
-      nudge: nudgeByPlan?.get(view.plan.slug) ?? null,
-      ...(view.plan.holds.length === 0 ? {} : { holds: view.plan.holds }),
-      items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
-      threads: [],
-    })),
+    plans: views.map((view) => boardPlanData(view, projection)),
     stalled_conversations: stalledConversations ?? [],
     ...(backlog.length === 0 ? {} : { backlog }),
     ...(close.length === 0 ? {} : { close_due: close }),
