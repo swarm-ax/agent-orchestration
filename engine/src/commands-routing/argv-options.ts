@@ -29,7 +29,7 @@ export const COMMAND_OPTIONS: Readonly<Record<string, CommandOptions>> = {
     ),
     paths: words("--assets --catalog --repo-dir --plan --plans-dir --ledger --paths"),
     // `splitSelectArgs` takes the exact `--now` and `--ledger` first; other spellings land here.
-    unhandled: { "--now": null, "--catalog": null, "--ledger": null },
+    unhandled: { "--now": null, "--ledger": null },
   },
   defer: {
     ordered: words(

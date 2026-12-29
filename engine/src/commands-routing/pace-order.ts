@@ -1,7 +1,7 @@
 import { preferenceNumber, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { exhaustedTier, type ScanOffers } from "./exhausted-tier.ts";
+import { exhaustedTier, requireSpentCosts, type ScanOffers } from "./exhausted-tier.ts";
 import { before, EFFORTS, POLICIES, type Row, type Scan } from "./rank.ts";
 import type { Pacing } from "./reviewer-pacing.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -174,8 +174,10 @@ export function reserveNotes(
     const { offers, host, available, tier, floor } = shortReset;
     // Python's scan of exhausted offers has no author and keeps its grant notes to itself.
     const scan = { ...offers.scan, granted: new Set<string>() };
+    const unauthored = { ...offers, author: undefined, scan };
+    requireSpentCosts(unauthored, host, available, floor);
     const spent = exhaustedTier(
-      { ...offers, author: undefined, scan },
+      unauthored,
       host,
       // Only a model of the pick's family can be the target.
       available.filter((pair) => {

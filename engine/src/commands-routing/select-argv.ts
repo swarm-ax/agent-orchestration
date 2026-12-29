@@ -96,6 +96,8 @@ export function splitSelectArgs(args: readonly string[], spec: Spec): SelectArgs
 /** argparse's message for a flag of ours that ends the call or stands before another option. */
 function missingValue(args: readonly string[], spec: Spec, { name, next }: Missing): string {
   const flag = next?.split("=", 1)[0];
+  // Parsing the remaining positionals first could mask this missing value.
+  if (flag === "--catalog" || flag === "--plans-dir") deferNow("flag value needs argparse");
   const known =
     flag === undefined ||
     Object.hasOwn(spec.valued, flag) ||

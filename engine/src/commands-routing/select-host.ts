@@ -42,6 +42,7 @@ export type SelectHost = {
   /** Python reads a time without an offset in the local zone. */
   now: models.Now;
   plansDir: string;
+  queryPlansDir?: string | undefined;
   ledger: string;
   /** Every row of an event in `EVENTS`, whole and in file order. */
   rows: readonly Row[];
@@ -191,6 +192,28 @@ function selectAssetsPath(env: RoutingEnv): string {
   return absolute(env.cwd, given);
 }
 
+function rankingFiles(
+  env: RoutingEnv,
+  path: string,
+  local: models.Catalog | undefined,
+  inputs: SelectInputs,
+) {
+  // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
+  const catalog =
+    env.queryFiles?.catalog ??
+    local ??
+    models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
+  const folder = dirname(path);
+  const plansDir = join(folder, "plans");
+  const queryPlansDir = env.queryFiles?.plansDir;
+  const plansDefer = watchSelectPlans(inputs.journal, queryPlansDir ?? plansDir);
+  return { catalog, folder, plansDir, queryPlansDir, plansDefer };
+}
+
+function rankingInputs(env: RoutingEnv, captured: SelectInputs | undefined): SelectInputs {
+  return captured ?? env.queryFiles?.inputs ?? selectJournal();
+}
+
 function read(
   env: RoutingEnv,
   repoDir: string,
@@ -205,7 +228,7 @@ function read(
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
   );
-  const inputs = captured ?? selectJournal();
+  const inputs = rankingInputs(env, captured);
   const mode = policyMode(repoDir, untracked, tracked);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
@@ -245,16 +268,22 @@ function read(
         )
       : undefined;
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
-  // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
-  const catalog =
-    local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
-  const folder = dirname(path);
-  const plansDir = join(folder, "plans");
-  const plansDefer = watchSelectPlans(journal, plansDir);
+  const { catalog, folder, plansDir, queryPlansDir, plansDefer } = rankingFiles(
+    env,
+    path,
+    local?.catalog,
+    inputs,
+  );
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const file = ledgerFile(env, folder);
   if (queryOnly) requireQueryOnly(journal, file, env);
-  const ledger = loadSelectLedger(file, env.env, journal, afterRead, isQuery(untracked));
+  const ledger = loadSelectLedger(
+    file,
+    env.env,
+    journal,
+    afterRead,
+    isQuery(untracked) || env.queryFiles !== undefined,
+  );
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
     assets,
@@ -265,6 +294,7 @@ function read(
       offsetMinutes: env.clock?.offsetMinutes ?? -new Date().getTimezoneOffset(),
     },
     plansDir,
+    queryPlansDir,
     ledger: file,
     rows: ledger.rows,
     unranked: ledger.unranked,

@@ -43,6 +43,7 @@ function untracked(
       untracked: { harness, selectParity: true, lockFree: true },
     });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+    if (env.queryFiles && host.pending.length) deferNow("query would write an archive cache");
     if (failOnLow) requireFailOnLowInert(host);
     const result = run(host);
     if (!host.journal.verify()) deferNow("the host changed meanwhile");
