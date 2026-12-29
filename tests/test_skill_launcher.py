@@ -708,3 +708,28 @@ exec /bin/mv "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"launcher", result.stdout)
 
+    def test_exports_skill_dir_including_symlink(self):
+        self.payload.write_text(
+            '#!/bin/sh\n[ "$1" = --self-check ] || echo "$AO_SKILL_DIR|$AO_PYTHON_CLI|$*"\n'
+        )
+        sha = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        (self.scripts / "engine.txt").write_text(f"1.2.3 {TARGET} {sha}\n")
+        self.assertEqual(self.call("install").returncode, 0)
+        direct = self.call("--help")
+        self.assertEqual(direct.returncode, 0, direct.stderr)
+        self.assertEqual(
+            direct.stdout.decode().strip(),
+            f"{self.root}|{self.scripts / 'orch.py'}|--help",
+        )
+        link = self.bin / "orch-link"
+        link.symlink_to(self.launcher)
+        via_link = subprocess.run(
+            [*self.shell, link, "--help"],
+            env=self.env,
+            cwd=self.root,
+            capture_output=True,
+            timeout=20,
+        )
+        self.assertEqual(via_link.returncode, 0, via_link.stderr)
+        self.assertEqual(via_link.stdout.decode().strip(), direct.stdout.decode().strip())
+

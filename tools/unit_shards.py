@@ -358,7 +358,7 @@ ENGINE_STANDALONE = {
         "doctor-cli", "lifecycle-commands", "lifecycle-events",
         "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-hook-entry.process", "lifecycle-install",
         "lifecycle-install.process", "lifecycle-projection", "lifecycle-supervisor.process", "main", "node-rpc.process", "receipt",
-        "reviews", "rpc-wire", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
+        "reviews", "rpc-wire", "skill-dir", "skill-only.process", "tools-cli", "tools-cli-diff.process", "tools-cli.process",
         "review-pack-native.process", "tools-cli-reviewers.process",
     )},
     *{f"tooling/{name}.test.ts" for name in (

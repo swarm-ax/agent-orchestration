@@ -44,7 +44,8 @@ export const wrapDefer = <T>(work: () => T): T => {
 export const installedVersion = (): string => {
   try {
     return wrapDefer(skillVersion);
-  } catch {
+  } catch (e) {
+    if (e instanceof Error && e.name === "SkillDirError") throw e;
     return defer("the installed version needs Python");
   }
 };

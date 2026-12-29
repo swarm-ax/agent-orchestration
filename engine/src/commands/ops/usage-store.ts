@@ -88,9 +88,10 @@ export function physical(path: string): string {
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter of the installed skill. */
 export function skillVersion(): string {
+  const skillMd = skillFile("SKILL.md");
   let text = "";
   try {
-    text = fs.readFileSync(skillFile("SKILL.md"), "utf8");
+    text = fs.readFileSync(skillMd, "utf8");
   } catch {
     return deferNow("skill version needs Python");
   }
