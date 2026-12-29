@@ -191,10 +191,32 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
   }
   assert.deepEqual(tree(host), before);
   const state = join(recorded, "agent-orchestration/engine-calls");
-  // One day file of rows and no file of differences.
-  const [day = "", ...more] = readdirSync(state).toSorted();
-  assert.deepEqual(more, []);
-  const rows = readFileSync(join(state, day), "utf8").trim().split("\n");
+  const isDayFile = (name: string): boolean => {
+    if (!name.startsWith("engine-calls-") || !name.endsWith(".jsonl") || name.length !== 29)
+      return false;
+    const day = name.slice(13, 23);
+    return (
+      day[4] === "-" &&
+      day[7] === "-" &&
+      day
+        .replaceAll("-", "")
+        .split("")
+        .every((ch) => ch >= "0" && ch <= "9")
+    );
+  };
+  const entries = readdirSync(state).toSorted();
+  const days = entries.filter(isDayFile);
+  assert.deepEqual(
+    entries.filter((name) => !isDayFile(name)),
+    [],
+  );
+  assert.ok(days.length >= 1);
+  const rows = days.flatMap((day) =>
+    readFileSync(join(state, day), "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => line !== ""),
+  );
   assert.deepEqual(
     rows.map((line) => (JSON.parse(line) as { shadow?: string }).shadow),
     forms.map(() => "same"),

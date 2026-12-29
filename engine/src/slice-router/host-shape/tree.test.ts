@@ -199,4 +199,49 @@ void test("launch clientRequestId minute suffix is masked only inside the run wi
   assert.ok(
     (comparable(customId, true).files["orchard/task.payload.json"] ?? "").includes("202612290708"),
   );
+
+  const reportRun: Run = {
+    ...engineRun,
+    ran: { ...engineRun.ran, args: ["report", "--event", "ev-1", "--kind", "update"] },
+  };
+  assert.ok(
+    (comparable(reportRun, true).files["orchard/task.payload.json"] ?? "").includes("202612290708"),
+  );
+
+  const harnessLaunch: Run = {
+    ...pythonRun,
+    ran: { ...pythonRun.ran, args: ["--harness", "codex", "launch", "task.launch.yaml"] },
+  };
+  assert.deepEqual(comparable(engineRun, true), comparable(harnessLaunch, true));
+
+  const nonPayload: Run = {
+    ...engineRun,
+    files: { "orchard/notes.json": payload("202612290708") },
+  };
+  assert.ok(
+    (comparable(nonPayload, true).files["orchard/notes.json"] ?? "").includes("202612290708"),
+  );
+
+  const stdoutRun: Run = {
+    ...engineRun,
+    outcome: { code: 0, stdout: payload("202612290708"), stderr: "" },
+    files: {},
+  };
+  assert.ok(comparable(stdoutRun, true).outcome.stdout.includes("202612290708"));
+
+  const uuidA = "11111111-1111-4111-8111-111111111111";
+  const uuidB = "22222222-2222-4222-8222-222222222222";
+  const slugA: Run = {
+    ...engineRun,
+    files: {
+      "orchard/task.payload.json": `file 600 {\n  "clientRequestId": "launch-${uuidA}-codex-gpt-6-2-sol-low-202612290708"\n}\n`,
+    },
+  };
+  const slugB: Run = {
+    ...engineRun,
+    files: {
+      "orchard/task.payload.json": `file 600 {\n  "clientRequestId": "launch-${uuidB}-codex-gpt-6-2-sol-low-202612290708"\n}\n`,
+    },
+  };
+  assert.notDeepEqual(comparable(slugA, true), comparable(slugB, true));
 });

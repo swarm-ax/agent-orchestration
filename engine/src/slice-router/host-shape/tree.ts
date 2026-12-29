@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { scrubClientRequestId } from "./scrub-launch.ts";
+import { isLaunchCommand, maskLaunchClientRequestIds } from "./scrub-launch.ts";
 
 export { guardDefer };
 
@@ -172,7 +172,7 @@ function scrub(text: string, ran: Ran): string {
       done.replaceAll(pythonRegex(source, "g"), (value: string) =>
         input.includes(value) || (kind === "time" && !own(value)) ? value : `<${kind}>`,
       ),
-    scrubClientRequestId(scrubExpiry(text, ran), ran),
+    scrubExpiry(text, ran),
   );
 }
 
@@ -217,7 +217,11 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
       return text.replace('"at":' + at, '"at":<time>');
     return text;
   }
-  if (!name.endsWith(".lock.sqlite")) return scrub(text, ran);
+  if (!name.endsWith(".lock.sqlite")) {
+    return name.endsWith(".payload.json") && isLaunchCommand(ran.args)
+      ? maskLaunchClientRequestIds(text, ran, (rest) => scrub(rest, ran))
+      : scrub(text, ran);
+  }
   const start = text.indexOf("SQLite format 3");
   if (start === -1) return text;
   const version = Buffer.from(text.slice(start + 96, start + 100), "latin1");
