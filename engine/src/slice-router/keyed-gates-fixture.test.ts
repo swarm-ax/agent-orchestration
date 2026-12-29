@@ -55,6 +55,21 @@ export const range = (head = fx.head): Record<string, unknown> => ({
   draft: false,
   merge_queue: true,
 });
+export const PLAN = `# Demo
+
+## Current state
+
+- Owner thread: t-1
+
+### Items
+
+| ID | Item | State | PR / issue | Needs owner | Note | Updated |
+| --- | --- | --- | --- | --- | --- | --- |
+| one | Prune | pending | #7 | no | - | |
+`;
+/** A high-risk landing then needs a reviewer from another family. */
+export const crossFamily = (): void =>
+  writeFileSync(fx.assets, ASSETS.replace("risk: false", "risk: true"));
 beforeEach(() => {
   rmSync(state, { recursive: true, force: true });
   mkdirSync(state);
@@ -108,7 +123,7 @@ export const operations = (): string[] =>
   existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : [];
 
 export const OFFERS = ["--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"];
-const LEVEL = ["--complexity", "standard", "--risk", "low"];
+export const LEVEL = ["--complexity", "standard", "--risk", "low"];
 export const pick = [
   "select",
   ...OFFERS,

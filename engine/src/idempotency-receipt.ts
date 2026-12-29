@@ -96,19 +96,27 @@ export function encode(value: unknown): string {
   return ascii;
 }
 
-/** A receipt only Python reads: one behind a link, or a value the port cannot decide. */
+/** A receipt only Python reads: a device, one behind a link, or a value the port cannot decide. */
 export class PythonReceipt extends Error {}
+/** A whole result, with a status only Python can print. */
+export class PythonResult extends PythonReceipt {}
 /** The receipt exists but its file cannot be read. */
 export class UnreadReceipt extends Error {}
+/** The receipt is JSON of a shape Python refuses. */
+class InvalidReceipt extends Error {}
+const unparsed = (error: unknown) => error instanceof PyValueError || error instanceof TypeError;
+/** Whether Python raises a `ValueError` for a receipt that failed to read with `error`. */
+export const isInvalid = (error: unknown): boolean =>
+  error instanceof InvalidReceipt || unparsed(error);
 
 function readResult(value: PyJson): Output {
-  if (!isDict(value)) throw new Error("invalid result");
+  if (!isDict(value)) throw new InvalidReceipt();
   const status = get(value, "status");
   const stdout = get(value, "stdout");
   const stderr = get(value, "stderr");
-  if (typeof stdout !== "string" || typeof stderr !== "string") throw new Error("invalid result");
-  if (status instanceof PyInt) throw new PythonReceipt();
-  if (typeof status !== "number") throw new Error("invalid result");
+  if (typeof stdout !== "string" || typeof stderr !== "string") throw new InvalidReceipt();
+  if (status instanceof PyInt) throw new PythonResult();
+  if (typeof status !== "number") throw new InvalidReceipt();
   return { status, stdout, stderr };
 }
 
@@ -147,12 +155,12 @@ function readOutputs(data: PyObject): RecordedOutputs | undefined {
 /** `_read_receipt` on its text: `json.loads`, then the same shape checks. */
 export function parseReceipt(text: string): Receipt {
   const data = pyJsonLoads(text, false, true);
-  if (!isDict(data)) throw new Error("invalid receipt");
+  if (!isDict(data)) throw new InvalidReceipt();
   const fingerprint = get(data, "fingerprint");
   const ledger = get(data, "ledger");
-  if (typeof fingerprint !== "string") throw new Error("invalid receipt");
+  if (typeof fingerprint !== "string") throw new InvalidReceipt();
   if (ledger !== undefined && (typeof ledger !== "string" || !isAbsolute(ledger)))
-    throw new Error("invalid receipt");
+    throw new InvalidReceipt();
   const result = get(data, "result");
   return {
     fingerprint,
@@ -166,9 +174,8 @@ export function parseReceipt(text: string): Receipt {
 function unreadable(error: unknown): Outcome {
   if (error instanceof PythonReceipt || error instanceof Defer) return undefined;
   if (error instanceof UnreadReceipt) return refused(UNREAD);
-  const unparsed = error instanceof PyValueError || error instanceof TypeError;
   return refused(
-    `inspect the ${unparsed ? "unreadable" : "invalid"} idempotency receipt before retrying the mutation`,
+    `inspect the ${unparsed(error) ? "unreadable" : "invalid"} idempotency receipt before retrying the mutation`,
   );
 }
 

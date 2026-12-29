@@ -338,50 +338,30 @@ void test("R3-F4: preferences.runtime.engine: hybrid in assets runs TS with AO_A
   }
 });
 
-void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pipe stays effect-free", (t) => {
-  const payload =
-    "null\t" +
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "mutate",
-      params: {
-        command: "item",
-        argv: ["missing", "item-7", "--state", "in progress", "--idempotency-key", "mode-key"],
-      },
-    }) +
-    "\n";
-
-  // Plain --rpc-worker (no --pipe): preserves base lock creation before defer.
-  const fxRpc = pipeFixture(t, { assetsYaml: "providers: {}\n" });
-  const rpcRes = spawnSync(process.execPath, [cliEntry, "--rpc-worker"], {
-    cwd: fxRpc.home,
-    env: fxRpc.env,
-    input: payload,
-    encoding: "utf8",
-    timeout: 15_000,
+for (const mode of [[], ["--pipe"]])
+  void test(`R3-F5: --rpc-worker ${mode.join()} leaves a call to Python without touching the store`, (t) => {
+    const payload =
+      "null\t" +
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "mutate",
+        params: {
+          command: "item",
+          argv: ["missing", "item-7", "--state", "in progress", "--idempotency-key", "mode-key"],
+        },
+      }) +
+      "\n";
+    const fx = pipeFixture(t, { assetsYaml: "providers: {}\n" });
+    const res = spawnSync(process.execPath, [cliEntry, "--rpc-worker", ...mode], {
+      cwd: fx.home,
+      env: fx.env,
+      input: payload,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.ifError(res.error);
+    assert.equal(res.status, 0);
+    assert.equal(res.stdout, '{"status":"defer"}\n');
+    assert.equal(existsSync(join(fx.home, ".idempotency")), false);
   });
-  assert.ifError(rpcRes.error);
-  assert.equal(rpcRes.status, 0);
-  assert.equal(rpcRes.stdout, '{"status":"defer"}\n');
-  const idempDir = join(fxRpc.home, ".idempotency");
-  assert.equal(existsSync(idempDir), true);
-  assert.ok(
-    readdirSync(idempDir).some((name) => name.startsWith("lock-")),
-    String(readdirSync(idempDir)),
-  );
-
-  // Pipe --rpc-worker --pipe: defers read-only with zero .idempotency/ side effects.
-  const fxPipe = pipeFixture(t, { assetsYaml: "providers: {}\n" });
-  const pipeRes = spawnSync(process.execPath, [cliEntry, "--rpc-worker", "--pipe"], {
-    cwd: fxPipe.home,
-    env: fxPipe.env,
-    input: payload,
-    encoding: "utf8",
-    timeout: 15_000,
-  });
-  assert.ifError(pipeRes.error);
-  assert.equal(pipeRes.status, 0);
-  assert.equal(pipeRes.stdout, '{"status":"defer"}\n');
-  assert.equal(existsSync(join(fxPipe.home, ".idempotency")), false);
-});

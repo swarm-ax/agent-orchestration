@@ -1590,6 +1590,7 @@ export const STATIC_REASON_LINES = String.raw`
 "plan changed"
 "plan changed or read short"
 "plan directory cannot be opened for sync"
+"plan directory cannot be written"
 "plan files attribute threads"
 "plan forge range exceeds the read bound"
 "plan forge reference needs Python"

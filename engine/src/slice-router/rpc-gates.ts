@@ -1,6 +1,6 @@
 import { keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
 import * as slices from "./entry.ts";
-import { gateCall, keyedGates } from "./keyed-gates.ts";
+import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { optedIn, readFile } from "./wire-assets.ts";
 import type { Dispatch } from "./wire.ts";
 
@@ -67,6 +67,6 @@ export function rpcMutation(
   // defer up to the first effect, before the store creates its lock directory.
   // Existing keys still go through conflict detection and revalidation.
   const { probe } = gate;
-  const admit = () => probe !== undefined && probe()?.status !== "defer";
+  const admit = () => probe !== undefined && !unkeyed(probe());
   return keyedMutation(command, argv, caller, key, undefined, { ...gate, admit });
 }

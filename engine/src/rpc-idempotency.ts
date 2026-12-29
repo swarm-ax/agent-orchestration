@@ -15,8 +15,8 @@ import {
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import {
-  beforeEffects,
   recordedOutputs,
+  rehearse,
   resetWrite,
   writeGuard,
   writeTarget,
@@ -178,17 +178,13 @@ export function keyedMutation(
         message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",
       };
     const run = cli ?? runSliceC;
-    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh pipe keys.
-    // Non-pipe RPC keeps base lock semantics; gates own their own admission callback.
+    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh keys. Nothing is
+    // left to Python later. Gates own their own admission callback.
     const admit = gate
       ? gate.admit
-      : caller.pipe === true
-        ? () =>
-            parsed.refusal !== undefined ||
-            beforeEffects(() =>
-              run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
-            )?.status !== "defer"
-        : undefined;
+      : () =>
+          parsed.refusal !== undefined ||
+          rehearse(() => run(command, parsed.clean, { ...caller, env }))?.status !== "defer";
     return fileFlock(
       root,
       key,
