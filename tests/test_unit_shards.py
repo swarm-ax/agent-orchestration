@@ -495,6 +495,23 @@ class UnitShards(unittest.TestCase):
 
             merged = git("merge-tree", "--write-tree", "pr-a", "pr-b", check=False)
             self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+            merged_tree = merged.stdout.strip().splitlines()[0]
+            merged_files = set(git("ls-tree", "-r", "--name-only", merged_tree).stdout.splitlines())
+            added_paths = (
+                f"{engine}/tooling/pr-a.ts",
+                f"{engine}/tooling/pr-b.ts",
+                f"{engine}/knip.d/pr-a.json",
+                f"{engine}/knip.d/pr-b.json",
+            )
+            self.assertLessEqual(set(added_paths), merged_files)
+            hotspots = {"tools/unit_shards.py", f"{engine}/knip.json"}
+            for branch in ("pr-a", "pr-b"):
+                changed = set(git("diff", "--name-only", "main", branch).stdout.splitlines())
+                self.assertEqual(changed & hotspots, set(), branch)
+            for path in added_paths:
+                with self.subTest(path=path):
+                    self.assertEqual(unit_shards.engine_tests(path), set())
+                    self.assertEqual(self.selected(path), [])
 
     def test_metadata_and_gate_fixtures_use_audited_modules(self):
         for path, modules in (
