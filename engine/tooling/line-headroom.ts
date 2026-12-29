@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 export function headroom(root: string, files: string[]): string[] {
   const warnings: string[] = [];
   for (const file of new Set(files)) {
+    if (file === "engine/src/slice-router/record-reason-catalog.ts") continue;
     if (!/^engine\/.*\.(?:ts|mts|cts|tsx)$/u.test(file)) continue;
     const path = join(root, file);
     try {

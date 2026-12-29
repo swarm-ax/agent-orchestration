@@ -24,7 +24,7 @@ export {
   takeHandlerError,
 } from "../commands/shared/handler-error.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { STATIC_REASON_JSON } from "./record-reason-catalog.ts";
+import { STATIC_REASON_LINES } from "./record-reason-catalog.ts";
 import type { Env } from "./router.ts";
 import type { Verdict } from "./shadow.ts";
 import { approved } from "./stages.ts";
@@ -175,7 +175,15 @@ function bucket(reason: string): string {
   if (reason.endsWith("; Node 26 runtime unavailable")) return "Node 26 unavailable";
   if (reason.startsWith("reviewer selection: cannot read ")) return "catalog-unreadable";
   if (REASONS.has(reason)) return reason;
-  staticReasons ??= new Set(JSON.parse(STATIC_REASON_JSON) as string[]);
+  staticReasons ??= new Set(
+    JSON.parse(
+      "[" +
+        STATIC_REASON_LINES.split("\n")
+          .filter((line) => line !== "")
+          .join(",") +
+        "]",
+    ) as string[],
+  );
   if (staticReasons.has(reason)) return reason;
   const prefix = WRAPPERS.find((part) => reason.startsWith(part));
   if (prefix === undefined) return "other";

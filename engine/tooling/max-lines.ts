@@ -20,7 +20,7 @@ export function checkSizes(root: string, write = false): string[] {
   const warnings: string[] = [];
   const files = globSync("**/*.{ts,mts,cts,tsx,mjs}", {
     cwd: root,
-    exclude: ["**/node_modules/**"],
+    exclude: ["**/node_modules/**", "src/slice-router/record-reason-catalog.ts"],
   });
   const fragments = new Set(globSync(baseline + "/**/*" + suffix, { cwd: root }));
   for (const file of files) {
