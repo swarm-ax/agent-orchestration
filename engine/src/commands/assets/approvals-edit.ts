@@ -68,6 +68,13 @@ export function writeApprovalLists(
   updates: Map<string, YamlValue[]>,
 ): string[] {
   admitAssetsText(lines.join("\n"));
+  return applyApprovalLists(lines, updates);
+}
+
+export function applyApprovalLists(
+  lines: readonly string[],
+  updates: Map<string, YamlValue[]>,
+): string[] {
   const next = [...lines];
   const start = next.findIndex(
     (l) =>

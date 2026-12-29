@@ -108,11 +108,10 @@ function prepareRefresh(
   targets: readonly YamlMap[],
 ) {
   const kept = new Set(fast.map((d) => defaults.resolvePoolId(a, d.provider)));
-  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms, {
-    catalog: st.catalog,
-    preserveFast: (target) => kept.has(defaults.resolvePoolId(a, target)),
-  });
-  const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso, { probe: true }), st.nowIso);
+  const grants = h.planProbeApprovals(a, st.catalog, st.clock, (target) =>
+    kept.has(defaults.resolvePoolId(a, target)),
+  );
+  const lines = grants.apply(pe.prepareAssetsLines(base, st.nowIso, { probe: true }));
   h.checkProbeLayout(lines, a, targets, st.nowIso);
   let next = lines;
   const expired: string[] = [];
@@ -131,7 +130,7 @@ function prepareRefresh(
   const text = h.stampUndated(body, h.checkFollowups(a), st.clock.seconds);
   if (text !== body) next = splitLines(text);
   const assets = h.admitProbe(text, st.harness).a;
-  return { next, approvals: approvals.notices, expired, fast, assets };
+  return { next, grants, approvals: grants.notices, expired, fast, assets };
 }
 
 function applyLockedPlan(base: string | undefined, st: Ctx) {
@@ -161,6 +160,8 @@ function applyLockedPlan(base: string | undefined, st: Ctx) {
     ? discovery.visible(st.a, listP(st.a), st).filter((row) => unchanged(h.strOf(row, "id") ?? ""))
     : visible;
   const refresh = prepareRefresh(doc.preText, a, st, fast, expiries, []);
+  if (st.refresh.grants.resets || refresh.grants.resets)
+    h.checkResetInputs(st, doc, st.observed, unchanged);
   return applyPlan(doc, st, refresh, { initial: prior ?? refresh });
 }
 
@@ -186,18 +187,20 @@ function applyPlan(
   emits.push(
     ...refreshed.approvals.filter((text) => !initial.approvals.includes(text)).map(compactEmit),
   );
+  m.next = refreshed.grants.bind(m.next, st.observed, emits);
   const body = exists
     ? pe.finalizeAssetsText(splitLines(base ?? ""), m.next)
     : (pe.finalizeAssetsText([], m.next) ?? "");
   const needsView =
     fast.length > 0 || st.harness === undefined || st.p.discovery.pairs !== undefined;
   const updated =
-    body !== undefined && m.next !== next && needsView ? h.admitProbe(body, st.harness).a : assets;
+    body !== undefined && m.next !== next && needsView ? h.probeEditView(body, st.harness) : assets;
   return {
     bytes: body === undefined ? undefined : Buffer.from(bom + body, "utf8"),
     emits,
     fastTier: defaults.fastTierReport(fast, updated, st.now.ms),
-    summary: summary ?? discovery.probeFollowups(updated, st, rerun),
+    summary:
+      (m.next === next ? summary : undefined) ?? discovery.probeFollowups(updated, st, rerun),
     tally: m.tally,
     worst: m.worst,
   };
@@ -342,6 +345,7 @@ export function runLiveProbeCommand(
     const summary = discovery.probeFollowups(refreshed.assets, { ...pre, admitHostPauses: true });
     const initial = { ...pre, history: { kind: "none" } as const, refresh: refreshed };
     const pending = () =>
+      refreshed.grants.resets ||
       samplable.length > 0 ||
       preText === undefined ||
       pe.finalizeAssetsText(splitLines(preText), refreshed.next) !== undefined;

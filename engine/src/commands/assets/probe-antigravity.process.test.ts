@@ -145,6 +145,21 @@ const TARGET = ["--provider", "antigravity"];
 const ALL = ["--available", "antigravity:m,other:m,odd:m"];
 const answered: readonly (readonly [string, Seed, number, number?])[] = [
   ["explicit", { rows: A, args: TARGET }, 1],
+  [
+    "partial approval readings",
+    {
+      rows:
+        A +
+        OTHER +
+        `preferences:
+  approved_fast: [{target: antigravity, until: next-reset}, {target: other, until: next-reset}]
+  approved_emergency: [{target: "antigravity:*", until: "reset:weekly"}]
+`,
+      args: ALL,
+      agy: `case "$HOME" in */other) exit 7;; esac\n${GOOD}`,
+    },
+    2,
+  ],
   ["implicit", { rows: A, cwd: process.cwd() }, 1],
   ["alias", { rows: `${A}    aliases: [agy-pool]\n`, args: ["--provider", "agy-pool"] }, 1],
   ["relative PATH", { rows: A, args: TARGET, path: "../missing:../bin" }, 1],
@@ -191,6 +206,25 @@ for (const [name, given, count, exit = 0] of answered) {
     assert.deepEqual(tree(f), expected);
   });
 }
+
+void test("an unobserved reset defers before any agy call", async (t) => {
+  const f = box(t, {
+    rows:
+      A +
+      `  - id: omitted
+    resets_at: 2026-12-29T00:00:00Z
+preferences:
+  approved_fast: [{target: omitted, until: reset}]
+`,
+    args: TARGET,
+  });
+  const before = tree(f);
+  const result = await traced(f);
+  assert.equal(result.status, undefined);
+  assert.deepEqual(result.reasons, ["approval reset belongs to an unobserved provider"]);
+  assert.deepEqual(calls(f), []);
+  assert.deepEqual(tree(f), before);
+});
 
 for (const [name, probe, reason, args = []] of [
   ["capabilities", "kind: antigravity, home: ~/other", "sampler 'antigravity'", ["--capabilities"]],
@@ -415,5 +449,33 @@ for (const [name, scripts, count, reason] of [
       reason === undefined ? py : { status: undefined, stdout: "", stderr: "" },
     );
     assert.deepEqual(tree(f), reason === undefined ? expected : before);
+  });
+}
+
+for (const [label, names] of [
+  ["same window", ["Fast"]],
+  ["same group", ["Fast", "Fast"]],
+  ["unnamed", [undefined, undefined]],
+  ["unicode", ["Gémini 🌿"]],
+  ["numeric", ["3.0"]],
+] as const) {
+  void test(`P20 binds sampled group readings without retry: ${label}`, async (t) => {
+    const groups = names.map((name, i) => ({
+      name,
+      models: [`model-${i}`],
+      buckets: label === "same window" ? [bucket(0.8), bucket(0.7)] : [bucket(0.8 - i * 0.1)],
+    }));
+    const f = box(t, {
+      rows: A + "preferences:\n  approved_fast: [{target: antigravity, until: next-reset}]\n",
+      args: TARGET,
+      agy: `cat <<'EOF'\n${JSON.stringify({ groups })}\nEOF`,
+    });
+    const py = oracle(f);
+    assert.equal(py.status, 0, py.stdout + py.stderr);
+    assert.equal(calls(f).length, 1);
+    const expected = tree(f);
+    f.seed();
+    assert.deepEqual(await native(f), py);
+    assert.deepEqual(tree(f), expected);
   });
 }

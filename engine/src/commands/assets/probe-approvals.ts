@@ -1,24 +1,23 @@
 // Fixed deadlines are refreshed before sampling. Reset grants need the post-sample view.
-import { preference } from "../../core/assets.ts";
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { loadCatalog } from "../../reviewer-selection/catalog.ts";
 import { emergencyTarget } from "../../reviewer-selection/emergency-grants.ts";
-import { skillFile } from "../../skill-dir.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
 import { writeApprovalLists } from "./approvals-edit.ts";
+import type { probeClock } from "./probe-clock.ts";
+import { backstopReached, bindResets, type PendingGrant, type PendingList } from "./probe-reset.ts";
+import type { ProbeEmit } from "./probe-sample-helpers.ts";
 import { updateTopUpdated } from "./provider-edit.ts";
 
 const LISTS = ["approved_emergency", "approved_fast"] as const;
-type ListKey = (typeof LISTS)[number];
 export const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const APPROVAL_RESET = pythonRegex(
   String.raw`^(?:next-reset|reset(?::[A-Za-z0-9][A-Za-z0-9_-]*)?)\Z`,
 );
 const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
-const CLOCK = String.raw`[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?`;
+const CLOCK = String.raw`[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?`;
 const NAIVE = pythonRegex(String.raw`^${DATE}(?:${CLOCK})?\Z`);
 const OFFSET = pythonRegex(String.raw`^${DATE}${CLOCK}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`);
 const CONDITION_VALUES = new Map([
@@ -42,6 +41,7 @@ function validCondition(key: string, value: YamlValue): boolean {
 export function validFields(entry: YamlMap, fast: boolean): boolean {
   for (const [key, value] of Array.from(entry)) {
     if (key === "target" || key === "until") continue;
+    if (entry.get("until") === "next-reset" && (key === "bound" || key === "backstop")) continue;
     if (key === "tier" && fast && (value === "fast" || value === "ultrafast")) continue;
     if (
       key === "when" &&
@@ -54,7 +54,6 @@ export function validFields(entry: YamlMap, fast: boolean): boolean {
   return true;
 }
 
-/** A dated `until`, undefined where Python rejects it. Reset grants and rarer ISO forms defer. */
 export function approvalDeadline(
   until: YamlValue | undefined,
 ): { ms: number; iso: string } | undefined {
@@ -62,8 +61,7 @@ export function approvalDeadline(
   if (typeof until !== "string" || NAIVE.test(until)) return undefined;
   if (!OFFSET.test(until)) {
     // Every other text Python reads as a timestamp starts with a four-digit year.
-    if (APPROVAL_RESET.test(until) || ISO_START.test(until))
-      deferNow("approval deadline needs Python");
+    if (ISO_START.test(until)) deferNow("approval deadline needs Python");
     return undefined;
   }
   const stamp = parseInstant(until);
@@ -74,45 +72,81 @@ export function approvalDeadline(
 
 type ApprovalPlan = {
   notices: string[];
-  changed: boolean;
-  apply: (lines: string[], nowIso: string) => string[];
+  resets: boolean;
+  apply: (lines: string[]) => string[];
+  bind: (lines: string[], observed: ReadonlySet<string>, notes: ProbeEmit[]) => string[];
 };
 
 export function planProbeApprovals(
   assets: YamlMap,
-  path: string,
-  nowMs: number,
-  options?: { readonly catalog?: YamlMap; readonly preserveFast?: (target: string) => boolean },
+  catalog: YamlMap,
+  clock: ReturnType<typeof probeClock>,
+  preserveFast: (target: string) => boolean,
 ): ApprovalPlan {
   const updates = new Map<string, YamlValue[]>();
+  const pending = new Map<string, PendingList>();
   const notices: string[] = [];
   let emergency: ReturnType<typeof emergencyTarget> | undefined;
-  function validTarget(key: ListKey, target: string): boolean {
-    if (key === "approved_fast") return POOL_ID.test(target);
-    emergency ??= emergencyTarget(options?.catalog ?? loadCatalog(skillFile("catalog.yaml"), path));
+  function validTarget(target: YamlValue | undefined, fast: boolean): target is string {
+    if (typeof target !== "string") return false;
+    if (fast) return POOL_ID.test(target);
+    emergency ??= emergencyTarget(catalog);
     return emergency.valid(target);
   }
   for (const key of LISTS) {
     const list = preference(assets, key);
     if (!Array.isArray(list)) continue;
-    const keep = list.filter((entry) => {
+    const fast = key === "approved_fast";
+    const grants = new Map<number, PendingGrant>();
+    const keep: YamlValue[] = [];
+    const retain = (entry: YamlValue): boolean => {
       if (!(entry instanceof Map) || !entry.has("until")) return true;
-      const deadline = approvalDeadline(entry.get("until"));
-      if (deadline === undefined || deadline.ms > nowMs) return true;
-      if (!validFields(entry, key === "approved_fast")) return true;
+      const until = entry.get("until");
+      const deadline = approvalDeadline(until);
+      const reset = typeof until === "string" && APPROVAL_RESET.test(until);
+      if (!reset && (deadline === undefined || deadline.ms > clock.now.ms)) return true;
       const target = entry.get("target");
-      if (typeof target !== "string" || !validTarget(key, target)) return true;
-      // The expiry stays readable while a settings file still sets the fast tier.
-      if (key === "approved_fast" && options?.preserveFast?.(target) === true) return true;
+      if (!validFields(entry, fast) || !validTarget(target, fast)) {
+        if (reset) deferNow("unsupported reset approval");
+        return true;
+      }
+      if (reset) {
+        if (until === "next-reset" && backstopReached(entry, clock)) {
+          notices.push(
+            `advisory: grant ${target} ended at backstop ${entry.get("backstop") as string}`,
+          );
+          return false;
+        }
+        grants.set(keep.length, {
+          entry,
+          target,
+          model: fast ? undefined : emergency?.model(target),
+          until,
+        });
+        return true;
+      }
+      if (!deadline || (fast && preserveFast(target))) return true;
       notices.push(`expired approval: ${key} ${target} (until ${deadline.iso})`);
       return false;
-    });
+    };
+    for (const entry of list) if (retain(entry)) keep.push(entry);
     if (keep.length !== list.length) updates.set(key, keep);
+    if (grants.size) pending.set(key, { keep, grants });
   }
   return {
     notices,
-    changed: updates.size > 0,
-    apply: (lines: string[], nowIso: string): string[] =>
-      updates.size ? updateTopUpdated(writeApprovalLists(lines, updates), nowIso) : lines,
+    resets: pending.size > 0,
+    apply: (lines: string[]): string[] => {
+      if (pending.size) {
+        const preview = new Map<string, YamlValue[]>();
+        for (const [key, list] of Array.from(pending)) preview.set(key, list.keep);
+        writeApprovalLists(lines, preview);
+      }
+      return updates.size
+        ? updateTopUpdated(writeApprovalLists(lines, updates), clock.seconds)
+        : lines;
+    },
+    bind: (lines, observed, notes): string[] =>
+      bindResets(pending, lines, catalog, observed, clock, notes),
   };
 }

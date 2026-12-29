@@ -1,6 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { splitLines, strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { markDecimal, preference } from "../../core/entry.ts";
+import {
+  parseYaml,
+  splitLines,
+  strip,
+  stripComment,
+  type YamlMap,
+  type YamlValue,
+} from "../../core/yaml.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { ASCII } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -68,6 +76,17 @@ export function admitProbe(text: string, harness: string | undefined): ProbeView
   return { a, providerIds, sourceRows, overlay };
 }
 
+export function probeEditAssets(text: string): YamlMap {
+  const source = parseYaml(text, { wholeDecimal: markDecimal });
+  if (!(source instanceof Map)) deferNow("invalid edited assets");
+  return source;
+}
+
+export function probeEditView(text: string, harness: string | undefined): YamlMap {
+  const view = effectiveAssets(probeEditAssets(text), harness);
+  return scopedProviders(view.assets, harness);
+}
+
 function indexRows(rows: YamlValue | undefined): Map<string, YamlMap> {
   const byId = new Map<string, YamlMap>();
   if (!Array.isArray(rows)) return byId;
@@ -96,6 +115,18 @@ export function probeSaveRows(
     resolvePoolId(before.a, id) === resolvePoolId(current.a, id);
   if (!sampled.every(unchanged)) deferNow("sampled provider changed");
   return unchanged;
+}
+
+export function checkResetInputs(
+  before: ProbeView,
+  current: ProbeView,
+  observed: ReadonlySet<string>,
+  unchanged: (id: string) => boolean,
+): void {
+  for (const key of ["approved_fast", "approved_emergency", "approvals.reset_drop_margin"])
+    if (!isDeepStrictEqual(preference(before.a, key), preference(current.a, key)))
+      deferNow("approval preferences changed");
+  if (![...observed].every(unchanged)) deferNow("observed provider changed");
 }
 
 const ROW = pythonRegex(String.raw`^\s*-\s+id:`);
