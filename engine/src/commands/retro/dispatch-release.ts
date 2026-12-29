@@ -1,21 +1,14 @@
-import { lstatSync } from "node:fs";
-
 import { flagText, literalRepo, parseFlags, type Spec } from "../../commands-retro/argv.ts";
-import {
-  deferNow,
-  handled,
-  type RetroCommandResult,
-  type RetroEnv,
-} from "../../commands-retro/types.ts";
+import { deferNow, type RetroCommandResult, type RetroEnv } from "../../commands-retro/types.ts";
 import { stampOf } from "../ledger/common.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
-import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
+import { prepareRetroWrite } from "./dispatch.ts";
 import { dispatchIdentity, dispatchRef, type Row } from "./ledger.ts";
-import { checkRetroLockCreatable, locate } from "./locate.ts";
+import { locate } from "./locate.ts";
+import { underReleaseLock, type ReleaseDecision } from "./release-lock.ts";
 import { releaseRows } from "./release-rows.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
-const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
 const RELEASE_MISSING =
   "action: pass the reservation's --dispatch ref and its --claim if it has one";
 
@@ -75,52 +68,38 @@ function findReleaseMatch(
   return best;
 }
 
+function decideRelease(
+  at: ReturnType<typeof locate>,
+  flags: ReturnType<typeof parseFlags>,
+  ref: string,
+): ReleaseDecision {
+  const { repo, ledger } = at;
+  const claim = flagText(flags, "--claim");
+  const signature = flagText(flags, "--signature");
+  const { rows, inexact } = releaseRows(ledger, repo);
+  const clock = nowFromFlags(flags, at.env);
+  const row = findReleaseMatch(rows, ref, claim, signature, clock.now);
+  if (row === undefined) return { code: 1, lines: [RELEASE_MISSING] };
+  const updatedRow = updated(row, "release", clock.ts);
+  if (isIllegalTransition(updatedRow))
+    return { code: 0, lines: [`ok: dispatch reservation for ${ref} already expired`] };
+  const result = { code: 0, lines: [`ok: released dispatch reservation for ${ref}`] };
+  if (row.reservation_state === "released") return result;
+  if (inexact.has(row)) deferNow("reservation row needs Python json");
+  const write = prepareRetroWrite(at.env, ledger);
+  const entry =
+    Object.hasOwn(updatedRow, "ref_identity") ||
+    updatedRow.component === "skill:agent-orchestration"
+      ? updatedRow
+      : { ...updatedRow, ref_identity: dispatchIdentity(repo, ref) };
+  return { ...result, write: () => write(entry) };
+}
+
 export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const flags = parseFlags(RELEASE_SPEC, argv, literalRepo);
   const dispatch = flagText(flags, "--dispatch");
   if (dispatch === undefined || !flags.has("--release")) deferNow("not a dispatch release");
   const at = locate(flags, env);
-  const { repo, ledger } = at;
   const ref = dispatchRef(dispatch);
-  const claim = flagText(flags, "--claim");
-  const signature = flagText(flags, "--signature");
-  const lockPath = ledger + ".retro.lock.sqlite";
-  const lock = lstatSync(lockPath, { throwIfNoEntry: false });
-  if (lock === undefined) {
-    checkRetroLockCreatable(ledger);
-    const { rows } = releaseRows(ledger, repo, true);
-    const { now } = nowFromFlags(flags, at.env);
-    if (findReleaseMatch(rows, ref, claim, signature, now) !== undefined)
-      deferNow("no retro lock yet");
-    // A dispatch may have taken the lock and reserved after we read the ledger.
-    if (lstatSync(lockPath, { throwIfNoEntry: false }) !== undefined)
-      deferNow("retro lock appeared during release");
-    return handled(1, [RELEASE_MISSING]);
-  }
-  // An empty file may belong to a writer that is still creating the lock.
-  if (lock.size === 0) deferNow("no retro lock yet");
-  // Deferring from under the lock hands over before any ledger row, and Python takes the same lock.
-  return withRetroLock(at.env, ledger, () => {
-    const { rows, inexact } = releaseRows(ledger, repo);
-    const clock = nowFromFlags(flags, at.env);
-    const row = findReleaseMatch(rows, ref, claim, signature, clock.now);
-    if (row === undefined) return handled(1, [RELEASE_MISSING]);
-    const result = updated(row, "release", clock.ts);
-    if (isIllegalTransition(result))
-      return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
-    if (row.reservation_state === "released")
-      return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-    if (inexact.has(row)) deferNow("reservation row needs Python json");
-    const write = prepareRetroWrite(at.env, ledger);
-    try {
-      write(
-        Object.hasOwn(result, "ref_identity") || result.component === "skill:agent-orchestration"
-          ? result
-          : { ...result, ref_identity: dispatchIdentity(repo, ref) },
-      );
-    } catch {
-      return handled(1, [RESTORE]);
-    }
-    return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-  });
+  return underReleaseLock(at.ledger, () => decideRelease(at, flags, ref));
 }
