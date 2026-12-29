@@ -7,6 +7,7 @@ import {
   deferNow,
   flagValue,
   handled,
+  transfersSet,
   type DispatchEnv,
   type DispatchResult,
   type readArgs,
@@ -84,7 +85,7 @@ function requireLocalReceipt(accepted: Accepted, ref: string): string {
     Boolean(row.base) ||
     Boolean(row.head) ||
     view.malformed !== 0 ||
-    preference(assets, "review.repo_transfers") !== undefined ||
+    transfersSet(preference(assets, "review.repo_transfers")) ||
     PULL.exec(ref) === null
   )
     fail();

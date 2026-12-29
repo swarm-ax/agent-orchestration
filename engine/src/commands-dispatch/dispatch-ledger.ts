@@ -191,4 +191,4 @@ export function watchDispatchGit(
     requireFullHistory,
   });
 }
-export { withoutPython } from "../commands/shared/standalone.ts";
+export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";

@@ -1,7 +1,9 @@
 import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
+import { holdingIdentity, identityHold } from "./identity-holds.ts";
 import { gateCall, keyedGates } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
+import { resetWrite, withBeforeWrite } from "./wrote.ts";
 
 /** The key and the other arguments, or `undefined` when only argparse can tell them apart. */
 function takeKey(argv: readonly string[], isGate: boolean) {
@@ -20,6 +22,38 @@ function takeKey(argv: readonly string[], isGate: boolean) {
   const next = argv[index + (separate ? 2 : 1)] ?? "-";
   if (isGate && !next.startsWith("-")) return undefined;
   return { key, rest: argv.filter((_, at) => at !== index && !(separate && at === index + 1)) };
+}
+
+/** The identity hold of a keyed gate, found without its key and without a write. */
+function heldWithoutKey(plain: Dispatch, ...[command, argv, context]: Parameters<Dispatch>) {
+  const taken = keyedGates.has(command) ? takeKey(argv, true) : undefined;
+  if (taken === undefined) return undefined;
+  const refuse = () => {
+    throw new Error("an identity hold is looked for without writing");
+  };
+  try {
+    const probe = () => identityHold(plain, command, taken.rest, context);
+    const { result, held } = withBeforeWrite(refuse, probe);
+    return held ? result : undefined;
+  } catch {
+    // The handler got as far as a write, so it holds on nothing.
+    return undefined;
+  } finally {
+    resetWrite();
+  }
+}
+
+/**
+ * The dispatch of a call that carries `--idempotency-key`. Without Python an identity hold is
+ * answered first: the key store writes its directory and lock before the handler runs.
+ */
+export function keyedDispatch(plain: Dispatch): Dispatch {
+  const keyed = holdingIdentity((command, argv, ctx) => {
+    return runKeyed(command, argv, plain, ctx) ?? plain(command, argv, ctx);
+  });
+  return (command, argv, ctx) =>
+    (ctx.route.allowPython === false ? heldWithoutKey(plain, command, argv, ctx) : undefined) ??
+    keyed(command, argv, ctx);
 }
 
 /**

@@ -15,7 +15,7 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow, localPlan, type RoutingEnv } from "./types.ts";
+import { deferNow, localPlan, type RoutingEnv, transfersSet } from "./types.ts";
 
 // The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
 const CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]*|#|[\w./-]+#)?0*([0-9]+)\Z`, "i");
@@ -52,7 +52,7 @@ export function itemOf(
   evidence: OtherItemEvidence,
 ): Item {
   // A transfer lets another repository's rows count for this one.
-  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const pull = PULL.exec(ref);
   if (pull !== null) {
     const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd }, evidence);
@@ -125,8 +125,13 @@ export function deferPlanChain(
   const implemented = headsFrom(rows, "implementation", tip);
   if (implemented.length === 0) return;
   const reviewed = headsFrom(rows, "review-round", tip).filter((head) => within(head, "HEAD"));
-  if (reviewed.some((head) => implemented.some((first) => within(first, head)))) {
-    const mover = rows.find((row) => row["event"] === "implementation" && sha(row["base"]) === tip);
+  for (const head of reviewed) {
+    const moved = implemented.find((first) => within(first, head));
+    if (moved === undefined) continue;
+    const mover = rows.find(
+      (row) =>
+        row["event"] === "implementation" && sha(row["base"]) === tip && sha(row["head"]) === moved,
+    );
     deferNow(localPlan(PLAN_MOVES, mover?.["ref"]));
   }
 }

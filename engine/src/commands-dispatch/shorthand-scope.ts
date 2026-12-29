@@ -9,6 +9,7 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import {
   type DispatchLedgerView,
   type ReadJournal,
+  transfersSet,
   watchDispatchGit,
   withoutPython,
 } from "./dispatch-ledger.ts";
@@ -241,7 +242,7 @@ function checkShorthandScope(
   requirePlainShorthand(row, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
-  if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
