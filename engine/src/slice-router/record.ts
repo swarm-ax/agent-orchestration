@@ -176,13 +176,7 @@ function bucket(reason: string): string {
   if (reason.startsWith("reviewer selection: cannot read ")) return "catalog-unreadable";
   if (REASONS.has(reason)) return reason;
   staticReasons ??= new Set(
-    JSON.parse(
-      "[" +
-        STATIC_REASON_LINES.split("\n")
-          .filter((line) => line !== "")
-          .join(",") +
-        "]",
-    ) as string[],
+    JSON.parse(`[${STATIC_REASON_LINES.split("\n").filter(Boolean).join(",")}]`) as string[],
   );
   if (staticReasons.has(reason)) return reason;
   const prefix = WRAPPERS.find((part) => reason.startsWith(part));
