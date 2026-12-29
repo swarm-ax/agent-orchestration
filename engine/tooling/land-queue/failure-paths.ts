@@ -1,6 +1,13 @@
+import { commandHints } from "./command-hints.ts";
+
 /** Paths are hints only; they never constitute proof that a pull is faulty. */
 export type FailureAnnotation = { path: string; annotation_level: string; message?: string };
-export type FailurePaths = { primary: string[]; secondary: string[]; ambiguous: boolean };
+export type FailurePaths = {
+  primary: string[];
+  secondary: string[];
+  ambiguous: boolean;
+  commandHints?: () => string[][];
+};
 
 const MAX_TAIL = 256 * 1024;
 const MAX_LINE = 8192;
@@ -45,11 +52,16 @@ function resolvePath(raw: string, repoPaths: ReadonlySet<string>): string | null
   return found;
 }
 
+function boundedLines(text: string): string[] {
+  return clean(text.slice(-MAX_TAIL))
+    .split("\n")
+    .filter((line) => line.length <= MAX_LINE);
+}
+
 // Tokenize bounded lines first; each expression operates on one short token.
 function candidates(text: string): string[] {
   const result: string[] = [];
-  for (const line of clean(text.slice(-MAX_TAIL)).split("\n")) {
-    if (line.length > MAX_LINE) continue;
+  for (const line of boundedLines(text)) {
     for (const token of line.split(/[\s"'<>\u005b\u005d{},]+/u)) {
       const start = token.startsWith("file://") ? 7 : /^[A-Za-z]:[\\/]/u.test(token) ? 2 : 0;
       const separator = token.slice(start).search(/[:(]/u);
@@ -92,8 +104,19 @@ export function extractFailurePaths(
       for (const path of candidates(annotation.message ?? "")) add(path, secondary);
     }
   }
-  if (seen.size === 0 && !state.ambiguous) {
-    for (const path of candidates(logTail)) add(path, primary);
+  // Exact files named only by the log must be seen before any directory or command match.
+  if (!state.ambiguous) {
+    const destination = seen.size === 0 ? primary : secondary;
+    for (const path of candidates(logTail)) add(path, destination);
   }
-  return { primary, secondary, ambiguous: state.ambiguous };
+  const messages = annotations
+    .filter((annotation) => annotation.annotation_level === "failure")
+    .map((annotation) => annotation.message ?? "");
+  const hints = commandHints([...messages, logTail].flatMap(boundedLines), repoPaths);
+  return {
+    primary,
+    secondary,
+    ambiguous: state.ambiguous,
+    ...(hints && { commandHints: hints }),
+  };
 }

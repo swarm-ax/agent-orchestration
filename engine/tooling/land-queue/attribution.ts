@@ -13,16 +13,58 @@ export type AttributedBisect =
   | { left: PullFiles[]; right: PullFiles[]; reason: null }
   | { left: null; right: null; reason: "ambiguous" | "no-match" | "all-suspect" | "depth-bound" };
 
+type Matcher = (file: string) => boolean;
+
+// Empty means no pull matched; null means one matcher fits several pulls.
+function matchPulls(matchers: readonly Matcher[], pulls: readonly PullFiles[]): Set<number> | null {
+  const suspects = new Set<number>();
+  for (const matcher of matchers) {
+    const matching = pulls.filter((pull) => [...pull.files].some(matcher));
+    if (matching.length > 1) return null;
+    if (matching[0]) suspects.add(matching[0].number);
+  }
+  return suspects;
+}
+
+const SHARED_DIRECTORIES = new Set([
+  "fixtures",
+  "test-fixtures",
+  "process-fixtures",
+  "shared",
+  "helpers",
+  "common",
+  "utils",
+]);
+
+// Shallow or shared directories such as engine/src/ or fixtures/ say nothing about a module.
+function moduleDirectories(files: ReadonlySet<string>): string[] {
+  const directories = [...files].map((file) => file.split("/").slice(0, -1));
+  const modules = directories.filter(
+    (parts) => parts.length >= 3 && !parts.some((part) => SHARED_DIRECTORIES.has(part)),
+  );
+  return [...new Set(modules.map((parts) => `${parts.join("/")}/`))];
+}
+
+// Each level runs only when every earlier one matched no pull.
+function directSuspects(paths: FailurePaths, pulls: readonly PullFiles[]): Set<number> | null {
+  const failures = new Set([...paths.primary, ...paths.secondary]);
+  const levels: (() => Matcher[])[] = [
+    () => [...failures].map((path) => (file) => file === path),
+    () => moduleDirectories(failures).map((directory) => (file) => file.startsWith(directory)),
+    () => (paths.commandHints?.() ?? []).map((group) => (file) => group.includes(file)),
+  ];
+  for (const level of levels) {
+    const suspects = matchPulls(level(), pulls);
+    if (suspects === null || suspects.size > 0) return suspects;
+  }
+  return new Set();
+}
+
 export function attributeFailure(paths: FailurePaths, pulls: readonly PullFiles[]): Attribution {
   if (paths.ambiguous || new Set(pulls.map((pull) => pull.number)).size !== pulls.length)
     return { suspects: [], reason: "ambiguous" };
-  const failures = new Set([...paths.primary, ...paths.secondary]);
-  const suspects = new Set<number>();
-  for (const path of failures) {
-    const matching = pulls.filter((pull) => pull.files.has(path));
-    if (matching.length > 1) return { suspects: [], reason: "ambiguous" };
-    if (matching[0]) suspects.add(matching[0].number);
-  }
+  const suspects = directSuspects(paths, pulls);
+  if (suspects === null) return { suspects: [], reason: "ambiguous" };
   if (suspects.size === 0) return { suspects: [], reason: "no-match" };
   // Descendants must follow a suspect parent; ancestors may remain in the left lane.
   let changed = true;

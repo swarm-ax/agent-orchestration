@@ -113,3 +113,19 @@ void test("subset uses the merge tip when the planned candidate is sealed", asyn
     planned.mergeTipSha,
   );
 });
+
+void test("annotations without a match read the log and isolate the failing command", async (t) => {
+  const f = liveFixture(t);
+  const handler = "engine/src/commands/escalate/handler.ts";
+  for (let n = 1; n <= 4; n++) f.open(n, { file: n === 3 ? handler : `file${n}` });
+  await f.plan(10);
+  const requested: number[] = [];
+  f.deps.actions.jobLogTail = (id) => {
+    requested.push(id);
+    return Promise.resolve("✖ deferred: escalate: --assets stays deferred\n");
+  };
+  f.fail(job({ id: 12, annotations: [{ path: "file9", annotation_level: "failure" }] }));
+  const log = await f.finalize(10, RED);
+  assert.deepEqual(requested, [12]);
+  assert.match(log, /bisect attribution: suspect #3/u);
+});
