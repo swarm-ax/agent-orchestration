@@ -90,7 +90,7 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
 /** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
 function itemCall(
   flags: Flags,
-  { pairs, discovery, inputs, range, context, paths: resolvedPaths }: Offers,
+  { pairs, discovery, inputs, range, context, excluded, paths: resolvedPaths }: Offers,
 ): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
@@ -98,6 +98,8 @@ function itemCall(
   const call = {
     range,
     explicit: role !== "",
+    role,
+    excluded,
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
     context: { ...context, actionAssets: text(flags, "--assets") || undefined },
@@ -172,6 +174,7 @@ type SelectRequest = {
 };
 
 type Offers = {
+  excluded: readonly string[];
   paths: string[];
   range: ReviewerCall["range"];
   pairs: string[];
@@ -237,6 +240,7 @@ function resolveSelectOffers(
       : undefined;
   return {
     pairs,
+    excluded: request.excluded,
     paths: request.paths,
     range,
     discovery,

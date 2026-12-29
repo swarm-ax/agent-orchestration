@@ -148,12 +148,10 @@ await test("C6 with the other family as author", () =>
 await test("no item, no C6", () =>
   fixture((b) => {
     const args = [...review.slice(0, 8), "--available", sibling];
-    assert.deepEqual(runSelect(args, b.env), {
-      kind: "defer",
-      reason: "no reviewer meets the tier",
-    });
-    silent(b, args, "");
+    const n = runSelect(args, b.env);
     const p = pythonSelect(b, args);
+    assert.deepEqual(n, { kind: "handled", exitCode: 0, stdout: p.stdout, stderr: p.stderr });
+    assert.equal(readFileSync(b.ledger, "utf8"), "");
     assert.equal(p.status, 0, p.stdout + p.stderr);
     assert.ok(p.stdout.includes("action: dispatch reviewer claude/claude-sonnet-5-5 @ "), p.stdout);
   }));
