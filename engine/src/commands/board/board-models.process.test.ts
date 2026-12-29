@@ -39,7 +39,7 @@ function snapshot(dir: string): Record<string, string> {
   return out;
 }
 
-function makeSandbox(ledger: string) {
+function makeSandbox(ledger: string | null) {
   const root = mkdtempSync(join(tmpdir(), "board-models-"));
   const home = join(root, "home");
   const config = join(home, ".config/agent-orchestration");
@@ -48,7 +48,7 @@ function makeSandbox(ledger: string) {
   mkdirSync(work, { recursive: true });
   const assetsPath = join(config, "assets.yaml");
   writeFileSync(assetsPath, ASSETS);
-  writeFileSync(join(config, "ledger.jsonl"), ledger);
+  if (ledger !== null) writeFileSync(join(config, "ledger.jsonl"), ledger);
   const env = { PATH: process.env.PATH ?? "", HOME: home, LANG: "C.UTF-8" };
   return { root, home, config, work, assetsPath, env };
 }
@@ -61,6 +61,27 @@ function oracle(work: string, env: NodeJS.ProcessEnv, argv: string[]) {
   });
   return { exitCode: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
 }
+
+void test("board --models returns empty output when ledger is absent matching Python", () => {
+  const fx = makeSandbox(null);
+  try {
+    const before = snapshot(fx.config);
+    const ts = runBoard(["--models"], {
+      cwd: fx.work,
+      assetsPath: fx.assetsPath,
+      home: fx.home,
+      env: fx.env,
+    });
+    assert.deepEqual(snapshot(fx.config), before);
+    const py = oracle(fx.work, fx.env, ["--models"]);
+    assert.deepEqual(ts, { status: "handled", ...py });
+    assert.equal(ts.exitCode, 0);
+    assert.equal(ts.stdout, "");
+    assert.equal(ts.stderr, "");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
 
 void test("board --models matches Python across two strata (top and bottom)", () => {
   const fx = makeSandbox(
