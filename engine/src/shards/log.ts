@@ -105,7 +105,7 @@ export function tail(
   for (let span = 65536; ; span *= 2) {
     const start = Math.max(0, size - span);
     const bytes = fs.read(handle, start, size - start);
-    sealed ??= bytes[bytes.length - 1] === NEWLINE;
+    sealed ??= bytes.length > 0 && bytes[bytes.length - 1] === NEWLINE;
     const last = scan(bytes, start, start > 0).entries.at(-1);
     if (last !== undefined) return { stamp: last.record.hlc, sealed };
     if (start === 0) return { sealed };
