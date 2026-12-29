@@ -1,14 +1,18 @@
 import fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-import { record } from "./contracts.ts";
 import { parseAssets, preference } from "./core/assets.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
-type TrackedFile = { path: string; transient: boolean };
+export type TrackedFile = { path: string; transient: boolean };
 /** What a completed mutation wrote: ledger streams (with their segments) and whole files. */
 export type Outputs = { streams: string[]; files: TrackedFile[] };
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+/** The same, read back from a receipt that may lack them. */
+export type RecordedOutputs = {
+  streams: string[] | undefined;
+  files: TrackedFile[] | undefined;
+};
 /** A storage failure Python reports as `DurableReplayError`; the message follows `action: `. */
 export class DurableError extends Error {}
 
@@ -78,19 +82,13 @@ function boundary({ cwd, env }: Caller): Set<string> {
   return roots;
 }
 
-function validOutputs(streams: unknown, files: unknown): boolean {
-  return (
-    Array.isArray(streams) &&
-    streams.every((path) => typeof path === "string" && isAbsolute(path)) &&
-    Array.isArray(files) &&
-    files.every(
-      (file) =>
-        record(file) &&
-        typeof file.path === "string" &&
-        isAbsolute(file.path) &&
-        typeof file.transient === "boolean",
-    )
-  );
+/** The outputs to sync, or undefined when Python refuses them. */
+function outputsOf(outputs: RecordedOutputs | undefined, ledger: string): Outputs | undefined {
+  if (outputs === undefined) return undefined;
+  const { streams = [ledger], files = [] } = outputs;
+  const absolute =
+    streams.every((path) => isAbsolute(path)) && files.every(({ path }) => isAbsolute(path));
+  return absolute ? { streams, files } : undefined;
 }
 
 /** `daemon.durability` as `_read_durability` tells it; `undefined` for a value Python must judge. */
@@ -105,15 +103,18 @@ export function durability(path: string): "on" | "off" | undefined {
 /**
  * `orch_group.sync_replay`, also used after a fresh mutation: file contents first, then the receipt,
  * then every containing directory, deepest first. Nothing may be reported before all of it lands.
+ * `recorded` is undefined for a stored receipt whose recorded outputs have another shape.
  */
 export function syncReceipt(
   receipt: string,
   ledger: string,
-  { streams = [ledger], files = [] }: Partial<Outputs>,
+  recorded: RecordedOutputs | undefined,
   caller: Caller,
 ): void {
-  if (!validOutputs(streams, files))
+  const outputs = outputsOf(recorded, ledger);
+  if (outputs === undefined)
     throw new DurableError("inspect the invalid idempotency receipt before retrying the mutation");
+  const { streams, files } = outputs;
   try {
     const known = [ledger, ledger + ".usage.jsonl", ledger + ".order"];
     if (

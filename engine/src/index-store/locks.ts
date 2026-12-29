@@ -57,7 +57,7 @@ function checkSidecars(path: string): boolean {
   }
   return exists;
 }
-function ensurePrivateFile(path: string): void {
+export function ensurePrivateFile(path: string): void {
   if (checkSidecars(path)) return;
   let fd: number;
   try {

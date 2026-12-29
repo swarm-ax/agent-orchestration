@@ -334,10 +334,6 @@ const PYTHONS: Record<string, () => void> = {
     unlinkSync(receipt());
     symlinkSync(join(home, "gone.json"), receipt());
   },
-  // Python's reader accepts these constants, and JSON.parse does not.
-  "a receipt with NaN": () =>
-    writeFileSync(receipt(), read(receipt()).replace("{", '{"extra": NaN, ')),
-  "a receipt whose fingerprint is NaN": () => writeFileSync(receipt(), '{"fingerprint":NaN}'),
 };
 for (const [label, damage] of Object.entries(PYTHONS))
   void test(`${label} is Python's, with nothing printed or written`, () => {
@@ -346,6 +342,70 @@ for (const [label, damage] of Object.entries(PYTHONS))
     const before = host();
     assert.deepEqual(call(false, keyed(friction)), { status: DEFERRED, stdout: "", stderr: "" });
     assert.deepEqual(host(), before);
+  });
+
+const FINGERPRINT = '{"fingerprint": "';
+const patch = (from: string, to: string) => () => {
+  const text = read(receipt());
+  assert.ok(text.includes(from), text);
+  writeFileSync(
+    receipt(),
+    text.replace(from, () => to),
+  );
+};
+// `json.loads` accepts what `JSON.parse` rejects or rounds. Each receipt gets Python's answer.
+const PY_JSON: Record<string, { damage: () => void; says?: string }> = {
+  "an extra NaN value": { damage: patch("{", '{"a": NaN, ') },
+  "extra infinities": { damage: patch("{", '{"a": [Infinity, -Infinity], ') },
+  "NaN and Infinity inside the stored text": {
+    damage: patch('"stderr": "', '"stderr": "NaN Infinity '),
+  },
+  "an extra integer past 2**53": { damage: patch("{", '{"2": 9007199254740993, "1": 1e400, ') },
+  "a repeated key": { damage: patch(FINGERPRINT, '{"fingerprint": "old", "fingerprint": "') },
+  "a NaN fingerprint": {
+    damage: () => writeFileSync(receipt(), '{"fingerprint":NaN}'),
+    says: "inspect the invalid",
+  },
+  "a float status": { damage: patch('"status": 0', '"status": 0.0'), says: "inspect the invalid" },
+  "a NaN status": { damage: patch('"status": 0', '"status": NaN'), says: "inspect the invalid" },
+  "a null ledger": {
+    damage: () => writeFileSync(receipt(), '{"fingerprint": "x", "ledger": null}'),
+    says: "inspect the invalid",
+  },
+  "a truncated constant": {
+    damage: () => writeFileSync(receipt(), '{"fingerprint":Na'),
+    says: "inspect the unreadable",
+  },
+  "invalid UTF-8": {
+    damage: () => writeFileSync(receipt(), Buffer.from('{"fingerprint":"\xff"}', "latin1")),
+    says: "inspect the unreadable",
+  },
+};
+for (const [label, { damage, says }] of Object.entries(PY_JSON))
+  void test(`a receipt with ${label} gets Python's answer`, () => {
+    call(true, keyed(friction));
+    damage();
+    const before = host();
+    const oracle = call(true, keyed(friction));
+    assert.equal(oracle.status, says === undefined ? 0 : 1, oracle.stdout);
+    if (says !== undefined) assert.ok(oracle.stdout.startsWith(`action: ${says}`), oracle.stdout);
+    assert.deepEqual(call(false, keyed(friction)), oracle);
+    assert.deepEqual(host(), before);
+    assert.equal(effects(), 1);
+  });
+for (const [field, value] of [
+  ["streams", "null"],
+  ["files", "[NaN]"],
+  ["files", '[{"path": "/x", "transient": 1}]'],
+] as const)
+  void test(`durability: recorded ${field} ${value} is refused as Python refuses it`, () => {
+    durable();
+    assert.equal(call(true, keyed(friction)).status, 0);
+    const saved = JSON.stringify(parse(read(receipt()))[field]).replaceAll('","', '", "');
+    patch(`"${field}": ${saved}`, `"${field}": ${value}`)();
+    const oracle = call(true, keyed(friction));
+    assert.equal(oracle.status, 1, oracle.stdout);
+    assert.deepEqual(call(false, keyed(friction)), oracle);
   });
 
 const pin = (command: string, value = "python") =>

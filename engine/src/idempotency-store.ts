@@ -1,45 +1,23 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 
-import { record } from "./contracts.ts";
-import { DurableError, syncReceipt, type Outputs } from "./idempotency-durable.ts";
+import {
+  attempt,
+  parseReceipt,
+  PythonReceipt,
+  refused,
+  settle,
+  UnreadReceipt,
+  type IdempotencyBackend,
+  type Receipt,
+} from "./idempotency-receipt.ts";
+import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
 import { pythonRegex } from "./parity/regex.ts";
-import { withBeforeWrite } from "./slice-router/wrote.ts";
 
-type Output = { status: number; stdout: string; stderr: string };
-type Reservation = { fingerprint: string; ledger: string };
-type Receipt = Partial<Outputs> & {
-  fingerprint: string;
-  ledger?: string;
-  result?: Output;
-  forge_range?: unknown;
-};
-/** `message` is the text Python's CLI prints after `action: `. */
-type Outcome = { result: Output } | { code: -32000 | -32603; message: string } | undefined;
-export type Completion = { result: Output } & Outputs;
-/** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
-export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
-type IdempotencyBackend = (
-  root: string,
-  key: string,
-  days: number,
-  reservation: Reservation,
-  invoke: () => Completion | undefined,
-  options?: {
-    durable?: { cwd: string; env: NodeJS.ProcessEnv } | undefined;
-    revalidate?: Revalidate | undefined;
-  },
-) => Outcome;
-
-const INTERRUPTED =
-  "inspect the interrupted mutation and its receipt before retrying with a fresh key";
-const CONFLICT =
-  "reuse the original command and arguments for this key or pass a new --idempotency-key";
-const UNREAD =
-  "restore access to the idempotency receipts directory and check the mutation state before retrying";
-const refused = (message: string): Outcome => ({ code: -32000, message });
+export type { Completion, Revalidate } from "./idempotency-receipt.ts";
+export { encode } from "./idempotency-receipt.ts";
 
 const flock = "/usr/bin/flock";
 const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
@@ -74,25 +52,6 @@ function locked<T>(path: string, wait: boolean, work: () => T): T | undefined {
     fs.closeSync(fd);
   }
 }
-// Match json.dumps for the receipt schema, including separators and ASCII escapes.
-function receiptText(value: unknown): string {
-  if (Array.isArray(value)) return "[" + value.map(receiptText).join(", ") + "]";
-  if (record(value)) {
-    const fields = Object.entries(value).map(([k, v]) => JSON.stringify(k) + ": " + receiptText(v));
-    return "{" + fields.join(", ") + "}";
-  }
-  return encode(value);
-}
-export function encode(value: unknown): string {
-  const text = JSON.stringify(value);
-  let ascii = "";
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    ascii += code < 127 ? text[i] : "\\u" + code.toString(16).padStart(4, "0");
-  }
-  return ascii;
-}
-
 function publish(path: string, text: string) {
   const temp = path + "." + randomUUID();
   try {
@@ -103,44 +62,18 @@ function publish(path: string, text: string) {
     throw error;
   }
 }
-/** A receipt only Python reads: it follows links and accepts the NaN and Infinity constants. */
-class PythonReceipt extends Error {}
 function read(path: string): Receipt | undefined {
-  const info = fs.lstatSync(path, { throwIfNoEntry: false });
-  if (info && !info.isFile() && !info.isDirectory()) throw new PythonReceipt();
   let bytes: Buffer;
   try {
+    const info = fs.lstatSync(path, { throwIfNoEntry: false });
+    if (info && !info.isFile() && !info.isDirectory()) throw new PythonReceipt();
     bytes = fs.readFileSync(path);
   } catch (error) {
+    if (error instanceof PythonReceipt) throw error;
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
+    throw new UnreadReceipt();
   }
-  const text = decoder.decode(bytes);
-  if (text.includes("NaN") || text.includes("Infinity")) throw new PythonReceipt();
-  const data: unknown = JSON.parse(
-    text,
-    (_key: string, value: unknown, ctx: { source?: string }) => {
-      if (typeof value === "number" && String(value) !== ctx.source && ctx.source !== "-0")
-        return null;
-      return value;
-    },
-  );
-  if (
-    !record(data) ||
-    typeof data.fingerprint !== "string" ||
-    (data.ledger !== undefined && (typeof data.ledger !== "string" || !isAbsolute(data.ledger)))
-  )
-    throw Error("invalid receipt");
-  const result = data.result;
-  if (
-    result !== undefined &&
-    (!record(result) ||
-      !Number.isSafeInteger(result.status) ||
-      typeof result.stdout !== "string" ||
-      typeof result.stderr !== "string")
-  )
-    throw Error("invalid result");
-  return data as Receipt;
+  return parseReceipt(decoder.decode(bytes));
 }
 function sweep(root: string, now: number, expiry: number) {
   const stamp = join(root, ".sweep");
@@ -179,15 +112,13 @@ export const fileFlock: IdempotencyBackend = (
   days,
   reservation,
   invoke,
-  { durable, revalidate } = {},
+  options = {},
 ) => {
   const name = createHash("sha256").update(key).digest("hex");
   const path = join(root, name + ".json");
   const now = Date.now(),
     expiry = now - days * 86400000;
-  const state = { published: false };
-  let outcome: Outcome;
-  try {
+  const outcome = attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
       try {
@@ -196,41 +127,20 @@ export const fileFlock: IdempotencyBackend = (
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     }
-    if (!fs.lstatSync(root).isDirectory()) return;
-    outcome = locked<Outcome>(lock(root, name), true, () => {
-      let existing;
-      try {
-        existing = read(path);
-      } catch (error) {
-        if (error instanceof PythonReceipt) return undefined;
-        const unparsed = error instanceof SyntaxError || error instanceof TypeError;
-        if (!unparsed && error instanceof Error && "errno" in error) return refused(UNREAD);
-        return refused(
-          `inspect the ${unparsed ? "unreadable" : "invalid"} idempotency receipt before retrying the mutation`,
-        );
-      }
-      if (existing && (existing.result === undefined || fs.statSync(path).mtimeMs > expiry)) {
-        if (existing.fingerprint !== reservation.fingerprint) return refused(CONFLICT);
-        if (durable) syncReceipt(path, existing.ledger ?? reservation.ledger, existing, durable);
-        if (!existing.result) return refused(INTERRUPTED);
-        const { result, forge_range: range } = existing;
-        const standing = revalidate ? revalidate(result, range) : result;
-        return standing && { result: standing };
-      }
-      const output = withBeforeWrite(() => {
-        publish(path, receiptText(reservation));
-        state.published = true;
-      }, invoke);
-      if (!output) return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
-      publish(path, receiptText({ ...reservation, ...output }));
-      state.published = true;
-      if (durable) syncReceipt(path, reservation.ledger, output, durable);
-      return { result: output.result };
-    });
-  } catch (error) {
-    if (error instanceof DurableError) return refused(error.message);
-    return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
-  }
+    const info = fs.lstatSync(root);
+    if (info.isFile())
+      return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
+    if (!info.isDirectory()) return undefined;
+    const slot = {
+      path,
+      read: () => read(path),
+      written: () => fs.statSync(path).mtimeMs,
+      write: (text: string) => publish(path, text),
+    };
+    return locked(lock(root, name), true, () =>
+      settle(slot, expiry, reservation, invoke, options, state),
+    );
+  });
   if (outcome && "result" in outcome) {
     try {
       sweep(root, now, expiry);
@@ -240,3 +150,15 @@ export const fileFlock: IdempotencyBackend = (
   }
   return outcome;
 };
+
+/**
+ * The receipt store `AO_IDEMPOTENCY_BACKEND` names. Python writes only `file-flock`, the default.
+ * rpc-idempotency.ts still calls `fileFlock`, so the setting takes effect once it calls this.
+ * @public
+ */
+export function receiptBackend(env: NodeJS.ProcessEnv): IdempotencyBackend {
+  const name = env[BACKEND_ENV] ?? "file-flock";
+  if (name === "file-flock") return fileFlock;
+  if (name === "sqlite") return sqliteReceipts;
+  return () => refused(`set ${BACKEND_ENV} to file-flock or sqlite, or unset it, and retry`);
+}

@@ -238,7 +238,12 @@ esac
 
 await test("every native entry iterates Maps without the entries iterator", async (t) => {
   const { dir, env } = scratch(t);
-  const entries = ["src/native.ts", "tooling/projection-parity.ts", "src/index-store/entry.ts"];
+  const entries = [
+    "src/native.ts",
+    "tooling/projection-parity.ts",
+    "src/index-store/entry.ts",
+    "src/idempotency-sqlite.ts",
+  ];
   await guardMapIterators(
     entries.map((entry) => join(engine, entry)),
     env,
