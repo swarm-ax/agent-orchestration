@@ -78,20 +78,26 @@ function toScope(entry: YamlMap): Scope {
     const val = entry.get(key);
     return typeof val === "string" ? val : undefined;
   };
+  const status = str("status");
+  const exhaustedUntil = str("exhausted_until");
+  const resetsAt = str("resets_at");
   const rawWindows = entry.get("windows");
   const windows = Array.isArray(rawWindows)
     ? rawWindows
         .filter((w): w is YamlMap => w instanceof Map)
-        .map((w) => ({
-          status: typeof w.get("status") === "string" ? (w.get("status") as string) : undefined,
-          resets_at:
-            typeof w.get("resets_at") === "string" ? (w.get("resets_at") as string) : undefined,
-        }))
+        .map((w) => {
+          const wStatus = w.get("status");
+          const wResetsAt = w.get("resets_at");
+          return {
+            ...(typeof wStatus === "string" ? { status: wStatus } : {}),
+            ...(typeof wResetsAt === "string" ? { resets_at: wResetsAt } : {}),
+          };
+        })
     : undefined;
   return {
-    status: str("status"),
-    exhausted_until: str("exhausted_until"),
-    resets_at: str("resets_at"),
+    ...(status === undefined ? {} : { status }),
+    ...(exhaustedUntil === undefined ? {} : { exhausted_until: exhaustedUntil }),
+    ...(resetsAt === undefined ? {} : { resets_at: resetsAt }),
     ...(windows === undefined ? {} : { windows }),
   };
 }

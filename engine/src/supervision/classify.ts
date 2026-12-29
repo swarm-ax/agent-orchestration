@@ -55,17 +55,17 @@ function waitingExternalObservations(context: Context, plans: readonly PlanInput
     owned.add(plan.owner);
     if (isPlanHold(plan.holds) || seen.has(plan.owner)) continue;
     const row = context.threads.get(plan.owner);
-    if (!isWaitingExternal(row, context.now, baseMinutes)) continue;
-    const ready = readyItems(plan, context.prefixes);
-    if (ready.length === 0) continue;
+    if (row === undefined || !isWaitingExternal(row, context.now, baseMinutes)) continue;
+    const firstReady = readyItems(plan, context.prefixes)[0];
+    if (firstReady === undefined) continue;
     seen.add(plan.owner);
     observations.push({
       plan: plan.slug,
-      item: ready[0]!.id,
+      item: firstReady.id,
       thread: plan.owner,
       owning_thread: plan.owner,
       classification: "waiting-external",
-      last_activity_at: row!.last_activity_at,
+      last_activity_at: row.last_activity_at,
       stall_minutes: baseMinutes,
     });
   }
@@ -81,20 +81,20 @@ function waitingExternalObservations(context: Context, plans: readonly PlanInput
     }
   }
   for (const [tid, rows] of linked) {
-    if (seen.has(tid) || rows.length === 0) continue;
+    const first = rows[0];
+    if (seen.has(tid) || first === undefined) continue;
     const threshold =
       rows.length === 1 ? Math.max(baseMinutes, SINGLE_ROW_EXTERNAL_WAIT_MINUTES) : baseMinutes;
     const row = context.threads.get(tid);
-    if (!isWaitingExternal(row, context.now, threshold)) continue;
+    if (row === undefined || !isWaitingExternal(row, context.now, threshold)) continue;
     seen.add(tid);
-    const first = rows[0]!;
     observations.push({
       plan: first.plan.slug,
       item: first.item.id,
       thread: tid,
       owning_thread: first.plan.owner,
       classification: "waiting-external",
-      last_activity_at: row!.last_activity_at,
+      last_activity_at: row.last_activity_at,
       stall_minutes: threshold,
     });
   }

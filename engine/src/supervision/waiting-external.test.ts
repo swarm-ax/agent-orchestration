@@ -89,8 +89,8 @@ void test("waiting-external: own plan fires at >= 15 min with ready item, not at
   assert.equal(late.alerts[0]?.plan, "lane-a");
   assert.equal(late.alerts[0]?.item, "I2");
   assert.equal(late.decisions.length, 1);
-  assert.match(late.decisions[0] ?? "", /lane-a\/I2/);
-  assert.match(late.decisions[0] ?? "", /owner-a/);
+  assert.equal(late.decisions[0]?.includes("lane-a/I2"), true);
+  assert.equal(late.decisions[0]?.includes("owner-a"), true);
 });
 
 void test("waiting-external: own plan with 0 ready items (After pending, Needs owner, pause, held) emits no notice", () => {
@@ -297,8 +297,9 @@ providers:
 void test("waiting-external: deduped once per (thread, last_activity_at), re-fires after activity", () => {
   const plan = ownPlan([{ id: "I2", state: "pending", needs: false, threads: [] }]);
   const first = evaluate(baseInput([plan], [extRow("owner-a", AT_00)]));
-  assert.equal(first.alerts.length, 1);
-  const key = claimKey(first.alerts[0]!);
+  const firstAlert = first.alerts[0];
+  assert.ok(firstAlert !== undefined);
+  const key = claimKey(firstAlert);
   assert.equal(key, '["waiting-external", "owner-a", "2026-12-29T01:00:00Z"]');
   assert.equal(first.days[key], "2026-12-29");
 
@@ -314,10 +315,11 @@ void test("waiting-external: deduped once per (thread, last_activity_at), re-fir
       now: NOW_AFTER_ACTIVE,
     }),
   );
+  const thirdAlert = third.alerts[0];
   assert.equal(third.wake, true);
-  assert.equal(third.alerts.length, 1);
+  assert.ok(thirdAlert !== undefined);
   assert.equal(
-    claimKey(third.alerts[0]!),
+    claimKey(thirdAlert),
     '["waiting-external", "owner-a", "2026-12-29T01:30:00Z"]',
   );
 });
@@ -339,7 +341,7 @@ void test("waiting-external: external_wait_minutes=0 disables and invalid value 
   );
   assert.equal(invalid.externalWaitMinutes, 15);
   assert.equal(invalid.notes.length, 1);
-  assert.match(invalid.notes[0] ?? "", /supervision\.external_wait_minutes/);
+  assert.equal(invalid.notes[0]?.includes("supervision.external_wait_minutes"), true);
 });
 
 void test("waiting-external: clock moving backwards emits no notice", () => {
@@ -360,7 +362,9 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
       },
     ]),
   );
-  assert.equal(Object.hasOwn(legacy[0]!, "waiting_on"), false);
+  const firstLegacy = legacy[0];
+  assert.ok(firstLegacy !== undefined);
+  assert.equal(Object.hasOwn(firstLegacy, "waiting_on"), false);
   assert.equal(
     dump({ threads: legacy }),
     '{"threads": [{"id": "t-legacy", "status": "waiting", "last_activity_at": "2026-12-29T01:00:00Z", "last_run_outcome": "unknown", "pending_background_work": true, "harness": "t3"}]}',
@@ -454,17 +458,22 @@ void test("listing.ts T3 adapter: waiting_on parity and real t3_thread_list shap
   );
 
   const byId = new Map(mixed.map((r) => [r.id, r]));
+  const hasWaitingOn = (id: string) => {
+    const entry = byId.get(id);
+    assert.ok(entry !== undefined);
+    return Object.hasOwn(entry, "waiting_on");
+  };
   assert.equal(byId.get("t-mon-only")?.waiting_on, "external");
   assert.equal(byId.get("t-mixed")?.waiting_on, "work");
   assert.equal(byId.get("t-child-id")?.waiting_on, "work");
-  assert.equal(Object.hasOwn(byId.get("t-with-null")!, "waiting_on"), false);
-  assert.equal(Object.hasOwn(byId.get("t-command")!, "waiting_on"), false);
-  assert.equal(Object.hasOwn(byId.get("t-mon-and-command")!, "waiting_on"), false);
+  assert.equal(hasWaitingOn("t-with-null"), false);
+  assert.equal(hasWaitingOn("t-command"), false);
+  assert.equal(hasWaitingOn("t-mon-and-command"), false);
   assert.equal(byId.get("t-mon-cmd-subagent")?.waiting_on, "work");
-  assert.equal(Object.hasOwn(byId.get("t-other-kind")!, "waiting_on"), false);
-  assert.equal(Object.hasOwn(byId.get("t-empty")!, "waiting_on"), false);
-  assert.equal(Object.hasOwn(byId.get("t-blocked-wait")!, "waiting_on"), false);
-  assert.equal(Object.hasOwn(byId.get("t-running")!, "waiting_on"), false);
+  assert.equal(hasWaitingOn("t-other-kind"), false);
+  assert.equal(hasWaitingOn("t-empty"), false);
+  assert.equal(hasWaitingOn("t-blocked-wait"), false);
+  assert.equal(hasWaitingOn("t-running"), false);
 
   const validated = conversation(mixed, false, 200);
   assert.equal(validated.threads.length, 11);

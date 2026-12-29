@@ -84,7 +84,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
     );
     const afterCell = cell(after);
     const afterIds =
-      afterCell === "" ? [] : afterCell.split(",").map(trimNoBom).filter((id) => id !== "");
+      afterCell === "" ? [] : afterCell.split(",").map(trimNoBom).filter((depId) => depId !== "");
     const owned = NEEDS.exec(cell(needs));
     return {
       id,
