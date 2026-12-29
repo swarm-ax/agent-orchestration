@@ -167,7 +167,10 @@ export function computeQueueMetrics(input: MetricsInput): QueueMetrics {
   const scanned = runs.filter(
     (run) =>
       isMeasured(run, startMs, nowMs) &&
-      jobsByRunId.get(run.id)?.some((job) => job.name === "wake-after-backoff") !== true,
+      // Every batch also lists the wake job, as skipped.
+      jobsByRunId
+        .get(run.id)
+        ?.some((job) => job.name === "wake-after-backoff" && job.conclusion !== "skipped") !== true,
   );
   const batches: Batch[] = [];
   let idleRuns = 0;
