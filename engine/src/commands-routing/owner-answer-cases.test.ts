@@ -21,6 +21,7 @@ const record = head + row();
 const other = (text: string): Record<string, string | Uint8Array> => ({ "plans/q.md": text });
 const marked = (marker: string) => head.replace("## Current state", "## Current state\n" + marker);
 const old = marked(closed) + row("cut", history, "no");
+const unicode = ["½", "ı", "ſ", "ẞ", "\u{10400}", "\u{1D400}"];
 
 const labels: Case[] = [
   { name: "unsupported letters only in prose", plan: "\u{33479}\n" + peer },
@@ -208,6 +209,18 @@ const local: Case[] = [
   { name: "an almost closed plan", plan: marked(closed + " ") + row(), expected: hold },
 ];
 const matches: Case[] = [
+  {
+    name: "a forge answer alongside Unicode in prose, notes, and decision text",
+    args: numbered,
+    plan:
+      `Excerpt: ${unicode.join("")}\n` +
+      head.replace("| Threads |", "| Note |") +
+      row("#7", JSON.stringify([{ ...answer, text: unicode.join("") }])).replace(
+        "unrelated",
+        unicode.join(""),
+      ),
+    expected: hold,
+  },
   ...local.map((spec): Case => ({ ...spec, args })),
   ...[
     "#1-100",
@@ -230,12 +243,34 @@ const matches: Case[] = [
 ];
 
 type Deferred = Case & { reason: string };
+// An issue URL goes through the forge owner-answer check, then hands off to
+// the claim rules when there is no reusable answer.
+const unicodeMisses = unicode.flatMap((ch): Deferred[] => {
+  const label = `U+${ch.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}`;
+  return [
+    {
+      name: `${label} in prose around a forge decision`,
+      args: numbered,
+      plan: `# Example ${ch}\n` + marked(`Excerpt: ${ch}`) + row("#7", "") + `\n${ch}\n`,
+      expected: silent,
+      reason: "ref form needs the claim rules",
+    },
+    {
+      name: `${label} in an opaque cell of a forge decision row`,
+      args: numbered,
+      plan: head.replace("| Threads |", "| Note |") + row("#7", "").replace("unrelated", ch),
+      expected: silent,
+      reason: "ref form needs the claim rules",
+    },
+  ];
+});
 export const ownerDefers: Deferred[] = [
   ...matches.map((spec): Deferred => ({
     ...spec,
     reason: "an owner decision may be open for this ref",
   })),
   ...misses,
+  ...unicodeMisses,
   {
     name: "the exact canonical pull label despite unrelated prose",
     args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
@@ -269,6 +304,20 @@ export const ownerDefers: Deferred[] = [
     args: numbered,
     plan: head + row("\u{33479}#7"),
     expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "dotless i in the issue URL path",
+    args: numbered,
+    plan: head + row("https://github.com/acme/orchard/ıssues/7"),
+    expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "dotless i in the Repo field of a bare-number decision",
+    args: numbered,
+    plan: head.replace("Repo: acme/orchard", "Repo: ı/orchard") + row("#7"),
+    expected: silent,
     reason: "a plan that names this ref needs Python",
   },
   {

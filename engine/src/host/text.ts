@@ -12,6 +12,7 @@ const UNREAD = pythonRegex(
 const INTERPRETED = pythonRegex(String.raw`^[\t\x20-\x7e\xc0-\xd6\xd8-\xde\xe0-\xf6\xf8-\xff]*\Z`);
 // Assets take no control characters: both YAML readers must see the same lines and spaces.
 const CONTROL = pythonRegex(String.raw`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`);
+const SPACE_END = pythonRegex(String.raw`[\t-\r\x1c-\x20]+\Z`);
 export const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const UTF8_LOCALE = pythonRegex(String.raw`^(?:C|POSIX|.*\.utf-?8)\Z`, "i");
 // `PYTHONIOENCODING` is `encoding[:errors]`; an empty encoding keeps the default.
@@ -48,6 +49,14 @@ export function quoteProviderId(id: string): string {
 
 export const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+/** Python `str.rstrip()` for text inside the opaque set, which holds no other space. */
+export function rstrip(text: string): string {
+  const tail = SPACE_END.exec(text);
+  return tail === null ? text : text.slice(0, tail.index);
+}
+
+export const isOpaqueText = (text: string): boolean => !UNREAD.test(text);
+
 /** Defers text that some supported Python may read, strip, match or print another way. */
 export function modelledText(...texts: string[]): void {
   if (!texts.every((text) => MODELLED.test(text))) deferNow("text needs Python");
@@ -76,7 +85,7 @@ export function opaqueText(bytes: Uint8Array, what: string): string {
   } catch {
     return deferNow(`${what} not UTF-8`);
   }
-  if (UNREAD.test(text)) deferNow(`${what} holds text Python may read differently`);
+  if (!isOpaqueText(text)) deferNow(`${what} holds text Python may read differently`);
   return text;
 }
 

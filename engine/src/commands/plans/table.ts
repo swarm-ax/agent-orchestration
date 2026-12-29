@@ -1,4 +1,5 @@
 import { pyStrip } from "../../commands-plans/types.ts";
+import { rstrip } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   defaultStatePrefixes,
@@ -11,7 +12,7 @@ import { pyDumpsCompact } from "../landing/forge/executable.ts";
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
 import { Defer } from "../review/report-text.ts";
 import { deferNow } from "../shared/result.ts";
-import { rstrip, type Plan } from "./plan-file.ts";
+import type { Plan } from "./plan-file.ts";
 
 // The Items table `orch_plans.py` reads and rewrites, for the plans this port decides: opaque text, an
 // explicit ID column and every canonical column already present. Anything that would add a column
