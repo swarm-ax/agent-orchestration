@@ -182,6 +182,94 @@ const answered: ReadonlyArray<readonly [string, () => void]> = [
         "<!-- orch:closed 2026-12-01T00:00:00+00:00 -->",
       ),
   ],
+  ["a child plan", () => writeFileSync(join(work, "child.md"), "- Reports to: t-1\n")],
+  ["a child plan linked by an open row", () => delegating("pendiente")],
+  [
+    "a review that found something",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n`,
+      ),
+  ],
+  [
+    "review rounds exceeding cap",
+    () =>
+      appendFileSync(
+        ledger,
+        Array.from(
+          { length: 6 },
+          () =>
+            `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n`,
+        ).join(""),
+      ),
+  ],
+  [
+    "a recorded review-cap decision",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n` +
+          `{"ts":"${now}","event":"review-cap","repo":"orchard","ref":"item-7","decision":"close-and-redesign"}\n`,
+      ),
+  ],
+  [
+    "R1: a design-gap round with a run_id emits redesign advisory",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","run_id":"rev-1","result":"design-gap"}\n`,
+      ),
+  ],
+  [
+    "R1: a recorded redesign friction row suppresses redesign advisory",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","run_id":"rev-1","result":"design-gap"}\n` +
+          `{"ts":"${now}","event":"friction","repo":"orchard","ref":"item-7","run_id":"rev-1","note":"redesign: #42"}\n`,
+      ),
+  ],
+  [
+    "R2: more than 10 overrun refs cap advisories and crossings",
+    () =>
+      appendFileSync(
+        ledger,
+        Array.from({ length: 12 }, (_, i) =>
+          Array.from(
+            { length: 6 },
+            () =>
+              `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-${10 + i}","result":"findings"}\n`,
+          ).join(""),
+        ).join(""),
+      ),
+  ],
+  [
+    "R3: unresolved design-gap in same base/head range still triggers redesign",
+    () => {
+      const b = "1".repeat(40);
+      const h = "2".repeat(40);
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","run_id":"rev-1","result":"design-gap","base":"${b}","head":"${h}","dirty":false}\n` +
+          `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","run_id":"rev-2","result":"clean","base":"${b}","head":"${h}","dirty":false}\n`,
+      );
+    },
+  ],
+  [
+    "R4: thread condition precedes overrun and round refs precede cap-only refs",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"ts":"${now}","event":"review-cap","repo":"orchard","ref":"item-9","decision":"close-and-redesign"}\n` +
+          Array.from(
+            { length: 6 },
+            () =>
+              `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-8","result":"findings"}\n`,
+          ).join("") +
+          `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","run_id":"rev-1","result":"design-gap"}\n`,
+      ),
+  ],
 ];
 
 for (const [name, change] of answered)
@@ -204,24 +292,14 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
     () => writeFileSync(snapshot, threads(owner.replace("}", `, "progress_at": "${now}"}`))),
   ],
   ["a quota thread", [], () => writeFileSync(snapshot, threads(owner.replace("running", "quota")))],
-  ["a child plan", [], () => writeFileSync(join(work, "child.md"), "- Reports to: t-1\n")],
-  [
-    "a paused plan with a child plan",
-    [],
-    () => {
-      edit(plan, '"item item-9"', '"plan"');
-      writeFileSync(join(work, "child.md"), "- Reports to: t-1\n");
-    },
-  ],
-  ["a child plan linked by an open row", [], () => delegating("pendiente")],
   ["tick preferences", [], () => edit(assets, "preferences:\n", "preferences:\n  tick: {}\n")],
   [
-    "a review that found something",
+    "a review round with implementer",
     [],
     () =>
       appendFileSync(
         ledger,
-        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings"}\n`,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings","implementer":"openai:gpt-5@medium"}\n`,
       ),
   ],
   ["a malformed snapshot", [], () => writeFileSync(snapshot, "{")],
@@ -432,7 +510,7 @@ const races: ReadonlyArray<readonly [string, () => Writes, boolean, string]> = [
   [
     "review rounds are recorded",
     () => [[ledger, text(ledger) + found]],
-    false,
+    true,
     "review rounds exceed cap",
   ],
   [

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -218,7 +219,7 @@ gh() {
     def test_identity_attestation(self):
         pin = "- uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1\n"
         self.assertEqual(self.attest.count(pin), 1)
-        step = self.attest.split(pin)[1].split("\n      - ")[0]
+        step = re.split(r"\n      - |\n\n  \S", self.attest.split(pin)[1])[0]
         self.assertEqual(
             textwrap.dedent(step).rstrip(),
             textwrap.dedent(f"""\

@@ -13,7 +13,9 @@ void test("the command line accepts only the mode that the caller selected", () 
 });
 
 void test("the live module never adds a label, clears the WAL or pushes a candidate unleased", () => {
-  const source = readFileSync(new URL("live.ts", import.meta.url), "utf8");
+  const source = ["live.ts", "certify.ts"]
+    .map((name) => readFileSync(new URL(name, import.meta.url), "utf8"))
+    .join("");
   assert.doesNotMatch(source, /addLabel|clearWalCas|pushCandidate|setBody|deleteBranch/u);
   assert.equal(source.match(/pushAtomicLand\(/gu)?.length, 1);
 });

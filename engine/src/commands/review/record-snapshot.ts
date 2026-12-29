@@ -15,6 +15,7 @@ import {
   persistGovernanceSummaries,
   type LedgerScan,
 } from "./entry-e1.ts";
+import { changedWhileRead } from "./read-journal.ts";
 import { Defer } from "./report-text.ts";
 import { reviewsLockBudget, underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
 import {
@@ -119,17 +120,6 @@ function snapshot(abs: string, env: Env, invalidates: ReturnType<typeof createIn
   return journal.verify({ invalidates }) ? view : undefined;
 }
 
-const scanConflicts = new Set([
-  "ledger changed",
-  "ledger changed before scan",
-  "ledger layout changed during scan",
-  "ledger rewritten during scan",
-  "archive changed during scan",
-  "review archive disappeared",
-  "ledger parent appeared",
-  "invalid archive segment",
-]);
-
 function lock(path: string, ports: Ports, locks: ReviewsLock, expected: string, work: () => void) {
   ports.makedirs(dirname(path));
   const real = resolve(ports.realpath(path));
@@ -172,8 +162,8 @@ export function withReviewSnapshot<T>(
     try {
       last = snapshot(abs, env, invalidates);
     } catch (error) {
+      if (changedWhileRead(error)) continue;
       const reason = deferralReason(error);
-      if (reason !== undefined && scanConflicts.has(reason)) continue;
       if (reason !== undefined) throw new Defer(reason);
       throw error;
     }

@@ -1,0 +1,5 @@
+{
+  "batch": "O14",
+  "owner": "lane-1",
+  "paths": ["commands/board/codex-*"]
+}

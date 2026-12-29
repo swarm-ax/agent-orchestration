@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { preference } from "../../core/entry.ts";
 import { guarded, handled } from "../shared/result.ts";
 import { logAssets } from "./log-assets.ts";
 import { ROTATE_BYTES } from "./store.ts";
@@ -52,4 +53,15 @@ void test("log takes rotate_bytes and ignores the ledger keys it does not read",
     ROTATE_BYTES,
   );
   assert.equal(read("{}\n"), ROTATE_BYTES);
+});
+
+void test("a scoped read drops a decimal routine interval, as Python drops a float", () => {
+  writeFileSync(
+    join(dir, "routine.yaml"),
+    "preferences: {tick: {interval_minutes: 7}}\n" +
+      "harnesses: {t3: {routines: {tick: {interval_minutes: 30.0}}}}\n",
+  );
+  const env = { T3CODE_THREAD_ID: "thread" };
+  const { assets } = logAssets(dir, "routine.yaml", env, false, true);
+  assert.equal(preference(assets, "tick.interval_minutes"), 7);
 });

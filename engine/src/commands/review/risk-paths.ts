@@ -70,7 +70,11 @@ export function autoPath(path: string): boolean {
 }
 
 /** A gitlink records a whole subtree: match when a rule can reach it or any ancestor of a match. */
-function gitlinkIsHighRisk(path: string, globs: readonly string[], sources: ReadonlySet<string>) {
+export function gitlinkIsHighRisk(
+  path: string,
+  globs: readonly string[],
+  sources: ReadonlySet<string>,
+): boolean {
   if ([...sources].some((source) => source.startsWith(`${path}/`))) return true;
   return globs.some((glob) => {
     if (globMatch(glob, `${path}/`)) return true;
