@@ -28,6 +28,7 @@ function ports(assets: string | (() => YamlMap), files: Partial<Record<PolicyFil
     assets: typeof assets === "string" ? () => yaml(assets) : assets,
     policy: (dir) => (dirs.push(dir), policy(files)),
     repoDir: (directory) => (directory === "." ? "/repo" : `/top/${directory}`),
+    assetsFile: () => "/assets.yaml",
   };
   return { advice, dirs };
 }
@@ -66,25 +67,22 @@ void test("the advice reads retire before any effect, as options() does", () => 
   for (const [assets, expected] of rows) assert.deepEqual(plan(assets), expected, assets);
 });
 
-void test("retire: auto under GitHub removes worktrees after the merge, so it defers first", () => {
+void test("retire: auto under GitHub plans the retirement instead of deferring", () => {
   const auto = "preferences:\n  worktrees:\n    retire: auto";
-  assert.equal(plan(auto, GITHUB), "defer");
+  const retiring = { repoDir: "/repo", assetsFile: "/assets.yaml" };
+  assert.deepEqual(plan(auto, GITHUB), retiring);
+  assert.deepEqual(plan(`${auto}\n    min_idle_hours: 2`, GITHUB), retiring);
   assert.deepEqual(plan(auto), { repoDir: "/repo" });
   assert.deepEqual(plan("preferences:\n  worktrees:\n    retire: off", GITHUB), { text: "" });
   assert.deepEqual(plan("", GITHUB), { repoDir: "/repo" });
 });
 
-void test("the assets Python cannot read and a policy Worktrees field defer", () => {
+void test("the assets Python cannot read and a policy that cannot be read defer", () => {
   const unreadable = () => {
     throw new Error("EACCES");
   };
   assert.throws(() => advicePlan(ports(unreadable).advice, A), Defer);
-  for (const files of [
-    { "AGENTS.md": "## Orchestration\n- Worktrees: retire=off\n" },
-    { ".agents/orchestration.md": "- worktrees: retire=auto\n" },
-    { "AGENTS.md": "unreadable" },
-  ])
-    assert.equal(plan("", A, files), "defer", JSON.stringify(files));
+  assert.equal(plan("", A, { "AGENTS.md": "unreadable" }), "defer");
   const other = { "AGENTS.md": "## Orchestration\n- Review: cross-family\n" };
   assert.deepEqual(plan("", A, other), { repoDir: "/repo" });
   // The checkout is `_default_repo_dir(a.repo or ".")`, whose policy decides.
@@ -104,14 +102,15 @@ function git(refs: Uint8Array | string | null, list: Uint8Array | string | null 
     if (out === null) return { kind: "exit", status: 128, stdout: bytes(""), stderr: bytes("x") };
     return { kind: "exit", status: 0, stdout: bytes(out), stderr: bytes("") };
   };
-  const run: LocalGitPorts = { exec, env: { PATH: "/bin" }, clock: () => 0, gitDeadline: null };
+  const env = { PATH: "/bin" };
+  const run: LocalGitPorts = { exec, env, clock: () => 0, gitDeadline: null, platform: "linux" };
   return { run, requests };
 }
 
 const MAIN = "worktree /repo\0HEAD 1a\0branch refs/heads/main\0\0";
 const linked = (branch: string) => `${MAIN}worktree /wt\0HEAD 2b\0branch refs/heads/${branch}\0\0`;
 const advise = (branch: string, github = "") =>
-  `; from another checkout of the repository run orch.py worktrees --retire --branch ${branch}${github}`;
+  `; from another checkout of the repository run orch worktrees --retire --branch ${branch}${github}`;
 
 void test("after the merge the advice only reads git, and every failure is the inspect text", () => {
   const where = { repoDir: "/repo" };
@@ -151,4 +150,25 @@ void test("after the merge the advice only reads git, and every failure is the i
     ],
   );
   assert.ok(requests.every((request) => request.env["GIT_OPTIONAL_LOCKS"] === "0"));
+});
+
+const field = (retire: string) => ({
+  "AGENTS.md": `## Orchestration\n- Worktrees: {"retire":"${retire}"}\n`,
+});
+
+void test("land-check: an assets retire: off is never re-enabled by AGENTS.md", () => {
+  const off = "preferences:\n  worktrees:\n    retire: off";
+  for (const retire of ["auto", "advise"])
+    for (const a of [A, GITHUB])
+      assert.deepEqual(
+        plan(off, a, field(retire)),
+        { text: "" },
+        `${retire} ${String(a["adapter"])}`,
+      );
+});
+
+void test("land-check: the repository Worktrees field turns retirement on or off", () => {
+  const retiring = { repoDir: "/repo", assetsFile: "/assets.yaml" };
+  assert.deepEqual(plan("", GITHUB, field("auto")), retiring);
+  assert.deepEqual(plan("", GITHUB, field("off")), { text: "" });
 });

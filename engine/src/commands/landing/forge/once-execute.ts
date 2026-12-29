@@ -14,7 +14,7 @@ import { heldOutput } from "./forge-text.ts";
 import { LandingLockUnusable } from "./node-locks.ts";
 import { attempts } from "./once-loop.ts";
 import { oneCallPlan } from "./once-plan.ts";
-import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
+import { adviceAfterMerge, type OneCallInput, type OneCallPorts } from "./once-ports.ts";
 import { landingRetry } from "./queue-text.ts";
 
 const isStop = (value: OneCallInput["current"] | LandingStop): value is LandingStop =>
@@ -60,7 +60,9 @@ function execute(
   if (isStop(done)) return done;
   ports.passed?.(ports.out);
   if (plan.advice !== null) {
-    const advice = ports.landingAdvice(a, plan.head, plan.advice);
+    const planned = plan.advice;
+    // The landing stands, so advice that fails is the inspect hint.
+    const advice = adviceAfterMerge(() => ports.landingAdvice(a, plan.head, planned));
     if (advice !== "")
       ports.out("advisory: " + (advice.startsWith("; ") ? advice.slice(2) : advice));
   }

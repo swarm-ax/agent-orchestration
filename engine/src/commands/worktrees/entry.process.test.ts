@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { answers, fakeHost, type FakeHost } from "./swarmready-fake.test.ts";
+
+const cli = new URL("../../cli.ts", import.meta.url).pathname;
+
+function orch(host: FakeHost, args: string[], env: Record<string, string> = {}) {
+  return spawnSync(process.execPath, [cli, "worktrees", "--assets", host.assets, ...args], {
+    cwd: host.repo,
+    env: { ...host.env, ...env },
+    encoding: "utf8",
+  });
+}
+
+const AUTO = '## Orchestration\n- Worktrees: {"retire":"auto"}\n';
+const OFF = "preferences:\n  worktrees:\n    retire: off\n";
+
+void test("orch worktrees: an assets retire: off is never re-enabled by AGENTS.md", (t) => {
+  const host = fakeHost(t, answers([]));
+  fs.writeFileSync(host.assets, OFF);
+  fs.writeFileSync(join(host.repo, "AGENTS.md"), AUTO);
+  for (const extra of [[], ["--path", host.tree], ["--branch", "topic"]]) {
+    const run = orch(host, ["--retire", ...extra]);
+    assert.deepEqual(
+      [run.status, run.stdout],
+      [0, "action: retirement disabled; set preferences.worktrees.retire to advise to enable it\n"],
+      run.stderr,
+    );
+  }
+  assert.deepEqual(host.calls(), []);
+  assert.ok(fs.existsSync(host.tree));
+});
+
+void test("orch worktrees --path lists and retires one checkout through swarmready", (t) => {
+  const row = { path: "/w/a b", branch: null, verdict: "retired", reason: "retired" };
+  const host = fakeHost(t, answers([row]));
+  const retire = orch(host, ["--retire", "--path", "../linked"]);
+  assert.deepEqual([retire.status, retire.stdout], [0, "retired '/w/a b'\naction: ok\n"]);
+  const preview = orch(host, ["--path", host.tree]);
+  assert.equal(preview.status, 0, preview.stderr);
+  const [applied, refreshed, listed] = host.calls();
+  assert.ok(applied?.includes(`--path ${host.tree} --apply`) === true, applied);
+  assert.ok(refreshed?.startsWith("worktree retire ") === true, refreshed);
+  assert.ok(listed?.startsWith("worktree inventory ") === true, listed);
+});
+
+void test("orch worktrees: a missing or failing swarmready exits 1 and deletes nothing", (t) => {
+  for (const script of [undefined, "exit 2"]) {
+    const host = fakeHost(t, script);
+    const run = orch(host, ["--retire"], { AO_OFFLINE: "1" });
+    assert.equal(run.status, 1, run.stderr);
+    assert.ok(run.stdout.startsWith("action: "), run.stdout);
+    assert.ok(fs.existsSync(host.tree));
+  }
+});
+
+void test("orch worktrees prints kept rows with their reason and quotes control characters", (t) => {
+  const rows = [
+    { path: "/w/a", verdict: "keep", reason: "dirty" },
+    { path: "/w/b\naction: ok", verdict: "keep", reason: "recent" },
+  ];
+  const run = orch(fakeHost(t, answers(rows)), []);
+  assert.equal(run.stdout, 'keep /w/a dirty\nkeep "/w/b\\naction: ok" recent\naction: ok\n');
+});
+
+void test("orch worktrees --adapter github names the origin repository", (t) => {
+  const host = fakeHost(t, answers([]));
+  host.git("remote", "add", "origin", "git@github.com:Example/Project.git");
+  assert.equal(orch(host, ["--adapter", "github"]).status, 0);
+  assert.ok(host.calls()[0]?.includes("--github-repo example/project") === true, host.calls()[0]);
+  host.git("remote", "set-url", "origin", "https://example.org/a/b");
+  const other = orch(host, ["--adapter", "github"]);
+  assert.equal(other.status, 2);
+  assert.ok(other.stderr.includes("needs an origin on github.com"), other.stderr);
+});
+
+void test("orch worktrees refuses unusable arguments before any call", (t) => {
+  const host = fakeHost(t, answers([]));
+  for (const args of [
+    ["--branch", "topic", "--path", host.tree],
+    ["--repo", ".", "--repo-dir", "."],
+    ["--adapter", "other"],
+    ["--unknown"],
+    ["extra"],
+    ["--path", ""],
+  ]) {
+    const run = orch(host, ["--retire", ...args]);
+    assert.deepEqual([run.status, run.stdout], [2, ""], args.join(" "));
+    assert.ok(run.stderr.includes("action: "), run.stderr);
+  }
+  assert.equal(orch(host, ["--retire"], { GIT_DIR: host.repo }).status, 2);
+  assert.ok(orch(host, ["--help"]).stdout.includes("--path DIR"));
+  assert.deepEqual(host.calls(), []);
+});
+
+void test("orch worktrees warns about an override for its removed runtime choice", (t) => {
+  const host = fakeHost(t, answers([]));
+  fs.writeFileSync(
+    host.assets,
+    "preferences:\n  runtime:\n    slice_overrides:\n      worktrees: node\n",
+  );
+  assert.equal(
+    orch(host, []).stderr,
+    "warning: remove preferences.runtime.slice_overrides['worktrees'] (invalid entry)\n",
+  );
+});

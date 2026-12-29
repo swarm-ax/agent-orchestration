@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -38,6 +39,9 @@ function initRepo(dir: string, env: NodeJS.ProcessEnv): string {
   return createHash("sha256").update(common).digest("hex");
 }
 
+/** The engine names `orch worktrees`; the unchanged Python reader still names `orch.py`. */
+const engineNamed = (text: string) => text.replaceAll("orch.py worktrees", "orch worktrees");
+
 function pathKey(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
@@ -57,7 +61,7 @@ function pyAdvisory(
     encoding: "utf8",
   });
   assert.equal(out.status, 0, out.stderr);
-  const parsed = JSON.parse(out.stdout) as string | null;
+  const parsed = JSON.parse(engineNamed(out.stdout)) as string | null;
   return parsed ?? undefined;
 }
 
@@ -564,3 +568,17 @@ for (const spec of cases) {
     }
   });
 }
+
+void test("test_expired_empty_summary_stays_quiet", (t) => {
+  const box = realpathSync(mkdtempSync(join(tmpdir(), "empty-summary-")));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, HOME: box };
+  const work = join(box, "repo");
+  const id = initRepo(work, env);
+  const assetsPath = join(box, "assets.yaml");
+  writeFileSync(assetsPath, "");
+  writeSummary(box, id, summaryPayload(id, { count: 0, eligible: [] }));
+  const later = Date.now() / 1000 + 48 * 3600;
+  const read = () => readWorktreeAdvisory({ cwd: work, assetsPath, env, repo: work, now: later });
+  assert.equal(read(), undefined);
+});

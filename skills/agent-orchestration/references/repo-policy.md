@@ -315,8 +315,10 @@ Repository policy for the agent-orchestration skill; it overrides the skill's de
 
 ## Worktrees
 
-Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to override `preferences.worktrees`. Both thresholds are non-negative integers. Board and tick use the last full `scripts/orch worktrees` summary to advise when the locally eligible detached count exceeds `advise_over`. Run `scripts/orch worktrees` to refresh the count. Summaries expire after one hour.
+Set `Worktrees: {"retire":"advise","min_idle_hours":24,"advise_over":20}` to override `preferences.worktrees`. Both thresholds are non-negative integers. `scripts/orch worktrees` lists and retires checkouts through `swarmready`, which needs the TypeScript engine. Board and tick advise, from the cached `swarmready` summary, when the eligible count exceeds `advise_over`; on Linux an unfiltered `scripts/orch worktrees` refreshes it. The advice is limited: macOS has no command that refreshes the summary, and the Python `board` and `tick` (also the route taken under `preferences.worktrees` or a `Worktrees` override) read only the older `.worktrees-*.json` file. The TypeScript engine no longer writes it; only a direct run of the legacy `scripts/orch.py worktrees` still does. In both cases, run `scripts/orch worktrees` to see the current list.
+
+When `swarmready` is missing, unverified or fails before retiring, every checkout is kept. A failure or timeout after retirement started is reported as indeterminate: checkouts may have been removed, so check `git worktree list` before rerunning. Follow the printed line. A host whose libc is detected wrong takes `AO_SWARMREADY_TARGET`, for example `linux-x64-musl`.
 
 - **`advise` (default)**: follow the retirement command after merge.
-- **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available. Follow the printed command when a manual step remains.
+- **`auto`**: a confirmed merge attempts retirement when the head branch is unique and GitHub evidence is available, with an installed `swarmready` only (it downloads nothing) and 30 seconds for all its calls. On macOS it lists candidates; retire each with `scripts/orch worktrees --retire --path <checkout>`. Follow the printed command when a manual step remains.
 - **`off`**: retirement is disabled, including explicit `--retire` calls. A user preference of `off` takes precedence over repository policy.

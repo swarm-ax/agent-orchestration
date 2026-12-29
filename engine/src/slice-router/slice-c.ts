@@ -42,7 +42,6 @@ import {
   runFailureCommand,
   ops,
   runProdCheck,
-  runWorktrees,
   status,
 } from "./slice-c-ops.ts";
 
@@ -125,7 +124,6 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   failure: ledger("failure"),
   followups,
   probe,
-  worktrees: runWorktrees,
   "land-check": landCheck,
 };
 

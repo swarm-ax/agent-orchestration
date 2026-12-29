@@ -5,7 +5,7 @@ import type { SelectCapture } from "../commands/ops/discover.ts";
  * files or spawns processes. Settings, defaults and overrides: README.md.
  */
 import type { LockMeter } from "../commands/review/reviews-lock.ts";
-import { isMap, resolveSlices, type SliceDecision } from "./resolve.ts";
+import { isMap, overrideWarning, resolveSlices, type SliceDecision } from "./resolve.ts";
 
 export type Runtime = "native" | "node" | "python-bridge" | "unavailable";
 
@@ -52,7 +52,6 @@ const DISPATCHED_COMMANDS: readonly string[] = [
   "failure",
   "followups",
   "probe",
-  "worktrees",
   "land-check",
 ];
 
@@ -212,6 +211,9 @@ function sliceRoute(decision: SliceDecision, settings: RuntimeSettings, ctx: Rou
     return { runtime: "python-bridge" as const, reason: `${reason}; Node 26 runtime unavailable` };
   return { runtime: decision.runtime, reason };
 }
+
+/** The routing warning a removed `worktrees` override leaves; it is worth showing to the user. */
+export const WORKTREES_OVERRIDE = overrideWarning("worktrees");
 
 /**
  * Route each command. Precedence: invalid runtime settings, unported

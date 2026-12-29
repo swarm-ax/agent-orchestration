@@ -54,9 +54,16 @@ export function landingReviewFix(
   return orchCommand(a, "review-round", args, ["assets", "catalog", "ledger"]) + b + h + FIX_TAIL;
 }
 
+const landingAssets = (o: nf.NodeLandingEnv, a: LandArgs): string =>
+  optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
+
+const fromCwd = (o: nf.NodeLandingEnv, file: string): string =>
+  file.startsWith("/") ? file : `${o.cwd}/${file}`;
+
 export const nodeAdvicePorts = (o: nf.NodeLandingEnv): f.AdvicePorts => ({
+  assetsFile: (a) => fromCwd(o, landingAssets(o, a)),
   assets: (a) => {
-    const p = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
+    const p = landingAssets(o, a);
     const res = parseAssets(existsSync(p) ? readRegularFile(p, "utf8") : "", p);
     if (!res.ok) throw new Defer("assets could not be parsed");
     return harnessAliases(res.assets, o.env, a["current_harness"]);
@@ -170,7 +177,8 @@ export const nodeStatusPorts = (
     advicePlan: (args) => {
       const decided = statusAssets();
       if (decided === null) return { text: "" };
-      return f.advicePlan({ ...advice, assets: () => decided }, args);
+      const file = fromCwd(o, assetsFile);
+      return f.advicePlan({ ...advice, assets: () => decided, assetsFile: () => file }, args);
     },
     locks: f.nodeLocks({ ...nf.nodeClock({ ...o }) }),
     forge: (args, cur) => {

@@ -9,13 +9,7 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 
 import pinned from "../../../contracts/swarmready-tools.json" with { type: "json" };
 import { messageOf, replaceFile, sha256 } from "../../installer/files.ts";
-import {
-  detectTarget,
-  hostInfo,
-  InstallError,
-  isVersion,
-  type Host,
-} from "../../installer/manifest.ts";
+import { detectTarget, InstallError, isVersion, type Host } from "../../installer/manifest.ts";
 import { TRUST, type Trust } from "../../installer/sigstore-anchors.ts";
 import { at, list, verifyBundle } from "../../installer/sigstore.ts";
 
@@ -198,14 +192,20 @@ async function checkProvenance(job: PinnedJob): Promise<void> {
   if (!signed) throw new InstallError("provenance", `No trusted attestation for ${asset.name}`);
 }
 
-async function cached(job: PinnedJob, target: string): Promise<Located> {
-  const dir = cacheDir(job, target);
-  const path = join(dir, "swarmready");
+/** The cached binary, or `undefined` when a download is allowed; it throws when one is not. */
+function fromCache(job: PinnedJob, target: string): Located | undefined {
+  const path = join(cacheDir(job, target), "swarmready");
   if (isCached(path, job.asset)) return { ok: true, path, source: "cache" };
   if (job.env.AO_OFFLINE === "1")
     throw new InstallError("offline", "AO_OFFLINE=1 forbids downloads");
   if (job.env.AO_SWARMREADY_AUTO_INSTALL === "0")
     throw new InstallError("blocked", "AO_SWARMREADY_AUTO_INSTALL=0 forbids downloads");
+  return undefined;
+}
+
+async function installPinned(job: PinnedJob, target: string): Promise<Located> {
+  const dir = cacheDir(job, target);
+  const path = join(dir, "swarmready");
   const bytes = await download(job);
   await checkProvenance(job);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -216,9 +216,26 @@ async function cached(job: PinnedJob, target: string): Promise<Located> {
   return { ok: true, path, source: "download" };
 }
 
+/** `AO_SWARMREADY_TARGET` when it names a pinned target of this platform, else the detected one. */
+function targetOf(host: Host, pin: SwarmreadyPin, chosen: string): string {
+  if (chosen === "") return detectTarget(host);
+  const own = `${host.platform}-${host.arch}`;
+  const usable = Object.keys(pin.assets).filter((key) => key === own || key.startsWith(`${own}-`));
+  if (!usable.includes(chosen))
+    throw new InstallError(
+      "unsupported",
+      `AO_SWARMREADY_TARGET must be one of: ${usable.join(", ")}`,
+    );
+  return chosen;
+}
+
 /** The target of this host and its pinned binary. A host without one is `unsupported`. */
-function pinnedFor(host: Host, pin: SwarmreadyPin): { target: string; asset: Asset } {
-  const target = detectTarget(host);
+function pinnedFor(
+  host: Host,
+  pin: SwarmreadyPin,
+  env: NodeJS.ProcessEnv,
+): { target: string; asset: Asset } {
+  const target = targetOf(host, pin, env.AO_SWARMREADY_TARGET ?? "");
   const asset = pin.assets[target];
   if (asset === undefined)
     throw new InstallError("unsupported", `No swarmready binary is pinned for ${target}`);
@@ -235,26 +252,126 @@ function failure(error: unknown, pin: SwarmreadyPin, mode: LocateOptions["mode"]
   return { ok: false, reason, message };
 }
 
+/** What the libc detection reads; only a test passes another. */
+export type HostProbe = {
+  /** The bytes of an executable. */
+  read: (path: string) => Uint8Array | undefined;
+  exists: (path: string) => boolean;
+};
+
+const diskProbe: HostProbe = {
+  read: (path) => {
+    try {
+      return fs.readFileSync(path);
+    } catch {
+      return undefined;
+    }
+  },
+  exists: (path) => fs.existsSync(path),
+};
+
+/** The little-endian number of `size` bytes at `offset`; `NaN` past the end. */
+function numberAt(bytes: Uint8Array, offset: number, size: number): number {
+  if (offset + size > bytes.length) return Number.NaN;
+  let value = 0;
+  for (let index = size - 1; index >= 0; index -= 1)
+    value = value * 256 + (bytes[offset + index] ?? 0);
+  return value;
+}
+
+/** The loader the `PT_INTERP` segment of a little-endian ELF64 names. */
+function interpreterOf(bytes: Uint8Array): string | undefined {
+  // The magic, then `ELFCLASS64` and `ELFDATA2LSB`.
+  if (numberAt(bytes, 0, 6) !== 0x01_02_46_4c_45_7f) return undefined;
+  const table = numberAt(bytes, 32, 8);
+  const size = numberAt(bytes, 54, 2);
+  const count = numberAt(bytes, 56, 2);
+  for (let index = 0; index < count; index += 1) {
+    const header = table + index * size;
+    if (numberAt(bytes, header, 4) !== 3) continue;
+    const start = numberAt(bytes, header + 8, 8);
+    const end = start + numberAt(bytes, header + 32, 8);
+    if (!(end <= bytes.length)) return undefined;
+    return new TextDecoder().decode(bytes.subarray(start, end));
+  }
+  return undefined;
+}
+
+/** Whether the system's own programs run on glibc; `undefined` when none names an interpreter. */
+function systemGlibc(probe: HostProbe): boolean | undefined {
+  for (const path of ["/bin/sh", "/usr/bin/env"]) {
+    const bytes = probe.read(path);
+    const loader = bytes === undefined ? "" : (interpreterOf(bytes) ?? "");
+    if (loader.includes("/ld-musl-")) return false;
+    if (loader.includes("/ld-linux")) return true;
+  }
+  return undefined;
+}
+
+/**
+ * The host as `detectTarget` reads it. `process.report` does not compile natively, so the libc is
+ * the one `/bin/sh` asks for, which holds outside the FHS and beside a compatibility loader. A
+ * static shell names none: then glibc is its FHS loader, unless this is Alpine.
+ */
+export function swarmreadyHost(
+  platform: string = process.platform,
+  arch: string = process.arch,
+  probe: HostProbe = diskProbe,
+): Host {
+  if (platform !== "linux") return { platform, arch };
+  const loader = arch === "arm64" ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
+  const glibc =
+    systemGlibc(probe) ?? (!probe.exists("/etc/alpine-release") && probe.exists(loader));
+  return { platform, arch, glibc: glibc ? "present" : undefined };
+}
+
+/** The binary that needs no network, else the pinned one still to download. */
+type Local = { found: Located } | { job: PinnedJob; target: string };
+
+/** `AO_SWARMREADY_BIN`, then `PATH`, then the cache. */
+function locateLocally(options: LocateOptions, pin: SwarmreadyPin): Local {
+  const env = options.env ?? process.env;
+  const host = options.host ?? swarmreadyHost();
+  // A wrong explicit target is refused even when a local binary would not need it.
+  const target = env.AO_SWARMREADY_TARGET ?? "";
+  if (target !== "") targetOf(host, pin, target);
+  // A local binary needs no pinned one, so an unsupported host fails only after the local paths.
+  let asset: Asset | undefined;
+  try {
+    asset = pinnedFor(host, pin, env).asset;
+  } catch {
+    asset = undefined;
+  }
+  const job = { env, pin, asset, options };
+  const chosen = env.AO_SWARMREADY_BIN ?? "";
+  if (chosen !== "") return { found: explicit(chosen, job) };
+  const found = onPath(job);
+  if (found !== undefined) return { found: { ok: true, path: found, source: "path" } };
+  const pinnedHost = pinnedFor(host, pin, env);
+  const pinnedJob = { env, pin, asset: pinnedHost.asset, options };
+  const cache = fromCache(pinnedJob, pinnedHost.target);
+  return cache === undefined ? { job: pinnedJob, target: pinnedHost.target } : { found: cache };
+}
+
+/** An installed or cached binary only; it never reads the network. */
+export function locateInstalled(options: LocateOptions): Located {
+  const pin: SwarmreadyPin = options.pin ?? pinned;
+  try {
+    const local = locateLocally(options, pin);
+    if ("found" in local) return local.found;
+    throw new InstallError("blocked", "no swarmready is installed and this call never downloads");
+  } catch (error) {
+    return failure(error, pin, options.mode);
+  }
+}
+
 /** `AO_SWARMREADY_BIN`, then `PATH`, then the cache, then a download of the pinned release. */
 export async function locateSwarmready(options: LocateOptions): Promise<Located> {
   const pin: SwarmreadyPin = options.pin ?? pinned;
   try {
-    const env = options.env ?? process.env;
-    const host = options.host ?? hostInfo();
-    // A local binary needs no pinned one, so an unsupported host fails only after the local paths.
-    let asset: Asset | undefined;
-    try {
-      asset = pinnedFor(host, pin).asset;
-    } catch {
-      asset = undefined;
-    }
-    const job = { env, pin, asset, options };
-    const chosen = env.AO_SWARMREADY_BIN ?? "";
-    if (chosen !== "") return explicit(chosen, job);
-    const found = onPath(job);
-    if (found !== undefined) return { ok: true, path: found, source: "path" };
-    const pinnedHost = pinnedFor(host, pin);
-    return await cached({ ...job, asset: pinnedHost.asset }, pinnedHost.target);
+    const local = locateLocally(options, pin);
+    if ("found" in local) return local.found;
+    return await installPinned(local.job, local.target);
   } catch (error) {
     return failure(error, pin, options.mode);
   }

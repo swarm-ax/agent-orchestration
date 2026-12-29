@@ -137,22 +137,19 @@ for (const [name, assets, catalog] of [
   ["harnesses", "harnesses: {codex: {}}"],
   ["invalid map aliases", "providers: [{id: pool, aliases: {codex: 5}}]"],
   ["invalid catalog", "", "[invalid]"],
-  ["worktree retirement", "preferences: {worktrees: {retire: auto}}"],
 ] as const) {
   void test(`unsupported ${name} defers without output or a reviews lock`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
     if (catalog) writeFileSync(fx.catalog, catalog);
-    const options =
-      name === "worktree retirement"
-        ? ["--adapter", "github", "--receipt", fx.receipt, "--operation", "merge"]
-        : ["--adapter", fx.adapter, "--available", "pool:reviewer", "--write-receipt", fx.receipt];
-    if (name === "worktree retirement") {
-      const py = fx.python(["--adapter", fx.adapter, "--write-receipt", fx.receipt]);
-      assert.equal(py.exitCode, 0, py.stdout + py.stderr);
-      writeFileSync(fx.ledger, fx.row);
-      rmSync(fx.ledger + ".reviews.lock.sqlite", { force: true });
-    }
+    const options = [
+      "--adapter",
+      fx.adapter,
+      "--available",
+      "pool:reviewer",
+      "--write-receipt",
+      fx.receipt,
+    ];
     const files = () =>
       readdirSync(fx.dir, { recursive: true })
         .map(String)

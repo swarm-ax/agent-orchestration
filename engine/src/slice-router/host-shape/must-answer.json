@@ -1404,11 +1404,6 @@
     "stage": 4
   },
   {
-    "args": ["worktrees"],
-    "expect": "handled",
-    "stage": 2
-  },
-  {
     "args": ["severity"],
     "expect": "handled",
     "stage": 2
@@ -2352,11 +2347,6 @@
     "expect": "handled",
     "exitCode": 3,
     "stage": 4
-  },
-  {
-    "args": ["worktrees", "--retire", "--branch", "work/item-7"],
-    "expect": "handled",
-    "stage": 3
   },
   {
     "args": [
