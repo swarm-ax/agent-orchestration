@@ -21,6 +21,16 @@ export type Batch = {
   done?: boolean;
 };
 
+/** `dir/file.ts`, `dir/` or `name*`: anything else would silently match no file. */
+function isCanonical(pattern: string): boolean {
+  const segments = pattern.replace(/\/$/u, "").replace(/\*$/u, "").split("/");
+  const last = segments.length - 1;
+  return (
+    !/\\|\*./u.test(pattern) &&
+    segments.every((part, at) => !/^\.{0,2}$/u.test(part) || (part === "" && at === last && at > 0))
+  );
+}
+
 function invalidManifest(data: unknown): string | undefined {
   const text = (value: unknown) => typeof value === "string" && value !== "";
   if (typeof data !== "object" || data === null) return "needs a JSON object";
@@ -29,6 +39,9 @@ function invalidManifest(data: unknown): string | undefined {
   if (!text(owner)) return '"owner" must be a non-empty string';
   if (!Array.isArray(paths) || paths.length === 0 || !paths.every(text))
     return '"paths" must be a non-empty array of non-empty strings';
+  const odd = (paths as string[]).find((path) => !isCanonical(path));
+  if (odd !== undefined)
+    return `"paths" entry ${JSON.stringify(odd)} must be a path under engine/src written with "/", without "." or ".." segments, with "*" only as the last character`;
   if (done !== undefined && typeof done !== "boolean") return '"done" must be true or false';
   return undefined;
 }
@@ -65,7 +78,8 @@ export function claimsOf(
       if (prefix.length < best || !(prefixed ? path.startsWith(prefix) : path === prefix)) continue;
       if (prefix.length > best) claims = [];
       best = prefix.length;
-      claims.push({ batch, pattern });
+      // Equivalent spellings in one manifest are one claim.
+      if (!claims.some((claim) => claim.batch === batch)) claims.push({ batch, pattern });
     }
   }
   return claims;

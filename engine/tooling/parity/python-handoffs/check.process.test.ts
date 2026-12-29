@@ -225,3 +225,79 @@ void test("an invalid manifest fails and names the file and field", (t) => {
   write(root, BATCH, "{");
   assert.throws(() => checkHandoffs(root, "HEAD"), /O1\.json: not valid JSON/u);
 });
+
+void test("display calls are not transports; received members and Windows paths are", () => {
+  const counted = [
+    'const settings = { command: "python3" }; spawn(settings.command, []);',
+    'const s = { run: { command: "python3" } } as const; spawn(s.run["command"], []);',
+    'const settings = { command: "python3" }; spawn(settings);',
+    'spawn("C:\\\\engine\\\\bridge.py", []);',
+    'console.log(["python3", script, "--help"].join(" "));',
+  ];
+  for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
+  const ignored = [
+    'console.log("python3");',
+    'console.error("python3" as const); process.stdout.write(`bridge.py`);',
+    'console.log(ok ? "python3" : name);',
+    'const s = { command: "python3" }; console.log(s.command); spawn(s.other, []);',
+  ];
+  for (const source of ignored) assert.equal(countHandoffs("x.ts", source), 0, source);
+});
+
+void test("type-only imports and shadowed aliases are not the primitive", () => {
+  const wire = 'import { Defer as Wire } from "./x.ts";';
+  const ignored = [
+    'import type { Defer as Wire } from "./x.ts"; new Wire();',
+    'import { type Defer as Wire } from "./x.ts"; new Wire();',
+    `${wire} function f(Wire: new () => object) { new Wire(); }`,
+    `${wire} const f = ({ Wire }: any) => new Wire();`,
+    `${wire} { const Wire = Other; new Wire(); }`,
+    `${wire} function f() { let Wire = Other; return () => new Wire(); }`,
+    `${wire} function f() { function Wire() {} Wire(); }`,
+  ];
+  for (const source of ignored) assert.equal(countHandoffs("x.ts", source), 0, source);
+  const outside = `${wire} function f(Wire: any) { new Wire(); } new Wire();`;
+  assert.equal(countHandoffs("x.ts", outside), 1);
+});
+
+void test("a wrapped transport counts once", () => {
+  for (const source of [
+    'spawn("python3" as const, []);',
+    'spawn(("python3" satisfies string)!, []);',
+    "spawn(`python3` as string, []);",
+  ])
+    assert.equal(countHandoffs("x.ts", source), 1, source);
+});
+
+void test("a pattern that could match nothing fails and names the file and value", (t) => {
+  const root = repo(t);
+  const valid = JSON.parse(batch) as Record<string, unknown>;
+  for (const pattern of [
+    "owned\\a.ts",
+    "./owned/",
+    "owned/**",
+    "owned/*.ts",
+    "/owned/",
+    "a/../b",
+  ]) {
+    write(root, BATCH, JSON.stringify({ ...valid, paths: [pattern] }));
+    assert.throws(
+      () => checkHandoffs(root, "HEAD"),
+      (error: Error) =>
+        error.message.includes(`O1.json: "paths" entry ${JSON.stringify(pattern)} must be`),
+      pattern,
+    );
+  }
+});
+
+void test("equivalent patterns in one manifest are one claim", (t) => {
+  const root = repo(t);
+  const paths = ["owned/", "owned/*"];
+  write(root, BATCH, JSON.stringify({ ...JSON.parse(batch), paths }));
+  assert.deepEqual(checkHandoffs(root, "HEAD").errors, []);
+  write(root, BATCH.replace("O1", "O2"), batch.replace("O1", "O2"));
+  assert.match(
+    checkHandoffs(root, "HEAD").errors.join(),
+    /claimed by O1\.json "owned\/" and O2\.json "owned\/"; action/u,
+  );
+});
