@@ -65,7 +65,13 @@ export function skillVersionNotes(
   pdir: string,
   opts: OwnerOpts,
   tracked: boolean,
-): { kind: "ok"; commit: () => VerOut } | { kind: "exit"; result: SelectionResult } {
+):
+  | {
+      kind: "ok";
+      preview: { kind: "ok"; notes: string[]; ack: string | undefined };
+      commit: () => VerOut;
+    }
+  | { kind: "exit"; result: SelectionResult } {
   let skill: { version: string; entries: Map<string, string[]> };
   try {
     skill = readSkill(vars);
@@ -128,5 +134,5 @@ export function skillVersionNotes(
     const e = lock.casCommit(state, "{}", raw, loaded, next, ACCESS_ERR);
     return e !== undefined ? lock.failResult(e) : fresh;
   };
-  return { kind: "ok", commit };
+  return { kind: "ok", preview: first, commit };
 }
