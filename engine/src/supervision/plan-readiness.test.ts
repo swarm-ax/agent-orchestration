@@ -3,12 +3,13 @@
 // `orch.py item ready --json`, and silent v1 plan-index cache migration (CACHE_MIGRATION_OUTPUT).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import * as supervision from "./entry.ts";
 import { readyItemIds, runFleetTick, type PlanInput } from "./entry.ts";
 import { indexPlans } from "./plan-index.ts";
 import { readPlans } from "./plans.ts";
@@ -35,6 +36,15 @@ function put(dir: string, files: Readonly<Record<string, string>>): void {
 
 function callReadyItemIds(plan: PlanInput | undefined): string[] {
   assert.ok(plan !== undefined, "expected plan to be present");
+  return readyItemIds(plan);
+}
+
+function callReadyItemIdsAt(plan: PlanInput | undefined, planPath: string): string[] {
+  assert.ok(plan !== undefined, "expected plan to be present");
+  const lazy = (supervision as Record<string, unknown>).readyItemIdsForPath;
+  if (typeof lazy === "function") {
+    return (lazy as (plan: PlanInput, path: string) => string[])(plan, planPath);
+  }
   return readyItemIds(plan);
 }
 
@@ -288,7 +298,7 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
         assert.deepEqual(pyReady, [], `orch.py ready for ${label}`);
       }
       const indexed = indexPlans(dir, { maxChars: 200, home: dir });
-      const ready = callReadyItemIds(indexed.plans[0]);
+      const ready = callReadyItemIdsAt(indexed.plans[0], join(dir, "own.md"));
       assert.deepEqual(ready, [], `TS ready for ${label}`);
     });
   }
@@ -317,7 +327,11 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
         JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }
       ).data.ready.map((r) => r.id);
       const indexed = indexPlans(dir, { maxChars: 200, home: dir });
-      assert.deepEqual(callReadyItemIds(indexed.plans[0]), pyReady, `TS vs orch.py for ${label}`);
+      assert.deepEqual(
+        callReadyItemIdsAt(indexed.plans[0], join(dir, "own.md")),
+        pyReady,
+        `TS vs orch.py for ${label}`,
+      );
     });
   }
 
@@ -330,7 +344,7 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
       }),
     });
     const reserved = indexPlans(dir, { maxChars: 200, home: dir });
-    assert.deepEqual(callReadyItemIds(reserved.plans[0]), []);
+    assert.deepEqual(callReadyItemIdsAt(reserved.plans[0], join(dir, "own.md")), []);
 
     writeFileSync(
       join(dir, "own.md.dispatch.json"),
@@ -345,7 +359,7 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
     const pyReady = (JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }).data.ready.map(
       (r) => r.id,
     );
-    assert.deepEqual(callReadyItemIds(settled.plans[0]), pyReady);
+    assert.deepEqual(callReadyItemIdsAt(settled.plans[0], join(dir, "own.md")), pyReady);
     assert.deepEqual(pyReady, ["I1"]);
   });
 });
@@ -378,5 +392,217 @@ void test("chained After dependency through merged item matches real orch.py ite
     const indexed = indexPlans(dir, { maxChars: 200, home: dir });
     assert.deepEqual(callReadyItemIds(indexed.plans[0]), pyReady);
     assert.deepEqual(pyReady, ["C"]);
+  });
+});
+
+void test("DISPATCH_COST: 30-repo fleet with providers: [] never reads .dispatch.json during tick/supervise", () => {
+  withDir((root) => {
+    const dirs: string[] = [];
+    const key = "launch-" + "c".repeat(32);
+    for (let i = 0; i < 30; i++) {
+      const dir = join(root, `repo-${i}`);
+      mkdirSync(dir);
+      dirs.push(dir);
+      put(dir, {
+        [`p${i}.md`]: [
+          `# p${i}`,
+          "",
+          "## Current state",
+          "",
+          `- Owner thread: own-${i}`,
+          "",
+          "### Items",
+          "| ID | Item | State | Needs owner | Threads |",
+          "| --- | --- | --- | --- | --- |",
+          "| A | task | pending | no | |",
+          "",
+        ].join("\n"),
+        [`p${i}.md.dispatch.json`]:
+          i % 2 === 0
+            ? JSON.stringify({ [key]: { item: "A", step: "implementation", state: "pending" } })
+            : "{corrupt",
+        ".conversations.snapshot.json": JSON.stringify({ threads: [] }),
+      });
+    }
+    const assetsPath = join(root, "assets.yaml");
+    writeFileSync(
+      assetsPath,
+      [
+        "providers: []",
+        "preferences:",
+        "  tick:",
+        "    sources: local",
+        "  fleet:",
+        "    supervisor: on",
+        "    supervisor_plans_dirs:",
+        ...dirs.map((d) => `      - ${d}`),
+        "",
+      ].join("\n"),
+    );
+
+    for (let tick = 0; tick < 7; tick++) {
+      const res = runFleetTick(
+        {
+          assets: assetsPath,
+          now: `2026-12-29T01:0${tick}:00Z`,
+          env: { HOME: root },
+          home: root,
+        },
+        "supervise",
+      );
+      if (res.status !== "fleet") assert.fail(JSON.stringify(res));
+      if (tick > 0) assert.deepEqual([res.stats.read, res.stats.parsed], [0, 0]);
+    }
+
+    for (let i = 0; i < 30; i++) {
+      const dir = dirs[i];
+      assert.ok(dir !== undefined);
+      const indexed = indexPlans(dir, { maxChars: 200, home: root });
+      const plan = indexed.plans[0];
+      assert.ok(plan !== undefined);
+      assert.equal(plan.reserved, undefined, `repo-${i} index must not eagerly read dispatch`);
+      assert.equal(
+        plan.dispatchUnreadable,
+        undefined,
+        `repo-${i} index must not eagerly mark dispatch unreadable`,
+      );
+      const direct = readPlans(dir, 200, root).plans[0];
+      assert.equal(direct?.reserved, undefined, `repo-${i} readPlans must not read dispatch`);
+      assert.equal(
+        direct?.dispatchUnreadable,
+        undefined,
+        `repo-${i} readPlans must not mark dispatch unreadable`,
+      );
+    }
+  });
+});
+
+void test("DISPATCH_SCHEMA: full receipt file validation matches real orch.py item ready --json", () => {
+  const planText = [
+    "# own",
+    "",
+    "## Current state",
+    "",
+    "- Owner thread: owner-a",
+    "",
+    "### Items",
+    "| ID | Item | State | Needs owner | Threads |",
+    "| --- | --- | --- | --- | --- |",
+    "| A | independent | pending | no | |",
+    "| B | other | pending | no | |",
+    "",
+  ].join("\n");
+  const lkey = "launch-" + "a".repeat(32);
+  const mkey = "milestone-" + "a".repeat(32);
+  const ckey = "complete-" + "a".repeat(32);
+
+  const invalidCases: [string, unknown][] = [
+    ["item-only-on-B", { [lkey]: { item: "B" } }],
+    ["invalid-key", { "bad-key": { item: "B", step: "implementation", state: "pending" } }],
+    ["thread-null", { [lkey]: { item: "B", step: "s", state: "pending", thread: null } }],
+    ["retired-false", { [lkey]: { item: "B", step: "s", state: "pending", retired: false } }],
+    ["retired-other", { [lkey]: { item: "B", step: "s", state: "pending", retired: "other" } }],
+    ["applied-string", { [lkey]: { item: "B", step: "s", state: "pending", applied: "yes" } }],
+    ["harness-number", { [lkey]: { item: "B", step: "s", state: "pending", harness: 1 } }],
+    ["milestone-incomplete", { [mkey]: { item: "B", step: "s", state: "pending", report: false } }],
+    ["complete-missing-thread", { [ckey]: { item: "B", step: "s", state: "pending", target: "t" } }],
+  ];
+
+  for (const [label, payload] of invalidCases) {
+    withDir((dir) => {
+      put(dir, {
+        "own.md": planText,
+        "own.md.dispatch.json": JSON.stringify(payload),
+      });
+      const py = orchReady(dir, "own.md");
+      assert.equal(py.status, 1, `expected orch.py exit 1 for ${label}`);
+      const indexed = indexPlans(dir, { maxChars: 200, home: dir });
+      assert.deepEqual(
+        callReadyItemIdsAt(indexed.plans[0], join(dir, "own.md")),
+        [],
+        `expected fail-closed [] for ${label}`,
+      );
+    });
+  }
+});
+
+void test("DISPATCH_SYMLINK: symlinked dispatch.json is followed like orch.py item ready --json", () => {
+  withDir((dir) => {
+    const key = "launch-" + "d".repeat(32);
+    put(dir, {
+      "own.md": [
+        "# own",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | Threads |",
+        "| --- | --- | --- | --- | --- |",
+        "| A | task | pending | no | |",
+        "",
+      ].join("\n"),
+      "receipt.json": JSON.stringify({
+        [key]: { item: "A", step: "implementation", state: "pending", thread: "t1" },
+      }),
+    });
+    symlinkSync(join(dir, "receipt.json"), join(dir, "own.md.dispatch.json"));
+
+    const py = orchReady(dir, "own.md");
+    assert.equal(py.status, 0, py.stderr);
+    const pyReady = (JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }).data.ready.map(
+      (r) => r.id,
+    );
+    assert.deepEqual(pyReady, ["A"]);
+
+    const indexed = indexPlans(dir, { maxChars: 200, home: dir });
+    assert.deepEqual(callReadyItemIdsAt(indexed.plans[0], join(dir, "own.md")), pyReady);
+  });
+});
+
+void test("CACHE_PARTIAL: legacy v1 unparsed entry with partial rows migrates quietly once", () => {
+  withDir((dir) => {
+    put(dir, {
+      "partial.md": [
+        "# partial",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | dependent | pending | no | B | |",
+        "| B | base | pending | no | | |",
+        "| C | short row |",
+        "",
+      ].join("\n"),
+    });
+
+    const py = orchReady(dir, "partial.md");
+    assert.equal(py.status, 0, py.stderr);
+    const pyReady = (JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }).data.ready.map(
+      (r) => r.id,
+    );
+    assert.deepEqual(pyReady, ["B"]);
+
+    writeLegacyV1Index(dir);
+
+    const migrated = indexPlans(dir, { maxChars: 200, home: dir });
+    assert.deepEqual([migrated.read, migrated.parsed, migrated.written], [1, 1, true]);
+    assert.equal(
+      migrated.notes.some((n) => n.startsWith("rebuilt the plan index")),
+      false,
+      `unexpected rebuild note: ${JSON.stringify(migrated.notes)}`,
+    );
+    assert.equal(migrated.notes.length, 1, "incomplete table note must be preserved");
+    assert.deepEqual(callReadyItemIds(migrated.plans[0]), pyReady);
+
+    const warm = indexPlans(dir, { maxChars: 200, home: dir });
+    assert.deepEqual([warm.read, warm.parsed, warm.written], [0, 0, false]);
+    assert.deepEqual(warm.notes, migrated.notes);
+    assert.deepEqual(callReadyItemIds(warm.plans[0]), pyReady);
   });
 });
