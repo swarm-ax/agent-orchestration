@@ -14,10 +14,8 @@ Keep orchestrator turns compact and parallel:
 
 - **Batch independent calls.** Issue independent reads, checks, and `select` calls together in one turn.
 - **Bound bulky reads.** Narrow `git show`, logs, and thread lists with filters or limits; delegate wide scans to read-only workers and retain only the verdict.
-- **Delegate data plane.** Keep edits, test runs, and multi-step exploration in workers; reserve coordinator turns for decisions, dispatch, and review routing.
-- **Quiet coordination.** Follow [Quiet notices](supervision.md#quiet-notices).
 
-*Done when*: independent calls in a turn are batched, bulky outputs stay bounded or delegated, and no peer wakes for unchanged state.
+*Done when*: independent calls in a turn are batched and bulky outputs stay bounded or delegated.
 
 ## Production changes
 

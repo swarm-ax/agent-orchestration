@@ -100,15 +100,6 @@ Follow the final `action:`. The check uses the current spend approvals, records 
 
 *Done when*: the dispatch is verified, the mismatch action is applied, or the report records the verification gap.
 
-## Wait and output discipline
-
-Apply the **Wait (over 1 min)** column below with compact harness calls:
-
-- **Terminal waits.** Block on the terminal states defined in [External waits](supervision.md#external-waits) and watch only active PRs.
-- **Bounded reads.** Pass limits or filters to thread lists, activity feeds, and CI logs, and batch independent harness calls in one turn (see [Turn discipline](orchestrator.md#turn-discipline)).
-
-*Done when*: waits exit only on terminal outcomes and harness reads return only the slice needed for the next decision.
-
 ## Harness matrix
 
 For scheduled resume removal, use `delete_scheduled_task` on T3 Code; removal on other harnesses is unverified unless the cell names it. For timers and cron, see [Codex CLI scheduling](codex-scheduling.md#remove).

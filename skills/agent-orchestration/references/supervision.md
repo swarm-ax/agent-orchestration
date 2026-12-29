@@ -28,7 +28,7 @@ If an item depends on the merge or review, record the prerequisite's item ID und
 in the Items table. Use `scripts/orch item <plan> <dependent-id> --after <prerequisite-ids>`
 with the full comma-separated list. `item ready` and supervision exclude the dependent item until its prerequisites are done.
 
-**Terminal waits.** Wait on PRs, merge queues, or background runs with one blocking command that exits only on a terminal state (`merged`, `failed/ejected`, `changes_requested`, `head-changed`, `closed`, or `timeout`). Watch only active PRs and read thread lists only when state changed. Apply each harness's wait mechanism per [Wait and output discipline](harnesses.md#wait-and-output-discipline).
+**Terminal waits.** After dispatching ready work, wait with one background blocking command (the forge's or repo's waiter) that exits when your next action changes: `merged`, `ready-to-merge` (when you merge), `failed/ejected`, `changes_requested`, `head-changed`, `closed`, or `timeout`. Watch only active PRs and read thread lists only when state changed.
 
 *Done when*: prerequisites are recorded, ready independent work is dispatched within available capacity, and active waits block only on terminal outcomes.
 
@@ -146,7 +146,7 @@ To refresh, checkpoint the plan, keep **one pinned chat per repo**, and pick the
 
 ### Target context budget
 
-Provisional target (automated enforcement arrives separately): cap context at `min(150_000, floor(0.5 * context_window))` tokens and refresh only at a batch boundary with hysteresis (`>= 25` calls since refresh on providers with a cache-write surcharge such as Anthropic prompt caching; `>= 10` calls on implicit-cache providers such as Gemini or Codex). When no token telemetry exists, fall back deterministically to harness warnings, turn count (`>= 40` turns since refresh), or transcript size (`>= 600_000` bytes). Use the existing `scripts/orch policy --context-tokens` check until automated enforcement ships.
+Planned target (automated enforcement arrives separately): cap context at `min(150_000, floor(0.5 * context_window))` tokens and refresh only at a batch boundary with hysteresis (`>= 25` calls since refresh on providers with a cache-write surcharge such as Anthropic prompt caching; `>= 10` calls on implicit-cache providers such as Gemini or Codex). When no token telemetry exists, fall back deterministically to harness warnings, turn count (`>= 40` turns since refresh), or transcript size (`>= 600_000` bytes). Until enforcement ships, set `context.refresh_tokens` (e.g. `150000`, or half a smaller window) so `scripts/orch policy --context-tokens` applies the target. Hysteresis limits only the token trigger; harness reserve and compaction warnings still refresh.
 
 ### Refresh telemetry
 
@@ -167,7 +167,7 @@ Before relaying a child's environment or "cannot" blocker to the user (a device 
 
 ### Quiet notices
 
-Record routine progress durably with `scripts/orch item` and message peers or the coordinator only on a blocker, decision, milestone, PR ready/merged, or escalation; omit ACKs, FYIs, and unchanged-state updates.
+Record routine progress durably with `scripts/orch item` and message peers or the coordinator only on a blocker, decision, milestone, PR ready/merged, or escalation; omit FYIs and unchanged-state updates, and send acknowledgments only when the brief's `ACKS` asks for them.
 
 ## Supervision loop
 
