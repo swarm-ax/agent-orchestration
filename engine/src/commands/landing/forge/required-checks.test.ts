@@ -3,17 +3,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import type { Exec, ExecOutcome } from "../../../core/git-exec.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
   adapterRequiredChecks,
   checkAdapterPending,
   FailedRequiredChecks,
+  githubCheckEvidence,
   manualCheckRoute,
   PendingRequiredChecks,
   pyJsonLoads,
   PyKeyError,
 } from "./entry.ts";
-import type { PyObject } from "./entry.ts";
+import type { GhContext, PyObject } from "./entry.ts";
 
 const range = (value: unknown): PyObject => pyJsonLoads(JSON.stringify(value)) as PyObject;
 const check = (name: unknown, status: unknown, required: unknown = true) => ({
@@ -127,4 +129,61 @@ void test("_manual_check_route quotes the gh pr checks command like shlex.join",
     manualCheckRoute("ghe.example:8443", "o r/it's", "1 2", "abc")[0],
     `gh pr checks '1 2' --repo 'ghe.example:8443/o r/it'"'"'s' --web`,
   );
+});
+
+void test("githubCheckEvidence keeps only passing checks from the exact review head", () => {
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+  const item = { repo: "github.com/example/project", itemId: "42" };
+  const runEvidence = (outcome: ExecOutcome, targetHead = head) => {
+    const exec: Exec = () => outcome;
+    const ctx: GhContext = {
+      exec,
+      clock: { monotonic: () => 0 },
+      probe: () => "runs",
+      plain: () => true,
+      cwd: "/repo",
+      env: { PATH: "/bin" },
+    };
+    return githubCheckEvidence(ctx, item, targetHead);
+  };
+  const exit = (stdout: string, status = 0): ExecOutcome => ({
+    kind: "exit",
+    status,
+    stdout: new TextEncoder().encode(stdout),
+    stderr: new Uint8Array(),
+  });
+  const data = {
+    headRefOid: head,
+    statusCheckRollup: [
+      { name: "Unit tests", conclusion: "SUCCESS" },
+      { context: "Build", state: "SUCCESS", isRequired: true },
+      { name: "Integration tests", conclusion: "SKIPPED", isRequired: false },
+      { context: "Lint", state: "FAILURE" },
+      { name: "Lint", conclusion: "SUCCESS" },
+      { name: "Unknown", conclusion: "SUCCESS" },
+      { name: "Unknown" },
+      { name: "Unit tests", conclusion: "SUCCESS" },
+    ],
+  };
+  const [checks, err] = runEvidence(exit(JSON.stringify(data)));
+  assert.equal(err, null);
+  assert.deepEqual(checks, [
+    { name: "Build", status: "passed", required: true },
+    { name: "Integration tests", status: "skipped", required: false },
+    { name: "Lint", status: "failed" },
+    { name: "Unit tests", status: "passed" },
+    { name: "Unknown", status: "pending" },
+  ]);
+  assert.deepEqual(
+    checks.filter((c) => c.status === "passed").map((c) => c.name),
+    ["Build", "Unit tests"],
+  );
+  assert.deepEqual(runEvidence(exit(JSON.stringify(data)), base), [[], `stale head ${head}`]);
+  assert.deepEqual(runEvidence(exit(JSON.stringify({ headRefOid: head, statusCheckRollup: [] }))), [
+    [],
+    null,
+  ]);
+  assert.deepEqual(runEvidence(exit("", 1)), [[], "gh exit 1"]);
+  assert.deepEqual(runEvidence({ kind: "timeout" }), [[], "gh timed out after 15 seconds"]);
 });

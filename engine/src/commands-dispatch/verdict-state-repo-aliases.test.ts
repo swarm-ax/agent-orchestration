@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { repoAliases } from "../commands/landing/identity.ts";
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { scanItem } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
@@ -43,4 +45,13 @@ void test("verdict-state legacyLocal and differs resolve repo_aliases", () => {
     () => scanItem([{ row: identityRow }], false, { ...subject, aliases: new Map() }),
     (err: unknown) => err instanceof Error && err.message === "other rows name the pull request",
   );
+});
+
+void test("repoAliases resolves multi-hop aliases transitively", () => {
+  const assets = parseYaml(
+    "preferences:\n  ledger:\n    repo_aliases:\n      legacy: old-app\n      old-app: new-app\n",
+  ) as YamlMap;
+  const aliases = repoAliases(assets);
+  assert.equal(aliases.get("legacy"), "new-app");
+  assert.equal(aliases.get("old-app"), "new-app");
 });
