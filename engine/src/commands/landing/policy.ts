@@ -95,7 +95,7 @@ function admitted(
   found: RepoIdentity,
 ): LandingPolicy | LandingStop {
   const grants: Record<string, string> = {};
-  const gate = { repo: found.repo, now: found.now, grants };
+  const gate = { repo: found.repo, now: found.now.ms, grants };
   const gated = (result: LandingStop): LandingStop =>
     Object.assign({}, result, { gate: { repo: gate.repo, now: gate.now, grants: { ...grants } } });
   const owner = association(input, found);

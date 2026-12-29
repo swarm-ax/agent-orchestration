@@ -93,7 +93,9 @@ export function parseLiveProbeNow(raw: string | undefined, env: Env): { iso: str
   const s = iso.slice(-6, -5) === "-" ? -1 : 1;
   const off = s * (Number(iso.slice(-5, -3)) * 60 + Number(iso.slice(-2)));
   const ms = parseTime(iso, { ms: 0, offsetMinutes: off });
-  return ms === undefined ? deferNow("--now invalid") : { iso, now: { ms, offsetMinutes: off } };
+  if (ms === undefined) return deferNow("--now invalid");
+  const now: Now = { ms: Number(ms), offsetMinutes: off };
+  return { iso, now };
 }
 
 export function expandUser(raw: string, home: string): string {

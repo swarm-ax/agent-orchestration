@@ -98,7 +98,7 @@ function makePolicy(overrides: Partial<LandingPolicy> = {}): LandingPolicy {
     highRisk: false,
     approvalAssets: EMPTY_ASSETS,
     options: { max_rounds: 3 },
-    now: new Date("2026-12-25T10:00:00Z"),
+    now: { ms: Date.parse("2026-12-25T10:00:00Z"), offsetMinutes: 0 },
     legacyItemRef: null,
     ...overrides,
   } as unknown as LandingPolicy;
@@ -288,7 +288,7 @@ void test("nodeTargetReader, nodePreflightFacts, and nodePolicyFacts wire real N
       ledgerPath,
     });
     assert.equal(pol.isWorkTree(), true);
-    assert.equal(pol.now().toISOString(), "2026-12-25T10:00:00.000Z");
+    assert.deepEqual(pol.now(), { ms: Date.parse("2026-12-25T10:00:00Z"), offsetMinutes: 0 });
     assert.equal(pol.router.admissionHold("demo"), null);
     assert.deepEqual(pol.legacyItemRefs(new Map()), []);
     assert.equal(pol.legacyItemRefs(new Map([["x", 1]])), null);

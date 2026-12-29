@@ -1,6 +1,6 @@
 // `--now <...+13:00>` keeps its offset in land-check, under a process timezone that differs.
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -8,7 +8,6 @@ import { appendMergeChainChecked } from "./entry-p8b.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { appendRow, cleanRow, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 import { nodePolicyFacts } from "./node-facts.ts";
-import { nowOf } from "./node-review-context.ts";
 
 process.env["TZ"] = "UTC";
 const NOW = "2026-12-26T12:30:00+13:00";
@@ -73,7 +72,7 @@ void test("the merge-chain row is stamped in the --now offset", () => {
       ledgerPath: "/tmp/ledger.jsonl",
       repo: "demo",
       ref: "item-1",
-      now: nowOf(facts.now()),
+      now: facts.now(),
       attempt: null,
       chain: { merges: ["a".repeat(40)] },
       head: "b".repeat(40),
