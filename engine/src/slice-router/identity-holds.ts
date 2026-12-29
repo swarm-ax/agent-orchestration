@@ -107,7 +107,7 @@ function identityEdge(argv: readonly string[], at: At): string {
 }
 
 /** The action for an identity defer of `argv`, or `undefined` when the defer is about something else. */
-export function identityAction(
+function identityAction(
   argv: readonly string[],
   reason: string,
   plan: string | undefined,
