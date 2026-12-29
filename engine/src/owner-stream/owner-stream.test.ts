@@ -232,3 +232,18 @@ void test("excludes non-owner records and keeps unresolved malformed quote heade
   assert.equal(entry.anchorResolved, false);
   assert.match(entry.anchor, pythonRegex("UNRESOLVED_QUOTE"));
 });
+
+void test("resolves a middle sentence across sessions", () => {
+  const dir = root();
+  const a = join(dir, "a");
+  const b = join(dir, "b");
+  jsonl(a, [
+    msg("assistant", 1, "Synthetic opening. The middle sentence is unique. Final question?"),
+  ]);
+  jsonl(b, [msg("user", 2, "[Response: The middle sentence is unique.; ref=opaque] reply")]);
+  const entry = project([a, b]).entries[0];
+  assert.ok(entry);
+  assert.equal(entry.anchorResolved, true);
+  assert.match(entry.anchor, pythonRegex("Final question\\?"));
+  assert.equal(quoteSnippet("[Assistant-Quote-missing]"), "[Assistant-Quote-missing]");
+});

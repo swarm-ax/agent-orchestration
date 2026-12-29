@@ -93,6 +93,7 @@ function readDelta(path: string, offset: number): { records: RecordValue[]; offs
       if (!n) break;
       bytes += n;
     }
+    if (bytes === 0) return { records: [], offset };
     const end = buffer.lastIndexOf(10, bytes - 1);
     if (end < 0) return { records: [], offset };
     const records = buffer
@@ -181,7 +182,7 @@ export function project(
       (a) =>
         a.ts < user.ts &&
         (snippet === undefined ||
-          (normal(snippet) !== "" && normal(a.text).startsWith(normal(snippet)))),
+          (normal(snippet) !== "" && normal(a.text).includes(normal(snippet)))),
     );
     const original = matches.at(-1);
     const anchor = original

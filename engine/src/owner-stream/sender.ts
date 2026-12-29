@@ -6,7 +6,14 @@ export function contentText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .map((block: RecordValue) => (typeof block.text === "string" ? block.text : ""))
+    .map((block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "text" in block &&
+      typeof block.text === "string"
+        ? block.text
+        : "",
+    )
     .filter(Boolean)
     .join("\n");
 }
@@ -18,7 +25,10 @@ export function classifySender(record: RecordValue): Sender {
   if (
     Array.isArray(content) &&
     content.length > 0 &&
-    content.every((b: RecordValue) => b.type === "tool_result")
+    content.every(
+      (b: unknown) =>
+        typeof b === "object" && b !== null && "type" in b && b.type === "tool_result",
+    )
   )
     return "harness_system";
   const text = contentText(content).trimStart();
@@ -72,7 +82,7 @@ export function quoteSnippet(text: string): string | undefined {
     "i",
   ).exec(text.trimStart());
   if (quote) return quote[1]?.replaceAll(pythonRegex("^\\s*>\\s?", "gm"), "").trim() ?? "";
-  return text.trimStart().startsWith("[assistant-quote-")
+  return text.trimStart().toLowerCase().startsWith("[assistant-quote-")
     ? text.trimStart().split("\n")[0]
     : undefined;
 }
