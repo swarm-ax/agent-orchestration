@@ -15,7 +15,7 @@ export {
   resolvePlanPath,
 } from "./launch-plan-gate.ts";
 
-type ResolvedOffer = Extract<LaunchResolveResult, { kind: "resolved" }>;
+export type ResolvedOffer = Extract<LaunchResolveResult, { kind: "resolved" }>;
 
 export function defaultAssetsPath(env: DispatchEnv): string {
   const configured = env.env?.AGENT_ORCHESTRATION_ASSETS;
