@@ -272,11 +272,15 @@ export function noteLines(notes: Scan["notes"], extra: string[] = []): string[] 
 
 const harnessMid = (row: Row): string => strip(row.pair.slice(row.pair.indexOf(":") + 1));
 
+/** `_offer_ref`: `provider:model @ effort` when provider has `/` or model has `:`, else `/`. */
+export function offerRef(provider: string, model: string, effort: string): string {
+  const separator = provider.includes("/") || model.includes(":") ? ":" : "/";
+  return `${provider}${separator}${model} @ ${effort}`;
+}
+
 /** `_cand_ref`: the offered route at an effort. */
 export function candRef(row: Row, effort: string = row.effort): string {
-  const mid = harnessMid(row);
-  const separator = row.provider.includes("/") || mid.includes(":") ? ":" : "/";
-  return `${row.provider}${separator}${mid} @ ${effort}`;
+  return offerRef(row.provider, harnessMid(row), effort);
 }
 
 export function dispatchRef(row: Row): string {

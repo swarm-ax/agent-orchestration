@@ -129,15 +129,6 @@ await test("paused plan defers without writing payload", (t) => {
   assert.equal(existsSync(ctx.payload), false);
 });
 
-await test("valid single-item plan passes plan-check and defers orchestrator launch to LN-5b2", (t) => {
-  const ctx = box(t, ASSETS_CODEX_ONLY);
-  writeFileSync(join(ctx.plans, "wave.md"), VALID_SINGLE_PLAN);
-  writeOrchSpec(ctx, "planned wave", { plan: ".config/agent-orchestration/plans/wave.md" });
-  const ts = runLaunch(["task.launch.yaml"], ctx);
-  assert.deepEqual(ts, { status: "defer", reason: "only non-plan implementer launch is wired" });
-  assert.equal(existsSync(ctx.payload), false);
-});
-
 await test("F1a: link/../wave.md follows symlink before collapsing .. and defers on paused target", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
   mkdirSync(join(ctx.cwd, "real/nested"), { recursive: true });

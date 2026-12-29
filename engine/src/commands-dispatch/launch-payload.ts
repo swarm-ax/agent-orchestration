@@ -83,7 +83,7 @@ function cleanRef(ref: string): string {
 }
 const isExactShorthand = (ref: string): boolean =>
   ref.startsWith("#") && ITEM_RE.test(ref.slice(1)) && cleanRef(ref) === ref;
-function safeRealPath(path: string): string {
+export function safeRealPath(path: string): string {
   let cur = resolve(path);
   const tail: string[] = [];
   for (;;) {

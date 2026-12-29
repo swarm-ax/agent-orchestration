@@ -20,6 +20,7 @@ import {
   type Scan,
 } from "./rank.ts";
 import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
+export { sameFamily };
 import { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -62,6 +63,7 @@ export type Pick = {
   notes: string[];
   action: string;
   hasCooldown?: boolean;
+  hasSkipNotes?: boolean;
 };
 
 /** `selection_exclusions` lists every reason, counted or not. */
@@ -382,6 +384,9 @@ function rank(call: RankCall, host: SelectHost): Pick {
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
+      ...(scan.notes.some(([, why]) => !why.startsWith("over pace: "))
+        ? { hasSkipNotes: true }
+        : {}),
     };
   }
   return deferNow("no reviewer meets the tier");
