@@ -39,6 +39,8 @@ export interface RoundTarget {
     readonly head: string;
     readonly target: readonly [branch: string, tip: string, remote: string | null];
   };
+  /** The full gathered `Target` snapshot for under-lock equality rechecks. */
+  readonly gathered?: unknown;
 }
 
 export interface PolicyPorts {
