@@ -376,6 +376,10 @@ export function buildHost(box: string, now: string, path: string): { base: strin
   const state = join(home, ".config/agent-orchestration");
   // Made here: the compiler comparison rejects a committed link among the engine sources.
   symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
+  // JSON emits plan mtimes; pin them to `now` so fresh copies match without becoming stale.
+  const planMtime = Date.parse(now) / 1000;
+  for (const name of ["compost.md", "harvest.md", "irrigation.md", "pruning.md"])
+    utimesSync(join(state, "plans", name), planMtime, planMtime);
   const ledger = join(state, "ledger.jsonl");
   const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
   writeFileSync(ledger, rows);

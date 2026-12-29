@@ -5,7 +5,13 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { boardPage, boardPageLanguage, emptyPage } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
-import { boardFlow, noAlerts, requirePortedSections } from "./extras.ts";
+import {
+  boardBacklog,
+  boardFlow,
+  boardProposal,
+  noAlerts,
+  requirePortedSections,
+} from "./extras.ts";
 import { boardChildHealth, healthNote } from "./health.ts";
 import { checkJsonArgs, refusal, requireRealHost } from "./refusals.ts";
 import {
@@ -99,15 +105,20 @@ function showBoard(
 ): SelectionResult {
   const advisory = extras?.advisory;
   const language = parsed.flags.has("--json") ? boardPageLanguage(env, assets) : undefined;
+  const ranking = {
+    rank: boardBacklog(env, parsed, assets !== undefined),
+    proposal: boardProposal,
+  };
   const names = plansEntries(pdir);
-  if (names === undefined) return emptyBoard(env, parsed, pdir, language, advisory, false);
+  if (names === undefined)
+    return emptyBoard(env, parsed, pdir, language, advisory, false, extras, ranking);
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
   const hasPlans = names.some(
     (name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS,
   );
   if (!hasPlans && owner === undefined)
-    return emptyBoard(env, parsed, pdir, language, advisory, true);
+    return emptyBoard(env, parsed, pdir, language, advisory, true, extras, ranking);
   if (assets === undefined && hasPlans) noAlerts(pdir);
   return planBoard(
     env,
@@ -129,6 +140,7 @@ function showBoard(
       ? undefined
       : (projection) => boardPage(env, parsed, pdir, language, projection),
     boardFlow(env, assets),
+    ranking,
   );
 }
 
@@ -139,13 +151,27 @@ function emptyBoard(
   language: string | undefined,
   advisory: string | undefined,
   exists: boolean,
+  extras: ReturnType<typeof requirePortedSections> | undefined,
+  ranking: { rank: ReturnType<typeof boardBacklog>; proposal: typeof boardProposal },
 ): SelectionResult {
-  if (language !== undefined) return emptyPage(env, parsed, pdir, language, advisory, exists);
+  const ranked =
+    extras === undefined
+      ? { lines: [], notes: [], proposal: null }
+      : ranking.rank([], extras.nowIso);
+  const proposed = ranking.proposal(ranked.proposal, [], parsed.flags.has("--full"));
+  const verdict =
+    proposed !== ""
+      ? "action: " + proposed
+      : exists
+        ? "ok: 0 item(s) across 0 plan(s); none needs the owner"
+        : `ok: no plans folder at ${safePath(env, pdir)}; pass --plans-dir`;
+  if (language !== undefined)
+    return emptyPage(env, parsed, pdir, language, advisory, exists, ranked.lines, verdict);
   return handled(0, [
     "board: 0 plan(s), 0 item(s), 0 need the owner",
+    ...ranked.lines,
+    ...ranked.notes.map((note) => "note: " + note),
     ...(advisory === undefined ? [] : ["note: " + advisory]),
-    exists
-      ? "ok: 0 item(s) across 0 plan(s); none needs the owner"
-      : `ok: no plans folder at ${safePath(env, pdir)}; pass --plans-dir`,
+    verdict,
   ]);
 }

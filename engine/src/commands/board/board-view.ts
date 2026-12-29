@@ -17,12 +17,7 @@ import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
-import {
-  hasQualifiedRef,
-  prepareDelivery,
-  skillVersionNotes,
-  type OwnerOpts,
-} from "./owner-delivery.ts";
+import { prepareDelivery, skillVersionNotes, type OwnerOpts } from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
 
@@ -156,6 +151,7 @@ export function planBoard(
   children?: Children,
   page?: RenderPage,
   flow?: Flow,
+  ranking?: Ranking,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -181,21 +177,32 @@ export function planBoard(
   if (views.some((view) => view.stale && view.plan.owner !== null))
     deferNow("nudge offers need Python");
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
+  const ranked = ranking?.rank(
+    views.map((view) => view.plan),
+    nowIso,
+  ) ?? { lines: [], notes: [], proposal: null };
   const flowed =
     flow?.(
       views.map((view) => view.plan),
       now,
     ) ?? [];
-  // A plan repository qualifies bare `#N` refs, which the ranking then reads.
-  const ranks = (rows: readonly Row[]) =>
-    hasQualifiedRef(rows) ||
-    (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
-  if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
-    deferNow("backlog ranking needs Python");
-  return report(ctx, pdir, vars, all, views, advisory, owner, {
-    lines: [...flowed, ...health.lines],
-    action: health.action,
-  });
+  return report(
+    ctx,
+    pdir,
+    vars,
+    all,
+    views,
+    advisory,
+    owner,
+    {
+      lines: [...flowed, ...ranked.lines, ...health.lines],
+      action: health.action,
+    },
+    ranked.notes,
+    ranked.proposal === null
+      ? undefined
+      : (parts) => ranking?.proposal(ranked.proposal, parts, ctx.full) ?? "",
+  );
 }
 
 type Counts = {
@@ -208,8 +215,16 @@ type Counts = {
   advice: string | null;
 };
 type Health = { lines: readonly string[]; action: string | null };
+type RankingProposal = [label: string, closedRef: string | null] | null;
 /** The issue flow lines of the listed plans, `now` in seconds. */
 export type Flow = (plans: readonly Plan[], now: number) => readonly string[];
+export type Ranking = {
+  rank: (
+    plans: readonly Plan[],
+    nowIso: string,
+  ) => { lines: readonly string[]; notes: readonly string[]; proposal: RankingProposal };
+  proposal: (proposal: RankingProposal, parts: readonly string[], full: boolean) => string;
+};
 export type Children = (
   plans: readonly Plan[],
   folded: StatePrefixes | undefined,
@@ -220,7 +235,13 @@ const lacksTable = (view: BoardStatus): boolean =>
   view.plan.rows === undefined && view.plan.holds.length === 0;
 
 /** `_board_decision`: the one `action:` or `ok:` line. */
-function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[], counts: Counts) {
+function decision(
+  ctx: Ctx,
+  views: readonly BoardStatus[],
+  lines: readonly Line[],
+  counts: Counts,
+  propose?: (parts: readonly string[]) => string,
+) {
   const due = views.filter((view) => closeDue(ctx, view)).length;
   const noTable = views.filter(lacksTable).length;
   const bad = lines.filter(({ row }) => row.needs === null).length;
@@ -241,6 +262,8 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
     ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
     ...(counts.advice === null ? [] : [counts.advice]),
   ];
+  const proposed = propose?.(parts) ?? "";
+  if (proposed !== "") parts.push(proposed);
   if (parts.length > 0) return "action: " + parts.join("; ");
   if (counts.acknowledged)
     return `action: none; version acknowledged, ${counts.unchanged} unchanged owner decision(s) already reported`;
@@ -286,6 +309,8 @@ function report(
   advisory: string | undefined,
   owner: OwnerOpts | undefined,
   health: Health,
+  rankingNotes: readonly string[],
+  propose?: (parts: readonly string[]) => string,
 ): SelectionResult {
   const rows = views.flatMap((view) =>
     view.rows.map((row): Line => ({ view, row, held: view.plan.held.has(row.id) })),
@@ -307,14 +332,20 @@ function report(
       needsOwner: nOwner,
       asked,
       close: closing,
-      decision: decision(ctx, views, rows, {
-        due: nOwner,
-        unchanged: 0,
-        reuse: commands.size > 0,
-        acknowledged: false,
-        acked: false,
-        advice: health.action,
-      }),
+      decision: decision(
+        ctx,
+        views,
+        rows,
+        {
+          due: nOwner,
+          unchanged: 0,
+          reuse: commands.size > 0,
+          acknowledged: false,
+          acked: false,
+          advice: health.action,
+        },
+        propose,
+      ),
       advisory,
       backlog: health.lines,
     });
@@ -355,15 +386,22 @@ function report(
     ...capped(ctx, lines),
     ...capped(ctx, ageLines),
     ...health.lines,
+    ...rankingNotes.map((note) => "note: " + note),
     ...(advisory === undefined ? [] : ["note: " + advisory]),
-    decision(ctx, views, rows, {
-      due: ov?.del.due ?? nOwner,
-      unchanged: ov?.del.unchanged ?? 0,
-      reuse: commands.size > 0,
-      acknowledged: owner?.ackVersion !== undefined,
-      acked: ov?.ver.ack !== undefined,
-      advice: health.action,
-    }),
+    decision(
+      ctx,
+      views,
+      rows,
+      {
+        due: ov?.del.due ?? nOwner,
+        unchanged: ov?.del.unchanged ?? 0,
+        reuse: commands.size > 0,
+        acknowledged: owner?.ackVersion !== undefined,
+        acked: ov?.ver.ack !== undefined,
+        advice: health.action,
+      },
+      propose,
+    ),
   ]);
   return ov?.del.error === undefined
     ? out

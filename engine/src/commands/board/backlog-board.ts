@@ -1,10 +1,8 @@
-import { itemConfig, type PriorityConfig } from "../../backlog/config.ts";
-import { effectivePriority } from "../../backlog/score.ts";
+import type { PriorityConfig } from "../../backlog/config.ts";
 import { deferNow } from "../shared/result.ts";
 
 export { backlogLine } from "../../backlog/format.ts";
-export { boardRanking, type BoardRankingInput, type BoardRankingResult } from "./board-ranking.ts";
-export { effectivePriority, itemConfig };
+export { boardRanking } from "./board-ranking.ts";
 
 type Ref = readonly [repo: string | null, number: number];
 type Missing = readonly [ref: Ref, repo: string | null];
@@ -77,9 +75,4 @@ export function targetConfig(
     (forgeTarget === null || forgeTarget === "" || forgeTarget === policyForge)
     ? local
     : global;
-}
-
-/** Board snapshots and plan read errors still use the Python reader. */
-export function loadPlans(): never {
-  return deferNow("board backlog plan snapshots need Python");
 }

@@ -135,8 +135,3 @@ export function filingProposal(
     : "rerun board --full for the filing proposal";
   return hint.length <= available ? hint : "";
 }
-
-/** Ledger writes still require the Python locking and error handling path. */
-export function appendSignal(): never {
-  return deferNow("friction signal ledger writes need Python");
-}

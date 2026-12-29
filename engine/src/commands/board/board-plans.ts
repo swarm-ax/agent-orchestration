@@ -339,7 +339,14 @@ function holdsOf(plan: Plan, text: string, keys: readonly string[], use: Use): v
     const labels = [...keys, ...(plan.rows ?? []).map((row) => row.ref)];
     if (labels.some((label) => PAUSE_HOST.test(label))) deferNow("plan pause URL needs Python");
     plan.pauseReasons = itemPauseReasons(text, state, [...refs.keys()], plan.repo);
-  } else plan.held = heldItems(text, state, [...refs.keys()]);
+  } else {
+    plan.held = heldItems(text, state, [...refs.keys()]);
+    if (use === "board" || use === "board-json") {
+      const labels = [...keys, ...(plan.rows ?? []).map((row) => row.ref)];
+      if (!labels.some((label) => PAUSE_HOST.test(label)))
+        plan.pauseReasons = itemPauseReasons(text, state, [...refs.keys()], plan.repo);
+    }
+  }
 }
 
 /** `read_pause_plan` of one regular file; a link itself and odd bytes defer. */

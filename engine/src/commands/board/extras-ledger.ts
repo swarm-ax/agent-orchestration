@@ -1,5 +1,5 @@
-// The ledger rows behind the backlog ranking lines and model events of `board_cmd`, which are not
-// ported: a row that could add one defers.
+// The ledger checks `board_cmd` still defers to Python (storage, malformed rows, and model events
+// on text reports). Backlog ranking rows are handled by `boardBacklog`.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -16,17 +16,13 @@ const MODEL_EVENTS = [
   "capability-quarantine",
   "effort-promotion",
 ];
-const EVENTS = ["friction", "failure", "complete", "select", ...MODEL_EVENTS];
-const FAILED = new Set<unknown>(["failed", "quota", "stall", "rework"]);
-/** A line that holds none of these cannot add a line to the report. */
+const EVENTS = ["select", ...MODEL_EVENTS];
+/** A line that holds none of these cannot trigger a model-event or JSON-syntax deferral. */
 const MAYBE = pythonRegex(
-  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|\\`,
+  String.raw`model-|capability-quarantine|effort-promotion|executed_model|NaN|Infinity|\x00|^\ufeff|\\`,
 );
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
-const FUTURE_FORM = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
-);
 const DAY = 86_400;
 
 type Row = Record<string, unknown>;
@@ -64,24 +60,8 @@ function sight(sightings: Map<string, Sighting>, row: Row, now: number): void {
   sightings.set(key, seen);
 }
 
-// Future events cannot contribute to backlog ranking or child-health windows.
-function futureBacklog(row: Row, now: number): boolean {
-  if (row.event !== "friction" && row.event !== "failure" && row.event !== "complete") return false;
-  if (typeof row.ts !== "string" || !FUTURE_FORM.test(row.ts)) return false;
-  const stamp = seconds(row.ts);
-  return stamp !== undefined && stamp > now;
-}
-
 function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void {
   const { event } = row;
-  const failure = row.failure_class;
-  if (futureBacklog(row, now)) return;
-  if (event === "friction" || event === "failure") deferNow("backlog ranking needs Python");
-  if (
-    event === "complete" &&
-    (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""))
-  )
-    deferNow("backlog ranking needs Python");
   if (typeof event === "string" && MODEL_EVENTS.includes(event)) {
     const stamp = instant(row.ts);
     if (stamp !== undefined && stamp >= now - DAY && stamp <= now)
@@ -90,15 +70,15 @@ function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void 
   if (event === "select") sight(sightings, row, now);
 }
 
-export function quietLedger(assets: YamlMap, path: string, now: number): void {
+export function quietLedger(assets: YamlMap, path: string, now: number, json = false): void {
   checkStorage(assets);
   if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
   const sightings = new Map<string, Sighting>();
   for (const { text } of ledgerLines(path, { events: EVENTS })) {
     if (!MAYBE.test(text)) continue;
     const row = parsed(text);
-    if (row !== undefined) inspect(row, sightings, now);
+    if (row !== undefined && !json) inspect(row, sightings, now);
   }
-  if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
+  if (!json && [...sightings.values()].some((seen) => seen.changed && seen.recent))
     deferNow("model events need Python");
 }

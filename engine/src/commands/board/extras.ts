@@ -13,6 +13,7 @@ import { absent, type BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
 
 export { noAlerts } from "./board-alerts.ts";
+export { boardBacklog, boardProposal } from "./board-backlog.ts";
 export { boardFlow } from "./board-flow.ts";
 
 /** Board settings the report uses as fixed values, or that add a section: the values it models. */
@@ -28,7 +29,12 @@ export function requirePortedSections(
   env: BoardEnv,
   args: Parsed,
   assets: AssetsView,
-): { advisory: string | undefined; reminderHours: number; priorityEnabled: boolean } {
+): {
+  advisory: string | undefined;
+  reminderHours: number;
+  priorityEnabled: boolean;
+  nowIso: string;
+} {
   // Nudge claims write.
   if (args.flags.has("--nudge")) deferNow("nudge claims need Python");
   for (const [key, allowed] of BOARD_SETTINGS) {
@@ -40,10 +46,11 @@ export function requirePortedSections(
   const dir = dirname(assetsFile);
   // Issue flow, filed priorities and open signals come from the forge cache.
   if (!absent(join(dir, ".forge-states.json"))) deferNow("forge cache needs Python");
-  if (args.flags.has("--mine")) checkPriorityPolicy(env);
+  checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
-  const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
-  quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
+  const nowIso = clock(args, env.env ?? process.env).stamp;
+  const now = seconds(nowIso) ?? deferNow("time needs Python");
+  quietLedger(assets.raw, join(dir, "ledger.jsonl"), now, args.flags.has("--json"));
   return {
     advisory,
     reminderHours: validReminderHours(
@@ -51,5 +58,6 @@ export function requirePortedSections(
       preference(assets.raw, "board.owner_question_reminder_hours"),
     ),
     priorityEnabled: preference(assets.raw, "priority.enabled") !== false,
+    nowIso,
   };
 }

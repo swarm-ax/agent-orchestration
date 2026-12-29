@@ -38,12 +38,6 @@ const defers: Spec[] = [
     plans: two,
     defers: "board.issue_growth_days needs Python",
   },
-  {
-    name: "owner view ranks an unqualified ref of a plan repository",
-    args: ["--mine", "owner-1"],
-    plans: { "r.md": repo("acme/widgets", undefined, "Owner thread: owner-1") },
-    defers: "backlog ranking needs Python",
-  },
   ...["Repo: acme/widgets\u00a0\n", "Repo:\u3000\n  - acme/widgets\n"].map((header) => ({
     name: `a wide space in ${JSON.stringify(header)}`,
     // The harness writes latin1, so the header goes in as its UTF-8 bytes.
@@ -53,6 +47,12 @@ const defers: Spec[] = [
 ];
 
 const owner: OwnerSpec[] = [
+  {
+    name: "owner view ranks an unqualified ref of a plan repository",
+    args: ["--mine", "owner-1"],
+    plans: { "r.md": repo("acme/widgets", undefined, "Owner thread: owner-1") },
+    stdoutIncludes: "backlog: #7:",
+  },
   {
     name: "owner view of a plan repository without an open ref",
     args: ["--mine", "owner-1"],
