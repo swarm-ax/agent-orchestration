@@ -43,7 +43,7 @@ const GATE_DEFERS: readonly string[] = [
 const DEFERS: Record<string, readonly string[]> = {
   board: [ARGPARSE],
   check: [ARGPARSE],
-  decide: [ARGPARSE, "flag with decide --reject needs Python"],
+  decide: [ARGPARSE],
   defer: [ARGPARSE],
   digest: [ARGPARSE],
   "dispatch-check": [ARGPARSE],
