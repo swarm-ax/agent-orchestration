@@ -22,10 +22,10 @@ import { resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 const ARCHIVE_NAME = "followups-archive.jsonl";
 const ISO_RE = pythonRegex(
-  String.raw`^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?\Z`,
+  String.raw`^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?(Z|[+-]\d{2}:?\d{2})?)?\Z`,
 );
 const AWARE_ISO_RE = pythonRegex(
-  String.raw`^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})\Z`,
+  String.raw`^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,]\d+)?(Z|[+-]\d{2}:?\d{2})\Z`,
 );
 const pad2 = (n: number): string => String(n).padStart(2, "0");
 
@@ -51,24 +51,36 @@ function localIso(d: Date): string {
   const tz = `${off >= 0 ? "+" : "-"}${pad2(Math.trunc(abs / 60))}:${pad2(abs % 60)}`;
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}${tz}`;
 }
-export function fmtIso(raw: string | undefined): string {
-  if (raw === undefined || raw === "") return localIso(new Date());
-  const m = AWARE_ISO_RE.exec(raw);
+export function followupClock(raw: string | undefined): { nowIso: string; nowMs: number } {
+  if (raw === undefined || raw === "") {
+    const now = new Date();
+    return { nowIso: localIso(now), nowMs: now.getTime() };
+  }
+  const m = AWARE_ISO_RE.exec(strip(raw));
   if (m === null) deferNow("naive, date-only, or non-ISO --now");
-  const iso = `${m[1]}T${m[2]}${m[3] === "Z" ? "+00:00" : m[3]}`;
-  parseMs(iso);
-  return iso;
+  const zone = m[3] ?? "";
+  const offset =
+    zone === "Z" || zone === "-0000" || zone === "-00:00"
+      ? "+00:00"
+      : zone.length === 5
+        ? zone.slice(0, 3) + ":" + zone.slice(3)
+        : zone;
+  const nowMs = parseMs(m[0]);
+  if (nowMs === undefined) deferNow("invalid followup timestamp");
+  return { nowIso: `${m[1]}T${m[2]}${offset}`, nowMs };
 }
-export function parseMs(v: YamlValue | undefined): number | undefined {
+function parseMs(v: YamlValue | undefined): number | undefined {
   if (v === undefined || v === null || v === "") return undefined;
   if (typeof v !== "string") deferNow("non-string followup timestamp");
   const m = ISO_RE.exec(v);
   if (m === null) deferNow("unmodeled followup timestamp");
   const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const [h, mi, s] = [Number(m[4] ?? "0"), Number(m[5] ?? "0"), Number(m[6] ?? "0")];
-  const utc = Date.UTC(y, mo - 1, da, h, mi, s);
-  const d = new Date(utc);
+  const d = new Date(0);
+  d.setUTCFullYear(y, mo - 1, da);
+  d.setUTCHours(h, mi, s);
   if (
+    y === 0 ||
     d.getUTCFullYear() !== y ||
     d.getUTCMonth() !== mo - 1 ||
     d.getUTCDate() !== da ||
@@ -77,11 +89,15 @@ export function parseMs(v: YamlValue | undefined): number | undefined {
     s > 59
   )
     deferNow("invalid followup timestamp");
-  const tz = m[7];
-  if (tz === undefined || tz === "Z") return utc;
-  const [oh, om] = [Number(tz.slice(1, 3)), Number(tz.slice(4, 6))];
+  const fraction = Number((m[7] ?? "").slice(0, 6).padEnd(6, "0")) / 1000;
+  return d.getTime() - timestampOffsetMs(m[8]) + fraction;
+}
+
+function timestampOffsetMs(tz: string | undefined): number {
+  if (tz === undefined || tz === "Z") return 0;
+  const [oh, om] = [Number(tz.slice(1, 3)), Number(tz.slice(-2))];
   if (oh > 23 || om > 59) deferNow("invalid timezone offset");
-  return utc - (tz.startsWith("-") ? -1 : 1) * (oh * 60 + om) * 60_000;
+  return (tz.startsWith("-") ? -1 : 1) * (oh * 60 + om) * 60_000;
 }
 export function followupArchivePath(assetsPath: string): string {
   let real = assetsPath;
@@ -94,6 +110,8 @@ export function followupArchivePath(assetsPath: string): string {
   const name = real.slice(i + 1);
   return `${i === 0 ? "" : i === -1 ? "." : real.slice(0, i)}/${name === "assets.yaml" ? ARCHIVE_NAME : `${name}.${ARCHIVE_NAME}`}`;
 }
+export const archiveExists = (path: string): boolean => fs.existsSync(path);
+
 export function offsetMinutes(iso: string): number {
   const zone = iso.slice(-6);
   return (zone.startsWith("-") ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4)));

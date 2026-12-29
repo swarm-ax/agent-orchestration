@@ -14,6 +14,7 @@ export type Parsed = {
   repo: string | undefined;
   ledger: string | undefined;
   assets: string | undefined;
+  catalog: string | undefined;
   provider: string | undefined;
   model: string | undefined;
   runId: string | undefined;
@@ -50,8 +51,6 @@ const NEGATIVE_OR_DOT = pythonRegex("^-(?:[0-9]|\\.)");
 const WHITESPACE = pythonRegex("\\s");
 
 function guardSpecial(tok: string): void {
-  if (tok === "--catalog" || tok.startsWith("--catalog="))
-    deferNow("custom --catalog needs Python");
   if (tok === "--help" || tok.startsWith("-h")) deferNow("help needs Python");
 }
 
@@ -125,9 +124,9 @@ function checkRoleOrPath(name: string, val: string): void {
       `argument --role: invalid choice: ${pyRepr(val)}; valid values: ${ROLE_CHOICES}`,
     );
   }
-  if (name === "--repo" || name === "--ledger" || name === "--assets") {
+  if (name === "--repo" || name === "--ledger" || name === "--assets" || name === "--catalog") {
     if (pyStrip(val) === "") deferNow("empty path needs Python");
-    if (!isAscii(val)) deferNow("non-ASCII path needs Python");
+    if (name !== "--catalog" && !isAscii(val)) deferNow("non-ASCII path needs Python");
   }
 }
 
@@ -141,7 +140,12 @@ function storeValue(
 ): void {
   const label = rawFlag === "--repo" ? "--repo/--repo-dir" : rawFlag;
   if (val === undefined) failureUsageError(`argument ${label}: expected one argument`);
-  if (val.startsWith("-") && !(name === "--select" && (attached || selectValueIsPositional(val)))) {
+  const catalogPath = name === "--catalog" && (attached || val === "-");
+  if (
+    val.startsWith("-") &&
+    !catalogPath &&
+    !(name === "--select" && (attached || selectValueIsPositional(val)))
+  ) {
     if (val === "-") deferNow(`flag ${name} needs Python`);
     if (!attached) failureUsageError(`argument ${label}: expected one argument`);
     if (name !== "--role") deferNow(`flag ${name} needs Python`);
@@ -223,6 +227,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     repo: vals.get("--repo"),
     ledger: vals.get("--ledger"),
     assets: vals.get("--assets"),
+    catalog: vals.get("--catalog"),
     provider: vals.get("--provider"),
     model: vals.get("--model"),
     runId: vals.get("--run-id"),

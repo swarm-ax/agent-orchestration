@@ -15,7 +15,7 @@ import { clock } from "./state.ts";
 export { boardBacklog } from "./board-backlog.ts";
 export { publishBoard, publishError } from "./board-publish.ts";
 export { withProposal } from "./board-proposal.ts";
-export { noAlerts } from "./board-alerts.ts";
+export { formatAlertLines, readAlerts } from "./board-alerts.ts";
 export { boardFlow } from "./board-flow.ts";
 export { makeBoardReconcile } from "./board-reconcile.ts";
 export {

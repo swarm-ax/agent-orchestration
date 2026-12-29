@@ -81,7 +81,10 @@ void test("an argument refusal and a deferral carry no note", () => {
   const refused = board(record(), ["--all"]);
   assert.equal(refused.status, "handled");
   assert.equal(stderrOf(refused), "");
-  assert.equal(board(record(), ["--publish", "out.json", "--mine", "owner-1"]).status, "defer");
+  assert.equal(board(record(), ["--reconcile", "--mine", "owner-1"]).status, "defer");
+  const published = board(record(), ["--publish", "out.json", "--mine", "owner-1"]);
+  assert.equal(published.status, "handled");
+  assert.equal(stderrOf(published), "");
   const structured = board(record(), ["--json"]);
   assert.equal(structured.status, "handled");
   assert.equal(stderrOf(structured), "");
