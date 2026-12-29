@@ -48,7 +48,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     : "";
   const slot = finalSlot(args, run, assets, env, tip);
   const { shadowed, claim } = shadowOf(
-    view.entries,
+    view.entries.map(({ row, text }) => ({ row, text })),
     false,
     subject,
     budgetOptions(assets, env),
@@ -69,7 +69,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     plan: {
       role: expected.role ?? "implementer",
       receipt: null,
-      subject,
+      subject: { repo, ref, identity: subject.identity },
       settings,
       now,
       harness,
