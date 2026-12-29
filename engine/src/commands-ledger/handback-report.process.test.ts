@@ -3,10 +3,10 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
   mkdirSync,
-  openSync,
   mkdtempSync,
-  readdirSync,
+  openSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -704,26 +704,40 @@ await test("F3: concurrent receipt writers append at most one ledger row", async
         process.exit(2);
       }
     `;
-    const run = () =>
-      new Promise<{ code: number | null; stderr: string }>((resolvePromise) => {
+    // Each writer signs its rows with its own host id, so the row names who wrote it.
+    const run = (host: string) =>
+      new Promise<{ host: string; code: number | null; stderr: string }>((resolvePromise) => {
+        const env = { ...box.env, AO_HOST_ID: host };
         const child = spawn(
           process.execPath,
-          ["--input-type=module", "-e", script, JSON.stringify(box.env), box.work],
-          { cwd: box.work, env: box.env, stdio: ["ignore", "pipe", "pipe"] },
+          ["--input-type=module", "-e", script, JSON.stringify(env), box.work],
+          { cwd: box.work, env, stdio: ["ignore", "pipe", "pipe"] },
         );
         let stderr = "";
         child.stderr.on("data", (chunk: Buffer) => {
           stderr += chunk.toString("utf8");
         });
-        child.on("close", (code) => resolvePromise({ code, stderr }));
+        child.on("close", (code) => resolvePromise({ host, code, stderr }));
       });
-    const results = await Promise.all([run(), run()]);
-    for (const r of results) assert.equal(r.code, 0, r.stderr);
+    const results = await Promise.all([run("a".repeat(32)), run("b".repeat(32))]);
+    // The writer that loses the race may hand the call to Python; that deferral must write nothing.
+    const yielded = ["handback ledger changed", "ledger lock is unusable or busy"].map((reason) =>
+      JSON.stringify({ status: "defer", reason }),
+    );
+    for (const r of results)
+      if (r.code !== 0) {
+        assert.equal(r.code, 2, r.stderr);
+        assert.ok(yielded.includes(r.stderr.trim()), r.stderr);
+      }
     const lines = readFileSync(join(box.home, "ledger.jsonl"), "utf8")
       .trim()
       .split("\n")
       .filter(Boolean);
     assert.equal(lines.length, 1, lines.join("\n"));
+    // A deferred writer must have written nothing, so the single row belongs to one that answered.
+    const answered = results.filter((r) => r.code === 0).map((r) => r.host);
+    const author = (JSON.parse(lines[0] ?? "{}") as { host_id?: string }).host_id;
+    assert.ok(answered.includes(author ?? ""), lines.join("\n"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
