@@ -95,8 +95,7 @@ function optionError(
     return plain
       ? invalidAdapter(argv, at, cut >= 0, value, env)
       : deferNow("harness choice needs argparse");
-  if (name !== "--from" && strip(value) === "") {
-    if (name === "--now") deferNow("flag value needs argparse");
+  if (name !== "--from" && name !== "--now" && strip(value) === "") {
     if (nonAscii(value)) deferNow("path form needs Python");
     if (!plain || !ASCII.test(value)) deferNow("empty path is an argparse error");
     return handled(1, [
@@ -120,7 +119,6 @@ function appendUnknown(unknown: string[], name: string, token: string): void {
 
 function switchFlag(name: string, cut: number, flags: Map<string, string | true>): boolean {
   if (name !== "--full" || cut >= 0) return false;
-  if (flags.has(name)) deferNow("repeated flag needs argparse");
   flags.set(name, true);
   return true;
 }
