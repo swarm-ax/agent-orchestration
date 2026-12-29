@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
-import { cgroupCpus, cgroupMemory, readText, type CgroupMemory } from "./cgroup.ts";
+import { cgroupHeadroom, cgroupMemory, readText, sharedCpus, type CgroupMemory } from "./cgroup.ts";
 import { refuse, tryLock } from "./scratch-dir.ts";
 
 export { availableParallelism };
@@ -36,10 +36,13 @@ type SlotHost = {
   now(): number;
   sleep(ms: number): void;
   memory(): CgroupMemory;
+  headroom?: () => number;
   readHostFile?: (path: string) => string;
 };
 type Slot = { count: number; db?: DatabaseSync };
 
+// No fixed number of native builds: memory decides, and this only ends the file search.
+const NATIVE_SLOT_LIMIT = 10_000;
 const HELD_ENV = {
   verify: "AO_VERIFY_SLOT_HELD",
   "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -52,15 +55,16 @@ const realHost: SlotHost = {
   now: () => performance.now(),
   sleep: (ms) => void Atomics.wait(sleepCell, 0, 0, ms),
   memory: cgroupMemory,
+  headroom: cgroupHeadroom,
 };
 
-export function verifySlotCount(cpus = cgroupCpus()): number {
-  return slotCount("AO_VERIFY_SLOTS", cpus, 5);
+export function verifySlotCount(cpus = sharedCpus()): number {
+  return slotCount("AO_VERIFY_SLOTS", Math.max(1, Math.min(8, Math.floor((cpus * 2) / 5))));
 }
 
-function slotCount(name: string, cpus: number, divisor: number): number {
+function slotCount(name: string, fallback: number): number {
   const setting = process.env[name] ?? "";
-  if (setting === "") return Math.max(1, Math.floor(cpus / divisor));
+  if (setting === "") return fallback;
   if (!/^0*[1-9][0-9]{0,3}$/u.test(setting))
     throw new Error(`${name} must be a positive integer below 10000`);
   return Number(setting);
@@ -108,48 +112,58 @@ function slotDirectory(): string {
   throw failure;
 }
 
-function nativeHostCapacity(cpus: number, read: (path: string) => string): number | string {
+function nativeHostCapacity(read: (path: string) => string): number | string {
   const memory =
     process.platform === "linux"
       ? /^MemAvailable:[ \t]+([0-9]+)[ \t]+kB$/mu.exec(read("/proc/meminfo"))?.[1]
       : undefined;
-  const load = memory === undefined ? "" : (read("/proc/loadavg").trim().split(/\s+/u)[0] ?? "");
-  if (memory === undefined || !/^[0-9]+(?:\.[0-9]+)?$/u.test(load))
-    return "host MemAvailable or 1-minute load unavailable";
+  if (memory === undefined) return "host MemAvailable unavailable";
   if (Number(memory) < 24 * 2 ** 20) return "host MemAvailable below 24 GiB";
-  // Builds run at low priority, so they yield to other work well above one load per CPU.
-  const ceiling = threshold("AO_NATIVE_BUILD_MAX_LOAD", 3 * cpus);
-  if (Number(load) >= ceiling) return `host 1-minute load at or above ${ceiling}`;
   return Number(memory);
 }
 
-function tryExtraNativeSlot(
+const nativeLock = (index: number) =>
+  index === 0 ? "native-build.lock.sqlite" : `native-build-${index}.lock.sqlite`;
+
+/**
+ * One native build always runs; each further one needs memory, on the host and under the cgroup
+ * limit. Every slot passes the same check, so a freed first slot cannot skip it.
+ */
+function tryNativeSlot(
   directory: string,
   count: number,
-  cpus: number,
+  room: number,
   read = readText,
 ): { db?: DatabaseSync; block?: string } {
-  const available = nativeHostCapacity(cpus, read);
-  if (typeof available === "string") return { block: available };
-
-  let candidate: DatabaseSync | undefined;
+  // Slot 0 first and outside the try: without it the caller runs without a slot and says why.
+  let index = 0;
+  let candidate = tryLock(join(directory, nativeLock(index)));
   try {
-    let index = 1;
-    for (; index < count && candidate === undefined; index++)
-      candidate = tryLock(join(directory, `native-build-${index}.lock.sqlite`));
+    while (candidate === undefined && ++index < count)
+      candidate = tryLock(join(directory, nativeLock(index)));
     if (candidate === undefined) return {};
     // Hold the candidate before listing siblings so simultaneous starts see each other.
-    const own = `native-build-${index - 1}.lock.sqlite`;
-    let busy = 0;
+    const own = nativeLock(index);
+    let others = 0;
     for (const name of readdirSync(directory)) {
-      if (name === own || !/^native-build-[1-9][0-9]*\.lock\.sqlite$/u.test(name)) continue;
+      if (name === own || !/^native-build(-[1-9][0-9]*)?\.lock\.sqlite$/u.test(name)) continue;
       const other = tryLock(join(directory, name), false);
-      if (other === undefined) busy++;
+      if (other === undefined) others++;
       else other.close();
     }
-    const needed = 24 + 12 * busy;
-    if (available < needed * 2 ** 20)
-      return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
+    if (others > 0) {
+      const available = nativeHostCapacity(read);
+      if (typeof available === "string") return { block: available };
+      const needed = 24 + 12 * (others - 1);
+      if (available < needed * 2 ** 20)
+        return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
+      // A build that has just started has not used its share of the cgroup limit yet.
+      const reserved = 12 * (others + 1);
+      if (room < reserved * 2 ** 30)
+        return {
+          block: `less than ${reserved} GiB left in the cgroup for concurrent native builds`,
+        };
+    }
     const db = candidate;
     candidate = undefined;
     return { db };
@@ -178,7 +192,7 @@ function reportWait(
   const reason = short
     ? `memory (cgroup at ${percent}% of its limit, full avg10=${memory.full})`
     : block !== undefined
-      ? `${wanted} (slot 0 busy; extra slots unavailable: ${block})`
+      ? `${wanted} (other native builds are running: ${block})`
       : `${wanted} (${count} of ${count} busy)`;
   const override =
     short || block !== undefined
@@ -194,15 +208,19 @@ function reportWait(
 }
 
 function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
-  const cpus = kind === "native-build" ? cgroupCpus() : 1;
   const count =
     kind === "verify"
       ? verifySlotCount()
       : kind === "native-build"
-        ? slotCount("AO_NATIVE_BUILD_SLOTS", cpus, 10)
+        ? slotCount("AO_NATIVE_BUILD_SLOTS", NATIVE_SLOT_LIMIT)
         : 1;
   const directory = slotDirectory();
-  const names = kind === "verify" ? Array.from({ length: count }, (_, i) => `slot-${i}`) : [kind];
+  const names =
+    kind === "verify"
+      ? Array.from({ length: count }, (_, i) => `slot-${i}`)
+      : kind === "replay"
+        ? [kind]
+        : [];
   const started = host.now();
   let noticed = false;
   for (;;) {
@@ -212,14 +230,14 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
       const db = tryLock(join(directory, `${name}.lock.sqlite`));
       if (db !== undefined) return db;
     }
-    const extra =
-      !short && kind === "native-build" && count > 1
-        ? tryExtraNativeSlot(directory, count, cpus, host.readHostFile)
+    const native =
+      !short && kind === "native-build"
+        ? tryNativeSlot(directory, count, host.headroom?.() ?? Infinity, host.readHostFile)
         : undefined;
-    if (extra?.db !== undefined) return extra.db;
+    if (native?.db !== undefined) return native.db;
     if (!noticed && host.now() - started >= 5_000) {
       noticed = true;
-      reportWait(kind, count, memory, short, extra?.block);
+      reportWait(kind, count, memory, short, native?.block);
     }
     host.sleep(150 + Math.random() * 200);
   }

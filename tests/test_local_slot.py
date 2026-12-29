@@ -57,10 +57,23 @@ class LocalSlot(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
             self.lock(name)
 
-    def test_slot_count_is_a_fifth_of_the_cpus_with_an_override(self):
+    def test_a_shared_pool_follows_cpusets_and_quotas_not_affinity(self):
+        level = Path(self.dir.parent) / "level"
+        level.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(local_slot.shared_cpus(20, [], ""), 20)
+        self.assertEqual(local_slot.shared_cpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5)
+        self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20)
+        (level / "cpuset.cpus.effective").write_text("4-5\n")
+        self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0\n"), 2)
+        self.assertEqual(local_slot.shared_cpus(20, [level], ""), 2)
+        (level / "cpuset.cpus.effective").write_text("0-9,16-25\n")
+        (level / "cpu.max").write_text("800000 100000\n")
+        self.assertEqual(local_slot.shared_cpus(32, [level], ""), 8)
+
+    def test_slot_count_is_two_fifths_of_the_cpus_with_an_override(self):
         del os.environ["AO_VERIFY_SLOTS"]
-        for cpus, slots in ((1, 1), (4, 1), (9, 1), (10, 2), (14, 2), (15, 3), (19, 3), (20, 4), (64, 12)):
-            with self.subTest(cpus=cpus), patch.object(local_slot, "cgroup_cpus", return_value=cpus):
+        for cpus, slots in ((1, 1), (4, 1), (5, 2), (10, 4), (14, 5), (15, 6), (20, 8), (64, 8)):
+            with self.subTest(cpus=cpus), patch.object(local_slot, "shared_cpus", return_value=cpus):
                 self.assertEqual(local_slot.slot_count(), slots)
         os.environ["AO_VERIFY_SLOTS"] = "7"
         self.assertEqual(local_slot.slot_count(20), 7)
@@ -77,67 +90,50 @@ class LocalSlot(unittest.TestCase):
                 with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
                     pass
 
-    def test_native_build_defaults_to_one_slot_per_ten_cpus(self):
+    def test_native_build_has_no_default_limit(self):
         del os.environ["AO_NATIVE_BUILD_SLOTS"]
         self.dir.mkdir()
-        for cpus, count in ((1, 1), (19, 1), (20, 2), (32, 3)):
-            with self.subTest(cpus=cpus), contextlib.ExitStack() as stack:
-                stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
-                stack.enter_context(patch.object(local_slot, "cgroup_cpus", return_value=cpus))
-                stack.enter_context(patch.object(local_slot, "read_text", side_effect=lambda path: "MemAvailable: 50331648 kB" if path.name == "meminfo" else "0.01"))
-                names = ["native-build", *(f"native-build-{i}" for i in range(1, count))]
-                for name in names[:-1]:
-                    stack.callback(self.lock(name).close)
-                with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
-                    self.taken(names[-1])
-                stack.callback(self.lock(names[-1]).close)
-                with self.assertRaisesRegex(AssertionError, "slot must be free"):
-                    with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
-                        pass
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
+            stack.enter_context(patch.object(local_slot, "read_text", return_value=f"MemAvailable: {256 * 2**20} kB"))
+            for name in ["native-build", *(f"native-build-{i}" for i in range(1, 6))]:
+                stack.callback(self.lock(name).close)
+            with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0),
+                                        headroom=lambda: float("inf")):
+                self.taken("native-build-6")
 
-    def test_native_build_admits_extra_slots_against_host_memory_and_load(self):
+    def test_native_build_admits_extra_slots_by_memory_only(self):
         os.environ["AO_NATIVE_BUILD_SLOTS"] = "003"
-        for available, load, busy_extra, reason in (
-                (24 * 2**20, "0.01", False, ""),
-                (24 * 2**20 - 1, "0.01", False, "host MemAvailable below 24 GiB"),
-                (36 * 2**20, "96 0 0", False, "host 1-minute load at or above 96"),
-                (36 * 2**20, "95.9 0 0", False, ""),
-                (36 * 2**20, "", False, "host MemAvailable or 1-minute load unavailable"),
-                (0, "0.01", False, "host MemAvailable or 1-minute load unavailable"),
-                (36 * 2**20 - 1, "0.01", True, "host MemAvailable below 36 GiB for concurrent native builds"),
-                (36 * 2**20, "0.01", True, "")):
-            readings = {
-                Path("/proc/meminfo"): f"MemAvailable: {available} kB" if available else "MemFree: 123 kB",
-                Path("/proc/loadavg"): load,
-            }
-            with self.subTest(available=available, load=load, busy_extra=busy_extra), contextlib.ExitStack() as stack:
+        for available, room, busy_extra, reason in (
+                (24 * 2**20, float("inf"), False, ""),
+                (24 * 2**20 - 1, float("inf"), False, "host MemAvailable below 24 GiB"),
+                (0, float("inf"), False, "host MemAvailable unavailable"),
+                (36 * 2**20 - 1, float("inf"), True, "host MemAvailable below 36 GiB for concurrent native builds"),
+                (36 * 2**20, float("inf"), True, ""),
+                (64 * 2**20, 24 * 2**30, False, ""),
+                (64 * 2**20, 24 * 2**30 - 1, False, "less than 24 GiB left in the cgroup"),
+                (64 * 2**20, 36 * 2**30 - 1, True, "less than 36 GiB left in the cgroup")):
+            reading = f"MemAvailable: {available} kB" if available else "MemFree: 123 kB"
+            with self.subTest(available=available, room=room, busy_extra=busy_extra), contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
-                stack.enter_context(patch.object(local_slot, "cgroup_cpus", return_value=32))
-                stack.enter_context(patch.object(local_slot, "read_text", side_effect=readings.__getitem__))
+                stack.enter_context(patch.object(local_slot, "read_text", return_value=reading))
                 self.dir.mkdir(exist_ok=True)
                 base = self.lock("native-build")
                 stack.callback(base.close)
                 if busy_extra:
-                    stack.callback(self.lock("native-build-3").close)
+                    stack.callback(self.lock("native-build-2").close)
                 clock = Clock(base, 6)
                 self.stderr.seek(0)
                 self.stderr.truncate()
                 with local_slot.verify_slot("native-build", now=clock.now,
                                             sleep=clock.sleep if reason else no_wait,
-                                            memory=lambda: (0, 0)) as waited:
+                                            memory=lambda: (0, 0), headroom=lambda room=room: room) as waited:
                     self.taken("native-build" if reason else "native-build-1")
                     self.assertEqual(waited, 6 if reason else 0)
                     if reason:
                         self.assertIn(reason, self.stderr.getvalue())
                     else:
                         self.assertEqual(self.stderr.getvalue(), "")
-
-    def test_native_build_max_load_override_moves_the_ceiling(self):
-        os.environ.update(AO_NATIVE_BUILD_MAX_LOAD="1.5")
-        with patch.object(local_slot, "read_text", side_effect={
-                Path("/proc/meminfo"): f"MemAvailable: {36 * 2**20} kB", Path("/proc/loadavg"): "1.5 0 0"}.__getitem__), \
-                patch.object(local_slot.sys, "platform", "linux"):
-            self.assertEqual(local_slot._native_host_capacity(32), "host 1-minute load at or above 1.5")
 
     def test_held_slot_excludes_others_stays_empty_and_is_private(self):
         with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):

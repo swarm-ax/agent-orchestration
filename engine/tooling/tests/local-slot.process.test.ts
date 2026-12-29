@@ -23,7 +23,7 @@ const workers = {
     let said = false;
     const host = { readHostFile: (path) => path === "/proc/meminfo"
       ? "MemAvailable: " + process.env.TEST_HOST_MEM_KIB + " kB" : "0.01 0 0",
-      now: () => 0, memory: () => ({ share: 0, full: 0 }), sleep: () => {
+      now: () => 0, memory: () => ({ share: 0, full: 0 }), headroom: () => Infinity, sleep: () => {
       if (!said) writeSync(1, "busy\\n");
       said = true;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -67,7 +67,7 @@ def pause(_):
     said = True
     time.sleep(0.02)
 kind, mode = sys.argv[1:]
-host = {"sleep": pause, "memory": lambda: (0, 0)}
+host = {"sleep": pause, "memory": lambda: (0, 0), "headroom": lambda: float("inf")}
 with verify_slot(kind, **host):
     if mode == "orphan":
         table = "/proc/self/fd"
