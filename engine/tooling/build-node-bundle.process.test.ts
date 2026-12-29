@@ -172,6 +172,165 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
   assert.equal(policy.status, 0, policy.stderr);
   assert.equal(policy.stderr, "");
   assert.match(policy.stdout, /^action: keep context /mu);
+
+  // A deferred command reaches the Python CLI named by the launcher, or the checkout's bridge.
+  const deferred = spawnSync(process.execPath, [movedBundle, "plan", "--help"], {
+    cwd: scratch,
+    encoding: "utf8",
+    env: standaloneEnv,
+  });
+  assert.equal(deferred.status, 97, deferred.stderr);
+  const bridged = spawnSync(process.execPath, [movedBundle, "plan", "--help"], {
+    cwd: scratch,
+    encoding: "utf8",
+    env: { PATH: standaloneEnv.PATH, HOME: homeA, AO_ENGINE: "ts", AO_ENGINE_DIR: engineRoot },
+  });
+  assert.equal(bridged.status, 0, bridged.stderr);
+  assert.match(bridged.stdout, /^usage: orch\.py plan /u);
+
+  // F1: daemon-pool respawns with selfEntry() rather than a hardcoded ./cli.ts URL.
+  assert.equal(text.includes('new URL("./cli.ts", import.meta.url)'), false);
+  assert.match(text, /\bworkerCli = selfEntry\(\);/u);
+});
+
+await test("bundled engine with AO_ENGINE_DIR reuses checkout daemon identity and owner (F4)", async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), "ao-b-f4-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const bundle = join(scratch, "agent-orchestration-node.mjs");
+  const built = runBuild(bundle, {
+    AO_BUILD_ENGINE_VERSION: "0.144.6",
+    AO_BUILD_SOURCE_TREE: "a".repeat(40),
+  });
+  assert.equal(built.status, 0, built.stderr);
+
+  const { spawn } = await import("node:child_process");
+  const { createConnection } = await import("node:net");
+  const { once } = await import("node:events");
+  const { checkoutIdentity } = await import("../src/daemon-client.ts");
+  const { interpreter, interpreterId } = await import("../src/daemon-path.ts");
+  const xdg = join(scratch, "xdg");
+  const home = join(scratch, "home");
+  mkdirSync(xdg, { recursive: true, mode: 0o700 });
+  mkdirSync(join(home, ".config", "agent-orchestration"), { recursive: true });
+  const assets = join(home, ".config", "agent-orchestration", "assets.yaml");
+  writeFileSync(assets, "version: 1\npreferences:\n  daemon:\n    mode: on\n");
+
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "",
+    HOME: home,
+    XDG_RUNTIME_DIR: xdg,
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    AO_ENGINE_DIR: engineRoot,
+    AO_ENGINE: "ts",
+    AO_NO_DAEMON: "0",
+  };
+  const daemon = spawn(
+    process.execPath,
+    [bundle, "daemon", "--foreground", "--idle-seconds", "30"],
+    {
+      cwd: scratch,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let stderr = "";
+  daemon.stdout.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
+  daemon.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+  t.after(async () => {
+    if (daemon.exitCode === null && daemon.signalCode === null) {
+      daemon.kill("SIGTERM");
+      await once(daemon, "close", { signal: AbortSignal.timeout(5_000) });
+    }
+  });
+  const sockPath = join(xdg, "ao", "d.sock");
+  await new Promise<void>((resolveReady, rejectReady) => {
+    const timer = setTimeout(
+      () => rejectReady(new Error(`daemon not ready: ${stdout}${stderr}`)),
+      10_000,
+    );
+    daemon.stdout.on("data", () => {
+      if (stdout.includes("listening ")) {
+        clearTimeout(timer);
+        resolveReady();
+      }
+    });
+    daemon.once("exit", (code) => {
+      clearTimeout(timer);
+      rejectReady(new Error(`daemon exited ${String(code)}: ${stderr}`));
+    });
+  });
+
+  const expected = checkoutIdentity(engineRoot, false);
+  const replyLines = await new Promise<string[]>((resolveLines, rejectLines) => {
+    const client = createConnection(sockPath);
+    let buf = "";
+    const timer = setTimeout(() => {
+      client.destroy();
+      rejectLines(
+        new Error(
+          `timeout waiting for daemon replies (got=${JSON.stringify(buf)}; stderr=${stderr})`,
+        ),
+      );
+    }, 5_000);
+    client.on("error", (error) => {
+      clearTimeout(timer);
+      rejectLines(error);
+    });
+    client.on("close", () => {
+      clearTimeout(timer);
+      const lines = buf.split("\n").filter((line) => line !== "");
+      if (lines.length >= 2) resolveLines(lines);
+      else
+        rejectLines(
+          new Error(`daemon closed early (got=${JSON.stringify(buf)}; stderr=${stderr})`),
+        );
+    });
+    client.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      const lines = buf.split("\n").filter((line) => line !== "");
+      if (lines.length >= 2) {
+        clearTimeout(timer);
+        client.end();
+        resolveLines(lines);
+      }
+    });
+    client.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 0,
+        method: "daemon.hello",
+        ...expected,
+        cwd: scratch,
+        python: interpreterId(interpreter()),
+        context: { env: {}, umask: 0o022 },
+        assets,
+      }) +
+        "\n" +
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.fleet.doctor", params: {} }) +
+        "\n",
+    );
+  });
+  const hello = JSON.parse(replyLines[0] ?? "") as { result?: Record<string, unknown> };
+  assert.ok(hello.result !== undefined, JSON.stringify(hello));
+  assert.equal(hello.result.engine_root, expected.engine_root);
+  assert.equal(hello.result.engine_id, expected.engine_id);
+  assert.equal(hello.result.scripts_id, expected.scripts_id);
+  assert.equal(hello.result.engine_version, expected.engine_version);
+  const doctor = JSON.parse(replyLines[1] ?? "") as {
+    result?: { services?: Array<{ ownerWorktree?: string }> };
+  };
+  const owners = (doctor.result?.services ?? [])
+    .map((entry) => entry.ownerWorktree)
+    .filter(Boolean);
+  assert.ok(
+    owners.length > 0 && owners.every((owner) => owner === repoRoot),
+    JSON.stringify(doctor),
+  );
 });
 
 await test("a failed rename removes the temporary bundle", (t) => {
@@ -261,6 +420,7 @@ await test("content seal requires engine sources in the current Git checkout", (
   const engine = join(root, "engine");
   const skill = join(root, "skills", "agent-orchestration");
   mkdirSync(join(engine, "src"), { recursive: true });
+  mkdirSync(join(engine, "contracts"), { recursive: true });
   mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
   mkdirSync(join(engine, "tooling", "cross"), { recursive: true });
   mkdirSync(join(engine, "tooling", "parity"), { recursive: true });

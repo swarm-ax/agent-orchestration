@@ -208,6 +208,10 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
       writeFileSync(join(engine, name), "{}");
     }
     writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
+    mkdirSync(join(engine, "contracts"), { recursive: true });
+    for (const name of ["cli-v1.json", "swarmready-tools.json"]) {
+      writeFileSync(join(engine, "contracts", name), "{}");
+    }
     writeFileSync(
       join(engine, "tooling", "parity", "scriptc-map-iter-guard.ts"),
       "export const INTL_ACTION = 'Replace Intl';\nexport async function guardNativeIr() {}\n",

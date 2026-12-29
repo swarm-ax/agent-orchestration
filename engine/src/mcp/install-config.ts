@@ -154,7 +154,11 @@ const shQuote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`
 export const hasControl = (value: string): boolean =>
   value.split("").some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f);
 
-export function helperFor(engineDir: string): Helper {
+export function helperFor(engineDir: string, launcher?: string): Helper {
+  if (launcher !== undefined) {
+    const script = shQuote(launcher);
+    return (mode) => `sh ${script} mcp --token-helper ${mode}`;
+  }
   const node = shQuote(join(engineDir, "node_modules", ".bin", "node"));
   const cli = shQuote(join(engineDir, "src", "cli.ts"));
   return (mode) => `n=${node}; [ -x "$n" ] || n=node; exec "$n" ${cli} mcp --token-helper ${mode}`;

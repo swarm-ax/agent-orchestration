@@ -19,7 +19,7 @@ const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(
 const USAGE = "Usage: node tooling/build-node-bundle.ts <output>";
 
 export const BUNDLE_OPTIONS = {
-  input: "src/native.ts",
+  input: "src/cli.ts",
   platform: "node",
   external: /^node:/u,
   transform: {
@@ -139,7 +139,7 @@ function stampPlugin(
   return {
     name: "ao-build-stamp",
     transform: {
-      filter: { id: /main\.ts$/u },
+      filter: { id: /build-stamp\.ts$/u },
       handler(code, id) {
         if (realpathSync(id) !== mainPath) return null;
         const contents = stampSource(code, id, values);
@@ -226,7 +226,7 @@ export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promi
   const bundle = await rolldown({
     ...inputOptions,
     cwd: realRoot,
-    plugins: [stampPlugin(realpathSync(join(realRoot, "src", "main.ts")), stamp)],
+    plugins: [stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp)],
   });
   let text: string;
   try {

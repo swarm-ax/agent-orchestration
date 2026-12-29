@@ -380,6 +380,7 @@ jobs:
               '.github/workflows/engine-release.yml'
               '.github/workflows/native-engine.yml'
               '.nvmrc'
+              'engine/contracts/cli-v1.json'
               'engine/contracts/swarmready-tools.json'
               'engine/package.json'
               ':(glob)engine/**/pnpm-lock.yaml'
@@ -554,7 +555,7 @@ jobs:
             ${{ env.ZIG_GLOBAL_CACHE_DIR }}
           # The prefix holds everything that makes a cache incompatible; the last hash holds the compiled sources.
           # Every input in engine-source-hash.ts must match one of them (engine-source-hash-selection.process.test.ts).
-          key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', 'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-${{ hashFiles('engine/src/**', 'engine/tooling/**', 'engine/contracts/swarmready-tools.json', '.github/workflows/native-engine.yml', '.github/workflows/engine-build.yml', '.github/workflows/engine-publish.yml', '.github/workflows/engine-release.yml') }}
+          key: native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', 'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-${{ hashFiles('engine/src/**', 'engine/tooling/**', 'engine/contracts/cli-v1.json', 'engine/contracts/swarmready-tools.json', '.github/workflows/native-engine.yml', '.github/workflows/engine-build.yml', '.github/workflows/engine-publish.yml', '.github/workflows/engine-release.yml') }}
           restore-keys: |
             native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', 'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-
       - &prepare-caches

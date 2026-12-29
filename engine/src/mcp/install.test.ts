@@ -356,3 +356,13 @@ await test("a server name that is an inherited property name registers normally"
   assert.ok(Object.hasOwn(doc.mcpServers, "constructor"));
   assert.equal(box.run("claude", { name: "__proto__" }).status, "refused");
 });
+
+await test("helperFor emits sh <launcher> when a bundled launcher path is provided", async () => {
+  const { helperFor } = await import("./install-config.ts");
+  const helper = helperFor("/unused/engine", "/opt/skill's dir/scripts/orch");
+  assert.equal(
+    helper("headers"),
+    "sh '/opt/skill'\\''s dir/scripts/orch' mcp --token-helper headers",
+  );
+  assert.equal(helper("token"), "sh '/opt/skill'\\''s dir/scripts/orch' mcp --token-helper token");
+});

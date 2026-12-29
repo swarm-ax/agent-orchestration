@@ -1,6 +1,5 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
@@ -21,13 +20,12 @@ import {
   formatRuleCard,
   lookupRuleCard,
 } from "./rule-cards/entry.ts";
+import { skillFile } from "./skill-dir.ts";
 import { integer, readBounded, readFile } from "./tools-cli-input.ts";
 import { reviewPackUsage, runReviewPackCli } from "./tools-cli-pack.ts";
 import { readDagSpec } from "./tools-cli-spec.ts";
 
-const refsDir = fileURLToPath(
-  new URL("../../skills/agent-orchestration/references/", import.meta.url),
-);
+const refsDir = (): string => skillFile("references");
 const string = { type: "string" } as const;
 const boolean = { type: "boolean" } as const;
 const common = { json: boolean, help: { ...boolean, short: "h" } } as const;
@@ -75,7 +73,7 @@ function versionDiff(args: string[]): number {
     throw new Error("Pass a SemVer range like 1.0.0..1.1.0");
   if (compareSemver(from, to) > 0) throw new Error("Pass the older version first in <from>..<to>");
   const result = diffVersions(
-    readFile(values.changelog ?? join(refsDir, "changelog.md"), "--changelog"),
+    readFile(values.changelog ?? join(refsDir(), "changelog.md"), "--changelog"),
     from,
     to,
     integer("maxTokens", values["max-tokens"]),
@@ -101,7 +99,7 @@ function rule(args: string[]): number {
   }
   const topic = operand(positionals, "<topic>");
   const budget = integer("maxTokens", values["max-tokens"]);
-  const root = values["refs-dir"] ?? refsDir;
+  const root = values["refs-dir"] ?? refsDir();
   const sources = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
     .map(({ name: file }) => ({ file, markdown: readFile(join(root, file), "--refs-dir") }));

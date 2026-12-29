@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { exitStatus } from "./exit-status.ts";
 import { emitReply, lossy, lossyEnvironment } from "./rpc-wire.ts";
+import { selfEntry } from "./self-entry.ts";
 import { skillFile } from "./skill-dir.ts";
 import { feedStdin, giveStdin, stdinTaken } from "./stdin-handover.ts";
 
@@ -14,9 +15,14 @@ export { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
-function bridgePath(native?: boolean): string {
+// The downloaded bundle ships no bridge.py, so it hands over like the native binary does.
+function packaged(native: boolean | undefined): boolean {
+  return native === true || selfEntry().endsWith(".mjs");
+}
+
+function bridgePath(native: boolean): string {
   const dir = process.env.AO_ENGINE_DIR ?? "";
-  return native === true && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
+  return native && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
 }
 
 export function dispatch(argv: string[], input?: Buffer, native?: boolean): number | undefined {
@@ -38,10 +44,11 @@ export function dispatchAndWait(argv: string[], native?: boolean): Promise<numbe
 type Settled = (status: number) => void;
 
 function pythonArgs(argv: readonly string[], native: boolean | undefined): string[] {
-  const path = bridgePath(native);
+  const handover = packaged(native);
+  const path = bridgePath(handover);
   const cli = process.env.AO_PYTHON_CLI ?? "";
   if (argv.length === 1 && argv[0] === "--rpc") return ["-I", path];
-  return native === true && isAbsolute(cli) ? ["-I", cli, ...argv] : ["-I", path, "--cli", ...argv];
+  return handover && isAbsolute(cli) ? ["-I", cli, ...argv] : ["-I", path, "--cli", ...argv];
 }
 
 export interface Captured {

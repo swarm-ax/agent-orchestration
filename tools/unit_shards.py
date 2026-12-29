@@ -257,6 +257,9 @@ ENGINE_INPUTS = {
     "src/brief.ts": BRIEF_TESTS,
     "src/native.ts": CLI_TESTS | DAEMON_TESTS | {"test_engine_oracle"},
     "src/assets-path.ts": DAEMON_TESTS,
+    "src/build-stamp.ts": CLI_TESTS | DAEMON_TESTS,
+    "src/daemon-identity.ts": CLI_TESTS | DAEMON_TESTS,
+    "src/self-entry.ts": CLI_TESTS | DAEMON_TESTS,
     "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS | {"test_slice3b2_lineage_ratchet"},
     **{f"src/{name}.ts": CLI_TESTS for name in (
         "cli",

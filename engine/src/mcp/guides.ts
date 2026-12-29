@@ -1,13 +1,11 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { compileRuleCards, formatRuleCard, lookupRuleCard } from "../rule-cards/entry.ts";
+import { skillFile } from "../skill-dir.ts";
 import { ToolInputError } from "./ops.ts";
 
-const root = fileURLToPath(
-  new URL("../../../skills/agent-orchestration/references/", import.meta.url),
-);
+const defaultRoot = (): string => skillFile("references");
 const suffix = ".md";
 export const guideScheme = "orch://guides/";
 
@@ -41,9 +39,9 @@ function listedTopics(dir: string): string[] {
   return topics;
 }
 
-export const guideTopics = (dir = root): string[] => listedTopics(dir).slice();
+export const guideTopics = (dir = defaultRoot()): string[] => listedTopics(dir).slice();
 
-export function readGuide(topic: string, card?: string, dir = root): string {
+export function readGuide(topic: string, card?: string, dir = defaultRoot()): string {
   const topics = listedTopics(dir);
   if (!topics.includes(topic))
     throw new ToolInputError(`action: pass topic as one of ${topics.join(", ")}`);

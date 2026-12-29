@@ -27,11 +27,13 @@ function makeEngineFixture(t: TestContext) {
   const engine = join(root, "engine");
   const skill = join(root, "skills", "agent-orchestration");
   mkdirSync(join(engine, "src"), { recursive: true });
+  mkdirSync(join(engine, "contracts"), { recursive: true });
   mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
   mkdirSync(join(engine, "tooling", "cross"), { recursive: true });
   mkdirSync(join(engine, "tooling", "parity"), { recursive: true });
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(engine, "src", "native.ts"), "export const ok = 1;\n");
+  writeFileSync(join(engine, "src", "cli.ts"), "export const ok = 1;\n");
   writeFileSync(join(engine, "tooling", "guard", "hook.ts"), "export const guard = 1;\n");
   for (const file of ENGINE_INPUT_FILES) {
     writeFileSync(join(engine, file), `fixture:${file}\n`);
@@ -40,8 +42,8 @@ function makeEngineFixture(t: TestContext) {
   return { root, engine };
 }
 
-await test("BUNDLE_OPTIONS builds native.ts as non-minified Node 26 ESM with node: externals", () => {
-  assert.equal(BUNDLE_OPTIONS.input, "src/native.ts");
+await test("BUNDLE_OPTIONS builds cli.ts as non-minified Node 26 ESM with node: externals", () => {
+  assert.equal(BUNDLE_OPTIONS.input, "src/cli.ts");
   assert.equal(BUNDLE_OPTIONS.platform, "node");
   assert.equal(BUNDLE_OPTIONS.transform.target, "node26");
   assert.deepEqual(BUNDLE_OPTIONS.transform.define, { "import.meta.main": "false" });
@@ -67,13 +69,15 @@ function makeBundleFixture(t: TestContext) {
   const { root, engine } = makeEngineFixture(t);
   const write = (name: string, text: string) => writeFileSync(join(engine, "src", name), text);
   for (const file of ["package.json", "tsconfig.json"]) writeFileSync(join(engine, file), "{}\n");
-  write("native.ts", 'import "./main.ts";\n');
+  write("cli.ts", 'import "./build-stamp.ts";\n');
+  write("native.ts", 'import "./build-stamp.ts";\n');
   write("lazy.ts", 'console.log("lazy module");\n');
-  write("main.ts", MAIN_SOURCE);
+  write("build-stamp.ts", MAIN_SOURCE);
+  write("main.ts", 'import "./build-stamp.ts";\n');
   return { root, engine, write };
 }
 
-await test("bundleSource stamps main.ts, inlines dynamic imports, and rejects incomplete bundles", async (t) => {
+await test("bundleSource stamps build-stamp.ts, inlines dynamic imports, and rejects incomplete bundles", async (t) => {
   const { engine, write } = makeBundleFixture(t);
   const text = await bundleSource(engine, STAMP);
   assert.match(text, /"1\.2\.3"/u);
@@ -88,17 +92,17 @@ await test("bundleSource stamps main.ts, inlines dynamic imports, and rejects in
     "process.env.AO_BUILD_SOURCE_TREE",
     "process.env.COMPILED_ENGINE_SOURCE_HASH",
   ]) {
-    write("main.ts", MAIN_SOURCE.replace(token, '""'));
+    write("build-stamp.ts", MAIN_SOURCE.replace(token, '""'));
     await assert.rejects(bundleSource(engine, STAMP), new RegExp(`Expected ${token} in`, "u"));
   }
-  write("main.ts", `import "missing-package";\n${MAIN_SOURCE}`);
+  write("build-stamp.ts", `import "missing-package";\n${MAIN_SOURCE}`);
   await assert.rejects(
     bundleSource(engine, STAMP),
     /unbundled module load: import "missing-package"/u,
   );
-  write("main.ts", MAIN_SOURCE);
-  write("native.ts", "console.log(1);\n");
-  await assert.rejects(bundleSource(engine, STAMP), /Entry did not load .*main\.ts/u);
+  write("build-stamp.ts", MAIN_SOURCE);
+  write("cli.ts", "console.log(1);\n");
+  await assert.rejects(bundleSource(engine, STAMP), /Entry did not load .*build-stamp\.ts/u);
 });
 
 await test("bundleSource rejects module loads that remain in the emitted bundle", async (t) => {
@@ -127,10 +131,10 @@ await test("bundleSource rejects module loads that remain in the emitted bundle"
     'export * from "missing-package";',
     'export { x } from "missing-package"; console.log(1);',
   ]) {
-    write("native.ts", `import "./main.ts";\n${load}\n`);
+    write("cli.ts", `import "./main.ts";\n${load}\n`);
     await assert.rejects(bundleSource(engine, STAMP), /unbundled module load/u, load);
   }
-  write("native.ts", 'import "./main.ts";\nconsole.log(await import("node:os"), "require(x)");\n');
+  write("cli.ts", 'import "./main.ts";\nconsole.log(await import("node:os"), "require(x)");\n');
   assert.match(await bundleSource(engine, STAMP), /import\("node:os"\)/u);
 });
 
@@ -144,7 +148,7 @@ await test("bundleSource stamps environment reads, not comments, strings, or oth
     `process.env["${name}"] /* ${read} */`,
     `process.env?.${name}`,
   ]) {
-    write("main.ts", MAIN_SOURCE.replace(read, replacement));
+    write("build-stamp.ts", MAIN_SOURCE.replace(read, replacement));
     await assert.rejects(bundleSource(engine, STAMP), new RegExp(`Expected ${read} in`, "u"));
   }
   for (const extra of [
@@ -153,13 +157,13 @@ await test("bundleSource stamps environment reads, not comments, strings, or oth
     `const { ${name}: sealed } = process.env; console.log(sealed);`,
     `const env = process.env; console.log(env.${name});`,
   ]) {
-    write("main.ts", `${MAIN_SOURCE}\n${extra}`);
+    write("build-stamp.ts", `${MAIN_SOURCE}\n${extra}`);
     await assert.rejects(
       bundleSource(engine, STAMP),
       new RegExp(`Unstamped reference to ${name} in`, "u"),
     );
   }
-  write("main.ts", `${MAIN_SOURCE}\nconsole.log("é ${read} is unset"); // ${read}\n`);
+  write("build-stamp.ts", `${MAIN_SOURCE}\nconsole.log("é ${read} is unset"); // ${read}\n`);
   assert.match(await bundleSource(engine, STAMP), /é process\.env\.COMPILED_\w+ is unset/u);
 });
 
@@ -170,7 +174,7 @@ await test("bundleSource builds from a symlinked engine root without leaking eit
   symlinkSync(engine, link);
   assert.equal(await bundleSource(link, STAMP), await bundleSource(engine, STAMP));
   for (const path of [link, realpathSync(engine)]) {
-    write("native.ts", `import "./main.ts";\nconsole.log("${path}/src/native.ts");\n`);
+    write("cli.ts", `import "./main.ts";\nconsole.log("${path}/src/cli.ts");\n`);
     await assert.rejects(bundleSource(link, STAMP), /build machine checkout path/u);
   }
 });
@@ -194,6 +198,8 @@ await test("inputDigest changes when lockfile, bundler config, build script, or 
     "tooling/cross/pnpm-lock.yaml",
     "src/native.ts",
     "tooling/guard/hook.ts",
+    "contracts/cli-v1.json",
+    "contracts/swarmready-tools.json",
   ];
   for (const file of covered) {
     const full = join(engine, file);
