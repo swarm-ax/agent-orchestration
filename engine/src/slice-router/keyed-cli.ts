@@ -8,6 +8,7 @@ import {
 import { gateCall, keyedGates, unkeyed } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
+import { withKeyedArgv } from "./wrote.ts";
 
 /** The key and the other arguments, or `undefined` when only argparse can tell them apart. */
 export function takeKey(
@@ -56,7 +57,9 @@ export function runKeyed(
   if (taken === undefined) return undefined;
   const { key, rest } = taken;
   const run: KeyedRun = (name, args, caller) =>
-    dispatch(name, args, { ...context, route: { ...route, env: caller.env } });
+    withKeyedArgv([name, ...argv], () =>
+      dispatch(name, args, { ...context, route: { ...route, env: caller.env } }),
+    );
   const caller: KeyedCaller = { cwd, env: route.env };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;

@@ -37,6 +37,7 @@ import {
   resetWrite,
   runInBatch,
   vetoesPython,
+  withKeyedArgv,
   withSyncMode,
   setReadOnlyQuery,
   writeGuard,
@@ -215,7 +216,7 @@ function keyedAction(
       ? takeKey(argv, true)?.rest
       : argv.toSpliced(index, separate ? 2 : 1);
     if (!rest) return defer;
-    const reply = rpcMutation(command, rest, caller, key);
+    const reply = withKeyedArgv([command, ...argv], () => rpcMutation(command, rest, caller, key));
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
     // Only the pipe child returns CLI diagnostics. Public RPC errors stay opaque.

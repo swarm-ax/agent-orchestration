@@ -30,7 +30,7 @@ const COVERED_ROWS = [
   "item irrigation item-20 --state in progress",
   "item compost item-21 --state in progress",
 ];
-const GATES = ["select", "dispatch-check", "review-round", "land-check"];
+const GATES = ["select", "dispatch-check", "review-round", "land-check", "scope"];
 /** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
 const GATE_DEFERS: readonly string[] = [
   "land-check --risk low",
@@ -205,7 +205,7 @@ void test("TypeScript-only routing preserves keyed answers and deferrals without
 
 void test("keyed Python pins and deferred forms leave no effects with either bridge policy", async () => {
   const { runNodePorted } = await import("./wire-node.ts");
-  const { base: ref } = buildHost(box, new Date().toISOString(), env.PATH ?? "");
+  buildHost(box, new Date().toISOString(), env.PATH ?? "");
   const before = tree(box);
   const log = ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"];
   const migration =
@@ -215,9 +215,9 @@ void test("keyed Python pins and deferred forms leave no effects with either bri
     [log, "engine: python", migration],
     [log, "slice_overrides: {log: python}", migration],
     [
-      ["scope", "--base", ref],
+      ["scope", "--base=-bad"],
       "",
-      "error: scope --idempotency-key needs Python\naction: this orch scope call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+      "error: scope unsafe base needs Python\naction: this orch scope call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
     ],
   ] as const) {
     for (const allowPython of [false, true]) {

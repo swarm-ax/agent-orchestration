@@ -98,6 +98,18 @@ export function beforeBatch<T>(check: () => T): T {
   }
 }
 
+let keyedArgv: readonly string[] | undefined;
+export const activeKeyedArgv = (): readonly string[] | undefined => keyedArgv;
+export function withKeyedArgv<T>(argv: readonly string[], work: () => T): T {
+  const prior = keyedArgv;
+  keyedArgv = argv;
+  try {
+    return work();
+  } finally {
+    keyedArgv = prior;
+  }
+}
+
 function trip(): never {
   trips++;
   throw new Error("nothing is written or locked ahead of admission");
