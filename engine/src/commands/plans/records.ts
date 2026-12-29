@@ -460,7 +460,7 @@ export function matchingPauseScope(
   records: Records,
   ref: string,
   thread: string,
-  snapshot: ReadonlyMap<string, SnapshotThread>,
+  snapshot: () => ReadonlyMap<string, SnapshotThread>,
 ): string | undefined {
   if (records.size === 0) return undefined;
   const repo = pauseRepoOf(file.plain, file.span);
@@ -472,7 +472,7 @@ export function matchingPauseScope(
   )
     return key;
   if (ref === "" && thread === "") return undefined;
-  for (const child of snapshot.values()) {
+  for (const child of snapshot().values()) {
     const matchesChild =
       (thread !== "" && thread === child.id) ||
       (query !== "" && sameRef(query, refKey(child.ref, repo)));
