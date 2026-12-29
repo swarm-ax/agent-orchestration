@@ -1,0 +1,7 @@
+{
+  "change": [
+    "protected",
+    "test-timing/no-short-runtime-timeouts"
+  ],
+  "reason": "FT-1 promotion: replaced by blocking swarmready/no-short-runtime-timeouts in engine/.oxlintrc.json and protected under swarmready/no-policy-suppression."
+}

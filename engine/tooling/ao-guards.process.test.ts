@@ -75,6 +75,14 @@ const engineCases = {
     valid: [{ files: { "leaf.ts": "process.kill(1, 'SIGTERM');\n" } }],
     invalid: [{ files: { "leaf.ts": "process.kill(-1, 'SIGTERM');\n" } }],
   },
+  "swarmready/no-fixed-listen-ports": timingCase(
+    "import { createServer } from 'node:http';\ncreateServer().listen(0);\n",
+    "import { createServer } from 'node:http';\ncreateServer().listen(3000);\n",
+  ),
+  "swarmready/no-short-runtime-timeouts": timingCase(
+    "import test from 'node:test';\nvoid test('fixture', { timeout: 5000 }, () => {});\n",
+    "import test from 'node:test';\nvoid test('fixture', { timeout: 1000 }, () => {});\n",
+  ),
 };
 
 function timingCase(valid: string, invalid: string) {
