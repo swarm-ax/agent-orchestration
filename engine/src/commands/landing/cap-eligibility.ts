@@ -1,18 +1,33 @@
 // The author scope and reviewer checks for a bound correction, before the landing lock.
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
-import { entryRole, ledgerRefKey, parsePme } from "../review/ledger-fields.ts";
+import { remergeEmpty } from "../review/merge-chain.ts";
 import { capAuthor } from "../review/node-cap-update.ts";
+import { entryRole, parsePme, PyValueError, shellQuote } from "../review/node-round-adapters.ts";
 import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
+import { runsDriver } from "./cap-patch.ts";
 import * as ld from "./entry.ts";
-import { PyValueError } from "./forge/errors.ts";
-import { loadCat, reviewOnlyForgeRef, type RC } from "./node-reviews.ts";
+import { ledgerRefKey, loadCat, reviewOnlyForgeRef, type RC } from "./node-reviews.ts";
 
 const { Defer } = models;
 type Row = rev.Row;
 const roles = ["implementer", "orchestrator"];
+
+/** An author problem in a range with a new merge. Python's `updated_range_action` returns its text. */
+class MergeScopeError extends PyValueError {}
+
+/** `_verified_automatic_merge` (orch_cap_update.py). What it writes or fetches stays in the replay store. */
+function automaticMerge(rc: RC, sha: string) {
+  if (runsDriver(rc)) throw new Defer("cap automatic merge");
+  try {
+    return remergeEmpty(rc.git, rc.pre.repoDir, sha, rc.o.env);
+  } catch (error) {
+    if (error instanceof PyValueError) return false;
+    throw error;
+  }
+}
+
 function commits(rc: RC, row: Row) {
   if (!rev.isCommitSha(String(row.base)) || !rev.isCommitSha(String(row.head)))
     throw new Defer("cap author range");
@@ -29,24 +44,20 @@ function commits(rc: RC, row: Row) {
     throw new PyValueError(
       "restore the review history with " + ld.gitFix(rc.pre.repoDir, ["fetch", "--all"]),
     );
-  const counts = new Map<string, number>();
+  const found = new Map<string, string[]>();
   for (const line of result.text.trim().split("\n")) {
-    const parts = line.split(" ");
-    if (line !== "") counts.set(parts[0] ?? "", parts.length);
+    const [sha = "", ...parents] = line.split(" ");
+    if (line !== "") found.set(sha, parents);
   }
-  return counts;
+  return found;
 }
 
 const authored = ({ event, role }: Row) =>
   event === "implementation" ||
   event === "self-review" ||
   ((event === "select" || event === "complete") && roles.includes(String(entryRole({ role }))));
-const primaryAuthor = (row: Row, slot: Row) =>
-  row.event === "implementation" &&
-  row.base === slot.base &&
-  row.head === slot.head &&
-  rev.truthy(row.model) &&
-  roles.includes(String(row.role));
+const scopeReceipt = (row: Row) =>
+  row.event === "implementation" && rev.truthy(row.model) && roles.includes(String(row.role));
 function scopeEvidence({
   ref: _ref,
   ref_identity: _identity,
@@ -56,7 +67,7 @@ function scopeEvidence({
   return evidence;
 }
 
-function addCommits(target: Set<string>, found: Map<string, number>) {
+function addCommits(target: Set<string>, found: Map<string, string[]>) {
   found.forEach((_, sha) => {
     target.add(sha);
   });
@@ -93,11 +104,46 @@ function collectIntermediateRebases(
   }
 }
 
+/** Whether the range adds merges. Each needs a scope receipt, or proof that Git made it alone.
+ * `ref` names the item in an action that holds the landing. Without it the review may still land,
+ * and a later check could defer after the proof ran, so Python decides. */
+function newMerges(
+  rc: RC,
+  ref: string | undefined,
+  current: Map<string, string[]>,
+  original: Map<string, string[]>,
+  scoped: Set<string>,
+): boolean {
+  const merges = new Set<string>();
+  current.forEach((parents, sha) => {
+    const second = parents[1];
+    if (second === undefined || original.has(sha)) return;
+    if (ref === undefined) throw new Defer("cap automatic merge");
+    merges.add(sha);
+    if (scoped.has(JSON.stringify([second, sha]))) return;
+    if (parents.length === 2 && automaticMerge(rc, sha)) return;
+    const range = ["--repo", rc.pre.repoDir, "--base", second, "--head", sha, "--ref", ref];
+    throw new MergeScopeError(
+      `run ${ld.orchCommand(rc.a, "scope", range, ["assets", "catalog", "ledger"])}` +
+        ' --author "$AUTHOR" --author-role "$AUTHOR_ROLE"',
+    );
+  });
+  return merges.size > 0;
+}
+
+// Without a merge the hold still records `post-cap-update-blocked`, where Python records
+// `post-cap-base-update` (#3497).
+function conflictError(merged: boolean) {
+  const action = "reconcile conflicting scope author receipts for the current range";
+  return merged ? new MergeScopeError(action) : new PyValueError(action);
+}
+
 export function authors(
   rc: RC,
   spend: Row,
   slot: Row,
   includeRebases = false,
+  ref?: string,
 ): { names: Set<unknown>; primary: string } {
   const original = commits(rc, spend);
   const current = commits(rc, slot);
@@ -116,6 +162,7 @@ export function authors(
   }
   let primary: Row | undefined;
   let conflict = false;
+  const scoped = new Set<string>();
   for (const [, raw] of rc.entries ?? []) {
     const anchor = raw.get("head");
     if (typeof anchor !== "string" || !allCommits.has(anchor)) continue;
@@ -129,24 +176,23 @@ export function authors(
     else if (authored(row)) {
       names.add(row.model);
       names.add(parsePme(row.effective)?.[1]);
-      if (!primaryAuthor(row, slot)) continue;
+      if (!scopeReceipt(row)) continue;
+      scoped.add(JSON.stringify([row.base, row.head]));
+      if (row.base !== slot.base || row.head !== slot.head) continue;
       const evidence = scopeEvidence(row);
       primary ??= evidence;
       if (!rev.pyEquals(primary, evidence)) conflict = true;
     }
   }
-  current.forEach((count, sha) => {
-    if (count > 2 && !original.has(sha)) throw new Defer("cap automatic merge");
-  });
-  if (conflict)
-    throw new PyValueError("reconcile conflicting scope author receipts for the current range");
+  const merged = newMerges(rc, ref, current, original, scoped);
+  if (conflict) throw conflictError(merged);
   names.delete(undefined);
   names.delete(null);
   return { names, primary: String(primary?.model ?? spend.implementer) };
 }
 
-function rangeImplementer(rc: RC, spend: Row, slot: Row) {
-  const { primary } = authors(rc, spend, slot);
+function rangeImplementer(rc: RC, ref: string, spend: Row, slot: Row) {
+  const { primary } = authors(rc, spend, slot, false, ref);
   const id = models.resolveImplementer(loadCat(rc.pre), primary)?.get("id");
   return typeof id === "string" ? id : primary;
 }
@@ -181,7 +227,13 @@ export function updatedRangeAction(
   const { a, pre, pol } = rc;
   const root = pre.repoDir;
   const repo = pol.lp.repo ?? "";
-  const implementer = rangeImplementer(rc, spend, { base, head });
+  let implementer: string;
+  try {
+    implementer = rangeImplementer(rc, ref, spend, { base, head });
+  } catch (error) {
+    if (error instanceof MergeScopeError) return error.message;
+    throw error;
+  }
   const offers = (ld.optStr(a, "available") ?? "") || "@available-models.txt";
   const setup = offers.startsWith("@")
     ? "save current provider:model offers in available-models.txt; "
@@ -237,14 +289,18 @@ export function updatedRangeAction(
 
 export function pending(rc: RC, ref: string, spend: Row, slot: Row): string {
   const { a, pre, pol } = rc;
-  const root = pre.repoDir;
-  const repo = pol.lp.repo ?? "";
-  const implementer = () => rangeImplementer(rc, spend, slot);
+  const [root, repo] = [pre.repoDir, pol.lp.repo ?? ""];
+  const implementer = () => rangeImplementer(rc, ref, spend, slot);
   const select = (base: string, head: string) =>
     updatedRangeAction(rc, ref, spend, base, head, true);
   const action = (selection: unknown) =>
     rev.truthy(slot.worker_run) ? "review" : rev.truthy(selection) ? "dispatch" : "recover";
-  return rev.pendingCorrection({ a, root, repo, ref, slot, action, select, implementer });
+  try {
+    return rev.pendingCorrection({ a, root, repo, ref, slot, action, select, implementer });
+  } catch (error) {
+    if (error instanceof MergeScopeError) return error.message;
+    throw error;
+  }
 }
 
 function eligible(rc: RC, spend: Row, slot: Row, row: Row, receipt: Row, bound: Row) {

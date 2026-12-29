@@ -90,8 +90,8 @@ export function probeReplay(
   git: rev.Git,
   old: Range,
   next: Range,
-  options: { allowUnionConflict?: boolean } = {},
-): boolean | "conflict" | undefined {
+  options: { allowUnionConflict?: boolean; proveChange?: boolean } = {},
+): boolean | "changed" | "conflict" | undefined {
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
   if (!upstream || !patch) return undefined;
@@ -100,11 +100,15 @@ export function probeReplay(
       return undefined;
   const actual = changes(git, next.base, next.head);
   if (!actual) return undefined;
+  // With no file changed on both sides, Git merges no content: no driver, attribute, algorithm or
+  // rename setting can keep the patch. Any other difference is only a guess at what ORT does.
+  const disjoint = ![...patch.keys()].some((path) => upstream.has(path));
+  const different = options.proveChange === true && disjoint ? "changed" : false;
   for (const path of patch.keys()) {
     const left = upstream.get(path);
     const right = patch.get(path) ?? "";
     if (left === undefined) {
-      if (actual.get(path) !== right) return false;
+      if (actual.get(path) !== right) return different;
     } else {
       checkMergeAttributes(git, old, next, path);
       const same = overlap(
@@ -118,7 +122,7 @@ export function probeReplay(
       if (actual.get(path)?.startsWith(":100644 100644 ") !== true) return undefined;
     }
   }
-  if (actual.size !== patch.size) return false;
+  if (actual.size !== patch.size) return different;
   return true;
 }
 

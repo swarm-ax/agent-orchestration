@@ -121,6 +121,12 @@ export const nodeTempTree: TempTree = {
   },
 };
 
+/** Let a temporary object store find `objects` by itself, for a repository that uses it as an alternate. */
+export function nameAlternate(store: string, objects: string): void {
+  fs.mkdirSync(`${store}/info`);
+  fs.writeFileSync(`${store}/info/alternates`, `${objects}\n`);
+}
+
 const keys = (value: object): string => Object.keys(value).sort().join(" ");
 
 /** The pump's outcome: exactly `kind`, or `kind` and `status` for an exit; null otherwise. */

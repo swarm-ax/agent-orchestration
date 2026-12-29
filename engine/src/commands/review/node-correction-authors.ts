@@ -57,8 +57,11 @@ export function capCmd(
   return orchCommand(a, "review-round", args, FILES);
 }
 
+/** Git reads only the objects that are present: no transport, so a partial clone never grows. */
+export const localEnv = (env: Env): Env => ({ ...env, ...GIT_ENV });
+
 export function makeCorrectionGit(dir: string, env: Env): rev.Git {
-  const merged = { ...env, ...GIT_ENV };
+  const merged = localEnv(env);
   const base = rev.reviewGit(spawnUtf8Exec, {
     cwd: dir,
     env: merged,

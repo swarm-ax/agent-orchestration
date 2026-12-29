@@ -318,8 +318,8 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
     rows.push(update);
     if (kind === 12) fx.parity(rows, 3, "restore model 'missing'", base);
     else if (kind === 10) fx.parity(rows, 3, "missing reviewed commits", base);
-    else if (kind === 9 || kind === 11)
-      fx.deferred(rows, kind === 9 ? "unverified ref identity" : "cap patch range", base);
+    else if (kind === 11) fx.parity(rows, 3, "patch changed after the cap (changed)", base);
+    else if (kind === 9) fx.deferred(rows, "unverified ref identity", base);
     else fx.parity(rows, kind === 0 ? 0 : 3, kind === 0 ? "" : "review-" + head + "-2", base);
   }
 });

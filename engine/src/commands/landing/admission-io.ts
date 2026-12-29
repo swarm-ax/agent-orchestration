@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import type { Exec, ExecRequest } from "../../core/git-exec.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import { gitConfigSemantic } from "../review/git-config-watch.ts";
-import { nodeTempTree, PyValueError, IDENTITY_CHANGED } from "./forge/entry.ts";
+import { nameAlternate, nodeTempTree, PyValueError, IDENTITY_CHANGED } from "./forge/entry.ts";
 
 function checkoutRevision(root: string): string {
   const paths = [resolve(root, "AGENTS.md"), resolve(root, ".agents/orchestration.md")];
@@ -106,6 +106,7 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
       const alternate = JSON.stringify(path);
       try {
         const directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));
+        nameAlternate(directory, path);
         store = { directory, alternate };
         stores.set(root, store);
       } catch {
