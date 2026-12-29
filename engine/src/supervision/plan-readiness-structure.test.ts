@@ -111,6 +111,35 @@ void test("FENCE_INDENT: indented and tilde/backtick fences hide example tables 
       ),
       [],
     ],
+    [
+      "backtick-closed-by-longer-backtick",
+      [
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "```",
+        "example",
+        "````",
+        ...TABLE,
+        "",
+      ].join("\n"),
+      ["A"],
+    ],
+    [
+      "backtick-not-closed-by-info-string",
+      [
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "```",
+        "```md",
+        ...TABLE,
+        "",
+      ].join("\n"),
+      [],
+    ],
   ];
   for (const [name, text, expected] of cases) {
     withDir((dir) => {
@@ -281,4 +310,142 @@ void test("batched Markdown structure differential matches real orch_plans.py in
       assert.deepEqual(tsReady(dir), pyResults[i], `differential mismatch for ${item.name}`);
     });
   }
+});
+
+void test("FIRST_TABLE: earlier table with Needs owner blocks second Items table like orch.py", () => {
+  const cases: [string, string][] = [
+    [
+      "decision-table-before-items",
+      [
+        "## Current state",
+        "",
+        "| Decision | Needs owner |",
+        "| --- | --- |",
+        "| Use X | no |",
+        "",
+        "| ID | Item | State | Needs owner | After | PR / issue |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t | pending | no | | |",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "glossary-row-before-items",
+      [
+        "## Current state",
+        "",
+        "| Term | Meaning |",
+        "| --- | --- |",
+        "| Needs owner | who decides |",
+        "",
+        "| ID | Item | State | Needs owner | After | PR / issue |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t | pending | no | | |",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "step-table-before-items",
+      [
+        "## Current state",
+        "",
+        "| Step | Needs owner | State |",
+        "| --- | --- | --- |",
+        "| s1 | no | done |",
+        "",
+        "| ID | Item | State | Needs owner | After | PR / issue |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t | pending | no | | |",
+        "",
+      ].join("\n"),
+    ],
+  ];
+  for (const [name, text] of cases) {
+    withDir((dir) => {
+      writePlan(dir, "p.md", text);
+      const py = orchReady(dir, "p.md");
+      assert.deepEqual(py, [], `orch.py for ${name}`);
+      assert.deepEqual(tsReady(dir), py, `TS vs orch.py for ${name}`);
+    });
+  }
+});
+
+void test("PAUSE_REPO: ref pause holds item when Repo: follows Python fence/section rules", () => {
+  const cases: [string, string][] = [
+    [
+      "tab-fenced-fake-repo",
+      [
+        "## Current state",
+        "",
+        "- Repo: x/y",
+        "",
+        "\t```",
+        "- Repo: o/r",
+        "\t```",
+        "",
+        '<!-- orch:paused {"ref x/y#6": "why"} -->',
+        "",
+        "| ID | Item | State | Needs owner | After | PR / issue |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t | pending | no | | #6 |",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "nbsp-notes-fake-repo",
+      [
+        "## Current state",
+        "",
+        "- Repo: x/y",
+        "",
+        '<!-- orch:paused {"ref x/y#6": "why"} -->',
+        "",
+        "| ID | Item | State | Needs owner | After | PR / issue |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t | pending | no | | #6 |",
+        "",
+        "##\u00A0Notes",
+        "",
+        "- Repo: o/r",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "lone-cr-pause-repo",
+      [
+        "## Current state",
+        "- Repo: x/y",
+        '<!-- orch:paused {"ref x/y#6": "why"} -->',
+        "| ID | Item | State | Needs owner | After | PR / issue |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t | pending | no | | #6 |",
+        "",
+      ].join("\r"),
+    ],
+  ];
+  for (const [name, text] of cases) {
+    withDir((dir) => {
+      writePlan(dir, "p.md", text);
+      const py = orchReady(dir, "p.md");
+      assert.deepEqual(py, [], `orch.py for ${name}`);
+      assert.deepEqual(tsReady(dir), py, `TS vs orch.py for ${name}`);
+    });
+  }
+});
+
+void test("LONG_S: Current state with long-s (U+017F) is not recognized as Current state", () => {
+  withDir((dir) => {
+    writePlan(
+      dir,
+      "p.md",
+      ["## Current \u017Ftate", "", "- Owner thread: owner-a", "", ...TABLE, ""].join("\n"),
+    );
+    const py = spawnSync(
+      "python3",
+      ["-I", ORCH_PY, "item", "ready", "p.md", "--plans-dir", dir, "--json"],
+      { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: dir, _AO_HANDED_OFF: "1" } },
+    );
+    assert.equal(py.status, 1, "orch.py must not recognize Current \\u017Ftate");
+    assert.deepEqual(tsReady(dir), []);
+  });
 });
