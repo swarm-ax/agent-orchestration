@@ -2,8 +2,7 @@
 // - R2 G1: open finding under alternate ref spelling (#7, 7, pr-7, URL /pull/7 vs PR-7;
 //   #item-1, /x/item-1 vs item-1; non-canonical --ref "item 1") must Defer pre-lock (0 locks).
 // - R2 G2: URL --ref https://github.com/org/demo/pull/7 with empty ledger must Defer pre-lock.
-// - CRA audit: AO_DAEMON_STATE_STORE set without an explicit real closing hook must Defer
-//   pre-lock instead of silently returning "no-state-store" / NO_CL.
+// - CRA audit P2-A: AO_DAEMON_STATE_STORE is handled natively: the closing writes to that store.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -236,7 +235,7 @@ void test("R2 G1 differential: alternate ref spellings and non-canonical --ref D
       };
       const built = buildPolicy(fx, tsL, a);
       assert.throws(
-        () => precheckEntries(tsL, a, built.lp, built.git, fx.env),
+        () => precheckEntries(tsL, a, built.lp, built.git),
         Defer,
         `${label}: TS must Defer pre-lock instead of false-pass`,
       );
@@ -263,24 +262,24 @@ void test("R2 G2: URL --ref with empty ledger Defers pre-lock with 0 lockfiles/d
       ledger: tsL,
     };
     const built = buildPolicy(fx, tsL, a);
-    assert.throws(() => precheckEntries(tsL, a, built.lp, built.git, fx.env), Defer);
+    assert.throws(() => precheckEntries(tsL, a, built.lp, built.git), Defer);
     assert.deepEqual(readdirSync(tsDir), []);
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
 });
 
-void test("CRA audit: AO_DAEMON_STATE_STORE without explicit closing Defers pre-lock (no silent no-state-store/NO_CL)", () => {
+void test("CRA P2-A: AO_DAEMON_STATE_STORE is handled natively, closing into that store", () => {
   const fx = makeFixture();
   try {
     const tsDir = join(fx.dir, "ts-cra");
     mkdirSync(tsDir);
     const tsL = join(tsDir, "ledger.jsonl");
     writeFileSync(tsL, JSON.stringify(row("item-1", fx.base, fx.head, "r1", false)) + "\n");
-    const storeEnv: Record<string, string> = {
-      ...fx.env,
-      AO_DAEMON_STATE_STORE: join(fx.dir, "daemon.sqlite"),
-    };
+    const storeDir = join(fx.dir, "store");
+    mkdirSync(storeDir, { mode: 0o700 });
+    const store = join(storeDir, "daemon.sqlite");
+    const storeEnv: Record<string, string> = { ...fx.env, AO_DAEMON_STATE_STORE: store };
     const a: ld.LandArgs = {
       ref: "item-1",
       risk: "low",
@@ -291,18 +290,19 @@ void test("CRA audit: AO_DAEMON_STATE_STORE without explicit closing Defers pre-
       ledger: tsL,
     };
     const built = buildPolicy(fx, tsL, a, storeEnv);
-    // Without an explicit closing hook, precheckEntries MUST Defer pre-lock
-    assert.throws(() => precheckEntries(tsL, a, built.lp, built.git, storeEnv), Defer);
+    assert.doesNotThrow(() => precheckEntries(tsL, a, built.lp, built.git));
+    assert.doesNotThrow(() => built.preFacts.reconcileMergedReceipt(a));
+    const closing = defaultClosing(built.envO, tsL, fx.repo);
+    const note = closing.recorder.record({
+      repo: "demo",
+      prRef: "item-1",
+      base: fx.base,
+      head: fx.head,
+      linkedIssues: [],
+    });
+    assert.equal(note, undefined);
     assert.deepEqual(readdirSync(tsDir), ["ledger.jsonl"]);
-    // Direct defaultClosing MUST also Defer (never silently return "no-state-store")
-    assert.throws(() => defaultClosing(built.envO, tsL, fx.repo), Defer);
-    // nodePreflightFacts without explicit closing MUST Defer on reconcileMergedReceipt (never NO_CL)
-    assert.throws(() => built.preFacts.reconcileMergedReceipt(a), Defer);
-    const offline = buildPolicy(fx, tsL, a, { ...storeEnv, AO_NO_DAEMON: "1" });
-    assert.throws(() => offline.preFacts.reconcileMergedReceipt(a), Defer);
-    assert.deepEqual(readdirSync(tsDir), ["ledger.jsonl"]);
-    // With explicit hasClosing=true, precheckEntries succeeds
-    assert.doesNotThrow(() => precheckEntries(tsL, a, built.lp, built.git, storeEnv, true));
+    assert.ok(readdirSync(storeDir).includes("daemon.sqlite"));
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }

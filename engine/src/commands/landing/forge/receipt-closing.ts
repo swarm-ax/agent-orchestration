@@ -6,9 +6,10 @@ import { Defer } from "../../review/report-text.ts";
 import { forgeRef } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import type { LineageRecorder, MergedClosing } from "../ports.ts";
+import { canonicalLinkedIssues } from "./adapter-call.ts";
 import { COMMIT_SHA } from "./markers.ts";
 import { closingKeys, lineageNote } from "./merged-lineage.ts";
-import type { PyObject } from "./py-json.ts";
+import type { PyJson, PyObject } from "./py-json.ts";
 import { landingRefKey } from "./ref-key.ts";
 import { INSPECT } from "./worktree-advice.ts";
 
@@ -76,4 +77,30 @@ export function closeLineage(
   const closing = receiptClosing(ports, item, saved);
   const note = typeof closing === "string" ? closing : ports.recorder.record(closing);
   if (note !== undefined) out(note);
+}
+
+/** The closing of a direct merge, which saved no receipt: over the reviewed range, as a receipt
+ * merge records it. The merge stands, so it never throws. */
+export function closeDirectMerge(
+  ports: ClosingPorts | undefined,
+  item: ForgeItem | undefined,
+  range: {
+    readonly base: string | undefined;
+    readonly head: string;
+    readonly linked: PyJson | undefined;
+  },
+  out: (line: string) => void,
+): void {
+  if (ports === undefined || item === undefined) return;
+  try {
+    const linked = canonicalLinkedIssues(range.linked).map((ref): PyJson => ref);
+    const saved = new Map<string, PyJson>([
+      ["base", range.base ?? null],
+      ["head", range.head],
+      ["linked_issues", linked],
+    ]);
+    closeLineage(ports, item, saved, out);
+  } catch {
+    out(lineageNote("the closing failed"));
+  }
 }

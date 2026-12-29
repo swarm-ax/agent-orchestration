@@ -183,7 +183,7 @@ const readRows = (path: string): Record<string, unknown>[] =>
         .filter((l) => l.trim() !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-void test("F1 pre-write defer: prior dirty round, chain_plan: advisory, and AO_DAEMON_STATE_STORE defer cleanly with 0 writes", () => {
+void test("F1 pre-write defer: prior dirty round and chain_plan: advisory defer cleanly with 0 writes", () => {
   // 1) Prior dirty round + clean round 2 --land
   const fxDirty = makeFixture("prior-dirty");
   const priorRow = {
@@ -252,20 +252,18 @@ void test("F1 pre-write defer: prior dirty round, chain_plan: advisory, and AO_D
   );
   assert.equal(chainPy.status, 0, `${chainPy.stdout}\n${chainPy.stderr}`);
   assert.equal(chainPy.stdout.trim().split("\n").at(-1), "queued");
+});
 
-  // 3) AO_DAEMON_STATE_STORE set
+void test("review-round --land queues natively with AO_DAEMON_STATE_STORE configured", () => {
   const fxStore = makeFixture("state-store");
-  const storeEnv = { ...fxStore.env, AO_DAEMON_STATE_STORE: join(fxStore.dir, "state.db") };
   const storeNoPy = runNative(fxStore.repo, fxStore.cleanArgs("r-store", fxStore.tsLedger), {
-    ...storeEnv,
+    ...fxStore.env,
+    AO_DAEMON_STATE_STORE: join(fxStore.dir, "state.db"),
     AO_ALLOW_PYTHON: "0",
   });
-  assert.equal(storeNoPy.status, 1, storeNoPy.stderr);
-  assert.equal(storeNoPy.stderr.includes("engine failed after writing"), false, storeNoPy.stderr);
-  assert.equal(readFileSync(fxStore.tsLedger, "utf8"), "");
-  const storePy = runNative(fxStore.repo, fxStore.cleanArgs("r-store", fxStore.tsLedger), storeEnv);
-  assert.equal(storePy.status, 0, `${storePy.stdout}\n${storePy.stderr}`);
-  assert.equal(storePy.stdout.trim().split("\n").at(-1), "queued");
+  assert.equal(storeNoPy.status, 0, `${storeNoPy.stdout}\n${storeNoPy.stderr}`);
+  assert.equal(storeNoPy.stdout.trim().split("\n").at(-1), "queued");
+  assert.ok(readRows(fxStore.tsLedger).some((row) => row.run_id === "r-store"));
 });
 
 void test("F1 pre-write defer: --available @unreadable and non-ASCII exit cleanly with 0 rows written", () => {

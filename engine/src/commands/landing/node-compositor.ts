@@ -142,7 +142,7 @@ export function nodeCompositorPorts(
     monotonic: () => clock.monotonic(),
     defaultLedgerPath: ledgerOf,
     queueStatus: (a) => {
-      const cl = opts.closing ?? nf.receiptClosing(envO, ledgerOf(a), dirOf(a), true);
+      const cl = opts.closing ?? nf.receiptClosing(envO, ledgerOf(a), dirOf(a));
       const status = nf.p9a.nodeStatusPorts(envO, a, cl, apOf(a));
       return f.receiptQueueStatus(status, a);
     },
@@ -219,7 +219,7 @@ export function nodeCompositorPorts(
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);
       repoDir = dirOf(a);
       const captured: { value: f.LandingPreflight | null } = { value: null };
-      const closing = opts.closing ?? nf.receiptClosing(env, lp, repoDir, true);
+      const closing = opts.closing ?? nf.receiptClosing(env, lp, repoDir);
       const onPrepared = (pf: f.LandingPreflight) => void (captured.value = pf);
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
@@ -264,7 +264,7 @@ export function nodeCompositorPorts(
       };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
-        nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
+        nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
         const names = nr.ledgerNames(load(), claim, git, emit);
         checkNames = (entries) => {
@@ -333,7 +333,7 @@ export function nodeCompositorPorts(
         }
       };
       const issues = pre.prepared?.state.linked_issues ?? [];
-      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
+      const check = nr.entryCheck(a, pol.lp, git, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();

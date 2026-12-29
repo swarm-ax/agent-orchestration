@@ -10,7 +10,6 @@ import {
   githubLabel,
   precheckPolicy,
   chainAdv,
-  hasStore,
   reviewOnlyForgeRef,
   checkIdentity,
   checkMixedEvidence,
@@ -52,7 +51,6 @@ type CS = p8b.ChainState;
 type LP = ld.LandingPolicy;
 type G = rev.Git;
 type Apart = (row: Row) => boolean;
-type Env = p9a.Env;
 export type RevEv = Extract<p6b.LandingReviewEvidenceResult, { kind: "evidence" }>["evidence"];
 export type RevApp = Exclude<p7a.Approved, p7a.Stop>;
 const deferredFields =
@@ -122,13 +120,12 @@ export function entryCheck(
   a: Ns,
   p: LP,
   git: G | undefined,
-  env?: Env,
   cl?: boolean,
   issues: readonly string[] = [],
   later?: (check: () => void) => void,
 ): (r: Row, tail?: boolean) => void {
   const { ref, signal, approvalAssets } = p;
-  const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
+  const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git);
   const raw = reviewOnlyForgeRef(a, ref);
   const item = raw === undefined ? undefined : ld.parseForgeItem(raw);
   if (item && git !== undefined && f.checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0)
@@ -170,21 +167,15 @@ export function entryCheck(
     else check();
   };
 }
-export function precheckEntries(l: string, a: Ns, p: LP, git?: G, env?: Env, cl?: boolean): void {
-  const check = entryCheck(a, p, git, env, cl);
+export function precheckEntries(l: string, a: Ns, p: LP, git?: G, cl?: boolean): void {
+  const check = entryCheck(a, p, git, cl);
   const entries = rev.ledgerEntries(l, { strict: false, validate: true });
   for (const [, raw] of entries) check(rev.reviewRow(raw, { allowFloat: true }));
 }
 
 export const readLedger = (p: string): readonly rev.Entry[] =>
   rev.ledgerEntries(p, { strict: false });
-export const defaultClosing = (
-  o: p9a.NodeLandingEnv,
-  lp: string,
-  cwd: string,
-  explicit = false,
-): f.ClosingPorts => {
-  if (!explicit && hasStore(o.env)) defer("state-store");
+export const defaultClosing = (o: p9a.NodeLandingEnv, lp: string, cwd: string): f.ClosingPorts => {
   const writer = p9a.nodeLineageWriter(o, lp);
   const metrics = f.rangeMetrics({ cwd, env: o.env });
   const recorder = f.mergedLineage({ writer, metrics, nowMs: Date.now });
@@ -236,7 +227,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       evidenceProjection: () => p6b.CAP_PROJECTION,
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
-          const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);
+          const check = entryCheck(a, p, rc.git, false, prepared.state.linked_issues);
           const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
           for (const [, raw] of entries())
             if (foreign(raw)) rev.checkReviewRow(raw);
