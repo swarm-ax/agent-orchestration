@@ -3,6 +3,7 @@ import type { CliDeps } from "./cli.ts";
 import { siblingTestCommands } from "./command-hints.ts";
 import { git, isSha, redact } from "./git-ops.ts";
 import type { OverlapPull } from "./github.ts";
+import { staleMainAdvice } from "./stale-main.ts";
 import type { QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
@@ -102,6 +103,8 @@ export async function warnOverlap(
   } catch (error) {
     out(`overlap: read incomplete (${redact(String(error))}); action: ${retry}`);
   }
+  const stale = staleMainAdvice(head, overlapDir);
+  if (stale !== undefined) out(stale);
 }
 
 export async function runOverlap(argv: readonly string[], deps: CliDeps): Promise<number> {
