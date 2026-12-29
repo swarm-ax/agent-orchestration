@@ -184,6 +184,11 @@ void test("approval reset binding and unsupported capability writes defer withou
     },
     { yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", '"20261225T120000+0000"'), flags: [] },
     {
+      yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "2600-12-25T12:00:00Z"),
+      flags: ["--capabilities"],
+    },
+    { yaml: EMPTY + GRANTS + "  ledger: {layout: split}\n", flags: ["--capabilities"] },
+    {
       yaml: EMPTY + GRANTS,
       flags: ["--capabilities"],
       extras: { "assets.yaml.lock.sqlite-wal": "unsafe" },
