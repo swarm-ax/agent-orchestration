@@ -567,16 +567,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Overlap full 4-shard process tests with unit/gates in merge_group, push, and workflow_dispatch (Part of #840, C1).
+  # Full 8-shard process tests for merge_group, push, and workflow_dispatch. They start only after
+  # unit/gates succeed, so a broken batch fails fast without spending eight more runners.
   ts-process-queue:
-    needs: [ts-selection]
-    if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}
+    needs: [ts-selection, ts-unit-and-gates]
+    if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: true
       matrix:
-        shard: ["1/4", "2/4", "3/4", "4/4"]
+        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}

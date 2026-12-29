@@ -74,15 +74,17 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
         self.assertIn("ts-process-queue", jobs)
         queue_process = jobs["ts-process-queue"]
-        self.assertEqual(re.search(r"needs: \[(.+)\]", queue_process)[1].split(", "), ["ts-selection"])
-        self.assertNotIn("ts-unit-and-gates", queue_process)
+        self.assertEqual(
+            re.search(r"needs: \[(.+)\]", queue_process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"]
+        )
         self.assertIn(
-            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}",
+            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false'"
+            " && needs.ts-unit-and-gates.result == 'success' }}",
             queue_process,
         )
         self.assertIn("timeout-minutes: 15\n", queue_process)
         self.assertIn(
-            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/4", "2/4", "3/4", "4/4"]\n',
+            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]\n',
             queue_process,
         )
         self.assertIn("defaults: *engine-defaults\n", queue_process)
@@ -254,7 +256,12 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "ts-process": {"result": "skipped"},
             "ts-process-queue": {"result": "success"},
         }
-        for event in ("merge_group", "push"):
+        for event in ("merge_group", "push", "workflow_dispatch"):
+            with self.subTest(event=event, case="unit-failure-queue-not-started"):
+                res = {**queue_green, "ts-unit-and-gates": {"result": "failure"},
+                       "ts-process-queue": {"result": "skipped"}}
+                for shards, full in ((full_shards, "true"), ("", "")):
+                    self.assertNotEqual(self.run_aggregate(event, shards, full, res).returncode, 0)
             with self.subTest(event=event, case="green"):
                 self.assertEqual(self.run_aggregate(event, full_shards, "true", queue_green).returncode, 0)
             with self.subTest(event=event, case="process-queue-skipped"):

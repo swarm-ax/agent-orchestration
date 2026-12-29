@@ -33,6 +33,15 @@ void test("passes green suites and treats skipped or unexplained ones as infrast
   ]);
 });
 
+void test("bisects a unit-and-gates defect that leaves the queue shards unstarted", () => {
+  const jobs = [
+    job("typescript / ts-unit-and-gates"),
+    job("typescript / typescript", { steps: [{ name: "Run pnpm test", conclusion: "failure" }] }),
+  ];
+  assert.equal(observeJobs({ typescript: "failure" }, jobs).length, 1);
+  assert.equal(decide({ ...GREEN, typescript: "failure" }, jobs), "bisect:functional-defect");
+});
+
 void test("bisects a real defect despite fail-fast cancelled siblings and the aggregate", () => {
   const jobs = [
     job("typescript / ts-process-queue (1/4)"),

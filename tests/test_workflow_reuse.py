@@ -289,7 +289,7 @@ class PullRequestLifecycle(unittest.TestCase):
         )
         self.assertEqual(
             re.search(r"needs: \[(.+)\]", jobs["ts-process-queue"])[1].split(", "),
-            ["ts-selection"],
+            ["ts-selection", "ts-unit-and-gates"],
         )
         self.assertIn("ts-process-queue", re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", "))
 
@@ -304,19 +304,29 @@ class PullRequestLifecycle(unittest.TestCase):
             {"ts-selection", "ts-unit-and-gates", "ts-bridge", "typescript"},
         )
         for event in ("merge_group", "push", "workflow_dispatch"):
-            for unit_result in ("success", "skipped"):
-                with self.subTest(event=event, unit_result=unit_result):
-                    queue_env = self._base_env(event, draft=None, unit_result=unit_result)
-                    self.assertEqual(
-                        {job for job, guard in guards.items() if eval_actions_if(guard, queue_env)},
-                        {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process-queue", "typescript"},
-                    )
+            with self.subTest(event=event, unit_result="success"):
+                queue_env = self._base_env(event, draft=None)
+                self.assertEqual(
+                    {job for job, guard in guards.items() if eval_actions_if(guard, queue_env)},
+                    {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process-queue", "typescript"},
+                )
             with self.subTest(event=event, run_suite="false"):
                 skip_env = self._base_env(event, draft=None, run_suite="false", run_references="false")
                 self.assertEqual(
                     {job for job, guard in guards.items() if eval_actions_if(guard, skip_env)},
                     {"ts-selection", "typescript"},
                 )
+
+    def test_typescript_queue_shards_wait_for_successful_unit_and_gates(self):
+        _, _, guards = job_guards("typescript")
+        for event in ("merge_group", "push", "workflow_dispatch"):
+            for unit_result in ("failure", "cancelled", "skipped"):
+                with self.subTest(event=event, unit_result=unit_result):
+                    queue_env = self._base_env(event, draft=None, unit_result=unit_result)
+                    self.assertEqual(
+                        {job for job, guard in guards.items() if eval_actions_if(guard, queue_env)},
+                        {"ts-selection", "ts-unit-and-gates", "ts-bridge", "typescript"},
+                    )
 
     def test_no_write_token_in_validate_and_close_runs_without_candidate_code(self):
         validate = workflow("validate")
