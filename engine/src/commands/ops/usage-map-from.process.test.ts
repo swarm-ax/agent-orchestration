@@ -11,7 +11,6 @@ import {
   LEDGER,
   NOW,
   PROJECTS,
-  compare,
   deferAll,
   envFor,
   port,
@@ -22,7 +21,26 @@ import {
   type Scenario,
 } from "./usage-harness.process.test.ts";
 import { mappedSessionRows } from "./usage-sessions.ts";
-import { appendBulk, MappedUsageSpool } from "./usage-store.ts";
+import { appendBulk, MappedUsageSpool, orchScriptPath } from "./usage-store.ts";
+
+function doubleQuote(value: string): string {
+  let out = "";
+  for (const ch of value) out += '\\"$`'.includes(ch) ? `\\${ch}` : ch;
+  return `"${out}"`;
+}
+
+const PY_ORCH = orchScriptPath() + ".py";
+const PY_REPLAY = `python3 ${PY_ORCH} usage`;
+const TS_REPLAY = `sh ${doubleQuote(orchScriptPath())} usage`;
+
+/**
+ * Python still prints `python3 <skill>/scripts/orch.py usage` until the Python freeze lifts;
+ * TypeScript intentionally emits `sh "<skill>/scripts/orch" usage`.
+ */
+function normalizeReplay(result: ReturnType<typeof python>): ReturnType<typeof python> {
+  if (result.status !== "handled") return result;
+  return { ...result, stdout: result.stdout.replaceAll(PY_REPLAY, TS_REPLAY) };
+}
 
 const EVIDENCE_PATH = "work/thread.json";
 const PLANS_DIR = "work/plans";
@@ -341,7 +359,26 @@ const parityScenarios: Scenario[] = [
   },
 ];
 
-void compare(parityScenarios);
+for (const spec of parityScenarios)
+  void test(spec.name, () => {
+    const [py, ts] = [sandbox(spec), sandbox(spec)];
+    const args = ["--from", spec.from ?? "claude", ...NOW, ...(spec.args ?? [])];
+    try {
+      for (let run = 0; run < (spec.runs ?? 1); run++) {
+        const expected = python(py, spec, args);
+        assert.equal(expected.status === "handled" && expected.exitCode, 0);
+        const actual = port(ts, spec, args);
+        if (run > 0 && actual.status === "handled" && actual.stdout.includes("re-import into")) {
+          assert.ok(actual.stdout.includes(TS_REPLAY), `expected ${TS_REPLAY} in ${actual.stdout}`);
+        }
+        assert.deepEqual(actual, normalizeReplay(expected));
+        assert.deepEqual(snapshot(ts), snapshot(py));
+      }
+    } finally {
+      rmSync(py, { recursive: true, force: true });
+      rmSync(ts, { recursive: true, force: true });
+    }
+  });
 
 const readTierRows = (dir: string): Record<string, unknown>[] =>
   readFileSync(join(dir, LEDGER), "utf8")
@@ -423,8 +460,9 @@ void test("mapped usage matches Python across new entry appended after first cap
 
     const py2 = python(py, spec, args);
     const ts2 = port(ts, spec, args);
-    assert.deepEqual(ts2, py2);
     assert.equal(ts2.status, "handled");
+    assert.ok(ts2.stdout.includes(TS_REPLAY), `expected ${TS_REPLAY} in ${ts2.stdout}`);
+    assert.deepEqual(ts2, normalizeReplay(py2));
     assert.ok(
       ts2.stdout.includes("0 recorded, 1 already recorded, 0 matched to plan threads, 0 unknown"),
     );
@@ -437,8 +475,9 @@ void test("mapped usage matches Python across new entry appended after first cap
 
     const py3 = python(py, spec, args);
     const ts3 = port(ts, spec, args);
-    assert.deepEqual(ts3, py3);
     assert.equal(ts3.status, "handled");
+    assert.ok(ts3.stdout.includes(TS_REPLAY), `expected ${TS_REPLAY} in ${ts3.stdout}`);
+    assert.deepEqual(ts3, normalizeReplay(py3));
     assert.ok(
       ts3.stdout.includes("1 recorded, 1 already recorded, 1 matched to plan threads, 0 unknown"),
     );
@@ -449,23 +488,159 @@ void test("mapped usage matches Python across new entry appended after first cap
   }
 });
 
+const handledScenarios: Scenario[] = [
+  {
+    name: "orchestrator role sets thread_key and repo matching Python",
+    files: mappedFiles(claudeRow("req-orch"), [
+      { id: "thread-a", ref: "PR-1", state: "closed", role: "orchestrator", harness: "t3" },
+    ]),
+  },
+  {
+    name: "recentRuns window inference matches Claude row by cwd, model, and timestamp",
+    files: mappedFiles(
+      claudeRow("req-win", "session-win", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+    ),
+  },
+  {
+    name: "recentRuns empty array yields no match and matches Python refusal",
+    files: {
+      ...mappedFiles(claudeRow("req-1"), [baseThread], [{ threadId: "thread-a", recentRuns: [] }]),
+      [LEDGER]: "",
+    },
+  },
+  {
+    name: "worktreePath fallback window matches Claude row by createdAt and updatedAt",
+    files: mappedFiles(
+      claudeRow("req-broad", "session-broad", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          threadId: "thread-a",
+          worktreePath: "/repo",
+          model: "claude-opus-5-5",
+          createdAt: "2026-12-20T08:50:00Z",
+          updatedAt: "2026-12-20T09:10:00Z",
+        },
+      ],
+    ),
+  },
+  {
+    name: "worktreePath without timestamps yields no match and matches Python refusal",
+    files: {
+      ...mappedFiles(
+        claudeRow("req-1"),
+        [baseThread],
+        [{ threadId: "thread-a", worktreePath: "/repo" }],
+      ),
+      [LEDGER]: "",
+    },
+  },
+  {
+    name: "occupied window from explicit mapping suppresses inferred match",
+    files: mappedFiles(
+      claudeRow("req-exp", "session-exp", { cwd: "/repo" }) +
+        claudeRow("req-other", "session-other", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: {
+            threadId: "thread-a",
+            providerThreadId: "session-exp",
+            worktreePath: "/repo",
+          },
+          recentRuns: [
+            {
+              model: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+    ),
+  },
+  {
+    name: "codex turn_context matches worktreePath window inference",
+    from: "codex",
+    files: mappedFiles(
+      [
+        { type: "session_meta", payload: { id: "session-cx", cwd: "/repo", source: "cli" } },
+        {
+          type: "event_msg",
+          timestamp: "2026-12-20T09:00:00Z",
+          payload: { type: "task_started", turn_id: "turn-1" },
+        },
+        {
+          type: "turn_context",
+          payload: { turn_id: "turn-1", model: "gpt-5.4" },
+        },
+        {
+          type: "event_msg",
+          timestamp: "2026-12-20T09:01:00Z",
+          payload: {
+            type: "token_count",
+            info: {
+              last_token_usage: { input_tokens: 5, output_tokens: 1 },
+              total_token_usage: { input_tokens: 5, output_tokens: 1 },
+            },
+          },
+        },
+        {
+          type: "event_msg",
+          timestamp: "2026-12-20T09:02:00Z",
+          payload: { type: "task_complete", turn_id: "turn-1" },
+        },
+      ]
+        .map((entry) => JSON.stringify(entry))
+        .join("\n") + "\n",
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "gpt-5.4",
+              startedAt: "2026-12-20T08:55:00Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+      { file: "rollout-a.jsonl" },
+    ),
+  },
+];
+
+for (const spec of handledScenarios)
+  void test(spec.name, () => {
+    const [py, ts] = [sandbox(spec), sandbox(spec)];
+    const args = ["--from", spec.from ?? "claude", ...NOW, ...mapArgs];
+    try {
+      const expected = python(py, spec, args);
+      const actual = port(ts, spec, args);
+      assert.equal(actual.status, "handled", spec.name);
+      assert.deepEqual(actual, normalizeReplay(expected), spec.name);
+      assert.deepEqual(snapshot(ts), snapshot(py), spec.name);
+    } finally {
+      rmSync(py, { recursive: true, force: true });
+      rmSync(ts, { recursive: true, force: true });
+    }
+  });
+
 const deferScenarios: Scenario[] = [
-  {
-    name: "recentRuns window inference defers to Python",
-    files: mappedFiles(
-      claudeRow("req-1"),
-      [{ id: "thread-a", ref: "PR-1", state: "closed", role: "implementer", harness: "t3" }],
-      [{ threadId: "thread-a", recentRuns: [] }],
-    ),
-  },
-  {
-    name: "worktreePath window inference defers to Python",
-    files: mappedFiles(
-      claudeRow("req-1"),
-      [{ id: "thread-a", ref: "PR-1", state: "closed", role: "implementer", harness: "t3" }],
-      [{ threadId: "thread-a", worktreePath: "/repo" }],
-    ),
-  },
   {
     name: "markdown plan file defers to Python",
     files: {
@@ -474,12 +649,6 @@ const deferScenarios: Scenario[] = [
       ]),
       [`${PLANS_DIR}/plan.md`]: "# plan\n",
     },
-  },
-  {
-    name: "orchestrator role defers to Python",
-    files: mappedFiles(claudeRow("req-1"), [
-      { id: "thread-a", ref: "PR-1", state: "closed", role: "orchestrator", harness: "t3" },
-    ]),
   },
   {
     name: "snapshot with invalid state defers to Python",
