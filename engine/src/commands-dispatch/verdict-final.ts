@@ -97,6 +97,7 @@ export function shadowOf(
   bound?: BoundGuard,
 ): { shadowed: boolean; rounds: PyObject[]; claim?: Row } {
   if (slot !== undefined) return claimSlot(entries, run, subject, budget, slot, now);
-  const { rounds, round } = requireFreshPull(entries, run, subject, budget, bound);
+  // Without a budget: the caller turns a used-up cap into its hold.
+  const { rounds, round } = requireFreshPull(entries, run, subject, undefined, bound);
   return { shadowed: round, rounds };
 }

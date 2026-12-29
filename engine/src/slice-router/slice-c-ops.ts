@@ -12,11 +12,17 @@ export { ops, runProdCheck } from "./slice-ops.ts";
 
 export const landCheck: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {
   const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
-  return landCheckCmd(["land-check", ...argv], {
-    cwd,
-    ...(ctx.home === undefined ? {} : { home }),
-    env: ctx.home === undefined ? vars : { ...vars, HOME: home },
-  });
+  const landingLock = { meter: ctx.route.lockMeter, timedOut: false };
+  ctx.route.landingLock = landingLock;
+  return landCheckCmd(
+    ["land-check", ...argv],
+    {
+      cwd,
+      ...(ctx.home === undefined ? {} : { home }),
+      env: ctx.home === undefined ? vars : { ...vars, HOME: home },
+    },
+    landingLock,
+  );
 };
 
 export const status: Handler = (argv, { cwd, env, home, assetsPath }, ctx) => {

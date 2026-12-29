@@ -198,7 +198,7 @@ class Contract(unittest.TestCase):
             self.assertEqual({event for event in EVENTS if expression(guard, context(name, event))}, events)
             self.assertFalse([event for event in EVENTS if expression(guard, context(name, event, batch=True))])
 
-    def test_batch_runs_all_four_process_shards(self):
+    def test_batch_runs_queue_process_shards(self):
         _, jobs_text = text("typescript").split("\njobs:\n", 1)
         guards = dict(re.findall(r"(?ms)^  ([\w-]+):\n(?:(?!^  [\w-]+:\n).)*?^    if: ([^\n]+)$", jobs_text))
         needs = {"needs.ts-selection.outputs.run_suite": "true", "needs.ts-unit-and-gates.result": "success"}

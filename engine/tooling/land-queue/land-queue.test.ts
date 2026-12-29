@@ -176,6 +176,22 @@ void test("applies failure precedence and never blames pulls for infrastructure"
   assert.equal(decide([suite()], 1).action, "eject");
 });
 
+void test("treats a timeout without named failing tests as environment", () => {
+  const hung = suite({ conclusion: "timed_out" });
+  const retry = (failureClass: string) => ({ action: "retry-failed-jobs", failureClass });
+  assert.deepEqual(decide([hung]), retry("environment"));
+  assert.deepEqual(decide([hung], 3, 1), {
+    action: "backoff",
+    failureClass: "environment",
+    notBeforeMs: 301_000,
+  });
+  assert.deepEqual(decide([{ ...hung, failedTests: ["real"] }]), {
+    action: "bisect",
+    failureClass: "functional-defect",
+  });
+  assert.deepEqual(decide([{ ...hung, infrastructure: true }]), retry("infrastructure"));
+});
+
 void test("passes only when every required suite is present and green", () => {
   const upload = suite({ role: "artifact-upload" });
   assert.deepEqual(sample([...green, upload]), { action: "pass" });

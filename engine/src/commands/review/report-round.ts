@@ -124,7 +124,14 @@ export function reportReviewRound(input: RoundReport, port: RoundPort): number {
   const { print } = port;
   if (truthy(a.self_review)) return selfReview(input, print);
   const { ciRetry, ciAction } = preamble(input, port);
-  const outcome = reviewOutcome(recorded, n, options);
+  const outcome = reviewOutcome(recorded, n, {
+    max_rounds: options.max_rounds,
+    stop_on_regression: options.stop_on_regression,
+    after_cap_blocking: options.after_cap_blocking,
+    block_followups_before_cap: options.block_followups_before_cap,
+    round_counting: options.round_counting,
+    block_other_in_delta: options.block_other_in_delta,
+  });
   port.observe(outcome === "clean");
   const escalation = (action: string) =>
     outcome !== "clean" && (outcome === "redesign" || total >= threshold)

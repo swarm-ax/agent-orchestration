@@ -26,8 +26,6 @@ export function observedIdentity(
 ): { refusal?: string; adopted?: string } {
   if (file === undefined) return {};
   const message = "use an observation for the recorded worker and run";
-  if (bound?.worker !== undefined && file.worker !== undefined && file.worker !== bound.worker)
-    return { refusal: message };
   const hint = file.supplied ?? bound?.workerRun;
   if (file.run !== undefined && hint !== undefined && hint !== run) {
     if (!uniqueSpelling(hint, run, accepted))

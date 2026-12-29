@@ -427,6 +427,22 @@ for (const variant of ["different", "version", "external", "unrelated", "canonic
     if (variant === "unrelated" || variant === "canonical") {
       assert.equal(result.status, "handled");
       assert.equal(result.exitCode, 0);
+      if (variant === "unrelated") {
+        const lines = readFileSync(ledger, "utf8").trim().split("\n");
+        const appended = JSON.parse(lines.at(-1) ?? "{}") as Record<string, unknown>;
+        assert.deepEqual(Object.keys(appended).slice(0, 10), [
+          "event",
+          "repo",
+          "ref",
+          "base",
+          "head",
+          "role",
+          "provider",
+          "model",
+          "effort",
+          "family",
+        ]);
+      }
     } else {
       assert.deepEqual(result, { status: "defer", reason: "scope receipt identity" });
       assert.deepEqual(tree(box), before);

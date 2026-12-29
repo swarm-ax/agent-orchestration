@@ -1,8 +1,18 @@
 // `orch_landing_base.recheck_ledger_before_execution` (B7a P8a, Architect #52 point 3).
 import { Defer } from "../../review/report-text.ts";
+import {
+  ReviewsLockTimeoutError,
+  metered,
+  type LockMeter,
+  reviewsLockBudget,
+  underReviewsLock,
+  type ReviewsLockBudget,
+} from "../../review/reviews-lock.ts";
 import { HOLD, stop, type LandingStop } from "../stop.ts";
+import { reviewsLockPath } from "./state-files.ts";
 
 export type RevalidateFn = () => LandingStop | null;
+export const LANDING_RECHECK_ATTEMPTS = 8;
 export type RecheckPorts = {
   readonly lock: <T>(dl: number | undefined, work: () => T) => T;
   readonly revision: () => unknown;
@@ -10,6 +20,70 @@ export type RecheckPorts = {
   readonly reloadUnlocked?: () => unknown;
   readonly refreshLocked: () => void;
 };
+
+type LandingReviewsLock = Pick<RecheckPorts, "lock"> & {
+  reset: () => void;
+};
+
+/** Used by every reviews-lock acquisition of a land-check invocation. */
+export function landingReviewsLock(
+  env: Readonly<Record<string, string | undefined>>,
+  realpath: () => string,
+  monotonic: () => number,
+  before: () => (() => void) | undefined,
+  meter?: LockMeter,
+): LandingReviewsLock {
+  let budget: ReviewsLockBudget | undefined;
+  let deadline: number | undefined;
+  const remainingMs = () =>
+    deadline === undefined ? Number.POSITIVE_INFINITY : (deadline - monotonic()) * 1000;
+  return {
+    reset: (): void => {
+      budget = undefined;
+    },
+    lock<T>(dl: number | undefined, work: () => T): T {
+      deadline = dl;
+      const real = realpath();
+      const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
+        before,
+        remainingMs,
+      }));
+      const checkDeadline = () => {
+        // The lock can become free just as the deadline expires.
+        if (remainingMs() <= 0)
+          throw new ReviewsLockTimeoutError(reviewsLockPath(real), active.limitMs, true);
+      };
+      checkDeadline();
+      return metered(active, meter, () =>
+        underReviewsLock(real, active, () => {
+          checkDeadline();
+          return work();
+        }),
+      );
+    },
+  };
+}
+
+type LockTimeoutResult = {
+  status: "handled";
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+};
+
+export function reviewsLockTimeoutResult(err: unknown): LockTimeoutResult | undefined {
+  if (!(err instanceof ReviewsLockTimeoutError)) return undefined;
+  const [exitCode, action] = err.deadlineExpired
+    ? [3, "wait-checks budget expired"]
+    : [1, `${err.message}; check active orch processes and rerun land-check`];
+  return {
+    status: "handled" as const,
+    exitCode,
+    stdout: `action: ${action}\n`,
+    stderr: "",
+  };
+}
+
 const none = (a: Readonly<Record<string, unknown>>, k: string): boolean =>
   a[k] === undefined || a[k] === null;
 
@@ -34,9 +108,11 @@ export function recheckLedger(
   const revalidate = a["_revalidate_ledger_decision"];
   if (typeof revalidate !== "function" || ports === undefined)
     throw new Defer("ledger recheck requires recheck ports and callable revalidator");
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < LANDING_RECHECK_ATTEMPTS; i++) {
+    let current: unknown;
     const stable = ports.lock(dl, () => {
       const cur = ports.revision();
+      current = cur;
       if (
         sameRevision(cur, a["_landing_evidence_revision"]) ||
         ports.advanceIfUnaffected?.(cur) === true
@@ -45,14 +121,12 @@ export function recheckLedger(
         onStable?.();
         return true;
       }
-      if (!ports.reloadUnlocked) {
-        ports.refreshLocked();
-        a["_landing_evidence_revision"] = cur;
-      }
       return false;
     });
     if (stable) return null;
-    if (ports.reloadUnlocked) a["_landing_evidence_revision"] = ports.reloadUnlocked();
+    if (ports.reloadUnlocked) current = ports.reloadUnlocked();
+    else ports.refreshLocked();
+    a["_landing_evidence_revision"] = current;
     const held = (revalidate as RevalidateFn)();
     if (held !== null) return held;
   }

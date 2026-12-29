@@ -61,6 +61,7 @@ export * from "./range-read.ts";
 export * from "./receipt-checks.ts";
 export * from "./receipt-closing.ts";
 export * from "./recheck.ts";
+export type { LockMeter } from "../../review/reviews-lock.ts";
 export * from "./reconcile.ts";
 export * from "./redact.ts";
 export * from "./ref-key.ts";

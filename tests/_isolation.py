@@ -101,7 +101,7 @@ def _cli_env(env):
     child_env = dict(os.environ if env is None else env)
     for key in ("HOME", "AGENT_ORCHESTRATION_ASSETS", "AO_PRIVATE_TERMS", "XDG_CONFIG_HOME"):
         child_env.setdefault(key, os.environ[key])
-    for key in ("TMPDIR", "AO_SCRATCH_MANAGED_DIR"):
+    for key in ("TMPDIR", "AO_SCRATCH_MANAGED_DIR", "AO_ALLOW_PYTHON"):
         if key in os.environ:
             child_env.setdefault(key, os.environ[key])
     child_env["USERPROFILE"] = child_env["HOME"]
@@ -205,11 +205,14 @@ def bind_orch(script, workspace, *flags):
     """Bind a fixture's workspace and options for repeated in-process CLI calls."""
     from unittest.mock import patch
 
-    with patch.object(sys, "path", [str(script.parent), *sys.path]):
-        import orch
+    if os.environ.get("ORCH_BIN") and os.path.basename(os.fspath(script)) == "orch.py":
+        module = None
+    else:
+        with patch.object(sys, "path", [str(script.parent), *sys.path]):
+            import orch as module
 
     def invoke(*args, cwd=None):
-        return run_orch(orch, str(script), [*map(str, args), *flags], cwd or workspace, dict(os.environ))
+        return run_orch(module, str(script), [*map(str, args), *flags], cwd or workspace, dict(os.environ))
 
     return invoke
 

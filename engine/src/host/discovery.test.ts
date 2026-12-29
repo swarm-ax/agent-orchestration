@@ -201,6 +201,40 @@ void test("parseAvailableFileContent handles capabilities JSON, errors, and plai
     reason: "empty.json (capabilities JSON lists no provider that can run a child task)",
   });
 
+  const emptyProviders = parseAvailableFileContent("empty.json", '{"providers":[]}');
+  assert.deepEqual(emptyProviders, {
+    ok: false,
+    reason: "empty.json (capabilities JSON lists no provider that can run a child task)",
+  });
+
+  const t3Caps = parseAvailableFileContent(
+    "caps.json",
+    JSON.stringify({
+      providers: [
+        {
+          providerInstanceId: "codex",
+          canRunChildTask: true,
+          models: [{ id: "gpt-6-2-sol" }, { id: "gpt-6-luna" }],
+        },
+        {
+          providerInstanceId: "disabled-p",
+          canRunChildTask: true,
+          disabled: true,
+          models: [{ id: "gpt-6-2-sol" }],
+        },
+        {
+          providerInstanceId: "no-child",
+          canRunChildTask: false,
+          models: [{ id: "claude-opus-5-5" }],
+        },
+        { providerInstanceId: "empty-m", canRunChildTask: true, models: [] },
+      ],
+    }),
+  );
+  assert.equal(t3Caps.ok, true);
+  assert.equal(t3Caps.capabilities, true);
+  assert.deepEqual(t3Caps.pairs, ["codex:gpt-6-2-sol", "codex:gpt-6-luna"]);
+
   const plain = parseAvailableFileContent(
     "pairs.txt",
     "# comment\npool_a:m1, pool_b:m2 # inline\r\npool_c:m3\n",

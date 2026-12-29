@@ -29,7 +29,10 @@ export function reviewCaps(
   let options: ReviewOptions | undefined;
   return (rounds) => {
     if (options === undefined) {
-      const found = reviewOptions(assets, projectOptions(root, false));
+      const found = reviewOptions(
+        { map: assets.map, text: assets.text, harness: null },
+        projectOptions(root, false),
+      );
       options = {
         max_rounds: found.max_rounds,
         stop_on_regression: found.stop_on_regression,

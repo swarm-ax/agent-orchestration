@@ -34,12 +34,8 @@ const GATES = ["select", "dispatch-check", "review-round", "land-check"];
 /** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
 const GATE_DEFERS: readonly string[] = [
   "select --rubric",
-  "dispatch-check --ref item-7 --expected codex:gpt-6-2-sol@low,default",
-  "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high",
-  "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high --provider claude --model claude-opus-5-5 --effort high",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
-  "review-round --ref item-7 --selection sel-fixture-1",
   "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",
   "land-check --plan --ref item-7 --risk low",
   "land-check --ref item-7 --risk low --target github.com/maintainers/orchard#7 --adapter github --operation merge --assets absent.yaml",

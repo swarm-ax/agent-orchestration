@@ -63,7 +63,10 @@ function dedup(matched: readonly PosRef[]): rev.Recorded[] {
     if (Object.hasOwn(row, "_adjudications")) throw new PyValueError(BAD_ADJ);
     if (rev.truthy(row.adjudication_ids)) throw new Defer("adjudicated rounds need history");
     const k = `${ref}\0${rev.runKey(row.run_id) ?? String(pos)}`;
-    byKey.set(k, { at: byKey.get(k)?.at ?? pos, ref, row });
+    const prev = byKey.get(k);
+    const at: number = prev !== undefined ? prev.at : pos;
+    const entry: rev.Recorded = { at, ref, row };
+    byKey.set(k, entry);
   }
   return [...byKey.values()].sort((a, b) => a.at - b.at);
 }

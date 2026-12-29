@@ -294,10 +294,13 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   return assets;
 }
 
+export function plainLabel(ref: string): string | undefined {
+  return SIMPLE_LABEL.test(ref) && !GENERATED_ID.test(ref) ? ref : undefined;
+}
+
 export function checkDispatchPause(home: string, ref: string, journal: ReadJournal): void {
   const urlNumber = PULL_URL.exec(ref)?.[1] ?? BARE_REF.exec(ref)?.[1];
-  const label = SIMPLE_LABEL.test(ref) && !GENERATED_ID.test(ref) ? ref : undefined;
-  requireNoPause(`${home}/plans`, ref, urlNumber, label, undefined, journal);
+  requireNoPause(`${home}/plans`, ref, urlNumber, plainLabel(ref), undefined, journal);
 }
 
 export function readReceipt(

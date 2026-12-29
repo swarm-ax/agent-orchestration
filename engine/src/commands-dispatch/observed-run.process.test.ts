@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
+import { pythonRegex } from "../parity/regex.ts";
 import {
   lines,
   paused,
@@ -143,6 +144,46 @@ const cases = [
     },
   ),
   observed("exact plain spelling blocks alias", {}, { ledger: bound("turn:01", true) }),
+  observed(
+    "legacy adoption includes the bound worker in the T3 advisory",
+    { childThreadId: undefined, serviceTier: null },
+    {
+      ledger: lines(
+        receipt(),
+        receipt({
+          event: "select",
+          worker_run: "turn:01",
+          worker: "worker with spaces",
+          exact_run: false,
+        }),
+      ),
+      oracleOutput: pythonRegex(
+        String.raw`dispatch-check: unverified \(service_tier\)\nadvisory: .*"childRunId": "turn%253A01", "childThreadId": "worker with spaces"\}\nrecorded turn: turn:01;`,
+      ),
+    },
+  ),
+  observed(
+    "legacy adoption accepts an observation with a worker when the bound worker is empty",
+    {},
+    {
+      ledger: lines(
+        receipt(),
+        receipt({ event: "select", worker_run: "turn:01", worker: "", exact_run: false }),
+      ),
+      oracleOutput: pythonRegex(String.raw`dispatch-check: ok\nrecorded turn: turn:01;`),
+    },
+  ),
+  observed(
+    "legacy adoption defers for a non-ASCII bound worker",
+    { childThreadId: undefined },
+    {
+      ledger: lines(
+        receipt(),
+        receipt({ event: "select", worker_run: "turn:01", worker: "équipe", exact_run: false }),
+      ),
+      defers: true,
+    },
+  ),
   observed(
     "no effort on replay",
     { effort: undefined },
@@ -303,9 +344,30 @@ const direct = [
   "--expected",
   "claude:claude-opus-5-5@high",
 ];
+const localDirect = direct.map((value) => (value === ref ? "topic" : value));
+const plainLocal = ["--ref", "topic", "--expected", "claude:claude-opus-5-5@high", "--now", NOW];
+
 void test("observed without selection", () =>
   runCases([
     observed("ignores the observed turn", {}, { args: direct, ledger: "", strictState: true }),
+    observed(
+      "plain expected settings after an observed dispatch",
+      {},
+      {
+        args: plainLocal,
+        before: localDirect,
+        ledger: "",
+      },
+    ),
+    observed(
+      "observed dispatch after plain expected settings",
+      {},
+      {
+        args: localDirect,
+        before: plainLocal,
+        ledger: "",
+      },
+    ),
     observed(
       "local work without a receipt",
       { executedModel: "claude-opus-5-5" },
@@ -339,6 +401,16 @@ void test("observed without selection", () =>
       "capped",
       {},
       { args: direct, ledger: lines(...rounds(3)), defers: true, refused: true },
+    ),
+    observed(
+      "explicit reviewer at the cap",
+      {},
+      {
+        args: [...direct, "--role", "reviewer"],
+        ledger: lines(...rounds(3)),
+        defers: true,
+        refused: true,
+      },
     ),
     observed(
       "paused",

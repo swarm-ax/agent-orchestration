@@ -6,13 +6,22 @@ import * as st from "./node-cap-step.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import { decorateLocal, forge, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
+import { decorateLocal, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
 import {
   nodeRecordPorts,
   nodeRoundPorts,
   runNodeRecord,
   type NodeRoundOptions,
 } from "./node-round-ports.ts";
+
+export { withArchiveMemo } from "./entry-e1.ts";
+// The CLI adapter takes the lock budget from here, to stay within its import limit.
+export {
+  metered,
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+  type LockMeter,
+} from "./reviews-lock.ts";
 
 export {
   evaluateNodeCapRecovery,
@@ -68,48 +77,22 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): 
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env, o.admission);
-  let dry = false;
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
-  const closed: { row: rev.Row; rounds: readonly rev.Row[] }[] = [];
-  const runDry = <T>(w: () => T) => {
-    dry = true;
-    try {
-      w();
-    } catch (e) {
-      if (e instanceof h.Defer || h.deferralReason(e) !== undefined) throw e;
-    } finally {
-      dry = false;
-    }
-  };
-  const checkLine = (r: rev.Row) =>
-    void reviewLine(decorateLocal(r, t.a.ref, o.admission?.identity), {
-      host: "dry",
-      key: "0".repeat(32),
-      version: h.installedVersion(),
-    });
+  let staged: (() => void) | undefined;
+  let closed: { row: rev.Row; rounds: readonly rev.Row[] } | undefined;
   return {
-    lock: (w) => {
-      precheckDecide(t, hc, io, o);
-      runDry(w);
-      closed.length = 0;
-      let out;
-      try {
-        out = st.runCapLock(t.path, io.rp, () => {
-          o.admission?.verify();
-          return w();
-        });
-      } catch (error) {
-        if (error instanceof h.Changed) throw error;
-        const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
-        if (why !== undefined) {
-          throw new forge.PyValueError(
-            `review ledger state changed under lock (${why}); inspect ${t.path} and rerun review-round`,
-          );
-        }
-        throw error;
-      }
-      const hit = closed[0];
+    lock: (work) => {
+      const out = st.runCapLock(t, io, o, () => {
+        staged = undefined;
+        closed = undefined;
+        pin = undefined;
+        patch = undefined;
+        precheckDecide(t, hc, io, o);
+        const answer = work();
+        return () => (staged?.(), answer);
+      });
+      const hit = closed;
       if (hit !== undefined) {
         const { row, rounds } = hit;
         const repo = h.isStr(row.repo) ? row.repo : t.repo;
@@ -136,10 +119,14 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al).rounds,
     cycleId: () => randomUUID().replaceAll("-", ""),
     append: (row, ready) => {
-      if (dry) return checkLine(row);
-      io.append(row, ready);
+      reviewLine(decorateLocal(row, t.a.ref, o.admission?.identity), {
+        host: "dry",
+        key: "0".repeat(32),
+        version: h.installedVersion(),
+      });
+      staged = () => io.append(row, ready);
       if (rev.closingRow(row))
-        closed.push({ row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al).rounds });
+        closed = { row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al).rounds };
     },
   };
 }
@@ -230,7 +217,6 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
     record: (inp, ctx) => {
       const repo = h.isStr(inp.record.repo) ? inp.record.repo : "";
       const hc = { a, root: ctx.repoDir, repo, env: o.env, conf: o.conflictConfined };
-      precheckRecord(hc, inp, o);
       const names = new Set<string>([repo]);
       const track = (xs: Iterable<string>) => [...xs].map((n) => (names.add(n), n));
       const p = { a, repoDir: ctx.repoDir, repo, assets: ctx.assets, ...o, retry: ctx.retry };
@@ -244,6 +230,10 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const cap = capFlow(hc, inp, ctx.retry, names);
       return runNodeRecord(inp, {
         ...br,
+        preflight: (lines, current) => {
+          br.preflight?.(lines, current);
+          precheckRecord(hc, inp, o);
+        },
         checkoutIdentity: (id) => track(br.checkoutIdentity(id)),
         refRows: (ns) => (track(ns), track(br.refRows(ns))),
         cap: ctx.lineageStart === undefined ? cap : { ...cap, lineageStart: ctx.lineageStart },

@@ -10,7 +10,7 @@ import {
   type readArgs,
 } from "./result.ts";
 import { finalSlot, requireKeptBase, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate } from "./verdict-holds.ts";
+import { budgetOptions, precheckDispatchGate, requireUnderCap } from "./verdict-holds.ts";
 import { observationAdvisory, verified, observedFlags } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import { record, type ReadyAttempt } from "./verdict-write.ts";
@@ -48,14 +48,16 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): ReadyAtt
     : "";
   const slot = finalSlot(args, run, assets, env, tip);
   if (slot !== undefined) requireKeptBase(slot, env);
-  const { shadowed, claim } = shadowOf(
+  const budget = budgetOptions(assets, env);
+  const { shadowed, claim, rounds } = shadowOf(
     view.entries.map(({ row, text }) => ({ row, text })),
     false,
     subject,
-    budgetOptions(assets, env),
+    budget,
     slot,
     now,
   );
+  if (slot === undefined) requireUnderCap(rounds, { repo, ref }, budget);
   if (shadowed || (slot !== undefined && claim === undefined)) deferNow("review history");
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });

@@ -143,12 +143,9 @@ export function requireNoPause(
   journal?: ReadJournal,
 ): void {
   const named = number === undefined ? undefined : spells(number);
-  const wanted = label?.toLowerCase();
-  const simpleLabel =
-    number === undefined &&
-    wanted !== undefined &&
-    SIMPLE_LABEL.test(wanted) &&
-    !GENERATED_ID.test(wanted);
+  const spoken = label?.toLowerCase();
+  const wanted = spoken !== undefined && GENERATED_ID.test(spoken) ? undefined : spoken;
+  const simpleLabel = number === undefined && wanted !== undefined && SIMPLE_LABEL.test(wanted);
   const unnamed = (named ?? wanted) === undefined;
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));

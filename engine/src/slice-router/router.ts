@@ -86,6 +86,7 @@ export interface RouteContext extends RuntimeOptions {
   env: Env;
   selectCapture?: SelectCapture | undefined;
   lockMeter?: LockMeter | undefined;
+  landingLock?: { meter?: LockMeter | undefined; timedOut: boolean };
   /** A working, parity-green native target exists for this host. */
   nativeAvailable: boolean;
   /** The pinned Node (Active LTS, major >= 26) and TypeScript source exist. */

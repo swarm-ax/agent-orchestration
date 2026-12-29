@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import type { Exec, ExecRequest } from "../../core/git-exec.ts";
+import { gitConfigSemantic } from "../review/git-config-watch.ts";
 import { defer } from "../review/node-round-helpers.ts";
 import { nodeTempTree } from "./forge/entry.ts";
 
@@ -22,11 +23,7 @@ function checkoutRevision(root: string): string {
     paths.push(link);
     common = resolve(git, readFileSync(link, "utf8").trim());
   }
-  paths.push(
-    resolve(git, "config.worktree"),
-    resolve(common, "config"),
-    resolve(common, "packed-refs"),
-  );
+  paths.push(resolve(git, "config.worktree"), resolve(common, "packed-refs"));
   for (const ref of [resolve(git, "HEAD"), resolve(common, "refs/remotes/origin/HEAD")]) {
     paths.push(ref);
     if (statSync(ref, { throwIfNoEntry: false })?.isFile() === true) {
@@ -35,12 +32,12 @@ function checkoutRevision(root: string): string {
         paths.push(resolve(common, target.slice(5)));
     }
   }
-  return paths
-    .map((path) => {
-      const st = statSync(path, { bigint: true, throwIfNoEntry: false });
-      return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : "-";
-    })
-    .join("/");
+  const stamps = paths.map((path) => {
+    const st = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return st ? `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}` : "-";
+  });
+  // By content: git rewrites this file for every branch of every linked worktree.
+  return [...stamps, gitConfigSemantic(resolve(common, "config")) ?? "-"].join("/");
 }
 
 export function admissionReader(root: string, read: () => string): () => string {

@@ -11,7 +11,7 @@ import type { LineageStart } from "./lineage-round.ts";
 import { annotateRound, checkDivergence } from "./new-round.ts";
 import type { HygieneDelta } from "./new-round.ts";
 import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
-import type { OrdinaryBudget, ReviewOptions } from "./outcome.ts";
+import type { OrdinaryBudget } from "./outcome.ts";
 import { recordPatch } from "./patch.ts";
 import type { PatchHooks } from "./patch.ts";
 import { truthy } from "./projection.ts";
@@ -119,7 +119,11 @@ export function requireCoordinates(
 /** `ordinary_budget`, or the policy repair it asks for. */
 function budget(rounds: readonly Row[], options: Row): OrdinaryBudget | string {
   try {
-    return ordinaryBudget(rounds, options as unknown as ReviewOptions);
+    return ordinaryBudget(rounds, {
+      max_rounds: options.max_rounds as number,
+      round_counting:
+        typeof options.round_counting === "string" ? options.round_counting : undefined,
+    });
   } catch (error) {
     if (error instanceof TypeError || !(error instanceof Error)) throw error;
     return error.message;

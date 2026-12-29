@@ -13,6 +13,8 @@ export type PlainGitOptions = {
   readonly requireFullHistory?: boolean;
   readonly mode?: "identity" | "refs";
   readonly scoped?: boolean;
+  /** Compare the local config without its `[branch "<name>"]` sections; `scoped` implies it. */
+  readonly semanticConfig?: boolean;
   readonly maxEntries?: number;
   readonly exec?: Exec;
   readonly platform?: NodeJS.Platform;
@@ -124,6 +126,7 @@ function topology(
   env: EnvMap,
   platform: NodeJS.Platform,
   scoped = false,
+  semanticConfig = scoped,
 ) {
   const rootReal = watchDir(journal, root, true);
   const [gitDir, rawCommonDir] = gitDirs(journal, rootReal);
@@ -135,8 +138,8 @@ function topology(
     for (const name of ["reftable", "remotes", "branches"]) watchAbsent(journal, join(dir, name));
   const head =
     readPlain(scoped ? createReadJournal() : journal, join(gitDir, "HEAD")) ?? unsupported();
-  if (scoped) watchGitConfigSemantic(journal, commonDir, gitDir);
-  const local = scoped ? [] : [join(commonDir, "config"), join(gitDir, "config.worktree")];
+  if (semanticConfig) watchGitConfigSemantic(journal, commonDir, gitDir);
+  const local = semanticConfig ? [] : [join(commonDir, "config"), join(gitDir, "config.worktree")];
   const origins = sealConfigs(journal, local, env, platform);
   return { rootReal, gitDir, commonDir, head, origins, remotes: new Set<string>() };
 }
@@ -338,7 +341,9 @@ export function watchPlainGit(
       for (const name of ["shallow", "info/grafts"]) watchAbsent(journal, join(commonDir, name));
     askGit(opts, snapshot, sealed);
 
-    topology(journal, root, snapshot, platform, opts?.scoped === true);
+    const scoped = opts?.scoped === true;
+    const semantic = scoped || opts?.semanticConfig === true;
+    topology(journal, root, snapshot, platform, scoped, semantic);
     journal.addCheck(sameEnv);
     if (!gate.verify()) unsupported();
     if (opts?.mode === "identity") return;

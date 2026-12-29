@@ -320,6 +320,7 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
     [loaded.issues.length, loaded.issues[0]?.row.run_id, loaded.issues[0]?.ref],
     [1, "iss-r1", "github.com/org/demo#42"],
   );
+  assert.deepEqual(Object.keys(loaded.issues[0] ?? {}), ["at", "ref", "row"]);
 
   const turnRow: Row = {
     event: "review-round",

@@ -175,9 +175,11 @@ void test("the reviews lock is the first lock taken, and only the write takes th
     },
   });
   assert.equal(free.kind, "recorded");
-  const steps = ["refresh", "decorate", "write", "admit", "unlock"];
+  const steps = ["refresh", "write", "admit", "unlock"];
   // a2b-r1 F1 and a2b-r2 F2: the writer's check and one lockless read come first, for what defers.
-  assert.deepEqual(seen, ["check", "read", `lock ${path}.reviews.lock.sqlite`, ...steps]);
+  assert.deepEqual(seen.slice(0, 3), ["check", "read", "decorate"]);
+  assert.equal(seen[3], `lock ${path}.reviews.lock.sqlite`);
+  assert.deepEqual(seen.slice(4), steps);
   const [line] = readFileSync(path, "utf8").split("\n");
   assert.equal((JSON.parse(line ?? "") as Row).host_id, "host-1");
 });
@@ -193,7 +195,8 @@ void test("the reviews lock is named from the ledger's real path, as Python's re
     ports(linked, seen, { realpath: (file) => realpathSync(file) }),
   );
   assert.equal(turn.kind, "recorded");
-  assert.deepEqual(seen.slice(0, 3), ["check", "read", `lock ${path}.reviews.lock.sqlite`]);
+  assert.deepEqual(seen.slice(0, 3), ["check", "read", "decorate"]);
+  assert.equal(seen[3], `lock ${path}.reviews.lock.sqlite`);
 });
 
 void test("the admission runs inside the writers' lock, so no writer comes between it and the row", () => {
@@ -267,11 +270,11 @@ void test("an admission hold returns before the write and leaves the ledger as i
     kind: "invalid",
     message: "hold: the identity snapshot changed; rerun review-round",
   });
-  assert.deepEqual(seen.slice(-4), ["decorate", "write", "admit", "unlock"]);
+  assert.deepEqual(seen.slice(-4), ["refresh", "write", "admit", "unlock"]);
   assert.equal(readFileSync(path, "latin1"), before);
 });
 
-void test("a turn the port does not record defers inside the lock and writes nothing", () => {
+void test("a deferred turn leaves the ledger intact", () => {
   const path = ledger([{ ...round, run_id: "r0", result: "findings" }]);
   const before = readFileSync(path, "latin1");
   const adjudicated = () => [{ adjudication_id: "a1" }];
@@ -291,7 +294,7 @@ void test("a turn the port does not record defers inside the lock and writes not
     const seen: string[] = [];
     const run = () => recordReview(input(path, record), ports(path, seen, overrides));
     assert.throws(run, (error) => error instanceof Defer && error.message === message, message);
-    assert.equal(seen.at(-1), "unlock");
+    assert.equal(seen.at(-1), record.note !== undefined ? "unlock" : "read");
     assert.equal(seen.includes("write"), record.note !== undefined, message);
     assert.equal(readFileSync(path, "latin1"), before);
   }
@@ -455,16 +458,17 @@ void test("the store's writer defers on storage it does not mirror, split or ord
   assert.throws(() => unknown({}, pass), Defer);
 });
 
-void test("the lockless read defers only on what defers, and reports other errors under the lock (a2b-r1 F1)", () => {
+void test("the lockless read reports a read error before locking (a2b-r1 F1)", () => {
   // A ledger whose folder does not exist yet: the lockless read finds no rows before the folder.
   const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
   const seen: string[] = [];
   assert.equal(recordReview(input(fresh, self), ports(fresh, seen)).kind, "recorded");
-  assert.deepEqual(seen.slice(0, 3), ["check", "read", `lock ${fresh}.reviews.lock.sqlite`]);
+  assert.deepEqual(seen.slice(0, 3), ["check", "read", "decorate"]);
+  assert.equal(seen[3], `lock ${fresh}.reviews.lock.sqlite`);
   // A review row without adjudication IDs defers nothing.
   const empty = ledger([{ ...round, run_id: "r0", adjudication_ids: [] }]);
   assert.equal(recordReview(input(empty, self), ports(empty, [])).kind, "recorded");
-  // A read that fails reports under the lock, as Python's read does.
+  // The read error stops preparation before acquisition.
   const failing = ledger();
   const order: string[] = [];
   let reads = 0;
@@ -475,13 +479,7 @@ void test("the lockless read defers only on what defers, and reports other error
     },
   });
   assert.throws(() => recordReview(input(failing, self), failed), LedgerAccessError);
-  assert.deepEqual(order, [
-    "check",
-    "read 1",
-    `lock ${failing}.reviews.lock.sqlite`,
-    "refresh",
-    "unlock",
-  ]);
+  assert.deepEqual(order, ["check", "read 1"]);
 });
 
 void test("the writer's check defers on what defers its write and needs no row, before any lock or file (a2b-r2 F2)", () => {
@@ -595,6 +593,6 @@ void test("a truncation or replacement while waiting discards the old review vie
     );
     assert.ok(result.kind === "recorded" && result.written);
     assert.equal(result.n, replace ? 2 : 1);
-    assert.deepEqual(seen.slice(0, 5), ["check", "read", "lock", "read", "lock"]);
+    assert.deepEqual(seen.slice(0, 6), ["check", "read", "lock", "read", "decorate", "lock"]);
   }
 });

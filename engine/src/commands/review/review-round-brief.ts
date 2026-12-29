@@ -92,8 +92,9 @@ function suiteSetting(admission: Admission, target: Target, local: boolean): boo
   const checkout = local ? rev.projectOptions(root, false) : {};
   const fresh = local && target.fresh;
   const policy = fresh ? target.policy : checkout;
-  const options = rev.reviewOptions(assets, policy);
-  if (fresh && options.post_cap_fix_review !== "once") rev.reviewOptions(assets, checkout);
+  const roundAssets: rev.RoundAssets = { map: assets.map, text: assets.text, harness: null };
+  const options = rev.reviewOptions(roundAssets, policy);
+  if (fresh && options.post_cap_fix_review !== "once") rev.reviewOptions(roundAssets, checkout);
   const project = policy["Review-options"];
   const configured = rev.isMap(project) ? project.reviewer_runs_ci_suites : undefined;
   return (configured ?? preference(assets.map, "review.reviewer_runs_ci_suites")) === true;
@@ -146,7 +147,8 @@ function briefOutput(
     const diff = gitFix(repoDir, [
       "--no-replace-objects",
       "diff",
-      ...candidate,
+      candidate[0],
+      candidate[1],
       "--no-ext-diff",
       "--no-textconv",
       "--ignore-submodules=none",
@@ -194,6 +196,7 @@ export function runReviewRoundBrief(
   let target: Target | undefined;
   const read = () =>
     (target ??= readTarget(a, admission, repoDir === undefined ? root : directory));
+  const roundAssets: rev.RoundAssets = { map: assets.map, text: assets.text, harness: null };
   const pre = rev.preLedger(a, {
     home: ports.home,
     isDir: (path) => ports.isDir(resolve(ctx.cwd, path)),
@@ -204,7 +207,7 @@ export function runReviewRoundBrief(
       lines.push(...facts.warnings.map((warning) => `warning: ${warning}`));
       return facts.skillHold ?? undefined;
     },
-    logRepo: () => ports.logRepo(root, assets),
+    logRepo: () => ports.logRepo(root, roundAssets),
     admissionHold: (repo) => admission.admissionHold(repo),
   });
   if (pre.kind === "exit") return finish(pre.rc, [...lines, ...pre.lines]);
@@ -212,7 +215,7 @@ export function runReviewRoundBrief(
   const local =
     repoDir !== undefined ||
     named(a.repo) === undefined ||
-    pre.repo === ports.checkoutRepo(root, assets);
+    pre.repo === ports.checkoutRepo(root, roundAssets);
   const rerun = suiteSetting(admission, read(), local);
   const output = briefOutput(a, { ...pre, ref, git: faithfulGit(admission.git, root) }, rerun);
   return finish(output.code, [...lines, ...output.lines]);

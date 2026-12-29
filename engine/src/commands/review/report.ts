@@ -83,8 +83,14 @@ const CLASS_HELP = `pass --finding-class CLASS or CLASS=COUNT (${REVIEW_FINDING_
 const SEVERITY_HELP = "use FINDINGS: blocking=N important=N nit=N with non-negative counts";
 const ADVISORY =
   "advisory: severity counts are not added to classes; verify every important finding and edit FINDINGS: CLASS=COUNT to include it";
-const has = (list: readonly string[], value: string | undefined): boolean =>
-  value !== undefined && list.includes(value);
+const FINDING_CLASS_SET = new Set<string>();
+for (const kind of REVIEW_FINDING_CLASSES) FINDING_CLASS_SET.add(kind);
+const NONBLOCKING_SET = new Set<string>();
+for (const kind of REVIEW_NONBLOCKING_CLASSES) NONBLOCKING_SET.add(kind);
+const RESULT_SET = new Set<string>();
+for (const kind of REVIEW_RESULTS) RESULT_SET.add(kind);
+const has = (set: ReadonlySet<string>, value: string | undefined): boolean =>
+  value !== undefined && set.has(value);
 const count = (counts: FindingCounts, kind: string): number =>
   Object.hasOwn(counts, kind) ? (counts[kind] ?? 0) : 0;
 
@@ -105,7 +111,7 @@ function classCounts(values: readonly string[]): FindingCounts {
   for (const value of values) {
     const at = value.indexOf("=");
     const kind = at < 0 ? value : value.slice(0, at);
-    if (!has(REVIEW_FINDING_CLASSES, kind)) throw new ReportError(CLASS_HELP);
+    if (!has(FINDING_CLASS_SET, kind)) throw new ReportError(CLASS_HELP);
     try {
       const n = at < 0 ? 1 : pyInt(value.slice(at + 1));
       if (n === undefined || n < 1) throw new ReportError(CLASS_HELP);
@@ -175,8 +181,7 @@ function splitFindings(tokens: readonly string[]): {
       if (!isAscii(number)) deferred = true;
       else if (!DECIMAL.test(number)) throw new ReportError(SEVERITY_HELP);
       else severity.set(kind, safe(Number(number)));
-    } else if (!(at >= 0 && number === "0" && has(REVIEW_FINDING_CLASSES, kind)))
-      classes.push(token);
+    } else if (!(at >= 0 && number === "0" && has(FINDING_CLASS_SET, kind))) classes.push(token);
   }
   if (deferred) throw new Defer("non-ASCII severity count");
   return { classes, severity };
@@ -208,7 +213,7 @@ function parseItems(value: string, counts: FindingCounts): ReportItem[] {
   for (const token of pySplit(value)) {
     const match = ITEM.exec(token);
     const [, id = "", kind = "", reach = "real"] = match ?? [];
-    if (!match || !has(REVIEW_FINDING_CLASSES, kind)) {
+    if (!match || !has(FINDING_CLASS_SET, kind)) {
       errors.push(`invalid ${token}`);
       continue;
     }
@@ -256,7 +261,7 @@ function unexecutedItems(value: string | undefined): string[] {
 function parseHeaders(bytes: Uint8Array, headers: Map<string, string>, advisories: string[]) {
   readHeaders(bytes, headers);
   const result = headers.get("VERDICT");
-  if (result === undefined || !has(REVIEW_RESULTS, result))
+  if (result === undefined || !has(RESULT_SET, result))
     throw new ReportError(`use VERDICT: ${REVIEW_RESULTS.join("|")} in --from-report`);
   const findings = headers.get("FINDINGS") ?? "";
   // No non-ASCII character casefolds into "none".
@@ -266,10 +271,7 @@ function parseHeaders(bytes: Uint8Array, headers: Map<string, string>, advisorie
   requireBlockingClasses(result, classified, severity.get("blocking") ?? 0);
   const counts = fallbackCounts(classified, severity, advisories);
   const items = headers.has("ITEMS") ? parseItems(headers.get("ITEMS") ?? "", counts) : [];
-  if (
-    result === "clean" &&
-    Object.keys(counts).some((kind) => !has(REVIEW_NONBLOCKING_CLASSES, kind))
-  )
+  if (result === "clean" && Object.keys(counts).some((kind) => !has(NONBLOCKING_SET, kind)))
     throw new ReportError(
       `use FINDINGS: with only ${REVIEW_NONBLOCKING_CLASSES.join(" or ")} for VERDICT: clean`,
     );
@@ -286,7 +288,7 @@ function invalid(
   advisories: string[],
 ): ReportOutcome {
   const blocking = error.kind === "blocking";
-  const parsed = has(REVIEW_RESULTS, verdict) && !(blocking && verdict === "clean");
+  const parsed = has(RESULT_SET, verdict) && !(blocking && verdict === "clean");
   const result = parsed && verdict !== undefined ? verdict : "findings";
   const positive = blocking || error.kind === "missing" || result === "findings";
   const findings = REVIEW_FINDING_CLASSES.map(

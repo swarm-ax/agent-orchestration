@@ -11,7 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests._engine_sandbox import sandbox_program
-from tests._isolation import isolate_module, run_cli, run_orch
+from tests._isolation import _cli_env, bind_orch, isolate_module, run_cli, run_orch
+from tests import _orch_test_support as support
 
 
 setUpModule = isolate_module
@@ -95,3 +96,54 @@ class TestEngineOracle(unittest.TestCase):
         with patch.dict(os.environ, ORCH_BIN=str(self.root / "missing")):
             result = run_cli(script, check=True, stdout=subprocess.PIPE, text=True)
         self.assertEqual(result.stdout, "repo tool\n")
+
+    def test_bind_orch_run_orch_in_process_and_cli_fixture_skip_orch_import(self):
+        self.require_sandbox()
+        self.script.write_text("raise AssertionError('orch.py must not be imported')\n", encoding="utf-8")
+        saved = sys.modules.pop("orch", None)
+        try:
+            with patch.dict(os.environ, ORCH_BIN=str(self.binary), AO_ALLOW_PYTHON="0"):
+                invoke = bind_orch(self.script, self.root, "--extra")
+                self.assertEqual(invoke("literal"), (7, "literal\ndiagnostic\n"))
+                self.assertNotIn("orch", sys.modules)
+
+                with patch.object(support, "__getattr__", side_effect=AssertionError("orch must not be imported")):
+                    res = support.run_orch_in_process(str(self.script), "literal", cwd=self.root)
+                    self.assertEqual((res.returncode, res.stdout, res.stderr), (7, "literal\n", "diagnostic\n"))
+                    self.assertNotIn("orch", sys.modules)
+
+                    class _Fixture(support._OrchCliFixture):
+                        def runTest(self):
+                            pass
+
+                    with patch.object(support, "ORCH", str(self.script)):
+                        fx = _Fixture()
+                        fx.setUp()
+                        self.addCleanup(fx.doCleanups)
+                        # Two calls for the same command exercise both run_cli and run_orch_in_process.
+                        self.assertEqual(fx.cli("repeat", want=7), "repeat\n")
+                        self.assertEqual(fx.cli("repeat", want=7), "repeat\n")
+                        self.assertNotIn("orch", sys.modules)
+
+                self.assertEqual(_cli_env({"HOME": str(self.root)})["AO_ALLOW_PYTHON"], "0")
+        finally:
+            if saved is not None:
+                sys.modules["orch"] = saved
+
+    def test_bind_orch_imports_python_module_when_orch_bin_unset(self):
+        self.script.write_text(
+            "_FULL = False\n_CURRENT_HARNESS = None\ndef main():\n    print('python-main')\n    return 0\n",
+            encoding="utf-8",
+        )
+        saved = sys.modules.pop("orch", None)
+        env = dict(os.environ)
+        env.pop("ORCH_BIN", None)
+        try:
+            with patch.dict(os.environ, env, clear=True):
+                invoke = bind_orch(self.script, self.root)
+                self.assertEqual(invoke(), (0, "python-main\n"))
+                self.assertIn("orch", sys.modules)
+        finally:
+            sys.modules.pop("orch", None)
+            if saved is not None:
+                sys.modules["orch"] = saved
