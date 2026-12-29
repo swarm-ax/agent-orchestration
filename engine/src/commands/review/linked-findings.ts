@@ -76,9 +76,9 @@ function pythonBlocking(row: Row): boolean {
   return typeof result === "string" && BLOCKING.includes(result.toLowerCase());
 }
 
-/** Each row's `Recorded`, carried through `openFindings`' copies under a key no ledger row has. */
+/** Each row's index in `linked`, carried through `openFindings`' copies under a key no ledger row has. */
 const SOURCE = Symbol("recorded");
-type Sourced = Row & { readonly [SOURCE]: Recorded };
+type Sourced = Row & { readonly [SOURCE]: number };
 
 /** The open findings on the landing range; `foreign(finding)` proves an issue's is another PR's. */
 export function linkedFindings(
@@ -88,7 +88,7 @@ export function linkedFindings(
   const own = new Set(input.pr);
   const linked = linkedRows(input.pr, input.issues);
   distinctRuns(linked.map(({ ref, row }) => ({ ref, row })));
-  const rows = linked.map((source) => ({ ...source.row, [SOURCE]: source }));
+  const rows = linked.map((source, index) => ({ ...source.row, [SOURCE]: index }));
   const issueRule = (index: number) => {
     const source = linked[index];
     return source === undefined || own.has(source) ? undefined : pythonBlocking(source.row);
@@ -99,7 +99,9 @@ export function linkedFindings(
     blocking: issueRule,
   }) as Sourced[];
   const [holds, ignored]: [Finding[], Finding[]] = [[], []];
-  for (const { [SOURCE]: source } of open) {
+  for (const { [SOURCE]: index } of open) {
+    const source = linked[index];
+    if (source === undefined) continue;
     const { ref, row } = source;
     const theirs = !own.has(source) && foreign?.(source) === true;
     (theirs ? ignored : holds).push({ ref, run: row.run_id, base: row.base, head: row.head });
