@@ -509,6 +509,43 @@ await test("a failing scriptc#5798 IR guard stops the build before it writes the
   assert.equal(box.defines(), "");
 });
 
+await test("the IR guard's timers fire while a coverage run is still going", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const fired = join(box.root, "timer-fired");
+  writeFileSync(
+    join(box.root, "engine", "tooling", "parity", "scriptc-map-iter-guard.ts"),
+    `import { writeFileSync } from "node:fs";\nexport const INTL_ACTION = "Replace Intl";\nexport async function guardNativeIr() {\n  await new Promise((done) => setTimeout(done, 50));\n  writeFileSync(${JSON.stringify(fired)}, "");\n}\n`,
+  );
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+for attempt in $(seq 300); do [ -e '${fired}' ] && break; sleep 0.02; done
+[ -e '${fired}' ] || exit 3
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
+`,
+  );
+  // The fixture compiler writes no executable, so a build that passes coverage ends in ENOENT.
+  const result = box.build();
+  assert.doesNotMatch(result.stderr, /scriptc coverage failed/u);
+  assert.match(result.stderr, /ENOENT/u);
+});
+
+await test("a coverage run ends at its shared output limit and reads no stdin", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  // Neither stream is over 16 MiB alone, and the descendant keeps both open.
+  const holder = join(box.root, "holder.pid");
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh\ncat >/dev/null\nsleep 60 &\necho $! >'${holder}'\n` +
+      "yes | head -c 9000000\nyes | head -c 9000000 >&2\nwait\n",
+  );
+  const result = box.build();
+  // Throws unless the holder is still alive, so the run did not wait for it to close the pipes.
+  process.kill(Number(readFileSync(holder, "utf8")));
+  assert.match(result.stderr, /coverage output is over \d+ bytes \(ENOBUFS\)/u);
+  assert.equal(box.defines(), "");
+});
+
 await test("a second lowering stops the build, and missing timing records only warn", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   const states = join(box.root, "states");
