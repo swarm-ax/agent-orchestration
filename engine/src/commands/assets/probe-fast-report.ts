@@ -67,6 +67,14 @@ function approved(
   );
 }
 
+function reportLocation(path: string, label: string): string {
+  const short = `<${basename(path)} for ${label}>`;
+  // Neither escaping nor shell quoting can shorten a path.
+  if (cpLen(path) > 140) return short;
+  const quoted = shellQuote(isPyPrintable(path) ? path : pyAsciiInner(path));
+  return cpLen(quoted) > 140 ? short : quoted;
+}
+
 /** `_fast_default_actions(catalog, assets, now, defaults)`: its notes and restore actions. */
 export function fastTierReport(
   defaults: readonly FastTierDefault[],
@@ -79,8 +87,7 @@ export function fastTierReport(
     const id = resolvePoolId(assets, provider);
     const grants = poolGrants(assets, id);
     const label = pyShown(provider, 70);
-    const quoted = shellQuote(isPyPrintable(path) ? path : pyAsciiInner(path));
-    const location = cpLen(quoted) > 140 ? `<${basename(path)} for ${label}>` : quoted;
+    const location = reportLocation(path, label);
     let expiry: Grant["end"];
     for (const { end } of grants)
       if (end !== undefined && (expiry === undefined || end.ms > expiry.ms)) expiry = end;

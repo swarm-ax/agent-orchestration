@@ -5,6 +5,7 @@ import { strip, type YamlMap } from "../../core/yaml.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
+import { claudeFastMode } from "./probe-claude-settings.ts";
 import { hasInvalidGroupValues } from "./probe-inert.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
@@ -90,34 +91,7 @@ function hasLocalCatalogQuirks(assetsPath: string | undefined): boolean {
   }
 }
 
-function hasBom(bytes: Buffer): boolean {
-  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return true;
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return true;
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return true;
-  return (
-    bytes.length >= 4 &&
-    bytes[0] === 0x00 &&
-    bytes[1] === 0x00 &&
-    bytes[2] === 0xfe &&
-    bytes[3] === 0xff
-  );
-}
-
-/** `fastMode is True`; undefined where Python's JSON reader may accept other text. */
-export function claudeFastMode(bytes: Buffer): boolean | undefined {
-  if (hasBom(bytes)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(UTF8_FATAL.decode(bytes));
-    return (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      (parsed as Record<string, unknown>).fastMode === true
-    );
-  } catch {
-    return undefined;
-  }
-}
+export { claudeFastMode };
 
 function isNonStandardTier(tier: string | undefined): boolean {
   if (tier === undefined || strip(tier) === "") return false;

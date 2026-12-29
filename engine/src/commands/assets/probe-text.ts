@@ -29,3 +29,14 @@ export const pyShown = (text: string, max: number): string =>
     : `${Array.from(text)
         .slice(0, max - 1)
         .join("")}…`;
+
+/** Python truncates after escaping. If both renderings agree, the Unicode
+ * version cannot affect the displayed field. */
+export function profileLabel(profile: string): string | undefined {
+  const printable = printableAnswer(profile, true);
+  const plain = pyShown(profile, 50);
+  if (printable === true) return plain;
+  const escaped = pyShown(pyAsciiInner(profile), 50);
+  if (printable === false || plain === escaped) return escaped;
+  return undefined;
+}
