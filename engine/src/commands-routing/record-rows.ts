@@ -47,6 +47,8 @@ export type RecordedPick = {
   /** Set when the cap advisory about another repository's round is printed. */
   overrideMetadata?: { overrideReason: string; preOverridePick?: string } | undefined;
   shadowed?: boolean;
+  /** Set when the cap advisory about another spelling of the pull request is printed. */
+  aliased?: boolean;
   capMarks?: readonly string[] | undefined;
 };
 
@@ -56,6 +58,7 @@ export type Stamp = {
   repo: string;
   identity: PyObject;
   shadowed: boolean;
+  aliased?: boolean;
   scopeShadowed?: boolean;
   capMarks?: readonly string[] | undefined;
 };
@@ -68,7 +71,7 @@ const QUOTA_REASON_SET = new Set<string>(QUOTA_REASON_KEYS);
 /** `decorate`: the identity of the ref, then the mark of the cap advisory. */
 function decorated(
   row: Map<string, PyJson>,
-  { identity, shadowed, scopeShadowed, capMarks }: Stamp,
+  { identity, shadowed, aliased, scopeShadowed, capMarks }: Stamp,
 ): Row {
   row.set("ref_identity", identity);
   const marks: PyJson[] = [];
@@ -78,6 +81,14 @@ function decorated(
         ["reader", "cap"],
         ["current", current],
         ["shadow", "unresolved"],
+      ]),
+    );
+  if (aliased === true)
+    marks.push(
+      new Map<string, PyJson>([
+        ["reader", "cap"],
+        ["current", "distinct"],
+        ["shadow", "same"],
       ]),
     );
   for (const reader of [shadowed ? "cap" : "", scopeShadowed === true ? "scope" : ""]) {

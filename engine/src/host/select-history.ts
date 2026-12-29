@@ -135,6 +135,16 @@ export function selectHistoryRow(
   return shadowedHistory(row, label, subject);
 }
 
+/** The one mark a pick beside such a round leaves: both spellings are the same pull request. */
+const marksAlias = (shadow: unknown): boolean =>
+  Array.isArray(shadow) &&
+  shadow.length === 1 &&
+  isRecord(shadow[0]) &&
+  Object.keys(shadow[0]).length === 3 &&
+  shadow[0].reader === "cap" &&
+  shadow[0].current === "distinct" &&
+  shadow[0].shadow === "same";
+
 /** A shadow mark on earlier pick work says nothing about rounds or caps. The row must still pass
  * every other identity rule; an implementation is authorship evidence and stays Python's. */
 function shadowedHistory(
@@ -144,8 +154,17 @@ function shadowedHistory(
 ): History {
   if (!PICK_HISTORY.has(row.event) || row.event === "implementation") return;
   if (!wellFormedShadow(row.ref_shadow)) return;
-  return unmarkedHistory(row, label, subject) === undefined ? undefined : "tentative";
+  const history = unmarkedHistory(row, label, subject);
+  if (history === "skip" && marksAlias(row.ref_shadow)) return history;
+  return history === undefined ? undefined : "tentative";
 }
+
+/** Whether the row's proven pull request is the one a remote proves for the subject. */
+const provenSame = (identity: PlainObject, fact: { repoPath: string; itemId: string }): boolean =>
+  identity.kind === "pr" &&
+  identity.authority === "github.com" &&
+  identity.repo_path === fact.repoPath &&
+  identity.item_id === fact.itemId;
 
 function unmarkedHistory(
   row: PlainObject,
@@ -161,12 +180,12 @@ function unmarkedHistory(
   if (fact.kind !== "pr" || ambiguousPath(fact.repoPath)) return;
   const canonical = `github.com/${fact.repoPath}#${fact.itemId}`;
   if (!refMatchesForge(label, canonical, fact.repoPath, fact)) return;
-  if (subject.identity.kind === "pr" && subject.ref !== canonical) return;
-  if (!round) return subject.ref === canonical ? "skip" : "uncertain";
-  // A URL route can prove the very same PR yet have a different cap key. Python
-  // reports that disagreement and marks the new receipt.
-  if (canonical === subject.ref && capRefKey(label) === capRefKey(subject.ref)) return "round";
-  return;
+  const same = provenSame(subject.identity, fact);
+  if (subject.identity.kind === "pr" && !same) return;
+  if (!round) return same ? "skip" : "uncertain";
+  // A URL route can prove the very same PR yet have a different cap key. Python counts the round,
+  // reports that disagreement and marks the new receipt: `aliasAdvice` of the holds.
+  return same ? "round" : undefined;
 }
 
 function selectionLabel(

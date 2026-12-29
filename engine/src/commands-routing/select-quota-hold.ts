@@ -26,8 +26,8 @@ export function trackedQuotaHold(
   env: RoutingEnv,
   held: SelectHold,
 ): RoutingResult | undefined {
-  if (call.plan !== undefined || call.range !== undefined || held.shadowed === true)
-    return undefined;
+  if (call.plan !== undefined || call.range !== undefined) return undefined;
+  if (held.shadowed === true || held.aliased === true) return undefined;
   const hold = quotaHold(offers, call, host);
   if (hold === undefined) return undefined;
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);

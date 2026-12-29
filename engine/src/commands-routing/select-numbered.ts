@@ -1,5 +1,5 @@
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
-import { budgetOptions } from "../commands-dispatch/verdict-holds.ts";
+import { budgetOptions, type capped } from "../commands-dispatch/verdict-holds.ts";
 import {
   aliasRepo,
   CONTROLS,
@@ -19,9 +19,10 @@ import {
 import { sameSelectionCap, selectionNotice } from "../host/other-items.ts";
 import type { SelectHost } from "./select-host.ts";
 import type { Item } from "./select-subject.ts";
-import type { RoutingEnv } from "./types.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
 
 type Row = Record<string, unknown>;
+type Rounds = Array<Parameters<typeof capped>[0][number]>;
 type Slot = { latest: Row; ordinary: boolean; legacy: boolean };
 
 export type NumberedHistory = {
@@ -151,6 +152,38 @@ export function numberedHold(
   const command = ["orch.py", "correct-identity", "--repo-dir", call.repoDir || "."];
   const inspect = [...command, "--ledger", call.ledger, "--dry-run"].map(shellQuote).join(" ");
   return `hold review; inspect identity with ${inspect}`;
+}
+
+/** Python's advisory about a counted round spelled under another cap key than the call's ref. It
+ * names the proven pull request by its canonical ref, however the call spells it. */
+export function aliasAdvice(
+  labels: readonly unknown[],
+  { ref, identity }: Item,
+  foreign: boolean,
+): string[] {
+  if (identity["kind"] !== "pr") return [];
+  if (labels.every((label) => capRefKey(label) === capRefKey(ref))) return [];
+  if (foreign) deferNow("another repository's round beside another spelling of the ref");
+  const canonical = `github.com/${text(identity["repo_path"])}#${text(identity["item_id"])}`;
+  return [`advisory: ${canonical} (cap) current=distinct shadow=same`];
+}
+
+const isForge = (ref: string): boolean =>
+  ref.startsWith("github.com/") || ref.startsWith("https://github.com/");
+
+// scanItem admits only raw and cleaned spellings for a verified PR. Preserve the last label
+// for capAction and leave repeated or missing runs to Python's history reconciliation.
+export function budgetRows(rounds: Rounds, ref: string): Rounds {
+  if (!isForge(ref) || new Set(rounds.map((row) => row.get("ref"))).size < 2) return rounds;
+  // An adjudication is bound to the ref its round recorded.
+  if (rounds.some((row) => row.has("adjudication_ids"))) return rounds;
+  const seen = new Set<string>();
+  for (const row of rounds) {
+    const run = row.get("run_id");
+    if (typeof run !== "string" || run === "" || seen.has(run)) return rounds;
+    seen.add(run);
+  }
+  return rounds.map((row) => new Map(row).set("ref", ref));
 }
 
 function sameLocalCap(row: Row, { repo, ref, identity }: Item): boolean {
