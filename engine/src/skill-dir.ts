@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
  */
 export const SKILL_COMMAND = "scripts/orch";
 
+/** Environment variable that explicitly names the installed skill folder. */
+export const SKILL_DIR_ENV = "AO_SKILL_DIR";
+
 /** Raised when `AO_SKILL_DIR` is set to a path that is not a valid skill directory. */
 export class SkillDirError extends Error {
   constructor(message: string) {
@@ -49,7 +52,7 @@ function resolveSkillDir(
   env: Readonly<Record<string, string | undefined>> = process.env,
   moduleUrl: string = import.meta.url,
 ): string {
-  const configured = env.AO_SKILL_DIR;
+  const configured = env[SKILL_DIR_ENV];
   if (configured !== undefined && configured !== "") return validateSkillDir(configured);
   const cli = env.AO_PYTHON_CLI ?? "";
   if (isAbsolute(cli)) return dirname(dirname(resolved(cli)));
@@ -60,8 +63,11 @@ function resolveSkillDir(
  * A file of the installed skill. Prefers `AO_SKILL_DIR`, then `AO_PYTHON_CLI`, then this module's
  * checkout path.
  */
-export function skillFile(name: string): string {
-  return join(resolveSkillDir(), name);
+export function skillFile(
+  name: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): string {
+  return join(resolveSkillDir(env), name);
 }
 
 /** Python resolves its own script before it looks for the skill folder around it. */

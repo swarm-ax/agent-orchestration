@@ -87,8 +87,8 @@ export function physical(path: string): string {
 }
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter of the installed skill. */
-export function skillVersion(): string {
-  const skillMd = skillFile("SKILL.md");
+export function skillVersion(env?: Readonly<Record<string, string | undefined>>): string {
+  const skillMd = skillFile("SKILL.md", env);
   let text = "";
   try {
     text = fs.readFileSync(skillMd, "utf8");

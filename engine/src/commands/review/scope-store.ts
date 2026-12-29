@@ -90,14 +90,11 @@ export function recordScope(
   }
   let version: string;
   try {
-    version = h.installedVersion();
+    version = h.installedVersion(env);
   } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e);
-    return error(
-      e instanceof SkillDirError
-        ? detail
-        : `set AO_SKILL_DIR to the installed skill directory (${detail})`,
-    );
+    if (e instanceof SkillDirError) return error(e.message);
+    // Match Python's installed_skill_version(): unreadable or unversioned SKILL.md is "unknown".
+    version = "unknown";
   }
   try {
     const write = reviewWriter(real, config, { env, skillVersion: version });

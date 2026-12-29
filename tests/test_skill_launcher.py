@@ -733,3 +733,47 @@ exec /bin/mv "$@"
         self.assertEqual(via_link.returncode, 0, via_link.stderr)
         self.assertEqual(via_link.stdout.decode().strip(), direct.stdout.decode().strip())
 
+    def test_board_tick_backlog_ignore_exported_skill_dir(self):
+        # Use a private executable that boots the real TS engine without AO_BIN_PATH in its env.
+        node = shutil.which("node")
+        cli = ROOT / "engine/src/cli.ts"
+        if not node or not cli.exists():
+            self.skipTest("node or engine/src/cli.ts missing")
+        shutil.copy2(SKILL / "SKILL.md", self.root / "SKILL.md")
+        shutil.copy2(SKILL / "catalog.yaml", self.root / "catalog.yaml")
+        sentinel = self.bin / "python3"
+        sentinel.write_text("#!/bin/sh\nexit 77\n")
+        sentinel.chmod(0o755)
+        wrapper = self.bin / "ao-engine"
+        wrapper.write_text(
+            f'#!/bin/sh\n[ "$1" = --self-check ] && exit 0\nunset AO_BIN_PATH\nexec "{node}" "{cli}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        assets = self.root / "assets.yaml"
+        assets.write_text("{}\n")
+        plans = self.root / "plans"
+        plans.mkdir()
+        snapshot = self.root / "snapshot.json"
+        snapshot.write_text('{"threads":[]}\n')
+        env = {
+            "HOME": str(self.root),
+            "PATH": self.env["PATH"],
+            "AO_BIN_PATH": str(wrapper),
+            "AO_ENGINE": "ts",
+            "AGENT_ORCHESTRATION_ASSETS": str(assets),
+        }
+        cases = (
+            ("board", "--plans-dir", str(plans)),
+            ("tick", "--plans-dir", str(plans), "--snapshot", str(snapshot), "--now", "2026-03-04T05:06:07Z"),
+            ("backlog", "--repo", "r", "--now", "2026-03-04T05:06:07Z"),
+        )
+        for args in cases:
+            result = subprocess.run(
+                [*self.shell, self.launcher, *args],
+                env=env,
+                cwd=self.root,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
+

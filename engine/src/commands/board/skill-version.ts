@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { skillFile } from "../../skill-dir.ts";
+import { SKILL_DIR_ENV, skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
@@ -36,12 +36,18 @@ const ver = (v: unknown): Semver | undefined => {
 const cmp = (a: Semver, b: Semver): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 function readSkill(vars: NodeJS.ProcessEnv): { version: string; entries: Map<string, string[]> } {
+  const explicit = vars[SKILL_DIR_ENV];
   const cli = vars.AO_PYTHON_CLI ?? "";
-  let dir = cli.startsWith("/") ? dirname(dirname(cli)) : dirname(skillFile("SKILL.md"));
-  try {
-    if (cli.startsWith("/")) dir = dirname(dirname(realpathSync(cli)));
-  } catch {
-    /* keep */
+  let dir: string;
+  if (explicit !== undefined && explicit !== "") {
+    dir = dirname(skillFile("SKILL.md", vars));
+  } else {
+    dir = cli.startsWith("/") ? dirname(dirname(cli)) : dirname(skillFile("SKILL.md", vars));
+    try {
+      if (cli.startsWith("/")) dir = dirname(dirname(realpathSync(cli)));
+    } catch {
+      /* keep */
+    }
   }
   const match = VERSION_LINE.exec(readFileSync(join(dir, "SKILL.md"), "utf8"));
   if (match?.[1] === undefined) throw new Error("missing-version");

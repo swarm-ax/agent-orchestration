@@ -38,8 +38,10 @@ const REPORT = pythonRegex(String.raw`^[a-z][a-z0-9+.-]*://\S+\Z`);
 const DIFFERENT = "run select --role reviewer with a different model and rerun review-round";
 
 /** `_opt_str(a, "catalog") or DEF_CATALOG`: the catalog file the models are read from. */
-export const catalogFile = (value: unknown): string =>
-  typeof value === "string" && value !== "" ? value : skillFile("catalog.yaml");
+export const catalogFile = (
+  value: unknown,
+  env?: Readonly<Record<string, string | undefined>>,
+): string => (typeof value === "string" && value !== "" ? value : skillFile("catalog.yaml", env));
 
 /** What the identity reads around the command's arguments. */
 export interface IdentityPorts {

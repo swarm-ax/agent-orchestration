@@ -2,6 +2,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference, type GitResult } from "../../core/entry.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
+import { SkillDirError } from "../../skill-dir.ts";
 import { repoAliases } from "../landing/identity.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
@@ -40,7 +41,7 @@ export function scopeReceipt(
   try {
     const ap = assets(a, ctx);
     const parsed = parsePme(a.author);
-    const catalog = loadCatalog(resolve(ctx.cwd, catalogFile(a.catalog)), ap);
+    const catalog = loadCatalog(resolve(ctx.cwd, catalogFile(a.catalog, ctx.env)), ap);
     const model = parsed && resolveImplementer(catalog, parsed[1]);
     const config = h.readAssetsFile(ap);
     const aliases = repoAliases(config.map);
@@ -68,7 +69,8 @@ export function scopeReceipt(
       return defer("scope repo transfers");
     const path = resolve(ctx.cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
     return recordScope(path, config, ctx.env, row, a.now, lines);
-  } catch {
+  } catch (e) {
+    if (e instanceof SkillDirError) return fail(e.message);
     return defer("scope author configuration");
   }
 }
