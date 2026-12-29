@@ -30,7 +30,7 @@ const RETRO_CHECK_VALUED = {
   "--now": null,
 } as const;
 
-const RETRO_CHECK_SWITCHES = ["--release", "--full"] as const;
+const RETRO_CHECK_SWITCHES: readonly string[] = ["--release", "--full"];
 
 const RETRO_CHECK: Spec = {
   command: "retro-check",
