@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -52,6 +53,7 @@ type Fixture = {
   cache?: string;
   ledger?: string;
   nudges?: string;
+  nudgesKind?: "dir" | "symlink";
   gh?: string;
   mtime?: Date;
   env?: Record<string, string>;
@@ -72,7 +74,12 @@ function runPair(args: string[], fixture: Fixture) {
     if (fixture.assets !== undefined) writeFileSync(assetsPath, fixture.assets);
     if (fixture.cache !== undefined) writeFileSync(join(home, ".forge-states.json"), fixture.cache);
     if (fixture.ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), fixture.ledger);
-    if (fixture.nudges !== undefined)
+    if (fixture.nudgesKind === "dir") mkdirSync(join(home, "plans", ".board-nudges.json"));
+    else if (fixture.nudgesKind === "symlink") {
+      const target = join(home, "nudges-target.json");
+      writeFileSync(target, fixture.nudges ?? '{"days":{}}\n');
+      symlinkSync(target, join(home, "plans", ".board-nudges.json"));
+    } else if (fixture.nudges !== undefined)
       writeFileSync(join(home, "plans", ".board-nudges.json"), fixture.nudges);
     for (const [name, text] of Object.entries(fixture.plans ?? {})) {
       const p = join(home, "plans", name);
@@ -591,4 +598,59 @@ void test("reconcile with existing nudge state matches Python", () => {
     },
     "already claimed nudge state suppresses stale offer",
   );
+});
+
+void test("reconcile defers before writing forge cache when nudge state cannot be read natively", () => {
+  const owned = {
+    "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: owner-1"),
+  };
+  const gh = forge(openStates("2026-03-01T00:00:00Z"));
+  for (const [name, extra] of [
+    ["non-integer float", { nudges: '{"days":{},"x":1.5}\n' }],
+    ["directory", { nudgesKind: "dir" as const }],
+    ["symlink", { nudgesKind: "symlink" as const }],
+  ] as const) {
+    const res = runPair(["--reconcile", "--now", NOW], {
+      assets: "version: 1\n",
+      plans: owned,
+      gh,
+      ...extra,
+    });
+    assert.equal(res.tsRes.status, "defer", name);
+    assert.equal(res.tsCache, undefined, `${name}: cache must not be written`);
+    assert.equal(res.tsLockExists, false, `${name}: lock file must not be created`);
+  }
+});
+
+void test("reconcile matches Python note order when nudge state is corrupt", () => {
+  const gh = ghStub(`
+if (q.includes("issueOrPullRequest")) {
+  console.log(JSON.stringify({ data: { repository: {
+    r1: { issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "" },
+  }}}));
+} else {
+  process.exit(1);
+}
+`);
+  const out = assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      mtime: new Date("2026-03-01T00:00:00Z"),
+      nudges: "{not json",
+      plans: {
+        "a.md": plan(
+          "acme/widgets",
+          [row("a1", "done", "#1"), row("a2", "pending", "#99")],
+          "- Owner thread: owner-1",
+        ),
+      },
+      gh,
+    },
+    "forge note then nudge note then open-done advisory",
+  );
+  const forgeAt = out.indexOf("note: forge reconciliation incomplete");
+  const nudgeAt = out.indexOf("note: board nudge state unreadable");
+  const openAt = out.indexOf("note: advisory: a done item a1 has open");
+  assert.ok(forgeAt >= 0 && nudgeAt > forgeAt && openAt > nudgeAt, out);
 });

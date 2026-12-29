@@ -50,11 +50,21 @@ export function answersOf(
   const [first] = pending;
   if (first === undefined) return { asked, commands, days };
   // Python indexes a file that two plan names reach once; open plans win over closed duplicates.
-  const real = (plan: Plan) =>
-    realpathSync.native(join(dirname(first.view.path), plan.slug + ".md"));
+  const realCache = new Map<Plan, string>();
+  const real = (plan: Plan): string => {
+    let cached = realCache.get(plan);
+    if (cached === undefined) {
+      cached = realpathSync.native(join(dirname(first.view.path), plan.slug + ".md"));
+      realCache.set(plan, cached);
+    }
+    return cached;
+  };
   const open = new Set(views.map((view) => view.plan));
   const byReal = new Map<string, Plan>();
-  for (const plan of open) byReal.set(real(plan), plan);
+  for (const plan of open) {
+    const key = real(plan);
+    if (!byReal.has(key)) byReal.set(key, plan);
+  }
   for (const plan of all) {
     if (open.has(plan)) continue;
     const key = real(plan);
@@ -62,7 +72,7 @@ export function answersOf(
   }
   const index = decisionIndex([...byReal.values()]);
   for (const { view, row } of pending) {
-    const matches = decisionMatches(index, view.plan, row);
+    const matches = decisionMatches(index, view.plan, row, real);
     const { answer, earlier } = knownAnswer(row, matches);
     const entry: Asked = { peers: matches };
     if (answer !== undefined) {

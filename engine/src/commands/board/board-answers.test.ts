@@ -80,3 +80,30 @@ void test("answersOf deduplicates symlinked plans keeping the open plan", () => 
     rmSync(box, { recursive: true, force: true });
   }
 });
+
+void test("answersOf excludes self-peer when both linked plans are open", () => {
+  const box = mkdtempSync(join(tmpdir(), "board-answers-both-open-"));
+  try {
+    const pathA = join(box, "a.md");
+    const linkB = join(box, "b.md");
+    writeFileSync(pathA, planText([`| a1 | Item | pending | #5 | yes: ship? | | | | |`]));
+    symlinkSync(pathA, linkB);
+    const planA = readBoardPlan(pathA, "a");
+    const planB = { ...planA, slug: "b", rows: (planA.rows ?? []).map((row) => ({ ...row })) };
+    const viewA = { plan: planA, path: pathA };
+    const viewB = { plan: planB, path: linkB };
+    const pending = [
+      ...(planA.rows ?? []).map((row) => ({ view: viewA, row })),
+      ...planB.rows.map((row) => ({ view: viewB, row })),
+    ];
+    const parsed = { flags: new Map<string, string | true>(), positionals: [] };
+    const out = answersOf(parsed, [planA, planB], [viewA, viewB], pending);
+    for (const item of pending) {
+      const asked = out.asked.get(item.row);
+      assert.ok(asked !== undefined);
+      assert.equal(asked.peers.length, 0, item.view.plan.slug);
+    }
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});

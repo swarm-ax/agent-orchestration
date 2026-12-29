@@ -30,6 +30,7 @@ import { checkBoardCaller, clock } from "./state.ts";
 
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
+const FORGE_NOTE = "forge reconciliation incomplete (unresolved refs or unavailable access)";
 
 export type ReconcileResult = {
   lagIdsByPlan: ReadonlyMap<string, ReadonlySet<string>>;
@@ -57,6 +58,7 @@ export type NudgeOpts = {
   timezone: string;
   usageLedgerEnabled: boolean;
   nudgeDay: (nowIso: string, timezone?: string) => string;
+  preflightBoardNudgeState?: (pdir: string, claim: boolean) => void;
   nudgeCandidates: (
     plans: readonly {
       name: string;
@@ -251,6 +253,50 @@ function claimBoardCommand(parsed: Parsed): string {
   return parts.map(shellQuote).join(" ");
 }
 
+function nudgeCommandContext(ctx: Ctx, env: BoardEnv, pdir: string) {
+  const flagStr = (name: string): string | undefined => {
+    const value = ctx.parsed.flags.get(name);
+    return typeof value === "string" ? value : undefined;
+  };
+  const vars = env.env ?? process.env;
+  const assetsPath = flagStr("--assets");
+  const envAssets = vars["AGENT_ORCHESTRATION_ASSETS"];
+  const defaultAssetsPath =
+    assetsPath === undefined
+      ? undefined
+      : envAssets !== undefined && envAssets !== ""
+        ? envAssets
+        : join(vars["HOME"] ?? "", DEFAULT_ASSETS);
+  return { cwd: env.cwd, pdir, assetsPath, defaultAssetsPath, plansDir: flagStr("--plans-dir") };
+}
+
+function preflightNudges(
+  ctx: Ctx,
+  env: BoardEnv,
+  pdir: string,
+  views: readonly BoardStatus[],
+  opts: NudgeOpts,
+  day: string,
+): void {
+  const maybeEligible = views.filter(
+    (v) => v.plan.owner !== null && (v.stale || v.rows.some((r) => r.ref !== "")),
+  );
+  if (maybeEligible.length === 0) return;
+  if (ctx.page !== undefined && maybeEligible.some((v) => v.stale))
+    deferNow("nudge offers need Python");
+  opts.nudgeCandidates(
+    maybeEligible.map((v) => ({
+      name: v.plan.slug,
+      stale: v.stale,
+      lagCount: v.rows.some((r) => r.ref !== "") ? 1 : 0,
+      owningThread: v.plan.owner,
+    })),
+    day,
+    nudgeCommandContext(ctx, env, pdir),
+  );
+  opts.preflightBoardNudgeState?.(pdir, ctx.parsed.flags.has("--nudge"));
+}
+
 function resolveNudges(
   ctx: Ctx,
   env: BoardEnv,
@@ -275,19 +321,6 @@ function resolveNudges(
         ? prepareNudgeQualityLedger(env, pdir)
         : undefined;
   const day = pre !== undefined ? pre.day : opts.nudgeDay(ctx.nowIso, opts.timezone);
-  const flagStr = (name: string): string | undefined => {
-    const value = ctx.parsed.flags.get(name);
-    return typeof value === "string" ? value : undefined;
-  };
-  const vars = env.env ?? process.env;
-  const assetsPath = flagStr("--assets");
-  const envAssets = vars["AGENT_ORCHESTRATION_ASSETS"];
-  const defaultAssetsPath =
-    assetsPath === undefined
-      ? undefined
-      : envAssets !== undefined && envAssets !== ""
-        ? envAssets
-        : join(vars["HOME"] ?? "", DEFAULT_ASSETS);
   const candidates = opts.nudgeCandidates(
     eligible.map((view) => ({
       name: view.plan.slug,
@@ -296,13 +329,7 @@ function resolveNudges(
       owningThread: view.plan.owner,
     })),
     day,
-    {
-      cwd: env.cwd,
-      pdir,
-      assetsPath,
-      defaultAssetsPath,
-      plansDir: flagStr("--plans-dir"),
-    },
+    nudgeCommandContext(ctx, env, pdir),
   );
   const res = opts.boardNudges(
     candidates,
@@ -385,16 +412,16 @@ function runReconcileSection(
   nudgeOpts: NudgeOpts | undefined,
 ): SelectionResult | undefined {
   preflightReconcile(ctx, all, views);
-  const preNudge =
-    nudgeOpts !== undefined && views.some((v) => v.plan.owner !== null)
-      ? {
-          day: nudgeOpts.nudgeDay(ctx.nowIso, nudgeOpts.timezone),
-          qualityLedger:
-            ctx.parsed.flags.has("--nudge") && nudgeOpts.usageLedgerEnabled
-              ? prepareNudgeQualityLedger(env, pdir)
-              : undefined,
-        }
-      : undefined;
+  let preNudge: { day: string; qualityLedger: NudgeQualityLedger | undefined } | undefined;
+  if (nudgeOpts !== undefined && views.some((v) => v.plan.owner !== null)) {
+    const day = nudgeOpts.nudgeDay(ctx.nowIso, nudgeOpts.timezone);
+    const qualityLedger =
+      ctx.parsed.flags.has("--nudge") && nudgeOpts.usageLedgerEnabled
+        ? prepareNudgeQualityLedger(env, pdir)
+        : undefined;
+    preflightNudges(ctx, env, pdir, views, nudgeOpts, day);
+    preNudge = { day, qualityLedger };
+  }
   const rec = reconcile(views, ctx.nowIso, all);
   ctx.rec = nudgeOpts === undefined ? rec : { ...rec, nudges: undefined };
   if (nudgeOpts !== undefined) {
@@ -590,14 +617,21 @@ const boardTail = (
   ctx: Ctx,
   advisory: string | undefined,
   reviewNotes: readonly string[] = [],
-): string[] => [
-  ...(ctx.rec?.notes ?? []).map((n) => "note: " + n),
-  ...(ctx.nudge?.note === undefined ? [] : ["note: " + ctx.nudge.note]),
-  ...(advisory === undefined ? [] : ["note: " + advisory]),
-  ...reviewNotes.map((n) => "note: " + n),
-  ...(ctx.rec?.nudges?.lines ?? []),
-  ...(ctx.nudge?.lines ?? []),
-];
+): string[] => {
+  const recNotes = ctx.rec?.notes ?? [];
+  const hasForgeNote = recNotes[0] === FORGE_NOTE;
+  const forgeNotes = hasForgeNote ? recNotes.slice(0, 1) : [];
+  const afterNudge = hasForgeNote ? recNotes.slice(1) : recNotes;
+  return [
+    ...forgeNotes.map((n) => "note: " + n),
+    ...(ctx.nudge?.note === undefined ? [] : ["note: " + ctx.nudge.note]),
+    ...afterNudge.map((n) => "note: " + n),
+    ...(advisory === undefined ? [] : ["note: " + advisory]),
+    ...reviewNotes.map((n) => "note: " + n),
+    ...(ctx.rec?.nudges?.lines ?? []),
+    ...(ctx.nudge?.lines ?? []),
+  ];
+};
 
 const ageLinesOf = (ctx: Ctx, views: readonly BoardStatus[]): string[] => {
   const cell = cellOf(ctx.full);
