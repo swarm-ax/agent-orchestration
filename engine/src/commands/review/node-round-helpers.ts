@@ -73,9 +73,13 @@ export const reportStorePossible = (assets: RoundAssets, env: Env): boolean => {
     })
   );
 };
-const DEFER =
-  "adjudicate,dirty,idempotency_key,forge_state,cap,close_and_redesign,brief,text_only".split(",");
+const DEFER = "adjudicate,dirty,forge_state,cap,close_and_redesign,brief,text_only".split(",");
+/** An empty key is still a key, which Python refuses. */
+export const deferKey = (a: Row): void => {
+  if (a.idempotency_key !== undefined) defer("idempotency_key is not ported");
+};
 export const deferUnsupportedFlags = (a: Row): void => {
+  deferKey(a);
   for (const k of DEFER) if (isSet(a[k])) defer(`${k} is not ported`);
   if (a.merge_from !== undefined && a.merge_from !== null) defer("--merge-from is not ported");
   if (a.land === true) defer("--land is not ported");

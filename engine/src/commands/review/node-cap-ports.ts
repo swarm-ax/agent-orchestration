@@ -27,14 +27,14 @@ type Opts = NodeCapRoundOptions;
 type RI = rev.RecordInput;
 type Strs = readonly string[];
 type SSet = ReadonlySet<string>;
-const DEFER_CAP =
-  "adjudicate,dirty,idempotency_key,forge_state,brief,text_only,delta_from,rebase_from".split(",");
+const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only,delta_from,rebase_from".split(",");
 const once = (): never => h.defer("post_cap_fix_review=once is not ported");
 const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";
 
 export function deferCapFlags(a: rev.Row): void {
+  h.deferKey(a);
   for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
   if (a.merge_from !== undefined && a.merge_from !== null) h.defer("--merge-from is not ported");
   if (a.land === true) h.defer("--land is not ported");

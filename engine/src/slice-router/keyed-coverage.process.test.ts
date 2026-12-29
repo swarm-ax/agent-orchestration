@@ -157,6 +157,10 @@ void test("a keyed form answers once or defers for its pinned reason with nothin
     );
     const argv = [...rest, "--idempotency-key=k"];
     const context = { cwd: join(box, "orchard"), route };
+    // An empty key is still a key: whatever handler it falls into leaves it to Python.
+    const empty = dispatch(command, [...rest, "--idempotency-key="], context);
+    assert.equal(empty.status, "defer", `${label} with an empty key`);
+    assert.deepEqual(unlocked(), before, `${label} with an empty key`);
     if (runKeyed(command, argv, dispatch, context) !== undefined) {
       if (!GATES.includes(command)) answered.push(label);
       shas = build();

@@ -4,7 +4,7 @@ import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
 
 /** The key and the other arguments, or `undefined` when only argparse can tell them apart. */
-function takeKey(argv: readonly string[]) {
+function takeKey(argv: readonly string[], isGate: boolean) {
   const flag = "--idempotency-key";
   const names = (arg: string) => arg === flag || arg.startsWith(flag + "=");
   const index = argv.findIndex(names);
@@ -16,6 +16,9 @@ function takeKey(argv: readonly string[]) {
   // Removing the key must not give an earlier option the value that follows the key.
   const previous = argv[index - 1] ?? "";
   if (previous.startsWith("--") && !previous.includes("=")) return undefined;
+  // A gate takes no positionals, so a value after the key must not join the option before it.
+  const next = argv[index + (separate ? 2 : 1)] ?? "-";
+  if (isGate && !next.startsWith("-")) return undefined;
   return { key, rest: argv.filter((_, at) => at !== index && !(separate && at === index + 1)) };
 }
 
@@ -38,7 +41,7 @@ export function runKeyed(
   // An override, or an invalid one, keeps the command and its receipts Python's.
   const { runtime } = routeCommand(command, route);
   if (runtime !== "native" && runtime !== "node") return undefined;
-  const taken = takeKey(argv);
+  const taken = takeKey(argv, isGate);
   if (taken === undefined) return undefined;
   const { key, rest } = taken;
   const run: KeyedRun = (name, args, caller) =>

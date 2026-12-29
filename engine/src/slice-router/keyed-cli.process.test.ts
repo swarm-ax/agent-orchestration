@@ -134,6 +134,15 @@ for (const { args, count } of forms)
     assert.equal(count(), 1);
   });
 
+void test("item: a key between the positionals is the same call on both engines", () => {
+  undispatch();
+  const [command = "", planName = "", ...rest] = edit;
+  const split = [command, planName, "--idempotency-key", key, ...rest];
+  const first = call(true, keyed(edit));
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  for (const python of isPython) assert.deepEqual(call(python, split), first);
+});
+
 void test("both engines write the same receipt bytes", () => {
   const texts = isPython.map((python) => {
     cpSync(new URL("./host-shape/home/", import.meta.url), home, { recursive: true });
