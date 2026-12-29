@@ -20,8 +20,14 @@ const WEEK = pythonRegex(
   String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([0-9])(?:(?![0-9])|(?<=W[0-9]{3})(?=[0-9](?:[0-9]{2})*(?![0-9]))))?`,
 );
 const CLOCK = String.raw`([0-9]{2})(?:(?<separator>:?)([0-9]{2})(?:\k<separator>([0-9]{2})(?:(?:[.,]|(?<=[0-9]{6})(?=[0-9]{2}))([0-9]+))?)?)?`;
-const TIME = pythonRegex(String.raw`^.${CLOCK}(?:((?![0-9+Z-]).)?([+-].+))?\Z`, "s");
+// The offset is cut off first, so a long fraction is scanned once.
+const TIME = pythonRegex(String.raw`^.([^+Z-]*)([+-].+)?\Z`, "s");
+const CLOCK_HEAD = pythonRegex(String.raw`^${CLOCK}`);
+const ASCII = pythonRegex(String.raw`^[\0-\x7f]*\Z`);
+const ONE_IGNORED = pythonRegex(String.raw`^[^0-9]?\Z`);
 const OFFSET = pythonRegex(String.raw`^([+-])${CLOCK}\Z`);
+const OFFSET_FRACTION = pythonRegex(String.raw`([+-][0-9:]+)[.,]([0-9]{1,6})[0-9]*\Z`);
+
 function calendarStamp(year: number, month: number, day: number): number | undefined {
   if (year < 1 || year > 9999) return undefined;
   const date = new Date(0);
@@ -61,47 +67,107 @@ function datePart(text: string): DatePart | undefined {
       };
 }
 
-const fraction = (raw: string | undefined): number => Number(`0.${raw?.slice(0, 6) ?? "0"}`) * 1000;
+/**
+ * An instant in microseconds, and the part that supported Python versions read differently: an
+ * hour 24, or a decimal point without digits or an offset under one second (`text`).
+ */
+type Instant = { micros: number; split: "" | "hour24" | "text" };
 
-function zoneOffset(zone: string): number | undefined {
+const fraction = (raw: string | undefined): number =>
+  Number((raw ?? "").slice(0, 6).padEnd(6, "0"));
+
+function zoneOffset(zone: string): Instant | undefined {
   const match = OFFSET.exec(zone);
   if (match === null) return undefined;
   const seconds = Number(match[2]) * 3600 + Number(match[4] ?? 0) * 60 + Number(match[5] ?? 0);
   if (seconds >= 86_400) return undefined;
-  if (seconds === 0) return 0;
-  return (match[1] === "-" ? -1 : 1) * (seconds * 1000 + fraction(match[6]));
+  const part = fraction(match[6]);
+  if (seconds === 0) return { micros: 0, split: part > 0 ? "text" : "" };
+  return { micros: (match[1] === "-" ? -1 : 1) * (seconds * 1_000_000 + part), split: "" };
 }
 
-function timeOf(date: DatePart, offset: number | undefined): number | undefined {
-  const time = TIME.exec(date.rest);
-  if (time === null || (time[6] !== undefined && (time[5]?.length ?? 6) < 6)) return undefined;
+const localOffset = (micros: number | undefined): Instant | undefined =>
+  micros === undefined ? undefined : { micros, split: "" };
+
+/**
+ * CPython ignores some text between the clock and the offset: one byte after a clock without a
+ * fraction, anything after six fraction digits and nothing after fewer.
+ */
+function ignored(rest: string, digits: string | undefined): boolean {
+  if (rest === "") return true;
+  return digits === undefined ? rest.length === 1 && ASCII.test(rest) : digits.length >= 6;
+}
+
+/** The time of day in microseconds, or undefined when no supported Python reads it. */
+function clockMicros(date: DatePart, time: RegExpExecArray, rest: string): number | undefined {
   const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
-  const millis = fraction(time[5]);
   if (h > 24 || m > 59 || s > 59) return undefined;
-  if (h === 24 && (m + s + millis > 0 || new Date(date.ms + DAY).getUTCFullYear() > 9999))
-    return undefined;
-  const tz = time[7];
-  const zone = tz === undefined ? offset : zoneOffset(tz);
-  return zone === undefined ? undefined : date.ms + (h * 3600 + m * 60 + s) * 1000 + millis - zone;
+  const micros = (h * 3600 + m * 60 + s) * 1_000_000 + fraction(time[5]);
+  if (h < 24) return micros;
+  // Only Python 3.14 accepts hour 24, so its rarer spellings stay rejected.
+  const last = new Date(date.ms + DAY).getUTCFullYear() > 9999;
+  return !ONE_IGNORED.test(rest) || last || micros > DAY * 1000 ? undefined : micros;
 }
 
-function isoTime(text: string, offset?: number): number | undefined {
+function timeOf(date: DatePart, offset: number | undefined): Instant | undefined {
+  const parts = TIME.exec(date.rest);
+  const text = parts?.[1] ?? "";
+  const time = CLOCK_HEAD.exec(text);
+  if (time === null) return undefined;
+  const [rest, tz] = [text.slice(time[0].length), parts?.[2]];
+  if (tz === undefined ? rest !== "" : !ignored(rest, time[5])) return undefined;
+  const clock = clockMicros(date, time, rest);
+  const zone = tz === undefined ? localOffset(offset) : zoneOffset(tz);
+  if (clock === undefined || zone === undefined) return undefined;
+  const micros = date.ms * 1000 + clock - zone.micros;
+  const barePoint = time[5] === undefined && (rest === "." || rest === ",");
+  if (time[1] === "24") return { micros, split: "hour24" };
+  return { micros, split: barePoint ? "text" : zone.split };
+}
+
+function isoTime(text: string, offset?: number, endOfDay = DAY - 1000): Instant | undefined {
   const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
   const date = datePart(normalized);
   if (date === undefined) return undefined;
   if (date.rest !== "") return timeOf(date, offset);
-  return offset === undefined ? undefined : date.ms + (date.endOfDay ? DAY - 1000 : 0) - offset;
+  if (offset === undefined) return undefined;
+  return { micros: (date.ms + (date.endOfDay ? endOfDay : 0)) * 1000 - offset, split: "" };
 }
 
 /** `parse_time(s, now)`: malformed text has no reset; an exhausted scope then stays exhausted. */
 export function parseTime(value: YamlValue | undefined, now: Now): number | undefined {
   if (value === undefined || value === null) return undefined;
-  return isoTime(strip(yamlSpelling(value)), now.offsetMinutes * MINUTE);
+  const read = isoTime(strip(yamlSpelling(value)), now.offsetMinutes * MINUTE * 1000);
+  return read === undefined ? undefined : read.micros / 1000;
 }
 
-/** Approval timestamps require an explicit offset and reject surrounding whitespace. */
-export function approvalExpiry(value: YamlValue | undefined): number | undefined {
+/**
+ * The one reader of approval dates. They need an explicit offset and no surrounding whitespace.
+ * Text no supported Python reads gives undefined, which must never grant.
+ */
+export function approvalInstant(value: YamlValue | undefined): Instant | undefined {
   return typeof value === "string" && strip(value) === value ? isoTime(value) : undefined;
+}
+
+export function approvalExpiry(value: YamlValue | undefined): number | undefined {
+  const read = approvalInstant(value);
+  return read === undefined ? undefined : read.micros / 1000;
+}
+
+/** `_ts` of a text: UTC when it names no offset, and midnight for a bare date. */
+export function utcInstant(text: string): Instant | undefined {
+  return isoTime(text, 0, 0);
+}
+
+/**
+ * A week date as the calendar date of the same day, with the rest of the text after a `T` and an
+ * offset fraction of at most six digits after a point.
+ */
+export function calendarText(text: string): string {
+  const date = WEEK.test(text) ? datePart(text) : undefined;
+  if (date === undefined) return text;
+  const time = date.rest.slice(1).replace(OFFSET_FRACTION, "$1.$2");
+  return `${new Date(date.ms).toISOString().slice(0, 10)}T${time}`;
 }
 
 /** `_sampled_windows(scope)`: the mapping entries of `scope.windows`. */

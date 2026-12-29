@@ -2,12 +2,12 @@ import { partitions, windowsOf } from "../../commands-routing/reviewer-pacing.ts
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { carriesLocks } from "../../outcomes/need-offer.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { modelGroup, pools, truthy } from "../../reviewer-selection/entry.ts";
-import { approvalExpiry } from "../../reviewer-selection/quota.ts";
+import { approvalInstant, modelGroup, pools, truthy } from "../../reviewer-selection/entry.ts";
 import { inferredFamily, quotaGroups } from "../assets/followup-pools.ts";
 import { canonicalBoundScope, scopeKeys, windowKey } from "../assets/followups-approvals.ts";
 import { scalarText } from "../assets/followups-render.ts";
 import { instant } from "../prod-check/time.ts";
+import { deferNow } from "../shared/result.ts";
 
 const BASIC_FRACTION = pythonRegex(String.raw`([^0-9][0-9]{6})([0-9]{2,})([+-][0-9:.,]+)\Z`);
 const BOUND_FIELDS = new Set(["scope", "resets_at", "used_percent"]);
@@ -30,8 +30,13 @@ export function approvalStamp(value: YamlValue | undefined): ReturnType<typeof i
   if (typeof value !== "string") return undefined;
   const normalized = value.endsWith("Z") ? value.slice(0, -1) + "+00:00" : value;
   const parsed = instant(normalized);
-  if (parsed !== undefined || approvalExpiry(value) === undefined) return parsed;
-  return instant(normalized.replace(BASIC_FRACTION, "$1.$2$3"));
+  // The shared reader decides; `instant` adds the ISO text.
+  const read = approvalInstant(value);
+  if (read === undefined) return undefined;
+  const stamp = parsed ?? instant(normalized.replace(BASIC_FRACTION, "$1.$2$3"));
+  // Only Python 3.14 reads hour 24, and this reader has always refused these spellings of it.
+  if (stamp !== undefined || read.split === "hour24") return stamp;
+  return deferNow("approval timestamp needs Python");
 }
 
 export function bindingError(bound: YamlValue | undefined): string | undefined {

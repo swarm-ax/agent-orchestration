@@ -52,6 +52,14 @@ void test("landing followups match Python decisions and record the same hold rea
         grants: grants.slice(0, 2),
         code: 0,
       },
+      {
+        name: "emergency approval with an unreadable date",
+        rows: [entry],
+        discovery: true,
+        emergency: true,
+        grants: [{ target: "model-x", until: "2026-12-30T00:00:00é+00:00" }],
+        code: 0,
+      },
       { name: "non-land resume", rows: [{ ...entry, kind: "resume", needs: "beta/T2" }], code: 0 },
       { name: "other item", rows: [{ ...entry, ref: "different" }], code: 0 },
       {

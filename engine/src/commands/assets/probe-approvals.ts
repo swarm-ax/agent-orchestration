@@ -2,7 +2,7 @@
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { emergencyTarget } from "../../reviewer-selection/emergency-grants.ts";
-import { parseInstant } from "../../supervision/text.ts";
+import { approvalStamp } from "../ops/check-approval-scopes.ts";
 import { deferNow } from "../shared/result.ts";
 import { writeApprovalLists } from "./approvals-edit.ts";
 import type { probeClock } from "./probe-clock.ts";
@@ -64,10 +64,11 @@ export function approvalDeadline(
     if (ISO_START.test(until)) deferNow("approval deadline needs Python");
     return undefined;
   }
-  const stamp = parseInstant(until);
-  if (stamp === undefined || until.startsWith("0000")) return undefined;
-  if (!Number.isSafeInteger(stamp.micros)) deferNow("approval deadline outside native time range");
-  return { ms: stamp.micros / 1000, iso: stamp.iso };
+  const stamp = approvalStamp(until);
+  if (stamp === undefined) return undefined;
+  const micros = Number(stamp.micros);
+  if (!Number.isSafeInteger(micros)) deferNow("approval deadline outside native time range");
+  return { ms: micros / 1000, iso: stamp.iso };
 }
 
 type ApprovalPlan = {

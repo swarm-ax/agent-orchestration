@@ -12,7 +12,7 @@ const dateOnly = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const clockTime = pythonRegex(
   String.raw`^([0-9]{2})(?:(:?)([0-9]{2})(?:\2([0-9]{2})(?:[.,]([0-9]+))?)?)?\Z`,
 );
-const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*(?!Z)[\x00-\x7f]\Z`);
+const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*(?![Z+-])[\x00-\x7f]\Z`);
 const offsetTail = pythonRegex(String.raw`([+-][0-9:.,]+)\Z`);
 const monthDayTime = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`,
