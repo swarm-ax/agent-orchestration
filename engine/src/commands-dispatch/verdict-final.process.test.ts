@@ -8,6 +8,7 @@ import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
 import {
+  assets,
   flags,
   identity,
   lines,
@@ -153,6 +154,26 @@ const urlRows = () =>
     cap({ ref: cleanRef(urlRef), ref_identity: urlIdentity }),
   );
 
+const adapterIdentity = { ...identity, proof: { adapter: "github", target: ref } };
+const aliasAssets = assets.replace(
+  "never",
+  "never\n  ledger:\n    repo_aliases: {retired: old, old: r}",
+);
+const foreignCap = cap({
+  repo: "other",
+  ref: "github.com-other-project#12",
+  ref_identity: {
+    ...identity,
+    repo_path: "other/project",
+    proof: { fetch: "github.com/other/project" },
+  },
+  head: "3".repeat(40),
+  base: "4".repeat(40),
+  decision: "close-and-redesign",
+});
+const withForeignCap = (foreign: Fields): string =>
+  lines(receipt(range), ...rounds(3), cap(), foreign);
+
 const rejectedUrls = [
   "https://GitHub.com/o/r/pull/12",
   "https://github.com/O/r/pull/12",
@@ -167,6 +188,53 @@ const rejectedUrls = [
 ];
 
 const cases: Case[] = [
+  made({
+    name: "legacy cap with a full forge ref",
+    ledger: ledger(cap({ ref, ref_identity: undefined })),
+  }),
+  made({
+    name: "same cap proven by the forge adapter under a repository alias chain",
+    ledger: ledger(cap({ repo: "retired", ref_identity: adapterIdentity })),
+    files: { "assets.yaml": aliasAssets },
+  }),
+  made({ name: "another PR with the same number has a cap", ledger: withForeignCap(foreignCap) }),
+  {
+    name: "ordinary dispatch ignores another PR's cap under the same number",
+    ledger: lines(receipt({ role: "implementer" }), foreignCap),
+  },
+  {
+    name: "ordinary dispatch counts adapter-proven rounds under a repository alias chain",
+    ledger: lines(
+      receipt(),
+      ...rounds(3).map((row) => ({ ...row, repo: "retired", ref_identity: adapterIdentity })),
+    ),
+    files: { "assets.yaml": aliasAssets },
+    oracleExitCode: 3,
+  },
+  {
+    name: "ordinary dispatch counts legacy rounds with the full forge ref",
+    ledger: lines(receipt(), ...rounds(3).map((row) => ({ ...row, ref, ref_identity: undefined }))),
+    oracleExitCode: 3,
+  },
+  held("ambiguous foreign cap label", {
+    ledger: withForeignCap({ ...foreignCap, ref: "#12" }),
+    strictState: true,
+  }),
+  held("foreign cap tied to a commit in the checkout", {
+    ledger: withForeignCap({ ...foreignCap, head }),
+    strictState: true,
+  }),
+  held("foreign cap project is a configured alias of the current project", {
+    ledger: withForeignCap(foreignCap),
+    files: {
+      "assets.yaml": assets.replace("never", "never\n  ledger:\n    repo_aliases: {other: r}"),
+    },
+    strictState: true,
+  }),
+  held("unverified legacy cap label", {
+    ledger: ledger(cap({ ref: "PR-12", ref_identity: undefined })),
+    strictState: true,
+  }),
   made({ name: "canonical PR URL", args: final({ "--ref": urlRef }), ledger: urlRows() }),
   ...rejectedUrls.map((value) =>
     held(`unmodeled URL ${value}`, {
