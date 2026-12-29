@@ -1,7 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { refIdentity, safeRef } from "../ledger/attempt.ts";
+import { cleanRef } from "../../projection/clean-ref.ts";
+import { plainLabel, refIdentity, safeRef } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { reviewEntries } from "./ledger-read.ts";
@@ -18,13 +19,22 @@ type Receipt = Record<string, string> & {
   family: string;
 };
 
-function prior(path: string, row: Receipt) {
+const names = (name: unknown, raw: string, key: string): boolean =>
+  h.isStr(name) && (name === raw || cleanRef(name) === key);
+
+/**
+ * `raw` is the spelling as typed. Another label that names it, or cleans to the same key, is left
+ * to Python's identity rules.
+ */
+function prior(path: string, row: Receipt, raw: string) {
   let seen = false;
   let conflict = false;
   for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
     const id = entry.get("ref_identity");
-    if (entry.get("ref") !== row.ref) {
-      if (id instanceof Map && id.get("local_id") === row.ref) return "identity";
+    const local: unknown = id instanceof Map ? id.get("local_id") : undefined;
+    const label = entry.get("ref");
+    if (label !== row.ref) {
+      if ([label, local].some((name) => names(name, raw, row.ref))) return "identity";
       continue;
     }
     if (
@@ -34,7 +44,7 @@ function prior(path: string, row: Receipt) {
       id.get("version") !== 1 ||
       id.get("kind") !== "local" ||
       id.get("namespace") !== row.repo ||
-      id.get("local_id") !== row.ref ||
+      local !== raw ||
       entry.has("ref_shadow")
     )
       return "identity";
@@ -55,11 +65,17 @@ export function recordScope(
   path: string,
   config: h.RoundAssets,
   env: h.Env,
-  row: Receipt,
+  typed: Receipt,
   now: unknown,
   lines: string[],
 ): CommandResult {
-  if (!safeRef(row.ref)) return { status: "defer", reason: "scope non-local ref" };
+  // Python files a label under `_clean_ref` and keeps it as typed in the identity. A numbered or
+  // forge spelling also meets the plan and claim rules, which stay with Python.
+  const raw = typed.ref;
+  const clean = cleanRef(raw) ?? "";
+  if (h.CTRL.test(raw) || !(safeRef(raw) || plainLabel(raw, clean)))
+    return { status: "defer", reason: "scope non-local ref" };
+  const row = { ...typed, ref: clean };
   const ok = {
     status: "handled" as const,
     exitCode: 0,
@@ -80,19 +96,19 @@ export function recordScope(
     "use the original effective author for this range or reconcile its scope receipt";
   try {
     const real = ledgerPath(path, true);
-    const state = prior(real, row);
+    const state = prior(real, row, raw);
     if (state === "identity") return { status: "defer", reason: "scope receipt identity" };
     if (state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
     const version = h.installedVersion();
     const write = reviewWriter(real, config, { env, skillVersion: version });
-    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, row.ref) };
+    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, raw) };
     write.check();
     appendPreflight(real);
     reviewLine(event, { host: "dry", key: "0".repeat(32), version });
     try {
       mkdirSync(dirname(real), { recursive: true });
       return underReviewsLock(real, undefined, () => {
-        const current = prior(real, row);
+        const current = prior(real, row, raw);
         if (current === "repeat") return ok;
         if (current === "conflict") return error(conflict);
         if (current !== "new")

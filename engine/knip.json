@@ -52,7 +52,6 @@
     "tooling/test-cli-bundle.ts",
     "tooling/**/*-probe.ts",
     "src/commands/shared/namespace.ts!",
-    "src/commands/shared/identity-sources.ts!",
     "tooling/test-timing/rules.ts",
     "**/*.test.ts"
   ],
@@ -60,6 +59,8 @@
     "src/**/*.ts!",
     "!src/**/*.test.ts!",
     "!src/index-store/fixture.ts!",
+    "!src/commands/shared/identity-sources.ts!",
+    "!src/commands/shared/identity-spelling.ts!",
     "!src/supervision/fixtures/*.ts!",
     "!src/slice-router/host-shape/*.ts!",
     "tooling/**/*.{ts,mjs}"
