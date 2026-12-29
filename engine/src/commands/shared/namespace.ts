@@ -65,13 +65,13 @@ function coerceValue(action: Action, value: string): string | number {
   if (action.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action) && value.includes("://"))
     deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
+  if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
   if (action.int === true) {
     if (!INT_RE.test(value)) deferNow("int needs argparse");
     const parsed = Number(value);
     if (!Number.isSafeInteger(parsed)) deferNow("int needs argparse");
     return parsed;
   }
-  if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
   return value;
 }
 
@@ -227,6 +227,7 @@ function parseWith(
     for (const group of spec.exclusive) {
       if (group.filter((dest) => seen.has(dest)).length > 1) deferNow("exclusive flags clash");
     }
+    if (spec.oneOf?.some((dest) => seen.has(dest)) === false) deferNow("flag needs argparse");
     const missing = spec.actions
       .filter((action) => action.required === true && !seen.has(action.dest))
       .map((action) => action.flags[0] ?? action.dest);

@@ -19,12 +19,16 @@ export type CommandSpec = {
   readonly hasCheckoutAlias: boolean;
   readonly actions: readonly Action[];
   readonly exclusive: readonly (readonly string[])[];
+  /** The `exclusive` group argparse also requires one of. */
+  readonly oneOf?: readonly string[];
 };
 
 const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
 const RISKS: readonly string[] = ["low", "medium", "high"];
 const MERGE_METHODS: readonly string[] = ["squash", "merge", "rebase"];
 const REVIEW_RESULTS: readonly string[] = ["clean", "findings", "regression", "design-gap"];
+const SURFACE_RULES: readonly string[] =
+  "owner-steers other-repo stacked phases children hours bounded-work harness".split(" ");
 const PATH: Extra = { path: true };
 const REQ: Extra = { required: true };
 const INT: Extra = { int: true };
@@ -185,7 +189,7 @@ export const SELECT_SPEC: CommandSpec = {
   exclusive: [],
   actions: [
     ...COMMON,
-    s("--surface-rule", "surface_rule"),
+    s("--surface-rule", "surface_rule", { choices: SURFACE_RULES }),
     ...RANGE,
     s("--run-id", "run_id"),
     s("--rubric", "rubric"),
@@ -194,7 +198,7 @@ export const SELECT_SPEC: CommandSpec = {
     s("--plans-dir", "plans_dir", PATH),
     s("--ledger", "ledger", PATH),
     ...WORK,
-    s("--coordination", "coordination", INT),
+    s("--coordination", "coordination", { int: true, choices: ["0", "1", "2"] }),
     s("--available", "available", REQ),
     s("--override", "override"),
     s("--reason", "reason"),
@@ -218,6 +222,7 @@ export const DISPATCH_CHECK_SPEC: CommandSpec = {
   usageTail: " [--repo-dir DIR]",
   hasCheckoutAlias: false,
   exclusive: [["selection", "expected"]],
+  oneOf: ["selection", "expected"],
   actions: [
     ...COMMON,
     ...RANGE,

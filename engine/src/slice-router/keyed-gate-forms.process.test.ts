@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -220,4 +220,33 @@ void test("a value after the key does not join the option before the key", () =>
   assert.equal(refused.status, 2);
   assert.ok(refused.stderr.includes("unrecognized arguments: b.ts"), refused.stderr);
   assert.equal(receipts().length, 1);
+});
+
+/** Calls argparse refuses before Python looks at the key. Node may print the same refusal itself. */
+const REFUSED: Record<string, readonly string[]> = {
+  "an unknown --surface-rule": [...pick, "--surface-rule", "BOGUS"],
+  "a --coordination out of range": [...pick, "--coordination", "9"],
+  "no --selection or --expected": ["dispatch-check", "--ref", "beds"],
+};
+for (const [label, args] of Object.entries(REFUSED))
+  void test(`${label} is a usage error on both engines, whatever the key`, () => {
+    const refuse = (form: readonly string[]) => {
+      const node = call(false, form);
+      const listed = existsSync(store) ? readdirSync(store).sort() : undefined;
+      const python = call(true, form);
+      assert.equal(python.status, 2, python.stdout);
+      assert.match(python.stderr, pythonRegex("^usage: orch.py "));
+      assert.deepEqual(node, args[0] === "select" ? python : DEFERRED, form.join(" "));
+      return listed;
+    };
+    assert.equal(refuse([...args, "--idempotency-key="]), undefined, "no folder, lock or receipt");
+    assert.equal(refuse(keyed(args)), undefined, "no folder, lock or receipt");
+    assert.equal(call(true, keyed(pick)).status, 0);
+    const before = readdirSync(store).sort();
+    assert.deepEqual(refuse(keyed(args)), before);
+  });
+
+void test("select: a --coordination in range keeps one fingerprint on both engines", () => {
+  const args = keyed([...pick, "--coordination", "2", "--surface-rule", "harness"]);
+  assert.equal(both(args, true, written).status, 0);
 });
