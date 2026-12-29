@@ -313,7 +313,10 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
     } catch {
       response = failure(id);
     }
-    if (response === defer) return undefined;
+    if (response === defer) {
+      if (!held) return undefined;
+      response = notRun(id);
+    }
     if (!notify) replies.push(response);
   }
   return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);

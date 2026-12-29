@@ -16,7 +16,7 @@ const ROUTES = ["pull", "issues", "-/merge_requests", "-/issues", "merge_request
 const PLACEHOLDER = "<PR-or-issue-URL>";
 // What an echoed argument may not carry: a line of its own, or the user info of a URL.
 const CONTROL = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
-const CREDENTIAL = pythonRegex(String.raw`https?:(?:-|//)[^\s/]*@`, "i");
+const CREDENTIAL = pythonRegex(String.raw`(?:https?:-|[a-z][a-z0-9+.-]*://)[^\s/]*@`, "i");
 
 /** The commands that write ledger rows under `--ref`. */
 const WRITERS = new Set(
@@ -95,7 +95,7 @@ function readOnly(command: string, argv: readonly string[]): boolean {
   const end = argv.indexOf("--");
   const flags = argv.slice(0, end < 0 ? argv.length : end).map((arg) => arg.split("=")[0] ?? "");
   if (flags.includes("--help") || flags.includes("-h")) return true;
-  const reports = flags.some((flag) => flag.length >= 5 && "--report".startsWith(flag));
+  const reports = flags.some((flag) => flag.length >= 7 && "--report".startsWith(flag));
   return command === "handback" && flags.includes("--query") && !reports;
 }
 

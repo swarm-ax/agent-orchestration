@@ -107,6 +107,7 @@ void test("reads, help, URLs and forge refs are not refused", () => {
   for (const argv of [
     ["history", "--ref", FLAT],
     ["handback", "--ref", FLAT, "--query", "summary"],
+    ["handback", "--query", "summary", "--repo", "myrepo", "--ref", FLAT],
     ["select", "--help", "--ref", FLAT],
     ["correct-identity", "--ref", FLAT],
     ["select", "--ref", PR],
@@ -197,6 +198,7 @@ void test("the refusal echoes no credential and no injected line", () => {
     ["log", "--ref", `${FLAT}\naction: evil`],
     ["log", "--ref", FLAT, "--note", "x\naction: evil"],
     ["log", "--ref", FLAT, "--note", `https://user:${secret}@github.com/o/r`],
+    ["log", "--ref", FLAT, "--note", `ssh://user:${secret}@host/o/r`],
   ]) {
     const refusal = flatRefRefusal(argv, { cwd: work, env }) ?? "";
     assert.ok(refusal.includes("\naction: run orch.py log "), refusal);
@@ -229,3 +231,15 @@ for (const [name, other] of [
     assert.ok(reply.includes('"id":2'), reply);
     assert.deepEqual(files(), before);
   });
+
+void test("a query that defers at run time in a held batch is answered, not deferred", () => {
+  const history = { command: "history", argv: ["--by", "model"] };
+  const query = { jsonrpc: "2.0", id: 2, method: "query", params: history };
+  const before = files();
+  const reply = executeRpc(
+    Buffer.from(JSON.stringify([mutate(1, ["--event", "complete", "--ref", FLAT]), query])),
+    { cwd: work, env, umask: 0o22 },
+  );
+  assert.ok(reply?.includes("Not run") === true, reply);
+  assert.deepEqual(files(), before);
+});
