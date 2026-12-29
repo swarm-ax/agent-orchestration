@@ -365,7 +365,7 @@ void test("row 4 unreadable tier settings: targeted dispatchSliceC and CLI match
   }
 });
 
-void test("row 9 permission loss between quota-history preflight and publication", (t) => {
+void test("row 9 permission loss and symlink retarget during quota-history publication", (t) => {
   if (process.geteuid?.() === 0) return;
   const scriptsDir = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
   const pyScript = `
@@ -373,7 +373,7 @@ import os, sys, types
 sys.path.insert(0, sys.argv[1])
 import orch_core as core
 def fake_claude(cfg, now):
-    os.chmod(sys.argv[2], int(sys.argv[3], 8))
+    os.replace("next-hist", "hist") if sys.argv[3] == "retarget" else os.chmod(sys.argv[2], int(sys.argv[3], 8))
     return {"used_percent": 20, "window": "5h"}, None
 core.probe_claude = fake_claude
 ns = types.SimpleNamespace(
@@ -383,15 +383,23 @@ ns = types.SimpleNamespace(
 )
 sys.exit(core.probe(ns))
 `;
-  const runCase = (mode: number, tsRc: number, tsMsg: string) => {
-    const pyBox = fixture(t, { "work/a.yaml": CLAUDE });
-    const pyHist = join(pyBox.cwd, "hist");
-    fs.mkdirSync(pyHist);
+  const runCase = (change: number | "retarget") => {
+    const setup = () => {
+      const f = fixture(t, { "work/a.yaml": CLAUDE });
+      const dir = join(f.cwd, "hist");
+      if (change === "retarget") {
+        for (const target of ["before", "after"]) fs.mkdirSync(join(f.cwd, target));
+        fs.symlinkSync("before", dir);
+        fs.symlinkSync("after", join(f.cwd, "next-hist"));
+      } else fs.mkdirSync(dir);
+      return { f, dir };
+    };
+    const { f: pyBox, dir: pyHist } = setup();
     let pyStdout = "";
     try {
       const pyRes = spawnSync(
         PYTHON_SYS(),
-        ["-I", "-B", "-c", pyScript, scriptsDir, pyHist, mode.toString(8)],
+        ["-I", "-B", "-c", pyScript, scriptsDir, pyHist, change.toString(8)],
         {
           cwd: pyBox.cwd,
           env: { ...pyBox.env, AO_ENGINE: "python" },
@@ -404,20 +412,15 @@ sys.exit(core.probe(ns))
       assert.equal(pyRes.status, 0, pyRes.stderr + pyRes.stdout);
       pyStdout = pyRes.stdout;
     } finally {
-      fs.chmodSync(pyHist, 0o700);
+      if (change !== "retarget") fs.chmodSync(pyHist, 0o700);
     }
-    assert.ok(
-      pyStdout.includes("advisory: quota history could not be saved; restore ledger access"),
-    );
-    assert.deepEqual(fs.readdirSync(pyHist), []);
     assert.ok(fs.readFileSync(join(pyBox.cwd, "a.yaml"), "utf8").includes("status: ok"));
-
-    const f = fixture(t, { "work/a.yaml": CLAUDE });
-    const dir = join(f.cwd, "hist");
-    fs.mkdirSync(dir);
-    const sample = t.mock.fn(
-      () => ({ ok: true, result: { used_percent: 20, window: "5h" } }) as const,
-    );
+    const { f, dir } = setup();
+    const sample = t.mock.fn(() => {
+      if (change === "retarget") fs.renameSync(join(f.cwd, "next-hist"), dir);
+      else fs.chmodSync(dir, change);
+      return { ok: true, result: { used_percent: 20, window: "5h" } } as const;
+    });
     let out: ReturnType<typeof runProbeCommand>;
     try {
       out = runProbeCommand(
@@ -431,22 +434,33 @@ sys.exit(core.probe(ns))
           "--now",
           NOW,
         ],
-        { cwd: f.cwd, env: f.env, samplers: { claude: () => (fs.chmodSync(dir, mode), sample()) } },
+        { cwd: f.cwd, env: f.env, samplers: { claude: sample } },
       );
     } finally {
-      fs.chmodSync(dir, 0o700);
+      if (change !== "retarget") fs.chmodSync(dir, 0o700);
     }
     assert.equal(sample.mock.callCount(), 1);
     assert.equal(out.status, "handled");
-    assert.equal(out.exitCode, tsRc);
-    assert.ok(out.stdout.includes(tsMsg), out.stdout);
-    if (tsRc === 0) assert.equal(out.stdout, pyStdout);
-    assert.deepEqual(fs.readdirSync(dir), []);
     assert.ok(fs.readFileSync(join(f.cwd, "a.yaml"), "utf8").includes("status: ok"));
+    const advisory = "advisory: quota history could not be saved; restore ledger access";
+    if (change === "retarget") {
+      assert.ok(!pyStdout.includes(advisory), pyStdout);
+      assert.ok(fs.readFileSync(join(pyHist, "ledger.jsonl"), "utf8").includes('"quota-sample"'));
+      assert.deepEqual(fs.readdirSync(join(pyBox.cwd, "before")), []);
+      assert.equal(out.exitCode, 1, out.stdout);
+      assert.ok(out.stdout.includes("assets saved but quota history changed"), out.stdout);
+      assert.deepEqual(fs.readdirSync(join(f.cwd, "before")), []);
+    } else {
+      assert.ok(pyStdout.includes(advisory), pyStdout);
+      assert.deepEqual(fs.readdirSync(pyHist), []);
+      assert.equal(out.exitCode, 0, out.stdout);
+      assert.equal(out.stdout, pyStdout);
+    }
+    assert.deepEqual(fs.readdirSync(dir), []);
   };
-  runCase(0o000, 0, "advisory: quota history could not be saved; restore ledger access");
-  // Known divergence 3: Python returns rc 0 + advisory on chmod 0o500; TS appendPreflight -> deferNow -> flushSamples false (advisory lost, rc 1).
-  runCase(0o500, 1, "assets saved but quota history changed");
+  runCase("retarget");
+  runCase(0o000);
+  runCase(0o500);
 });
 
 void test("generated path spellings, distinct symlink targets, and known divergence 4", (t) => {

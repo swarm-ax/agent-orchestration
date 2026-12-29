@@ -90,7 +90,10 @@ export function flushSamples(
   try {
     st.history.publish(st.rows);
   } catch (error) {
-    if (res.deferralReason(error) !== undefined) return false;
+    if (error instanceof res.Deferral) {
+      const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EACCES" && code !== "EPERM") return false;
+    }
     if (res.finishedResult(error) !== undefined) throw error;
     emits.push({
       text: "advisory: quota history could not be saved; restore ledger access and rerun probe",
