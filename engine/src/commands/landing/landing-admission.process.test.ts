@@ -20,20 +20,20 @@ function fixture(t: TestContext, named = false) {
   const { repo, assets, env } = fx;
   const ledger = join(fx.dir, "state/ledger.jsonl");
   const args = ["--ref", ref, "--risk", "low", "--ledger", ledger, "--assets", assets];
-  function check(rows: readonly object[] | string, reason?: string) {
+  function check(rows: readonly object[] | string, reason?: string, extra: string[] = []) {
     const data =
       typeof rows === "string" ? rows : rows.map((r) => JSON.stringify(r) + "\n").join("");
     writeFileSync(ledger, data);
     const initial = readdirSync(fx.dir, { recursive: true });
-    const argv = [...args];
+    const argv = [...args, ...extra];
     const result = landCheckCmd(argv, { cwd: repo, env });
-    assert.deepEqual(argv, args);
+    assert.deepEqual(argv, [...args, ...extra]);
     if (reason !== undefined) {
       assert.deepEqual(result, { status: "defer", reason });
       assert.equal(readFileSync(ledger, "utf8"), data);
       assert.deepEqual(readdirSync(fx.dir, { recursive: true }), initial);
     }
-    const py = runPy(args, repo, env);
+    const py = runPy([...args, ...extra], repo, env);
     if (reason === undefined) assert.deepEqual(result, { status: "handled", ...py });
     return py;
   }
@@ -51,6 +51,23 @@ void test("unnamed manual landing with local history matches the Python retry be
   assert.ok(py.stdout.endsWith(' --repo-name "$CANONICAL_PROJECT"\n'));
   for (const field of ["blocking", "disputed_authorship", "author_conflict"])
     assert.equal(check([{ ...implementation, [field]: true }]).exitCode, 3);
+});
+
+void test("the retry command keeps the original --repo spelling", (t) => {
+  const { check } = fixture(t);
+  for (const spelling of [".", "./"])
+    assert.ok(
+      check([round], undefined, ["--repo", spelling]).stdout.includes(`--repo ${spelling} `),
+    );
+});
+
+void test("guards that only Python models defer", (t) => {
+  const { check } = fixture(t);
+  check([{ ...implementation, blocking: "false" }], "landing blocking format");
+  check([{ ...round, event: "identity-correction" }], "landing identity correction");
+  check([{ ...round, candidate_parent: "item-6" }], "unnamed landing identity evidence");
+  for (const row of [{ result: "findings" }, { findings: ["F1"] }])
+    assert.equal(check([{ ...implementation, ...row }]).exitCode, 3);
 });
 
 void test("named projects keep the clean review path", (t) => {

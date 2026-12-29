@@ -22,6 +22,9 @@ function exempt(row: Row): boolean {
   const findings = row["findings"];
   if (findings !== undefined && findings !== null && !Array.isArray(findings))
     return defer("landing findings format");
+  // Python blocks only on `blocking is True`; other truthy values are not modelled.
+  const flag = row["blocking"] ?? false;
+  if (typeof flag !== "boolean") return defer("landing blocking format");
   return (
     row["event"] === "implementation" &&
     !given(row, "blocking") &&
@@ -98,7 +101,7 @@ export function unnamedAdmission(
   const retry = orchCommand(
     a,
     "land-check",
-    ["--repo", optStr(a, "repo") ?? ".", "--ref", raw],
+    ["--repo", optStr(a, "_repo_spelling") ?? optStr(a, "repo") ?? ".", "--ref", raw],
     ["risk", "base", "head", "plan", "ledger", "catalog", "assets"],
   );
   return HOLD + "name the canonical project and run " + retry + ' --repo-name "$CANONICAL_PROJECT"';
