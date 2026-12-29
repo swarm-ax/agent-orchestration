@@ -2,9 +2,8 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { isStandardTier } from "../../commands-dispatch/verdict-settings.ts";
-import { gitEnv, loadPolicy, runGit } from "../../core/entry.ts";
+import { gitEnv, loadPolicy, runGit, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
-import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { inferProbe, providerQuirk, UNPROVEN } from "../../host/quirks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../selection/types.ts";
