@@ -9,6 +9,7 @@ import type { PlanItemInput } from "./model.ts";
 import { threadId } from "./snapshot.ts";
 
 const NEEDS = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
+const CELL_ESCAPE = pythonRegex(String.raw`\\([\\|])`);
 const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 const OWNER = new Set(["owner thread"]);
 const FORGE_REPO = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
@@ -16,6 +17,9 @@ const REPO_URL = pythonRegex(
   String.raw`^[a-z][a-z0-9+.-]*://[^/\s]+/([^/\s]+)/([^/\s]+?)(?:\.git)?/?(?:[/?#]\S*)?\Z`,
   "i",
 );
+
+/** Decode a cell like `boundary.decode`, keeping U+FEFF (matching Python `str.strip()`). */
+const decodeNoBom = (raw: string): string => trimNoBom(raw).split(CELL_ESCAPE).join("");
 /** `_owning_thread` without a snapshot: the single valid `Owner thread:` of Current state. */
 export function owner(plain: readonly string[], end: number, maxChars: number): string | null {
   const values = scanFieldValues(plain.slice(0, end), OWNER).map(trimTicks);
@@ -55,9 +59,14 @@ export function hold(slug: string, key: string): string {
 
 export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] {
   const column = (key: string) => table.columns.findIndex((entry) => entry.key === key);
-  const [state, needs, threads, harnesses] = ["state", "needsOwner", "threads", "harnesses"].map(
-    column,
-  );
+  const [state, needs, threads, harnesses, after, prIssue] = [
+    "state",
+    "needsOwner",
+    "threads",
+    "harnesses",
+    "after",
+    "prIssue",
+  ].map(column);
   return [...table.rows].map(([id, row]): PlanItemInput => {
     const cell = (index: number | undefined) => decode(row[index ?? -1] ?? "");
     const list = cell(threads);
@@ -78,6 +87,9 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
         return typeof tag === "string" && HARNESS.test(tag) ? [[tid, tag]] : [];
       }),
     );
+    const afterCell = after === undefined || after === -1 ? "" : decodeNoBom(row[after] ?? "");
+    const afterIds = afterCell === "" ? [] : afterCell.split(",").map(trimNoBom);
+    const prCell = cell(prIssue);
     const owned = NEEDS.exec(cell(needs));
     return {
       id,
@@ -86,6 +98,8 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
       threads: tids,
       thread_harnesses,
       held: held.has(id),
+      ...(afterIds.length === 0 ? {} : { after: afterIds }),
+      ...(prCell === "" ? {} : { prIssue: prCell }),
     };
   });
 }

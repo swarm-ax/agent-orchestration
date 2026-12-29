@@ -45,6 +45,10 @@ export interface PlanItemInput {
   thread_harnesses?: Readonly<Record<string, string>>;
   /** A pause record holds this item. */
   held?: boolean;
+  /** Prerequisite item IDs from the `After` column (empty entries kept to match `orch_plans.py`). */
+  after?: readonly string[];
+  /** Optional PR/issue cell used to match pending `resume` followups. */
+  prIssue?: string;
 }
 
 export interface PlanInput {
@@ -53,6 +57,12 @@ export interface PlanInput {
   owner: string | null;
   /** Texts of the plan's pause holds (`plan_holds`). */
   holds?: readonly string[];
+  /** True when a structured plan-level pause holds this plan (present on every indexed plan). */
+  planHeld?: boolean;
+  /** Item IDs with unsettled dispatch receipts in `<plan>.dispatch.json`. */
+  reserved?: readonly string[];
+  /** True when `<plan>.dispatch.json` exists but is unreadable, corrupt, or non-object. */
+  dispatchUnreadable?: boolean;
   items: readonly PlanItemInput[];
   /** The Current state `Repo:` as owner/name, or null: digest grouping only, never a decision. */
   repo?: string | null;
