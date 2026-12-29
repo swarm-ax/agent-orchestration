@@ -60,7 +60,7 @@ class H1bPreloadWritersTest(LandingAdapterFixture, unittest.TestCase):
             return orig_lines(store_self)
 
         def spy_append(path, entry, *args, **kwargs):
-            if entry.get("event") != "gate":  # the gate telemetry row is written after the decision
+            if entry.get("event") != "gate":
                 events.append("append-in-lock" if in_lock[0] else "append-outside-lock")
             return orig_append(path, entry, *args, **kwargs)
 
