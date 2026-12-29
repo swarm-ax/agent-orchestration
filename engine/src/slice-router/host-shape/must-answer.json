@@ -2215,7 +2215,8 @@
   },
   {
     "args": ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: scope event",
+    "expect": "handled: refusal",
+    "exitCode": 1,
     "stage": 4
   },
   {
