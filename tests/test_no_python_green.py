@@ -95,7 +95,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             self.assertEqual(green.run_check(manifest, base_ref="HEAD", repo_root=repo), 1)
 
     def test_missing_bun_reports_clear_error(self):
-        with tempfile.TemporaryDirectory() as td, patch("tools.no_python_green.shutil.which", return_value=None):
+        with tempfile.TemporaryDirectory() as td, patch("tools.no_python_green_shim.shutil.which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "bun.*required"):
                 green._build_engine_shim(Path(td), REPO_ROOT)
 
@@ -132,7 +132,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
                 manifest.write_text("\n".join(manifest_entries) + "\n", encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                rc = green.run_suite(
+                rc = green.run_green_suite(
                     manifest,
                     jobs=1,
                     timeout=30,
@@ -339,6 +339,29 @@ class NoPythonGreenManifestTests(unittest.TestCase):
         self.assertEqual(rc, 0, f"stdout={out}\nstderr={err}")
         self.assertIn("GREEN", out)
         self.assertIn("1 green, 0 not-exercised, 0 skipped, 0 red", out)
+
+    def test_default_defer_log_fails_when_ao_env_cleared(self):
+        src = (
+            "import os, subprocess, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_clears_ao_env_before_calling_orch(self):\n"
+            "        env = {k: v for k, v in os.environ.items() if not k.startswith('AO_')}\n"
+            "        rc = subprocess.run([os.environ['ORCH_BIN'], 'check'], env=env).returncode\n"
+            "        self.assertEqual(rc, 0)\n"
+        )
+        defer_engine = [
+            "/bin/sh",
+            "-c",
+            f'printf \'{{"kind":"defer","command":"check","reason":"unported"}}\\n\' >> "${green._DEFER_LOG_ENV}"; '
+            "exit 0",
+        ]
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            defer_engine,
+            manifest_entries=["tests/test_synthetic.py::T.test_clears_ao_env_before_calling_orch"],
+        )
+        self.assertEqual(rc, 1, f"stdout={out}\nstderr={err}")
+        self.assertIn("default defer log", err)
 
 
 if __name__ == "__main__":
