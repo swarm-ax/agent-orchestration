@@ -37,6 +37,7 @@ import {
   frame,
   home,
   key,
+  ledger as ledgerPath,
   log,
   parse,
   read,
@@ -387,12 +388,24 @@ void test("durability: on syncs the store and replays", async () => {
 });
 
 void test("a form only Python runs is refused with the store in place", async () => {
-  // The log handler defers a note with a URL after the key is locked.
-  const linked = friction.map((arg) => (arg === "one line" ? "https://example.invalid/x" : arg));
+  const linked = friction.map((arg) => (arg === "item-7" ? "https://example.invalid/x" : arg));
   const refused = await call(keyed(linked));
   assert.equal(refused.status, 1);
   assert.ok(refused.stdout.startsWith("action: run this command without"), refused.stdout);
   assert.deepEqual(bodies(), []);
+});
+
+void test("a URL note is redacted once and replayed from SQLite", async () => {
+  const args = keyed(
+    friction.map((arg) => (arg === "one line" ? "https://example.invalid/x" : arg)),
+  );
+  const first = await call(args);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const saved = host();
+  assert.deepEqual(await call(args), first);
+  assert.deepEqual(host(), saved);
+  assert.equal(effects(), 1);
+  assert.ok(read(ledgerPath).includes('"note":"https:x"'));
 });
 
 void test("file-flock is the default, and only sqlite selects SQLite", async () => {

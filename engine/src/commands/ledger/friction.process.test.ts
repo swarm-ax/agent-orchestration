@@ -160,7 +160,17 @@ const cases: Case[] = [
     "100% & more {x} at@sign back`tick",
   ].map((note, index) => c(`friction cleaned note ${String(index)}`, [rub({ note })])),
   c("friction with a cleaned note and no category", [rub({ note: "see /a/b", category: null })]),
-  d("friction with a URL in the note", [rub({ note: "see https://me:pw@example.test/a" })]),
+  c("friction with a URL in the note", [rub({ note: "see https://me:pw@example.test/a" })], {
+    has: rx`"note":"see https:me:<redacted>@example\.test/a"`,
+  }),
+  c(
+    "friction with a URL in a glued note and policy defaults",
+    [rub({ note: null, category: null, severity: null }, "--note=see https://example.test/jobs/2")],
+    { has: rx`"note":"see https:2"` },
+  ),
+  d("friction with a URL note and a ref whose credentials need Python", [
+    rub({ ref: "https://me:pw@github.com/o/r/pull/5", note: "see https://example.test/jobs/2" }),
+  ]),
   d("friction with a tab in the note", [rub({ note: "a\tb" })]),
   c("friction with a non-ASCII note", [rub({ note: "caf\u00e9" })]),
   ...[

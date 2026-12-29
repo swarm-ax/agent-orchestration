@@ -28,6 +28,11 @@ const cases: Case[] = [
     setup: hub,
   }),
   c("revert a qualified forge ref with fetch proof", [revert("github.com/o/r#12")], { setup: hub }),
+  c(
+    "revert redacts a URL in its note",
+    [[...revert("change one"), "--note=https://example.test/changes/reverted"]],
+    { has: rx`"note":"https:reverted"` },
+  ),
   d("an unmodelled ref defers without writing", [revert("pr#12")]),
   d("an unsafe lock defers without writing", [revert("change one")], {
     setup: (box) => symlinkSync("missing", join(box.home, "ledger.jsonl.write.lock.sqlite-wal")),
