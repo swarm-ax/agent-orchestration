@@ -134,6 +134,28 @@ void test("missing ledger returns empty array", () => {
   });
 });
 
+void test("respects limit and returns the most recent antibodies", () => {
+  withTempDir((dir) => {
+    const file = join(dir, "ledger.jsonl");
+    writeRows(
+      file,
+      [1, 2, 3, 4].map((idx) => ({
+        event: "review-round",
+        repo: "demo",
+        ref: `PR-${idx}`,
+        ts: `2026-12-0${idx}T00:00:00Z`,
+        paths: [`src/f${idx}.py`],
+        finding_classes: { "data-loss": 1 },
+      })),
+    );
+    const got = recentPathAntibodies(ledgerFor(file), 2);
+    assert.deepEqual(
+      got.map((item) => item.path),
+      ["src/f3.py", "src/f4.py"],
+    );
+  });
+});
+
 void test("skips overflowing finding counts and defers on invalid UTF-8 bytes", () => {
   withTempDir((dir) => {
     const overflow = "1" + "0".repeat(400);
