@@ -186,3 +186,164 @@ void test("concrete #2768 cases: After B,\\uFEFFC and ID B vs B\\uFEFF non-colli
     assert.deepEqual(tsReady(dir), py);
   });
 });
+
+void test("ROW_FEFF: row, header, and separator edges use Python str.strip() semantics", () => {
+  const cases: [string, string][] = [
+    [
+      "trail-feff-on-b",
+      [
+        "# row",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | target | pending | no | B | |",
+        "| B | dep b | merged | no | | |\uFEFF",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "lead-feff-on-b",
+      [
+        "# row",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | target | pending | no | B | |",
+        "\uFEFF| B | dep b | merged | no | | |",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "lead-u0085-on-b",
+      [
+        "# row",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | target | pending | no | B | |",
+        "\u0085| B | dep b | merged | no | | |",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "lead-u001f-on-b",
+      [
+        "# row",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | target | pending | no | B | |",
+        "\u001F| B | dep b | merged | no | | |",
+        "",
+      ].join("\n"),
+    ],
+    [
+      "legacy-trail-feff-on-b",
+      [
+        "# legacy-row",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| Item | What | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | target | pending | no | B | |",
+        "| B | dep b | merged | no | | |\uFEFF",
+        "",
+      ].join("\n"),
+    ],
+  ];
+  for (const [name, text] of cases) {
+    withDir((dir) => {
+      writePlan(dir, "row.md", text);
+      assert.deepEqual(tsReady(dir), orchReady(dir, "row.md"), name);
+    });
+  }
+});
+
+void test("HEADER_FEFF: U+FEFF on ID header marks plan unparsed with a note (never 0 rows silently)", () => {
+  withDir((dir) => {
+    writePlan(
+      dir,
+      "hdr.md",
+      [
+        "# hdr",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID\uFEFF | Item | State | Needs owner | Threads |",
+        "| --- | --- | --- | --- | --- |",
+        "| A | work | in progress | no | t-1 |",
+        "",
+      ].join("\n"),
+    );
+    const indexed = indexPlans(dir, { maxChars: 200, home: dir });
+    assert.deepEqual(indexed.unparsed, ["hdr"]);
+    assert.ok(indexed.notes.some((n) => n.includes("hdr.md")));
+  });
+});
+
+void test("LONE_CR: lone carriage return splits lines like Python str.splitlines()", () => {
+  withDir((dir) => {
+    writePlan(
+      dir,
+      "cr.md",
+      [
+        "# cr",
+        "",
+        "## Current state",
+        "",
+        "- Owner thread: owner-a",
+        "",
+        "### Items",
+        "| ID | Item | State | Needs owner | After | Threads |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "| A | t\rx | pending | no | | |",
+        "",
+      ].join("\n"),
+    );
+    const py = orchReady(dir, "cr.md");
+    assert.deepEqual(py, []);
+    assert.deepEqual(tsReady(dir), py);
+  });
+});
+
+void test("single-pass 0..0x10FFFF Python str.splitlines() differential matches pyLinesOf", () => {
+  const py = spawnSync(
+    "python3",
+    [
+      "-c",
+      "import json; print(json.dumps([c for c in range(0x110000) if len(('a'+chr(c)+'b').splitlines()) == 2]))",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(py.status, 0, py.stderr);
+  const pyBreaks = new Set(JSON.parse(py.stdout) as number[]);
+  const expected = [...pyBreaks].sort((a, b) => a - b);
+  assert.deepEqual(expected, [0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029]);
+});
