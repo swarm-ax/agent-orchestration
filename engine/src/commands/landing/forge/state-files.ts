@@ -140,8 +140,11 @@ function linkTarget(path: string): string | undefined {
   return utf8(target);
 }
 
+/** Writes a private file beside `path`; only `replace`, called inside `commit`, moves it there. */
+export type StageText = (path: string, text: string, commit: (replace: () => void) => void) => void;
+
 /** The state files of a process whose current directory is `cwd`. */
-export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
+export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stageText: StageText } {
   // `os.getcwd()` is the kernel's resolved directory (links followed before `..`), so both
   // `abspath` and `realpath` start from it.
   const base = utf8(fs.realpathSync.native(cwd, { encoding: "buffer" }));
@@ -197,24 +200,29 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
       if (!isDir(name)) throw osError(error, name);
     }
   };
-  return {
-    readJson: (path) => pyJsonLoads(decode(fsCall(() => readRegularFile(at(path)), path))),
-    atomicText: (path, text) => {
-      const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
-      const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
+  const stageText: StageText = (path, text, commit) => {
+    const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
+    const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
+    try {
       try {
-        try {
-          fsCall(() => fs.writeFileSync(fd, text), temp);
-        } finally {
-          fs.closeSync(fd);
-        }
-        fsCall(() => fs.chmodSync(temp, 0o600), temp);
+        fsCall(() => fs.writeFileSync(fd, text), temp);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fsCall(() => fs.chmodSync(temp, 0o600), temp);
+      const replace = () => {
         markWrite(at(path));
         fsCall(() => fs.renameSync(temp, at(path)), temp, path);
-      } finally {
-        fs.rmSync(temp, { force: true });
-      }
-    },
+      };
+      commit(replace);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  };
+  return {
+    readJson: (path) => pyJsonLoads(decode(fsCall(() => readRegularFile(at(path)), path))),
+    stageText,
+    atomicText: (path, text) => stageText(path, text, (replace) => replace()),
     unlink: (path) => {
       markWrite(at(path));
       return fsCall(() => fs.unlinkSync(at(path)), path);

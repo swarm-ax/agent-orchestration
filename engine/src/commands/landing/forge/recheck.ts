@@ -1,4 +1,5 @@
 // `orch_landing_base.recheck_ledger_before_execution` (B7a P8a, Architect #52 point 3).
+import { LEDGER_LOCK } from "../../ledger/store.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
   ReviewsLockTimeoutError,
@@ -22,6 +23,7 @@ export type RecheckPorts = {
 };
 
 type LandingReviewsLock = Pick<RecheckPorts, "lock"> & {
+  publish: (dl: number | undefined, work: () => boolean, approved: string) => boolean;
   reset: () => void;
 };
 
@@ -37,29 +39,50 @@ export function landingReviewsLock(
   let deadline: number | undefined;
   const remainingMs = () =>
     deadline === undefined ? Number.POSITIVE_INFINITY : (deadline - monotonic()) * 1000;
+  let publishing = false;
+  const begin = (dl: number | undefined, resolve: () => string) => {
+    deadline = dl;
+    const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
+      before: () => (publishing ? undefined : before()),
+      remainingMs,
+    }));
+    const real = resolve();
+    const check = (path: string) => {
+      if (remainingMs() <= 0) throw new ReviewsLockTimeoutError(path, active.limitMs, true);
+    };
+    check(reviewsLockPath(real));
+    return { real, active, check };
+  };
   return {
-    reset: (): void => {
+    reset: () => {
       budget = undefined;
     },
     lock<T>(dl: number | undefined, work: () => T): T {
-      deadline = dl;
-      const real = realpath();
-      const active = (budget ??= reviewsLockBudget(env, Math.min(remainingMs(), 30_000), {
-        before,
-        remainingMs,
-      }));
-      const checkDeadline = () => {
-        // The lock can become free just as the deadline expires.
-        if (remainingMs() <= 0)
-          throw new ReviewsLockTimeoutError(reviewsLockPath(real), active.limitMs, true);
-      };
-      checkDeadline();
+      const { real, active, check } = begin(dl, realpath);
       return metered(active, meter, () =>
         underReviewsLock(real, active, () => {
-          checkDeadline();
+          check(reviewsLockPath(real));
           return work();
         }),
       );
+    },
+    publish(dl, work, approved) {
+      const { real, active, check } = begin(dl, () => approved);
+      const path = real + LEDGER_LOCK;
+      publishing = true;
+      try {
+        return metered(active, meter, () =>
+          underReviewsLock(real, active, () => {
+            check(reviewsLockPath(real));
+            return active.lock(path, () => {
+              check(path);
+              return work();
+            });
+          }),
+        );
+      } finally {
+        publishing = false;
+      }
     },
   };
 }
