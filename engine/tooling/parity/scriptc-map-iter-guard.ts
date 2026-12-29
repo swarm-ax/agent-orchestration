@@ -12,6 +12,8 @@ import process from "node:process";
 
 export const MAP_ITER_ACTION =
   "action: iterate the Map with map.values(), map.keys() + map.get(), map.forEach((v, k) => ...), or a copy (Array.from(map), or [...map] where scriptc cannot lower Array.from) for a small map with an early exit, not for...of map or map.entries() (https://github.com/vercel-labs/scriptc/issues/5798, https://github.com/swarm-ax/swarmready/issues/775)";
+export const SPAWN_RES_ACTION =
+  "action: read proc.stdout and proc.stderr directly into a plain object literal (e.g. { status: proc.status, stdout: proc.stdout, stderr: proc.stderr, error: proc.error }) instead of coercing SpawnSyncReturns<Buffer> to a plain record";
 export const INTL_ACTION =
   "Replace Intl in the native graph with an ICU-free implementation. The linux-arm64-gnu and linux-*-musl runtime packs carry no ICU.";
 const REPEAT =
@@ -41,9 +43,12 @@ const CANARY_LOOPS = [
   "}",
 ].join("\n");
 const CANARY =
+  'import { spawnSync } from "node:child_process";\n' +
   'import { Box, sum } from "./map-iter-loops.ts";\n' +
   'console.log(sum(new Map([["a", 1.5]])), new Box().total());\n' +
-  'console.log(new Intl.NumberFormat("en").format(1));\n';
+  'console.log(new Intl.NumberFormat("en").format(1));\n' +
+  'const spawnResCoerce = (): { stdout: Buffer } => spawnSync("true");\n' +
+  "console.log(spawnResCoerce().stdout.length);\n";
 
 type Loc = { file: string; start: number; end: number };
 export type MapIterLoop = { file: string; line: number };
@@ -61,6 +66,13 @@ function isHelper(name: string, params: unknown): boolean {
     | undefined;
   const map = name.startsWith("%map.") ? "m" : "source";
   return HELPER.test(name) && first?.name === map && first.type?.kind === "map";
+}
+
+function isSpawnResMembersHelper(name: string, params: unknown): boolean {
+  const first = (Array.isArray(params) ? params[0] : undefined) as
+    | { type?: { kind?: unknown } }
+    | undefined;
+  return name.startsWith("%builtin.members.") && first?.type?.kind === "spawnRes";
 }
 
 // scriptc coverage accepts supported Intl calls. Their lowered runtime calls carry the icu prefix.
@@ -88,18 +100,38 @@ function irFunctions(ir: unknown) {
 }
 
 /** Inspect only the lowered program, whose bodies contain code reached from the native entry. */
-export function inspectNativeIr(ir: unknown): { loops: MapIterLoop[]; intl: IntlSite[] } {
+export function inspectNativeIr(ir: unknown): {
+  loops: MapIterLoop[];
+  intl: IntlSite[];
+  spawnResBytes: MapIterLoop[];
+} {
   const seen = new Map<string, string>();
   const both = new Map<string, Loc>();
   const intl = new Map<string, IntlSite>();
+  const spawnResBytes = new Map<string, Loc>();
   for (const fn of irFunctions(ir)) {
     const helper = isHelper(fn.name, fn.params);
+    const spawnMembers = isSpawnResMembersHelper(fn.name, fn.params);
     const stack: object[] = [fn.body];
     for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-      const item = node as { kind?: unknown; method?: unknown; loc?: unknown; fn?: unknown };
+      const item = node as {
+        kind?: unknown;
+        method?: unknown;
+        loc?: unknown;
+        fn?: unknown;
+        type?: unknown;
+      };
       if (item.kind === "libCall") {
         const site = intlSite(item.fn, item.loc);
         if (site !== undefined) intl.set(`${site.file}\0${site.start}\0${site.member}`, site);
+      }
+      if (
+        spawnMembers &&
+        item.kind === "dynCheck" &&
+        (item.type as { kind?: unknown } | null)?.kind === "bytes"
+      ) {
+        if (!isLoc(item.loc)) throw malformed(`spawnRes coercion in ${fn.name} has no valid loc`);
+        spawnResBytes.set(`${item.loc.file}\0${item.loc.start}\0${item.loc.end}`, item.loc);
       }
       if (
         !helper &&
@@ -116,7 +148,11 @@ export function inspectNativeIr(ir: unknown): { loops: MapIterLoop[]; intl: Intl
         if (value !== null && typeof value === "object") stack.push(value);
     }
   }
-  return { loops: loopLines(both.values()), intl: [...intl.values()] };
+  return {
+    loops: loopLines(both.values()),
+    intl: [...intl.values()],
+    spawnResBytes: loopLines(spawnResBytes.values()),
+  };
 }
 
 function loopLines(locations: Iterable<Loc>): MapIterLoop[] {
@@ -225,12 +261,23 @@ export async function guardNativeIr(
     );
   if (!seen.intl.some(({ member }) => member === "Intl.NumberFormat"))
     throw malformed("canary has no reached Intl.NumberFormat call");
+  if (seen.spawnResBytes.length === 0)
+    throw malformed("canary has no reached spawnRes bytes coercion");
   const odd = found.findIndex(({ version }) => version !== seen.version);
   if (odd >= 0)
     throw malformed(
       `irVersion ${JSON.stringify(found[odd]?.version)} in ${entries[odd]} differs from the canary's ${String(seen.version)}`,
     );
   rejectNativeIntl(found.flatMap(({ intl }) => intl));
+  const coercions = found.flatMap((result) => result.spawnResBytes);
+  for (const { file, line } of coercions)
+    console.error(
+      `${shown(file)}:${line}: SpawnSyncReturns<Buffer> coerced to a plain record (scriptc %builtin.members reads stdout/stderr as strings)`,
+    );
+  if (coercions.length > 0)
+    throw new Error(
+      `${coercions.length} SpawnSyncReturns<Buffer> record coercion(s) in native entries (${REPEAT}); ${SPAWN_RES_ACTION}`,
+    );
   const loops = found.flatMap((result) => result.loops);
   for (const { file, line } of loops)
     console.error(`${shown(file)}:${line}: for...of over a Map's entries iterator (scriptc#5798)`);

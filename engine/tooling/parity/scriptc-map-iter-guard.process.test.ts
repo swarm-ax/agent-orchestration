@@ -10,7 +10,14 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { emitIr, guardNativeIr, MAP_ITER_ACTION, mapIterLoops } from "./scriptc-map-iter-guard.ts";
+import {
+  emitIr,
+  guardNativeIr,
+  inspectNativeIr,
+  MAP_ITER_ACTION,
+  mapIterLoops,
+  SPAWN_RES_ACTION,
+} from "./scriptc-map-iter-guard.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
@@ -229,6 +236,46 @@ esac
   await assert.rejects(guardNativeIr([entry], { ...faked, FAKE_IR: "sleep" }, dir, 300), {
     message: /^scriptc --emit ir timed out after 0\.3 s in .*map-iter-canary\.ts; repeat locally/u,
   });
+});
+
+await test("the guard rejects SpawnSyncReturns<Buffer> coerced to a plain record and allows explicit field copies", async (t) => {
+  const { dir, env } = scratch(t);
+  const bad = join(dir, "spawn-bad.ts");
+  writeFileSync(
+    bad,
+    [
+      'import { spawnSync } from "node:child_process";',
+      "interface Result { readonly stdout: Buffer; readonly stderr: Buffer; }",
+      'const run = (): Result => spawnSync("true");',
+      "console.log(run().stdout.length);",
+      "",
+    ].join("\n"),
+  );
+  const irBad = await emitIr(bad, join(dir, "spawn-bad.json"), env);
+  assert.deepEqual(inspectNativeIr(irBad).spawnResBytes, [{ file: bad, line: 3 }]);
+  const errors = t.mock.method(console, "error", () => undefined);
+  await assert.rejects(guardNativeIr([bad], env, dir), (error: Error) => {
+    assert.ok(error.message.includes(SPAWN_RES_ACTION), error.message);
+    return true;
+  });
+  assert.ok(
+    errors.mock.calls.some((call) => String(call.arguments[0]).includes(`${bad}:3:`)),
+    JSON.stringify(errors.mock.calls.map((c) => c.arguments)),
+  );
+
+  const good = join(dir, "spawn-good.ts");
+  writeFileSync(
+    good,
+    [
+      'import { spawnSync } from "node:child_process";',
+      "interface Result { readonly stdout: Buffer; readonly stderr: Buffer; }",
+      'const run = (): Result => { const p = spawnSync("true"); return { stdout: p.stdout, stderr: p.stderr }; };',
+      "console.log(run().stdout.length);",
+      "",
+    ].join("\n"),
+  );
+  const irGood = await emitIr(good, join(dir, "spawn-good.json"), env);
+  assert.deepEqual(inspectNativeIr(irGood).spawnResBytes, []);
 });
 
 // Live native-build.ts guardNativeIr wiring is tested in tooling/native-build.process.test.ts.

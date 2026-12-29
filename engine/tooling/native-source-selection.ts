@@ -78,6 +78,7 @@ export const HOST_CLOSURE_ENTRIES = [
   "engine/tooling/parity/installed-dispatch.ts",
   "engine/tooling/parity/tick-runs-native-probe.ts",
   "engine/tooling/parity/git-watch-native-probe.ts",
+  "engine/tooling/parity/manifest-native-probe.ts",
   "engine/tooling/parity/read-journal-native-probe.ts",
   "engine/tooling/parity/ledger-scan-native-probe.ts",
   "engine/tooling/parity/record-reason-native-probe.ts",
