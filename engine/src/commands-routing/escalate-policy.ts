@@ -20,9 +20,26 @@ function valid(name: string, value: YamlValue): boolean {
   return CAPS.includes(name) ? value >= 0 && value <= 3 : THRESHOLDS.includes(name) && value >= 1;
 }
 
+function copyMapping(source: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  source.forEach((value, key) => {
+    copy.set(key, value);
+  });
+  return copy;
+}
+
 /** Leaves out the values this file validates, so that the assets check reads only the rest. */
 function project(assets: YamlMap): YamlMap {
-  const checked = projectSelectionAssets(assets);
+  const view = new Map(assets);
+  const providers = assets.get("providers");
+  if (Array.isArray(providers))
+    view.set(
+      "providers",
+      providers.map((pool) => (pool instanceof Map ? copyMapping(pool) : pool)),
+    );
+  const preferences = assets.get("preferences");
+  if (preferences instanceof Map) view.set("preferences", copyMapping(preferences));
+  const checked = projectSelectionAssets(view);
   // `check` warns about a metered pool that is not avoided; `escalate` only skips its offers.
   const pools = checked.get("providers");
   if (Array.isArray(pools))
@@ -78,9 +95,18 @@ export function escalationPolicy(assets: YamlMap, role: string): EscalationPolic
 
 /** The pools under one spelling, with the live cooldowns laid on them. An account alias is read for
  * every harness at once here, so a cooldown one could decide needs Python. */
-export function cooledView(host: SelectHost, pairs: readonly string[]): EscalationHost["view"] {
+export function cooledView(
+  host: SelectHost,
+  pairs: readonly string[],
+  env: RoutingEnv,
+): EscalationHost["view"] {
   const { rows, resolve, now } = host;
-  const { assets: given, poolId, shared, rows: pooled } = models.viewed(host.assets, rows);
+  const {
+    assets: given,
+    poolId,
+    shared,
+    rows: pooled,
+  } = models.viewed(models.harnessAliases(host.assets, env.env), rows);
   models.checkView(given);
   const events = rows.filter((row) => row.event === "capacity");
   if (cooled(given, events, resolve, now) === given) return { assets: given, poolId };
@@ -119,7 +145,7 @@ export function escalationCapacity(
   return ends;
 }
 
-export function capacityLines(ends: ReadonlyMap<string, number>, now: models.Now): string[] {
+function capacityLines(ends: ReadonlyMap<string, number>, now: models.Now): string[] {
   return [...ends].map(([pair, end]) => {
     const minutes = Math.floor((Math.floor((end - now.ms) / 1000) + 59) / 60);
     return `note: ${pair}: capacity backoff (${minutes}m remaining)`;

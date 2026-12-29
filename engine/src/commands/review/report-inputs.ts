@@ -70,6 +70,13 @@ export function findingTotal(scope: Scope, pending: Row | undefined, hooks: Inpu
   }
   if (pending !== undefined && truthy(pending))
     scoped.push([(scoped.at(-1)?.[0] ?? -1) + 1, { ...pending, exact_run: true }]);
+  return scopedFindingTotal(scoped, implementer);
+}
+
+export function scopedFindingTotal(
+  scoped: readonly Positioned<number>[],
+  implementer: unknown,
+): number {
   const escalated = scoped.map(
     ([, row]) => row.event === "escalate" && entryRole(row) === "implementer",
   );

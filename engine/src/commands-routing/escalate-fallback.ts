@@ -1,7 +1,7 @@
 import { preference } from "../core/assets.ts";
 import { HANDBACK_OUTCOMES } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { capacityLines, escalationCapacity } from "./escalate-policy.ts";
+import { escalationCapacity } from "./escalate-policy.ts";
 import type { Current, Escalation, EscalationHost } from "./escalate-step.ts";
 import { EFFORTS, noteLines, quota, ratedEfforts, type Context, type Scan } from "./rank.ts";
 import { action, deferNow, finish, handled } from "./types.ts";
@@ -58,12 +58,9 @@ export function noEscalation(
   if (scan.notes.some(([, reason]) => reason.startsWith("model individually exhausted")))
     deferNow("a model lock note needs Python");
   const capacity = escalationCapacity(host, pairs);
-  const lines = [
-    ...capacityLines(capacity, host.now),
-    ...noteLines(
-      scan.notes.filter(([pair, reason]) => !`${pair}: ${reason}`.includes("capacity backoff (")),
-    ),
-  ];
+  const lines = noteLines(
+    scan.notes.filter(([pair, reason]) => !`${pair}: ${reason}`.includes("capacity backoff (")),
+  );
   if (!host.journal.verify()) deferNow("escalation inputs changed");
   if (capacity.size > 0) {
     const end = Math.min(...capacity.values());

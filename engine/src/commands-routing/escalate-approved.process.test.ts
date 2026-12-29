@@ -68,6 +68,22 @@ const held = { quiet: true, code: 3 } as const;
 const nextModel = "the next model needs Python";
 
 const targets: Case[] = [
+  {
+    name: "a suffix-only approved target requires a pool",
+    flags: offers(sol, "vendor-pool:vendor/gpt-6-2-sol"),
+    append: to("vendor-pool:vendor/gpt-6-2-sol@high"),
+    ...refused,
+    says: "needs a provider entry in assets.yaml",
+  },
+  {
+    name: "an approved target keeps the case and the suffix of the advertised route",
+    flags: {
+      ...offers("CoDeX:gpt-6.2-sol", "claude:vendor/claude-opus-5-5"),
+      "--current": `${sol}@medium`,
+    },
+    append: to("CLAUDE:claude-opus-5-5@xhigh"),
+    says: "CoDeX/gpt-6.2-sol @ medium -> claude/vendor/claude-opus-5-5 @ xhigh",
+  },
   { name: "approved same model", append: to(`${sol}@xhigh`), says: "; approved)" },
   { name: "approved other provider", append: to(`${opus}@xhigh`), says: "claude/claude-opus-5-5" },
   { name: "approved dry run", append: to(`${opus}@xhigh`, "--dry-run"), says: "dry run" },
@@ -99,16 +115,16 @@ const targets: Case[] = [
     says: "--to pair is ambiguous",
   },
   {
-    name: "an offer under another spelling needs Python",
+    name: "an approved offer keeps the advertised model spelling",
     flags: offers(sol, "claude:claude-opus-5.5"),
     append: to(`${opus}@xhigh`),
-    reason: "approved escalation route",
+    says: "claude/claude-opus-5.5 @ xhigh",
   },
   {
-    name: "an offer under a provider alias needs Python",
+    name: "an approved offer keeps its provider alias",
     flags: offers(sol, "bramble-account:claude-opus-5-5"),
     append: to("bramble-account:claude-opus-5-5@xhigh"),
-    reason: "approved escalation route",
+    says: "bramble-account/claude-opus-5-5 @ xhigh",
   },
   {
     name: "--to scores lower",
@@ -180,7 +196,8 @@ const targets: Case[] = [
     name: "an approved coordinator target for an orchestrator",
     flags: { ...orchestrator, ...offers(sol, "gemini:gemini-pro-orchestrator-neon") },
     append: to("gemini:gemini-pro-orchestrator-neon@high"),
-    reason: "approved escalation pool",
+    ...refused,
+    says: "note: coordinator mode excluded",
   },
   {
     name: "an approved coordinator with a pool is refused to an orchestrator",
@@ -205,6 +222,27 @@ const spent = ledgerRow({
 });
 
 const grants: Case[] = [
+  {
+    name: "grant prompt canonicalizes a vendor-prefixed effort",
+    flags: offers(sol, "codex:vendor/gpt-6-2-sol"),
+    append: to("codex:vendor/gpt-6-2-sol@max"),
+    code: 3,
+    says: grant,
+  },
+  {
+    name: "grant prompt canonicalizes an alias effort",
+    flags: offers(sol, "claude:claude-opus-5.5"),
+    append: to("claude:claude-opus-5.5@max"),
+    code: 3,
+    says: grant,
+  },
+  {
+    name: "grant prompt canonicalizes a vendor-prefixed emergency model",
+    flags: offers(sol, "codex:vendor/gpt-6-3-astra"),
+    append: to("codex:vendor/gpt-6-3-astra@high"),
+    code: 3,
+    says: grant,
+  },
   {
     name: "an emergency effort asks for its grant",
     append: to(`${sol}@max`),
@@ -271,10 +309,11 @@ const grants: Case[] = [
     says: "note: emergency, skipped: codex:gpt-6-3-astra",
   },
   {
-    name: "the escalation cap of an approved target needs Python",
+    name: "the escalation cap of an approved target records friction",
     edit: all(spent, spent),
     append: to(`${sol}@xhigh`),
-    reason: "the escalation cap records a friction signal",
+    code: 3,
+    says: "escalation cap reached",
   },
 ];
 
@@ -331,7 +370,7 @@ const independence: Case[] = [
     reason: nextModel,
   },
   {
-    name: "stage 3 onto an offer under another spelling needs Python",
+    name: "stage 3 onto an approved offer keeps the advertised model spelling",
     flags: { ...reviewer("gpt-6-2-sol"), ...offers(sol, "claude:claude-opus-5.5") },
     reason: "escalation model route",
   },

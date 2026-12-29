@@ -1,14 +1,14 @@
 // What the ledger decides before `escalate` looks for a rung: the findings threshold, an early handback, and the escalations the item has already spent.
 import { entryRole, ledgerRefKey, parsePme } from "../commands/review/ledger-fields.ts";
+import { scopedFindingTotal } from "../commands/review/report-inputs.ts";
 import { preference, preferenceNumber } from "../core/assets.ts";
 import { HANDBACK_OUTCOMES, stampOf } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { belongs } from "./escalate-item.ts";
-import type { EscalationPolicy } from "./escalate-policy.ts";
 import type { Current, Escalation } from "./escalate-step.ts";
 import type { HeldItem } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
-import { action, deferNow, handled, type RoutingResult } from "./types.ts";
+import { action, handled, type RoutingResult } from "./types.ts";
 
 type Row = SelectHost["rows"][number];
 
@@ -77,12 +77,10 @@ export function escalationHistory(
   host: SelectHost,
   call: Escalation,
   at: HeldItem,
-  { cap, threshold }: EscalationPolicy,
+  threshold: number,
   here: Current,
   pairs: readonly string[],
 ): { answer: RoutingResult } | { done: number; lines: string[] } {
-  if (host.rows.some((row) => row.event === "identity-correction"))
-    deferNow("escalation history needs Python");
   const { role, cause, findings = 0 } = call;
   if (cause === "findings" && findings < threshold) {
     const why = `findings below threshold: ${findings} < ${threshold}`;
@@ -96,7 +94,20 @@ export function escalationHistory(
   const done = host.rows.filter(
     (row) => row.event === "escalate" && entryRole(row) === role && belongs(row, at),
   ).length;
-  // Python appends a friction signal at the cap; the native path never writes on a hold.
-  if (done >= cap) deferNow("the escalation cap records a friction signal");
   return { done, lines: early.lines };
+}
+
+/** Blocking review findings since the last implementer escalation, in ledger order. */
+export function escalationFindings(
+  host: SelectHost,
+  at: HeldItem,
+  implementer: unknown,
+  call: Escalation,
+): number | undefined {
+  if (call.cause !== "findings" || call.findings !== undefined) return call.findings;
+  const scoped: [number, Row][] = [];
+  for (const row of host.rows)
+    if ((row.event === "review-round" || row.event === "escalate") && belongs(row, at, true))
+      scoped.push([scoped.length, row]);
+  return scopedFindingTotal(scoped, implementer);
 }
