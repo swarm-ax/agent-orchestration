@@ -10,6 +10,7 @@ import { isMap, own, type Json } from "./listing.ts";
 import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
+export { DEFAULT_ASSETS } from "../../core/assets.ts";
 export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
 export { prepareNudgeQualityLedger, type NudgeQualityLedger } from "./board-nudge-quality.ts";
 

@@ -62,11 +62,17 @@ export function decisionIndex(plans: readonly Plan[]): Index {
 }
 
 /** `_decision_matches`: the other rows that share a ref key with this one. */
-export function decisionMatches(index: Index, plan: Plan, row: Row): Peer[] {
+export function decisionMatches(
+  index: Index,
+  plan: Plan,
+  row: Row,
+  realOf: (plan: Plan) => string = (p) => p.slug,
+): Peer[] {
   const matches = new Map<string, Peer>();
+  const here = realOf(plan);
   for (const key of keysOf(row.ref, plan.repo))
     index.get(key)?.forEach((peer, location) => {
-      if (peer.plan !== plan || peer.row.id !== row.id) matches.set(location, peer);
+      if (realOf(peer.plan) !== here || peer.row.id !== row.id) matches.set(location, peer);
     });
   return [...matches.values()];
 }
