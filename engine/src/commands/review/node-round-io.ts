@@ -89,7 +89,12 @@ export function portedLocalRef(rawRef: unknown, clean: string): string | undefin
   if (raw !== "" && !h.CTRL.test(raw) && (portedRef(raw) || plainLabel(raw, clean))) return raw;
   return undefined;
 }
-export function decorateLocal(row: h.Row, rawRef?: unknown, identity?: h.Row): h.Row {
+export function decorateLocal(
+  row: h.Row,
+  rawRef?: unknown,
+  identity?: h.Row,
+  shadow?: readonly unknown[],
+): h.Row {
   const [label, repo] = [row.ref, row.repo];
   if (
     h.isTelemetry(row.event) ||
@@ -98,13 +103,15 @@ export function decorateLocal(row: h.Row, rawRef?: unknown, identity?: h.Row): h
   )
     return row;
   if (!h.isStr(label) || !h.isStr(repo)) return row;
+  const extra = shadow && shadow.length > 0 ? { ref_shadow: [...shadow] } : {};
   if (identity)
     return {
       ...row,
       ref_identity: identity.kind === "local" ? { ...identity, namespace: repo } : identity,
+      ...extra,
     };
   const id = portedLocalRef(rawRef, label);
   return id !== undefined
-    ? { ...row, ref_identity: refIdentity(repo, id) }
+    ? { ...row, ref_identity: refIdentity(repo, id), ...extra }
     : h.defer("non-local ref_identity needs Python");
 }

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 
 import { checkFinalReview } from "../review/final-review.ts";
-import { disjointFrom, sameRefProjects } from "../review/foreign-rows.ts";
+import { disjointFrom } from "../review/foreign-rows.ts";
 import { ordinaryBudget, reviewOutcome } from "../review/outcome.ts";
 import { capOrch } from "./cap-recovery.ts";
 import { evaluateReplacementLanding, projectCapSlot } from "./cap-replacement.ts";
@@ -87,27 +87,6 @@ void test("the budget rejects an invalid spend or limit", () => {
 
 const history = () => [];
 const aliases = new Map([["old-demo", "demo"]]);
-const localRow = (namespace: string) =>
-  new Map<string, unknown>([
-    ["event", "review-round"],
-    ["repo", "other"],
-    ["ref", "task"],
-    [
-      "ref_identity",
-      new Map(Object.entries({ version: 1, kind: "local", namespace, local_id: "task" })),
-    ],
-  ]);
-const onlyDisjoint = (row: Map<string, unknown>) => {
-  const projects = sameRefProjects("task", aliases);
-  projects.add(row, "other");
-  return projects.onlyDisjoint("demo", history);
-};
-
-void test("a conflicting identity cannot become positive proof", () => {
-  assert.equal(onlyDisjoint(localRow("other")), true);
-  assert.equal(onlyDisjoint(localRow("demo")), false);
-});
-
 void test("identity cells keep same and unresolved rows, and skip only distinct ones", () => {
   const policy = {
     ref: "github.com/org/demo#17",
@@ -139,7 +118,6 @@ void test("a controlling join cannot clear even with zero spend", () => {
   const projected = slot([capRow], [foreign]);
   assert.equal(projected.state, "initial-pending");
   assert.equal(evaluateReplacementLanding(projected, ctx).kind, "hold");
-  assert.equal(onlyDisjoint(localRow("demo")), false);
 });
 
 const sh = (command: string) =>

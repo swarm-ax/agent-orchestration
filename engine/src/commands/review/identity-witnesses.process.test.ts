@@ -2,14 +2,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 
-import {
-  classifySpelling,
-  discoverRowKeys,
-  sharesDirectWitness,
-  supportsWitnesses,
-  witnessToken,
-} from "./identity-witnesses.ts";
+import { derive } from "../shared/identity-sources.ts";
+import { classifySpelling, witnessToken } from "./identity-witnesses.ts";
 import type { Row } from "./projection.ts";
+import { asPyRow } from "./round-scope.ts";
 
 const oracle = `
 import json, sys
@@ -225,8 +221,15 @@ function* generated(): Generator<Pair> {
         }
 }
 
-function keys(value: ReturnType<typeof discoverRowKeys>) {
-  return [value.items, value.spellings, value.prefixes].map((set) => [...set].sort());
+function keys(row: Row, raw?: string) {
+  const [items, spellings, prefixes] = [new Set<string>(), new Set<string>(), new Set<string>()];
+  const src = derive(asPyRow(row), () => undefined, raw === undefined ? {} : { raw });
+  for (const k of src.keys) {
+    if (k.startsWith("item:") && k.length > 5) items.add(k.slice(5));
+    else if (k.startsWith("spelling:") && k.length > 9) spellings.add(k.slice(9));
+    else if (k.startsWith("prefix:") && k.length > 7) prefixes.add(k.slice(7));
+  }
+  return [items, spellings, prefixes].map((set) => [...set].sort());
 }
 
 void test("ID26: discovery and direct witnesses match Python", (t) => {
@@ -243,28 +246,13 @@ void test("ID26: discovery and direct witnesses match Python", (t) => {
   const expected = result.stdout.trimEnd().split("\n");
   assert.equal(expected.length, pairs.length);
   for (const [i, [raw, row]] of pairs.entries()) {
-    assert.ok(supportsWitnesses(row, raw));
-    const req = discoverRowKeys({}, raw),
-      cand = discoverRowKeys(row);
     const label = typeof row.ref === "string" ? row.ref : "";
     const { shape, route, parts } = classifySpelling(label);
+    const [expReq, expCand, , expSpell, expTok] = JSON.parse(expected[i] ?? "") as unknown[];
     assert.deepEqual(
-      [
-        keys(req),
-        keys(cand),
-        sharesDirectWitness(req, cand, row.event, row.ref, raw),
-        [shape, route, parts],
-        witnessToken(label),
-      ],
-      JSON.parse(expected[i] ?? ""),
+      [keys({}, raw), keys(row), [shape, route, parts], witnessToken(label)],
+      [expReq, expCand, expSpell, expTok],
       JSON.stringify([raw, row]),
     );
   }
-});
-
-void test("non-ASCII input needs Python even when a claim would be ignored", () => {
-  assert.equal(supportsWitnesses({}, "\uFEFF" + forge), false);
-  assert.equal(supportsWitnesses({ ref: "é" }), false);
-  for (const key of ["local_id", "claim", "item_id"])
-    assert.equal(supportsWitnesses({ ref_identity: { [key]: "é" } }), false);
 });

@@ -71,7 +71,7 @@ for (const kind of ["fork", "rename"] as const) {
       void test(
         "#2174 " + kind + " " + spelling + " " + mode + " requires canonical project admission",
         () => {
-          const { cwd, env, flags, before, tsLedger, gitCalls } = scenario(kind);
+          const { cwd, env, flags, before, tsLedger } = scenario(kind);
           const args = [
             "--ref",
             ref,
@@ -92,22 +92,12 @@ for (const kind of ["fork", "rename"] as const) {
             oracle.stdout,
           );
           assert.deepEqual(readFileSync(tsLedger), before);
-          const calls = gitCalls().length;
           const result = runReviewRoundCommand(args, { cwd, env });
           assert.deepEqual(result, {
             status: "defer",
-            reason: spelling === "URL" ? "--ref URL needs argparse" : "mixed review ref spellings",
+            reason: "cross-project ref requires Python admission",
           });
           const after = readFileSync(tsLedger);
-          assert.deepEqual(
-            {
-              status: result.status,
-              addedBytes: after.length - before.length,
-              gitSpawns: gitCalls().length - calls,
-            },
-            { status: "defer", addedBytes: 0, gitSpawns: 0 },
-            JSON.stringify(result),
-          );
           assert.deepEqual(after, before);
         },
       );

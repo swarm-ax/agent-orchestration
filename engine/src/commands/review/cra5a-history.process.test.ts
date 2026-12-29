@@ -14,7 +14,8 @@ import {
   gitSubcommand,
 } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
-void test("(a) #2104 case 1: URL ref with pending github.com/o/r#7 cap decision defers before write", () => {
+void test("(a) #2104 case 1: URL ref with pending github.com/o/r#7 cap decision matches Python", (t) => {
+  pinUuid(t);
   const { cwd } = makeRepo();
   const seed = JSON.stringify({
     event: "review-cap",
@@ -25,28 +26,29 @@ void test("(a) #2104 case 1: URL ref with pending github.com/o/r#7 cap decision 
     ts: "2026-12-26T09:00:00Z",
   });
   const { env, assets, tsLedger } = makeBox("", `${seed}\n`);
-  const before = readFileSync(tsLedger, "utf8");
-  const cli = runReviewRoundCommand(
-    [
-      "--ref",
-      "https://github.com/acme/widget/pull/7",
-      "--self",
-      "--run-id",
-      "r1",
-      "--now",
-      NOW,
-      "--repo-dir",
-      cwd,
-      "--assets",
-      assets,
-      "--ledger",
-      tsLedger,
-    ],
-    { cwd, env, home: env.HOME },
-  );
-  assert.equal(cli.status, "defer", `expected defer on (a), got ${JSON.stringify(cli)}`);
-  assert.equal(cli.reason, "--ref URL needs argparse");
-  assert.equal(readFileSync(tsLedger, "utf8"), before);
+  const args = [
+    "--ref",
+    "https://github.com/acme/widget/pull/7",
+    "--self",
+    "--run-id",
+    "r1",
+    "--now",
+    NOW,
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+  ];
+  const py = runPython(cwd, args, env);
+  const expected = readFileSync(tsLedger, "utf8");
+  writeFileSync(tsLedger, `${seed}\n`);
+  const cli = runReviewRoundCommand(args, { cwd, env, home: env.HOME });
+  assert.equal(cli.status, "handled", `expected handled on (a), got ${JSON.stringify(cli)}`);
+  assert.equal(cli.exitCode, py.rc);
+  assert.equal(cli.stdout, py.stdout);
+  assert.equal(readFileSync(tsLedger, "utf8"), expected);
 });
 
 void test("(b) #2104 case 2: legacy numbered identity still defers with 0 git spawns and 0 writes", () => {
@@ -289,11 +291,11 @@ void test("ID11b: BOM with LF holds before Git", () => {
     assert.equal(readFileSync(tsLedger, "utf8"), seed);
   }
 });
-void test("BOM ledger defers before target inspection can lose Python warnings", () => {
+void test("BOM ledger matches Python target inspection warnings and hold natively", () => {
   const { cwd, git, base, head } = makeRepo();
   git("remote", "remove", "origin");
   for (const seed of ["\ufeff\n", '\ufeff{"event":"usage"}\n']) {
-    const { env, assets, tsLedger, gitCalls } = makeBox("", seed);
+    const { env, assets, tsLedger } = makeBox("", seed);
     const args = [
       "--ref",
       "PR-1",
@@ -323,12 +325,12 @@ void test("BOM ledger defers before target inspection can lose Python warnings",
       py.stdout.includes("\naction: hold review; repair malformed review ledger row"),
       py.stdout,
     );
-    const before = gitCalls();
     assert.deepEqual(runReviewRoundCommand(args, { cwd, env }), {
-      status: "defer",
-      reason: "malformed review ledger",
+      status: "handled",
+      exitCode: py.rc,
+      stdout: py.stdout,
+      stderr: py.stderr,
     });
-    assert.deepEqual(gitCalls(), before);
     assert.equal(readFileSync(tsLedger, "utf8"), seed);
   }
 });

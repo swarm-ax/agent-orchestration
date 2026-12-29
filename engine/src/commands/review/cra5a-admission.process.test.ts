@@ -58,13 +58,13 @@ function fixture(seed = "") {
       assert.equal(result.stdout, py.stdout);
       assert.deepEqual(after, bytes);
     };
-    const defer = (reason: string) => {
+    const defer = (reason: string, allowGit = false) => {
       assert.deepEqual(
         result,
         { status: "defer", reason },
         py.stdout + " " + JSON.stringify(result),
       );
-      assert.deepEqual(spawned, calls);
+      if (!allowGit) assert.deepEqual(spawned, calls);
       assert.deepEqual(after, before);
     };
     return { py, bytes, before, parity, defer };
@@ -161,7 +161,8 @@ for (const tail of [
   "-pull-42-files",
   "-pull-42-commits",
 ]) {
-  void test("legacy forge item " + tail, () => {
+  void test("legacy forge item " + tail, (t) => {
+    pinUuid(t);
     const raw = tail.startsWith("/");
     const ref = (raw ? "https://github.com/acme/widget" : "https:-github.com-acme-widget") + tail;
     const local = tail === "/pull/42";
@@ -177,18 +178,21 @@ for (const tail of [
     if (local) {
       assert.ok(p.py.stdout.includes("advisory:"), p.py.stdout);
       assert.ok(p.bytes.includes("ref_shadow"));
+      p.parity();
     } else if (!raw) {
       assert.equal(p.py.rc, 0, p.py.stdout);
       assert.ok(p.bytes.length > p.before.length);
+      p.parity();
     } else {
       assert.equal(p.py.rc, 3, p.py.stdout);
       assert.deepEqual(p.bytes, p.before);
+      p.defer("cross-project ref requires Python admission", true);
     }
-    p.defer("mixed review ref spellings");
   });
 }
 for (const field of ["row_digest", "cap_cycle"]) {
-  void test("unported history: " + field, () => {
+  void test("unported history: " + field, (t) => {
+    pinUuid(t);
     const { probe } = fixture(
       json({
         event: field === "row_digest" ? "identity-correction" : "review-round",
@@ -197,7 +201,9 @@ for (const field of ["row_digest", "cap_cycle"]) {
         [field]: "id",
       }),
     );
-    probe(forge, self).defer("unported review history");
+    const p = probe(forge, self);
+    if (field === "cap_cycle") p.parity();
+    else p.defer("unported review history");
   });
 }
 for (const ref of ["feature/x", "x".repeat(64)]) {
