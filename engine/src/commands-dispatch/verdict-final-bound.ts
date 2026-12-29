@@ -1,15 +1,46 @@
 // The answers of a final review whose decision was already claimed: the replay of the same turn and
 // the holds of a used slot.
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
+import { ordinaryBudget } from "../commands/review/outcome.ts";
 import { truthy, type Row } from "../commands/review/projection.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { runKey, sameRun } from "../commands/review/resolutions.ts";
 import { deferNow, type DispatchEnv, type readArgs } from "./result.ts";
+import { budgetHistory, type BudgetOptions } from "./verdict-holds.ts";
 import { callOptions } from "./verdict-implementer-range.ts";
 import type { Slot, Stop } from "./verdict-range.ts";
 
 const BOUND = "the final review is bound";
 const USED = "a round used the final review or the turn";
+
+function usedTurn(): Stop {
+  return {
+    exitCode: 3,
+    text: "dispatch a fresh reviewer turn and rerun dispatch-check --final-review with its --worker-run",
+    locked: true,
+  };
+}
+
+export function finalRounds(
+  rounds: readonly PyObject[],
+  subject: { repo: string; ref: string },
+  budget: BudgetOptions,
+): readonly Row[] {
+  const history = budgetHistory(rounds, subject);
+  // Validate the rounds regardless of the cap decision.
+  ordinaryBudget(history, budget);
+  return history;
+}
+
+export function unclaimedSlot(
+  rounds: readonly Row[],
+  run: string,
+  shadowed: boolean,
+): Stop | undefined {
+  if (rounds.some((row) => truthy(row.cap_decision))) deferNow(USED);
+  if (!rounds.some((row) => sameRun(row.run_id, run))) return undefined;
+  return shadowed ? deferNow(USED) : usedTurn();
+}
 
 /** Python folds an encoded turn onto its decoded form over the rounds and the `review-cap` rows
  * together, unless every spelling is exact; a mix is its answer. It reads the `run_id` of a round
@@ -47,10 +78,10 @@ export function claimedSlot(
   }
   if (
     typeof run !== "string" ||
-    typeof selection !== "string" ||
-    last.get("exact_run") !== true ||
     runKey(run) === undefined ||
-    runKey(selection) === undefined
+    (selection !== undefined &&
+      selection !== null &&
+      (typeof selection !== "string" || runKey(selection) === undefined))
   )
     return deferNow(BOUND);
   const used = (locked: boolean): Stop => {
@@ -67,10 +98,12 @@ export function claimedSlot(
     return own ? used(false) : deferNow(USED);
   }
   if (run !== slot.run) return used(true);
-  if (rounds.some((row) => sameRun(row.run_id, run))) deferNow(USED);
-  if (selection !== slot.selection) {
-    const text = `rerun dispatch-check --final-review with --selection=${selection} and --worker-run=${run}`;
+  if (rounds.some((row) => sameRun(row.run_id, run))) return usedTurn();
+  const chosen = slot.selection || null;
+  if (selection !== undefined && selection !== chosen) {
+    const pick = selection === null ? "omit --selection" : `--selection=${selection}`;
+    const text = `rerun dispatch-check --final-review with ${pick} and --worker-run=${run}`;
     return { exitCode: 1, text, locked: true };
   }
-  return replay ? undefined : deferNow(BOUND);
+  return args.flags.has("--selection") ? undefined : deferNow(BOUND);
 }

@@ -58,7 +58,8 @@ export function boundCandidate(
   if (isFinal) requireBoundFinalRange(accepted, bound);
   if (
     bound.row.exact_run !== true &&
-    (isFinal || !observed || (bound.row.exact_run !== undefined && bound.row.exact_run !== false))
+    ((!isFinal && !observed) ||
+      (bound.row.exact_run !== undefined && bound.row.exact_run !== false))
   )
     deferNow("legacy binding");
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))

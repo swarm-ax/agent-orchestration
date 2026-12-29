@@ -45,6 +45,11 @@ export interface CorrectionPorts {
     options: rev.Row,
   ) => rev.CorrectionCycle;
   readonly validateCycle: (row: rev.Row, cycle: rev.Cycle, options: rev.Row) => string | undefined;
+  readonly allowsDispatchBinding: (
+    cycle: rev.CorrectionCycle,
+    selection: string,
+    run: string,
+  ) => boolean;
   readonly acceptVerdict: (cycle: rev.Cycle, row: rev.Row, options: rev.Row) => rev.Row | string;
   readonly projectCap: (facts: unknown, selection: unknown) => string;
   readonly rangeImplementer: (ref: string, spend: rev.Row, base: string, head: string) => string;
@@ -59,6 +64,22 @@ export interface CorrectionPorts {
 
 type Row = rev.Row;
 type FactBox = { store: (f: CapFacts) => number; load: (h: unknown) => CapFacts };
+
+function allowsDispatchBinding(
+  facts: CapFacts,
+  slot: Row,
+  selection: string,
+  worker: string,
+): boolean {
+  const reservation = facts.active ?? defer("missing active reservation");
+  return (
+    transitionCap(facts, {
+      tag: "intent",
+      event: rev.truthy(slot.worker_run) ? "REPLAY_BINDING" : "BIND",
+      evidence: { tag: "binding", reservation, selection, worker },
+    }).tag === "facts"
+  );
+}
 
 /** `orch_gate_projection.project_cap`: next action for the active reservation slot. */
 function projectCap(facts: CapFacts, selection: unknown): string {
@@ -273,6 +294,8 @@ export function createCorrectionPorts(ctx: CorrectionContext): CorrectionPorts {
       replayWithTarget(ctx, git, getTarget(), box, ref, history, options),
     validateCycle: (row: Row, rawCycle: rev.Cycle, options: Row): string | undefined =>
       validateCorrectionCycle(ctx, git, getTarget, box.load, pendingText, row, rawCycle, options),
+    allowsDispatchBinding: (cycle, selection, run) =>
+      allowsDispatchBinding(box.load(cycle.facts), cycle.slot, selection, run),
     acceptVerdict: (rawCycle: rev.Cycle, row: Row, options: Row): Row | string => {
       const copy: Record<string, unknown> = { ...row };
       try {
