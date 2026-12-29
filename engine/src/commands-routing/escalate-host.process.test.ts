@@ -39,7 +39,7 @@ const cases: Case[] = [
     edit(config) {
       writeFileSync(join(config, "catalog.local.yaml"), "emergency_efforts: [high, xhigh]\n");
     },
-    reason: "next model or unrated rung",
+    reason: "emergency escalation",
   },
   {
     name: "a local catalog admits the configured path without plans",
@@ -76,7 +76,7 @@ const cases: Case[] = [
   {
     name: "an emergency model cannot escalate without approval",
     flags: { "--current": "codex:gpt-6-3-astra@medium", "--available": "codex:gpt-6-3-astra" },
-    reason: "escalation model route",
+    reason: "emergency escalation",
   },
   {
     name: "a reviewer on the implementer's model moves to another one",
