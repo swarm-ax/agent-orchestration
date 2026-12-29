@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { deferNow } from "../selection/types.ts";
 import { readBoardPlan, type Plan } from "./board-plans.ts";
 import type { ChildHealthResult } from "./child-summary.ts";
+import { absent } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
 
 /**
@@ -13,9 +14,10 @@ import type { TickHost } from "./state.ts";
 export function readChildHealth(
   plan: string,
   host: TickHost,
-  snapshotOwner: string,
+  snapshotOwner: string | undefined,
   now: string,
 ): ChildHealthResult {
+  if (absent(plan)) return { lines: [], action: null };
   const dir = dirname(plan);
   const folded = host.assets?.board.folded;
   const plans: Plan[] = [];

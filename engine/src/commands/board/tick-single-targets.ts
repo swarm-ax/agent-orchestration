@@ -10,7 +10,7 @@ import { PLAIN } from "./tick-single-inputs.ts";
 
 const SUFFIX = ".threads.json";
 
-/** The one existing snapshot this port reads, its plan and its still absent state. */
+/** The one existing snapshot this port reads, its optional plan and its still absent state. */
 export function targets(
   env: BoardEnv,
   parsed: Parsed,
@@ -30,6 +30,5 @@ export function targets(
   const plan = stem + ".md";
   const state = stem + ".tick.json";
   if (!absent(state)) deferNow("an earlier tick state needs Python");
-  if (absent(plan)) deferNow("a snapshot without a plan needs Python");
   return { path, plan, state };
 }
