@@ -66,8 +66,6 @@ export type Row = {
   rated: [string, number][];
   key: number[];
   pace?: PaceOffer;
-  /** Non-"ok" quota status when present, matching Python `_fmt_cand`. */
-  status?: string;
 };
 
 export type Scan = { advice?: string[]; rows: Row[]; notes: [string, string][] };

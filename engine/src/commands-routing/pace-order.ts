@@ -13,6 +13,7 @@ export type PaceOffer = {
   priorLow: number;
   floatPenalty: boolean;
   count?: () => void;
+  status?: string;
 };
 
 export function attach(
@@ -43,7 +44,7 @@ export function attach(
     row.key[5] = -read.surplus;
     row.key[6] = Number(!read.surplus);
   }
-  const pace = {
+  const pace: PaceOffer = {
     read,
     normal,
     paced,
@@ -51,13 +52,9 @@ export function attach(
     priorLow: low,
     floatPenalty: low > base,
     ...(count ? { count } : {}),
+    status: state,
   };
-  scan.rows.push({
-    ...row,
-    pace,
-    surplus: read.applied ? read.surplus : 0,
-    ...(state !== "ok" ? { status: state } : {}),
-  });
+  scan.rows.push({ ...row, pace, surplus: read.applied ? read.surplus : 0 });
 }
 
 export function penalize(rows: Row[]): void {

@@ -16,7 +16,7 @@ const SELECTION_HEX = pythonRegex(String.raw`(?<=--selection )[0-9a-f]{32}\b`, "
 const OFFERS = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
 
 function isoOffset(baseMs: number, minutes: number): string {
-  return new Date(baseMs + minutes * 60_000).toISOString().replace(/\.\d{3}Z$/, "+00:00");
+  return new Date(baseMs + minutes * 60_000).toISOString().slice(0, 19) + "+00:00";
 }
 
 function normalizeStdout(text: string): string {
@@ -91,7 +91,7 @@ function assets(providersYaml: string, prefsYaml = ""): string {
     .join("\n");
 }
 
-test("tracked implementer quota status: ok and omitted default match Python", () => {
+void test("tracked implementer quota status: ok and omitted default match Python", () => {
   for (const [label, statusLine] of [
     ["explicit ok", "    status: ok"],
     ["omitted status", ""],
@@ -108,7 +108,7 @@ test("tracked implementer quota status: ok and omitted default match Python", ()
   }
 });
 
-test("tracked implementer quota status: low (paced, unpaced, single pool) matches Python", () => {
+void test("tracked implementer quota status: low (paced, unpaced, single pool) matches Python", () => {
   const lowAndOk = assets(
     ["  - id: claude", "    status: low", "  - id: codex", "    status: ok"].join("\n"),
   );
@@ -129,7 +129,7 @@ test("tracked implementer quota status: low (paced, unpaced, single pool) matche
   );
 });
 
-test("tracked implementer quota status: low suppresses flat over-pace note while ok emits it", () => {
+void test("tracked implementer quota status: low suppresses flat over-pace note while ok emits it", () => {
   const nowMs = Date.now();
   const observed = isoOffset(nowMs, -5);
   const resets = isoOffset(nowMs, 150);
@@ -153,7 +153,7 @@ test("tracked implementer quota status: low suppresses flat over-pace note while
     trackedArgs("hard", "low", "item-ok-pace"),
     "ok + over pace",
     (res) => {
-      assert.match(res.stdout, /note: over pace:/);
+      assert.ok(res.stdout.includes("note: over pace:"), res.stdout);
       const row = res.rows[0] as ReceiptRow;
       assert.equal(row.quota_reason_mask?.over_pace, 1);
     },
@@ -164,14 +164,14 @@ test("tracked implementer quota status: low suppresses flat over-pace note while
     trackedArgs("hard", "low", "item-low-pace"),
     "low + over pace",
     (res) => {
-      assert.doesNotMatch(res.stdout, /over pace:/);
+      assert.ok(!res.stdout.includes("over pace:"), res.stdout);
       const row = res.rows[0] as ReceiptRow;
       assert.equal(row.quota_reason_mask?.over_pace, 1);
     },
   );
 });
 
-test("tracked implementer quota status: exhausted active and expired (-> ok, -> low) match Python", () => {
+void test("tracked implementer quota status: exhausted active and expired (-> ok, -> low) match Python", () => {
   const nowMs = Date.now();
   const activeExhausted = assets(
     [
@@ -187,7 +187,7 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
     trackedArgs("hard", "low", "item-exh-active"),
     "exhausted active",
     (res) => {
-      assert.match(res.stdout, /note: provider exhausted: claude/);
+      assert.ok(res.stdout.includes("note: provider exhausted: claude"), res.stdout);
       const row = res.rows[0] as ReceiptRow;
       assert.equal(row.quota_reason_mask?.exhausted, 1);
       assert.deepEqual(row.candidates, ["codex:gpt-6-2-sol@medium"]);
@@ -208,7 +208,10 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
     trackedArgs("hard", "low", "item-exh-ok"),
     "exhausted expired to ok",
     (res) => {
-      assert.match(res.stdout, /previous exhaustion expired -> treating provider as ok/);
+      assert.ok(
+        res.stdout.includes("previous exhaustion expired -> treating provider as ok"),
+        res.stdout,
+      );
       const row = res.rows[0] as ReceiptRow;
       assert.equal(row.quota_reason_mask?.exhausted, 0);
     },
@@ -232,7 +235,10 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
     trackedArgs("hard", "low", "item-exh-low"),
     "exhausted expired to low",
     (res) => {
-      assert.match(res.stdout, /previous exhaustion expired -> treating provider as low/);
+      assert.ok(
+        res.stdout.includes("previous exhaustion expired -> treating provider as low"),
+        res.stdout,
+      );
       const row = res.rows[0] as ReceiptRow;
       assert.equal(row.quota_reason_mask?.exhausted, 0);
       assert.equal(
@@ -243,7 +249,7 @@ test("tracked implementer quota status: exhausted active and expired (-> ok, -> 
   );
 });
 
-test("tracked implementer quota status: non-standard statuses fail closed at assets validation", () => {
+void test("tracked implementer quota status: non-standard statuses fail closed at assets validation", () => {
   for (const status of ["unknown", "stale", "capped", "preserve"]) {
     const yaml = assets(
       ["  - id: claude", `    status: ${status}`, "  - id: codex", "    status: ok"].join("\n"),
@@ -260,7 +266,7 @@ test("tracked implementer quota status: non-standard statuses fail closed at ass
   }
 });
 
-test("tracked implementer quota status: group-level low and expired exhaustion match Python", () => {
+void test("tracked implementer quota status: group-level low and expired exhaustion match Python", () => {
   const yaml = assets(
     [
       "  - id: claude",
@@ -288,7 +294,7 @@ test("tracked implementer quota status: group-level low and expired exhaustion m
   );
 });
 
-test("untracked implementer and tracked reviewer with low status match Python", () => {
+void test("untracked implementer and tracked reviewer with low status match Python", () => {
   const yaml = assets(
     ["  - id: claude", "    status: low", "  - id: codex", "    status: ok"].join("\n"),
   );
@@ -339,7 +345,7 @@ test("untracked implementer and tracked reviewer with low status match Python", 
   );
 });
 
-test("untracked implementer preferenceNote includes non-ok status", () => {
+void test("untracked implementer preferenceNote includes non-ok status", () => {
   const yaml = assets(
     ["  - id: claude", "    status: low", "  - id: codex", "    status: ok"].join("\n"),
   );
@@ -358,7 +364,7 @@ test("untracked implementer preferenceNote includes non-ok status", () => {
     ],
     "untracked preferenceNote with low status",
     (res) => {
-      assert.match(res.stdout, /, status low\)/);
+      assert.ok(res.stdout.includes(", status low)"), res.stdout);
     },
   );
 });
