@@ -1,5 +1,6 @@
 import { normalizeObserved } from "../../commands-dispatch/observed.ts";
 import {
+  type Accepted,
   openDispatchJournal,
   prepareReceiptInput,
   readReceipt,
@@ -7,12 +8,20 @@ import {
 } from "../../commands-dispatch/receipt-lookup.ts";
 import { flagValue, readArgs, type DispatchEnv } from "../../commands-dispatch/result.ts";
 import { shorthandScope } from "../../commands-dispatch/shorthand-scope.ts";
+import type { Plan as VerdictPlan } from "../../commands-dispatch/verdict-rows.ts";
 import { verified } from "../../commands-dispatch/verdict-settings.ts";
 import { stampAndHarness } from "../../commands-dispatch/verdict-stamp.ts";
 import { contextMismatch, requireAttempt } from "../../commands-dispatch/verdict-state.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { isThreadId } from "./item-meta.ts";
+import {
+  buildDispatchInvalidates,
+  checkRetroEntries,
+  finalSlot,
+  isThreadId,
+  precheckDispatchGate,
+  pythonRegex,
+  watchGatesIndex,
+} from "./dispatch-selection-deps.ts";
 
 export const THREAD_HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 export const OWNER_RE = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
@@ -24,10 +33,18 @@ export const SUSPICIOUS_REPO = pythonRegex(
   "i",
 );
 
+export type PreparedSelection = {
+  run: string;
+  accepted: Accepted;
+  plan: VerdictPlan;
+  invalidates: ReturnType<typeof buildDispatchInvalidates>;
+  env: DispatchEnv & { env: Readonly<Record<string, string | undefined>> };
+};
+
 /**
  * Verifies `item --dispatch --thread --thread-harness --selection --observed` against the ledger
  * receipt using the existing read-only dispatch-check helpers. Defers on any mismatch, missing
- * setting, scope issue, or unported case so Python handles it with zero writes.
+ * setting, scope issue, retro reservation, or unported case so Python handles it with zero writes.
  */
 export function checkSelectionDispatch(
   env: DispatchEnv & { env: Readonly<Record<string, string | undefined>> },
@@ -38,7 +55,7 @@ export function checkSelectionDispatch(
   observed: string,
   nowFlag: string | undefined,
   workerRun?: string,
-): string | CommandResult {
+): PreparedSelection | CommandResult {
   const argv = [
     "--ref",
     item,
@@ -71,7 +88,12 @@ export function checkSelectionDispatch(
   if (file?.worker !== undefined && file.worker !== thread)
     return handled(1, ["action: use an observation for the recorded worker and run"]);
   if (contextMismatch(args, found.row) !== undefined) deferNow("selection context mismatch");
-  const { aliasHarness } = stampAndHarness(args, env.env, env.cwd, prepared.assetsPath);
+  const { now, harness, aliasHarness } = stampAndHarness(
+    args,
+    env.env,
+    env.cwd,
+    prepared.assetsPath,
+  );
   const settings = verified(
     found.row,
     {
@@ -88,5 +110,39 @@ export function checkSelectionDispatch(
   );
   if (settings.missing.length > 0 || !isThreadId(thread))
     deferNow("selection settings need Python");
-  return checked.run;
+  if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
+  if (found.view.malformed !== 0) deferNow("ledger line needs Python");
+  if (checked.role === "implementer")
+    checkRetroEntries(
+      found.view.entries,
+      found.view.real,
+      checked.subject.repo,
+      checked.subject.ref,
+      assets,
+    );
+  watchGatesIndex(journal, found.view.real);
+  precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
+  const slot = finalSlot(args, checked.run, assets, dEnv, checked.ancestryTip);
+  const invalidates = buildDispatchInvalidates(
+    assets,
+    found.row,
+    checked.subject.repo,
+    checked.subject.ref,
+    [found.row.run_id, checked.run, checked.bound?.workerRun],
+    [],
+  );
+  const plan: VerdictPlan = {
+    role: checked.role,
+    now,
+    subject: checked.subject,
+    receipt: checked.receipt,
+    settings,
+    run: checked.run,
+    worker: thread,
+    harness,
+    shadow: undefined,
+    slot,
+    ...(checked.bound === undefined ? {} : { bound: checked.bound }),
+  };
+  return { run: checked.run, accepted: found, plan, invalidates, env: dEnv };
 }
