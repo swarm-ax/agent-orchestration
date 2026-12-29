@@ -164,6 +164,21 @@ const cases: Case[] = [
     ...elsewhere,
     defers: true,
   },
+  ...["https://github.com/o/r/pull/%31%32", "github.com/o/r#%31%32"].map((localId): Case => ({
+    name: `local identity spelling the number percent-encoded: ${localId}`,
+    ledger: lines(
+      receipt(),
+      ...["unrelated", "another", "else"].map((label) =>
+        round({
+          ref: label,
+          ref_identity: { ...local, local_id: localId, external: "unverified" },
+        }),
+      ),
+    ),
+    ...foreign,
+    defers: true,
+    refused: true,
+  })),
   ...[" r ", "o/r"].map((repo): Case => ({
     name: `receipt repository not in canonical form ${JSON.stringify(repo)}`,
     ledger: lines(receipt({ repo })),

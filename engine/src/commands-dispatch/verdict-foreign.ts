@@ -5,6 +5,7 @@ import { repoAliases } from "../commands/landing/identity.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
 import { isRecord, LOCAL_KEYS, parseGithubForge } from "../host/other-identity.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import { action, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
@@ -24,8 +25,11 @@ function provenElsewhere(env: DispatchEnv, path: string): boolean {
     });
 }
 
-/** Whether a stored identity could stand for the item: only a well-formed GitHub or local one of
- * another item cannot. */
+// A local ID without reference syntax or percent-encoding, so it shows every digit Python reads.
+const SIMPLE_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+
+/** Whether a stored identity could stand for the item: only a well-formed GitHub or simple local
+ * one of another item cannot. */
 function mayName(identity: unknown, number: string, names: (label: string) => boolean): boolean {
   if (identity === undefined) return false;
   const forge = parseGithubForge(identity);
@@ -36,6 +40,7 @@ function mayName(identity: unknown, number: string, names: (label: string) => bo
     identity.version === 1 &&
     identity.kind === "local" &&
     typeof identity.local_id === "string" &&
+    SIMPLE_ID.test(identity.local_id) &&
     !names(identity.local_id)
   );
 }

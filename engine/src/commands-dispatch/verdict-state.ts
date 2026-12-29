@@ -29,7 +29,7 @@ import {
   sameIdentity,
   selectHistoryRow,
   selectAncestors,
-  subjectOf,
+  dispatchSubjectOf,
   type Subject,
 } from "./verdict-subject.ts";
 
@@ -103,7 +103,7 @@ function workerSubject(
   ancestry: ReturnType<typeof selectAncestors>,
 ): Subject {
   return PULL.exec(ref) !== null || PULL_URL.exec(ref) !== null
-    ? subjectOf(ref, repo, assets, where, ancestry.evidence)
+    ? dispatchSubjectOf(ref, repo, assets, where, ancestry.evidence)
     : localSubjectOf(ref, repo, assets, where);
 }
 
