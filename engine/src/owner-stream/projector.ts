@@ -43,6 +43,7 @@ export type Projection = {
   assistants: Map<string, string[]>;
   lastTs: Map<string, number>;
   entries: OwnerEntry[] & { quality: Quality };
+  lastPosition?: number;
 };
 export function emptyProjection(): Projection {
   const quality: Quality = {
@@ -341,7 +342,13 @@ export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
   }
   const items = indexT3Items(page.items, quality);
   const { identified, unattributed } = collectT3Items(result, items, session, maxAnchorChars);
-  if (page.hasMore !== false || (page.earlierPosition ?? null) !== null || !items.has(0))
+  // Keys are unique non-negative integers, so all below size means exactly 0..size-1.
+  const contiguous =
+    items.size > 0 &&
+    items.size === page.items.length &&
+    [...items.keys()].every((position) => position < items.size);
+  if (contiguous) result.lastPosition = items.size - 1;
+  if (page.hasMore !== false || (page.earlierPosition ?? null) !== null || !contiguous)
     quality.warnings.push(
       "action: Read all T3 items from the beginning and fetch any truncated item text.",
     );
