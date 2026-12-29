@@ -647,3 +647,47 @@ for (const row of [
     }
   });
 }
+
+void test("check defers when codex service_tier is outside catalog standard_service_tiers", () => {
+  const tierCases: { name: string; quirks: string; tier: string }[] = [
+    { name: "missing quirks rejects flex", quirks: "", tier: "flex" },
+    {
+      name: "restricted quirks rejects standard",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      tier: "standard",
+    },
+    {
+      name: "restricted quirks rejects auto",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      tier: "auto",
+    },
+    {
+      name: "restricted quirks rejects flex",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      tier: "flex",
+    },
+  ];
+  for (const tc of tierCases) {
+    const dir = mkdtempSync(join(tmpdir(), "check-tier-"));
+    try {
+      lay(dir, {
+        name: "tier",
+        files: {
+          "home/.codex/config.toml": `service_tier = "${tc.tier}"\n`,
+          "work/assets.yaml": "providers:\n  - {id: codex}\n",
+          "work/catalog.yaml": `${tc.quirks}models: []\n`,
+        },
+      });
+      const home = join(dir, "home");
+      const work = join(dir, "work");
+      const got = runOpsCommand(
+        "check",
+        ["--assets", join(work, "assets.yaml"), "--catalog", join(work, "catalog.yaml")],
+        { cwd: work, env: { HOME: home } },
+      );
+      assert.equal(got.status, "defer", `${tc.name}: ${JSON.stringify(got)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

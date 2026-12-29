@@ -94,7 +94,7 @@ function cleanCheck(
       ? []
       : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
   if (!(
-    plainAccounts(ctx, assets.get("providers") ?? [], true) &&
+    plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     plainPolicy(ctx)
   ))

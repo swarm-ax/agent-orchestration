@@ -20,7 +20,17 @@ const phrase = pythonRegex(String.raw`^class: *[A-Za-z0-9_ -]+\Z`);
 const source = pythonRegex(String.raw`^source: *(.*)\Z`);
 const skip = pythonRegex(String.raw`^[A-Za-z0-9_./ -]+->(.*)\Z`);
 const unbracketed = pythonRegex(String.raw`^[^\[]*\Z`);
-const tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"(default|standard|flex|auto)"\s*$`);
+const tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"([^"]+)"\s*$`);
+const DEFAULT_STANDARD_TIERS = ["default", "standard", "auto"];
+
+function codexStandardTiers(catalog: YamlValue | undefined): readonly string[] {
+  const quirks = catalog instanceof Map ? catalog.get("quirks") : undefined;
+  const codex = quirks instanceof Map ? quirks.get("codex") : undefined;
+  const configured = codex instanceof Map ? codex.get("standard_service_tiers") : undefined;
+  if (!Array.isArray(configured)) return DEFAULT_STANDARD_TIERS;
+  const strings = configured.filter((item): item is string => typeof item === "string");
+  return strings.length > 0 ? strings : DEFAULT_STANDARD_TIERS;
+}
 const ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)(?:\.(\d+))?[^\s]*`);
 
 function fields(value: unknown): Record<string, unknown> | undefined {
@@ -138,14 +148,17 @@ const ACCOUNTS = {
   codex: ["codex_home", "CODEX_HOME", "~/.codex", "config.toml"],
 } as const;
 
-function standardTier(kind: string, path: string): boolean {
+function standardTier(kind: string, path: string, allowedTiers: readonly string[]): boolean {
   const found = readIfPresent(path, MAX);
   if (found === undefined) return true;
   if (kind === "codex")
     return found
       .split("\n")
       .filter((row) => row.includes("service_tier") || row.includes("\\u"))
-      .every((row) => tier.test(row));
+      .every((row) => {
+        const match = tier.exec(row);
+        return match?.[1] !== undefined && allowedTiers.includes(match[1]);
+      });
   const settings = parsed(found);
   return settings !== undefined && settings.fastMode !== true;
 }
@@ -159,7 +172,13 @@ function realPath(path: string): string {
   return parent === path ? path : join(realPath(parent), basename(path));
 }
 
-export function plainAccounts(ctx: OpsContext, providers: YamlValue, inferred = false): boolean {
+export function plainAccounts(
+  ctx: OpsContext,
+  providers: YamlValue,
+  inferred = false,
+  catalog?: YamlValue,
+): boolean {
+  const allowedTiers = codexStandardTiers(catalog);
   const seen: string[] = [];
   const files = new Map<string, string>();
   for (const [kind, [, variable, home, file]] of Object.entries(ACCOUNTS))
@@ -189,7 +208,7 @@ export function plainAccounts(ctx: OpsContext, providers: YamlValue, inferred = 
     if (seen.includes(found)) return false;
     seen.push(found);
   }
-  return [...files].every(([path, kind]) => standardTier(kind, path));
+  return [...files].every(([path, kind]) => standardTier(kind, path, allowedTiers));
 }
 
 const STAMP = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)\Z`);
