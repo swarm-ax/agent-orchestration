@@ -200,6 +200,7 @@ function closing(server: Server): Promise<void> {
 async function serve(
   socket: Socket,
   pythonState: PythonState,
+  pins: boolean,
   currentEngine: () => boolean,
   respond: Respond,
 ) {
@@ -212,7 +213,9 @@ async function serve(
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;
-      if (!matchesCaller(request, pythonState.python, pythonState.scriptsId !== undefined)) {
+      if (
+        !matchesCaller(request, pythonState.python, pins || pythonState.scriptsId !== undefined)
+      ) {
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
@@ -387,7 +390,7 @@ async function listen(args: ListenArgs): Promise<number> {
       if (pythonState.scriptsId !== undefined) return;
       watchSources(sources.signal, stop, [scriptsRoot, engineRoot + "/bridge.py"], false);
       pythonState.scriptsId = directoryId(scriptsRoot);
-      pythonState.python = interpreter()?.id;
+      pythonState.python ??= interpreter()?.id;
     },
   };
   const lanePool = new LanePool(options);
@@ -431,7 +434,9 @@ async function listen(args: ListenArgs): Promise<number> {
     const dispatcher = await workerProcess(stop, config, backend);
     try {
       const pyBacked = dispatcher.child !== undefined;
-      pythonState.python = dispatcher.python;
+      // Any call to a default daemon may need Python, so hello refuses another interpreter. The
+      // caller then runs locally, whether or not a Python worker exists yet.
+      pythonState.python = args.pins ? interpreter()?.id : dispatcher.python;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
       watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
@@ -522,7 +527,7 @@ async function runServer(
     });
     socket.once("close", () => clients.delete(id));
 
-    void serve(socket, pythonState, currentEngine, respond).catch((error: unknown) => {
+    void serve(socket, pythonState, args.pins, currentEngine, respond).catch((error: unknown) => {
       if (error instanceof df.FrameOverflow) {
         socket.end(df.oversizeReply);
       } else socket.destroy();

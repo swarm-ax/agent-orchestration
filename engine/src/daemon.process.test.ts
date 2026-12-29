@@ -233,7 +233,6 @@ await test("the worker uses each caller’s state and creation permissions", asy
 
 await test("another interpreter or startup-only variable runs the caller locally", async (t) => {
   const { dir, start, cli } = isolate(t);
-  process.env.AO_DAEMON_BACKEND = "python";
   const child = start();
   await once(child.stdout, "data");
   writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
@@ -263,9 +262,73 @@ await test("another interpreter or startup-only variable runs the caller locally
   }
 });
 
+await test("a caller with another python3 never gets VERSION_SKEW from a default daemon", async (t) => {
+  // The checkout itself: select reads references/, which the copy leaves out.
+  const { dir, start, cli } = isolate(t, false);
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  const python = spawnSync(
+    "python3",
+    ["-I", "-c", "import os, sys; print(os.path.realpath(sys.executable))"],
+    { encoding: "utf8" },
+  ).stdout.trim();
+  mkdirSync(dir + "/venv");
+  symlinkSync(python, dir + "/venv/python3");
+  const child = start();
+  await once(child.stdout, "data");
+  const own = process.env;
+  const venv = { ...own, PATH: dir + "/venv:" + (own.PATH ?? "") };
+  const counter = socketPath() + ".fallbacks";
+  const fallbacks = () => (existsSync(counter) ? lstatSync(counter).size : 0);
+  const run = (args: string[], input: string, env: NodeJS.ProcessEnv) => {
+    const done = spawnSync(process.execPath, [cli, ...args], { env, input, encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout;
+  };
+  const rpc = (method: string, command: string, argv: string[]) =>
+    JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { command, argv } });
+  const select = "--available codex --complexity standard --risk low --idempotency-key=k1".split(
+    " ",
+  );
+  const decide = "missing-plan 1 yes --idempotency-key=k2".split(" ");
+  const calls: [string, NodeJS.ProcessEnv][] = [
+    [query(1), { ...venv, AO_ENGINE: "python" }],
+    [rpc("query", "usage", ["--help"]), venv],
+    [rpc("mutate", "select", select), venv],
+    [rpc("mutate", "decide", decide), venv],
+    [rpc("query", "worktrees", ["--help"]), venv],
+  ];
+  const board = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "orch_query",
+      arguments: { op: "board" },
+      _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+    },
+  });
+  // The same caller must see the same thing before and after another one starts a Python worker.
+  for (const warm of [false, true]) {
+    if (warm) {
+      const before = fallbacks();
+      run(["--rpc"], rpc("query", "usage", ["--help"]), own);
+      assert.equal(fallbacks(), before, "this caller shares the daemon's python3");
+    }
+    for (const [input, env] of calls) {
+      const before = fallbacks();
+      const reply = run(["--rpc"], input, env);
+      assert.ok(reply.includes('"result"'), `warm=${warm} ${input}: ${reply}`);
+      assert.equal(fallbacks(), before + 1, input);
+      // A keyed call replays its stored reply here, so this also shows that it ran once.
+      assert.equal(reply, run(["--rpc"], input, { ...env, AO_NO_DAEMON: "1" }), input);
+    }
+    const reply = run(["mcp"], board + "\n", venv);
+    assert.ok(reply.includes('"isError":false'), `warm=${warm}: ${reply}`);
+  }
+});
+
 await test("relative PATH entries and .. through a symlink run the caller locally", async (t) => {
   const { dir, start, cli } = isolate(t);
-  process.env.AO_DAEMON_BACKEND = "python";
   const expected = direct(query(1));
   const cwd = process.cwd();
   process.chdir(dir);
@@ -286,7 +349,9 @@ await test("relative PATH entries and .. through a symlink run the caller locall
   assert.equal(run(process.env).stdout, expected);
   assert.equal(existsSync(counter), false);
   for (const [index, entry] of [dir + "/real/link/..", "bin", "./bin", ""].entries()) {
-    const env = { ...process.env, PATH: entry + ":" + (process.env.PATH ?? "") };
+    // The call needs Python, and no earlier call started a Python worker.
+    const PATH = entry + ":" + (process.env.PATH ?? "");
+    const env = { ...process.env, PATH, AO_ENGINE: "python" };
     const local = run({ ...env, AO_NO_DAEMON: "1" });
     assert.ok(local.stdout.includes("CALLER PATH python3"), entry + local.stdout + local.stderr);
     assert.equal(run(env).stdout, local.stdout, entry);
