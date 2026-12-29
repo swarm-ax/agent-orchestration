@@ -788,7 +788,6 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
       );
 
       for (const steering of [
-        { AO_PRIVATE_TERMS: join(box, "terms.txt") },
         { AO_LEDGER_CACHE: "0" },
         { ORCH_BIN: "/nonexistent/orch" },
         { GIT_DIR: "/nonexistent" },
@@ -805,6 +804,17 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
           `${route.name} must defer with ${JSON.stringify(steering)}`,
         );
       }
+
+      const withPrivateTerms = runRetroUpstream("retro-check", route.argv, {
+        cwd: work,
+        assetsPath,
+        env: makeEnv(box, { AO_PRIVATE_TERMS: join(box, "terms.txt") }),
+      });
+      assert.deepEqual(
+        withPrivateTerms,
+        { status: "handled", ...baseline },
+        `${route.name} handles AO_PRIVATE_TERMS natively with parity`,
+      );
     }
   });
 });
@@ -839,11 +849,26 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       "--issue-body",
       "issue.md",
     ];
+    const oracleWithTerms = py(
+      work,
+      argv,
+      makeEnv(box, { AO_PRIVATE_TERMS: join(box, "terms.txt") }),
+    );
+    const tsWithTerms = runRetroUpstream("retro-check", argv, {
+      cwd: work,
+      assetsPath,
+      env: makeEnv(box, { AO_PRIVATE_TERMS: join(box, "terms.txt") }),
+    });
+    assert.equal(tsWithTerms.status, "handled");
+    assert.equal(tsWithTerms.exitCode, oracleWithTerms.exitCode);
+    assert.equal(tsWithTerms.stdout, oracleWithTerms.stdout);
+    assert.equal(tsWithTerms.stderr, oracleWithTerms.stderr);
+
     const beforeFiles = readdirSync(cfg).sort();
     const steered = runRetroUpstream("retro-check", argv, {
       cwd: work,
       assetsPath,
-      env: makeEnv(box, { AO_PRIVATE_TERMS: join(box, "terms.txt") }),
+      env: makeEnv(box, { AO_LEDGER_CACHE: "0" }),
     });
     assert.equal(steered.status, "defer");
     assert.deepEqual(readdirSync(cfg).sort(), beforeFiles);

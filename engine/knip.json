@@ -14,6 +14,7 @@
     "src/commands/landing/review-rows-gate.ts!",
     "src/commands/landing/review-verification.ts!",
     "src/commands/landing/review-waiver.ts!",
+    "src/commands/retro/private-terms.ts!",
     "src/native.ts!",
     "src/backlog/distinct.ts!",
     "src/backlog/evidence.ts!",

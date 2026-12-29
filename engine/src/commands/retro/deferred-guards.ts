@@ -19,7 +19,8 @@ const STEERING = pythonRegex(
 );
 // Exact AO_* variables read by Python that affect command behavior (excludes launcher/runtime
 // variables such as AO_ENGINE, AO_NATIVE, AO_PYTHON_CLI, AO_BIN_PATH, AO_BIN_CACHE_DIR,
-// AO_ENGINE_RECORD, AO_OFFLINE).
+// AO_ENGINE_RECORD, AO_OFFLINE, and AO_PRIVATE_TERMS which is ported in ./private-terms.ts and
+// only consulted by Python during upstream issue creation after GitHub calls).
 const AO_STEERING = new Set([
   "AO_FORGE_OBSERVER_CACHE",
   "AO_HOST_ID",
@@ -29,7 +30,6 @@ const AO_STEERING = new Set([
   "AO_LEDGER_INDEX",
   "AO_NO_DAEMON",
   "AO_PLAN_LOCK_FD",
-  "AO_PRIVATE_TERMS",
   "AO_WAIT_CHECKS_BASE_SECONDS",
   "AO_WAIT_CHECKS_BUDGET_SECONDS",
   "AO_WAIT_CHECKS_MAX_SECONDS",
