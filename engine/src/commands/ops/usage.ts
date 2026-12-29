@@ -10,18 +10,28 @@ import {
   boundOf,
   checkUsageLedger,
   emptyExport,
-  emptyMapFrom,
+  plansDirOf,
   readUsageAssets,
   requirePlainPaths,
   requirePlainUsagePolicy,
   workspace,
 } from "./usage-config.ts";
-import { sessionRows, sessionsRoot, type Source } from "./usage-sessions.ts";
+import {
+  mappedSessionRows,
+  sessionRows,
+  sessionsRoot,
+  type SessionRow,
+  type Source,
+} from "./usage-sessions.ts";
 import {
   appendBulk,
   appendUsage,
+  loadMapFrom,
+  loadSnapshotAttribution,
+  orchScriptPath,
   requireExistingSingleLedger,
   UsageWriteFailed,
+  type BulkStats,
 } from "./usage-store.ts";
 
 const SPEC: Spec = {
@@ -153,6 +163,88 @@ function takeMapFrom(argv: readonly string[]): {
   return { rest: [...argv.slice(0, at), ...argv.slice(end)], mapFrom: values };
 }
 
+const SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
+
+function shellQuote(value: string): string {
+  if (value === "") return "''";
+  return SHELL_SAFE.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
+}
+
+function replayAction(
+  source: Source,
+  mapFrom: readonly string[],
+  flags: ReadonlyMap<string, string>,
+): string {
+  const parts = ["python3", orchScriptPath(), "usage", "--from", source, "--map-from", ...mapFrom];
+  for (const name of words("--sessions --assets --plans-dir --now")) {
+    const value = flags.get(name);
+    if (value !== undefined) parts.push(name, value);
+  }
+  const cmd = parts.map(shellQuote).join(" ");
+  return `action: already-recorded rows keep their first attribution; re-import into a fresh ledger with usage_ledger=$(mktemp) && ${cmd} --ledger "$usage_ledger"`;
+}
+
+function formatBulkResult(
+  source: Source,
+  mapFrom: readonly string[] | undefined,
+  flags: ReadonlyMap<string, string>,
+  stats: BulkStats,
+  invalid: number,
+): SelectionResult {
+  const duplicates =
+    mapFrom !== undefined ? stats.alreadyRecorded : stats.alreadyRecorded + stats.inputDuplicates;
+  const parts = [`${stats.added} recorded`, `${duplicates} already recorded`];
+  if (mapFrom !== undefined) {
+    parts.push(`${stats.matched} matched to plan threads`, `${stats.unknown} unknown`);
+    if (stats.inputDuplicates > 0)
+      parts.push(`${stats.inputDuplicates} duplicate input row(s) skipped`);
+  }
+  if (invalid > 0) parts.push(`${invalid} invalid ID(s)`);
+  const action =
+    mapFrom !== undefined && stats.alreadyRecorded > 0
+      ? replayAction(source, mapFrom, flags)
+      : "action: none";
+  return handled(0, [`usage: ${parts.join(", ")}`, action]);
+}
+
+function captureMapped(
+  source: Source,
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+  assets: YamlMap,
+  mapFrom: readonly string[],
+  limit: number,
+): { rows: SessionRow[]; invalid: number } | SelectionResult {
+  const root = sessionsRoot(flags.get("--sessions"), ctx);
+  const explicit = loadMapFrom(ctx.cwd, mapFrom, limit);
+  if (explicit.size === 0) {
+    const space = workspace(flags, ctx, assetsArg, false);
+    requireExistingSingleLedger(space.ledger, ctx.env);
+    return handled(1, [
+      "action: export T3 sessions or save t3_thread_read results with worktreePath and timestamps",
+    ]);
+  }
+  const repoAliases = preference(assets, "ledger.repo_aliases");
+  if (repoAliases instanceof Map && repoAliases.size > 0) deferNow("repo aliases need Python");
+  const plansDir = plansDirOf(flags, ctx, assetsArg);
+  const { native, mapped } = loadSnapshotAttribution(plansDir, source, cleanRef);
+  const aliases = new Map<string, string>();
+  for (const [session, threads] of explicit) {
+    const known = [...threads].filter((tid) => {
+      const attr = mapped(tid);
+      return attr.role !== "unknown" || attr.ref !== undefined;
+    });
+    if (known.length === 1 && known[0] !== undefined) aliases.set(session, known[0]);
+  }
+  return mappedSessionRows(
+    { source, root, limit, assets: resolve(ctx.cwd, assetsArg) },
+    aliases,
+    native,
+    mapped,
+  );
+}
+
 function recordSessions(
   parsed: Parsed,
   ctx: OpsContext,
@@ -182,30 +274,29 @@ function recordSessions(
   }
   requirePlainPaths(flags, ctx);
   const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES);
+  let captured: { rows: SessionRow[]; invalid: number };
   if (mapFrom !== undefined) {
     if (source === "t3") deferNow("--map-from needs Python");
-    const space = workspace(flags, ctx, assetsArg, false);
-    sessionsRoot(flags.get("--sessions"), ctx);
-    emptyMapFrom(ctx.cwd, mapFrom, limit);
-    requireExistingSingleLedger(space.ledger, ctx.env);
-    return handled(1, [
-      "action: export T3 sessions or save t3_thread_read results with worktreePath and timestamps",
-    ]);
+    const result = captureMapped(source, flags, ctx, assetsArg, assets, mapFrom, limit);
+    if (!("rows" in result)) return result;
+    captured = result;
+  } else {
+    const input = flags.get("--input");
+    if (source === "t3") {
+      if (input === undefined || flags.has("--sessions")) deferNow("T3 source needs Python");
+      emptyExport(ctx.cwd, input, limit);
+    }
+    captured =
+      source === "t3"
+        ? { rows: [], invalid: 0 }
+        : sessionRows({
+            source,
+            root: sessionsRoot(flags.get("--sessions"), ctx),
+            limit,
+            assets: resolve(ctx.cwd, assetsArg),
+          });
   }
-  const input = flags.get("--input");
-  if (source === "t3") {
-    if (input === undefined || flags.has("--sessions")) deferNow("T3 source needs Python");
-    emptyExport(ctx.cwd, input, limit);
-  }
-  const { rows, invalid } =
-    source === "t3"
-      ? { rows: [], invalid: 0 }
-      : sessionRows({
-          source,
-          root: sessionsRoot(flags.get("--sessions"), ctx),
-          limit,
-          assets: resolve(ctx.cwd, assetsArg),
-        });
+  const { rows, invalid } = captured;
   const providers = assets.get("providers");
   if (
     Array.isArray(providers) &&
@@ -213,23 +304,21 @@ function recordSessions(
     rows.some(({ body }) => Object.hasOwn(body, "service_tier"))
   )
     deferNow("session tiers need the configured provider");
-  const space = workspace(flags, ctx, assetsArg, rows.length > 0);
-  const bulk = rows.map(({ key, body }) => ({
+  const space = workspace(flags, ctx, assetsArg, mapFrom === undefined && rows.length > 0);
+  const bulk = rows.map(({ key, body, usedMapping, isUnknown }) => ({
     key,
+    usedMapping,
+    isUnknown,
     line: (host: string): string => lineOf(body, space, host),
   }));
   return written(() => {
-    const added = appendBulk(
+    const stats = appendBulk(
       space.ledger,
       ctx.env,
       bulk,
       boundOf(assets, "usage_max_rows", MAX_ROWS),
     );
-    const skipped = invalid === 0 ? "" : `, ${invalid} invalid ID(s)`;
-    return handled(0, [
-      `usage: ${added} recorded, ${rows.length - added} already recorded` + skipped,
-      "action: none",
-    ]);
+    return formatBulkResult(source === "t3" ? "claude" : source, mapFrom, flags, stats, invalid);
   });
 }
 

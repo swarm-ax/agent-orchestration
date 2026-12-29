@@ -15,6 +15,7 @@ export type Observation = {
   tier: unknown;
   started?: unknown;
   window?: number | undefined;
+  sidechain?: boolean;
   metrics: Record<string, number | undefined>;
 };
 
