@@ -109,6 +109,10 @@ export function precheckLandBeforeWrite(
 ): void {
   const { a, path, repoDir, ref, record, assets } = ctx;
   if (a.merge_from !== undefined && a.merge_from !== null) rh.defer("review scope");
+  for (const field of DEFERRED_LAND_FIELDS)
+    if (Object.hasOwn(record, field)) rh.defer("review " + field);
+  if (rh.isSet(a.rebase_from)) rh.defer("--rebase-from --land");
+  if (rh.isSet(a.delta_from) || rh.isStr(record.delta_from)) rh.defer("--delta-from --land");
   if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
   rh.checkInlineAvailable(ld.optStr(a, "available") ?? "");
   if ((opts.env["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "") rh.defer("store-or-ref");

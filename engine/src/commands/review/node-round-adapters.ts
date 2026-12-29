@@ -2,6 +2,7 @@
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { assetsPath } from "../../core/entry.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
+export { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 export { PyValueError } from "../landing/forge/errors.ts";
 export { instant } from "../ledger/gate-rows.ts";
 export { repoOf, reviewCheckoutRepo, toplevel } from "../ledger/log-repo.ts";
@@ -15,6 +16,7 @@ export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-re
 export { linkedResolutions, linkedRows, type Recorded } from "./linked-findings.ts";
 export { mergeRequest } from "./merge-chain.ts";
 export { preservesPatch } from "./merge-evidence.ts";
+export { implementationReceipts } from "./merge-patch.ts";
 export { historical, roundEvidence, type Positioned } from "./moved.ts";
 export {
   correctionEnabled,
