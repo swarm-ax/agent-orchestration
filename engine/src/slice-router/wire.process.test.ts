@@ -382,6 +382,44 @@ await test("a Slice C command is handled in TypeScript on an empty host", () => 
   expectHandled(["plan-check", "missing.md"], { AO_ENGINE: "ts" });
 });
 
+await test("released scope answers on a Git repository without Python and respects a slice pin", () => {
+  const dir = sandbox("version: 1\n");
+  const released = { _AO_RELEASED: "1" };
+  const args = ["scope", "--base", "HEAD"];
+  try {
+    const git = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const gitEnv = { HOME: dir.home, PATH: process.env.PATH ?? "/usr/bin:/bin" };
+    const options = { cwd: dir.cwd, env: gitEnv };
+    execFileSync(git, ["init", "-q", "--template="], options);
+    execFileSync(
+      git,
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "base",
+        "--allow-empty",
+      ],
+      options,
+    );
+    const gitBin = join(dir.home, "git-only");
+    mkdirSync(gitBin);
+    symlinkSync(git, join(gitBin, "git"));
+    const actual = viaCli(args, dir, { ...released, PATH: gitBin });
+    assert.equal(actual.status, 0, actual.stderr);
+    assert.ok(actual.stdout.includes("action: ok"), actual.stdout);
+    assert.equal(actual.stderr, "");
+  } finally {
+    dir.done();
+  }
+  const pin = "version: 1\npreferences:\n  runtime:\n    slice_overrides:\n      scope: python\n";
+  expectBridge(args, released, pin);
+  expectBridge(args, { AO_ENGINE: "hybrid", AO_ENGINE_SHADOW: "0" }, pin);
+});
+
 await test("the default engine and an explicit python pin run the Python bridge", () => {
   expectBridge(["classify", ...rubric], {});
   expectBridge(["classify", ...rubric], {}, engine("python"));

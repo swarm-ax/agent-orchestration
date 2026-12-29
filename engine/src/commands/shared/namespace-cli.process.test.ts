@@ -28,7 +28,7 @@ const env = {
 function run(file: string, script: string, argv: string[], engine: string) {
   const { status, stdout, stderr, error } = spawnSync(file, [script, ...argv], {
     cwd,
-    env: { ...env, AO_ENGINE: engine },
+    env: { ...env, AO_ENGINE: engine, ...(engine === "python" ? { _AO_HANDED_OFF: "1" } : {}) },
     encoding: "utf8",
     timeout: 15_000,
   });

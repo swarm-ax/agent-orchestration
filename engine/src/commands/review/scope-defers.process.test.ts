@@ -305,6 +305,7 @@ for (const [name, argv, cwd, caller] of native)
         ...caller,
         LANG: "C.UTF-8",
         AO_ENGINE: "python",
+        _AO_HANDED_OFF: "1",
         PYTHONDONTWRITEBYTECODE: "1",
       },
       encoding: "utf8",
@@ -335,7 +336,13 @@ void test("scope handles o/r natively with exact Python parity and AO_ALLOW_PYTH
   });
   const py = spawnSync("python3", [oracle, "scope", ...flags(pyLedger)], {
     cwd: plain,
-    env: { ...env, LANG: "C.UTF-8", AO_ENGINE: "python", PYTHONDONTWRITEBYTECODE: "1" },
+    env: {
+      ...env,
+      LANG: "C.UTF-8",
+      AO_ENGINE: "python",
+      _AO_HANDED_OFF: "1",
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
     encoding: "utf8",
   });
   assert.deepEqual(ts, {
@@ -379,6 +386,7 @@ for (const failDiff of [false, true])
       });
     const expected = output("python3", [oracle, "scope", ...flags("py")], plain, {
       AO_ENGINE: "python",
+      _AO_HANDED_OFF: "1",
       PATH: path,
     });
     assert.equal(expected[0], failDiff ? 1 : 0, expected.join("\n"));
@@ -398,7 +406,10 @@ void test("scope CLI prints project-installed compatibility warnings with Python
   );
   writeFileSync(join(dir, "skills-lock.json"), '{"skills":{"agent-orchestration":{}}}');
   const argv = ["scope", ...HEAD];
-  const expected = output("python3", [oracle, ...argv], dir, { AO_ENGINE: "python" });
+  const expected = output("python3", [oracle, ...argv], dir, {
+    AO_ENGINE: "python",
+    _AO_HANDED_OFF: "1",
+  });
   assert.equal(expected[0], 0, expected.join("\n"));
   assert.ok(String(expected[1]).includes("npx skills update agent-orchestration -p"));
   assert.deepEqual(

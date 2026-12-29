@@ -40,7 +40,7 @@ void test("targetless land-check keeps the review label across conflict recovery
   const py = (command: string, args: string[]) => {
     const result = spawnSync("python3", [orch, command, ...args, ...common], {
       cwd: repo,
-      env: { ...env, AO_ENGINE: "python" },
+      env: { ...env, AO_ENGINE: "python", _AO_HANDED_OFF: "1" },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
