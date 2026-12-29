@@ -11,6 +11,7 @@ import {
   hasFastTierDefault,
   planCapabilityAssets,
 } from "./probe-capability-assets.ts";
+import { requireReadOnlyCapabilityAssets } from "./probe-capability-file.ts";
 import { probeClock } from "./probe-clock.ts";
 import { ACTION, readEvidence } from "./probe-evidence.ts";
 
@@ -66,6 +67,7 @@ export function runParsedProbeCapabilities(
     ledger: string | undefined;
     now: string | undefined;
     full: boolean;
+    fresh: boolean;
   },
   options?: ProbeCapabilitiesOptions,
 ): CommandResult {
@@ -86,13 +88,14 @@ export function runParsedProbeCapabilities(
     const ledger =
       givenLedger === undefined ? join(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
     const plan = planCapabilityAssets(assets, env, clock, full, ledger, home);
-    const rows = readEvidence(
-      ledger,
-      env.AO_LEDGER_CACHE !== "0",
-      plan.count > 0 || plan.bytes !== undefined,
+    const { rows, cachePresent } = readEvidence(ledger, {
+      useCache: env.AO_LEDGER_CACHE !== "0",
+      fresh: p.fresh,
+      pendingWork: plan.count > 0 || plan.bytes !== undefined,
       stamps,
-      resolved.wall ? clock.ms : undefined,
-    );
+      wallClockMs: resolved.wall ? clock.ms : undefined,
+    });
+    if (cachePresent || p.fresh) requireReadOnlyCapabilityAssets(assets, plan);
     const lines = probeCapabilityLines(rows, {
       asOf: resolved.micros,
       stamps,

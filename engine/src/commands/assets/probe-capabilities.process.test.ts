@@ -17,6 +17,7 @@ import {
   type Fixture,
 } from "../../../tooling/process-fixtures/probe-capabilities.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { beforeEffects } from "../../slice-router/wrote.ts";
 import { runProbeCapabilities, runProbeCommand } from "./entry.ts";
 const CORRUPT = Buffer.from([0xff]);
 
@@ -152,6 +153,20 @@ void test("refuses invalid flags before any writes while deferring supported opt
   const before = snapshot(input.cwd);
   const unknown = ["--capabilities", "--unknown"];
   assert.deepEqual(runProbeCommand(unknown, input), python(unknown, input));
+  assert.deepEqual(snapshot(input.cwd), before);
+});
+
+void test("a fresh capability probe defers before sampling or effects when Claude needs Python", (t) => {
+  const input = fixture(t, EMPTY_ASSETS + "  - id: claude\n");
+  input.env.AGENT_ORCHESTRATION_ASSETS = join(input.cwd, "assets.yaml");
+  writeFileSync(join(input.cwd, "ledger.jsonl"), "{}\n");
+  const before = snapshot(input.cwd);
+  const claude = t.mock.fn(() => assert.fail("capability preflight invoked a sampler"));
+  const result = beforeEffects(() =>
+    runProbeCommand(["--capabilities", "--fr"], { ...input, samplers: { claude } }),
+  );
+  assert.deepEqual(result, { status: "defer", reason: "provider sampling needs Python" });
+  assert.equal(claude.mock.callCount(), 0);
   assert.deepEqual(snapshot(input.cwd), before);
 });
 
