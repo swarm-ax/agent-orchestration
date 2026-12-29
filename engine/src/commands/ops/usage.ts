@@ -596,13 +596,14 @@ function isBulk(
   flags: ReadonlyMap<string, string>,
   mapFrom: readonly string[] | undefined,
 ): boolean {
-  return;
-  from === "claude" ||
+  return (
+    from === "claude" ||
     from === "antigravity" ||
     flags.has("--sessions") ||
     flags.has("--since") ||
     mapFrom !== undefined ||
-    (from === "t3" && !flags.has("--run-id") && flags.has("--input"));
+    (from === "t3" && !flags.has("--run-id") && flags.has("--input"))
+  );
 }
 
 export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
