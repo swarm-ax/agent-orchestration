@@ -119,11 +119,14 @@ export function normalizeObserved(
   assets: YamlMap,
   path: string,
   use: ObservedUse = "bound",
+  off = false,
 ): FileObservation | undefined {
   const file = flagValue(args, "--observed");
   if (file === undefined) return undefined;
   const harness = observingHarness(args, env, path);
-  const catalog = readDispatchCatalog(args, env.cwd, path);
+  const catalog: FileObservation["catalog"] = off
+    ? new Map()
+    : readDispatchCatalog(args, env.cwd, path);
   const raw = payload(args, file, env);
   if (typeof raw === "string") return refused(args, catalog, raw);
   const { settings: seen, implicitDefaultTier } = dispatchObservation(

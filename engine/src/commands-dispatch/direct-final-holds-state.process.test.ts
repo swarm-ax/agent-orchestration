@@ -96,7 +96,7 @@ const holds: Row[] = [
   {
     name: "empty explicit turn",
     args: argv({ "--worker-run": "" }),
-    expect: "deferred",
+    expect: "answered",
     exit: 3,
     oracle: action(
       'run orch\\.py .*dispatch-check --final-review .* --worker-run "\\$REVIEW_RUN_ID"$',
@@ -105,7 +105,7 @@ const holds: Row[] = [
   {
     name: "final review by an implementer",
     args: argv({ "--role": "implementer" }),
-    expect: "deferred",
+    expect: "answered",
     exit: 3,
     oracle: action("run orch\\.py --harness t3 review-round --cap "),
   },
@@ -128,7 +128,7 @@ const holds: Row[] = [
   {
     name: "dispatch verification off",
     files: { "assets.yaml": verifyOff },
-    expect: "deferred",
+    expect: "answered",
     exit: 0,
     oracle: pythonRegex("^dispatch-check: off$", "mu"),
   },

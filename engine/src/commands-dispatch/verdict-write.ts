@@ -150,7 +150,8 @@ function serialized(
   const next = rebuild();
   if ("status" in next) return next;
   if (!sameTarget(initial, next)) tailChanged();
-  if (next.plan.run === "" && next.plan.settings.hold === undefined) return missingTurn(next.plan);
+  if (next.plan.run === "" && next.plan.receipt !== null && next.plan.settings.hold === undefined)
+    return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
   const box: { out?: LoopOutcome | undefined } = {};
   withDispatchLocks(real, needsRetroLock(next.plan), env.lockBudget, () => {
@@ -195,6 +196,10 @@ function directCheck(
     : { status: "done", current: cur, write, notes, checkFailed };
 }
 
+const needsWrite = (plan: Plan): boolean =>
+  plan.stop === undefined &&
+  (plan.settings.off !== true || plan.receipt !== null || plan.claim !== undefined);
+
 function commitLocked(
   initial: ReadyAttempt,
   rebuild: () => PreparedAttempt,
@@ -210,9 +215,8 @@ function commitLocked(
     if (cur.plan.run === "" && cur.plan.receipt !== null && cur.plan.settings.hold === undefined)
       return missingTurn(cur.plan);
     const real = cur.accepted.view.real;
-    // An `off` check without a receipt writes no ledger row, so an unwritable ledger passes.
-    const writes = cur.plan.settings.off !== true || cur.plan.receipt !== null;
-    const write = makeWriter(cur.accepted, real, env, writes);
+    // An `off` check without a receipt or claim writes no ledger row, so an unwritable ledger passes.
+    const write = makeWriter(cur.accepted, real, env, needsWrite(cur.plan));
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
     const box: { out?: LoopOutcome | undefined } = {};
