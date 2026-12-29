@@ -20,6 +20,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / ".github/workflows/engine-release.yml").read_text(encoding="utf-8")
+BUILDER = (ROOT / ".github/workflows/engine-build.yml").read_text(encoding="utf-8")
 HASH = "a" * 64
 TAG = "engine-src-" + HASH
 SIGNER = "example/repo/.github/workflows/engine-publish.yml"
@@ -58,6 +59,7 @@ class EngineRelease(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.safe_load(SOURCE)
         self.jobs = self.workflow["jobs"]
+        self.builder = yaml.safe_load(BUILDER)["jobs"]
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -79,7 +81,8 @@ class EngineRelease(unittest.TestCase):
         path.chmod(0o755)
 
     def step(self, job, name):
-        return next(step for step in self.jobs[job]["steps"] if step.get("name") == name)
+        jobs = self.builder if job == "build" else self.jobs
+        return next(step for step in jobs[job]["steps"] if step.get("name") == name)
 
     def execute(self, job, name, **env):
         self.output = self.root / "output"
@@ -174,7 +177,11 @@ class EngineRelease(unittest.TestCase):
         self.refused("manifest.json lists other files")
 
     def test_three_legs_share_lowered_input_only_on_linux(self):
-        build = self.jobs["build"]
+        self.assertEqual(self.jobs["build"]["uses"], "./.github/workflows/engine-build.yml")
+        self.assertEqual(self.jobs["build"]["with"], {
+            "sha": "${{ needs.check.outputs.sha }}", "source_hash": "${{ needs.check.outputs.source_hash }}",
+            "manifest": False})
+        build = self.builder["build"]
         self.assertEqual(build["strategy"]["matrix"], {"build": list(LEGS)})
         self.tool("node", '#!/bin/bash\n[ -d "$SCRIPTC_CACHE_DIR" ] || exit 8\n'
                           '[ "$AO_BUILD_SOURCE_HASH" = "$SOURCE_HASH" ] || exit 7\n'
@@ -201,7 +208,7 @@ class EngineRelease(unittest.TestCase):
                 self.assertFalse(stale.exists())
         self.assertNotEqual(self.execute("build", "Build the targets of this leg", BUILD="other",
                                          SOURCE_HASH=HASH, RUNNER_TEMP=str(self.root)).returncode, 0)
-        smoke = self.step("build", "Smoke-test musl and the Node 26 bundle")
+        smoke = self.step("build", "Verify executable identities and smoke-test musl and Node")
         self.assertEqual(smoke["if"], "matrix.build == 'linux-x64'")
         self.assertIn("--no-hide-source --musl-smoke", smoke["run"])
 
@@ -265,19 +272,19 @@ class EngineRelease(unittest.TestCase):
         self.assertIs(self.workflow["concurrency"]["cancel-in-progress"], False)
         self.assertEqual({name: job["permissions"] for name, job in self.jobs.items()}, {
             "check": {"contents": "read", "attestations": "read"},
-            "build": {"contents": "read"},
+            "build": {"contents": "read", "actions": "read"},
             "assemble": {"contents": "read", "actions": "read"},
             "release": {"contents": "write", "id-token": "write", "attestations": "write", "actions": "read"},
         })
-        for job in self.jobs.values():
-            for step in job["steps"]:
+        for job in [*self.jobs.values(), *self.builder.values()]:
+            for step in job.get("steps", []):
                 self.assertNotIn("${{", step.get("run", ""))
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
                 if step.get("uses", "").startswith("actions/checkout@"):
                     self.assertIs(step["with"]["persist-credentials"], False)
         self.assertFalse(any("checkout" in step.get("uses", "") for step in self.jobs["release"]["steps"]))
-        self.assertIsNone(re.search(r"uses: actions/cache|restore-keys", SOURCE))
+        self.assertIsNone(re.search(r"uses: actions/cache|restore-keys", SOURCE + BUILDER))
 
 
 if __name__ == "__main__":

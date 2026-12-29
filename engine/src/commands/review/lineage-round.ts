@@ -19,6 +19,7 @@ import type {
 } from "../../state-store/entry.ts";
 
 export type { LineageStart } from "../../state-store/entry.ts";
+import type { PyObject } from "../landing/forge/py-json.ts";
 import { hasFullCoverage } from "./coverage.ts";
 import type { CoverageOptions } from "./coverage.ts";
 import type { ReviewOptions, ReviewOutcome } from "./outcome.ts";
@@ -134,8 +135,9 @@ export type Certification =
  * The run keys `_review_author_runs` could name, as a superset: the `run_id` and `worker_run` of
  * every self-review and of every complete or select row whose `_entry_role` is implementer or
  * orchestrator (a role other than reviewer or unknown), whatever repository or ref it names.
+ * Keep the Map type: as `{ get: (key) => unknown }` the compiled binary throws on the call.
  */
-export function authorKeys(raw: { get: (key: string) => unknown }): string[] {
+export function authorKeys(raw: PyObject): string[] {
   const role = raw.get("role");
   const reviewer = typeof role === "string" && (role === "reviewer" || role === "unknown");
   if (raw.get("event") !== "self-review" && reviewer) return [];

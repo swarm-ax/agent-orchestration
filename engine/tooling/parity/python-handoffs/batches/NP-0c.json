@@ -1,0 +1,16 @@
+{
+  "batch": "NP-0c",
+  "owner": "lane-1",
+  "paths": [
+    "brief-ledger-time.ts",
+    "daemon*",
+    "dispatcher.ts",
+    "rpc-*",
+    "slice-router/",
+    "mcp/",
+    "pipe/",
+    "replay/",
+    "index-store/",
+    "supervision/"
+  ]
+}

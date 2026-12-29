@@ -37,8 +37,9 @@ export function deferGatePorts(
   assets: { map: YamlMap; text: string },
   env: RoutingEnv,
   notes: string[],
+  capMarks?: readonly string[],
 ): GatePorts {
-  return gatePorts(ledger, assets, env.cwd, env.env, notes);
+  return gatePorts(ledger, assets, env.cwd, env.env, notes, undefined, capMarks);
 }
 
 export function gatePorts(
@@ -48,6 +49,7 @@ export function gatePorts(
   vars: RoutingEnv["env"],
   notes: string[],
   beforeLock?: () => void,
+  capMarks?: readonly string[],
 ): GatePorts {
   return {
     files: nodeStateFiles(cwd),
@@ -58,7 +60,14 @@ export function gatePorts(
     append: (row, comp) => {
       try {
         const write = reviewWriter(ledger, assets, { env: vars, skillVersion: installedVersion() });
-        const held = write(row, () => undefined, undefined, comp);
+        const refShadow = capMarks?.map((current) => ({
+          reader: "cap",
+          current,
+          shadow: "unresolved",
+        }));
+        const event =
+          refShadow !== undefined && refShadow.length > 0 ? { ...row, ref_shadow: refShadow } : row;
+        const held = write(event, () => undefined, undefined, comp);
         if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
       } catch (error) {
         if (error instanceof AppendFailed) throw error;

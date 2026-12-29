@@ -126,3 +126,17 @@ export function githubCheckEvidence(
     throw error;
   }
 }
+
+/** `_passed_github_checks`: the sorted names of passed checks on `head`, or an unavailable reason. */
+export function passedGithubChecks(
+  ctx: GhContext,
+  item: CheckItem,
+  head: string,
+  deadline?: number,
+): [string[], string | null] {
+  const [checks, unavailable] = githubCheckEvidence(ctx, item, head, deadline);
+  return [
+    checks.filter((check) => check.status === "passed").map((check) => check.name),
+    unavailable,
+  ];
+}

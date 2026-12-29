@@ -238,6 +238,7 @@ void test("GatesLockPaths: no production TypeScript site spells the flock file",
 // --- GatesLockExcludes (tests/test_gates_lock.py) ---
 
 void test("GatesLockExcludes: a gate pass waits while another process holds the lock file", async (t) => {
+  const { closeAndWait } = await import("../../../../tooling/test-child.ts");
   const root = scratch(t);
   const ledger = join(root, "ledger.jsonl");
   const lock = `${ledger}${GATES_SUFFIX}`;
@@ -258,10 +259,7 @@ void test("GatesLockExcludes: a gate pass waits while another process holds the 
   const releaseHolder = async () => {
     if (closed) return;
     closed = true;
-    holder.stdin.end();
-    await new Promise<void>((resolve) => {
-      holder.once("exit", () => resolve());
-    });
+    await closeAndWait(holder);
   };
   t.after(releaseHolder);
 
@@ -341,6 +339,7 @@ void test("GatesLockExcludes: an emptied state removes the index and keeps the l
 });
 
 void test("GatesLockExcludes: rewrites under contention lose nothing", async (t) => {
+  const { waitForClose } = await import("../../../../tooling/test-child.ts");
   const root = scratch(t);
   const ledger = join(root, "ledger.jsonl");
   const gateStateUrl = new URL("../../ledger/gate-state.ts", import.meta.url).href;
@@ -381,16 +380,14 @@ void test("GatesLockExcludes: rewrites under contention lose nothing", async (t)
     }),
   );
   const exits = await Promise.all(
-    workers.map(
-      (worker) =>
-        new Promise<{ code: number | null; stderr: string }>((resolve) => {
-          let stderr = "";
-          worker.stderr.on("data", (chunk: Buffer) => {
-            stderr += chunk.toString("utf8");
-          });
-          worker.once("exit", (code) => resolve({ code, stderr }));
-        }),
-    ),
+    workers.map(async (worker) => {
+      let stderr = "";
+      worker.stderr.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      const { code } = await waitForClose(worker);
+      return { code, stderr };
+    }),
   );
   for (const exit of exits) {
     assert.equal(exit.code, 0, exit.stderr);

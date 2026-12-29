@@ -165,7 +165,7 @@ void test("Architect Check #64: makedirs never runs before late hygiene_paths De
   }
 });
 
-void test("Architect Check #64: nodeRoundPorts defers --delta-from before makedirs creates folder", () => {
+void test("Architect Check #64: nodeRoundPorts defers --rebase-from before makedirs creates folder", () => {
   const repo = makeRepo("delta-p4c");
   const sb = makeEnv("delta-p4c");
   const missingDir = join(TEMP, "uncreated-delta-p4c");
@@ -182,8 +182,8 @@ void test("Architect Check #64: nodeRoundPorts defers --delta-from before makedi
       repo.base,
       "--head",
       repo.head2,
-      "--delta-from",
-      repo.head,
+      "--rebase-from",
+      `${repo.base}..${repo.head}`,
       "--evidence",
       "ev1",
       "--repo-dir",
@@ -211,9 +211,9 @@ void test("Architect Check #64: nodeRoundPorts defers --delta-from before makedi
   );
 });
 
-void test("Architect Check #64: late candidate_sha256 and non-ASCII select Defer leave no lockfile or writes", () => {
+void test("Architect Check #64: candidate_sha256 replay runs natively and non-ASCII select Defer leaves no lockfile or writes", () => {
   const repo = makeRepo("late-defers");
-  // Case A: replay of a row carrying candidate_sha256 triggers tail.ci Defer inside recordReview.
+  // Case A: replay of a row carrying candidate_sha256 runs tail.ci natively without deferring.
   const sbCand = makeEnv("cand-defer");
   const candLedger = join(sbCand.cfg, "ledger.jsonl");
   const candSeed = `${JSON.stringify({
@@ -226,6 +226,7 @@ void test("Architect Check #64: late candidate_sha256 and non-ASCII select Defer
     base: repo.base,
     head: repo.head,
     dirty: false,
+    evidence: ["ev1"],
     candidate_sha256: "a".repeat(64),
     ts: "2026-12-25T09:00:00+00:00",
     ref_identity: refIdentity("demo", "PR-66"),
@@ -256,39 +257,19 @@ void test("Architect Check #64: late candidate_sha256 and non-ASCII select Defer
     sbCand.home,
   );
   const candOut: string[] = [];
-  const mkdirCalls: string[] = [];
   const origMkdir = fs.mkdirSync;
-  fs.mkdirSync = ((p: fs.PathLike, opts?: fs.MakeDirectoryOptions) => {
-    mkdirCalls.push(String(p));
-    return origMkdir(p, opts);
-  }) as typeof fs.mkdirSync;
-  syncBuiltinESMExports();
-  try {
-    assert.throws(
-      () =>
-        rev.runReviewRound(
-          candNs,
-          rev.nodeRoundCapPorts(candNs, {
-            env: sbCand.env,
-            cwd: repo.cwd,
-            print: (l: string) => candOut.push(l),
-          }),
-        ),
-      Defer,
-    );
-  } finally {
-    fs.mkdirSync = origMkdir;
-    syncBuiltinESMExports();
-  }
-  assert.deepEqual(
-    [
-      candOut.length,
-      mkdirCalls.length,
-      readFileSync(candLedger, "utf8") === candSeed,
-      existsSync(`${candLedger}.reviews.lock.sqlite`),
-    ],
-    [0, 0, true, false],
-    "candidate_sha256 Defer must not call makedirs, create reviews lockfile, or write",
+  const candRc = rev.runReviewRound(
+    candNs,
+    rev.nodeRoundCapPorts(candNs, {
+      env: sbCand.env,
+      cwd: repo.cwd,
+      print: (l: string) => candOut.push(l),
+    }),
+  );
+  assert.equal(candRc, 0, candOut.join("\n"));
+  assert.ok(
+    candOut.some((l) => l.includes("(full, candidate tree)")),
+    JSON.stringify(candOut),
   );
 
   // Case B: non-ASCII select row triggers reportInputs -> rungModel Defer inside recordReview.

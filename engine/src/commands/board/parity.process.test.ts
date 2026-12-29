@@ -66,11 +66,9 @@ const cases: Case[] = [
     },
     planMtime,
   }),
-  board("json requires Python before a paginated response", ["--json", ...jsonTime], {
+  board("json paginates oversized single plan with omitted marker", ["--json", ...jsonTime], {
     home: { "plans/wide.md": OWNED.replace("which?", "x".repeat(17_000)) },
     planMtime,
-    defers: true,
-    reason: "board JSON pagination needs Python",
   }),
   board("json reserves cursor space at the page limit", ["--json", ...jsonTime], {
     home: {
@@ -80,8 +78,6 @@ const cases: Case[] = [
         `| a1 | A | pending | no | ${"x".repeat(15_599)} |\n`,
     },
     planMtime,
-    defers: true,
-    reason: "board JSON pagination needs Python",
   }),
   board("json with a configured language", ["--json"], {
     home: { "assets.yaml": "preferences: {board: {language: fr-CA}}\n" },
@@ -182,9 +178,6 @@ const cases: Case[] = [
   board("linked plans", ["--full"], {
     home: { "notes/shared.md": OWNED },
     homeLinks: { "plans/first.md": "../notes/shared.md", "plans/second.md": "first.md" },
-    // Python indexes two names of one plan once.
-    defers: true,
-    reason: "linked plans need Python",
   }),
   board("linked plan", ["--full"], {
     home: { "notes/shared.md": OWNED, "plans/plain.md": "# brief\n" },

@@ -32,7 +32,8 @@ export type DispatchResult =
 
 class Deferral extends CommandDeferral {}
 
-const isDeferral = (error: unknown): error is CommandDeferral => error instanceof CommandDeferral;
+export const isDeferral = (error: unknown): error is CommandDeferral =>
+  error instanceof CommandDeferral;
 
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
@@ -106,3 +107,4 @@ export const flagValue = (parsed: Parsed, name: string): string | undefined => {
   const value = parsed.flags.get(name);
   return typeof value === "string" ? value : undefined;
 };
+export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";

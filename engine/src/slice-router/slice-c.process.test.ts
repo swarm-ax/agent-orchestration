@@ -142,7 +142,9 @@ const specs: Spec[] = [
   ro("digest of a missing input", [["digest", "--from", "codex", "--input", "none.jsonl"]]),
   ro("digest with the wrong source flags", [["digest", "--from", "t3"]]),
   ro("report without its flags", [["report"]]),
-  dfr("report", "a report appends to the ledger", [["report", "--event", "e", "--kind", "ack"]]),
+  dfr("report", "flag needs argparse", [
+    ["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"],
+  ]),
   mut("log --event select with --ref", [["log", ...SELECT, "--ref", "x"]], {
     host: true,
     wrote: '"ref_identity"',
@@ -344,14 +346,10 @@ const specs: Spec[] = [
     home: { "assets.yaml": "preferences:\n  ledger:\n    usage_enabled: false\n" },
   }),
   dfr("usage --repo", "flag needs argparse", [["usage", "--from", "manual", "--repo", "r"]]),
-  // With telemetry on, a manual capture with a run id and a role is decided in `ops/usage.ts`
-  // (its own differential suites); these two have nothing to record, so they stay with Python.
-  dfr(
-    "usage with telemetry on without a run identity",
-    "the run identity needs Python",
-    [["usage", "--from", "manual"]],
-    { home: TELEMETRY_ON },
-  ),
+  // With telemetry on, a manual capture without a run identity is decided in `ops/usage.ts`.
+  ro("usage with telemetry on without a run identity", [["usage", "--from", "manual"]], {
+    home: TELEMETRY_ON,
+  }),
   dfr(
     "usage of another source with telemetry on",
     "only a manual single-run capture",

@@ -1,181 +1,184 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
-import {
-  argsOf,
-  ledgerName,
-  ledgerRow,
-  pool,
-  pref,
-  replace,
-  runCases,
-  sandbox,
-  type Case,
-  type Edit,
-} from "./escalate-harness.process.test.ts";
+import { tree } from "../slice-router/host-shape/tree.ts";
+import { fixture, follow } from "./escalate-autonomous-fixture.process.test.ts";
 
-const all =
-  (...edits: Edit[]): Edit =>
-  (config) => {
-    for (const edit of edits) edit(config);
-  };
-const spent = ledgerRow({ event: "escalate", role: "implementer" });
+const line = "escalate: implementer codex/gpt-6-2-sol @ medium -> codex/gpt-6-2-sol @ high";
+const action =
+  "action: switch the implementer in place to codex/gpt-6-2-sol @ high (references/harnesses.md, Switch model in place)";
 
-runCases([
-  {
-    name: "reviewers ignore a supplied coordination value",
-    flags: { "--role": "reviewer", "--implementer": "claude-opus-5-5", "--coordination": "2" },
-    append: ["--dry-run"],
-    says: "note: ignored for --role reviewer: --coordination",
-  },
-  {
-    name: "orchestrator approval names ignored cross-role inputs",
-    flags: {
-      "--role": "orchestrator",
-      "--coordination": "1",
-      "--risk": "high",
-      "--implementer": "gpt-6-2-sol",
-    },
-    append: ["--approved", "--to", "codex:gpt-6-2-sol@high"],
-    says: "note: ignored for --role orchestrator: --complexity, --risk, --implementer",
-  },
-  {
-    name: "omitted findings are derived from blocking review findings",
-    edit: ledgerRow({
-      event: "review-round",
-      run_id: "last-review",
-      result: "findings",
-      implementer: "gpt-6-2-sol",
-      finding_classes: { security: 3 },
-    }),
-    flags: { "--cause": "findings" },
-    says: "cause findings; escalation 1 of 2",
-  },
-  {
-    name: "a derived finding count outside the native integer range defers",
-    edit: ledgerRow({
-      event: "review-round",
-      run_id: "large-review",
-      result: "findings",
-      implementer: "gpt-6-2-sol",
-      finding_classes: { security: 2 ** 53 },
-    }),
-    flags: { "--cause": "findings" },
-    reason: "cached number",
-  },
-  {
-    name: "derived findings ignore rounds before the last implementer escalation",
-    edit: all(
-      ledgerRow({
-        event: "review-round",
-        run_id: "last-review",
-        result: "findings",
-        implementer: "gpt-6-2-sol",
-        finding_classes: { security: 5 },
-      }),
-      spent,
-    ),
-    flags: { "--cause": "findings" },
-    quiet: true,
-    says: "findings below threshold: 0 < 3",
-  },
-  {
-    name: "a configured ledger needs neither plans nor a local catalog to answer the cap",
-    edit: all(spent, spent, (config) => {
-      rmSync(join(config, "plans"), { recursive: true });
-      rmSync(join(config, "catalog.local.yaml"));
-    }),
-    append: ["--dry-run"],
-    quiet: true,
-    code: 3,
-    says: "escalation cap reached (2 of 2)",
-  },
-  {
-    name: "the escalation cap uses the project's ask action",
-    edit: all(
-      pref("escalation: {max: 0}"),
-      replace(
-        "../../../orchard/.agents/orchestration.md",
-        "- Land: queue",
-        '- Land: queue\n- Review-options: {"on_cap": "ask"}',
-      ),
-    ),
-    code: 3,
-    says: "action: report it to the user with the evidence",
-  },
-]);
-
-const autonomousRefusals: (Case & { stdout: string })[] = [
-  {
-    name: "review independence",
-    flags: { "--role": "reviewer", "--implementer": "claude-opus-5-5" },
-    append: ["--approved", "--to", "claude:claude-opus-5-5@xhigh"],
-    code: 1,
-    stdout:
-      "error: --to is the implementer's model or cannot establish independence\naction: fix --to (an independent model) and rerun escalate\n",
-  },
-  {
-    name: "grant required",
-    append: ["--approved", "--to", "codex:gpt-6-2-sol@max"],
-    code: 3,
-    stdout:
-      "action: activate the user-approved preferences.approved_emergency grant for gpt-6-2-sol@max; rerun escalate with the same --approved --to, then verify with dispatch-check --selection using the printed ID\n",
-  },
-  {
-    name: "effort unavailable",
-    edit: pool("efforts: [low, medium]"),
-    append: ["--approved", "--to", "codex:gpt-6-2-sol@high"],
-    code: 1,
-    stdout:
-      "error: --to is unavailable under current selection policy\naction: fix --to (an eligible offered model and effort) and rerun escalate\n",
-  },
-  {
-    name: "recorded review hold",
-    edit: ledgerRow({ event: "review-cap", decision: "close-and-redesign" }),
-    flags: { "--coordination": "0" },
-    code: 3,
-    stdout: "action: run orch.py review-round --cap --ref item-7 --repo-name orchard\n",
-  },
-];
-
-for (const spec of autonomousRefusals)
-  void test(`native escalation answers ${spec.name} without Python`, (t) => {
-    const { engine, files } = sandbox(t, spec.edit);
-    const before = files();
-    assert.deepEqual(engine(argsOf(spec)), {
+for (const [cause, extra] of [
+  ["rework", []],
+  ["findings", ["--cause", "findings", "--findings", "3"]],
+  ["status", ["--cause", "status"]],
+] as const) {
+  void test(`same-model effort step records ${cause}`, (t) => {
+    const { ledger, run } = fixture(t);
+    const before = readFileSync(ledger, "utf8");
+    assert.deepEqual(run([...extra]), {
       status: "handled",
-      exitCode: spec.code,
-      stdout: spec.stdout,
+      exitCode: 0,
+      stdout: `${line} (cause ${cause}; escalation 1 of 2)\n${action}${follow}\n`,
       stderr: "",
     });
-    assert.deepEqual(files(), before);
+    const after = readFileSync(ledger, "utf8");
+    assert.ok(after.startsWith(before));
+    const rows: Record<string, unknown>[] = after
+      .slice(before.length)
+      .trim()
+      .split("\n")
+      .map((row: string) => JSON.parse(row) as Record<string, unknown>);
+    assert.equal(rows.length, 2);
+    const receipt = rows[0];
+    assert.ok(receipt);
+    assert.equal(receipt.event, "select-receipt");
+    assert.equal(receipt.rung, "codex:gpt-6-2-sol@high");
+    assert.equal(receipt.run_id, "escalation-test");
+    assert.equal(receipt.escalation, true);
+    const row = rows[1];
+    assert.ok(row);
+    assert.match(String(row.ts), pythonRegex(String.raw`^\d{4}-\d\d-\d\dT`));
+    assert.match(String(row.idempotency_key), pythonRegex("^[a-f0-9]{32}$"));
+    assert.match(String(row.skill_version), pythonRegex(String.raw`^\d+\.\d+\.\d+`));
+    delete row.ts;
+    delete row.idempotency_key;
+    delete row.skill_version;
+    assert.deepEqual(row, {
+      event: "escalate",
+      repo: "orchard",
+      role: "implementer",
+      ref: "item-7",
+      from: "codex:gpt-6-2-sol@medium",
+      to: "codex:gpt-6-2-sol@high",
+      cause,
+      ...(cause === "findings" ? { findings: 3 } : {}),
+      ref_identity: { version: 1, kind: "local", namespace: "orchard", local_id: "item-7" },
+      host_id: "0123456789abcdef0123456789abcdef",
+    });
   });
+}
 
-void test("native escalation caps legacy rows and writes exactly one friction signal without Python", (t) => {
-  const { engine, files } = sandbox(t, (config) => {
-    spent(config);
-    spent(config);
-    ledgerRow({ event: "escalate", role: "reviewer" })(config);
-  });
-  const before = files()[ledgerName] ?? "";
-  const result = engine(argsOf({ name: "" }));
-  assert.deepEqual(result, {
+void test("dry run prints the switch and leaves every file unchanged", (t) => {
+  const { box, run } = fixture(t);
+  const before = tree(box);
+  assert.deepEqual(run(["--dry-run"]), {
     status: "handled",
-    exitCode: 3,
-    stdout:
-      'escalation cap reached (2 of 2) for item-7\naction: close or park the PR, keep the base behavior, and file a redesign issue with the round evidence, then run orch.py log --event friction --repo orchard --ref item-7 --note "redesign: $REDESIGN_REF"\n',
+    exitCode: 0,
+    stdout: `${line} (cause rework; escalation 1 of 2)\nnote: dry run: nothing logged\n${action} and continue; re-review after the change\n`,
     stderr: "",
   });
-  const after = files()[ledgerName] ?? "";
-  assert.ok(after.startsWith(before));
-  const written: unknown = JSON.parse(after.slice(before.length));
-  assert.match(
-    JSON.stringify(written),
-    pythonRegex(
-      String.raw`^\{"event":"friction","signature":"cap:escalate:implementer","source":"escalate","ts":"[^"]+","repo":"orchard","ref":"item-7","category":"unknown","severity":"P3","component":"skill:agent-orchestration","note":"cap:escalate:implementer",`,
+  assert.deepEqual(tree(box), before);
+});
+
+for (const [threshold, findings] of [
+  [3, 2],
+  [5, 4],
+] as const) {
+  void test(`findings ${findings} below threshold ${threshold} leave no writes`, (t) => {
+    const { box, run } = fixture(t);
+    if (threshold === 5) {
+      const assets = join(box, "home/.config/agent-orchestration/assets.yaml");
+      writeFileSync(
+        assets,
+        readFileSync(assets, "utf8").replace(
+          "preferences:",
+          "preferences:\n  escalation: {findings: 5, max: 2}",
+        ),
+      );
+    }
+    const before = tree(box);
+    assert.deepEqual(run(["--cause", "findings", "--findings", String(findings)]), {
+      status: "handled",
+      exitCode: 0,
+      stdout: `action: no escalation (findings below threshold: ${findings} < ${threshold}); continue on codex/gpt-6-2-sol @ medium\n`,
+      stderr: "",
+    });
+    assert.deepEqual(tree(box), before);
+  });
+}
+
+void test("approved same-model higher effort is recorded as approved", (t) => {
+  const { ledger, run } = fixture(t);
+  const before = readFileSync(ledger, "utf8");
+  assert.deepEqual(run(["--approved", "--to", "codex:gpt-6-2-sol@high"]), {
+    status: "handled",
+    exitCode: 0,
+    stdout: `${line} (cause rework; escalation 1 of 2; approved)\n${action}${follow}\n`,
+    stderr: "",
+  });
+  const added = readFileSync(ledger, "utf8")
+    .slice(before.length)
+    .trim()
+    .split("\n")
+    .map((text: string) => JSON.parse(text) as Record<string, unknown>);
+  assert.equal(added.length, 2);
+  assert.equal(added[0]?.event, "select-receipt");
+  const row = added[1];
+  assert.ok(row);
+  assert.equal(row.event, "escalate");
+  assert.equal(row.from, "codex:gpt-6-2-sol@medium");
+  assert.equal(row.to, "codex:gpt-6-2-sol@high");
+  assert.equal(row.approved, true);
+  assert.equal(row.cause, "rework");
+});
+
+for (const [target, problem, fix] of [
+  [
+    "codex:gpt-6-2-sol@low",
+    "--to scores 40.55, not above the current 52.68",
+    "--to (a rung scoring above --current)",
+  ],
+  [
+    "nowhere:claude-opus-5-5@xhigh",
+    "--to pair does not match current discovery",
+    "--to (an exact provider:model@effort from --available)",
+  ],
+] as const) {
+  void test(`approved target ${target} is refused without a write`, (t) => {
+    const { box, run } = fixture(t);
+    const before = tree(box);
+    assert.deepEqual(run(["--approved", "--to", target]), {
+      status: "handled",
+      exitCode: 1,
+      stdout: `error: ${problem}\naction: fix ${fix} and rerun escalate\n`,
+      stderr: "",
+    });
+    assert.deepEqual(tree(box), before);
+  });
+}
+
+void test("approved target with an equal score is refused without a write", (t) => {
+  const { box, run } = fixture(t);
+  const assets = join(box, "home/.config/agent-orchestration/assets.yaml");
+  writeFileSync(
+    assets,
+    readFileSync(assets, "utf8").replace(
+      "followups:",
+      "  - id: antigravity\n    status: ok\nfollowups:",
     ),
   );
+  const before = tree(box);
+  assert.deepEqual(
+    run([
+      "--current",
+      "antigravity:gemini-4-argon@high",
+      "--available",
+      "antigravity:gemini-4-argon,antigravity:gemini-4-hydrogen",
+      "--approved",
+      "--to",
+      "antigravity:gemini-4-hydrogen@high",
+    ]),
+    {
+      status: "handled",
+      exitCode: 1,
+      stdout:
+        "error: --to scores 51, not above the current 51\naction: fix --to (a rung scoring above --current) and rerun escalate\n",
+      stderr: "",
+    },
+  );
+  assert.deepEqual(tree(box), before);
 });

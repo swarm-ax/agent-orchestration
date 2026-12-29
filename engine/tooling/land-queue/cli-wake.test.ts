@@ -5,6 +5,7 @@ import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
+import { passingCheckRuns } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -76,6 +77,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     addLabel: done,
     removeLabel: done,
     wakeWorkflow: actions.wakeWorkflow,
+    checkRunsRest: passingCheckRuns,
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
@@ -103,6 +105,10 @@ void test("enqueue, normal or urgent, wakes an idle queue or queues behind a run
       assert.deepEqual(q.bodies, [{ ref: "main" }]);
       assert.match(q.lines[0] ?? "", /^enqueued: #5 head=a{40} label=land(-urgent)?$/u);
       assert.equal(q.lines[1], "dispatched: land-queue.yml ref=main");
+      assert.equal(
+        q.lines[2],
+        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+      );
     }
 });
 
@@ -112,7 +118,10 @@ void test("enqueue leaves an unstarted run to read the label", async () => {
       const q = queue({ statuses: ["in_progress", waiting] });
       assert.equal(await q.run(...argv), 0);
       assert.equal(q.posts(), 0, waiting);
-      assert.equal(q.lines.length, 1);
+      assert.deepEqual(q.lines, [
+        `enqueued: #5 head=${HEAD} label=${argv.includes("--urgent") ? "land-urgent" : "land"}`,
+        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+      ]);
     }
 });
 
@@ -135,6 +144,7 @@ void test("a failed wake names the retry command and hides the token", async () 
     assert.equal(await q.run(...enqueue), 1, fail);
     assert.match(q.lines[0] ?? "", /^enqueued: #5 /u);
     const error = q.lines[1] ?? "";
+    assert.equal(q.lines.length, 2);
     assert.ok(error.includes(RETRY) && error.includes(`GitHub ${fail} `), error);
     assert.ok(error.includes("(403)") && !error.includes(TOKEN), error);
     assert.equal(q.posts(), fail === "POST" ? 1 : 0);

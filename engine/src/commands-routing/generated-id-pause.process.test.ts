@@ -81,7 +81,7 @@ for (const command of ["select", "defer"] as const)
       try {
         const python = spawnSync("python3", [orch, command, ...argv], {
           cwd: oracle.work,
-          env: oracle.env,
+          env: { ...oracle.env, _AO_HANDED_OFF: "1" },
           encoding: "utf8",
         });
         const held = python.stdout.includes("until the owner resumes it");
@@ -109,7 +109,7 @@ for (const [name, text, ref] of cases)
     try {
       const python = spawnSync("python3", [orch, ...argv], {
         cwd: oracle.work,
-        env: oracle.env,
+        env: { ...oracle.env, _AO_HANDED_OFF: "1" },
         encoding: "utf8",
       });
       const hybrid = spawnSync(process.execPath, [cli, ...argv], {

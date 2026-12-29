@@ -327,19 +327,21 @@ const independence: Case[] = [
     says: "-> claude/claude-opus-5-5 @",
   },
   {
-    name: "stage 3 with two other families needs the ranking",
+    name: "stage 3 ranks two eligible other families",
     flags: {
       ...reviewer("claude-sonnet-5-5"),
       ...offers(sonnet, sol, "gemini:gemini-3-8-flash"),
       "--current": `${sonnet}@low`,
       "--complexity": "trivial",
     },
-    reason: nextModel,
+    says: "-> codex/gpt-6-2-sol @ low",
   },
   {
-    name: "stage 3 without another offer needs Python",
+    name: "stage 3 without another offer keeps the current rung",
     flags: { ...reviewer("gpt-6-2-sol"), ...offers(sol) },
-    reason: nextModel,
+    quiet: true,
+    code: 2,
+    says: "action: no non-emergency escalation; keep",
   },
   {
     name: "stage 3 from an unrated effort needs Python",
@@ -393,10 +395,12 @@ const policies: Case[] = [
   ...limits.flatMap(({ name, current, target, note }): Case[] => [
     { name: `${name} on the current pool`, edit: current, says: "-> claude/claude-opus-5-5 @" },
     {
-      name: `${name} on every pool needs Python`,
+      name: `${name} on every pool keeps the current rung`,
       edit:
         name === "a listed avoid" ? avoided("gpt-6-2-sol, claude-opus-5-5") : all(current, target),
-      reason: nextModel,
+      quiet: true,
+      code: 2,
+      says: "action: no non-emergency escalation; keep",
     },
     {
       name: `${name} on the current pool of an orchestrator needs Python`,
@@ -452,10 +456,10 @@ const policies: Case[] = [
     says: "-> claude/claude-opus-5-5 @",
   },
   {
-    name: "two other offers need the ranking",
+    name: "two other offers are ranked by precedence",
     edit: avoided("claude-sonnet-5-5"),
     flags: { ...offers(sonnet, sol, "codex:gpt-6-1-terra"), "--current": `${sonnet}@low` },
-    reason: nextModel,
+    says: "-> codex/gpt-6-2-sol @ low",
   },
   ...[[], to(`${sol}@xhigh`)].flatMap((append): Case[] => [
     {

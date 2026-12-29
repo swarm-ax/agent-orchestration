@@ -29,6 +29,8 @@ export type DispatchLedgerView = {
   real: string;
   entries: readonly LedgerEntry[];
   lineCount: number;
+  archived?: boolean;
+  incompleteRunHistory?: boolean;
   malformed: 0 | 1 | 2;
   pending: GovernanceArchiveBatch["pending"];
 };
@@ -55,7 +57,10 @@ function parseActiveLine(
     return 2;
   }
   if (!isObj(parsed)) return malformed === 2 ? 2 : 1;
-  if (!DROPPED.has(parsed.event)) {
+  if (
+    !DROPPED.has(parsed.event) ||
+    (parsed.event === "gate" && ("run_id" in parsed || "worker_run" in parsed))
+  ) {
     hold(text.length);
     entries.push({ pos, row: parsed, text });
   }
@@ -109,8 +114,10 @@ export function loadDispatchLedger(
     if (carry.length > 0) consumeBlock(carry, entries, hold, state);
     return {
       real: scan.real,
+      archived: scan.archives.length > 0,
       entries,
       lineCount: state.pos,
+      incompleteRunHistory: batch.entries.length !== batch.lineCount,
       malformed: state.malformed,
       pending: batch.pending,
     };
@@ -191,3 +198,4 @@ export function watchDispatchGit(
     requireFullHistory,
   });
 }
+export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";

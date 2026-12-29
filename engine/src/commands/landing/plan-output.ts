@@ -4,7 +4,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { policyAtCommit, reviewCommit, type Git } from "../review/entry.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { Defer } from "../review/report-text.ts";
-import { landCheckCommand, optStr, orchCommand, type LandArgs } from "./command.ts";
+import { landCheckCommand, optStr, orchCommand, withoutPython, type LandArgs } from "./command.ts";
 import type { LandingPolicy } from "./entry.ts";
 import { forgeRef, parseForgeItem, type ForgeItem } from "./forge-item.ts";
 import { checkoutForgeRemotes } from "./forge/entry.ts";
@@ -165,6 +165,12 @@ function sameItem(ref: string, parsed: ForgeItem | undefined, short: string, git
   return alternate?.itemId === short && checkoutHasForgeRepo(git, alternate.repo);
 }
 
+/** Without Python the correction flow is retired, so `alternateRef` passes over its rows. */
+function deferCorrection(event: unknown): void {
+  if (event === "identity-correction" && !withoutPython())
+    throw new Defer("land-check --plan alternate ref");
+}
+
 /** `orch_review_plan._alternate_ref`: split labels for display only. */
 export function alternateRef(
   a: LandArgs,
@@ -180,8 +186,7 @@ export function alternateRef(
   if (!parsed && short === "") return null;
   const candidates = new Set<string>();
   for (const [, row] of entries) {
-    if (row.get("event") === "identity-correction")
-      throw new Defer("land-check --plan alternate ref");
+    deferCorrection(row.get("event"));
     const clean = row.get("event") === "review-round" && row.get("dirty") === false;
     if (!clean || row.get("base") !== target[0] || row.get("head") !== target[1]) continue;
     const repo = aliasRepo(row.get("repo"), policy.aliases);

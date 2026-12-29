@@ -7,11 +7,12 @@ import { decideDefer } from "./defer-gate-choice.ts";
 import { deferStamp, inputDigest, requirePlainAssets, stampNow } from "./defer-gate-digest.ts";
 import { loadDeferHost } from "./defer-gate-host.ts";
 import * as gate from "./defer-gate-io.ts";
-import { loadSelectedPlan, selectionActionLines } from "./defer-plan.ts";
+import { loadSelectedPlan, selectionActionLines, type SelectedPlan } from "./defer-plan.ts";
 import { deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export { blankPathOption };
 export { runDeferUserHold } from "./defer-user-hold.ts";
+export { loadSelectedPlan, type SelectedPlan };
 
 export type DeferHost = ReturnType<typeof loadDeferHost>;
 

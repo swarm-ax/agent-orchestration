@@ -52,5 +52,6 @@ export function nodeTarget(
     skillHold: t.skillHold ?? undefined,
     tip: t.tip ?? undefined,
     mayPromote,
+    gathered: t,
   };
 }

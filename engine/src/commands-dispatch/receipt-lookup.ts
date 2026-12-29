@@ -16,9 +16,10 @@ import {
 } from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { deferNow, type DispatchEnv, type DispatchHooks } from "./result.ts";
+import { deferNow, type DispatchEnv, type DispatchHooks, transfersSet } from "./result.ts";
 
 export { withArchiveMemo };
+export { rereadOnce } from "../commands/review/entry-e1.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const complexities = ["trivial", "standard", "hard", "frontier"];
@@ -63,9 +64,13 @@ function decodeOnce(text: string): string {
 export function isRunId(value: string): boolean {
   if (!isAscii(value)) deferNow("non-ASCII run ID");
   if (value.length === 0 || value.length > 200) return false;
+  return PLAIN_RUN.test(decodedRun(value));
+}
+
+export function decodedRun(value: string): string {
   let decoded = value;
   for (let round = 0; round < 4 && decoded.includes("%"); round++) decoded = decodeOnce(decoded);
-  return PLAIN_RUN.test(decoded);
+  return decoded;
 }
 
 function stampTime(value: unknown, needsZone: boolean): number {
@@ -247,7 +252,7 @@ export type Selection = {
 };
 
 export function prepareReceiptInput(
-  input: Selection,
+  input: Omit<Selection, "selection"> & { selection?: string },
   env: DispatchEnv,
 ): { assetsPath: string; home: string; ledger: string; now: number } {
   const assetsPath = literal(env.cwd, env.assetsPath);
@@ -255,7 +260,11 @@ export function prepareReceiptInput(
   const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
-  if (!(pyStrip(input.ref) === "" || !isPrintable(input.ref)) && !isAscii(input.selection))
+  if (
+    !(pyStrip(input.ref) === "" || !isPrintable(input.ref)) &&
+    input.selection !== undefined &&
+    !isAscii(input.selection)
+  )
     deferNow("non-ASCII run ID");
   return { assetsPath, home, ledger, now };
 }
@@ -280,7 +289,7 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
-  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
   return assets;
@@ -288,6 +297,16 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
 
 export function plainLabel(ref: string): string | undefined {
   return SIMPLE_LABEL.test(ref) && !GENERATED_ID.test(ref) ? ref : undefined;
+}
+
+export function checkDispatchPause(
+  home: string,
+  ref: string,
+  journal: ReadJournal,
+  refOnly = false,
+): void {
+  const urlNumber = PULL_URL.exec(ref)?.[1] ?? BARE_REF.exec(ref)?.[1];
+  requireNoPause(`${home}/plans`, ref, urlNumber, plainLabel(ref), undefined, journal, refOnly);
 }
 
 export function readReceipt(
@@ -300,16 +319,7 @@ export function readReceipt(
   hooks?: DispatchHooks,
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
-  const urlNumber = PULL_URL.exec(input.ref)?.[1] ?? BARE_REF.exec(input.ref)?.[1];
-  requireNoPause(
-    `${home}/plans`,
-    input.ref,
-    urlNumber,
-    plainLabel(input.ref),
-    undefined,
-    journal,
-    true,
-  );
+  checkDispatchPause(home, input.ref, journal, true);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

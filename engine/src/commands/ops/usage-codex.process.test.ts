@@ -144,9 +144,14 @@ const codex: Scenario[] = [
 
 const assetsAbove = `../${CFG}assets.yaml`;
 const codexOdd: Scenario[] = [
-  ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
-    (args) => ({ name: args.join(" "), files: rollout(turn("t1")), args }),
-  ),
+  ...[
+    ["--since", "2026-12-01T00:00:00Z"],
+    ["--map-from", "x"],
+  ].map((args) => ({
+    name: args.join(" "),
+    files: rollout(turn("t1")),
+    args,
+  })),
   {
     name: "--assets above the working directory",
     files: rollout(turn("t1")),

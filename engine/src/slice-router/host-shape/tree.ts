@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { lineageDump } from "./lineage-dump.ts";
 import { isLaunchCommand, maskLaunchClientRequestIds } from "./scrub-launch.ts";
 
 export { guardDefer };
@@ -217,6 +218,7 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
       return text.replace('"at":' + at, '"at":<time>');
     return text;
   }
+  if (name.endsWith("/lineage.db")) return lineageDump(text, ran);
   if (!name.endsWith(".lock.sqlite")) {
     return name.endsWith(".payload.json") && isLaunchCommand(ran.args)
       ? maskLaunchClientRequestIds(text, ran, (rest) => scrub(rest, ran))

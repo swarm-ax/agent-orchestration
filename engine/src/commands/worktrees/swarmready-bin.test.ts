@@ -91,6 +91,9 @@ void test("the shipped pin names one complete asset for each target", () => {
     assert.ok(asset.bytes > 0);
   }
   assert.equal(pinned.tag, `tools-v${pinned.version}`);
+  // 0.14.2 keeps unverified removals out of the advisory cache, so no older release may run.
+  assert.equal(pinned.version, "0.14.2");
+  assert.equal(pinned.minVersion, "0.14.2");
 });
 
 void test("a download is verified, installed atomically with 0755 and then cached", async (t) => {
@@ -167,8 +170,9 @@ void test("AO_SWARMREADY_BIN wins, and a bad one does not fall through", async (
     ok: true,
     path: chosen,
     source: "env",
+    unverified: true,
   });
-  const old = join(npmInstall(dir, "0.14.0"), "swarmready");
+  const old = join(npmInstall(dir, "0.14.1"), "swarmready");
   assert.equal(await reasonOf(locate({ ...env, PATH, AO_SWARMREADY_BIN: old })), "skew");
   for (const AO_SWARMREADY_BIN of [join(dir, "absent"), "chosen", dir])
     assert.equal(await reasonOf(locate({ ...env, PATH, AO_SWARMREADY_BIN })), "error");
@@ -178,11 +182,11 @@ void test("PATH needs a known version that is recent enough", async (t) => {
   const { dir, env } = scratch(t);
   const unknown = join(dir, "unknown");
   executable(join(unknown, "swarmready"));
-  const skipped = [unknown, npmInstall(dir, "0.14.0"), npmInstall(dir, "0.14.1-rc.1")];
+  const skipped = [unknown, npmInstall(dir, "0.14.1"), npmInstall(dir, "0.14.2-rc.1")];
   const newer = npmInstall(dir, "0.15.0");
   const pinnedCopy = join(dir, "standalone");
   executable(join(pinnedCopy, "swarmready"), BYTES);
-  for (const good of [newer, npmInstall(dir, "0.14.1"), pinnedCopy])
+  for (const good of [newer, npmInstall(dir, "0.14.2"), pinnedCopy])
     assert.deepEqual(await locate({ ...env, PATH: [...skipped, good].join(":") }), {
       ok: true,
       path: join(good, "swarmready"),
@@ -209,6 +213,7 @@ void test("AO_SWARMREADY_BIN works on a host without a pinned binary", async (t)
     ok: true,
     path: chosen,
     source: "env",
+    unverified: true,
   });
 });
 

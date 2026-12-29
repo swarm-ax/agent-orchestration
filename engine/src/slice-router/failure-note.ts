@@ -2,7 +2,9 @@ import { closeSync, constants, openSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  admitDiscovery,
   extractFlag,
+  hasFlag,
   hasHelpFlag,
   hookRejectionNote,
   setupNote,
@@ -80,8 +82,23 @@ export function discoveryOutput(
     return note + staleAdvice(env, stderr);
   }
   if (argv[0] !== "check" || exitCode !== 0 || hasHelpFlag(argv)) return stderr;
-  const assets = tryLoadAssetsMap(env, cwd, extractFlag(argv, "--assets"));
-  return stderr + setupNote(env, cwd, assets);
+  const subArgv = argv.slice(1);
+  const assetsFlag = extractFlag(subArgv, "--assets");
+  const assets = tryLoadAssetsMap(env, cwd, assetsFlag);
+  const setup = hasFlag(subArgv, "--available") ? "" : setupNote(env, cwd, assets);
+  const admitted = admitDiscovery({
+    command: "check",
+    argv: subArgv,
+    env,
+    cwd,
+    assets,
+    ...(assets === undefined && assetsFlag !== undefined ? { assetsFile: assetsFlag } : {}),
+  });
+  const offline =
+    admitted.kind === "admitted" && admitted.offlineNote !== undefined
+      ? staleAdvice(env, admitted.offlineNote)
+      : "";
+  return stderr + setup + offline;
 }
 
 /** A deferral with Python disallowed: exit 2 only for a line argparse rejects. */

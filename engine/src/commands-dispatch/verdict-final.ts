@@ -17,7 +17,7 @@ export { unprovenForeignPull } from "./verdict-foreign.ts";
 export { otherRef } from "./verdict-other-ref.ts";
 export { ownPolicy } from "./verdict-subject.ts";
 export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-range.ts";
-export { finalCheckout, finalFlags } from "./verdict-range.ts";
+export { finalCheckout, finalFlags, requireKeptBase } from "./verdict-range.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
 
@@ -38,6 +38,31 @@ export type FinalCall = {
   once?: Target;
 };
 export type FinalHistory = Pick<Plan, "claim" | "stop"> & { shadowed: boolean; rounds: PyObject[] };
+
+function claimRow(
+  last: PyObject,
+  slot: Slot,
+  cycle: string,
+  now: string,
+  shadowed: boolean,
+): Plan["claim"] {
+  const claim = new Map<string, PyJson>(
+    CAP_FIELDS.filter((key) => last.has(key)).map((key) => [key, last.get(key) as PyJson]),
+  );
+  const bound = {
+    cycle,
+    selection: slot.selection || null,
+    worker_run: slot.run,
+    exact_run: true,
+    ts: now,
+  };
+  for (const [key, value] of Object.entries(bound)) claim.set(key, value);
+  if (shadowed) markShadow(claim);
+  return claim as unknown as Plan["claim"];
+}
+
+const latestCap = (caps: readonly PyObject[]): PyObject | undefined =>
+  caps.find((row) => row.get("decision") === "close-and-redesign") ?? caps.at(-1);
 
 /** The `review-cap` row that claims the final review, evaluated on preloaded entries, when its
  * decision is unbound and pins this range. A used slot gives a stop, or nothing to claim. */
@@ -68,7 +93,7 @@ function claimSlot(
     const turn = text(row.get("run_id"));
     return row.has("cap_decision") || (slot.run !== "" && sameRun(turn, slot.run));
   };
-  const last = caps.at(-1) ?? deferNow("no review-cap decision");
+  const last = latestCap(caps) ?? deferNow("no review-cap decision");
   if (caps.some((row) => row.has("cap_v1"))) deferNow("a correction cycle");
   if (last.get("decision") !== "final-review") deferNow("the cap decided otherwise");
   if (last.get("base") !== slot.base || last.get("head") !== slot.head)
@@ -83,19 +108,7 @@ function claimSlot(
     return { shadowed: false, rounds, stop };
   }
   if (rounds.some(used)) deferNow("a round used the final review or the turn");
-  const claim = new Map<string, PyJson>(
-    CAP_FIELDS.filter((key) => last.has(key)).map((key) => [key, last.get(key) as PyJson]),
-  );
-  const bound = {
-    cycle,
-    selection: slot.selection,
-    worker_run: slot.run,
-    exact_run: true,
-    ts: now,
-  };
-  for (const [key, value] of Object.entries(bound)) claim.set(key, value);
-  if (round) markShadow(claim);
-  return { claim: claim as unknown as Plan["claim"], shadowed: round, rounds };
+  return { claim: claimRow(last, slot, cycle, now, round), shadowed: round, rounds };
 }
 
 /** The final review a dispatch of `run` would claim, and the target of a correction cycle. */

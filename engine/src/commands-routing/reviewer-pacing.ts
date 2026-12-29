@@ -161,10 +161,12 @@ export type Pacing = {
 };
 
 function settings(assets: YamlMap) {
+  const rawAge = preferenceNumber(assets, "quota.reading_max_age_minutes", 120);
+  const rawReserve = preferenceNumber(assets, "quota.high_risk_reserve_percent", 15);
   return {
     mode: preferenceString(assets, "quota.pacing", "advisory"),
-    age: preferenceNumber(assets, "quota.reading_max_age_minutes", 120),
-    reserve: preferenceNumber(assets, "quota.high_risk_reserve_percent", 15),
+    age: rawAge >= 0 ? rawAge : 120,
+    reserve: rawReserve >= 0 && rawReserve <= 100 ? rawReserve : 15,
     aware: preferenceBoolean(assets, "select.pace_aware", true),
     margin: preferenceNumber(assets, "select.pace_margin_pct", 10),
   };
@@ -244,13 +246,21 @@ function project(
     result.surplus = Math.max(result.surplus, 2.5 * Math.max(0, 1 - projected / 100));
 }
 
+export type HistoryProjection = {
+  label: string;
+  reset: number;
+  resetText: YamlValue | undefined;
+  value: number;
+  budgetUsd?: number;
+};
+
 /** History also renders projections in legacy mode, and includes low-use windows near reset. */
 export function historyProjections(
   pool: YamlMap,
   group: YamlMap | undefined,
   now: models.Now,
   assets: YamlMap,
-): { label: string; reset: number; resetText: YamlValue | undefined; value: number }[] {
+): HistoryProjection[] {
   if (pool.get("manual_reset") === true) return [];
   const options = settings(assets);
   return readings(pool, group, now).flatMap((one) => {
@@ -258,16 +268,22 @@ export function historyProjections(
     const result = projection(one, now, options);
     if (
       result === undefined ||
-      (!result.eligible && (100 * ((one.reset - now.ms) / 1000)) / (one.duration / 1000) > 15)
+      (!result.eligible &&
+        (one.budget || (100 * ((one.reset - now.ms) / 1000)) / (one.duration / 1000) > 15))
     )
       return [];
     const raw = strip(one.label).toLowerCase();
+    const budgetUsd =
+      one.budget && typeof pool.get("budget_usd") === "number"
+        ? (pool.get("budget_usd") as number)
+        : undefined;
     return [
       {
         label: ALIASES.get(raw) ?? raw,
         reset: one.reset,
         resetText: one.resetText,
         value: result.projected,
+        ...(budgetUsd === undefined ? {} : { budgetUsd }),
       },
     ];
   });

@@ -93,7 +93,7 @@ for (const initial of ["missing", "stale"]) {
     const expected = spawnSync(
       "python3",
       ["-I", oracle.pathname, ...args, "--available", `@${box.cache}`],
-      box.options,
+      { ...box.options, env: { ...box.options.env, _AO_HANDED_OFF: "1" } },
     );
     assert.deepEqual(
       [actual.status, actual.stdout, actual.stderr],
@@ -193,7 +193,7 @@ ${adapter}`,
     const expected = spawnSync(
       "python3",
       ["-I", oracle.pathname, ...selectArgs, "--available", `@${box.cache}`],
-      options,
+      { ...options, env: { ...options.env, _AO_HANDED_OFF: "1" } },
     );
     assert.deepEqual(
       [actual.status, actual.stdout, actual.stderr],

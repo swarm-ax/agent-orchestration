@@ -5,6 +5,7 @@ import {
   ALWAYS_IRRELEVANT_EVENTS,
   captureLedgerRevision,
   createReadJournal,
+  rereadOnce,
   unaffectedTail,
   type ReadJournal,
 } from "./entry-e1.ts";
@@ -17,6 +18,7 @@ import { checkoutPath, isAscii } from "./report-text.ts";
 import * as ad from "./round-adapters.ts";
 
 type Git = ReturnType<typeof ad.checkoutGit>;
+const ROUND_GIT = { mode: "refs", requireFullHistory: true, semanticConfig: true } as const;
 const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const routes = "(?:pull-requests|pulls?|issues|merge_requests)";
 const excluded = ad.pythonRegex(String.raw`[@?]|-${routes}-|/${routes}(?:/|\Z)`, "i");
@@ -166,7 +168,7 @@ function outsideScope(row: ad.PyObject) {
   if (skill && (event === "review-round" || event === "self-review" || event === "review-cap"))
     unported();
   if (event === "identity-correction") {
-    if (typeof row.get("row_digest") === "string") unported();
+    if (typeof row.get("row_digest") === "string" && !h.withoutPython()) unported();
     return true;
   }
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
@@ -180,7 +182,7 @@ const linked = (
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
-  const bases = new Set<string>();
+  const bases = new Map<string, string>(); // to the first plan reviewed on it
   function visit(row: ad.PyObject, label: string) {
     const base = planSha(row.get("base"));
     const head = planSha(row.get("head"));
@@ -192,12 +194,14 @@ function planIndex(aliases: ad.Aliases) {
     } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
     const key = JSON.stringify([ledgerProject(row.get("repo"), aliases), local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
-    else if (row.get("event") === "review-round" && implementations.has(key)) bases.add(base);
+    else if (row.get("event") === "review-round" && implementations.has(key)) {
+      if (!bases.has(base)) bases.set(base, local ?? label);
+    }
   }
   return { visit, bases };
 }
 
-function checkTips(git: Git, root: string, bases?: Set<string>) {
+function checkTips(git: Git, root: string, bases?: Map<string, string>) {
   const reason = "target tip requires network or unported policy";
   const tips = new Set<string>();
   for (const remote of ad.remoteNames(git)) {
@@ -210,7 +214,8 @@ function checkTips(git: Git, root: string, bases?: Set<string>) {
     tips.add(ad.strip(tip.text));
   }
   for (const tip of tips) {
-    if (tips.size === 1 && bases?.has(tip) === true) unported();
+    if (tips.size === 1 && bases?.has(tip) === true)
+      h.defer(h.localPlan("unported review history", bases.get(tip)));
     const policy = ad.policyAtCommit(root, tip, git);
     if (policy.errors.length > 0 || policy.invalidFields.size > 0) h.defer(reason);
     if (ad.policyCompatibility(policy) !== undefined) h.defer(reason);
@@ -287,7 +292,13 @@ function history(
   }
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
-  if (plans.bases.size > 0 && (!ref.forge || overlaps)) unported();
+  if (plans.bases.size > 0 && (!ref.forge || overlaps))
+    h.defer(
+      h.localPlan(
+        "unported review history",
+        plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
+      ),
+    );
   const admissionHold = (repo: string, names: io.History) => {
     if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
     return hold;
@@ -321,7 +332,9 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     h.defer("missing review ledger directory");
   const parent = realpathSync.native(dirname(path));
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases, verifyLedger } = history(env, path, a, ref, aliases);
+  const { hold, admissionHold, bases, verifyLedger } = rereadOnce(() =>
+    history(env, path, a, ref, aliases),
+  );
   const root = h.isStr(a.repo_dir)
     ? checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
@@ -348,7 +361,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (hold !== undefined || (!ref.forge && a.self_review === true)) return undefined;
     const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
     if (top === undefined) return h.defer("unsupported review inputs");
-    ad.watchPlainGit(journal, top, env, { mode: "refs", requireFullHistory: true });
+    ad.watchPlainGit(journal, top, env, ROUND_GIT);
     if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(git, root, bases);
     return ref.forge ? verifyForge(ref.forge, git) : undefined;
   }
@@ -366,7 +379,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (
       held !== undefined ||
       latest.bases?.size !== bases?.size ||
-      (latest.bases !== undefined && [...latest.bases].some((base) => bases?.has(base) !== true))
+      (latest.bases !== undefined &&
+        [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
     )
       throw new h.Changed("review inputs changed");
     current = fresh;

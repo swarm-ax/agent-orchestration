@@ -14,8 +14,8 @@ import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import { manualResetAction } from "./exhaust-ledger.ts";
 import { maps, requireExhaustSelectionAssets, withSelection } from "./exhaust-model.ts";
+import { dueLines, recordResume } from "./exhaust-reselect.ts";
 import { fmtOff, parseWinTime, type Now } from "./exhaust-reset.ts";
-import { editFollowups } from "./followups-edit.ts";
 
 type Flags = ReadonlyMap<string, string>;
 type Row = Record<string, unknown>;
@@ -94,28 +94,6 @@ function finish(run: Run, rc: number, lines: string[], action: string, text: str
   return { rc: run.manual ? 3 : rc, lines: [...lines, next], text };
 }
 
-function resume(text: string, now: Now, ref: string, needs: string, after: string) {
-  const fields = { kind: "resume", ref, needs, after, on_recovery: true, recorded_at: now.ts };
-  const entry: YamlMap = new Map();
-  for (const [key, item] of Object.entries(fields)) entry.set(key, item);
-  const edited = editFollowups(text, now.ts, (_, rows) => {
-    if (rows.length === 0) return void rows.push(entry);
-    const old = rows[0];
-    if (
-      rows.length !== 1 ||
-      !(old instanceof Map) ||
-      old.size !== entry.size ||
-      typeof old.get("recorded_at") !== "string" ||
-      [...entry].some(([key, item]) => key !== "recorded_at" && old.get(key) !== item)
-    )
-      deferNow("existing follow-ups need Python");
-  });
-  if (edited.status !== "ok") deferNow("resume follow-up needs Python");
-  const verb = edited.changed ? "recorded" : "already scheduled";
-  const line = `followup ${verb}: [resume] ${ref} (needs ${needs}, after ${after})`;
-  return { text: edited.text, line, recorded: edited.changed ? "recorded" : "in place" };
-}
-
 function hold(
   input: Selection,
   run: Run,
@@ -144,7 +122,7 @@ function hold(
   const { vals, now } = input;
   const after = fmtOff(until.ms + 120_000, until.off);
   const needs = context.ladderCap !== undefined ? `provider:${provider}/${candidate.id}` : tier;
-  const followup = resume(text, now, value(vals, "--ref") || "current-task", needs, after);
+  const followup = recordResume(text, now, value(vals, "--ref") || "current-task", needs, after);
   notes.push(followup.line);
   const schedule = value(vals, "--schedule");
   const action = vals.has("--self")
@@ -356,22 +334,17 @@ function select(input: Selection, run: Run, assets: YamlMap, text: string, capac
     return finish(run, 0, selected.lines, selected.action, text);
   }
   checkCalibration(input, context, scan, history, poolId);
-  const pending = context.assets.get("followups");
-  if (
-    !context.author &&
-    pending !== undefined &&
-    !(
-      Array.isArray(pending) &&
-      pending.every(
-        (f) =>
-          f instanceof Map &&
-          f.get("kind") === "resume" &&
-          !models.truthy(f.get("on_recovery")) &&
-          (models.parseTime(f.get("after"), context.now) ?? 0) > context.now.ms,
-      )
-    )
-  )
-    deferNow("due follow-ups need Python");
+  if (!context.author)
+    notes.push(
+      ...dueLines({
+        catalog: input.catalog,
+        assets: context.assets,
+        path: input.path,
+        pairs,
+        now: context.now,
+        poolId,
+      }),
+    );
   const pick = dispatchRef(pickable(scan));
   const action = context.author
     ? `dispatch reviewer ${pick} now`

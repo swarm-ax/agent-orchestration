@@ -292,7 +292,7 @@ function claimBoardNudges(
     extra: 0,
     invalid: false,
     note: undefined as string | undefined,
-    appendedClaims: new Set<string>(),
+    rows: [] as NudgeClaimRow[],
   };
   const err = lock.casCommit(
     path,
@@ -305,28 +305,32 @@ function claimBoardNudges(
       const next = unclaimed(candidates, validated.days, day, lineLimit);
       out.emitted = next.emitted;
       out.extra = next.extra;
+      out.rows = [];
       if (out.emitted.length === 0) return undefined;
       const nextDays = Object.create(null) as Json;
       for (const [k, v] of Object.entries(validated.days)) nextDays[k] = v;
       for (const candidate of out.emitted) nextDays[candidate.name] = day;
       const body = lock.pyJson({ ...validated.state, days: nextDays }) + "\n";
-      if (wantQuality && namespace !== undefined) {
-        const rows = buildBoardNudgeClaimRows(path, out.emitted, nowIso, day, namespace).filter(
-          (row) => !out.appendedClaims.has(row.claim),
-        );
-        if (rows.length > 0) {
-          const nextNote = qualityLedger.append(rows);
-          if (nextNote !== undefined) out.note = nextNote;
-          for (const row of rows) out.appendedClaims.add(row.claim);
-        }
-      }
+      if (wantQuality && namespace !== undefined)
+        out.rows = buildBoardNudgeClaimRows(path, out.emitted, nowIso, day, namespace);
       return body;
     },
     BOARD_NUDGE_ERROR,
   );
   if (out.invalid) return { kind: "error", action: BOARD_NUDGE_ERROR };
   if (err !== undefined) return { kind: "error", action: err };
+  if (wantQuality && out.rows.length > 0) {
+    const nextNote = qualityLedger.append(out.rows);
+    if (nextNote !== undefined) out.note = nextNote;
+  }
   return { kind: "ok", nudges: out.emitted, extra: out.extra, note: out.note };
+}
+
+/** Read/validate `.board-nudges.json` (and lock file when claiming) before writing any earlier cache. */
+export function preflightBoardNudgeState(pdir: string, claim: boolean): void {
+  const path = join(pdir, NUDGE_STATE);
+  if (claim) lock.checkLockFile(path + lock.LOCK_SUFFIX);
+  parseJson(readState(path, MISSING_STATE).text, () => undefined);
 }
 
 /** `_board_nudges`: filter unclaimed nudges; when `claim` is true, persist atomically under SQLite lock. */

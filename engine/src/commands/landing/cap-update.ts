@@ -51,7 +51,7 @@ function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boole
   return undefined;
 }
 
-function selectedReview(rc: RC, row: Row, final: Row) {
+export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   const { lp, ledgerPath } = rc.pol;
   const { options, aliases } = lp;
   if (
@@ -63,7 +63,7 @@ function selectedReview(rc: RC, row: Row, final: Row) {
   )
     return false;
   if (row.repo !== lp.repo) throw new Defer("cap author scope");
-  const { names, primary } = authors(rc, final, row);
+  const { names, primary } = authors(rc, final, row, true);
   const runs = rev.reviewAuthorRuns(ledgerPath, row.ref, new Set([String(row.repo)]), aliases, {
     strict: true,
     roles: ["implementer", "orchestrator"],
