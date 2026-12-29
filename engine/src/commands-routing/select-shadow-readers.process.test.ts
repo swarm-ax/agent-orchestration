@@ -27,7 +27,7 @@ await test("only a selecting reader passes shadowed picks and unclaimed foreign 
   fixture((b) => {
     const subject = subjectOf("github.com/acme/orchard#42", "orchard", new Map(), b.env);
     assert.throws(
-      () => scanItem([{ row: shadowed }], "turn-1", subject, undefined, true),
+      () => scanItem("select", [{ row: shadowed }], "turn-1", subject, undefined, true),
       pythonRegex("pull request"),
     );
     const elsewhere = otherItems({

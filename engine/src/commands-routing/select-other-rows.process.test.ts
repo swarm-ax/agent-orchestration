@@ -403,25 +403,6 @@ const heldBeside: Array<[string, readonly Row[]]> = [
     "a round of the repository's former name",
     [...aliased, ...rounds(1, "github.com/former/orchard#7", FORMER_PR7)],
   ],
-  [
-    "a shorthand row and rounds at the cap",
-    [
-      ...rounds(3, FLAT_LINK, PR7_URL),
-      {
-        event: "friction",
-        repo: "orchard",
-        ref: "#7",
-        ref_identity: {
-          version: 1,
-          kind: "unverified",
-          item_kind: "unknown",
-          item_id: "7",
-          claim: "",
-        },
-        ts: "2026-03-01T13:00:00+00:00",
-      },
-    ],
-  ],
 ];
 for (const ref of [PR_REF, PR_LINK])
   for (const [name, rows] of heldBeside)
@@ -431,6 +412,30 @@ for (const ref of [PR_REF, PR_LINK])
       assert.equal(py.status, 3, py.stdout + py.stderr);
       assertDefers(ts);
     });
+
+// The engine does not read an observation (#908): the answer is the one without it, still a hold.
+for (const ref of [PR_REF, PR_LINK])
+  await test(`${ref} holds at the cap beside an unverified shorthand observation`, () => {
+    const capped = rounds(3, FLAT_LINK, PR7_URL);
+    const observation = {
+      event: "friction",
+      repo: "orchard",
+      ref: "#7",
+      ref_identity: {
+        version: 1,
+        kind: "unverified",
+        item_kind: "unknown",
+        item_id: "7",
+        claim: "",
+      },
+      ts: "2026-03-01T13:00:00+00:00",
+    };
+    const without = runCli("ts", ref, capped, false);
+    const ts = runCli("ts", ref, [...capped, observation], false);
+    assert.equal(ts.status, 3, ts.stdout + ts.stderr);
+    assert.deepEqual([ts.status, ts.stdout], [without.status, without.stdout]);
+    assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  });
 
 await test("another mark on a pick beside an aliased round defers without Python", () => {
   const mark = [{ reader: "cap", current: "distinct", shadow: "unresolved" }];
@@ -444,4 +449,9 @@ await test("another mark on a pick beside an aliased round defers without Python
   };
   const ts = runCli("ts", PR_REF, [...aliased, pick]);
   assertDefers(ts);
+});
+
+await test("legacy runtime-evidence without identity still defers without writing", () => {
+  const legacy = { event: "runtime-evidence", repo: "grove", ref: PR_REF };
+  assertDefers(runCli("ts", PR_REF, [legacy]));
 });

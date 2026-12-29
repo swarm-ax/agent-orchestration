@@ -31,6 +31,7 @@ import {
   foreignRows,
   contributingScope,
   type ScopeContext,
+  observationOnly,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -158,6 +159,7 @@ export function entryCheck(
   return (r, tail) => {
     // The correction flow is retired without Python, so its rows are passed over.
     if (withoutPython() && r.event === "identity-correction") return;
+    if (observationOnly(r)) return;
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";

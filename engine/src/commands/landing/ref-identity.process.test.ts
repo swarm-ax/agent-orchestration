@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { observationOnly } from "../shared/observation-row.ts";
 import { capFixture, type Row } from "./cap-landing-fixture.test.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { ref } from "./full-range-fixture.process.test.ts";
@@ -56,13 +57,19 @@ const row = (fx: Fixture, event: string, extra: Row): Row => ({
   ...extra,
 });
 
+/** Defers, except an unproven observation: the engine passes over it where Python holds (#908). */
+function checked(fx: Fixture, rows: Row[]): void {
+  if (!observationOnly(rows[0])) return fx.defers(rows, REASON);
+  assert.equal(fx.native(rows).actual.status, "handled", JSON.stringify(rows[0]));
+}
+
 for (const [name, history] of Object.entries(HISTORIES)) {
   void test("another label whose identity names the subject defers: " + name, (t) => {
     const fx = capFixture(t, { max_rounds: 2 });
     for (const event of EVENTS)
       for (const label of ["foo", undefined, "PR-8", "PR-7"])
         for (const id of [pr("7"), claim("7")])
-          fx.defers([row(fx, event, { ref: label, ref_identity: id }), ...history(fx)], REASON);
+          checked(fx, [row(fx, event, { ref: label, ref_identity: id }), ...history(fx)]);
   });
 
   void test("an own label whose identity does not verify the subject defers: " + name, (t) => {
@@ -70,7 +77,7 @@ for (const [name, history] of Object.entries(HISTORIES)) {
     for (const event of EVENTS)
       for (const label of [ref, CLEAN, FLAT])
         for (const id of [pr("8"), claim("7"), pr("7", OTHER), null, "x"])
-          fx.defers([row(fx, event, { ref: label, ref_identity: id }), ...history(fx)], REASON);
+          checked(fx, [row(fx, event, { ref: label, ref_identity: id }), ...history(fx)]);
   });
 
   void test("Python holds the approvals that defer: " + name, (t) => {

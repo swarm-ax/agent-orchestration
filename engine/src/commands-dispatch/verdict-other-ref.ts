@@ -122,6 +122,7 @@ export function otherRef(
   );
   const caps: import("../commands/landing/forge/py-json.ts").PyObject[] = [];
   const history = scanItem(
+    args.flags,
     view.entries.map(({ row: item, text }) => ({ row: item, text })),
     row.run_id,
     subject,

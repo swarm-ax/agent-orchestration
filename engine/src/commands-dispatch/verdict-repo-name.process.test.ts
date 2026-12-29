@@ -112,6 +112,42 @@ const shorthandDoubts: Case[] = [
     refused: true,
   }),
   shorthand("named by a path", { args: named("o/r"), defers: true }),
+  // Python holds on the observation's identity; the receipt is not answered natively.
+  {
+    name: "a pull request named by its repository beside an unverified observation",
+    args: flags({ "--repo-name": "r" }),
+    ledger: lines(receipt(), ...rounds(3), {
+      event: "friction",
+      repo: "r",
+      ref: "#12",
+      ref_identity: unverified,
+      ts: "2026-03-01T13:00:00+00:00",
+    }),
+    policy: 'Review-options: {"max_rounds":4,"round_counting":"review"}',
+    defers: true,
+    refused: true,
+  },
+  shorthand("named beside an unverified observation", {
+    ledger: lines(short, {
+      event: "friction",
+      repo: "r",
+      ref: "#12",
+      ref_identity: unverified,
+      ts: "2026-03-01T13:00:00+00:00",
+    }),
+  }),
+  {
+    name: "a pull request named by its repository beside the skill's own unverified friction",
+    args: flags({ "--repo-name": "r" }),
+    ledger: lines(receipt(), {
+      event: "friction",
+      component: "skill:agent-orchestration",
+      repo: "r",
+      ref: "#12",
+      ref_identity: unverified,
+      ts: "2026-03-01T13:00:00+00:00",
+    }),
+  },
   shorthand("named beside a round", {
     ledger: lines(short, ...rounds(3).map((row) => ({ ...row, ref: "#12" }))),
     defers: true,

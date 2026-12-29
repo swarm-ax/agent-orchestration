@@ -1,5 +1,14 @@
 {
   "discover": "Native PostToolUse receiver, live harness snapshots, unambiguous catalog profiles and canonical local Codex pool.",
   "select": "Verified stale discovery remains usable after failed refresh, with bounded advice. Missing discovery names the available setup choices. Expired manual captures are never trusted, even offline.",
-  "check": "Successful checks in unconfigured T3 sessions, including released commands, suggest the installed PostToolUse command on stderr at most once per hour."
+  "check": "Successful checks in unconfigured T3 sessions, including released commands, suggest the installed PostToolUse command on stderr at most once per hour.",
+  "gate_exceptions": [
+    {
+      "id": "D-908-observation-only",
+      "ref": "#908",
+      "commands": ["select", "dispatch-check", "review-round", "land-check"],
+      "difference": "Python holds (exit 3) on an unverified observation row without controls, naming a command that cannot clear it; the engine answers as Python does on the ledger without that row. `land-check` alone says the retro due advisory of Python over every row in its place, the omitted friction rows countable.",
+      "rule": "observation-exception.ts; every other difference is a different_answer P0."
+    }
+  ]
 }

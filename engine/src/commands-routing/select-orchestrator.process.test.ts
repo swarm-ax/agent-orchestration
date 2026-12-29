@@ -249,3 +249,32 @@ void test("a ledger change at reviews lock acquisition invalidates the orchestra
     assert.equal(result.code, 0);
     assert.ok(result.stdout.includes("launch the orchestrator on claude/"), result.stdout);
   }));
+
+const runtime = {
+  event: "runtime-evidence",
+  ref: "orchestrator-self-t-1",
+  repo: "orchard",
+  ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", item_id: "1", claim: "" },
+};
+
+void test("orchestrator still answers beside runtime-evidence without recording a receipt", () =>
+  fixture((b) => {
+    setup(b, []);
+    writeFileSync(b.ledger, jsonLine(runtime));
+    const before = tree(b.root);
+    const result = runSelect(argv, b.env);
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(tree(b.root), before);
+  }));
+
+void test("dropped runtime-evidence does not consume the 64 MiB retention budget", () =>
+  fixture((b) => {
+    setup(b, []);
+    const line = jsonLine({ ...runtime, ref: "other" }).padStart(65536);
+    const chunk = line.repeat(16);
+    for (let i = 0; i < 65; i++) appendFileSync(b.ledger, chunk);
+    const result = runSelect(argv, b.env);
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
+  }));
