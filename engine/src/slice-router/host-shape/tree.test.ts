@@ -244,4 +244,18 @@ void test("launch clientRequestId minute suffix is masked only inside the run wi
     },
   };
   assert.notDeepEqual(comparable(slugA, true), comparable(slugB, true));
+
+  const literalMinute: Run = {
+    ...engineRun,
+    files: {
+      "orchard/task.payload.json": `file 600 {\n  "clientRequestId": "launch-x-<minute>"\n}\n`,
+    },
+  };
+  const realMinute: Run = {
+    ...engineRun,
+    files: {
+      "orchard/task.payload.json": `file 600 {\n  "clientRequestId": "launch-x-202612290708"\n}\n`,
+    },
+  };
+  assert.notDeepEqual(comparable(realMinute, true), comparable(literalMinute, true));
 });

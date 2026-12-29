@@ -29,30 +29,32 @@ function scrubSuffix(
   firstMinute: number,
   lastMinute: number,
 ): string {
-  return field.replaceAll(
-    CLIENT_REQUEST_ID_SUFFIX,
-    (
-      whole: string,
-      head: string,
-      year: string,
-      month: string,
-      day: string,
-      hour: string,
-      minute: string,
-    ) => {
-      const stamp = `${year}${month}${day}${hour}${minute}`;
-      if (ran.input.includes(stamp)) return whole;
-      const parsed = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:00Z`);
-      if (Number.isNaN(parsed) || parsed < firstMinute || parsed > lastMinute) return whole;
-      const canonical = new Date(parsed)
-        .toISOString()
-        .slice(0, 16)
-        .replaceAll("-", "")
-        .replace("T", "")
-        .replace(":", "");
-      return canonical === stamp ? `${head}<minute>` : whole;
-    },
-  );
+  return field
+    .replaceAll("<", "<<")
+    .replaceAll(
+      CLIENT_REQUEST_ID_SUFFIX,
+      (
+        whole: string,
+        head: string,
+        year: string,
+        month: string,
+        day: string,
+        hour: string,
+        minute: string,
+      ) => {
+        const stamp = `${year}${month}${day}${hour}${minute}`;
+        if (ran.input.includes(stamp)) return whole;
+        const parsed = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:00Z`);
+        if (Number.isNaN(parsed) || parsed < firstMinute || parsed > lastMinute) return whole;
+        const canonical = new Date(parsed)
+          .toISOString()
+          .slice(0, 16)
+          .replaceAll("-", "")
+          .replace("T", "")
+          .replace(":", "");
+        return canonical === stamp ? `${head}<minute>` : whole;
+      },
+    );
 }
 
 export function maskLaunchClientRequestIds(

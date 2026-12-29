@@ -200,10 +200,12 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     if (day[4] !== "-" || day[7] !== "-" || !digits.every((i) => isDigit(day[i]))) return false;
     const [year, month, date] = day.split("-").map(Number);
     if (year === undefined || month === undefined || date === undefined) return false;
-    const parsed = new Date(Date.UTC(year, month - 1, date));
+    const parsed = new Date(0);
+    parsed.setUTCFullYear(year, month - 1, date);
     return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
   };
   assert.equal(isDayFile("engine-calls-2026-12-29.jsonl"), true);
+  assert.equal(isDayFile("engine-calls-0099-12-29.jsonl"), true);
   assert.equal(isDayFile("engine-calls-2026-02-30.jsonl"), false);
   assert.equal(isDayFile("engine-calls-2026-13-01.jsonl"), false);
   assert.equal(isDayFile("engine-calls-2026--1-29.jsonl"), false);
@@ -214,12 +216,11 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     [],
   );
   assert.ok(days.length >= 1);
-  const rows = days.flatMap((day) =>
-    readFileSync(join(state, day), "utf8")
-      .trim()
-      .split("\n")
-      .filter((line) => line !== ""),
-  );
+  const rows = days.flatMap((day) => {
+    const content = readFileSync(join(state, day), "utf8");
+    assert.ok(content.endsWith("\n") && content.length > 1, `empty or unterminated ${day}`);
+    return content.slice(0, -1).split("\n");
+  });
   assert.deepEqual(
     rows.map((line) => (JSON.parse(line) as { shadow?: string }).shadow),
     forms.map(() => "same"),
