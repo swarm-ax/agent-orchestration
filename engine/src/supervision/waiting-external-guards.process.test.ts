@@ -105,7 +105,7 @@ void test("finding 3: chained After dependency through merged item matches orch.
       ["-I", ORCH_PY, "item", "ready", "chain.md", "--plans-dir", dir, "--json"],
       {
         encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", HOME: dir },
+        env: { PATH: process.env.PATH ?? "", HOME: dir, _AO_HANDED_OFF: "1" },
       },
     );
     assert.equal(py.status, 0, py.stderr);
