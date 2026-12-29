@@ -53,3 +53,5 @@ export const probeInputs = (
   base_sha: baseSha,
   probe_tree: half.tree,
 });
+
+export { recordGreenProbe, type ProbeReporting } from "./flaky-probe.ts";

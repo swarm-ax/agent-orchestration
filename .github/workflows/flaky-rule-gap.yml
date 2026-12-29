@@ -1,0 +1,51 @@
+name: Flaky test rule-gap pilot
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      green_pair: { type: string, required: true, description: "Validated bisection evidence" }
+
+permissions: {}
+
+jobs:
+  rule-gap:
+    if: github.event_name == 'push' && vars.AO_PR_RECOVERY != 'off'
+    concurrency: { group: swarmready-ci-recovery-report, queue: max }
+    permissions: { contents: read, issues: write, pull-requests: read }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ github.sha }}', fetch-depth: 0, persist-credentials: false }
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc, package-manager-cache: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { package_json_file: engine/package.json }
+      - run: pnpm -C engine install --frozen-lockfile --ignore-scripts
+      - name: Check the pre-fix test against current blocking lint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: node engine/tooling/land-queue/flaky-rule-gap.ts
+
+
+  record-green-bisection:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      vars.AO_PR_RECOVERY != 'off'
+    concurrency: { group: swarmready-ci-recovery-report, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: read, checks: read, contents: read, issues: write }
+    steps:
+      - *checkout
+      - *node
+      - name: Record the failed batch whose probes passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GREEN_PAIR: ${{ inputs.green_pair }}
+        run: node engine/tooling/land-queue/flaky-rule-gap.ts

@@ -578,3 +578,22 @@ void test("shadow mode leaves live probes alone", async (t) => {
   assert.deepEqual(outputs, { has_batch: "false" });
   assert.match(lines.join(), /live bisection probes are still active/u);
 });
+
+void test("a green pair emits evidence once for the failed parent and shared base", async (t) => {
+  const { f, base, left, right } = await split(t);
+  const statuses: Record<string, unknown>[] = [];
+  const evidence: unknown[] = [];
+  f.deps.actionsStatus.postStatus = (sha, status) => {
+    if (status.context.startsWith("ao-land-bisect-")) {
+      assert.equal(sha, base);
+      statuses.push({ ...status, creator: { login: "github-actions[bot]" } });
+    }
+    return Promise.resolve();
+  };
+  f.deps.github.statusesRest = () => Promise.resolve(statuses);
+  Object.assign(f.deps, { reportGreenPair: (value: unknown) => evidence.push(value) });
+  await f.finalize(11, undefined, left);
+  assert.deepEqual(evidence, []);
+  await f.finalize(12, undefined, right);
+  assert.deepEqual(evidence, [{ run: "10", attempt: "1", base }]);
+});

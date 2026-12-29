@@ -69,6 +69,14 @@ print(json.dumps({[issue("17", body="Priority: P1", labels=("P3",)),
         self.assertIn("net +3", self.board())
         self.assertEqual(calls.read_text().splitlines(), ["called"])
 
+    def test_board_counts_a_ready_rule_gap_issue(self):
+        rule_gap = issue("19", body="<!-- flaky-fix:push -->", labels=("flaky-test", "rule-gap", "ready"))
+        adapter = self.root / "forge"
+        adapter.write_text(f"#!/usr/bin/env python3\nprint({json.dumps([rule_gap])!r})\n")
+        adapter.chmod(0o755)
+        out = self.board("--reconcile", "--forge-adapter", str(adapter))
+        self.assertIn("1 opened | 0 closed | 1 open total | net +1", out)
+
     def test_missing_and_failing_adapter_show_manual_query(self):
         for flags in ((), ("--forge-adapter", str(self.root / "missing"))):
             out = self.board("--reconcile", *flags)

@@ -95,6 +95,16 @@ class LandQueueWorkflow(unittest.TestCase):
                 self.assertEqual(body.count("concurrency:"), int(name in (*CONTROL, *EARLY)))
                 self.assertEqual(body.count(state), int(name in (*CONTROL, *EARLY)))
 
+    def test_flaky_evidence_dispatch_is_bounded_and_detached(self):
+        self.assertNotIn("record-green-bisection", self.jobs)
+        certify = self.jobs["certify-and-land"]
+        self.assertIn('timeout 5s gh workflow run flaky-rule-gap.yml --ref main', certify)
+        self.assertRegex(certify, r'\|\|\s+echo "::warning::')
+        self.assertNotIn("issues: write", self.text)
+        detached = jobs(read("flaky-rule-gap"))["record-green-bisection"]
+        self.assertIn("github.event_name == 'workflow_dispatch'", condition(detached))
+        self.assertIn("github.ref == 'refs/heads/main'", condition(detached))
+
     def test_every_control_job_gets_a_lane_of_zero_or_one(self):
         self.assertEqual(self.text.count("inputs.lane"), 5)
         for name in ("plan", "finalize"):
@@ -234,7 +244,7 @@ class LandQueueWorkflow(unittest.TestCase):
                     self.assertIn(f"          {line}\n", body)
                 self.assertIn(f"    timeout-minutes: {15 if name == 'certify-and-land' else 10}", body)
                 self.assertIn(f"coordinator.ts {commands[name]} ", body)
-                self.assertEqual(len(scripts(body)), 3 if name == "plan" else 1)
+                self.assertEqual(len(scripts(body)), {"plan": 3, "certify-and-land": 2}.get(name, 1))
 
     def test_jobs_that_plan_batches_install_before_the_app_token(self):
         app = "actions/create-github-app-token@"
@@ -279,7 +289,7 @@ class LandQueueWorkflow(unittest.TestCase):
         for name in ("on-fail-engine-build", "certify-and-land"):
             self.assertNotIn("engine_upload", self.jobs[name])
 
-    def test_only_the_live_job_token_can_write_and_only_statuses(self):
+    def test_write_permissions_are_scoped_to_their_jobs(self):
         granted = {name: re.search(r"(?m)^    permissions: (\{.*?\})", body)[1] for name, body in self.jobs.items()}
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
