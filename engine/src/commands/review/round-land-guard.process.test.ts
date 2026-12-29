@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -157,6 +158,22 @@ function makeFixture(name: string, extraPrefs = "") {
 
 const runNative = (cwd: string, argv: readonly string[], env: Readonly<Record<string, string>>) =>
   spawnSync(process.execPath, [NATIVE, ...argv], { cwd, env, encoding: "utf8" });
+
+const snapshotTree = (root: string, prefix = ""): string[] => {
+  const out: string[] = [];
+  for (const entry of readdirSync(root, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  )) {
+    const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      out.push(`${rel}/`);
+      out.push(...snapshotTree(join(root, entry.name), rel));
+    } else {
+      out.push(rel);
+    }
+  }
+  return out;
+};
 
 const readRows = (path: string): Record<string, unknown>[] =>
   !existsSync(path)
@@ -454,11 +471,21 @@ void test("F1 pre-write defer: --merge-from with --land defers cleanly with 0 wr
   assert.ok(badLand.stdout.includes("held:adapter-required"), badLand.stdout);
   assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
 
-  // Valid --merge-from + --land with AO_ALLOW_PYTHON=0 must defer pre-write (0 rows written).
+  // Valid --merge-from + --land with AO_ALLOW_PYTHON=0 must defer pre-write with 0 files/locks/rows written.
+  const beforeTree = snapshotTree(fx.dir);
   const noPy = runNative(fx.repo, r2Args, { ...fx.env, AO_ALLOW_PYTHON: "0" });
   assert.equal(noPy.status, 1, `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`);
+  assert.equal(noPy.stdout, "", noPy.stdout);
+  assert.ok(
+    noPy.stderr.includes("error: --merge-from with --land is not ported"),
+    `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`,
+  );
+  assert.ok(
+    noPy.stderr.includes("rerun with AO_ALLOW_PYTHON unset"),
+    `STDOUT:\n${noPy.stdout}\nSTDERR:\n${noPy.stderr}`,
+  );
   assert.equal(noPy.stderr.includes("engine failed after writing"), false, noPy.stderr);
-  assert.equal(noPy.stdout.includes("held:landing-hold"), false, noPy.stdout);
+  assert.deepEqual(snapshotTree(fx.dir), beforeTree);
   assert.equal(readFileSync(fx.tsLedger, "utf8"), seed);
 
   // With Python fallback enabled, it must fall back cleanly and queue (rc=0).
