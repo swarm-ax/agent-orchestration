@@ -237,6 +237,24 @@ const ranked: Case[] = [
     home: { "plans/a.md": "# a\n" },
   },
   {
+    name: "plans may name the coordinator",
+    args: ladder("1"),
+    assets: plain,
+    home: {
+      "plans/a.md": [
+        "# a",
+        "",
+        "Owner thread: thread-1",
+        "Reports to: thread-2",
+        "",
+        "## Current state",
+        "",
+      ].join("\n"),
+    },
+    env: { T3CODE_THREAD_ID: "thread-1" },
+    python: "ask coordinator thread-2",
+  },
+  {
     name: "implementer conflict",
     args: ladder("1", offers, "--implementer", "claude-opus-5-5"),
     assets: plain,
@@ -310,24 +328,6 @@ const deferred: Case[] = [
     name: "scientific score on both sides of the note",
     ...tinyScores("0.00006", "0.00005"),
     python: "score 5e-05 <= ladder top 6e-05",
-  },
-  {
-    name: "plans may name the coordinator",
-    args: ladder("1"),
-    assets: plain,
-    home: {
-      "plans/a.md": [
-        "# a",
-        "",
-        "Owner thread: thread-1",
-        "Reports to: thread-2",
-        "",
-        "## Current state",
-        "",
-      ].join("\n"),
-    },
-    env: { T3CODE_THREAD_ID: "thread-1" },
-    python: "ask coordinator thread-2",
   },
   {
     name: "integer score in the switch note",
