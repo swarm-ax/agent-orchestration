@@ -4,13 +4,15 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 // matching patch hashes alone. An observation serves one repository and one reading of the target.
 import { GIT_TIMEOUT_CODE, type GitResult } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
-import { defer } from "../review/node-round-helpers.ts";
 import type { Row } from "../review/projection.ts";
-import { isCommitSha, uniqueMergeBase } from "../review/refs.ts";
-import type { Git } from "../review/refs.ts";
+import { isCommitSha, uniqueMergeBase, type Git } from "../review/refs.ts";
+import { Defer } from "../review/report-text.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import { matchesUnionConflict } from "./version-union-conflict.ts";
 
+const defer = (why: string): never => {
+  throw new Defer(why);
+};
 export type VersionSource = Readonly<{
   kind: "manual" | "historical" | "live" | "snapshot";
   identifier: string;

@@ -174,15 +174,67 @@ export function nodeRecordPorts(
   ];
   const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
-  const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) =>
-    h.validateReviewEvidence({
+  const assetsFile = h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "");
+  let loadedCatalog: ad.Catalog | undefined;
+  const catalog = (): ad.Catalog => {
+    if (loadedCatalog !== undefined) return loadedCatalog;
+    try {
+      loadedCatalog = ad.loadCatalog(ad.catalogFile(a.catalog), assetsFile);
+      return loadedCatalog;
+    } catch (err) {
+      if (err instanceof h.Defer || h.deferralReason(err) !== undefined) throw err;
+      throw new io.forge.PyValueError("pass a readable --catalog for range-diff evidence");
+    }
+  };
+  const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) => {
+    const implRuns = t.implementers;
+    const orchRuns = h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
+      strict: true,
+      roles: ["orchestrator"],
+    });
+    const rangeAuthorRuns = new Set<string>([...implRuns, ...orchRuns]);
+    const rawAuthor = h.implementationReceipts(
+      inp.path,
+      h.isStr(eff.repo) ? eff.repo : repo,
+      eff.ref,
+      inp.aliases,
+    );
+    const authorFor = (b: string, hd: string): h.Row => {
+      try {
+        return rawAuthor(b, hd);
+      } catch (err) {
+        if (err instanceof Error) throw new io.forge.PyValueError(err.message);
+        throw err;
+      }
+    };
+    const rawAvail = h.named(a.review_discovery) ?? h.named(a.available);
+    const allowSameFamily = (): boolean => {
+      if (rawAvail === undefined || !ad.truthy(inp.options.cross_family_high_risk)) return true;
+      return h.defer("range-diff cross-family discovery requires Python");
+    };
+    return h.validateReviewEvidence({
       effective: eff,
       n: t.n,
       rows: v.rows,
       explicit: Array.isArray(t.record.resolves) ? (t.record.resolves as string[]) : [],
       options: inp.options as unknown as ad.ReviewOptions,
       retry,
+      context: {
+        git: batchGit,
+        repoDir: dir,
+        commandArgs: a,
+        catalog,
+        authorFor,
+        implementerRuns: implRuns,
+        rangeAuthorRuns,
+        allowSameFamily,
+        chainAutomaticMerges: inp.options.chain_automatic_merges === true,
+        crossFamilyHighRisk: inp.options.cross_family_high_risk,
+        hasTextOnlyPaths:
+          Array.isArray(inp.options.text_only_paths) && inp.options.text_only_paths.length > 0,
+      },
     });
+  };
   const tail = h.nodeTailHooks({
     adjudicate: inp.adjudicate,
     validateEvidence: ev,
