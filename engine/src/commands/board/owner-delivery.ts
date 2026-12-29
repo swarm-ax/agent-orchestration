@@ -1,6 +1,6 @@
 // `_deliver_owner_questions` for `board --mine`.
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant, pyDumps } from "../../supervision/text.ts";
@@ -15,6 +15,7 @@ export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
 
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const SHA256 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
+const NUDGES = ".board-nudges.json";
 type OwnerLine = { slug: string; row: Row; held: boolean };
 type DelOk = {
   kind: "ok";
@@ -60,8 +61,8 @@ export function prepareDelivery(
   limit: number | undefined,
 ):
   | { kind: "ok"; change: lock.Change; done: (error: string | undefined) => DelOut }
-  | { kind: "exit"; result: SelectionResult; lock: string } {
-  const path = join(pdir, ".board-nudges.json");
+  | { kind: "exit"; result: SelectionResult } {
+  const path = join(pdir, NUDGES);
   lock.checkLockFile(path + ".lock");
   const raw = readState(path, '{"days": {}}');
   const loaded = parseJson(raw.text);
@@ -109,7 +110,7 @@ export function prepareDelivery(
     return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return { ...first, lock: path + ".lock" };
+  if (first.kind === "exit") return first;
   const err = "Permission denied or write failed";
   let [fresh, last]: [DelOut, DelOk] = [first, first];
   const build = (cur: Json) => (
@@ -138,7 +139,8 @@ export function commitOwner(
   const version = ver.done(failed?.at === 0 ? failed.message : undefined);
   // Python creates the delivery lock before it rejects the state. Here it waits for the commit,
   // which may defer.
-  if (del.kind === "exit" && version.kind !== "exit") lock.touchLock(flock, del.lock);
+  if (del.kind === "exit" && version.kind !== "exit")
+    lock.touchLock(flock, join(dirname(ver.change.path), NUDGES + ".lock"));
   const delivery =
     del.kind === "ok" ? del.done(failed?.at === 1 ? failed.message : undefined) : del;
   return { version, delivery };
