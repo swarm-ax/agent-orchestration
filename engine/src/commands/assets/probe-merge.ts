@@ -24,7 +24,7 @@ const numOf = (m: YamlMap, k: string): number | undefined => {
 };
 const tsOf = (v: YamlValue | undefined, now: Now): number => parseTime(v, now) ?? Infinity;
 
-export function cloneMap(source: YamlMap): YamlMap {
+function cloneMap(source: YamlMap): YamlMap {
   const out: YamlMap = new Map();
   source.forEach((v, k) => out.set(k, v));
   return out;
