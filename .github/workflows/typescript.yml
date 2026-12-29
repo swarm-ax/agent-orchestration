@@ -472,6 +472,14 @@ jobs:
         run: pnpm comments -- "origin/$BASE_REF"
       - name: Run unit tests
         run: pnpm exec node tooling/run-tests.ts --group unit
+      - name: Upload isolated recovery evidence
+        if: &recovery-exists success() && hashFiles('engine/swarmready-flaky-recovery.json') != ''
+        uses: &upload-recovery actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: &recovery-artifact
+          name: swarmready-flaky-recovery-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_attempt }}
+          path: engine/swarmready-flaky-recovery.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Select process test shards
         id: process-selection
         env:
@@ -560,13 +568,9 @@ jobs:
           # End the shell step when the workflow contract runs this block in isolation.
           exit
       - name: Upload isolated recovery evidence
-        if: &recovery-exists success() && hashFiles('engine/swarmready-flaky-recovery.json') != ''
-        uses: &upload-recovery actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: &recovery-artifact
-          name: swarmready-flaky-recovery-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_attempt }}
-          path: engine/swarmready-flaky-recovery.json
-          if-no-files-found: error
-          retention-days: 7
+        if: *recovery-exists
+        uses: *upload-recovery
+        with: *recovery-artifact
 
   # Full 8-shard process tests for merge_group, push, and workflow_dispatch. They start only after
   # unit/gates succeed, so a broken batch fails fast without spending eight more runners.

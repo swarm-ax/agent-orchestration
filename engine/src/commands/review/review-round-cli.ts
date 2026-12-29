@@ -1,9 +1,10 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
+import { landCheckNamespace, precheckLandBeforeWrite } from "../landing/entry-p9b.ts";
 import { helpText } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
-import { deferralReason } from "../shared/result.ts";
 import {
   deferCapFlags,
+  deferralReason,
   metered,
   nodeRoundCapPorts,
   reviewsLockBudget,
@@ -41,7 +42,8 @@ export function runReviewRoundCommand(
   // The admission, the dry pass and the record read the same archive summaries: parse them once.
   const run = (): ScopeCommandResult => {
     try {
-      if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
+      if (parsed.namespace.brief === true && parsed.namespace.land !== true)
+        return runReviewRoundBrief(parsed.namespace, ctx);
       // The brief resolves its own root and names the directory as typed.
       anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
       deferCapFlags(parsed.namespace);
@@ -59,6 +61,14 @@ export function runReviewRoundCommand(
         cwd: ctx.cwd,
         print: (l) => void out.push(l),
         warn: (l) => void err.push(l),
+        precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env: ctx.env }),
+        landCheck: (landArgs, print) =>
+          landCheckNamespace(
+            landArgs,
+            { cwd: ctx.cwd, env: ctx.env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
+            print,
+            { meter: ctx.lockMeter },
+          ),
       });
       const exitCode = runReviewRound(parsed.namespace, ports);
       return {

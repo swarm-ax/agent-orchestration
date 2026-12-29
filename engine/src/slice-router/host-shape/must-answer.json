@@ -2969,5 +2969,23 @@
     "args": ["status", "sorrel-account", "ok", "--now", "2026-12-27T12:00:00+00:00"],
     "expect": "handled",
     "stage": 4
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "released-item"
+    ],
+    "expect": "handled",
+    "stage": 3,
+    "launcher": true
   }
 ]

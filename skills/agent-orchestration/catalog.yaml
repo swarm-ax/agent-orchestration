@@ -7,7 +7,7 @@
 # rating: rated | estimated (numeric scores required) | unrated (research unrated models once per references/research-unrated.md).
 # Antigravity note: `agy models` lists base ids alongside effort-suffixed ids (e.g. gemini-4-neon-high); pass --effort only with base ids.
 version: 1
-updated: 2026-12-11
+updated: 2026-12-29
 emergency_efforts: [max, ultra]
 # Fast-mode allowance per unit of standard Codex usage. Source: https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers
 quirks:
@@ -25,6 +25,8 @@ refusal_text_patterns:
   google: ['\bresponse (?:was )?blocked (?:due to|for) safety\b']
   openai: ['\bblocked by (?:the )?content (?:management policy|filter)\b']
 index_versions:
+  aa-claude-opus-5-6: {name: "Artificial Analysis Intelligence Index v5.1", url: "https://artificialanalysis.ai/models/claude-opus-5-6", retrieved: 2026-12-29}
+  aa-claude-sonnet-5-6: {name: "Artificial Analysis Intelligence Index v5.1", url: "https://artificialanalysis.ai/models/claude-sonnet-5-6", retrieved: 2026-12-29}
   aa-gpt-6-3-astra: {name: "Artificial Analysis Intelligence Index", url: "https://artificialanalysis.ai/models/gpt-6-3-astra", retrieved: 2026-12-11}
   aa-v5.0.1: {name: "Artificial Analysis Intelligence Index v5.0.1", url: "https://artificialanalysis.ai/", retrieved: 2026-11-20}
   aa-v5: {name: "Artificial Analysis Intelligence Index v5", url: "https://artificialanalysis.ai/", retrieved: 2026-11-20}
@@ -84,6 +86,34 @@ models:
     coordinator: true
     notes: "Composite Antigravity mode from agy models that coordinates its own subagents (Gemini 4 Argon with Hydrogen); no standalone Artificial Analysis score."
     quirks: ["Coordinates its own subagents and adds a second coordinator under yours; when you already orchestrate, use the base model (gemini-4-argon) as the worker.", "Its subagents draw from the same quota pool as the base model (Gemini 4 Argon) and drain it faster than the base model.", "Overbuild was observed with Orchestrator (Neon), not with this mode; if you use it anyway, state a size budget in the brief.", "Antigravity option key is thought_level.", "Children may busy-poll a background command at one model turn per poll (`references/harnesses.md`): require the harness wait in the brief."]
+  - id: claude-opus-5-6
+    name: Claude Opus 5.6
+    family: anthropic
+    # Models API max_input_tokens: https://platform.claude.com/docs/en/api/models/list
+    context_window: 1000000
+    cost: expensive
+    rating: rated
+    scores: {low: 59, medium: 59, high: 61, xhigh: 62, max: 65}
+    confidence: high
+    source: aa-claude-opus-5-6
+    # Standard API rates (5-min cache write TTL): https://platform.claude.com/docs/en/about-claude/pricing
+    usage_usd_per_million: {uncached_input_tokens: 4, cached_input_tokens: 0.2, cache_write_input_tokens: 5, output_tokens: 20}
+    notes: "Supersedes claude-opus-5-5. Cost/task (AA): low $1.42, xhigh $3.35, max $11.56 (~200k output tokens at max; verbose). max is an emergency effort."
+    strengths: [ui-ux-review, code-review, hard-debugging, agentic-coding]
+  - id: claude-sonnet-5-6
+    name: Claude Sonnet 5.6
+    family: anthropic
+    # Models API max_input_tokens: https://platform.claude.com/docs/en/api/models/list
+    context_window: 1000000
+    cost: normal
+    rating: rated
+    scores: {low: 46, medium: 49, high: 54, xhigh: 57, max: 59}
+    confidence: high
+    source: aa-claude-sonnet-5-6
+    # Standard API rates (5-min cache write TTL): https://platform.claude.com/docs/en/about-claude/pricing
+    usage_usd_per_million: {uncached_input_tokens: 2, cached_input_tokens: 0.1, cache_write_input_tokens: 2.5, output_tokens: 10}
+    notes: "Supersedes claude-sonnet-5-5. Cost/task (AA): low ~$0.56, medium ~$0.73-$0.74, high ~$1.40-$1.42, xhigh ~$2.80-$2.83, max ~$7.82-$7.89 (~221k output tokens at max; verbose). Medium is the API default; max is an emergency effort."
+    strengths: [ui-ux-review, code-review, general-coding]
   - id: claude-opus-5-5
     name: Claude Opus 5.5
     family: anthropic

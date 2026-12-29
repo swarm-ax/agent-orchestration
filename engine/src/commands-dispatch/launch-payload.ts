@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip, shellQuote } from "./pycompat.ts";
+export { formatDispatchCheckCommand, validatePayloadTarget } from "./launch-target.ts";
 /** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const PLAIN_PAYLOAD_MARKER = "<!-- orch.py launch payload -->";
 const SPEC_EXTENSIONS = [".launch.yaml", ".launch.yml", ".yaml", ".yml"] as const;

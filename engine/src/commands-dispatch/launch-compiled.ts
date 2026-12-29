@@ -28,6 +28,7 @@ export type BriefOptions = {
   phase?: string | undefined;
   ref?: string | undefined;
   clock?: LaunchClock | undefined;
+  ledger?: string | undefined;
 };
 export function requireBriefPaths(options: BriefOptions): void {
   try {
@@ -120,7 +121,7 @@ export function compileLaunch(
   const fail = (message: string) => failedLaunch(specAbs, r.harness, message);
   if (repo === undefined || repo === "")
     return fail("set Repo-name in repository policy before compiling a dispatch brief");
-  const file = selectionLedger(env, ref);
+  const file = selectionLedger(env, ref, options.ledger);
   const publishMode = publicationMode(fields, spec.role);
   const keys = ["Implement", "Review", "PR", "Land", "Evidence", "Checkpoints", "Verification"];
   const policy = Object.fromEntries([...fields].filter(([key]) => keys.includes(key)));
@@ -170,6 +171,7 @@ export function compileLaunch(
       file,
       specAbs,
       options.clock?.stamp,
+      options.ledger,
     ),
   };
 }

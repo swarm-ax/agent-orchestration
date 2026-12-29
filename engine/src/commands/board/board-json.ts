@@ -2,21 +2,28 @@ import { dirname, resolve } from "node:path";
 
 import { preference } from "../../core/assets.ts";
 import type { AssetsView } from "../../host/types.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { blake2b8Hex } from "./blake2b8.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
 import type { Asked } from "./board-answers.ts";
+import {
+  DEFAULT_LIMIT,
+  isBoardLanguage,
+  OPTIONAL_BOARD_FIELDS,
+  readJsonOptions,
+  type BoardJsonOptions,
+} from "./board-json-args.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
 import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
 
-const LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
-const DEFAULT_BUDGET = 16_384;
+export { checkJsonRawArgs, hasJsonOnlyFlag } from "./board-json-args.ts";
+
 const OMIT_HINT = "rerun with --fields or a larger --limit for omitted data";
+const STALE_CURSOR = "the board cursor is stale; restart board pagination without --cursor";
 
 type Envelope = {
   schema: 1;
-  ok: true;
+  ok: boolean;
   decision: { kind: string; code: number; summary: string; next: string | null };
   warnings: string[];
   data: Record<string, unknown>;
@@ -34,13 +41,24 @@ function makeEnvelope(
   warnings: string[],
   truncated = false,
   nextCursor: string | null = null,
+  code = 0,
 ): Envelope {
-  const kind = decision.startsWith("action: ") ? "action" : "ok";
-  const summary = decision.slice(kind.length + 2);
+  const kind =
+    code !== 0
+      ? decision.startsWith("action: ")
+        ? "action"
+        : "error"
+      : decision.startsWith("action: ")
+        ? "action"
+        : "ok";
+  const summary =
+    decision.startsWith("action: ") || decision.startsWith("ok: ") || decision.startsWith("error: ")
+      ? decision.slice(kind.length + 2)
+      : decision;
   return {
     schema: 1,
-    ok: true,
-    decision: { kind, code: 0, summary, next: kind === "action" ? summary : null },
+    ok: code === 0,
+    decision: { kind, code, summary, next: kind === "action" ? summary : null },
     warnings,
     data,
     truncated,
@@ -49,31 +67,73 @@ function makeEnvelope(
 }
 
 function omitData(data: Record<string, unknown>, decision: string, budget: number): Envelope {
-  const withWarning = makeEnvelope(data, decision, [OMIT_HINT], true);
-  if (byteLength(JSON.stringify(withWarning) + "\n") <= budget) return withWarning;
+  // Measure with truncated: false to match Python orch_json._omit_data.
+  const withWarning = makeEnvelope(data, decision, [OMIT_HINT], false);
+  if (byteLength(JSON.stringify(withWarning) + "\n") <= budget) {
+    withWarning.truncated = true;
+    return withWarning;
+  }
   return makeEnvelope(data, `action: ${OMIT_HINT}`, [], true);
 }
 
-/** `orch_json.board_output` for offset 0 and the default byte budget. */
+function projectFields(
+  data: Record<string, unknown>,
+  fields: readonly string[] | undefined,
+  warnings: string[],
+): Record<string, unknown> {
+  if (fields === undefined) return data;
+  const unknown = fields
+    .filter((name) => !Object.hasOwn(data, name) && !OPTIONAL_BOARD_FIELDS.includes(name))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (unknown.length > 0) warnings.push(`remove unknown --fields names: ${unknown.join(", ")}`);
+  const kept = new Set(fields);
+  const projected: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (kept.has(key)) projected[key] = value;
+  }
+  return projected;
+}
+
+/** `orch_json.board_output` for the parsed budget, cursor, and field projection. */
 function page(
   data: Data,
   decision: string,
   warnings: string[],
   plans: readonly PlanEntry[],
   close: string[],
+  opts: BoardJsonOptions = { limit: DEFAULT_LIMIT, cursor: undefined, fields: undefined },
 ) {
-  const signature = blake2b8Hex(JSON.stringify(plans.map((plan) => plan.slug)) + "\n");
-  const fullData: Record<string, unknown> = {
+  const notes = [...warnings];
+  const rawData: Record<string, unknown> = {
     ...data,
     ...(close.length === 0 ? {} : { close_due: close }),
     plans: [],
   };
-  let env = makeEnvelope(fullData, decision, warnings);
-  const metadataBudget = plans.length > 0 ? Math.floor(DEFAULT_BUDGET / 2) : DEFAULT_BUDGET;
-  if (byteLength(JSON.stringify(env) + "\n") > metadataBudget) {
-    env = omitData({ plans: [] }, decision, metadataBudget);
+  const projected = projectFields(rawData, opts.fields, notes);
+  const hasPlansKey = Object.hasOwn(projected, "plans");
+  const pagePlans = hasPlansKey ? plans : [];
+  const signature = blake2b8Hex(JSON.stringify(pagePlans.map((plan) => plan.slug)) + "\n");
+  const offset = opts.cursor?.offset ?? 0;
+  if (opts.cursor !== undefined && (opts.cursor.sig !== signature || offset >= pagePlans.length)) {
+    const stale = makeEnvelope({}, `action: ${STALE_CURSOR}`, [], false, null, 1);
+    return handled(1, [JSON.stringify(stale)]);
   }
-  if (plans.length === 0) return handled(0, [JSON.stringify(env)]);
+  let env = makeEnvelope(projected, decision, notes);
+  const metadataBudget = pagePlans.length > 0 ? Math.floor(opts.limit / 2) : opts.limit;
+  if (byteLength(JSON.stringify(env) + "\n") > metadataBudget) {
+    env = omitData(hasPlansKey ? { plans: [] } : {}, decision, metadataBudget);
+  }
+  if (pagePlans.length === 0) return handled(0, [JSON.stringify(env)]);
+  return renderPlanPage(env, pagePlans, offset, opts.limit, signature);
+}
+
+function renderPlanPage(
+  env: Envelope,
+  plans: readonly PlanEntry[],
+  offset: number,
+  limit: number,
+  signature: string,
+) {
   let truncated = env.truncated;
   env.truncated = true;
   env.next_cursor = `p${plans.length}-${signature}`;
@@ -84,23 +144,34 @@ function page(
   const suffix = head.slice(splitAt + marker.length - 1);
   let size = byteLength(head) + 1;
   const rows: string[] = [];
-  for (const plan of plans) {
+  for (let index = offset; index < plans.length; index++) {
+    const plan = plans[index];
+    if (plan === undefined) break;
     let row = plan.json;
     let rowSize = byteLength(row) + (rows.length > 0 ? 1 : 0);
-    if (size + rowSize > DEFAULT_BUDGET) {
+    if (size + rowSize > limit) {
       if (rows.length > 0) break;
       row = JSON.stringify({ plan: plan.slug, omitted: true });
       rowSize = byteLength(row);
       truncated = true;
     }
-    if (size + rowSize > DEFAULT_BUDGET) {
-      return handled(1, ["action: use a larger board --limit to fit the plan identifier"]);
+    if (size + rowSize > limit) {
+      const error = makeEnvelope(
+        {},
+        "action: use a larger board --limit to fit the plan identifier",
+        [],
+        false,
+        null,
+        1,
+      );
+      return handled(1, [JSON.stringify(error)]);
     }
     rows.push(row);
     size += rowSize;
   }
-  const hasMore = rows.length < plans.length;
-  const nextCursor = hasMore ? `"p${rows.length}-${signature}"` : "null";
+  const end = offset + rows.length;
+  const hasMore = end < plans.length;
+  const nextCursor = hasMore ? `"p${end}-${signature}"` : "null";
   const tail = suffix
     .replace('"truncated":true', `"truncated":${String(truncated || hasMore)}`)
     .replace(`"next_cursor":"p${plans.length}-${signature}"`, `"next_cursor":${nextCursor}`);
@@ -125,10 +196,10 @@ export function boardPageLanguage(env: BoardEnv, assets: AssetsView | undefined)
   const files = plansEntries(dir) ?? [];
   if (files.includes(".forge-states.json")) deferNow("forge cache needs Python");
   const language = assets === undefined ? undefined : preference(assets.raw, "board.language");
-  return typeof language === "string" && LANGUAGE.test(language) ? language : "en";
+  return typeof language === "string" && isBoardLanguage(language) ? language : "en";
 }
 
-export function boardItem(
+function boardItemFields(
   view: BoardStatus,
   row: Row,
   asked: Asked | undefined,
@@ -139,8 +210,6 @@ export function boardItem(
     deferNow("board JSON item hold scope needs Python");
   if (row.decisions !== "") deferNow("board JSON decision history needs Python");
   const { harnesses } = row;
-  if (Object.keys(harnesses).some((key) => String(Number(key)) === key))
-    deferNow("board JSON thread order needs Python");
   return {
     item: row.item,
     title: row.item,
@@ -177,10 +246,46 @@ export function boardItem(
   };
 }
 
+export function boardItem(
+  view: BoardStatus,
+  row: Row,
+  asked: Asked | undefined,
+): Record<string, unknown> {
+  if (Object.keys(row.harnesses).some((key) => String(Number(key)) === key))
+    deferNow("board JSON thread order needs Python");
+  return boardItemFields(view, row, asked);
+}
+
+function harnessesJson(row: Row): string {
+  const seen = new Set<string>();
+  const pairs: string[] = [];
+  for (const tid of row.threads) {
+    if (seen.has(tid) || !Object.hasOwn(row.harnesses, tid)) continue;
+    seen.add(tid);
+    pairs.push(`${JSON.stringify(tid)}:${JSON.stringify(row.harnesses[tid])}`);
+  }
+  return `{${pairs.join(",")}}`;
+}
+
+function serializeItem(view: BoardStatus, row: Row, asked: Asked | undefined): string {
+  const fields = boardItemFields(view, row, asked);
+  if (!Object.keys(row.harnesses).some((key) => String(Number(key)) === key)) {
+    return JSON.stringify(fields);
+  }
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(fields)) {
+    const encoded = key === "thread_harnesses" ? harnessesJson(row) : JSON.stringify(value);
+    parts.push(`${JSON.stringify(key)}:${encoded}`);
+  }
+  return `{${parts.join(",")}}`;
+}
+
 function planJson(view: BoardStatus, asked: ReadonlyMap<Row, Asked>): string {
   const { plan } = view;
   const updated = new Date(Math.floor(plan.mtime) * 1000).toISOString();
-  if (updated.length !== 24 || view.age >= 1e8) deferNow("board JSON timestamp needs Python");
+  const year = Number(updated.slice(0, 4));
+  if (updated.length !== 24 || year < 1 || year > 9999 || view.age >= 1e16)
+    deferNow("board JSON timestamp needs Python");
   const head = JSON.stringify({
     plan: plan.slug,
     has_items: plan.rows !== undefined,
@@ -195,10 +300,13 @@ function planJson(view: BoardStatus, asked: ReadonlyMap<Row, Asked>): string {
     forge_incomplete: false,
     nudge: null,
     ...(plan.holds.length === 0 ? {} : { holds: plan.holds }),
-    items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
     threads: [],
   });
-  return head.slice(0, -1) + ',"age_hours":' + age + "," + tail.slice(1);
+  const items = view.rows.map((row) => serializeItem(view, row, asked.get(row))).join(",");
+  const marker = '"threads":[]';
+  const splitAt = tail.lastIndexOf(marker);
+  const withItems = tail.slice(1, splitAt) + `"items":[${items}],` + tail.slice(splitAt);
+  return head.slice(0, -1) + ',"age_hours":' + age + "," + withItems;
 }
 
 export function boardPage(
@@ -239,6 +347,7 @@ export function boardPage(
     ],
     plans.map((view) => ({ slug: view.plan.slug, json: planJson(view, asked) })),
     close,
+    readJsonOptions(parsed.flags),
   );
 }
 
