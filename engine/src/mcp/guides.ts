@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,16 +11,43 @@ const root = fileURLToPath(
 const suffix = ".md";
 export const guideScheme = "orch://guides/";
 
-export const guideTopics = (): string[] =>
-  readdirSync(root)
+type TopicEntry = { key: string; topics: string[] };
+const maxCachedDirs = 16;
+const topicCache = new Map<string, TopicEntry>();
+
+function dirKey(dir: string): string | undefined {
+  const stat = statSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (stat === undefined) return undefined;
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function listedTopics(dir: string): string[] {
+  const key = dirKey(dir);
+  const existing = topicCache.get(dir);
+  if (key !== undefined && existing?.key === key) return existing.topics;
+  const topics = readdirSync(dir)
     .filter((file) => file.endsWith(suffix) && !file.startsWith("changelog"))
     .map((file) => file.slice(0, -suffix.length))
     .sort();
+  if (key !== undefined) {
+    if (!topicCache.has(dir) && topicCache.size >= maxCachedDirs) {
+      const oldest = topicCache.keys().next().value;
+      if (oldest !== undefined) topicCache.delete(oldest);
+    }
+    topicCache.set(dir, { key, topics });
+  } else {
+    topicCache.delete(dir);
+  }
+  return topics;
+}
 
-export function readGuide(topic: string, card?: string): string {
-  if (!guideTopics().includes(topic))
-    throw new ToolInputError(`action: pass topic as one of ${guideTopics().join(", ")}`);
-  const markdown = readFileSync(join(root, topic + suffix), "utf8");
+export const guideTopics = (dir = root): string[] => listedTopics(dir).slice();
+
+export function readGuide(topic: string, card?: string, dir = root): string {
+  const topics = listedTopics(dir);
+  if (!topics.includes(topic))
+    throw new ToolInputError(`action: pass topic as one of ${topics.join(", ")}`);
+  const markdown = readFileSync(join(dir, topic + suffix), "utf8");
   if (card === undefined) return markdown;
   const cards = lookupRuleCard(compileRuleCards([{ file: topic + suffix, markdown }]), {
     topic: card,

@@ -14,8 +14,34 @@ import {
 } from "./daemon-checkout.ts";
 import { listening, maxRequest, oversizeReply } from "./daemon-frames.ts";
 
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 type EventBus = import("./daemon-events.ts").EventBus;
 type Python = () => string | undefined;
+type CachedMod<T> = {
+  value: T | undefined;
+  pending: Promise<T> | undefined;
+  load: () => Promise<T>;
+};
+function cachedMod<T>(load: () => Promise<T>): CachedMod<T> {
+  return { value: undefined, pending: undefined, load };
+}
+function loadMod<T>(slot: CachedMod<T>): Promise<T> {
+  if (slot.pending !== undefined) return slot.pending;
+  const pending = slot.load().then((mod) => {
+    slot.value = mod;
+    return mod;
+  });
+  slot.pending = pending;
+  void pending.catch(() => {
+    if (slot.pending === pending) slot.pending = undefined;
+  });
+  return pending;
+}
+const httpModSlot = cachedMod(() => import("./mcp/http.ts"));
+const rpcModSlot = cachedMod(() => import("./daemon-rpc.ts"));
+const proxyModSlot = cachedMod(() => import("./mcp/proxy.ts"));
+const listenModSlot = cachedMod(() => import("./mcp/listen.ts"));
 type Handle = (
   line: string,
   context: string,
@@ -139,7 +165,7 @@ async function mcp(
   stream: Stream,
   python: Python,
 ) {
-  const { serveMcp, transportEnabled } = await import("./mcp/http.ts");
+  const { serveMcp, transportEnabled } = httpModSlot.value ?? (await loadMod(httpModSlot));
   if (!transportEnabled(process.env)) {
     res
       .writeHead(404, { "Content-Type": "text/plain", Connection: "close" })
@@ -148,8 +174,8 @@ async function mcp(
   }
   const closed = new AbortController();
   res.once("close", () => closed.abort());
-  const { keyed } = await import("./daemon-rpc.ts");
-  const { transportSend } = await import("./mcp/proxy.ts");
+  const { keyed } = rpcModSlot.value ?? (await loadMod(rpcModSlot));
+  const { transportSend } = proxyModSlot.value ?? (await loadMod(proxyModSlot));
   const send = async (request: unknown): Promise<unknown> => {
     const left = deadline - performance.now();
     if (closed.signal.aborted || left <= 0) throw new Error("closed");
@@ -162,14 +188,14 @@ async function mcp(
   };
   let text: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    text = utf8.decode(bytes);
   } catch {
     res
       .writeHead(400, { "Content-Type": "application/json", Connection: "close" })
       .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
     return;
   }
-  const { openListen } = await import("./mcp/listen.ts");
+  const { openListen } = listenModSlot.value ?? (await loadMod(listenModSlot));
   if (res.destroyed) return;
   const listen = (request: Record<string, unknown>) => openListen(res, request, bus, process.env);
   const reply = await serveMcp(req.headers, text, send, process.env, engineVersion, listen);
@@ -185,7 +211,7 @@ async function answer(
   req: IncomingMessage,
   res: ServerResponse,
   expected: Buffer,
-  current: () => boolean,
+  current: (cached?: boolean) => boolean,
   respond: Handle,
   isClosing: () => boolean,
   bus: EventBus,
@@ -210,7 +236,7 @@ async function answer(
       .end(oversizeReply);
     return;
   }
-  if (res.destroyed || !current()) return;
+  if (res.destroyed || !current(modern)) return;
   if (modern) {
     await mcp(req, res, bytes, respond, deadline, bus, stream, python);
     return;
@@ -219,7 +245,7 @@ async function answer(
   const skew = versions?.length !== 1 || versions[0] !== engineVersion;
   let raw: string;
   try {
-    raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    raw = utf8.decode(bytes);
     JSON.parse(raw);
   } catch {
     res
@@ -248,7 +274,7 @@ export async function startHttp(
   path: string,
   runtime: string,
   signal: AbortSignal,
-  current: () => boolean,
+  current: (cached?: boolean) => boolean,
   respond: Handle,
   bus: EventBus,
   python: Python,
