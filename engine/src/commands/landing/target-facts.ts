@@ -9,9 +9,9 @@ import { isCommitSha, reviewCommit, uniqueMergeBase, type Git } from "../review/
 import { Defer, isAscii } from "../review/report-text.ts";
 import { isReadError } from "./forge/errors.ts";
 import type { Target, TargetPorts, TipPolicy } from "./ports.ts";
+import { surrogateEscapeDecode } from "./remote-name.ts";
 import { LandingTimeout } from "./stop.ts";
-import { blankTarget, gitFix } from "./target-project.ts";
-import type { TargetFacts, UnresolvedHead } from "./target-project.ts";
+import { blankTarget, gitFix, type TargetFacts, type UnresolvedHead } from "./target-project.ts";
 
 /** Where the reads run. */
 export type FactReader = {
@@ -55,10 +55,12 @@ export function faithfulGit(git: Git, root: string): Git {
     if (![root, ...args].every(passable))
       throw new Defer("a Git argument holds NUL or a lone surrogate");
     const result = git(args, input);
-    try {
-      utf8.decode(result.stdoutBytes);
-    } catch {
-      throw new Defer("Git output is not valid UTF-8");
+    if (!(args.length === 1 && args[0] === "remote")) {
+      try {
+        utf8.decode(result.stdoutBytes);
+      } catch {
+        throw new Defer("Git output is not valid UTF-8");
+      }
     }
     // Only the decoded stderr is kept: a U+FFFD may stand for bytes that are not UTF-8.
     if (result.stderr.includes("\ufffd")) throw new Defer("Git stderr may not be valid UTF-8");
@@ -69,18 +71,13 @@ export function faithfulGit(git: Git, root: string): Git {
 /**
  * `_remote_names`: the `git remote` lines. A failed or timed-out read defers: Python runs it with no
  * deadline and reads a failure as no remotes, and an unreadable list must never pass for an empty one.
+ * Non-UTF-8 bytes stay as surrogate escapes so listing them never drops other remotes.
  */
 export function remoteNames(git: Git): string[] {
   const listed = git(["remote"]);
   if (listed.code === GIT_TIMEOUT_CODE) throw new Defer("git remote timed out");
   if (listed.code !== 0) throw new Defer(`git remote exited ${listed.code}`);
-  let text: string;
-  try {
-    text = utf8.decode(listed.stdoutBytes);
-  } catch {
-    // Python keeps the bytes as surrogate escapes and passes them back to Git.
-    throw new Defer("a remote name is not valid UTF-8");
-  }
+  const text = surrogateEscapeDecode(listed.stdoutBytes);
   const lines = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   return lines.filter((name) => name !== "");
 }

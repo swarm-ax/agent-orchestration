@@ -21,9 +21,8 @@ import type {
   Reminder,
   TargetCheckInput,
 } from "./entry.ts";
-import { sha } from "./preflight-oracle.process.test.ts";
-import { fakeGit } from "./target-check-oracle.process.test.ts";
-import type { GitAnswers } from "./target-check-oracle.process.test.ts";
+import { fakeGit, sha } from "./target-fake.test.ts";
+import type { GitAnswers } from "./target-fake.test.ts";
 
 const [B, H, T] = [sha("b"), sha("a"), sha("c")];
 const ARGS: LandArgs = { risk: "low", ref: "PR-1", repo: "/repo", base: B, head: H };
