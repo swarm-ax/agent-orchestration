@@ -12,6 +12,7 @@ import {
   makeBoardReconcile,
   noAlerts,
   publishBoard,
+  publishError,
   requirePortedSections,
   withProposal,
 } from "./extras.ts";
@@ -102,6 +103,8 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   if (assets !== undefined) noAlerts(pdir);
   if (parsed.flags.has("--publish") && parsed.flags.has("--mine"))
     deferNow("board publish writes a file");
+  if (parsed.flags.has("--publish") && parsed.flags.has("--reconcile"))
+    deferNow("board publish with --reconcile needs Python");
   if (parsed.flags.has("--forge-repo") && !parsed.flags.has("--reconcile"))
     deferNow("--forge-repo without --reconcile needs Python");
   // A host without assets has no other guard, and the claim writes the nudge state.
@@ -156,10 +159,7 @@ function missingPlans(
   fallback: () => SelectionResult,
 ): SelectionResult {
   if (reconcile && hasForgeRepo) return deferNow("reconcile without plans folder needs Python");
-  if (publishTarget !== undefined)
-    return handled(1, [
-      `error: 1 problem(s); action: restore plan access and pass a writable board --publish file (got '${publishTarget}')`,
-    ]);
+  if (publishTarget !== undefined) return publishError(publishTarget);
   return fallback();
 }
 
@@ -187,7 +187,8 @@ function showBoard(
   const advisory = extras?.advisory;
   const json = parsed.flags.has("--json");
   const publishTarget = pathFlag(parsed, "--publish");
-  const language = json || publishTarget !== undefined ? boardPageLanguage(env, assets) : undefined;
+  const structured = json || publishTarget !== undefined;
+  const language = structured ? boardPageLanguage(env, assets) : undefined;
   const reconcile = parsed.flags.has("--reconcile");
   const hasForgeRepo =
     typeof parsed.flags.get("--forge-repo") === "string" && parsed.flags.get("--forge-repo") !== "";
@@ -210,7 +211,7 @@ function showBoard(
   )
     return empty(true);
   if (assets === undefined && hasPlans) noAlerts(pdir);
-  const mode = json ? "board-json" : "board";
+  const mode = structured ? "board-json" : "board";
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
   const read = () => (hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : []);
   return planBoard(

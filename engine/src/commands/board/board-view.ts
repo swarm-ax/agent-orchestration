@@ -384,6 +384,17 @@ function emitPageOrPublish(
   return ctx.page?.(projection);
 }
 
+function prepareTextReport(
+  ctx: Ctx,
+  views: readonly BoardStatus[],
+  rows: readonly Line[],
+): string[] {
+  if (ctx.page !== undefined) return [];
+  const ageLines = ageLinesOf(ctx, views);
+  for (const { row } of rows) if (row.group !== "needs-owner") itemDecisions(row);
+  return ageLines;
+}
+
 function report(
   ctx: Ctx,
   pdir: string,
@@ -420,11 +431,11 @@ function report(
     advisory,
     health,
   );
+  const cell = cellOf(ctx.full);
+  // Compute deferrable report text before emitting or publishing so no write precedes a deferral.
+  const ageLines = prepareTextReport(ctx, views, rows);
   const exported = emitPageOrPublish(ctx, projection, publish);
   if (exported !== undefined) return exported;
-  const cell = cellOf(ctx.full);
-  const ageLines = ageLinesOf(ctx, views);
-  for (const { row } of rows) if (row.group !== "needs-owner") itemDecisions(row);
   const ov = ownerSection(ctx, vars, pdir, owner, views.length > 0, needsOwner, commands);
   if (ov !== undefined && "exit" in ov) return ov.exit;
   const rank = (l: Line) =>
