@@ -1,11 +1,18 @@
 // `orch_gate_state.py` records and `<ledger>.gates.json`. The index lock is the SQLite lock file Python shares (`gatesLockPath`).
-import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readDescriptor,
+  statSync,
+  readRegularFile,
+} from "../../regular-file.ts";
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
 import { pyDumpsCompact as compact } from "../landing/forge/executable.ts";
-import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { isDict, pyJsonLoads, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import {
   boundedLock,
@@ -50,7 +57,7 @@ function readPlainIndex(index: string): Buffer {
     const info = fstatSync(fd);
     if (!info.isFile() || (info.mode & 0o444) === 0)
       deferNow("gate index is not a readable plain file");
-    return readFileSync(fd);
+    return readDescriptor(fd);
   } finally {
     closeSync(fd);
   }
@@ -64,7 +71,7 @@ function load(index: string, plain: boolean): PyJson | undefined {
     else {
       const info = statSync(index);
       if (!info.isFile() && !info.isDirectory()) deferNow("gate index is not a plain file");
-      bytes = readFileSync(index);
+      bytes = readRegularFile(index);
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;

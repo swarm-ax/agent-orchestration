@@ -1,9 +1,9 @@
-import { chmodSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ScannerRequired } from "../projection/fold.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
+import { readRegularFile, chmodSync, lstatSync } from "../regular-file.ts";
 import { candidates } from "./candidates.ts";
 import { canonical, revision, type Manifest, type Stats } from "./cursor.ts";
 import {
@@ -122,7 +122,7 @@ function readPointer(cacheDir: string): { generation: string; boot: Boot } {
   if (stat.size === 0) throw new InProcessError("empty", "Projection pointer empty");
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(ptrPath, "utf8"));
+    raw = JSON.parse(readRegularFile(ptrPath, "utf8"));
   } catch {
     throw new InProcessError("rebuild", "Invalid projection pointer JSON");
   }

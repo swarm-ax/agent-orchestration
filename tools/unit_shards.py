@@ -420,6 +420,9 @@ ENGINE_STANDALONE = {
         "tools-cli-reviewers",
         "tools-cli-spec",
     )},
+    "src/regular-file.test.ts",
+    "src/regular-file.ts",
+    "src/rpc-process-state.ts",
     *{f"src/{name}.test.ts" for name in (
         "brief",
         "brief.process",

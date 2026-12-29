@@ -12,18 +12,6 @@ import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-ro
 
 export { encode };
 
-export function directory(cwd: unknown): string | undefined {
-  if (cwd === undefined || cwd === null) return process.cwd();
-  if (typeof cwd !== "string" || !cwd || !cwd.isWellFormed()) return undefined;
-  try {
-    fs.accessSync(cwd, fs.constants.X_OK);
-    if (fs.statSync(cwd).isDirectory()) return fs.realpathSync.native(cwd);
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
@@ -124,8 +112,8 @@ const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   return dispatchSliceC(command, args, { cwd, route });
 };
 
-/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Only the CLI
- * passes a `gate`. */
+/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Both paths
+ * can pass a gate with its own handler. */
 export function keyedMutation(
   command: string,
   argv: string[],

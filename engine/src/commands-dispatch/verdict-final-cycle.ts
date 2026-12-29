@@ -1,12 +1,11 @@
 // The hold of a corrected-candidate cycle (`post_cap_fix_review: once`) whose verdict is recorded.
-import { readFileSync } from "node:fs";
-
 import { compareTrees } from "../commands-routing/select-replay-git.ts";
 import { recordedVerdict } from "../commands/landing/cap-cycle.ts";
 import { replayReservations } from "../commands/landing/cap-reservations.ts";
 import { capTargetOptions } from "../commands/landing/preflight.ts";
 import * as rev from "../commands/review/entry.ts";
 import { checkoutGit } from "../core/git-checkout.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { budgetHistory } from "./verdict-holds.ts";
 import type { Slot, Stop } from "./verdict-range.ts";
@@ -45,7 +44,7 @@ export function recordedCycle(
 ): Stop {
   const read: { options?: ReturnType<typeof rev.reviewOptions> } = {};
   capTargetOptions(assets, target, (policy) => {
-    const text = readFileSync(assetsPath, "utf8");
+    const text = readRegularFile(assetsPath, "utf8");
     read.options = rev.reviewOptions({ map: assets, text, harness: null }, policy);
     return {};
   });

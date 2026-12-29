@@ -3,6 +3,9 @@ import type { ChildProcess } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import process from "node:process";
 
+import { stdinDisabled } from "./regular-file.ts";
+export { setRpcNoStdin } from "./regular-file.ts";
+
 // Standard input that a command read before it left the call to Python. The bytes stay here, so that
 // the dispatcher (`dispatcher.ts`) can give Python all of them, then what is still to come.
 //
@@ -96,6 +99,7 @@ function pull(fd: number, chunks: Buffer[], limit: number, deadline: number): vo
  * cannot be read without blocking (it is then left unread). A repeated call gives the same answer.
  */
 export function readStdin(limit: number): Buffer | undefined {
+  if (stdinDisabled()) return undefined;
   if (taken === undefined) {
     const fd = openInput();
     if (fd === undefined) return undefined;

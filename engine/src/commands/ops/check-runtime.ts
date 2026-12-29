@@ -1,8 +1,7 @@
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
-
 import { parseAssets, preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { accessSync, constants, readRegularFile, statSync } from "../../regular-file.ts";
 import { engineDir } from "../../rpc-wire.ts";
 import { DEFAULT_ENGINE, pythonRefusal, type RuntimeOptions } from "../../slice-router/router.ts";
 import { deferNow } from "../selection/types.ts";
@@ -47,8 +46,11 @@ function sourceAvailable(engine: string): boolean {
     if (!shim.isFile() || shim.dev !== real.dev || shim.ino !== real.ino) return false;
     for (const name of SOURCES.split(" "))
       if (!statSync(`${engine}/src/${name}`).isFile()) return false;
-    const meta = JSON.parse(readFileSync(`${pkg}/package.json`, "utf8")) as Record<string, unknown>;
-    const pin = readFileSync(`${engine}/../.nvmrc`, "utf8").trim();
+    const meta = JSON.parse(readRegularFile(`${pkg}/package.json`, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const pin = readRegularFile(`${engine}/../.nvmrc`, "utf8").trim();
     const major = VERSION.exec(pin)?.[1];
     return meta.name === "node" && meta.version === pin && Number(major) >= 26;
   } catch {

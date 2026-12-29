@@ -16,7 +16,7 @@ import {
 } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
-import { skillFile, textOf } from "./files.ts";
+import { readRegularFile, skillFile, textOf } from "./files.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -103,7 +103,7 @@ export function physical(path: string): string {
 export function skillVersion(): string {
   let text = "";
   try {
-    text = fs.readFileSync(skillFile("SKILL.md"), "utf8");
+    text = readRegularFile(skillFile("SKILL.md"), "utf8");
   } catch {
     return deferNow("skill version needs Python");
   }

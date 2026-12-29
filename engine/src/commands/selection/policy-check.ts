@@ -1,13 +1,13 @@
 // What `orch.py policy --check` verifies beyond a plain `policy`: the retro preferences of
 // assets.yaml (`report_retro_cap_preferences`), and the links in policy-links.ts. Every repair of
 // the assets structure keeps Python's wording: the port only proves that Python has none.
-import { readFileSync } from "node:fs";
 
 import { parseYaml, pyRepr, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { ownLineFlow, splitLines, stripComment, type YamlOptions } from "../../core/yaml.ts";
 import { HARNESS_ID, modelledText } from "../../host/text.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { asMap, commentLine, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
@@ -27,7 +27,7 @@ export function plainValue(path: string, key: string, value: unknown): void {
   const plain = pythonRegex(
     String.raw`^[ \t]*(?:- )?${key}:(?:[ \t]+(?:[0-9]+|[A-Za-z]+))${optional}[ \t]*(?:#.*)?\Z`,
   );
-  const lines = splitLines(readFileSync(path, "utf8"));
+  const lines = splitLines(readRegularFile(path, "utf8"));
   if (lines.some((line) => line.includes(key) && !plain.test(line))) deferNow("number spelling");
 }
 
@@ -41,7 +41,7 @@ const repairable = pythonRegex("retro|cap_exempt_severity|harnesses|preference(?
 function plainMarkup(path: string, assets: YamlMap): number[] {
   const floats: number[] = [];
   if (!regularFile(path)) return floats;
-  const text = readFileSync(path, "utf8");
+  const text = readRegularFile(path, "utf8");
   modelledText(text.replaceAll(commentLine, ""));
   const markup = () => {
     const words = splitLines(text).map(stripComment).join("\n");

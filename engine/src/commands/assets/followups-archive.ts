@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import {
   floatRepr,
@@ -32,7 +33,7 @@ export const observationNote =
   "note: follow-up dates could not be saved; check assets access and format";
 export function readAssetsText(path: string): string | undefined {
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(path));
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readRegularFile(path));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT")
       deferNow(`assets unreadable: ${(err as Error).message}`);
@@ -158,7 +159,7 @@ function readArchiveRows(path: string): PyObject[] {
   try {
     const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
     rows = decoder
-      .decode(fs.readFileSync(path))
+      .decode(readRegularFile(path))
       .replaceAll("\r\n", "\n")
       .replaceAll("\r", "\n")
       .split("\n")

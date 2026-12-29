@@ -3,7 +3,6 @@ import {
   constants,
   lstatSync,
   openSync,
-  readFileSync,
   readSync,
   realpathSync,
   statSync,
@@ -15,6 +14,7 @@ import { pathToFileURL } from "node:url";
 
 import { assistantFinal, type CodexRecord } from "../codex-assistant-final.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { dumpsReceiptAscii, recoverReceipt } from "./digest-receipt.ts";
 import {
@@ -141,7 +141,7 @@ function readCodex(full: string): string | undefined {
   if (size > MAX_ROLLOUT_BYTES) deferNow("source too large for sync digest");
   let decoded: string;
   try {
-    decoded = strictUtf8.decode(readFileSync(full));
+    decoded = strictUtf8.decode(readRegularFile(full));
   } catch {
     return deferNow("source unreadable or invalid utf-8");
   }

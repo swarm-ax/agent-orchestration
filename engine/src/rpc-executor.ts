@@ -5,21 +5,24 @@ import { parseScope } from "./commands/shared/namespace.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
 import {
-  directory,
   encode,
   deferOptions,
   keyedCommands,
-  keyedMutation,
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
+import { directory, resetWrite, writeGuard, withCallerProcessState } from "./rpc-process-state.ts";
 import * as slices from "./slice-router/entry.ts";
-import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
+import {
+  type Permit,
+  rpcHandler,
+  rpcMutation,
+  keyedGates,
+  takeKey,
+} from "./slice-router/rpc-gates.ts";
 
-const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
-type Permit = (command: string, argv: readonly string[]) => boolean;
 type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit };
 type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
@@ -77,11 +80,7 @@ function invoke(
     nativeAvailable: false,
     nodeAvailable: true,
   };
-  const handler = sliceA.has(command)
-    ? slices.dispatchSliceA
-    : command === "scope"
-      ? slices.dispatchSliceB
-      : slices.dispatchSliceC;
+  const handler = rpcHandler(command);
   resetWrite();
   try {
     const result = handler(command, argv, { cwd: caller.cwd, route });
@@ -144,7 +143,7 @@ function prepare(
 
 function withHarness(caller: Caller, harness: string | null): Caller {
   if (harness === null || harness.trim() === "") return caller;
-  return { cwd: caller.cwd, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
+  return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
@@ -211,7 +210,8 @@ function keyedAction(
   index: number,
   key: string | undefined,
 ): Action {
-  if (command !== "operator-turn" && !keyedCommands.has(command)) return defer;
+  if (command !== "operator-turn" && !keyedCommands.has(command) && !keyedGates.has(command))
+    return defer;
   const previous = argv[index - 1] ?? "";
   if (previous.startsWith("--") && !previous.includes("=")) {
     if (command !== "log" || previous !== "--note") return defer;
@@ -224,7 +224,11 @@ function keyedAction(
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
   return () => {
-    const reply = keyedMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
+    const rest = keyedGates.has(command)
+      ? takeKey(argv, true)?.rest
+      : argv.toSpliced(index, separate ? 2 : 1);
+    if (!rest) return defer;
+    const reply = rpcMutation(command, rest, caller, key);
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
     return reply.code === -32603
@@ -360,11 +364,8 @@ export function executeRpc(
     return encode(error(null, -32700, "Parse error"));
   }
   const caller = resolveCaller(context);
-  const mask = caller?.mask;
-  const previous = typeof mask === "number" ? process.umask(mask) : undefined;
-  try {
-    return execute(request, caller && permit ? { ...caller, permit } : caller);
-  } finally {
-    if (previous !== undefined) process.umask(previous);
-  }
+  if (!caller) return execute(request, undefined);
+  return withCallerProcessState(caller, (valid) =>
+    execute(request, valid ? (permit ? { ...caller, permit } : caller) : undefined),
+  );
 }

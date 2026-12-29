@@ -1,11 +1,11 @@
 // `receipts.bind` and the `ok` row of `_dispatch_result`. Under `reviews.lock.sqlite`, only the
 // gate check, read-journal verification and the bind run; relevant changes release the lock and
 // rebuild outside (at most 3 optimistic attempts + 1 serialized fallback).
-import { readFileSync } from "node:fs";
 
 import { AppendFailed } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
@@ -76,7 +76,7 @@ function makeWriter(
 ): ReviewWrite {
   const write = reviewWriter(
     real,
-    { map: assets, text: readFileSync(assetsPath, "utf8") },
+    { map: assets, text: readRegularFile(assetsPath, "utf8") },
     { env: env.env ?? {}, skillVersion: skillVersion() },
   );
   write.check();
