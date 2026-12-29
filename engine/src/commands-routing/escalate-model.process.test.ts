@@ -13,6 +13,11 @@ const flags = (current: string, ...offers: string[]) => ({
 const backoff = (provider: string, model: string, until: string) =>
   ledgerRow({ event: "capacity", provider, model, step: 0, until });
 
+const oneCoordinator = (config: string) => {
+  for (const file of ["plans/pruning.md", "plans/compost.md", "../../notes/shared-plan.md"])
+    replace(file, "Owner thread: t-1", "Owner thread: t-other")(config);
+};
+
 runCases([
   {
     name: "reviewer family order takes precedence over pool policy",
@@ -133,9 +138,30 @@ runCases([
     says: "-> antigravity/gemini-4-neon @ medium",
   },
   {
-    name: "a stronger gated effort still defers without writing",
+    name: "a stronger gated effort asks for approval without writing",
     flags: flags(`${sol}@xhigh`, sol),
-    reason: "emergency escalation",
+    code: 3,
+    quiet: true,
+    says: "only emergency models or efforts are higher",
+  },
+  {
+    name: "an emergency offer asks the owning coordinator",
+    flags: flags(`${sol}@xhigh`, sol),
+    edit: oneCoordinator,
+    code: 3,
+    quiet: true,
+    says: "ask coordinator t-coordinator: approve emergency codex:gpt-6-2-sol@max",
+  },
+  {
+    name: "an unrated rung asks the owning coordinator",
+    flags: flags(`${sol}@none`, sol),
+    edit(config) {
+      oneCoordinator(config);
+      pref("tier_floors: {T2: 100}")(config);
+    },
+    code: 3,
+    quiet: true,
+    says: "ask coordinator t-coordinator: resolve unrated rung",
   },
   {
     name: "a fully rated higher rung is required to leave the current route",

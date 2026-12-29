@@ -2,6 +2,7 @@ import { planTexts } from "../commands-dispatch/pause-check.ts";
 import { scanPlanText } from "../commands/plans/plan-file.ts";
 import { isClosed } from "../commands/plans/table.ts";
 import { strip } from "../core/yaml.ts";
+import { detectDiscoveryHarness } from "../host/discovery-harness.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { ownerThreadOf } from "../plan-catalog/pauses.ts";
 import { scanFieldValues } from "../plan-catalog/queries.ts";
@@ -68,4 +69,8 @@ export function coordinatorTarget(
     matches.push(target);
   }
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function escalationCoordinator(host: SelectHost, env: RoutingEnv): string | undefined {
+  return coordinatorTarget(host, env, detectDiscoveryHarness(env.env) ?? "");
 }
