@@ -249,7 +249,7 @@ export function reservedItems(path: string): string[] | "unreadable" {
   if (read === "unreadable") return "unreadable";
   let data: unknown;
   try {
-    data = JSON.parse(read.bytes.toString("utf8"));
+    data = JSON.parse(utf8.decode(read.bytes));
   } catch {
     return "unreadable";
   }
