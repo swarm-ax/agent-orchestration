@@ -300,7 +300,9 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
     line,
     message: `${message}; action: fix line ${line} of ${path}`,
   }));
-  const items: ItemRow[] = read ?? [...table.rows].map(([id, cells]) => ({ id, cells }));
+  const items: ItemRow[] = read ?? [];
+  if (read === undefined)
+    for (const id of table.rows.keys()) items.push({ id, cells: table.rows.get(id) ?? [] });
   const claims = items.flatMap(({ id, cells, line }) => {
     const lineOf = () => line ?? itemLine(table, id);
     const field = (key: string) => decode(cells[fields.indexOf(key)] ?? "");
