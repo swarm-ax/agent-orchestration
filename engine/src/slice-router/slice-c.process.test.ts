@@ -142,9 +142,27 @@ const specs: Spec[] = [
   ro("digest of a missing input", [["digest", "--from", "codex", "--input", "none.jsonl"]]),
   ro("digest with the wrong source flags", [["digest", "--from", "t3"]]),
   ro("report without its flags", [["report"]]),
-  dfr("report", "--conversation-language needs Python", [
-    ["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"],
-  ]),
+  mut(
+    "report uses the observed conversation language",
+    [
+      [
+        "report",
+        "--event",
+        "e",
+        "--kind",
+        "update",
+        "--conversation-language",
+        "es-419",
+        "--now",
+        "2026-01-01T00:00:00Z",
+      ],
+    ],
+    {
+      host: true,
+      work: { ".agents/orchestration.md": "# Orchestration policy\n\n- Repo-name: orchard\n" },
+      wrote: '"event":"report"',
+    },
+  ),
   mut("log --event select with --ref", [["log", ...SELECT, "--ref", "x"]], {
     host: true,
     wrote: '"ref_identity"',
@@ -433,7 +451,12 @@ function build(spec: Spec, base: string): Box {
   const path = process.env.PATH ?? "";
   if (spec.git !== undefined && spec.git !== false) {
     const [fixed, me] = ["2026-01-01T00:00:00+00:00", "t@example.com"];
-    const env = { PATH: path, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const env = {
+      PATH: path,
+      HOME: home,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
     const dates = { GIT_AUTHOR_DATE: fixed, GIT_COMMITTER_DATE: fixed };
     const names = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: me, GIT_COMMITTER_NAME: "t" };
     const full = { ...env, ...dates, ...names, GIT_COMMITTER_EMAIL: me };

@@ -29,7 +29,7 @@ const DEFAULT_LANGUAGE = "the owner's message language";
 export type ReportContext = {
   repo: string | undefined;
   rotateAt: number;
-  language: string;
+  language: string | undefined;
   acks: boolean;
   assets: YamlMap;
   boardPolicy: boolean;
@@ -111,10 +111,16 @@ function resolveReportRepo(
   return resolveCandidate(path, alias);
 }
 
-function ownerLanguage(assets: YamlMap, policyLang: string | undefined): string {
+function ownerLanguage(assets: YamlMap, policyLang: string | undefined): string | undefined {
   const pref = preference(assets, "owner_language");
   if (typeof pref === "string" && OWNER_LANGUAGE.test(pref)) return pref;
-  return policyLang ?? DEFAULT_LANGUAGE;
+  return policyLang;
+}
+
+export function reportLanguage(configured: string | undefined, observed: string): string {
+  if (observed !== "" && !OWNER_LANGUAGE.test(observed))
+    refuse("pass a language tag with --conversation-language");
+  return configured ?? (observed || DEFAULT_LANGUAGE);
 }
 
 function reportAcks(assets: YamlMap, policyAcks: boolean | undefined): boolean {
@@ -130,7 +136,7 @@ export function defaultReportContext(env: LedgerEnv): ReportContext {
   return {
     repo: resolveReportRepo(env, cwd, policy.repoName, (name) => name),
     rotateAt: ROTATE_BYTES,
-    language: policy.language ?? DEFAULT_LANGUAGE,
+    language: policy.language,
     acks: policy.acks ?? false,
     assets: new Map(),
     boardPolicy: policy.boardPolicy === true,
