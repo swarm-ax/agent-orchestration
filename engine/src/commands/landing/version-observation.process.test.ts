@@ -17,6 +17,7 @@ import {
   type Env,
   type Repo,
 } from "./version-fixture.process.test.ts";
+import { unionCases } from "./version-union-fixture.process.test.ts";
 
 type Row = Record<string, unknown>;
 type Call = {
@@ -30,6 +31,7 @@ type Call = {
   subject?: string;
   root?: string;
   allowRewrite?: boolean;
+  allowUnionConflict?: boolean;
 };
 const SUBJECT = "github.com/team/example#7";
 const PYTHON = `
@@ -45,7 +47,8 @@ def run(call):
     at = obs.v.VersionTarget(*call["at"]) if call.get("at") else None
     new = obs.read(row, obs.v.VersionSource("manual", row["run_id"]), target=at, resolved=call.get("resolved"))
     if call["op"] == "read" or isinstance(new, obs.v.Unavailable): return new
-    return obs.compare(prior, new, allow_rewrite=bool(call.get("allowRewrite")))
+    return obs.compare(prior, new, allow_rewrite=bool(call.get("allowRewrite")),
+                       **({"allow_union_conflict": True} if call.get("allowUnionConflict") else {}))
 out = [attempt(lambda: run(call)) for call in data]
 `;
 function native(call: Call, root: string, env: Env): unknown {
@@ -59,9 +62,7 @@ function native(call: Call, root: string, env: Env): unknown {
   const at = call.at ? { ref: call.at[0], tip: call.at[1], remote: call.at[2] } : null;
   const source = { kind: "manual", identifier: row.run_id as string } as const;
   const now = obs.read(row, source, at, call.resolved);
-  return op === "read" || now.tag === "unavailable"
-    ? now
-    : obs.compare(prior, now, call.allowRewrite === true ? { allowRewrite: true } : undefined);
+  return op === "read" || now.tag === "unavailable" ? now : obs.compare(prior, now, call);
 }
 type Shown = {
   kind?: string;
@@ -577,4 +578,21 @@ void test("base rewrite with allowRewrite matches Python across stacked, rollbac
     rec(prior, repo.shim("cm-err", on(`merge-base ${p2} ${sq}`, "exit 128"))),
     "base ancestry",
   );
+});
+
+void test("union conflict opt-in and rejection cases match Python", (t) => {
+  const repo = repository(t);
+  for (const { name, base, head, prior, expected, env, at } of unionCases(repo)) {
+    const row = { base, head, run_id: "updated" };
+    const options = { allowRewrite: true, allowUnionConflict: true };
+    assert.equal(
+      agree(repo, { op: "record", row, prior, at, ...options }, env).kind,
+      expected,
+      name,
+    );
+    if (expected === "base-update-union-conflict" && name !== "non-UTF8 path") {
+      assert.equal(agree(repo, { op: "record", row, prior }).kind, "patch-changed", name);
+      assert.equal(agree(repo, { op: "preserves", row, prior }), false, name);
+    }
+  }
 });

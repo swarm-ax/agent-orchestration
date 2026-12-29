@@ -48,11 +48,12 @@ class VersionReplay:
     forward: bool
     tree: str | None = None
     conflict: bool = False
+    union_conflict: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class VersionComparison:
-    kind: Literal["unknown", "identical", "patch-changed", "base-update-preserving-patch", "base-rewrite-preserving-patch"]
+    kind: Literal["unknown", "identical", "patch-changed", "base-update-preserving-patch", "base-rewrite-preserving-patch", "base-update-union-conflict"]
     exact: bool = False
     head_moved: bool = False
     target_moved: bool = False
@@ -63,7 +64,7 @@ class VersionComparison:
 
 def classify_version(old: VersionFacts | Unavailable, new: VersionFacts | Unavailable,
                      replay: VersionReplay | Unavailable | None = None, *,
-                     allow_rewrite: bool = False) -> VersionComparison:
+                     allow_rewrite: bool = False, allow_union_conflict: bool = False) -> VersionComparison:
     for value in (old, new):
         if isinstance(value, Unavailable):
             return VersionComparison("unknown", error=value)
@@ -85,6 +86,9 @@ def classify_version(old: VersionFacts | Unavailable, new: VersionFacts | Unavai
         kind = ("base-update-preserving-patch" if replay.forward and not retargeted
                 else "base-rewrite-preserving-patch" if allow_rewrite
                 else "patch-changed") if same_tree else "patch-changed"
+        if replay.union_conflict:
+            kind = ("base-update-union-conflict" if allow_union_conflict and same_tree and replay.forward
+                    and not retargeted else "patch-changed")
         return VersionComparison(kind, *facts, replay)
     else:
         problem = "verified replay"

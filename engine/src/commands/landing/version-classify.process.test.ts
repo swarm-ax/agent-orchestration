@@ -38,25 +38,41 @@ void test("every classification of two versions matches Python", (t) => {
       ]),
     ),
   );
-  const replay = (forward: boolean, tree: string | null, conflict: boolean): VersionReplay => ({
+  const replay = (
+    forward: boolean,
+    tree: string | null,
+    conflict: boolean,
+    unionConflict: boolean,
+  ): VersionReplay => ({
     tag: "replay",
     forward,
     tree,
     conflict,
+    unionConflict,
   });
   const replays = [
     null,
     lost,
     ...[true, false].flatMap((forward) =>
       [null, "", "t1", "t2"].flatMap((tree) =>
-        [true, false].map((conflict) => replay(forward, tree, conflict)),
+        [true, false].flatMap((conflict) =>
+          [false, true].map((unionConflict) => replay(forward, tree, conflict, unionConflict)),
+        ),
       ),
     ),
   ];
   const cases = olds.flatMap((old) =>
     [...news, facts({ subject: "else" }), lost].flatMap((now) =>
       replays.flatMap((proof) =>
-        [false, true].map((allowRewrite) => ({ old, now, proof, allowRewrite })),
+        [false, true].flatMap((allowRewrite) =>
+          [false, true].map((allowUnionConflict) => ({
+            old,
+            now,
+            proof,
+            allowRewrite,
+            allowUnionConflict,
+          })),
+        ),
       ),
     ),
   );
@@ -67,17 +83,27 @@ def make(x):
     if x is None: return None
     x = dict(x); tag = x.pop("tag")
     if tag == "unavailable": return v.Unavailable(x["missing"], tuple(x["endpoints"]), x["recovery"])
-    if tag == "replay": return v.VersionReplay(**x)
+    if tag == "replay":
+        x["union_conflict"] = x.pop("unionConflict")
+        return v.VersionReplay(**x)
     source, target = v.VersionSource(**x.pop("source")), x.pop("target")
     return v.VersionFacts(source=source, target=v.VersionTarget(**target) if target else None, **x)
-out = [attempt(lambda: v.classify_version(*(make(x) for x in case[:3]), allow_rewrite=case[3])) for case in data]
+out = [attempt(lambda: v.classify_version(*(make(x) for x in case[:3]), allow_rewrite=case[3], allow_union_conflict=case[4])) for case in data]
 `,
-    cases.map(({ old, now, proof, allowRewrite }) => [old, now, proof, allowRewrite]),
+    cases.map(({ old, now, proof, allowRewrite, allowUnionConflict }) => [
+      old,
+      now,
+      proof,
+      allowRewrite,
+      allowUnionConflict,
+    ]),
     env,
   ) as unknown[];
   for (const [i, item] of cases.entries())
     assert.deepEqual(
-      plain(classifyVersion(item.old, item.now, item.proof, item.allowRewrite)),
+      plain(
+        classifyVersion(item.old, item.now, item.proof, item.allowRewrite, item.allowUnionConflict),
+      ),
       python[i],
     );
 });

@@ -245,3 +245,40 @@ void test("missing cycle on slot, receipt and binding defers before the lock", (
   assert.equal(py.exitCode, 1);
   assert.equal(reason, "missing cap selection cycle");
 });
+
+for (const phase of ["final", "correction"])
+  void test("a resolved insertion conflict still requires a fresh " + phase + " review", (t) => {
+    const fx = capFixture(t, options);
+    const save = (lines: string) => {
+      writeFileSync(fx.repo + "/list", "start\n" + lines + "end\n");
+      fx.git("add", "list");
+      fx.git("commit", "-qm", "entries");
+      return fx.git("rev-parse", "HEAD");
+    };
+    fx.git("checkout", "-q", "--detach", fx.base);
+    const old = save("");
+    const spend = phase === "correction" ? fx.commit("fix-scope") : old;
+    const reviewed = save("feature\n");
+    const range = { base: old, head: reviewed };
+    fx.git("checkout", "-q", "--detach", old);
+    const base = save("upstream\n");
+    if (phase === "correction") fx.git("cherry-pick", spend);
+    const head = save("upstream\nfeature\n");
+    const rows =
+      phase === "final"
+        ? [
+            ...fx.rounds(1, range),
+            fx.cap({ ...bound, ...range }),
+            { ...fx.first, ...verdict, ...range },
+          ]
+        : [
+            ...fx.rounds(1, { base: old, head: spend }),
+            fx.cap({ ...original, ...range, candidate: "FIX", fix_origin: [old, reviewed] }),
+          ];
+    fx.parity(
+      rows,
+      3,
+      phase === "final" ? "dispatch the selected reviewer" : "review-" + head,
+      base,
+    );
+  });

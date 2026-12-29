@@ -15,12 +15,12 @@ def patch_hold_detail(core, a, root, repo, ref, final, base, head):
                                    preserve=("assets", "catalog", "ledger", "available"))
         return "post-cap-base-includes-reviewed-head", f"the supplied base includes the reviewed head, so recover the full range with {retry}"
     observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, root, ref)
-    result = observation.transition(final, base, head)
+    result = observation.transition(final, base, head, allow_union_conflict=True)
     if result.error:
         retry = cap.cap_command(core, a, ref, repo, root, "--base", base, "--head", head)
         return ("post-cap-range-unavailable",
                 f"missing {result.error.missing} for {' '.join(result.error.endpoints)}; {result.error.recovery}; retry {retry}")
-    if result.kind == "base-update-preserving-patch" and result.head_moved:
+    if result.kind in ("base-update-preserving-patch", "base-update-union-conflict") and result.head_moved:
         return None
     before, after = {}, {}
     original = core._review_patch_id(root, final["base"], final["head"], files=before)

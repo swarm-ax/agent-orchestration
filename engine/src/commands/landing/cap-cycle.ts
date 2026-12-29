@@ -36,7 +36,7 @@ function correction(input: Input, spend: Row, current: Range) {
   const git = rev.reviewGit(rc.exec, { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) });
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, { ...rc.pre.li.target });
   const patchChanged: PatchChanged = (prior, base, head) => {
-    const { kind, error } = observation.transition(prior, base, head);
+    const { kind, error } = observation.transition(prior, base, head, { allowUnionConflict: true });
     if (error || kind === "unknown") throw new Defer("cap version unavailable");
     return kind === "patch-changed";
   };
@@ -118,13 +118,24 @@ export function afterRebase(
       a !== b &&
       git(["merge-base", "--is-ancestor", a, b]).code === 0
     ) {
-      const probe = probeReplay(git, { base: a, head: old.head }, { base: b, head });
-      if (probe === false || probe === "conflict") throw new Defer("cap patch range");
+      const probe = probeReplay(
+        git,
+        { base: a, head: old.head },
+        { base: b, head },
+        {
+          allowUnionConflict: true,
+        },
+      );
+      if (probe === false) throw new Defer("cap patch range");
     }
   }
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
-  const result = observation.transition(seen.final, base, head);
-  if (result.error || result.kind !== "base-update-preserving-patch" || !result.headMoved)
+  const result = observation.transition(seen.final, base, head, { allowUnionConflict: true });
+  if (
+    result.error ||
+    !result.headMoved ||
+    (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
+  )
     throw new Defer("cap patch range");
   if (typeof seen.final.implementer !== "string") throw new Defer("cap author name");
   return updateRange(rc, seen, base, head);
