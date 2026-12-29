@@ -1,6 +1,9 @@
 // Which `scope --ref` labels the engine files itself, and what the ledger already holds for one.
+import { statSync } from "node:fs";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { reviewsLockPath } from "../landing/forge/state-files.ts";
 import { plainLabel, safeRef } from "../ledger/attempt.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
@@ -77,3 +80,10 @@ export function filedLabel(raw: string): string | undefined {
   const known = safeRef(raw) || (WORDS.test(raw) && plainLabel(raw, clean));
   return known && !UNPROVEN.test(clean) ? clean : undefined;
 }
+
+/**
+ * A new label is answered only beside an initialised reviews lock: taking a missing or empty one
+ * writes it, which a late defer could not undo.
+ */
+export const needsFirstLock = (real: string, raw: string): boolean =>
+  !safeRef(raw) && (statSync(reviewsLockPath(real), { throwIfNoEntry: false })?.size ?? 0) === 0;

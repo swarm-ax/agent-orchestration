@@ -1,11 +1,12 @@
 // `scope --ref` labels that Python files under a cleaned key with a local identity.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
+import { underReviewsLock } from "./reviews-lock.ts";
 import { runScopeCommand } from "./scope-cli.ts";
 
 const scripts = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
@@ -56,9 +57,10 @@ function run(ref: string, ledger: string, effort = "high") {
   ];
   return { argv, result: runScopeCommand(argv, { cwd: repo, env }) };
 }
-function seeded(rows: readonly object[]): string {
+function seeded(rows: readonly object[], locked = true): string {
   const path = join(box, `ledger-${String(boxes++)}.jsonl`);
   writeFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  if (locked) underReviewsLock(realpathSync(path), undefined, () => undefined);
   return path;
 }
 type Row = Record<string, unknown>;
