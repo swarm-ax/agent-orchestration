@@ -190,8 +190,13 @@ export function hasProvenArgparseError(
   if (sp === undefined) return false;
   return argparseRejects(sp, sub, forInj && cmd === "escalate" ? "--available" : undefined);
 }
+/** A `-` token may be an option to an older argparse (`-123a` on 3.12), so it proves nothing. */
 const badPositional = (kind: Opt["kind"], token: string, choices?: readonly string[]): boolean =>
-  kind === "pos" && choices !== undefined && choices.length > 0 && !choices.includes(token);
+  kind === "pos" &&
+  !token.startsWith("-") &&
+  choices !== undefined &&
+  choices.length > 0 &&
+  !choices.includes(token);
 /** `hasProvenArgparseError` over any spec; `waived` names a required flag added later. */
 export function argparseRejects(sp: Spec, sub: readonly string[], waived?: string): boolean {
   const seen = new Set<string>();

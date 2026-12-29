@@ -76,12 +76,16 @@ const CASES: [string, "usage" | "unported"][] = [
   ["plan bogus foo", "usage"],
   ["plan bogus", "usage"],
   ["plan bogus --help", "usage"],
+  // Classifier covers build_parser; the router keeps schedule-codex retired (`command not ported`, exit 1).
   ["schedule-codex nope x", "usage"],
   ["operator-turn nope", "usage"],
   ["status nope", "usage"],
   ["status p nope", "usage"],
   ["status p --full nope", "usage"],
   ["status p ok", "unported"],
+  // CPython 3.12 reads `-123a` as an option-like token and prints help.
+  ["plan -123a --help", "unported"],
+  ["status p -123a --help", "unported"],
   ["plan close foo", "unported"],
   ["plan --help bogus", "unported"],
 ];
