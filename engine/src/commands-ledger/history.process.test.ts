@@ -294,6 +294,7 @@ const handled: [string, string[], Setup][] = [
     ["--gates", ...args],
     gates,
   ]),
+  ["gates astral gate name", ["--gates"], ledger(gate(hour(1), "🚪", "d/#1", "held"))],
   ["gates empty ledger", ["--gates"], ledger("")],
   ["gates absent ledger", ["--gates"], { home: { "assets.yaml": FOLLOWUPS } }],
   ["gates absent everything", ["--gates"], {}],
@@ -516,7 +517,6 @@ const deferred: [string, string[], Setup][] = [
   ["gates far since", ["--gates", "--since", "9999-01-01T00:00:00+00:00"], gates],
   ["gates fractional offset row", ["--gates"], ledger(gate(`${hour(1)}:00.5`, "g", "d/#1", "h"))],
   ["gates far row", ["--gates"], ledger(gate("9999-01-01T00:00:00Z", "g", "d/#1", "h"))],
-  ["gates astral gate name", ["--gates"], ledger(gate(hour(1), "🚪", "d/#1", "held"))],
   ["gates lone surrogate", ["--gates"], ledger(gate(hour(1), "\ud800", "d/#1", "held"))],
   [
     "gates linked ledger",
