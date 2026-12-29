@@ -220,14 +220,14 @@ void test("history --context reads quality preferences and falls back on invalid
 void test("history --compare honors history.continuation_hours and invalid fallback", () => {
   const ledger =
     row({
-      ts: "2026-12-01T08:00:00Z",
+      ts: "2026-12-01T07:00:00Z",
       event: "select",
       role: "implementer",
       provider: "pool-a",
       model: "model-a",
       effort: "high",
+      repo: "orchard",
       ref: "item-1",
-      run_id: "r1",
       complexity: "standard",
       risk: "low",
     }) +
@@ -238,8 +238,8 @@ void test("history --compare honors history.continuation_hours and invalid fallb
       provider: "pool-a",
       model: "model-a",
       effort: "high",
+      repo: "orchard",
       ref: "item-1",
-      run_id: "r2",
       outcome: "ok",
     }) +
     row({
@@ -249,8 +249,8 @@ void test("history --compare honors history.continuation_hours and invalid fallb
       provider: "pool-a",
       model: "model-b",
       effort: "high",
+      repo: "orchard",
       ref: "item-2",
-      run_id: "r3",
       complexity: "standard",
       risk: "low",
     }) +
@@ -261,15 +261,111 @@ void test("history --compare honors history.continuation_hours and invalid fallb
       provider: "pool-a",
       model: "model-b",
       effort: "high",
+      repo: "orchard",
       ref: "item-2",
-      run_id: "r4",
       outcome: "ok",
     });
   const args = ["--compare", "model-a,model-b", "--now", NOW];
   const shortHours = "version: 1\npreferences:\n  history:\n    continuation_hours: 1\n";
-  withDir((dir) => expectParity(dir, args, shortHours, ledger));
   const invalidHours = "version: 1\npreferences:\n  history:\n    continuation_hours: 0\n";
-  withDir((dir) => expectParity(dir, args, invalidHours, ledger));
+  let shortOut = "";
+  let defaultOut = "";
+  withDir((dir) => {
+    shortOut = expectParity(dir, args, shortHours, ledger).stdout;
+  });
+  withDir((dir) => {
+    defaultOut = expectParity(dir, args, invalidHours, ledger).stdout;
+  });
+  assert.notEqual(shortOut, defaultOut, "continuation_hours=1 must differ from fallback 24");
+  const floatHours = "version: 1\npreferences:\n  history:\n    continuation_hours: 1.0\n";
+  withDir((dir) => {
+    const assetsPath = join(dir, "assets.yaml");
+    writeFileSync(assetsPath, floatHours, "utf8");
+    writeFileSync(join(dir, "ledger.jsonl"), ledger, "utf8");
+    const engine = runLedgerCommand("history", args, { cwd: dir, assetsPath, env: ENV });
+    assert.equal(engine.status, "defer");
+  });
+});
+
+void test("history --context defers float integer prefs and bounds > 2**31-1", () => {
+  const ledger = usageRow();
+  const baseArgs = ["--role", "orchestrator", "--context", "--now", NOW];
+  for (const [key, val] of [
+    ["quality_min_turns", "2.0"],
+    ["quality_window_minutes", "15.0"],
+  ]) {
+    withDir((dir) => {
+      const assetsPath = join(dir, "assets.yaml");
+      writeFileSync(assetsPath, `version: 1\npreferences:\n  history:\n    ${key}: ${val}\n`);
+      writeFileSync(join(dir, "ledger.jsonl"), ledger, "utf8");
+      const engine = runLedgerCommand("history", baseArgs, { cwd: dir, assetsPath, env: ENV });
+      assert.equal(engine.status, "defer", `${key}: ${val} should defer`);
+    });
+  }
+  const hugeAssets = [
+    "version: 1",
+    "preferences:",
+    "  history:",
+    "    quality_min_turns: 2147483648",
+    "    quality_window_minutes: 2147483648",
+    "",
+  ].join("\n");
+  withDir((dir) => {
+    const res = expectParity(dir, baseArgs, hugeAssets, ledger);
+    assert.ok(res.stdout.includes("minimum 5 turns in each of two buckets and 5 positives"));
+  });
+});
+
+void test("history --context defers unsafe usd amounts", () => {
+  const ledger = usageRow({
+    usage: {
+      context_window: { value: 100_000, provenance: "observed" },
+      context_input_tokens: { value: 25_000, provenance: "observed" },
+      usd: { value: 1e16, provenance: "estimated" },
+    },
+  });
+  withDir((dir) => {
+    const assetsPath = join(dir, "assets.yaml");
+    writeFileSync(assetsPath, "version: 1\n", "utf8");
+    writeFileSync(join(dir, "ledger.jsonl"), ledger, "utf8");
+    const engine = runLedgerCommand(
+      "history",
+      ["--role", "orchestrator", "--context", "--now", NOW],
+      { cwd: dir, assetsPath, env: ENV },
+    );
+    assert.equal(engine.status, "defer");
+  });
+});
+
+void test("history --context pairs empty run_key and refresh_from", () => {
+  const ledger =
+    usageRow({
+      run_key: "",
+      usage: {
+        context_window: { value: 100_000, provenance: "observed" },
+        context_input_tokens: { value: 25_000, provenance: "observed" },
+        input_tokens: { value: 100, provenance: "observed" },
+      },
+    }) +
+    usageRow({
+      refresh: true,
+      refresh_from: "",
+      usage: {
+        context_window: { value: 100_000, provenance: "observed" },
+        context_input_tokens: { value: 25_000, provenance: "observed" },
+        input_tokens: { value: 50, provenance: "observed" },
+      },
+    });
+  withDir((dir) => {
+    const res = expectParity(
+      dir,
+      ["--role", "orchestrator", "--context", "--now", NOW],
+      "version: 1\n",
+      ledger,
+    );
+    assert.ok(res.stdout.includes("refreshes: 1; matched pairs: 1"));
+    assert.ok(res.stdout.includes("total input: 100 -> 50 (1/1 pair(s))"));
+  });
 });
 
 void test("historyAssets formats integer and boolean followup ref and kind without deferring", () => {
@@ -293,5 +389,10 @@ void test("historyAssets formats integer and boolean followup ref and kind witho
       { ref: "42", kind: "7" },
       { ref: "True", kind: "False" },
     ]);
+  });
+  withDir((dir) => {
+    const assetsPath = join(dir, "assets.yaml");
+    writeFileSync(assetsPath, "version: 1\nfollowups:\n  - ref: 42.0\n", "utf8");
+    assert.throws(() => historyAssets(dir, assetsPath, ENV));
   });
 });

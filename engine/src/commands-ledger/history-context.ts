@@ -9,7 +9,14 @@ import { pythonRegex } from "../parity/regex.ts";
 import { resolver, type CatalogModel, type Resolve } from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import * as ev from "./history-context-evidence.ts";
-import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+import {
+  deferNow,
+  handled,
+  positiveIntPref,
+  refuse,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./types.ts";
 
 const [MINIMUM, UNKNOWN_RATIO, MAX_LOCAL] = [5, 0.5, 1024 * 1024];
 const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
@@ -78,9 +85,6 @@ type ContextPrefs = {
   minimum: number;
   eventView: boolean;
 };
-
-const positiveInt = (value: unknown, fallback: number): number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : fallback;
 
 const ratioPref = (value: unknown, fallback: number): number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
@@ -244,7 +248,7 @@ function contextLines(
 
 export function contextView(
   flags: Flags,
-  source: { folder: string; assets: YamlMap; checkTiers(): void },
+  source: { folder: string; assets: YamlMap; text?: string; checkTiers(): void },
   env: LedgerEnv,
 ): LedgerCommandResult {
   if (flags.has("--quality-events") && flags.has("--no-quality-events"))
@@ -260,8 +264,18 @@ export function contextView(
       preference(source.assets, "ledger.context_unknown_window_ratio"),
       UNKNOWN_RATIO,
     ),
-    windowMinutes: positiveInt(preference(source.assets, "history.quality_window_minutes"), 30),
-    minimum: positiveInt(preference(source.assets, "history.quality_min_turns"), MINIMUM),
+    windowMinutes: positiveIntPref(
+      source.text,
+      "quality_window_minutes",
+      preference(source.assets, "history.quality_window_minutes"),
+      30,
+    ),
+    minimum: positiveIntPref(
+      source.text,
+      "quality_min_turns",
+      preference(source.assets, "history.quality_min_turns"),
+      MINIMUM,
+    ),
     eventView: flags.has("--quality-events")
       ? true
       : flags.has("--no-quality-events")

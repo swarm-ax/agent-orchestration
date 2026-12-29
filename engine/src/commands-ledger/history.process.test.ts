@@ -360,6 +360,7 @@ const handled: [string, string[], Setup][] = [
     [],
     ledger('{"event":"select","model":"m","ref":"a","x":{"ref":1},"ref":"b","model":"n"}\n'),
   ],
+  ["numeric followup", [], { home: { "assets.yaml": "followups:\n  - ref: 12\n" } }],
 ];
 
 const deferred: [string, string[], Setup][] = [
@@ -442,7 +443,7 @@ const deferred: [string, string[], Setup][] = [
   ["split layout", [], { home: { "assets.yaml": "preferences:\n  ledger:\n    layout: split\n" } }],
   ["bad policy", [], { home: { "assets.yaml": "providers:\n  - id: a\n    policy: sometimes\n" } }],
   ["bad efforts", [], { home: { "assets.yaml": "providers:\n  - id: a\n    efforts: []\n" } }],
-  ["numeric followup", [], { home: { "assets.yaml": "followups:\n  - ref: 12\n" } }],
+  ["float followup", [], { home: { "assets.yaml": "followups:\n  - ref: 42.0\n" } }],
   ["linked assets to nowhere", [], { links: { "assets.yaml": "missing" } }],
   ["assets path climbs", [], { home: { "d/x": "" }, assetsAt: "d/../assets.yaml" }],
   ["assets path ends in a slash", [], { assetsAt: "assets.yaml/" }],

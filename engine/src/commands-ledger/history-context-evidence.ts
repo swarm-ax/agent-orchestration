@@ -54,9 +54,8 @@ const rate = (v: unknown): number | undefined => {
       : typeof v === "object" && v !== null && !Array.isArray(v) && Object.hasOwn(v, "\u0000float")
         ? (v as Record<string, unknown>)["\u0000float"]
         : undefined;
-  return typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER
-    ? n
-    : undefined;
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return undefined;
+  return n <= Number.MAX_SAFE_INTEGER ? n : deferNow("a USD amount needs Python");
 };
 const costValue = (usage: Row, key: string): number | undefined => {
   const raw = obj(usage[key]).value;
@@ -139,8 +138,8 @@ function projectUsage(
     ids: [idOf(row.thread_key), ref, canonRepo(idOf(row.repo), aliases)],
     quality: SIGNAL_KEYS.map((k) => metric(rawQ[k])),
     refresh: row.refresh === true,
-    runKey: idOf(row.run_key),
-    refreshFrom: idOf(row.refresh_from),
+    runKey: typeof row.run_key === "string" ? row.run_key : null,
+    refreshFrom: typeof row.refresh_from === "string" ? row.refresh_from : null,
     costs: [
       costValue(usage, "input_tokens"),
       uncached(usage),

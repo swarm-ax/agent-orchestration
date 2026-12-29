@@ -8,7 +8,7 @@ import { openCatalog } from "../host/catalog.ts";
 import { pythonOutputIsUtf8 } from "../host/text.ts";
 import type { Canonical } from "../outcomes/entry.ts";
 import { norm, resolver } from "../reviewer-selection/entry.ts";
-import { deferNow, type LedgerEnv } from "./types.ts";
+import { deferNow, positiveIntPref, type LedgerEnv } from "./types.ts";
 
 type Inputs = {
   path: string;
@@ -22,13 +22,12 @@ export function compareInputs({ cwd, assetsPath, env }: LedgerEnv): Inputs {
   const assetsFile = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
   const path = join(dirname(assetsFile), "ledger.jsonl");
   const { assets, text: source } = logAssets(cwd, assetsFile, env, true, true);
-  const rawHours = preference(assets, "history.continuation_hours");
-  const continuationHours =
-    typeof rawHours === "number" && Number.isSafeInteger(rawHours) && rawHours >= 1
-      ? rawHours > 2 ** 31 - 1
-        ? 24
-        : rawHours
-      : 24;
+  const continuationHours = positiveIntPref(
+    source,
+    "continuation_hours",
+    preference(assets, "history.continuation_hours"),
+    24,
+  );
   requirePlainProviders(assets, source, aliased(assets));
   const lookup = resolver(openCatalog({ cwd, assetsPath: assetsFile, env }));
   const canonical: Canonical = (raw) => {
