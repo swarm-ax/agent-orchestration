@@ -12,7 +12,12 @@ import {
   readJsonOptions,
   type BoardJsonOptions,
 } from "./board-json-args.ts";
-import { boardItem, boardJsonOutput, decisionHistory } from "./board-json-output.ts";
+import {
+  BoardFloatError,
+  boardItem,
+  boardJsonOutput,
+  decisionHistory,
+} from "./board-json-output.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
 import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
 
@@ -198,20 +203,39 @@ export function boardPageLanguage(env: BoardEnv, assets: AssetsView | undefined)
   return typeof language === "string" && isBoardLanguage(language) ? language : "en";
 }
 
-function preflightItem(view: Pick<BoardStatus, "plan">, row: BoardStatus["rows"][number]): void {
+export function withBoardJsonErrors(run: () => SelectionResult): SelectionResult {
+  try {
+    return run();
+  } catch (error) {
+    if (!(error instanceof BoardFloatError)) throw error;
+    const failure = makeEnvelope({}, `action: ${error.message}`, [], false, null, 1);
+    return handled(1, [JSON.stringify(failure)]);
+  }
+}
+
+function preflightItem(
+  json: boolean,
+  view: Pick<BoardStatus, "plan">,
+  row: BoardStatus["rows"][number],
+): void {
   const held = view.plan.held.has(row.id);
   const hold = held ? view.plan.holds[0] : undefined;
   if (held && (view.plan.holds.length !== 1 || hold === undefined))
     deferNow("board JSON item hold scope needs Python");
-  decisionHistory(row);
+  const history = decisionHistory(row);
+  if (json && history.length > 0) boardJsonOutput(history);
 }
 
 /** Validate every exported row on the read-only snapshot, before reconciliation,
  * nudge claims or owner delivery can acquire locks or persist state. */
-export function preflightBoardItems(plans: readonly BoardStatus["plan"][], mine?: string): void {
+export function preflightBoardItems(
+  plans: readonly BoardStatus["plan"][],
+  json: boolean,
+  mine?: string,
+): void {
   for (const plan of plans) {
     if (!plan.span || plan.closed || (mine !== undefined && plan.owner !== mine)) continue;
-    for (const row of plan.rows ?? []) preflightItem({ plan }, row);
+    for (const row of plan.rows ?? []) preflightItem(json, { plan }, row);
   }
 }
 

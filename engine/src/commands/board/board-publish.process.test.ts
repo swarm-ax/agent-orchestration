@@ -523,3 +523,47 @@ for (const extraArgs of [[], ["--full"]] as const) {
     }
   });
 }
+
+for (const mode of ["--json", "--publish"]) {
+  void test(`board ${mode} matches Python for overflowing decision metadata`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const path = join(pdir, "p.md");
+      writeFileSync(
+        path,
+        [
+          "## Current state",
+          "",
+          "| ID | Item | State | Needs owner | Decisions |",
+          "|---|---|---|---|---|",
+          '| a | First | running | no | [{"at":"n","text":"b","m":[1e999,-1e999]}] |',
+          "",
+        ].join("\n"),
+      );
+      utimesSync(path, new Date(NOW), new Date(NOW));
+      const target = join(box, "out.json");
+      const args = [
+        mode,
+        ...(mode === "--publish" ? [target] : []),
+        "--plans-dir",
+        pdir,
+        "--now",
+        NOW,
+      ];
+      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      const published = mode === "--publish" ? readFileSync(target, "utf8") : undefined;
+      const py = runPy(args, box, env);
+      assert.equal(py.status, mode === "--json" ? 1 : 0);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.equal(ts.exitCode, py.status);
+      if (published !== undefined) {
+        assert.ok(published.includes("-Infinity"));
+        assert.equal(published, readFileSync(target, "utf8"));
+      }
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}

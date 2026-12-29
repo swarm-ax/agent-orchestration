@@ -29,10 +29,18 @@ function container(
   return open + line + parts.join("," + line) + "\n" + indent + close;
 }
 
+export class BoardFloatError extends Error {}
+
 export function boardJsonOutput(value: unknown, indent?: string): string {
   if (value instanceof PyInt) return value.toString();
-  if (value instanceof PyFloat)
-    return Number.isFinite(value.value) ? value.toString() : String(value.value);
+  if (value instanceof PyFloat) {
+    if (Number.isFinite(value.value)) return value.toString();
+    // Published files allow Infinity, compact JSON pages require finite values.
+    if (indent !== undefined) return String(value.value);
+    throw new BoardFloatError(
+      `Out of range float values are not JSON compliant: ${value.toString()}`,
+    );
+  }
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   const next = indent === undefined ? undefined : indent + " ";
   if (Array.isArray(value)) {

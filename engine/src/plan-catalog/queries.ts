@@ -96,7 +96,7 @@ export function scanFieldValues(
       listIndent = undefined;
       continue;
     }
-    const depth = line.length - line.trimStart().length;
+    const depth = line.length - (trimNoBom(line + "x").length - 1);
     const f = fieldRe.exec(line);
     if (f?.[1] !== undefined && aliases.has(f[1].toLowerCase())) {
       inRepo = true;
