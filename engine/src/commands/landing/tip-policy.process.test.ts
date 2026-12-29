@@ -101,7 +101,7 @@ void test("the repository policy shape matches Python at the committed tip", () 
 });
 
 void test("retro lane named __proto__ survives parsing", () => {
-  assert.throws(() => compare('- Retro lanes: {"__proto__":"direct"}'), Deferral);
+  compare('- Retro lanes: {"__proto__":"direct","constructor":"reviewed-pr"}');
 });
 
 void test("typed tip Models matches Python with both arrows and unchecked note links", () => {
@@ -185,4 +185,11 @@ void test("tip Surface defers invalid, malformed, and unknown-key values", () =>
   ]) {
     assert.throws(() => compare(`- Surface: ${raw}`), Deferral, raw);
   }
+});
+
+void test("Retro land preserves shlex quoting, substitutions and literal spaces", () => {
+  compare('- Retro lanes: {}\n- Retro land: `  run --label "two words" "$HEAD" && echo ok  `');
+  compare("- Retro lanes: {}\n- Retro land: ./check --name='café'");
+  for (const command of ["'' arg", "run 'bad", "echo `invalid`"])
+    compare("- Retro lanes: {}\n- Retro land: " + command, "invalid");
 });

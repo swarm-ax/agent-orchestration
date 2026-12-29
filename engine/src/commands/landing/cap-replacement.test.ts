@@ -504,3 +504,50 @@ void test("F6 & F7: locked claim rejects previously used fallback/failed runs an
   );
   assert.equal(active.nextCommand.includes(" --repo "), false);
 });
+
+void test("replacement preflight rejects invalid claims and histories before locking", () => {
+  const input = {
+    base: B,
+    head: H1,
+    obligationOpen: true,
+    claim: claim("s", "worker"),
+    ctx: ctx(),
+  };
+  for (const [change, caps, rounds] of [
+    [{ base: "short" }, [capRow()], []],
+    [{ claim: claim("s", "bad worker") }, [capRow()], []],
+    [{}, [], []],
+    [{}, [capRow("")], []],
+    [{}, [capRow()], [roundRow({ result: "unsupported" })]],
+  ] as const) {
+    assert.throws(
+      () =>
+        claimReplacementLocked(
+          { ...input, ...change },
+          {
+            lock: () => assert.fail("locked before preflight"),
+            readHistory: () => ({ caps, rounds }),
+            append: () => assert.fail("unexpected append"),
+          },
+        ),
+      Defer,
+    );
+  }
+});
+
+void test("a competing replacement after preflight wins the locked reread", () => {
+  const caps = [capRow()];
+  const result = claimReplacementLocked(
+    { base: B, head: H1, obligationOpen: true, claim: claim("s", "worker"), ctx: ctx() },
+    {
+      lock: (work) => {
+        caps.push(capRow("other", { replaces_worker_run: "run-same-1" }));
+        return work();
+      },
+      readHistory: () => ({ caps: [...caps], rounds: [roundRow()] }),
+      append: () => assert.fail("lost race"),
+    },
+  );
+  assert.equal(result.kind, "rejected");
+  assert.equal(result.code, "active-binding");
+});

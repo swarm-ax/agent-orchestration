@@ -4,7 +4,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import * as rev from "../review/entry.ts";
 import { capCmd, patchHold, projectCapHistory } from "../review/node-cap-step.ts";
-import { Defer } from "../review/report-text.ts";
+import { Defer, defer } from "../review/node-round-helpers.ts";
 import { afterRebase, recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
@@ -32,10 +32,6 @@ const HOLD_REASONS = new Map<unknown, string>([
   ["close-and-redesign", "close-and-redesign"],
 ]);
 const REVIEW_NEEDED = "cap-reached-final-review-needed";
-
-const defer = (reason: string): never => {
-  throw new Defer(reason);
-};
 
 /** Every cap key match counts, whatever its label: `PR-7`, `demo#7` and the canonical ref share a cap. */
 function history(rc: RC, emit: Emit): rev.CapHistory {
@@ -95,7 +91,7 @@ function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Obser
 }
 
 /** A final `land` counts on its own range. Later commits need the recovery the patch allows. */
-function landed({ rc, seen, ref, stop }: Cap, observed: Observed): Outcome {
+function landed({ rc, seen, ref, stop, command }: Cap, observed: Observed): Outcome {
   const { final } = seen;
   const { li, repoDir: root } = rc.pre;
   const head = observed[1];
@@ -124,11 +120,13 @@ function landed({ rc, seen, ref, stop }: Cap, observed: Observed): Outcome {
       base !== range.base && rev.uniqueMergeBase(git, range.head, base) === range.head;
     if (includes || base === range.base) action = patchHold(target, ref, final, base, head);
   } catch (error) {
-    if (error instanceof Defer) defer("cap patch range");
-    throw error;
+    if (!(error instanceof Defer)) throw error;
+    // Only a failed range lookup can use the version reader's recovery. Other evidence stays unsupported.
+    if (error.message !== "post-cap range unavailable" || base !== range.base)
+      defer("cap patch range");
   }
   if (action === undefined) {
-    const result = afterRebase(rc, git, ref, seen, base, head);
+    const result = afterRebase(rc, git, ref, seen, base, head, command);
     return result
       ? stop(result.reason, result.action)
       : { stopped: null, recovery: null, final: { base, head } };
