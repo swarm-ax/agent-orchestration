@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { physical } from "./idempotency-durable.ts";
-import { attempt, parseReceipt, settle } from "./idempotency-receipt.ts";
+import { attempt, parseReceipt, settle, standing } from "./idempotency-receipt.ts";
 
 const result = { status: 0, stdout: "saved\n", stderr: "" };
 const storageError = "restore storage access and retry with the same idempotency key";
@@ -263,4 +263,9 @@ await test("open failure keeps the ledger sync obligation on retry", (t) => {
   assert.ok(f.synced.includes(f.ledger));
   assert.equal(fs.readFileSync(f.ledger, "utf8"), "row\n");
   assert.equal(f.calls(), 0);
+});
+
+await test("a receipt that is gone when it is read leaves a first run", () => {
+  const slot = { path: "", read: () => undefined, written: () => 0, write: () => undefined };
+  assert.equal(standing(slot, 1, "key"), "rerun");
 });

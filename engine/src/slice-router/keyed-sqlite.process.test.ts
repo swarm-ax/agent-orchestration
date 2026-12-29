@@ -172,8 +172,7 @@ void test("Python and file-flock cannot write once SQLite owns the receipts", as
     const refused = await python(keyed(friction, k));
     assert.notEqual(refused.status, 0);
     const flock = await call(keyed(friction, k), { AO_IDEMPOTENCY_BACKEND: "file-flock" });
-    assert.equal(flock.status, 1);
-    assert.ok(flock.stdout.startsWith("action: set AO_IDEMPOTENCY_BACKEND=sqlite"), flock.stdout);
+    assert.deepEqual(flock, refused);
   }
   assert.deepEqual(host(), before);
 });
