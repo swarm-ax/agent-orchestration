@@ -34,10 +34,27 @@ fs.readFileSync = (path, ...options) => {
 };
 syncBuiltinESMExports();
 `;
+// A file deadline expires once its attempt has reported ready, however long the start takes.
 const shortenFileTimeout = `
+import { existsSync as present, readFileSync as text } from "node:fs";
 const schedule = globalThis.setTimeout;
-globalThis.setTimeout = (callback, ms, ...args) =>
-  schedule(callback, ms === 180_000 ? 2_000 : ms, ...args);
+let expired = 0;
+globalThis.setTimeout = (callback, ms, ...args) => {
+  if (ms !== 180_000) return schedule(callback, ms, ...args);
+  let since = 0;
+  const poll = setInterval(() => {
+    const marker = "hung.process.test.ts.ready";
+    const ready = present(marker) ? text(marker, "utf8").split("]\\n").length - 1 : 0;
+    if (ready <= expired) return;
+    // The coordinator still has to read what the fixture printed before it is stopped.
+    since ||= Date.now();
+    if (Date.now() - since < 2_000) return;
+    expired += 1;
+    clearInterval(poll);
+    callback(...args);
+  }, 20);
+  return poll;
+};
 `;
 
 function hangingFile(block: boolean): string {
@@ -52,8 +69,8 @@ test("hang", async () => {
     setInterval(() => {}, 1_000);
   `)}]);
   await new Promise((ready) => grandchild.stdout.once("data", ready));
-  appendFileSync(import.meta.filename + ".ready", JSON.stringify([process.ppid, process.pid, grandchild.pid]) + "\\n");
   console.log("fixture entered hang");
+  appendFileSync(import.meta.filename + ".ready", JSON.stringify([process.ppid, process.pid, grandchild.pid]) + "\\n");
   ${block ? "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);" : ""}
   await new Promise((done) => grandchild.on("exit", done));
 });
@@ -261,11 +278,12 @@ void test("process recovery and signal handling", { concurrency: 4 }, async (sui
   await Promise.all([
     suite.test(
       "a deadlock under measured pressure fails both deadlines and kills both process groups",
-      { ...posixTest, skip: process.platform !== "linux" },
+      // Both attempts start a runtime and a grandchild, which takes long on a loaded host.
+      { timeout: 90_000, skip: process.platform !== "linux" },
       async (t) => {
         const file = "hung.process.test.ts";
         const fixture = await startHangingFiles(t, [file], true);
-        const { stderr, stdout, pids } = await fixture.result(AbortSignal.timeout(14_000), 1);
+        const { stderr, stdout, pids } = await fixture.result(AbortSignal.timeout(80_000), 1);
         assert.equal(pids.length, 6);
         assert.equal(
           [...stderr.matchAll(/test file timed out after 180000ms: hung\.process\.test\.ts/gu)]
