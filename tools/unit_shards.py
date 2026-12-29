@@ -412,6 +412,7 @@ ENGINE_STANDALONE = {
         "ctx-cli-plan",
         "doctor-cli",
         "idempotency-admission",
+        "idempotency-database",
         "idempotency-durable",
         "idempotency-receipt",
         "idempotency-sqlite",

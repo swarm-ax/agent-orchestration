@@ -3,9 +3,10 @@
 // so whichever store comes first owns it and the other one fails before its mutation: Python's
 // `os.makedirs` raises FileExistsError, and this store refuses a directory.
 import { createHash } from "node:crypto";
-import { closeSync, constants, openSync, readSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
+import { openReceipts, setReceiptWait } from "./idempotency-database.ts";
 import {
   attempt,
   parseReceipt,
@@ -13,72 +14,16 @@ import {
   settle,
   type IdempotencyBackend,
 } from "./idempotency-receipt.ts";
-import { deadline, ensurePrivateFile, locked } from "./index-store/locks.ts";
-import { openWithJournalRetry } from "./projection/sqlite.ts";
+import { busy, deadline, locked, type Deadline } from "./index-store/locks.ts";
 
 export const BACKEND_ENV = "AO_IDEMPOTENCY_BACKEND";
 // As long as file-flock waits. One lock serves every key, held until the mutation ends.
 const LOCK_WAIT = { timeout: 20000, min: 5, max: 25 };
-const SCHEMA_VERSION = 1;
-const TABLE = `CREATE TABLE receipts (
-    name TEXT PRIMARY KEY,
-    body TEXT NOT NULL,
-    finished INTEGER NOT NULL CHECK (finished IN (0, 1)),
-    written_ms INTEGER NOT NULL
-  ) STRICT`;
-const FOREIGN = "not a receipt store of this version";
-
-/**
- * Refuses a foreign file from its header alone: opening a WAL database could checkpoint it, and this
- * store never uses WAL. An empty file is a store whose first call died before creating the table.
- */
-function checkHeader(path: string): void {
-  const header = Buffer.alloc(100);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let size = 0;
-  try {
-    size = readSync(fd, header, 0, 100, 0);
-  } finally {
-    closeSync(fd);
-  }
-  if (size === 0) return;
-  const magic = header.toString("latin1", 0, 15) === "SQLite format 3";
-  const rollback = header[18] === 1 && header[19] === 1;
-  if (size < 100 || !magic || !rollback || header.readUInt32BE(60) !== SCHEMA_VERSION)
-    throw new Error(FOREIGN);
-}
-
-/** Creates the table in an empty database, or requires exactly the table this version creates. */
-function ownSchema(db: DatabaseSync): void {
-  const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  const objects = db.prepare("SELECT sql FROM sqlite_schema ORDER BY rowid").all();
-  if (version === 0 && objects.length === 0) {
-    db.exec(`BEGIN IMMEDIATE; ${TABLE}; PRAGMA user_version=${SCHEMA_VERSION}; COMMIT;`);
-    return;
-  }
-  // SQLite keeps the text of CREATE TABLE. The second object is the key's index, which has none.
-  if (version !== SCHEMA_VERSION || objects.length !== 2 || objects[0]?.sql !== TABLE)
-    throw new Error(FOREIGN);
-}
-
-function openReceipts(path: string): DatabaseSync {
-  ensurePrivateFile(path);
-  checkHeader(path);
-  return openWithJournalRetry(path, 1000, (db) => {
-    db.exec("PRAGMA busy_timeout=5000");
-    ownSchema(db);
-    // A reservation must survive a power loss once its mutation starts: EXTRA also syncs the
-    // directory after the rollback journal is deleted.
-    db.exec("PRAGMA synchronous=EXTRA");
-    return db;
-  });
-}
-
 /** How far a call got. A stop at any of them wrote nothing, and each needs another next step. */
 type Progress = { step: "lock" | "store" | "stored result" | "write" | "deferral" };
 const wrote = ({ step }: Progress): boolean => step === "write";
 
-function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress) {
+function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress, limit: Deadline) {
   let writtenMs = 0;
   return {
     path,
@@ -99,6 +44,7 @@ function slotOf(db: DatabaseSync, path: string, name: string, reached: Progress)
     written: () => writtenMs,
     write: (text: string, finished: boolean) => {
       reached.step = "write";
+      setReceiptWait(db, limit, finished);
       const insert = db.prepare(
         "INSERT OR REPLACE INTO receipts (name, body, finished, written_ms) VALUES (?, ?, ?, ?)",
       );
@@ -144,10 +90,17 @@ export const sqliteReceipts: IdempotencyBackend = (
   const expiry = Date.now() - days * 86400000;
   const lock = `${root}.lock.sqlite`;
   const reached: Progress = { step: "lock" };
+  const limit = deadline(LOCK_WAIT);
   const outcome = attempt((state) =>
-    locked(lock, deadline(LOCK_WAIT), () => {
+    locked(lock, limit, () => {
       reached.step = "store";
-      const db = openReceipts(root);
+      let db: DatabaseSync;
+      try {
+        db = openReceipts(root, limit);
+      } catch (error) {
+        if (busy(error)) return refused(`retry with the same idempotency key: ${root} is busy`);
+        throw error;
+      }
       const run = () => {
         reached.step = "store";
         const output = invoke();
@@ -156,7 +109,7 @@ export const sqliteReceipts: IdempotencyBackend = (
         return output;
       };
       try {
-        const slot = slotOf(db, root, name, reached);
+        const slot = slotOf(db, root, name, reached, limit);
         const settled = settle(slot, expiry, reservation, run, options, state);
         if (settled !== undefined && "result" in settled) sweep(db, expiry);
         return settled;
