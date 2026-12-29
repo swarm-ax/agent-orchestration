@@ -73,7 +73,6 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
     provider?: string;
     message?: string;
     untouched?: boolean;
-    oracleError?: string;
     oracleNeeds?: string;
     action?: string;
     defer?: boolean;
@@ -156,14 +155,13 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
         name: `empty offers ${JSON.stringify(offers)} for self`,
         flags: ["--self", "--coordination", "0", "--available", offers],
         rc: 1,
-        oracleError: "error: exhaust --self requires --coordination 0|1|2 and --available",
+        untouched: true,
       },
       {
         name: `empty offers ${JSON.stringify(offers)} for the orchestrator`,
         flags: ["--role", "orchestrator", "--coordination", "0", "--available", offers],
         rc: 1,
-        oracleError:
-          "error: exhaust --role orchestrator requires --coordination 0|1|2 and --available",
+        untouched: true,
       },
     ]),
     {
@@ -319,16 +317,6 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
             assert.equal(writeGuard(["exhaust"]), undefined);
             assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
             assert.deepEqual(snapshot(ts), { assets: yaml, rows: [] });
-            continue;
-          }
-          if (entry.oracleError !== undefined) {
-            assert.equal(oracle.stdout.split("\n")[0], entry.oracleError);
-            assert.equal(oracle.stderr, "");
-            assert.equal(result.status, "defer", JSON.stringify(result));
-            assert.equal(writeGuard(["exhaust"]), undefined);
-            assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
-            assert.deepEqual(snapshot(ts), { assets: yaml, rows: [] });
-            assert.deepEqual(snapshot(ts), snapshot(py));
             continue;
           }
           assert.equal(result.status, "handled", JSON.stringify(result));

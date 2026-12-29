@@ -172,7 +172,7 @@ function followupKey(entry: YamlMap): string {
   return `${keyAtom(kind)}|${keyAtom(entry.get("ref"))}|${keyAtom(needs)}`;
 }
 
-function pyEqual(a: YamlValue | undefined, b: YamlValue | undefined): boolean {
+export function pyEqual(a: YamlValue | undefined, b: YamlValue | undefined): boolean {
   if (a === b) return true;
   if (
     (typeof a === "boolean" || typeof a === "number") &&

@@ -7,6 +7,7 @@ import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
+export { expandAvailable } from "./exhaust-offers.ts";
 export { capacityRedirect, redirect } from "./exhaust-select.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export function exhaustReader(
@@ -71,34 +72,60 @@ const missingOffers = error(
   "exhaust selection arguments require --complexity, --risk, and --available",
   "rerun exhaust with --complexity, --risk, and --available (or omit all selection flags to only record the lockout)",
 );
-function validateRole(vals: Flags, available: boolean): string[] | undefined {
-  const coord = vals.has("--coordination");
+const refusal = (why: string, next: string) => error(why, `rerun exhaust ${next}`);
+const COORDINATED = "with --coordination 0|1|2 and --available";
+
+// `_validate_exhaust`: the orchestrator ladder, for `--self` or `--role orchestrator`.
+function validateLadder(vals: Flags, available: boolean): string[] | undefined {
   const self = vals.has("--self");
+  const name = self ? "--self" : "--role orchestrator";
+  const worker = [...WORKER, ...(self ? ["--role"] : [])];
+  if (worker.some((key) => Boolean(vals.get(key))))
+    return refusal(
+      self
+        ? "exhaust --self uses the orchestrator ladder (--coordination 0|1|2); omit worker flags"
+        : "exhaust --role orchestrator does not accept worker flags",
+      `${name} ${COORDINATED}`,
+    );
+  if (!vals.has("--coordination") || !available)
+    return refusal(
+      `exhaust ${name} requires --coordination 0|1|2 and --available`,
+      `${name} ${COORDINATED}`,
+    );
+  return undefined;
+}
+
+function validateWorker(vals: Flags, available: boolean): string[] | undefined {
   const role = vals.get("--role");
-  if (value(vals, "--schedule") !== "" && !self)
+  const impl = value(vals, "--implementer");
+  if (vals.has("--coordination"))
+    return refusal(
+      "--coordination only applies with --self or --role orchestrator",
+      "with --self --coordination 0|1|2 (or omit --coordination)",
+    );
+  if (!value(vals, "--complexity") || !value(vals, "--risk") || !available) return missingOffers;
+  if (role === "reviewer" && !impl)
+    return refusal(
+      "exhaust --role reviewer requires --implementer <model-id>",
+      "--role reviewer with --implementer <model-id>",
+    );
+  if (role === "implementer" && impl)
+    return refusal(
+      "--implementer only applies with --role reviewer",
+      "with --role reviewer --implementer <model-id> (or omit --implementer)",
+    );
+  return undefined;
+}
+
+function validateRole(vals: Flags, available: boolean): string[] | undefined {
+  if (value(vals, "--schedule") !== "" && !vals.has("--self"))
     return error(
       "--schedule only applies with --self (the orchestrator's own supervision schedule)",
       "rerun exhaust with --self --coordination 0|1|2 --available ... --schedule <id>, or omit --schedule",
     );
   if (!selectionFlags(vals)) return undefined;
-  if (self || role === "orchestrator") {
-    if (
-      !coord ||
-      !available ||
-      WORKER.some((key) => Boolean(vals.get(key))) ||
-      (self && role !== undefined)
-    )
-      deferNow("orchestrator selection flags need Python");
-    return undefined;
-  }
-  if (
-    coord ||
-    (role === "reviewer" && !value(vals, "--implementer")) ||
-    (role === "implementer" && value(vals, "--implementer") !== "")
-  )
-    deferNow("worker role arguments need Python");
-  if (!value(vals, "--complexity") || !value(vals, "--risk") || !available) return missingOffers;
-  return undefined;
+  const ladder = vals.has("--self") || vals.get("--role") === "orchestrator";
+  return ladder ? validateLadder(vals, available) : validateWorker(vals, available);
 }
 
 export function validateSelection(vals: Flags): string[] | undefined {
