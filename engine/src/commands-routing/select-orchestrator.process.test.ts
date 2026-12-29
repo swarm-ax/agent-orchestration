@@ -67,6 +67,7 @@ function effects(run: Run) {
 
 const cases = [
   { name: "no plan", plans: [] },
+  { name: "excluded provider", plans: [], extra: ["--exclude-provider", "claude"] },
   { name: "a single owned plan", plans: [plan("t-1")] },
   { name: "unowned coordinator", plans: [plan("t-2", reports)] },
   { name: "closed coordinator plan", plans: [plan("t-1", reports + closed)] },
@@ -99,6 +100,15 @@ for (const { name, plans, env, extra = [] } of cases)
         });
       });
     });
+
+void test("orchestrator self ref defers without writes when every provider is excluded", () =>
+  fixture((b) => {
+    setup(b, []);
+    const args = [...argv, "--exclude-provider", "claude", "--exclude-provider", "codex"];
+    const before = tree(b.root);
+    assert.equal(runSelect(args, b.env).kind, "defer");
+    assert.deepEqual(tree(b.root), before);
+  }));
 
 const unsupported = [
   {

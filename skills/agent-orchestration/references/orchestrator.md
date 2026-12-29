@@ -18,7 +18,7 @@ Brief the worker with scope, rollback, and evidence. `Prod-changes` can permit d
 
 ## Orchestrator ladder (`select --role orchestrator`)
 
-Choose a coordinating conversation's model with `scripts/orch select --role orchestrator --coordination <0|1|2> --available <provider:model,...>` and follow its `action:` line; log it with `log --role orchestrator --rubric <rubric>`.
+Choose a coordinating conversation's model with `scripts/orch select --role orchestrator --coordination <0|1|2>` and follow its `action:` line; log it with `log --role orchestrator --rubric <rubric>`.
 
 **Per-phase effort**: keep `preferences.orchestrator.phase_effort` off until the ledger holds about 10 runs per model@effort. When enabled, run `scripts/orch select --role orchestrator --phase plan|review|supervise --current <base-rung>` at the phase boundary and follow its `action:` line. Use the base rung for escalation.
 
@@ -28,8 +28,8 @@ Keep coordinating on a usable model when the orchestrating conversation's own po
 
 Use `orchestrator-self-<thread-id>` as the ref below, substituting this conversation’s harness thread ID. If unavailable, choose a stable conversation ID and reuse it through recovery.
 
-1. **Low threshold (before a forced stop)**: run `scripts/orch select --role orchestrator --coordination <0|1|2> --ref orchestrator-self-<thread-id>` (this conversation's `coordination` score from the `references/selection.md` rubric) with the orchestrator's `low` pool omitted from `--available`. Switch now only on a `launch the orchestrator on …` action; on `hold until`, `ask`, `no usable model`, or `no tier match`, keep coordinating on the `low` pool and clear the entry with `scripts/orch followups --done orchestrator-self-<thread-id>`.
-2. **Exhausted (if this conversation can still run commands)**: run `scripts/orch exhaust <provider> "<error>" --self --coordination <0|1|2> --available <provider:model,...> --ref orchestrator-self-<thread-id>` (add `--model` or `--group` per `references/quota-errors.md`) and follow its `action:` line; clear `orchestrator-self-<thread-id>` with `scripts/orch followups --done orchestrator-self-<thread-id>` after a resume completes. If the harness halted the turn, use [quota recovery from a tick](#quota-recovery-from-a-tick) or resume from durable state and follow the saved decision.
+1. **Low threshold (before a forced stop)**: run `scripts/orch select --role orchestrator --coordination <0|1|2> --ref orchestrator-self-<thread-id> --exclude-provider <low-pool>` (use this conversation's `coordination` score from the `references/selection.md` rubric and exclude its low pool). Switch now only on a `launch the orchestrator on …` action; on `hold until`, `ask`, `no usable model`, or `no tier match`, keep coordinating on the `low` pool and clear the entry with `scripts/orch followups --done orchestrator-self-<thread-id>`.
+2. **Exhausted (if this conversation can still run commands)**: run `scripts/orch exhaust <provider> "<error>" --self --coordination <0|1|2> --ref orchestrator-self-<thread-id>` (add `--model` or `--group` per `references/quota-errors.md`) and follow its `action:` line; clear `orchestrator-self-<thread-id>` with `scripts/orch followups --done orchestrator-self-<thread-id>` after a resume completes. If the harness halted the turn, use [quota recovery from a tick](#quota-recovery-from-a-tick) or resume from durable state and follow the saved decision.
 3. **Switch in place or hand off**: when `select`, `exhaust --self`, or `escalate --role orchestrator` names a target:
    - **Harness can switch this conversation**: apply its **Switch model in place** cell (`references/harnesses.md`). On T3 Code, branch on the provider instance:
      - **Same instance** (model or effort only): call `t3_thread_configure` omitting `threadId` with the target `modelSelection`, then call it with no arguments to read this thread's effective `modelSelection` (**verified**).
@@ -44,7 +44,7 @@ Use `orchestrator-self-<thread-id>` as the ref below, substituting this conversa
 
 ### Quota recovery from a tick
 
-On `action: recover orchestrator quota`, read the stopped run and confirm the thread is idle. For its `runId`, skip `processed` and replay a `pending` decision with the same idempotency keys. For a new stop, use the stopped thread’s ID in the ref and run `scripts/orch exhaust <provider> "<error>" --self --coordination <c> --available <pairs> --ref orchestrator-self-<thread-id> --schedule <id>`. Save its action as `pending` before applying it.
+On `action: recover orchestrator quota`, read the stopped run and confirm the thread is idle. For its `runId`, skip `processed` and replay a `pending` decision with the same idempotency keys. For a new stop, use the stopped thread’s ID in the ref and run `scripts/orch exhaust <provider> "<error>" --self --coordination <c> --ref orchestrator-self-<thread-id> --schedule <id>`. Save its action as `pending` before applying it.
 
 - **Switch**: apply step 3 to the idle thread. Confirm the effective model or handoff, then send one resume with key `continue-<runId>` and the input replay step.
 - **Hold**: confirm a one-shot resume at the printed time with key `resume-<runId>`, then pause the recurring tick. The one-shot queues a continuation with input replay if idle and re-enables the tick after the queue or an active turn is confirmed.
@@ -55,7 +55,7 @@ On `action: recover orchestrator quota`, read the stopped run and confirm the th
 
 Use a `<name>.launch.yaml` spec (`assets/orchestrator.launch.example.yaml`) whenever you open a new top-level conversation for an **orchestrator**, or for an **implementer** or **reviewer** that runs as its own top-level conversation (`surface: conversation` in `references/harnesses.md`). Store real specs and briefs in `~/.config/agent-orchestration/plans/` (outside git).
 
-Use the [example spec](../assets/orchestrator.launch.example.yaml) as a starting point. Supply current `provider:model` discovery in the spec’s `available` list or via `scripts/orch launch --available <pairs>`. A nonempty list is required. Pass the implementing model in `implementer` for a reviewer.
+Use the [example spec](../assets/orchestrator.launch.example.yaml) as a starting point. Use [captured discovery](harnesses.md#capture-discovery). Pass the implementing model in `implementer` for a reviewer.
 
 ## Launch and header contract
 

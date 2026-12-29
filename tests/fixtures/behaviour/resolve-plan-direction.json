@@ -4,7 +4,7 @@
   "context": {"plan": "export", "worker": "example-worker", "approved_scope": "Implement the export backlog"},
   "passages": [
     ["SKILL.md", "Use the plan and tracker evidence", "1803a3153b9edced973809f479476f12726b0315b0e2a69cf4f9a8673452ad9a"],
-    ["references/supervision.md", "When a child asks what to do next", "2c52c28598868e160f29fbae0656c7d292d8de606868ac7dbe220f4ebec12f5d"],
+    ["references/supervision.md", "When a child asks what to do next", "4ba08b93f058681e6f0d267c70e4c5c34cfa502cf5a8e9ce749b346b0ea43165"],
     ["references/supervision.md", "Ask the owner for the specific decision", "02c4bfafde97e7cfef74544c2517e416277014e2ebf79fd76a9f287e8fbd7c4d"],
     ["references/supervision.md", "Before declaring a plan complete or idle", "b12189b57f2f4fe2ce4eb8f9b28f5826e4b8b6e76570d15b511c124cc70eca51"]
   ],
