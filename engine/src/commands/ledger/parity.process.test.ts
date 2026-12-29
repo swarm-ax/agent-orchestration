@@ -268,8 +268,8 @@ const cases: Case[] = [
   d("a constructor flag", [sel({}, "--constructor", "x")]),
   d("a positional", [sel({}, "extra")]),
   ...[
-    "--assets a.yaml|--dry-run|--idempotency-key k|--requested a:b@c",
-    "--effective a:b@c|--rubric size=1|--service-tier fast|--surface-rule r",
+    "--assets a.yaml|--dry-run|--idempotency-key k",
+    "--rubric size=1|--service-tier fast|--surface-rule r",
     "--failure-stage dispatch|--full|--handback|--catalog c.yaml|--json",
   ]
     .flatMap((group) => group.split("|"))

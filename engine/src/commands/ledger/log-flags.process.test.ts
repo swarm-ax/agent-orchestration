@@ -80,6 +80,9 @@ const cases: Case[] = [
       has: rx`"effective":"`,
     }),
   ),
+  c("--effective on a select", [pick({}, "--effective", "p:m@low")]),
+  c("an invalid --effective is refused", [close({}, "--effective", "p:m")], picked),
+  c("--effective @unknown is refused", [close({}, "--effective", "p:m@unknown")], picked),
   c("complete --effective without a select", [
     [
       "log",
@@ -215,14 +218,6 @@ const pinned: Pinned[] = [
   ["a tier that needs the catalog", attempt("--service-tier", "fast"), rx`service tier`],
   ["an unknown tier", attempt("--service-tier", "slow"), rx`service tier`],
   ["a tier on a complete", close({}, "--service-tier", "default"), rx`service tier`, picked],
-  ["--effective on a select", attempt("--effective", "p:m@low"), rx`--effective off a complete`],
-  ["an invalid --effective", close({}, "--effective", "p:m"), rx`--effective is refused`, picked],
-  [
-    "--effective @unknown",
-    close({}, "--effective", "p:m@unknown"),
-    rx`--effective is refused`,
-    picked,
-  ],
   ["--selection", close({}, "--selection", "x"), rx`flag needs argparse`, picked],
   ["a component Python refuses", rub({ component: "Skill:X" }), rx`component`],
   ["a ledger path with ..", rub({ ledger: "../work/o.jsonl" }), rx`ledger path needs Python`],
@@ -231,7 +226,6 @@ const pinned: Pinned[] = [
   ["help among other flags", rub({}, "--help"), rx`flag needs argparse`],
   ["a claim with --phase", finish("one", "--phase", "start"), rx`--phase with --claim`],
   ["a claim with --if-due", finish("one", "--if-due"), rx`--if-due with --claim`],
-  ["deferred rows", finish("one", "--defer-rows", "1"), rx`flag needs argparse`],
   ["a claim that is not text", finish(), rx`claims need Python`, retro(undefined, opened(7))],
   [
     "a routed issue outside ASCII",

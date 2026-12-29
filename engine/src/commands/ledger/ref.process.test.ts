@@ -247,7 +247,7 @@ const cases: Case[] = [
   d("complete after a select with a multiplier spelled 1.0", [close()], {
     home: { "ledger.jsonl": row({}).replace('"quota_multiplier":1', '"quota_multiplier":1.0') },
   }),
-  d(
+  c(
     "complete by an orchestrator after a select with an effective",
     [close({ role: "orchestrator" }, "--surface", "conversation")],
     { ...ledger(row({ role: "orchestrator", effective: "claude:opus@high" })) },
@@ -258,10 +258,10 @@ const cases: Case[] = [
   d("complete after a complete without an outcome", [close()], {
     ...ledger(row({}), row({ event: "complete", outcome: undefined })),
   }),
-  d("an orchestrator's managed phase ref", [
+  c("an orchestrator's managed phase ref", [
     sel({ role: "orchestrator" }, ...ref("orch-0123456789abcdef01234567")),
   ]),
-  d("an orchestrator's managed phase ref completed", [
+  c("an orchestrator's managed phase ref completed", [
     fin({ ...NO_CORE, role: "orchestrator" }, ...ref("orch-0123456789abcdef01234567")),
   ]),
   // defer: a ledger Python would read differently

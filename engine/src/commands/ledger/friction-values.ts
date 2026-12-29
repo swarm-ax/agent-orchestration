@@ -7,7 +7,7 @@ import { runKey } from "../shared/run-id.ts";
 import type { LedgerMutationEnv } from "./common.ts";
 import { frictionDefault, type LogAssets } from "./log-assets.ts";
 import { CATEGORIES, closestMatch } from "./log-refusals.ts";
-import { checkoutPolicy, logCheckoutRepo, type Where } from "./log-repo.ts";
+import { checkoutPolicy, logCheckoutRepo, toplevel, type Where } from "./log-repo.ts";
 
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
 const ALIASES: Readonly<Record<string, string>> = { instructions: "agents-md" };
@@ -41,13 +41,15 @@ function policyDefaults(
   assets: LogAssets,
 ): Readonly<Record<string, string>> {
   if (checkout === undefined) return {};
-  const explicit = flags.has("--repo-dir");
-  if (explicit && logCheckoutRepo(checkout, assets.repoKey) !== repo) return {};
+  // Without `--repo-dir` Python derives the checkout's repository from its top level.
+  const root = flags.has("--repo-dir")
+    ? checkout
+    : { ...checkout, cwd: toplevel(checkout) ?? checkout.cwd };
+  if (logCheckoutRepo(root, assets.repoKey) !== repo) return {};
   const policy = checkoutPolicy(checkout);
   const raw = policy.fields.get("Ledger");
   if (policy.invalidFields.has("Ledger")) deferNow("friction defaults come from policy");
   if (raw === undefined) return {};
-  if (!explicit) deferNow("friction defaults come from policy");
   let value: unknown;
   try {
     value = JSON.parse(raw);

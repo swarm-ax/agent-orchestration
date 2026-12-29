@@ -11,6 +11,7 @@ import type { LogAssets } from "./log-assets.ts";
 import {
   AppendFailed,
   appendLine,
+  appendLocked,
   hostLine,
   ledgerPath,
   prepareHostId,
@@ -61,19 +62,44 @@ export function ledgerAt(assets: LogAssets, ledger: string): Target {
   return { ledger, real, rotateAt: assets.rotateAt, check };
 }
 
+/** A failure after the first byte may have left the row, so it is reported, never deferred. */
+function loudly<T>(target: Target, write: () => T): T {
+  try {
+    return write();
+  } catch (error) {
+    if (!(error instanceof AppendFailed)) throw error;
+    const action = `action: inspect ${target.ledger} before any rerun`;
+    return finish(handled(1, [], `error: ${error.message}\n${action}\n`));
+  }
+}
+
 export function writeWithHost(
   target: Target,
   makeLine: (host: string) => string,
   env: LedgerMutationEnv,
 ): void {
-  try {
+  loudly(target, () => {
     const line = hostLine(env.env, makeLine);
     appendLine(target.real, line, env.durable !== false, target.check, undefined, target.rotateAt);
-  } catch (error) {
-    if (!(error instanceof AppendFailed)) throw error;
-    const action = `action: inspect ${target.ledger} before any rerun`;
-    finish(handled(1, [], `error: ${error.message}\n${action}\n`));
-  }
+  });
+}
+
+/** `writeWithHost` unless `logged` finds the row under the writers' lock; false when it did. */
+export function writeOnce(
+  target: Target,
+  makeLine: (host: string) => string,
+  env: LedgerMutationEnv,
+  logged: () => boolean,
+): boolean {
+  return loudly(target, () => {
+    const decide = (): string | (() => string) | undefined => {
+      if (!logged()) return hostLine(env.env, makeLine);
+      // Python creates a missing host id before it looks for the duplicate.
+      if (prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
+      return undefined;
+    };
+    return appendLocked(target.real, env.durable !== false, decide, target.check, target.rotateAt);
+  });
 }
 
 export function sealParts(env: LedgerMutationEnv): { key: string; version: string } {
