@@ -274,6 +274,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
           p6b
             .recoveryCommands(rc, { ...q })
             .map(({ text }): { text: string; steps?: string[] } => ({ text })),
+        ...(rc.pre.gate.planAdvice ? { reviewAdvisory: rc.pre.gate.planAdvice } : {}),
       },
     },
   });

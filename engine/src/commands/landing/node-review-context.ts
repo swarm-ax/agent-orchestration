@@ -45,6 +45,7 @@ export type GateLike = {
   repo?: Str;
   inputs?: Ns;
   setInputs?: (inputs: Ns | undefined) => void;
+  planAdvice?: (action: string, steps: readonly string[]) => void;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
   hold: (

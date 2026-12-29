@@ -2215,7 +2215,7 @@
   },
   {
     "args": ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
-    "expect": "deferred: land-check --plan without an explicit range",
+    "expect": "deferred: scope event",
     "stage": 4
   },
   {
