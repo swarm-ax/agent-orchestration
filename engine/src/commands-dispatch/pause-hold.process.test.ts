@@ -1,5 +1,13 @@
 import { pythonRegex } from "../parity/regex.ts";
-import { flags, lines, paused, receipt, ref, runCases } from "./verdict-harness.process.test.ts";
+import {
+  assets,
+  flags,
+  lines,
+  paused,
+  receipt,
+  ref,
+  runCases,
+} from "./verdict-harness.process.test.ts";
 import type { Case } from "./verdict-harness.process.test.ts";
 
 // A pause that really holds is answered natively, as `dispatch_check_cmd` does: exit 0, nothing written.
@@ -22,6 +30,9 @@ const encoded = lines(
   { event: "select", run_id: "sel-1", worker_run: "turn:1", exact_run: "turn%3A1" },
   { event: "select", run_id: "sel-1", worker_run: "turn:2" },
 );
+const overlay = (harness: string, preference: string): Record<string, string> => ({
+  "assets.yaml": `${assets}harnesses:\n  ${harness}:\n    preferences:\n      ${preference}\n`,
+});
 const hold = (name: string, over: Omit<Case, "name">): Case => ({
   name,
   oracleOutput: held,
@@ -97,6 +108,28 @@ await runCases([
   hold("an unpaused plan beside it", {
     files: { ...at("p", plan({ "item A": "w" }, "#12")), ...at("q", "# Q\n") },
   }),
+  // The harness overlay and the repository policy both precede the pause.
+  hold("a plan beside this harness's overlay", {
+    args: expected("p"),
+    files: { ...at("p", plan({ plan: "w" })), ...overlay("t3", "low_threshold: 1") },
+  }),
+  hold("a plan under the harness the flag names, past another's unmodelled overlay", {
+    args: expected("p", "--harness", "codex"),
+    files: { ...at("p", plan({ plan: "w" })), ...overlay("t3", "plans: {}") },
+  }),
+  {
+    name: "a plan under an unmodelled overlay of the harness the flag names",
+    args: expected("p", "--harness", "codex"),
+    files: { ...at("p", plan({ plan: "w" })), ...overlay("codex", "plans: {}") },
+    defers: true,
+  },
+  {
+    name: "a malformed Skill-version holds before the pause",
+    args: expected("p"),
+    files: at("p", plan({ plan: "w" })),
+    policy: "Skill-version: 999.0.0",
+    oracleExitCode: 3,
+  },
   // What is not modelled stays with Python.
   {
     name: "another plan with a broken record",

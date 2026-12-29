@@ -479,6 +479,8 @@ const dispatchReviewOptions = {
 /** Dispatch validates these fields for compatibility and cap reads. It neither matches landing
  * risk paths nor selects reviewers, so the activation and exclusion rules need no evaluation. */
 export function dispatchPolicyField(key: string, value: string, dir: string): Field {
+  // `dispatch-check` holds on the version before it reads any other field.
+  if (key === "Skill-version") return { errors: [] };
   if (key === "High risk") {
     for (const item of splitItems(value)) riskItem(item, dir, true);
     return { errors: [] };

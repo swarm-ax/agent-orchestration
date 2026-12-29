@@ -140,11 +140,31 @@ const cases: Case[] = [
     defers: true,
     refused: true,
   },
-  {
-    name: "harness overlay defers",
-    files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" },
-    defers: true,
-  },
+  { name: "harness overlay", files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" } },
+  unconfigured(
+    "wrong harness scope",
+    "route_one",
+    { files: aliased("{t3: [route_one]}") },
+    { "--harness": "codex" },
+  ),
+  unconfigured(
+    "unknown harness scope",
+    "route_one",
+    { files: aliased("{t3: [route_one]}") },
+    { "--harness": "unknown" },
+  ),
+  unconfigured("duplicate alias", "route_one", {
+    files: aliased("{t3: [route_one, route_one]}"),
+  }),
+  unconfigured("alias collides with pool", "route_one", { files: aliased("{t3: [claude]}") }),
+  unconfigured("alias shared by two pools", "route_one", {
+    files: {
+      "assets.yaml": (aliased("[x]")["assets.yaml"] ?? "").replace(
+        "providers:\n",
+        "providers:\n  - id: other\n    aliases: [x]\n",
+      ),
+    },
+  }),
 ];
 
 await runCases(cases);
@@ -160,51 +180,15 @@ const pinned: [Case, string][] = [
     unconfigured("malformed harness-scoped alias", "route_one", {
       files: aliased("{t3: 5}"),
     }),
-    "provider aliases",
-  ],
-  [
-    unconfigured(
-      "wrong harness scope",
-      "route_one",
-      { files: aliased("{t3: [route_one]}") },
-      { "--harness": "codex" },
-    ),
-    "provider aliases",
-  ],
-  [
-    unconfigured(
-      "unknown harness scope",
-      "route_one",
-      { files: aliased("{t3: [route_one]}") },
-      { "--harness": "unknown" },
-    ),
-    "provider aliases",
-  ],
-  [
-    unconfigured("duplicate alias", "route_one", {
-      files: aliased("{t3: [route_one, route_one]}"),
-    }),
-    "provider aliases",
+    "invalid provider aliases",
   ],
   [
     unconfigured("non-ASCII alias", "route_one", { files: aliased("{t3: [é]}") }),
-    "provider aliases",
+    "invalid provider aliases",
   ],
   [
-    unconfigured("alias collides with pool", "route_one", { files: aliased("{t3: [claude]}") }),
-    "provider aliases",
-  ],
-  [unconfigured("malformed aliases", "route_one", { files: aliased("5") }), "provider aliases"],
-  [
-    unconfigured("alias shared by two pools", "route_one", {
-      files: {
-        "assets.yaml": (aliased("[x]")["assets.yaml"] ?? "").replace(
-          "providers:\n",
-          "providers:\n  - id: other\n    aliases: [x]\n",
-        ),
-      },
-    }),
-    "provider aliases",
+    unconfigured("malformed aliases", "route_one", { files: aliased("5") }),
+    "invalid provider aliases",
   ],
   [
     unconfigured("unconfigured pool with avoided model", "custom-pool", {
@@ -241,13 +225,6 @@ const pinned: [Case, string][] = [
       },
     },
     "metered pool",
-  ],
-  [
-    {
-      name: "harness overlay",
-      files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" },
-    },
-    "harness overlays",
   ],
 ];
 
