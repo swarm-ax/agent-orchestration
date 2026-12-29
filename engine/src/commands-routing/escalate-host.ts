@@ -23,9 +23,13 @@ import { action, deferNow, finish, handled, type RoutingEnv, type RoutingResult 
 const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResult =>
   result.kind === "defer" || notes.length === 0
     ? result
-    : { ...result, stdout: notes.join("\n") + "\n" + result.stdout };
+    : {
+        kind: "handled",
+        exitCode: result.exitCode,
+        stdout: notes.join("\n") + "\n" + result.stdout,
+        stderr: result.stderr,
+      };
 
-/** The approved rung, the same model's next rated effort, or the one other offer that steps up. */
 export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResult {
   if (env.repoRoot !== env.cwd) deferNow("escalation ref or checkout");
   const journal = selectJournal();
@@ -57,8 +61,8 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
   if (hold !== undefined && call.role !== "orchestrator")
     return settle(handled(3, [action(hold)]), cooling);
   const notes = [...cooling, ...ignoredRoleFlags(flags, call.role)];
-  call.findings = escalationFindings(host, at, route.model.get("id"), call);
-  const past = escalationHistory(host, call, at, policy.threshold, route, pairs);
+  const resolved = { ...call, findings: escalationFindings(host, at, route.model.get("id"), call) };
+  const past = escalationHistory(host, resolved, at, policy.threshold, route, pairs);
   if ("answer" in past) return settle(past.answer, notes);
   if (past.done >= policy.cap)
     return withNotes(
@@ -81,7 +85,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
   }
   const recorded = recordEscalation(
     {
-      call,
+      call: resolved,
       repo,
       from: canonicalRung(host, `${route.pair}@${call.current.effort}`),
       to: to.rung,

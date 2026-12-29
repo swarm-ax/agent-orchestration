@@ -100,7 +100,6 @@ export function recordEscalation(
   return appendEscalation(host, env, receipt, companion) ? { follow } : { failed: ledgerOf(host) };
 }
 
-/** The cap's best-effort append shares the receipt writer's snapshot and ledger lock. */
 export function recordCap(
   host: SelectHost,
   env: RoutingEnv,

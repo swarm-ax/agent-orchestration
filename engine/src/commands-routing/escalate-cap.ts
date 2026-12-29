@@ -36,13 +36,12 @@ export function capAnswer(
   host: SelectHost,
   env: RoutingEnv,
   at: HeldItem,
-  call: Escalation,
+  { ref, role }: Escalation,
   cap: number,
   reviewHold: string | undefined,
   dry: boolean,
 ): RoutingResult {
   const { repo } = at;
-  const { ref, role } = call;
   const { on_cap: policy } = budgetOptions(
     host.assets,
     { ...env, repoRoot: at.root },

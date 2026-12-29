@@ -63,7 +63,6 @@ function missing(
   );
 }
 
-/** Input refusals precede capacity notes, review holds and history. */
 export function escalationRoute(
   flags: Flags,
   pairs: readonly string[],
@@ -115,7 +114,7 @@ export function escalationRoute(
 export function ignoredRoleFlags(flags: Flags, role: string): string[] {
   const cross =
     role === "orchestrator"
-      ? ["--implementer"]
+      ? ["--complexity", "--risk", "--implementer"]
       : role === "reviewer"
         ? ["--coordination"]
         : ["--coordination", "--implementer"];
@@ -148,6 +147,5 @@ export function inputs(flags: Flags, current: Rung): Escalation {
   };
 }
 
-/** Discovery file handling belongs to the bridge. */
 export const hostedOffers = (flags: Flags): string[] =>
   offeredPairs(requireInlineText(text(flags, "--available")));

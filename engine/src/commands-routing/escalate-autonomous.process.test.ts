@@ -26,6 +26,23 @@ const spent = ledgerRow({ event: "escalate", role: "implementer" });
 
 runCases([
   {
+    name: "reviewers ignore a supplied coordination value",
+    flags: { "--role": "reviewer", "--implementer": "claude-opus-5-5", "--coordination": "2" },
+    append: ["--dry-run"],
+    says: "note: ignored for --role reviewer: --coordination",
+  },
+  {
+    name: "orchestrator approval names ignored cross-role inputs",
+    flags: {
+      "--role": "orchestrator",
+      "--coordination": "1",
+      "--risk": "high",
+      "--implementer": "gpt-6-2-sol",
+    },
+    append: ["--approved", "--to", "codex:gpt-6-2-sol@high"],
+    says: "note: ignored for --role orchestrator: --complexity, --risk, --implementer",
+  },
+  {
     name: "omitted findings are derived from blocking review findings",
     edit: ledgerRow({
       event: "review-round",
@@ -36,6 +53,18 @@ runCases([
     }),
     flags: { "--cause": "findings" },
     says: "cause findings; escalation 1 of 2",
+  },
+  {
+    name: "a derived finding count outside the native integer range defers",
+    edit: ledgerRow({
+      event: "review-round",
+      run_id: "large-review",
+      result: "findings",
+      implementer: "gpt-6-2-sol",
+      finding_classes: { security: 2 ** 53 },
+    }),
+    flags: { "--cause": "findings" },
+    reason: "cached number",
   },
   {
     name: "derived findings ignore rounds before the last implementer escalation",

@@ -1,6 +1,6 @@
 // What the ledger decides before `escalate` looks for a rung: the findings threshold, an early handback, and the escalations the item has already spent.
 import { entryRole, ledgerRefKey, parsePme } from "../commands/review/ledger-fields.ts";
-import { findingTotal } from "../commands/review/report-inputs.ts";
+import { scopedFindingTotal } from "../commands/review/report-inputs.ts";
 import { preference, preferenceNumber } from "../core/assets.ts";
 import { HANDBACK_OUTCOMES, stampOf } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
@@ -105,14 +105,9 @@ export function escalationFindings(
   call: Escalation,
 ): number | undefined {
   if (call.cause !== "findings" || call.findings !== undefined) return call.findings;
-  const { repo, item } = at;
-  return findingTotal(
-    { repo, ref: item.ref, implementer, aliases: item.aliases ?? new Map() },
-    undefined,
-    {
-      entries: () => host.rows.entries(),
-      shadowMatch: (row, admitted) => admitted && belongs(row, at, true),
-      redesignRounds: () => [],
-    },
-  );
+  const scoped: [number, Row][] = [];
+  for (const row of host.rows)
+    if ((row.event === "review-round" || row.event === "escalate") && belongs(row, at, true))
+      scoped.push([scoped.length, row]);
+  return scopedFindingTotal(scoped, implementer);
 }
