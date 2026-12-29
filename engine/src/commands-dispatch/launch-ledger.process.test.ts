@@ -111,6 +111,7 @@ function outcome(ctx: Box, ledger: string) {
   return {
     payload: text(ctx.payload),
     ledger: rows(ledger),
+    archive: text(`${ledger}.archive-0000000000000001`),
     gates: text(`${ledger}.gates.json`),
     defaultLedger: rows(ctx.defaultLedger),
     defaultGates: text(`${ctx.defaultLedger}.gates.json`),
@@ -238,15 +239,31 @@ await test("an unusable ledger lock keeps an earlier payload", (t) => {
   assert.equal(readFileSync(ctx.payload, "utf8"), "sentinel");
 });
 
-await test("a manual launch with a gate on a >2 MiB ledger defers before the payload", (t) => {
-  const ctx = box(t, HAND_SPEC);
-  const big = join(ctx.cwd, "big.jsonl");
-  const pad = `${JSON.stringify({ event: "note", note: "x".repeat(200) })}\n`;
-  writeFileSync(big, pad.repeat(11_000));
-  writeFileSync(`${big}.gates.json`, gateIndex(ctx));
-  const res = runLaunch(["task.launch.yaml", "--ledger", big], ctx);
-  assert.deepEqual(res, { status: "defer", reason: "ledger needs rotation" });
-  assert.equal(existsSync(ctx.payload), false);
+await test("parity: launch rotates the active ledger at the configured limit", (t) => {
+  for (const spec of [HAND_SPEC, COMPILED_SPEC]) {
+    for (const limit of [undefined, 200, 0]) {
+      const pad = `${JSON.stringify({ event: "note", note: "x".repeat(200) })}\n`;
+      const original = pad.repeat(limit === undefined ? 11_000 : 2);
+      const { expected } = differential(
+        t,
+        spec,
+        ["task.launch.yaml", "--ledger", "big.jsonl", "--now", NOW],
+        "big.jsonl",
+        (ctx) => {
+          if (limit !== undefined)
+            writeFileSync(
+              ctx.assetsPath,
+              text(ctx.assetsPath) + `preferences:\n  ledger:\n    rotate_bytes: ${limit}\n`,
+            );
+          const ledger = join(ctx.cwd, "big.jsonl");
+          writeFileSync(ledger, original);
+          writeFileSync(`${ledger}.gates.json`, gateIndex(ctx));
+        },
+      );
+      assert.equal(expected.archive, limit === 0 ? undefined : original);
+      assert.equal(expected.gates, undefined);
+    }
+  }
 });
 
 await test("a symlinked payload is refused before the ledger or its lock exist", (t) => {

@@ -68,7 +68,7 @@ await test("a killed writer at the marked create boundary leaves no ledger and r
     const script = `
       import fs from "node:fs";
       import { syncBuiltinESMExports } from "node:module";
-      import { appendLine } from "./store.ts";
+      import { appendLine, ROTATE_BYTES } from "./store.ts";
       import { writeGuard } from "../../slice-router/wrote.ts";
       const path = process.argv[1], original = fs.openSync;
       fs.openSync = (file, flags, ...rest) => {
@@ -80,7 +80,7 @@ await test("a killed writer at the marked create boundary leaves no ledger and r
         return original(file, flags, ...rest);
       };
       syncBuiltinESMExports();
-      appendLine(path, "row", false);
+      appendLine(path, "row", false, undefined, undefined, ROTATE_BYTES);
     `;
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", script, box.ledger], {
       cwd: import.meta.dirname,

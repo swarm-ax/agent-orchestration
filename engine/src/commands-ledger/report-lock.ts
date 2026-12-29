@@ -147,12 +147,6 @@ function rollupSegments(ledger: string): string[] | undefined {
   return [`${ledger}.rollup-${through}`, ...archives.filter((p) => p.slice(-16) > through)];
 }
 
-function needsRotation(ledger: string, rotateAt: number): boolean {
-  if (rotateAt <= 0) return false;
-  const info = lstatSync(ledger, { throwIfNoEntry: false });
-  return info !== undefined && info.isFile() && info.size >= rotateAt;
-}
-
 function isReportMatch(line: string, repo: string, event: string): boolean {
   const row = parseEntryLine(line, true);
   return row?.event === "report" && row.repo === repo && row.ref === event;
@@ -251,10 +245,7 @@ export function recordReport(input: ReportWrite): boolean {
   const lock = `${ledger}.reports.lock`;
   const missingLock = !reportsLockExists(lock);
   appendPreflight(ledger);
-  const guard = (): void => {
-    if (needsRotation(ledger, rotateAt) && rollupSegments(ledger) !== undefined)
-      deferNow("rotated ledger needs rotation in Python");
-  };
+  const guard = (): void => appendPreflight(ledger, rotateAt);
   // Fast path for already-recorded events: avoid creating `.write.lock.sqlite` when Python
   // only reads the ledger and holds `.reports.lock`.
   if (recordedReport(ledger, repo, event)) {

@@ -70,6 +70,7 @@ export type LaunchInput = {
   env: DispatchEnv;
   options: BriefOptions;
   specAbs: string;
+  rotationLimit: () => number;
 };
 
 export function launchRepo(
@@ -182,6 +183,7 @@ export function compileLaunch(
       env,
       file,
       specAbs,
+      input.rotationLimit(),
       options.clock?.stamp,
       options.ledger,
     ),

@@ -112,8 +112,10 @@ function isStaticProvider(item: unknown): boolean {
 
 export function staticLaunchAssets(assetsPath: string, env: DispatchEnv): YamlMap | undefined {
   if (!existsSync(assetsPath) || hasCodexHome(env)) return undefined;
-  const loaded = loadAssets(assetsPath, (file) =>
-    existsSync(file) ? readFileSync(file) : undefined,
+  const loaded = loadAssets(
+    assetsPath,
+    (file) => (existsSync(file) ? readFileSync(file) : undefined),
+    true,
   );
   if (!loaded.ok) return undefined;
   const approvals = loaded.assets.get("approvals");

@@ -6,7 +6,7 @@ import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { shown } from "../../supervision/text.ts";
-import { appendLine } from "../ledger/store.ts";
+import { appendLine, ROTATE_BYTES } from "../ledger/store.ts";
 import { deferNow, deferralReason } from "../shared/result.ts";
 
 export { distinctOccurrences, validSignature };
@@ -150,7 +150,7 @@ export function appendSignal(
       opts.durable ?? true,
       undefined,
       undefined,
-      opts.rotateAt,
+      opts.rotateAt ?? ROTATE_BYTES,
     );
     return undefined;
   } catch (error) {

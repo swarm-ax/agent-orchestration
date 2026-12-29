@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { writeAtomic } from "../commands/board/snapshot.ts";
 import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
-import { appendLine } from "../commands/ledger/store.ts";
+import { appendLine, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { withTurn } from "../commands/ops/turn-files.ts";
 import { appendUsage } from "../commands/ops/usage-store.ts";
 import { readStable, replaceChecked } from "../plan-catalog/files.ts";
@@ -50,7 +50,7 @@ await test("every shared write helper trips the write guard (plan, ledger, snaps
     writeFileSync(ledger, "");
     for (const cmd of ["log", "select", "dispatch-check"]) {
       const [code, err] = await runGuarded([cmd], () => {
-        appendLine(ledger, '{"event":"test"}\n', false);
+        appendLine(ledger, '{"event":"test"}\n', false, undefined, undefined, ROTATE_BYTES);
         return { status: "defer", reason: "handler failed: late" };
       });
       assert.equal(code, 1);

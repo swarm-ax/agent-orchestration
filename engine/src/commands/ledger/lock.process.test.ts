@@ -16,7 +16,7 @@ import test, { type TestContext } from "node:test";
 import { deadline, streams } from "../../index-store/locks.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { c, runCases, rx, sel } from "./harness.process.test.ts";
-import { appendLine, LEDGER_LOCK } from "./store.ts";
+import { appendLine, LEDGER_LOCK, ROTATE_BYTES } from "./store.ts";
 
 // The lock both runtimes hold on `<ledger>.write.lock.sqlite` while they append to the ledger.
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
@@ -106,7 +106,7 @@ await test("a release that fails after the row is written neither throws nor rep
     this.close();
     throw new Error("close failed");
   });
-  appendLine(real, "{}\n", true);
+  appendLine(real, "{}\n", true, undefined, undefined, ROTATE_BYTES);
   assert.equal(readFileSync(real, "utf8"), "{}\n");
   assert.equal(readdirSync("/proc/self/fd").length, before);
   holdLockDb(real + LEDGER_LOCK).release();

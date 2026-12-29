@@ -66,7 +66,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { runStatusCommand } from ${JSON.stringify(statusUrl)};
 import { runLedgerMutation } from ${JSON.stringify(ledgerUrl)};
-import { appendLocked } from ${JSON.stringify(storeUrl)};
+import { appendLocked, ROTATE_BYTES } from ${JSON.stringify(storeUrl)};
 import { runOpsCommand } from ${JSON.stringify(opsUrl)};
 import { runPlansItem } from ${JSON.stringify(plansUrl)};
 const [index, assets, ledger, plan, now] = process.argv.slice(1);
@@ -110,6 +110,7 @@ appendLocked(ledger, true, () =>
         host_id: env.AO_HOST_ID,
         idempotency_key: randomUUID(),
       }) + "\\n",
+  undefined, ROTATE_BYTES,
 );
 check("usage", runOpsCommand("usage", ["--from", "manual", "--run-id", "shared-usage", "--role", "implementer", "--assets", assets, "--ledger", ledger, "--now", now], ctx));
 check("item", runPlansItem([plan, "Writer " + index, "--new", "--now", now], { cwd, repoRoot: cwd, assetsPath: assets, env }));
