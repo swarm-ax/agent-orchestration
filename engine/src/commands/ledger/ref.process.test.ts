@@ -221,7 +221,7 @@ const cases: Case[] = [
     c(`select --ref ${JSON.stringify(name)}`, [sel({}, "--ref", name)]),
     c(`friction --ref ${JSON.stringify(name)}`, [rub({ ref: name })]),
   ]),
-  d("a repeated --ref", [pick({}, "--ref", "again")]),
+  c("a repeated --ref", [pick({}, "--ref", "again")]),
   d("an empty --ref", [sel({}, "--ref", "")]),
   d("an abbreviated --ref", [sel({}, "--re", "item-1")]),
   // defer: what a complete would copy but the port does not

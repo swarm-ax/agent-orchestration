@@ -37,49 +37,44 @@ export type { LedgerMutationEnv } from "./common.ts";
 
 const CORE = ["complexity", "risk", "provider", "model", "effort"] as const;
 const SURFACES = ["subagent", "conversation"];
+const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
+  "--event": ["select", "complete", "friction", "revert"],
+  "--pr-head": null,
+  "--revert-sha": null,
+  "--ref": null,
+  "--note": null,
+  "--category": null,
+  "--severity": null,
+  "--issue": null,
+  "--repo": null,
+  "--repo-dir": null,
+  "--complexity": ["trivial", "standard", "hard", "frontier"],
+  "--risk": ["low", "medium", "high"],
+  "--provider": null,
+  "--model": null,
+  "--effort": null,
+  "--reviewer": null,
+  "--outcome": ["ok", "rework", "failed", "quota", "stall"],
+  "--findings": null,
+  "--unflagged": null,
+  "--role": ["implementer", "reviewer", "orchestrator"],
+  "--surface": SURFACES,
+  "--failure-class": ["quota", "rate-limit", "infra", "refusal", "context-cap", "tool", "unknown"],
+  "--failure-stage": ["dispatch", "delegate"],
+  "--now": null,
+  "--run-id": null,
+  "--rubric": null,
+  "--service-tier": null,
+  "--effective": null,
+  "--ledger": null,
+  "--component": null,
+};
+const LOG_SWITCHES: readonly string[] = ["--ui", "--provisional", "--unlinked"];
 const LOG: Spec = {
   command: "log",
-  valued: {
-    "--event": ["select", "complete", "friction", "revert"],
-    "--pr-head": null,
-    "--revert-sha": null,
-    "--ref": null,
-    "--note": null,
-    "--category": null,
-    "--severity": null,
-    "--issue": null,
-    "--repo": null,
-    "--repo-dir": null,
-    "--complexity": ["trivial", "standard", "hard", "frontier"],
-    "--risk": ["low", "medium", "high"],
-    "--provider": null,
-    "--model": null,
-    "--effort": null,
-    "--reviewer": null,
-    "--outcome": ["ok", "rework", "failed", "quota", "stall"],
-    "--findings": null,
-    "--unflagged": null,
-    "--role": ["implementer", "reviewer", "orchestrator"],
-    "--surface": SURFACES,
-    "--failure-class": [
-      "quota",
-      "rate-limit",
-      "infra",
-      "refusal",
-      "context-cap",
-      "tool",
-      "unknown",
-    ],
-    "--failure-stage": ["dispatch", "delegate"],
-    "--now": null,
-    "--run-id": null,
-    "--rubric": null,
-    "--service-tier": null,
-    "--effective": null,
-    "--ledger": null,
-    "--component": null,
-  },
-  switches: ["--ui", "--provisional", "--unlinked"],
+  valued: LOG_VALUED,
+  switches: LOG_SWITCHES,
+  lastWins: [...Object.keys(LOG_VALUED), ...LOG_SWITCHES],
   exclusive: [["--issue", "--unlinked"]],
   required: [],
 };
@@ -302,14 +297,15 @@ const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
 /** Append an attempt or note to the ledger. A failed completion with a stage appends its signal in the same write. */
 export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv): CommandResult {
   return guarded(() => {
-    const flags = parseLog(LOG, argv, env.env);
+    // argparse rejects a bad integer on every occurrence before Python looks at the checkout.
+    const flags = parseLog(LOG, argv, env.env, (name, value) => {
+      if (name === "--findings" || name === "--unflagged") count(value);
+    });
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     if (flags.has("--failure-stage") && (event !== "complete" || outcome !== "failed"))
       deferNow("flag needs argparse");
     checkEventFlags(flags, env, event);
-    // argparse rejects a bad integer before Python looks at the checkout.
-    for (const name of ["--findings", "--unflagged"]) count(text(flags, name));
     const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
