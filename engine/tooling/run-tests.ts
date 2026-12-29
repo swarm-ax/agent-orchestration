@@ -391,6 +391,7 @@ async function runTests(values: GroupArgs) {
           false,
           label !== "unit",
           sampler !== null ? stopOnUnrecoverable : undefined,
+          label,
         );
         failed.push(...results.filter((result) => result.failed));
         warnSlowShard(group, label, Date.now() - started);

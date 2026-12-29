@@ -31,6 +31,7 @@ export type FileSummary = {
 export type FileResult = {
   file: string;
   duration: number;
+  cpuMs?: number | null;
   timeoutMs: number;
   failed: boolean;
   failures: TimeoutTestFailure[] | null;

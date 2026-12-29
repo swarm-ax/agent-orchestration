@@ -1,11 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { realpathSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
 import { readFailures, readSummary, type FileResult } from "./test-recovery.ts";
+import {
+  CPU_HOOK_FLAG,
+  formatTestFileTiming,
+  readCpuOutputMs,
+  resolveClkTck,
+  stripCpuHook,
+  withCpuHookEnv,
+} from "./test-timing/cpu-hook.ts";
 
 const useProcessGroups = process.platform !== "win32";
 const terminationGraceMs = 2_000;
@@ -141,11 +149,15 @@ function buildFileArgs(
   report: string | null,
   collectSummary: boolean,
   isolate: boolean,
+  attachCpuHook: boolean,
 ): string[] {
   const target = resolve(file);
+  const baseExecArgv = stripCpuHook(process.execArgv);
+  const hookArgs = attachCpuHook ? [CPU_HOOK_FLAG] : [];
   if ((collectSummary || !isolate) && report !== null) {
     return [
-      ...focusedExecArgv(process.execArgv),
+      ...focusedExecArgv(baseExecArgv),
+      ...hookArgs,
       "--test-reporter=spec",
       "--test-reporter-destination=stdout",
       `--test-reporter=${reporter}`,
@@ -154,9 +166,10 @@ function buildFileArgs(
       target,
     ];
   }
-  if (report === null && process.execArgv.length === 0) return [target];
+  if (report === null && baseExecArgv.length === 0) return [...hookArgs, target];
   return [
-    ...process.execArgv,
+    ...baseExecArgv,
+    ...hookArgs,
     "--test",
     // Without process groups, make the test file itself the process we can terminate.
     ...(useProcessGroups ? [] : ["--test-isolation=none"]),
@@ -202,7 +215,10 @@ export class TestFiles {
   readonly #stopped = Promise.withResolvers<void>();
   readonly #scratch: string;
   readonly #fileTimeoutMs: (file: string) => number;
+  readonly #clkTck: number | undefined;
   #reports = 0;
+  #cpuFiles = 0;
+  #scratchReady = false;
   #stopping = false;
 
   constructor(env: NodeJS.ProcessEnv, scratch: string, fileTimeoutMs: (file: string) => number) {
@@ -211,6 +227,7 @@ export class TestFiles {
       : { ...env, NODE_COMPILE_CACHE: join(scratch, "node-compile-cache") };
     this.#scratch = scratch;
     this.#fileTimeoutMs = fileTimeoutMs;
+    this.#clkTck = process.platform === "linux" ? resolveClkTck() : undefined;
   }
 
   stop(code: number, reason: string): void {
@@ -232,11 +249,19 @@ export class TestFiles {
     collectSummary = false,
     isolate = true,
     stopOnResult?: (result: FileResult) => string | undefined,
+    timingGroup: string | null = null,
   ): Promise<FileResult[]> {
     const results: FileResult[] = [];
     let draining = false;
     const runFile = async (file: string) => {
-      const result = await this.#runFile(file, logDuration, capture, collectSummary, isolate);
+      const result = await this.#runFile(
+        file,
+        logDuration,
+        capture,
+        collectSummary,
+        isolate,
+        timingGroup,
+      );
       results.push(result);
       if (!this.#stopping && !draining) {
         const reason = stopOnResult?.(result);
@@ -263,12 +288,39 @@ export class TestFiles {
     return results;
   }
 
+  #prepareCpuProbe(): { cpuFile: string | null; env: NodeJS.ProcessEnv } {
+    if (this.#clkTck === undefined) return { cpuFile: null, env: this.#env };
+    const cpuFile = join(this.#scratch, `test-cpu-${this.#cpuFiles++}.txt`);
+    if (!this.#scratchReady) {
+      mkdirSync(this.#scratch, { recursive: true });
+      this.#scratchReady = true;
+    }
+    return { cpuFile, env: withCpuHookEnv(this.#env, cpuFile, this.#clkTck) };
+  }
+
+  #recordTiming(
+    file: string,
+    duration: number,
+    cpuFile: string | null,
+    timedOut: boolean,
+    logDuration: boolean,
+    timingGroup: string | null,
+  ): number | null {
+    const rawCpuMs = cpuFile !== null ? readCpuOutputMs(cpuFile) : null;
+    const cpuMs = timedOut ? null : rawCpuMs;
+    if (this.#stopping && !timedOut) return cpuMs;
+    if (logDuration && !this.#stopping) console.log(`process-file-duration ${file} ${duration}ms`);
+    if (timingGroup !== null) console.log(formatTestFileTiming(timingGroup, file, duration, cpuMs));
+    return cpuMs;
+  }
+
   async #runFile(
     file: string,
     logDuration: boolean,
     capture: boolean,
     collectSummary: boolean,
     isolate: boolean,
+    timingGroup: string | null,
   ): Promise<FileResult> {
     const started = performance.now();
     const startedAt = Date.now();
@@ -276,10 +328,11 @@ export class TestFiles {
       capture || collectSummary
         ? join(this.#scratch, `test-failures-${this.#reports++}.jsonl`)
         : null;
-    const args = buildFileArgs(file, report, collectSummary, isolate);
+    const { cpuFile, env } = this.#prepareCpuProbe();
+    const args = buildFileArgs(file, report, collectSummary, isolate, cpuFile !== null);
     const child = spawn(process.execPath, args, {
       detached: useProcessGroups,
-      env: this.#env,
+      env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     this.#active.set(file, child);
@@ -296,13 +349,13 @@ export class TestFiles {
     });
     const raced = await Promise.race([closed, deadline]);
     clearTimeout(timer);
-    const timedOutAt =
-      raced === "deadline"
-        ? await this.#killTimedOutFile(file, child, timeoutMs, capture)
-        : undefined;
+    const timedOut = raced === "deadline" && !this.#stopping;
+    const timedOutAt = timedOut
+      ? await this.#killTimedOutFile(file, child, timeoutMs, capture)
+      : undefined;
     this.#active.delete(file);
     const duration = Math.round(performance.now() - started);
-    if (logDuration && !this.#stopping) console.log(`process-file-duration ${file} ${duration}ms`);
+    const cpuMs = this.#recordTiming(file, duration, cpuFile, timedOut, logDuration, timingGroup);
     const failed = raced === "deadline" || raced[0] !== 0;
     const controlled = timedOutAt !== undefined || (raced !== "deadline" && raced[0] === 1);
     if (failed && !this.#stopping)
@@ -314,7 +367,7 @@ export class TestFiles {
         ? readFailures(report, file, startedAt, timedOutAt)
         : null;
     const summary = collectSummary && report !== null ? readSummary(report) : null;
-    return { file, duration, timeoutMs, failed, failures, summary };
+    return { file, duration, cpuMs, timeoutMs, failed, failures, summary };
   }
   async #killTimedOutFile(
     file: string,
@@ -325,7 +378,7 @@ export class TestFiles {
     if (this.#stopping) return undefined;
     const message =
       `test file timed out after ${timeoutMs}ms: ${file} ` +
-      "(if it legitimately takes > 60s, add its weight in engine/tooling/test-timing/weights.d/<slug>.json)";
+      "(action: split the test file, share setup/fixtures, or remove duplicate work; do not add or raise weights.d entries to mask slow tests)";
     if (!capture) {
       this.stop(1, message);
       return undefined;
