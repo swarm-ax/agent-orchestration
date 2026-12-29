@@ -316,7 +316,7 @@ export function mutateSiblingBranch(gitDir: string, sha: string): void {
 }
 
 export const mutateUnrelatedAssets = (path: string): void =>
-  writeAtomic(path, `${readFileSync(path, "utf8")}updated: 2026-12-25\n`);
+  writeAtomic(path, `updated: 2026-12-25\n${readFileSync(path, "utf8")}`);
 
 export const mutateLedgerAppend = (path: string, line: string): void =>
   existsSync(path)

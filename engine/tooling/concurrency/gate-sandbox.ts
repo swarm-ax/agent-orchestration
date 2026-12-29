@@ -31,6 +31,7 @@ const TEMPLATE_FILES = {
     "| a1 | Seed | running | #12 | no | | |\n",
   ].join("\n"),
 };
+const FOLLOWUP = "followups:\n  - {kind: preferred-review, ref: task-7, needs: '!anthropic/T1'}\n";
 const NOISE = '{"event":"usage","ts":"2026-12-25T10:30:00Z","repo":"grove","ref":"other"}';
 
 export type Range = { readonly base: string; readonly head: string; readonly next: string };
@@ -139,6 +140,8 @@ export const m3Plan: Mutate = ({ home }) =>
   mutatePlanAtomicRewrite(join(home, "plans", "other.md"), "# Other\n");
 export const m4Sibling: Mutate = ({ work, base }) => mutateSiblingBranch(join(work, ".git"), base);
 export const m5Assets: Mutate = ({ assets }) => mutateUnrelatedAssets(assets);
+export const m6Followup: Mutate = ({ assets }) =>
+  mutatePlanAtomicRewrite(assets, `${readFileSync(assets, "utf8")}${FOLLOWUP}`);
 export const m6Finding: Mutate = (state) =>
   mutateLedgerAppend(
     state.ledger,

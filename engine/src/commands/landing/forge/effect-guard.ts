@@ -1,6 +1,7 @@
 // Revalidate the admitted policy and checkout before each landing effect.
 import { parseYaml } from "../../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../../core/entry.ts";
+import { pythonRegex } from "../../../parity/regex.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import { PyValueError } from "./errors.ts";
@@ -54,18 +55,19 @@ function landingView(text: string): { view: string; numbers: boolean } | undefin
   return { view, numbers: numbers.seen };
 }
 
-const withoutUpdated = (source: string): string =>
-  source
-    .split("\n")
-    .filter((line) => !line.startsWith("updated:"))
-    .join("\n");
+const HEADER = pythonRegex(String.raw`^(?:#[^\r\x85\u2028\u2029]*|version:[ ]*[0-9]+)?\Z`);
+const STAMP = pythonRegex(
+  String.raw`^updated:[ ]+(?:[0-9][0-9T:.+Z-]*|"[0-9T:.+Z-]+")(?:[ ]+#[^\r\x85\u2028\u2029]*)?\Z`,
+);
 
-export function sameLandingAssets(decided: string, now: string): boolean {
-  if (decided === now) return true;
-  const [before, after] = [landingView(decided), landingView(now)];
-  if (before === undefined || before.view !== after?.view) return false;
-  return !after.numbers || withoutUpdated(decided) === withoutUpdated(now);
+function withoutStamp(source: string): string {
+  const lines = source.split("\n");
+  const at = lines.findIndex((line) => !HEADER.test(line));
+  return lines.filter((line, index) => index !== at || !STAMP.test(line)).join("\n");
 }
+
+export const sameLandingAssets = (decided: string, now: string): boolean =>
+  withoutStamp(decided) === withoutStamp(now);
 
 const text = (a: LandArgs, name: string): string => optStr(a, name) ?? "";
 
