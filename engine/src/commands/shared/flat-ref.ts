@@ -47,11 +47,14 @@ function originalUrl(ref: string, dirs: readonly Where[]): string | undefined {
   return undefined;
 }
 
-/** `ref` as an agent may pass it back: itself, or what replaces a flattened label. */
+/**
+ * `ref` as an agent may pass it back: the URL a fetch remote proves for a flattened label, else
+ * `ref` itself, which every writer refuses.
+ */
 export function safeRef(ref: string, dir?: unknown): string {
   if (!isFlatRef(ref)) return ref;
   const cwd = typeof dir === "string" && dir !== "" ? dir : process.cwd();
-  return originalUrl(ref, [{ cwd, env: process.env }]) ?? PLACEHOLDER;
+  return originalUrl(ref, [{ cwd, env: process.env }]) ?? ref;
 }
 
 /** The value of a `--name`, `--name=value` or accepted abbreviation at `argv[at]`. */

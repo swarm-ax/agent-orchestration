@@ -37,11 +37,10 @@ void test("a ref without :// or that is not a string leaves the arguments alone"
     orchCommand({ ref: plain }, "land-check", ["--ref", key], []),
     `orch.py land-check --ref ${key}`,
   );
-  // With no URL to restore, a flattened key is never printed back to an agent.
   for (const ref of [undefined, null, 7, ""])
     assert.equal(
       orchCommand({ ref }, "land-check", ["--ref", KEY], []),
-      "orch.py land-check --ref '<PR-or-issue-URL>'",
+      `orch.py land-check --ref ${KEY}`,
     );
 });
 

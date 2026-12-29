@@ -96,11 +96,10 @@ const cases: Case[] = [
     [fin(NO_CORE, "--ref", "feat/x")],
     ledger(row({ ref: "feat-x" })),
   ),
-  ...["pr 12", "PR#12", "http:x", "ab#c", "/tmp/x y", " padded ", "a".repeat(64), "(12)"].map(
-    (name) =>
-      c(`${JSON.stringify(name)} stays with Python`, [sel({}, "--ref", name)], {
-        defers: true,
-      }),
+  ...["pr 12", "PR#12", "ab#c", "/tmp/x y", " padded ", "a".repeat(64), "(12)"].map((name) =>
+    c(`${JSON.stringify(name)} stays with Python`, [sel({}, "--ref", name)], {
+      defers: true,
+    }),
   ),
   c("a revert keeps the narrow refs", [["log", "--event", "revert", "--ref", "a b"]], {
     defers: true,

@@ -172,7 +172,7 @@ for (const [url, label] of [
     assert.ok(!output.includes("https:-") && !output.includes("http:-"), output);
   });
 
-void test("a printed command names the URL, or a placeholder, for a stored flattened label", () => {
+void test("a printed command names the URL a remote proves for a stored flattened label", () => {
   assert.equal(safeRef(FLAT, work), PR);
   assert.equal(
     orchCommand({ repo_dir: work }, "review-round", ["--cap", "--ref", FLAT], []),
@@ -181,7 +181,7 @@ void test("a printed command names the URL, or a placeholder, for a stored flatt
   const other = "https:-github.com-some-other-pull-9";
   assert.equal(
     orchCommand({ repo_dir: work }, "land-check", ["--ref", other], []),
-    "orch.py land-check --ref '<PR-or-issue-URL>'",
+    `orch.py land-check --ref ${other}`,
   );
   assert.equal(safeRef("item-7", work), "item-7");
 });
