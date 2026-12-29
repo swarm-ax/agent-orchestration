@@ -66,10 +66,16 @@ function isRow(row: unknown): row is SwarmreadyRow {
   return typeof verdict === "string" && typeof reason === "string";
 }
 
+type Parsed = {
+  /** The valid rows; `undefined` when `data` is not a list. */
+  rows: SwarmreadyRow[] | undefined;
+  /** At least one entry of `data` is not a row. */
+  invalid: boolean;
+  failure: string | undefined;
+};
+
 /** The rows and the error of one `--json` answer; `undefined` when it is not JSON. */
-function answerOf(
-  stdout: Uint8Array,
-): { rows: SwarmreadyRow[] | undefined; failure: string | undefined } | undefined {
+function answerOf(stdout: Uint8Array): Parsed | undefined {
   let found: Envelope | null;
   try {
     found = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(stdout)) as Envelope | null;
@@ -80,7 +86,9 @@ function answerOf(
   const failure = found?.error
     ? `${String(found.error.message)} Next: ${String(found.error.nextAction)}`
     : undefined;
-  return { rows: Array.isArray(data) && data.every(isRow) ? data : undefined, failure };
+  const rows = Array.isArray(data) ? data.filter(isRow) : undefined;
+  const invalid = Array.isArray(data) && rows?.length !== data.length;
+  return { rows, invalid, failure };
 }
 
 /** The limit of the next call: its own, cut to what is left of the shared budget. */
@@ -88,7 +96,8 @@ function limitOf(run: Run, command: string): number {
   const { request } = run;
   const own = request.timeoutMs ?? (request.mode === "auto" ? 120_000 : 600_000);
   if (request.budgetMs === undefined) return own;
-  const now = request.clock === undefined ? Date.now() : request.clock();
+  // Monotonic, in whole milliseconds: a wall-clock step must not move the deadline.
+  const now = request.clock === undefined ? Math.floor(performance.now()) : request.clock();
   run.deadline ??= now + request.budgetMs;
   const left = run.deadline - now;
   if (left <= 0) throw new Error(`no time is left for swarmready ${command}`);
@@ -96,8 +105,8 @@ function limitOf(run: Run, command: string): number {
 }
 
 /**
- * One `swarmready worktree` call. Exit 1 still answers with rows; rows with another exit status
- * are `unanswered`, and an answer without rows throws.
+ * One `swarmready worktree` call. Exit 1 still answers with rows; rows with another exit status,
+ * or beside an invalid entry, are `unanswered`, and an answer without a list throws.
  */
 export function call(run: Run, command: "retire" | "inventory", args: string[]): Answer {
   const exec = run.request.exec ?? spawnTextExec;
@@ -117,9 +126,11 @@ export function call(run: Run, command: "retire" | "inventory", args: string[]):
   const found = answerOf(outcome.stdout);
   if (found === undefined)
     throw new Error(`swarmready ${command} exited ${outcome.status} without JSON`);
-  const { rows, failure } = found;
-  const answered = outcome.status === 0 || (outcome.status === 1 && failure !== undefined);
+  const { rows, invalid, failure } = found;
+  const inContract = outcome.status === 0 || (outcome.status === 1 && failure !== undefined);
+  const answered = inContract && !invalid;
   const exited = `swarmready ${command} exited ${outcome.status}`;
   if (rows === undefined) throw new Error(failure ?? exited);
-  return answered ? { rows, failure } : { rows, failure: failure ?? exited, unanswered: true };
+  const cause = failure ?? (invalid ? `${exited} with an invalid row` : exited);
+  return answered ? { rows, failure } : { rows, failure: cause, unanswered: true };
 }

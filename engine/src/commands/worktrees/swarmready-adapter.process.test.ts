@@ -537,3 +537,44 @@ void test("the unfiltered Linux listing passes no selector and nothing that muta
     assert.equal(calls[0]?.args.includes("none"), false, "--ownership none");
   }
 });
+
+void test("an answer outside the contract reports only confirmed retirements", async (t) => {
+  const error = { message: "bad", nextAction: "help" };
+  for (const [status, data] of [
+    [2, [retired("/w/a"), row("/w/b")]],
+    [1, [retired("/w/a"), null, row("/w/b")]],
+    [0, [retired("/w/a"), null, row("/w/b")]],
+  ] as const) {
+    const body = JSON.stringify({ data, error: status === 0 ? null : error });
+    const { report } = await run(t, {}, [[eligible("/w/a"), eligible("/w/b")], { status, body }]);
+    assert.equal(report.ok, false);
+    assert.equal(report.retired, 1);
+    assert.deepEqual(
+      report.rows.map((r) => `${r.verdict} ${r.path}`),
+      ["retired /w/a", "indeterminate /w/b"],
+    );
+    assert.match(report.line ?? "", pythonRegex("^action: retirement outcome is indeterminate"));
+  }
+  const body = JSON.stringify({ data: [row("/w/a")], error });
+  const single = await run(t, { path: "/w/a" }, [{ status: 2, body }]);
+  assert.deepEqual(
+    single.report.rows.map((r) => r.verdict),
+    ["indeterminate"],
+  );
+});
+
+void test("a wall-clock rollback cannot stretch the shared budget", async (t) => {
+  let wall = 1_000_000;
+  t.mock.method(Date, "now", () => (wall -= 1000));
+  const limits: number[] = [];
+  const body = Buffer.from(JSON.stringify({ data: [retired("/w/a")], error: null }));
+  const exec: Exec = ({ timeoutMs }) => {
+    limits.push(timeoutMs ?? Number.NaN);
+    return { kind: "exit", status: 0, stdout: body, stderr: Buffer.alloc(0) };
+  };
+  await run(t, { path: "/w/a", budgetMs: 30_000, exec });
+  assert.equal(limits.length, 2);
+  for (const limit of limits) {
+    assert.ok(Number.isInteger(limit) && limit <= 30_000, String(limit));
+  }
+});

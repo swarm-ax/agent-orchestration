@@ -254,15 +254,15 @@ function failure(error: unknown, pin: SwarmreadyPin, mode: LocateOptions["mode"]
 
 /** What the libc detection reads; only a test passes another. */
 export type HostProbe = {
-  /** The first bytes of an executable, where its program interpreter is named. */
-  head: (path: string) => string | undefined;
+  /** The bytes of an executable. */
+  read: (path: string) => Uint8Array | undefined;
   exists: (path: string) => boolean;
 };
 
 const diskProbe: HostProbe = {
-  head: (path) => {
+  read: (path) => {
     try {
-      return fs.readFileSync(path).toString("latin1").slice(0, 4096);
+      return fs.readFileSync(path);
     } catch {
       return undefined;
     }
@@ -270,12 +270,40 @@ const diskProbe: HostProbe = {
   exists: (path) => fs.existsSync(path),
 };
 
+/** The little-endian number of `size` bytes at `offset`; `NaN` past the end. */
+function numberAt(bytes: Uint8Array, offset: number, size: number): number {
+  if (offset + size > bytes.length) return Number.NaN;
+  let value = 0;
+  for (let index = size - 1; index >= 0; index -= 1)
+    value = value * 256 + (bytes[offset + index] ?? 0);
+  return value;
+}
+
+/** The loader the `PT_INTERP` segment of a little-endian ELF64 names. */
+function interpreterOf(bytes: Uint8Array): string | undefined {
+  // The magic, then `ELFCLASS64` and `ELFDATA2LSB`.
+  if (numberAt(bytes, 0, 6) !== 0x01_02_46_4c_45_7f) return undefined;
+  const table = numberAt(bytes, 32, 8);
+  const size = numberAt(bytes, 54, 2);
+  const count = numberAt(bytes, 56, 2);
+  for (let index = 0; index < count; index += 1) {
+    const header = table + index * size;
+    if (numberAt(bytes, header, 4) !== 3) continue;
+    const start = numberAt(bytes, header + 8, 8);
+    const end = start + numberAt(bytes, header + 32, 8);
+    if (!(end <= bytes.length)) return undefined;
+    return new TextDecoder().decode(bytes.subarray(start, end));
+  }
+  return undefined;
+}
+
 /** Whether the system's own programs run on glibc; `undefined` when none names an interpreter. */
 function systemGlibc(probe: HostProbe): boolean | undefined {
   for (const path of ["/bin/sh", "/usr/bin/env"]) {
-    const head = probe.head(path) ?? "";
-    if (head.includes("/ld-musl-")) return false;
-    if (head.includes("/ld-linux")) return true;
+    const bytes = probe.read(path);
+    const loader = bytes === undefined ? "" : (interpreterOf(bytes) ?? "");
+    if (loader.includes("/ld-musl-")) return false;
+    if (loader.includes("/ld-linux")) return true;
   }
   return undefined;
 }
@@ -304,6 +332,9 @@ type Local = { found: Located } | { job: PinnedJob; target: string };
 function locateLocally(options: LocateOptions, pin: SwarmreadyPin): Local {
   const env = options.env ?? process.env;
   const host = options.host ?? swarmreadyHost();
+  // A wrong explicit target is refused even when a local binary would not need it.
+  const target = env.AO_SWARMREADY_TARGET ?? "";
+  if (target !== "") targetOf(host, pin, target);
   // A local binary needs no pinned one, so an unsupported host fails only after the local paths.
   let asset: Asset | undefined;
   try {
