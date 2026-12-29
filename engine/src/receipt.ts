@@ -254,19 +254,23 @@ function decode(raw: string): string {
 export type IntakeResult = {
   check: string;
   pointer?: Pointer;
-  sidecar?: Pointer;
-  status?: string;
-  pr?: string | null;
-  head?: string | null;
-  observed?: string;
+  sidecar?: Pointer | undefined;
+  status?: string | undefined;
+  pr?: string | null | undefined;
+  head?: string | null | undefined;
+  observed?: string | undefined;
   summary?: string;
 };
 
-export function intakeReceipt(request: Intake): IntakeResult {
-  return intake(request) as IntakeResult;
-}
-
-function intake(request: Intake): object {
+export function prepareReceipt(
+  request: Intake,
+  env: Readonly<Record<string, string | undefined>>,
+): {
+  check: string;
+  status: string | undefined;
+  pr: string | null | undefined;
+  save: () => IntakeResult;
+} {
   const report = Buffer.from(request.raw, "base64");
   const sidecar =
     request.sidecar === undefined ? undefined : Buffer.from(request.sidecar, "base64");
@@ -286,6 +290,7 @@ function intake(request: Intake): object {
       ({ check, observed } = verifyHead(
         { HEAD: receipt.HEAD, PR: receipt.PR, STATUS: receipt.STATUS },
         {
+          env,
           checkout: request.checkout,
           expectedRepo: request.expectedRepo,
           expectedPr: request.expectedPr,
@@ -296,19 +301,26 @@ function intake(request: Intake): object {
     receipt = null;
     check = "invalid";
   }
-  if (check === "missing") return { check };
-  const pointer = storeReport(request.directory, report);
-  const saved = sidecar === undefined ? undefined : storeReport(request.directory, sidecar);
-  const input = { receipt, check, pointer, sidecar: saved, observed };
   return {
     check,
-    pointer,
-    sidecar: saved,
     status: receipt?.STATUS,
     pr: receipt?.PR,
-    head: receipt?.HEAD,
-    observed,
-    summary: receiptSummary(input, request.budget),
+    save: (): IntakeResult => {
+      if (check === "missing") return { check };
+      const pointer = storeReport(request.directory, report);
+      const saved = sidecar === undefined ? undefined : storeReport(request.directory, sidecar);
+      const input = { receipt, check, pointer, sidecar: saved, observed };
+      return {
+        check,
+        pointer,
+        sidecar: saved,
+        status: receipt?.STATUS,
+        pr: receipt?.PR,
+        head: receipt?.HEAD,
+        observed,
+        summary: receiptSummary(input, request.budget),
+      };
+    },
   };
 }
 
@@ -333,7 +345,9 @@ export async function receiptStream(input?: string): Promise<object> {
       const { digest } = await import("./receipt-digest.ts");
       return await digest(request);
     }
-    return request.mode === "intake" ? intake(request) : queryReceipt(request);
+    return request.mode === "intake"
+      ? prepareReceipt(request, process.env).save()
+      : queryReceipt(request);
   } catch {
     return { failure: true };
   }

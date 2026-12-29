@@ -1,11 +1,9 @@
 /**
- * Ledger read/write helpers for `handback-intake.ts`: active-receipt window scanning,
+ * Ledger read/write helpers for `handback-intake.ts`:
  * deduplication lookup, row serialization, and locked append.
  */
 import { lstatSync } from "node:fs";
 
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
-import { refIdentity } from "../commands/ledger/attempt.ts";
 import { rowLine } from "../commands/ledger/note.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import {
@@ -14,70 +12,30 @@ import {
   hostLine,
   prepareHostId,
 } from "../commands/ledger/store.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { finish, handled } from "../commands/shared/result.ts";
 import type { Pointer } from "../receipt-archive.ts";
 import type { IntakeResult } from "../receipt.ts";
 import { deferNow } from "./types.ts";
 
-const BLOCKED_ACTIVE = new Set(["select", "dispatch", "dispatch-check", "complete"]);
-
 type Row = Record<string, unknown>;
-
-function inWindow(ts: unknown, nowMs: number, windowMs: number): boolean {
-  if (typeof ts !== "string") return false;
-  const parsed = Date.parse(ts);
-  if (!Number.isFinite(parsed)) return false;
-  const age = nowMs - parsed;
-  return age >= 0 && age <= windowMs;
-}
-
-export function scanLedger(
-  ledger: string,
-  ref: string,
-  repo: string,
-  assets: YamlMap,
-  nowMs: number,
-  windowMs: number,
-): { hasPr: boolean; hasActive: boolean } {
-  let hasPr = false;
-  let hasActive = false;
-  const aliases = repoAliases(assets);
-  for (const line of ledgerLines(ledger, { refs: [ref], stable: true })) {
-    const parsed: unknown = JSON.parse(line.text);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-    const row = parsed as Row;
-    const isNonForgeReceipt = row.event === "handback-receipt" && row.check !== "forge";
-    // Python binds PRs by the stored name and resolves active receipts through aliases.
-    if (
-      row.repo === repo &&
-      !isNonForgeReceipt &&
-      (typeof row.pr === "string" || typeof row.pr_url === "string")
-    )
-      hasPr = true;
-    if (aliasRepo(row.repo, aliases) !== repo) continue;
-    const event = row.event;
-    if (event === "complete") hasActive = true;
-    else if (
-      typeof event === "string" &&
-      BLOCKED_ACTIVE.has(event) &&
-      inWindow(row.ts, nowMs, windowMs)
-    )
-      hasActive = true;
-  }
-  return { hasPr, hasActive };
-}
 
 function samePointer(a: unknown, b: Pointer | null): boolean {
   if (b === null) return a === null || a === undefined;
   if (a === null || typeof a !== "object" || Array.isArray(a)) return false;
   const item = a as Partial<Pointer>;
-  return item.path === b.path && item.mode === b.mode && item.sha256 === b.sha256;
+  return (
+    Object.keys(item).length === 3 &&
+    item.path === b.path &&
+    item.mode === b.mode &&
+    item.sha256 === b.sha256
+  );
 }
 
 function hasReceiptRow(
   ledger: string,
   repo: string,
   ref: string,
+  run: string | null,
   pointer: Pointer,
   sidecar: Pointer | null,
   check: string,
@@ -94,7 +52,7 @@ function hasReceiptRow(
       row.event === "handback-receipt" &&
       row.repo === repo &&
       row.ref === ref &&
-      (row.run_id ?? null) === null &&
+      (row.run_id ?? null) === run &&
       row.check === check &&
       samePointer(row.pointer, pointer) &&
       samePointer(row.sidecar, sidecar)
@@ -109,6 +67,8 @@ function buildRow(
   ts: string,
   repo: string,
   ref: string,
+  run: string | null,
+  identity: object,
   seal: { key: string; version: string },
   host: string,
 ): string {
@@ -126,8 +86,8 @@ function buildRow(
   row.ts = ts;
   row.repo = repo;
   row.ref = ref;
-  row.run_id = null;
-  row.ref_identity = refIdentity(repo, ref);
+  row.run_id = run;
+  row.ref_identity = identity;
   row.host_id = host;
   row.idempotency_key = seal.key;
   row.skill_version = seal.version;
@@ -155,26 +115,42 @@ export function commitReceipt(
   ts: string,
   repo: string,
   ref: string,
+  run: string | null,
+  identity: object,
   seal: { key: string; version: string },
 ): CommittedReceipt {
   checkReceiptsDir(`${target.ledger}.receipts`);
-  appendPreflight(target.real);
+  appendPreflight(target.real, target.rotateAt);
   prepareHostId(vars);
   let committed: CommittedReceipt | undefined;
-  appendLocked(
-    target.real,
-    true,
-    () => {
-      const { result, pointer, summary } = archive();
-      committed = { result, summary };
-      const savedSidecar = result.sidecar ?? null;
-      if (hasReceiptRow(target.ledger, repo, ref, pointer, savedSidecar, result.check))
-        return undefined;
-      return hostLine(vars, (host) => buildRow(result, ts, repo, ref, seal, host));
-    },
-    target.check,
-    target.rotateAt,
-  );
+  const state = { saving: false };
+  try {
+    appendLocked(
+      target.real,
+      true,
+      () => {
+        state.saving = true;
+        const { result, pointer, summary } = archive();
+        committed = { result, summary };
+        const savedSidecar = result.sidecar ?? null;
+        if (hasReceiptRow(target.ledger, repo, ref, run, pointer, savedSidecar, result.check))
+          return undefined;
+        return hostLine(vars, (host) => buildRow(result, ts, repo, ref, run, identity, seal, host));
+      },
+      target.check,
+      target.rotateAt,
+    );
+  } catch (error) {
+    if (!state.saving) throw error;
+    // Once archiving begins the caller cannot safely replay the operation through Python.
+    return finish(
+      handled(1, [
+        committed === undefined
+          ? "action: restore the receipt engine and write access to the private receipt directory, then rerun handback"
+          : "action: restore write access to --ledger and rerun handback",
+      ]),
+    );
+  }
   if (committed === undefined) deferNow("receipt intake did not complete");
   return committed;
 }

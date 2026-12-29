@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 
 import { readBounded, textOf } from "../commands/ops/files.ts";
 import { expandUser } from "../commands/shared/paths.ts";
+import { isAbsent } from "../commands/shared/sandbox.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readStdin } from "../stdin-handover.ts";
@@ -85,4 +86,13 @@ export function reportStatus(texts: readonly string[]): [string, number] {
     if (declared !== undefined) return [declared.toLowerCase(), first + 1];
   }
   return ["", 1];
+}
+
+export function sidecar(env: LedgerEnv, path: string): { sidecar?: string } {
+  if (!path) return {};
+  const file = resolve(env.cwd, userPath(env, path));
+  if (isAbsent(file)) deferNow("sidecar disappeared");
+  const bytes = readBounded(file, REPORT_BYTES);
+  if (!Buffer.isBuffer(bytes) || bytes.length > REPORT_BYTES) deferNow("sidecar needs Python");
+  return { sidecar: bytes.toString("base64") };
 }

@@ -13,7 +13,6 @@ import { handbackCheckout } from "./handback-checkout.ts";
 import { climbs } from "./sandbox.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
-export { requirePlainRef } from "./handback-checkout.ts";
 export { localStamp, preference, preferenceInt, pyRepr };
 
 export function autoClassify(assets: YamlMap): boolean {
