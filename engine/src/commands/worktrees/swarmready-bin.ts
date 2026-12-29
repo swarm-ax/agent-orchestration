@@ -45,7 +45,14 @@ export type Located =
 const PACKAGE = "@swarm-ax/swarmready-tools";
 const SLSA = "https://slsa.dev/provenance/v1";
 
-type Job = { env: NodeJS.ProcessEnv; pin: SwarmreadyPin; asset: Asset; options: LocateOptions };
+type Job = {
+  env: NodeJS.ProcessEnv;
+  pin: SwarmreadyPin;
+  asset?: Asset | undefined;
+  options: LocateOptions;
+};
+/** A step that reads the cache or downloads needs the pinned binary of this host. */
+type PinnedJob = Job & { asset: Asset };
 
 function isExecutable(path: string): boolean {
   try {
@@ -62,13 +69,17 @@ function matchesPin(path: string, asset: Asset): boolean {
 
 /**
  * The binary has no version command. A version is known for the pinned bytes and for an npm
- * install, whose `dist/cli.js` sits one directory below its `package.json`.
+ * install: the `bin` entry of its `package.json`, one directory below it.
  */
 function versionOf(path: string, { pin, asset }: Job): string | undefined {
-  if (matchesPin(path, asset)) return pin.version;
+  if (asset !== undefined && matchesPin(path, asset)) return pin.version;
   try {
-    const root = dirname(dirname(fs.realpathSync(path)));
+    const real = fs.realpathSync(path);
+    const root = dirname(dirname(real));
     const found: unknown = JSON.parse(fs.readFileSync(join(root, "package.json"), "utf8"));
+    const bin = at(found, "bin");
+    const entry = typeof bin === "string" ? bin : at(bin, "swarmready");
+    if (typeof entry !== "string" || fs.realpathSync(join(root, entry)) !== real) return undefined;
     const version = at(found, "version");
     return at(found, "name") === PACKAGE && isVersion(version) ? version : undefined;
   } catch {
@@ -137,7 +148,7 @@ async function reply(url: string, { options }: Job): Promise<Response> {
   }
 }
 
-async function download(job: Job): Promise<Uint8Array> {
+async function download(job: PinnedJob): Promise<Uint8Array> {
   const { pin, asset } = job;
   const url = `https://github.com/${pin.repository}/releases/download/${pin.tag}/${asset.name}`;
   const response = await reply(url, job);
@@ -158,7 +169,7 @@ async function download(job: Job): Promise<Uint8Array> {
 }
 
 /** The release workflow of the pinned tag must have signed SLSA provenance for these bytes. */
-async function checkProvenance(job: Job): Promise<void> {
+async function checkProvenance(job: PinnedJob): Promise<void> {
   const { pin, asset, options } = job;
   const url = `https://api.github.com/repos/${pin.repository}/attestations/sha256:${asset.sha256}`;
   const response = await reply(url, job);
@@ -180,7 +191,7 @@ async function checkProvenance(job: Job): Promise<void> {
   if (!signed) throw new InstallError("provenance", `No trusted attestation for ${asset.name}`);
 }
 
-async function cached(job: Job, target: string): Promise<Located> {
+async function cached(job: PinnedJob, target: string): Promise<Located> {
   const dir = cacheDir(job, target);
   const path = join(dir, "swarmready");
   if (isCached(path, job.asset)) return { ok: true, path, source: "cache" };
@@ -198,6 +209,15 @@ async function cached(job: Job, target: string): Promise<Located> {
   return { ok: true, path, source: "download" };
 }
 
+/** The target of this host and its pinned binary. A host without one is `unsupported`. */
+function pinnedFor(host: Host, pin: SwarmreadyPin): { target: string; asset: Asset } {
+  const target = detectTarget(host);
+  const asset = pin.assets[target];
+  if (asset === undefined)
+    throw new InstallError("unsupported", `No swarmready binary is pinned for ${target}`);
+  return { target, asset };
+}
+
 function failure(error: unknown, pin: SwarmreadyPin, mode: LocateOptions["mode"]): Located {
   const reason = error instanceof InstallError ? error.reason : "error";
   const cause = messageOf(error).replaceAll("\n", " ");
@@ -213,16 +233,21 @@ export async function locateSwarmready(options: LocateOptions): Promise<Located>
   const pin: SwarmreadyPin = options.pin ?? pinned;
   try {
     const env = options.env ?? process.env;
-    const target = detectTarget(options.host ?? hostInfo());
-    const asset = pin.assets[target];
-    if (asset === undefined)
-      throw new InstallError("unsupported", `No swarmready binary is pinned for ${target}`);
+    const host = options.host ?? hostInfo();
+    // A local binary needs no pinned one, so an unsupported host fails only after the local paths.
+    let asset: Asset | undefined;
+    try {
+      asset = pinnedFor(host, pin).asset;
+    } catch {
+      asset = undefined;
+    }
     const job = { env, pin, asset, options };
     const chosen = env.AO_SWARMREADY_BIN ?? "";
     if (chosen !== "") return explicit(chosen, job);
     const found = onPath(job);
     if (found !== undefined) return { ok: true, path: found, source: "path" };
-    return await cached(job, target);
+    const pinnedHost = pinnedFor(host, pin);
+    return await cached({ ...job, asset: pinnedHost.asset }, pinnedHost.target);
   } catch (error) {
     return failure(error, pin, options.mode);
   }

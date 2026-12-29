@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import pinned from "../../../contracts/swarmready-tools.json" with { type: "json" };
@@ -39,7 +39,8 @@ function executable(path: string, bytes: string | Uint8Array = "#!/bin/sh\n"): s
 function npmInstall(dir: string, version: string): string {
   const root = join(dir, `npm-${version}`);
   const cli = executable(join(root, "dist/cli.js"));
-  const manifest = { name: "@swarm-ax/swarmready-tools", version };
+  const bin = { swarmready: "dist/cli.js" };
+  const manifest = { name: "@swarm-ax/swarmready-tools", version, bin };
   fs.writeFileSync(join(root, "package.json"), JSON.stringify(manifest));
   fs.mkdirSync(join(root, "bin"));
   fs.symlinkSync(cli, join(root, "bin/swarmready"));
@@ -190,8 +191,41 @@ void test("PATH needs a known version that is recent enough", async (t) => {
   assert.equal(await reasonOf(locate({ ...env, PATH: skipped.join(":") })), "offline");
 });
 
+void test("PATH skips a sibling of the declared npm entry point", async (t) => {
+  const { dir, env } = scratch(t);
+  const root = dirname(npmInstall(dir, "9.0.0"));
+  const other = join(dir, "other");
+  fs.mkdirSync(other);
+  fs.symlinkSync(executable(join(root, "dist/other.js")), join(other, "swarmready"));
+  assert.equal(await reasonOf(locate({ ...env, PATH: other, AO_OFFLINE: "1" })), "offline");
+});
+
+const UNPINNED = { platform: "darwin", arch: "x64" };
+
+void test("AO_SWARMREADY_BIN works on a host without a pinned binary", async (t) => {
+  const { dir, env } = scratch(t);
+  const chosen = executable(join(dir, "chosen"));
+  assert.deepEqual(await locate({ ...env, AO_SWARMREADY_BIN: chosen }, { host: UNPINNED }), {
+    ok: true,
+    path: chosen,
+    source: "env",
+  });
+});
+
+void test("an npm install on PATH works on a host without a pinned binary", async (t) => {
+  const { dir, env } = scratch(t);
+  const bin = npmInstall(dir, PIN.version);
+  assert.deepEqual(await locate({ ...env, PATH: bin }, { host: UNPINNED }), {
+    ok: true,
+    path: join(bin, "swarmready"),
+    source: "path",
+  });
+});
+
 void test("a host without a pinned binary is unsupported", async (t) => {
   const { env } = scratch(t);
-  const host = { platform: "darwin", arch: "x64" };
-  assert.equal(await reasonOf(locate(env, { host })), "unsupported");
+  executable(join(env.HOME ?? "", "unknown/swarmready"));
+  const PATH = join(env.HOME ?? "", "unknown");
+  const found = locate({ ...env, PATH }, { host: UNPINNED });
+  assert.equal(await reasonOf(found), "unsupported");
 });
