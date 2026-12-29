@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { scrubClientRequestId } from "./scrub-launch.ts";
 
 export { guardDefer };
 
@@ -171,7 +172,7 @@ function scrub(text: string, ran: Ran): string {
       done.replaceAll(pythonRegex(source, "g"), (value: string) =>
         input.includes(value) || (kind === "time" && !own(value)) ? value : `<${kind}>`,
       ),
-    scrubExpiry(text, ran),
+    scrubClientRequestId(scrubExpiry(text, ran), ran),
   );
 }
 

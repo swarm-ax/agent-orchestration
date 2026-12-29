@@ -161,3 +161,42 @@ void test("an invalid expiry and a nested dispatch object stay unmasked", () => 
   assert.ok(!masked(dispatch(made, "2026-12-28T24:00:00+00:00")));
   assert.ok(!masked(`{"ts":"${made}","event":"dispatch-hold","held":${exact}}`));
 });
+
+void test("launch clientRequestId minute suffix is masked only inside the run window", () => {
+  const payload = (stamp: string): string =>
+    `file 600 {\n  "clientRequestId": "launch-podar-el-cerezo-codex-gpt-6-2-sol-low-${stamp}"\n}\n`;
+  const runAt = (iso: string, stamp: string, input = "", endOffsetMs = 500): Run => {
+    const start = Date.parse(iso);
+    return {
+      outcome: { code: 0, stdout: "", stderr: "" },
+      files: { "orchard/task.payload.json": payload(stamp) },
+      ran: { start, exactStart: start, end: start + endOffsetMs, input, args: ["launch"] },
+    };
+  };
+
+  const engineRun = runAt("2026-12-29T07:08:59Z", "202612290708");
+  const pythonRun = runAt("2026-12-29T07:09:00Z", "202612290709");
+  assert.deepEqual(comparable(engineRun, true), comparable(pythonRun, true));
+
+  const straddle = runAt("2026-12-29T07:08:59Z", "202612290709", "", 1_500);
+  assert.deepEqual(comparable(engineRun, true), comparable(straddle, true));
+
+  const tooEarly = comparable(runAt("2026-12-29T07:08:59Z", "202612290707"), true);
+  assert.ok((tooEarly.files["orchard/task.payload.json"] ?? "").includes("202612290707"));
+  const tooLate = comparable(runAt("2026-12-29T07:08:59Z", "202612290710"), true);
+  assert.ok((tooLate.files["orchard/task.payload.json"] ?? "").includes("202612290710"));
+
+  const inInput = comparable(runAt("2026-12-29T07:08:59Z", "202612290708", "202612290708"), true);
+  assert.ok((inInput.files["orchard/task.payload.json"] ?? "").includes("202612290708"));
+  const invalidCal = comparable(runAt("2026-12-29T07:08:59Z", "202613320708"), true);
+  assert.ok((invalidCal.files["orchard/task.payload.json"] ?? "").includes("202613320708"));
+  const customId: Run = {
+    ...engineRun,
+    files: {
+      "orchard/task.payload.json": `file 600 {\n  "clientRequestId": "custom-202612290708"\n}\n`,
+    },
+  };
+  assert.ok(
+    (comparable(customId, true).files["orchard/task.payload.json"] ?? "").includes("202612290708"),
+  );
+});
