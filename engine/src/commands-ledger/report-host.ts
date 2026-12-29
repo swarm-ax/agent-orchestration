@@ -11,7 +11,7 @@ import { deferNow, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DECLARED_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
-const SCP_PREFIX = pythonRegex(String.raw`^[^/\\]+:(?![/\\])`);
+const SCP_PREFIX = pythonRegex(String.raw`^[^/\\]+?:(?![/\\])`);
 /** `_suspicious_repo`: exact lowercase "unknown" is checked separately so "UNKNOWN" stays valid. */
 const SUSPICIOUS = pythonRegex(
   String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
@@ -71,26 +71,62 @@ function repoKey(raw: string): string {
   return last === "" ? "unknown" : last;
 }
 
+function hasControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasDotSegment(path: string): boolean {
+  return path.split("/").some((segment) => segment === "." || segment === "..");
+}
+
+function checkUrlAuthority(scheme: string, rest: string): string {
+  if (scheme === "file") {
+    if (!rest.startsWith("/") || rest.startsWith("//")) deferNow("remote origin needs Python");
+    const drive = rest.charCodeAt(1);
+    if (rest[2] === ":" && ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)))
+      deferNow("remote origin needs Python");
+  } else if (rest.startsWith("/")) {
+    deferNow("remote origin needs Python");
+  }
+  const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
+  const stop = stops.length > 0 ? Math.min(...stops) : -1;
+  const authority = stop >= 0 ? rest.slice(0, stop) : rest;
+  if (authority.includes("[") || authority.includes("]"))
+    deferNow("IPv6 remote origin needs Python");
+  return stop >= 0 && rest[stop] === "/" ? rest.slice(stop) : "";
+}
+
+function urlOriginPath(raw: string, schemeAt: number): string {
+  const lower = raw.toLowerCase();
+  if (raw.includes("\\") || lower.includes("%2f") || lower.includes("%2e") || lower.includes("%5c"))
+    deferNow("remote origin needs Python");
+  const afterAuth = checkUrlAuthority(
+    raw.slice(0, schemeAt).toLowerCase(),
+    raw.slice(schemeAt + 3),
+  );
+  const queryStops = [afterAuth.indexOf("?"), afterAuth.indexOf("#")].filter((i) => i >= 0);
+  const rawPath = queryStops.length > 0 ? afterAuth.slice(0, Math.min(...queryStops)) : afterAuth;
+  if (rawPath.includes("//") || hasDotSegment(rawPath)) deferNow("remote origin needs Python");
+  let path: string;
+  try {
+    path = new URL(raw).pathname;
+  } catch {
+    deferNow("remote origin needs Python");
+  }
+  if (path.includes("//") || hasDotSegment(path)) deferNow("remote origin needs Python");
+  return path;
+}
+
 /** Python `_log_repo` remote origin path extraction (`urlsplit.path` or scp-like strip). */
 function parseOriginPath(raw: string): string {
   if (!isAscii(raw)) deferNow("non-ASCII remote origin needs Python");
+  if (hasControlChar(raw)) deferNow("remote origin needs Python");
   const schemeAt = raw.indexOf("://");
-  let path: string;
-  if (schemeAt >= 0) {
-    const rest = raw.slice(schemeAt + 3);
-    const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
-    const stop = stops.length > 0 ? Math.min(...stops) : -1;
-    const authority = stop >= 0 ? rest.slice(0, stop) : rest;
-    if (authority.includes("[") || authority.includes("]"))
-      deferNow("IPv6 remote origin needs Python");
-    try {
-      path = new URL(raw).pathname;
-    } catch {
-      deferNow("remote origin needs Python");
-    }
-  } else {
-    path = raw.replace(SCP_PREFIX, "");
-  }
+  const path = schemeAt >= 0 ? urlOriginPath(raw, schemeAt) : raw.replace(SCP_PREFIX, "");
   if (!path.includes("%")) return path;
   let decoded: string;
   try {
@@ -99,6 +135,7 @@ function parseOriginPath(raw: string): string {
     deferNow("remote origin escape needs Python");
   }
   if (!isAscii(decoded)) deferNow("non-ASCII remote origin needs Python");
+  if (schemeAt >= 0 && hasDotSegment(decoded)) deferNow("remote origin needs Python");
   return decoded;
 }
 

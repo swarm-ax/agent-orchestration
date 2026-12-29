@@ -9,7 +9,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } fr
 import { dirname, join } from "node:path";
 
 import { namedLedger } from "../commands/ledger/log-assets.ts";
-import { ledgerLines, linesOf, openSegment, suffixesOf } from "../commands/ledger/reader.ts";
+import { ledgerLines, openSegment, suffixesOf } from "../commands/ledger/reader.ts";
 import {
   AppendFailed,
   appendLocked,
@@ -27,8 +27,62 @@ const LOCK_OPEN =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const LOCK_CREATE = LOCK_OPEN | constants.O_CREAT | constants.O_EXCL;
 const RESTORE_LEDGER = "action: restore ledger access to record this reporting event";
+const UTF8_STRICT = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 class LedgerReadError extends Error {}
+
+function checkRollupIndexSafety(ascii: string): void {
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let digitRun = 0;
+  for (let i = 0; i < ascii.length; i += 1) {
+    const ch = ascii[i] ?? "";
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      digitRun = 0;
+    } else if (ch === "[" || ch === "{") {
+      depth += 1;
+      if (depth > 50) deferNow("deeply nested rollup index needs Python");
+      digitRun = 0;
+    } else if (ch === "]" || ch === "}") {
+      depth = Math.max(0, depth - 1);
+      digitRun = 0;
+    } else if (ch >= "0" && ch <= "9") {
+      digitRun += 1;
+      if (digitRun > 15) deferNow("large integer in rollup index needs Python");
+    } else {
+      digitRun = 0;
+      if (ascii.startsWith("NaN", i) || ascii.startsWith("Infinity", i))
+        deferNow("non-standard JSON constant in rollup index needs Python");
+    }
+  }
+}
+
+function readRollupSegment(fd: number): string {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(fd);
+  } catch {
+    throw new LedgerReadError("ledger unreadable");
+  }
+  let text: string;
+  try {
+    text = UTF8_STRICT.decode(bytes);
+  } catch {
+    throw new LedgerReadError("the ledger is not UTF-8");
+  }
+  for (let at = text.indexOf("\r"); at >= 0; at = text.indexOf("\r", at + 2)) {
+    if (text[at + 1] !== "\n") deferNow("ledger has carriage returns");
+  }
+  return text;
+}
 
 function is16Digits(value: string): boolean {
   if (value.length !== 16) return false;
@@ -65,9 +119,11 @@ function rollupSegments(ledger: string): string[] | undefined {
   for (const byte of bytes) {
     if (byte > 0x7f) throw new LedgerReadError("invalid ledger rollup index");
   }
+  const ascii = bytes.toString("ascii");
+  checkRollupIndexSafety(ascii);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(bytes.toString("ascii"));
+    parsed = JSON.parse(ascii);
   } catch {
     throw new LedgerReadError("invalid ledger rollup index");
   }
@@ -96,6 +152,11 @@ function needsRotation(ledger: string, rotateAt: number): boolean {
   return info !== undefined && info.isFile() && info.size >= rotateAt;
 }
 
+function isReportMatch(line: string, repo: string, event: string): boolean {
+  const row = parseEntryLine(line, true);
+  return row?.event === "report" && row.repo === repo && row.ref === event;
+}
+
 /** Whether a `report` row for this repository and event is already there. */
 function recordedReport(ledger: string, repo: string, event: string): boolean {
   let found = false;
@@ -105,8 +166,7 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
     if (segments === undefined) {
       // Exhaust the reader even after a match so it can detect a concurrent rotation.
       for (const line of ledgerLines(ledger, { stable: true })) {
-        const row = parseEntryLine(line.text, true);
-        if (row?.event === "report" && row.repo === repo && row.ref === event) found = true;
+        if (isReportMatch(line.text, repo, event)) found = true;
       }
       return found;
     }
@@ -114,7 +174,6 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
       if (kind === "defer") deferNow(message);
       throw new LedgerReadError(message);
     };
-    const seen = { pos: 0 };
     for (const file of [...segments, ledger]) {
       const info = lstatSync(file, { throwIfNoEntry: false });
       if (info?.isSymbolicLink() === true) deferNow("symlink ledger segment needs Python");
@@ -123,14 +182,18 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
         if (file === ledger) continue;
         throw new LedgerReadError("ledger segment is gone");
       }
+      let text: string;
       try {
-        for (const line of linesOf(opened.fd, file, { fail }, seen)) {
-          const row = parseEntryLine(line.text, true);
-          // Match Python: stop immediately at the first duplicate without opening later segments.
-          if (row?.event === "report" && row.repo === repo && row.ref === event) return true;
-        }
+        // Match Python: decode the whole segment strictly before scanning lines.
+        text = readRollupSegment(opened.fd);
       } finally {
         closeSync(opened.fd);
+      }
+      for (const rawLine of text.split("\n")) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line === "") continue;
+        // Match Python: stop immediately at the first duplicate without opening later segments.
+        if (isReportMatch(line, repo, event)) return true;
       }
     }
     return false;

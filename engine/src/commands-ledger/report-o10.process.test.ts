@@ -295,6 +295,43 @@ await test("O10 R1: origin URL parsing matches _log_repo and defers on IPv6 / no
       assert.equal(existsSync(box.ledger), false, origin);
     });
   }
+  // Round-2 R1: lazy scp prefix matches Python (`team:omega`).
+  for (const origin of ["git@forge.example:team:omega.git", "forge.example:team:omega"]) {
+    withFixture({ origin, workName: "work" }, (box) => {
+      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
+      assert.equal(actual.status, "handled", `${origin}: ${JSON.stringify(actual)}`);
+      assert.equal(actual.exitCode, 0, origin);
+      assert.equal(lastRow(box.ledger).repo, "team:omega", origin);
+      assert.equal(
+        (lastRow(box.ledger).ref_identity as Record<string, unknown>).namespace,
+        "team:omega",
+        origin,
+      );
+    });
+  }
+  // Round-2 R1: WHATWG URL divergences defer pre-write with zero files created.
+  const urlDeferred: string[] = [
+    "https://forge.example\\omega.git",
+    "https://forge.example\\org\\omega.git",
+    "http:////omega.git",
+    "ws:////omega.git",
+    "ftp:////omega.git",
+    "https://////omega",
+    "https://forge.example/org/x%2Fy/..",
+    "https://forge.example/org/%2e%2e",
+    "https://forge.example/org/a/../b",
+    "ssh://forge.example/org/x%2Fy/..",
+    "file:///C:/..",
+    "https://forge.example/omega.git\x01",
+  ];
+  for (const origin of urlDeferred) {
+    withFixture({ origin, workName: "work" }, (box) => {
+      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
+      assert.equal(actual.status, "defer", `${JSON.stringify(origin)}: ${JSON.stringify(actual)}`);
+      assert.equal(existsSync(box.ledger), false, JSON.stringify(origin));
+      assert.equal(existsSync(`${box.ledger}.reports.lock`), false, JSON.stringify(origin));
+    });
+  }
 });
 
 await test("O10 R2: declared and derived repo names match Python validation", () => {
@@ -471,6 +508,33 @@ await test("O10 R5: rollup symlink defers, invalid UTF-8 exits 1, bare CR defers
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
+  // Round-2 R5: invalid UTF-8 tail after duplicate (no trailing LF, and with trailing LF).
+  for (const tail of [Buffer.from([0xff]), Buffer.from([0xff, 0x0a])]) {
+    withFixture(
+      {
+        origin: "git@github.com:o/proj.git",
+        home: {
+          "assets.yaml": "preferences: {}\n",
+          "ledger.jsonl": "",
+          "ledger.jsonl.rollup": index,
+          "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+            Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+            tail,
+          ]),
+        },
+      },
+      (box) => {
+        const actual = runNative(box, ["--event", "ev1", "--kind", "update"]);
+        assert.equal(actual.status, "handled", JSON.stringify(actual));
+        assert.equal(actual.exitCode, 1);
+        assert.equal(
+          actual.stdout,
+          "action: restore ledger access to record this reporting event\n",
+        );
+        assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
+      },
+    );
+  }
 });
 
 await test("O10 R6: rollup index enforces ASCII-only and defers on boolean version", () => {
@@ -536,6 +600,37 @@ await test("O10 R6: rollup index enforces ASCII-only and defers on boolean versi
           "action: restore ledger access to record this reporting event\n",
           bad,
         );
+      },
+    );
+  }
+  // Round-2 R6: NaN, Infinity, big integer (>15 digits), deep nesting (>50) defer pre-write.
+  const exoticIndexes: Array<[string, string]> = [
+    ["NaN", '{"version":1,"through":"0000000000000002","sources":{},"x":NaN}'],
+    ["Infinity", '{"version":1,"through":"0000000000000002","sources":{"a":Infinity}}'],
+    [
+      "5000-digit integer",
+      `{"version":1,"through":"0000000000000002","sources":{},"x":${"9".repeat(5000)}}`,
+    ],
+    [
+      "100000 nested arrays",
+      `{"version":1,"through":"0000000000000002","sources":{},"x":${"[".repeat(100000)}${"]".repeat(100000)}}`,
+    ],
+  ];
+  for (const [label, body] of exoticIndexes) {
+    withFixture(
+      {
+        files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" },
+        home: {
+          "assets.yaml": "preferences: {}\n",
+          "ledger.jsonl": "",
+          "ledger.jsonl.rollup": body,
+          "ledger.jsonl.rollup-0000000000000002": '{"event":"report","repo":"alpha","ref":"ev1"}\n',
+        },
+      },
+      (box) => {
+        const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.equal(actual.status, "defer", `${label}: ${JSON.stringify(actual)}`);
+        assert.equal(existsSync(`${box.ledger}.reports.lock`), false, label);
       },
     );
   }
@@ -781,6 +876,56 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
         "R1 file:// origin",
         { origin: "file:///mirrors/omega.git", workName: "work" },
         ["--event", "ev1", "--kind", "ack"],
+      ],
+      [
+        "R1 lazy scp team:omega.git",
+        { origin: "git@forge.example:team:omega.git", workName: "work" },
+        ["--event", "ev1", "--kind", "ack"],
+      ],
+      [
+        "R1 lazy scp team:omega",
+        { origin: "forge.example:team:omega", workName: "work" },
+        ["--event", "ev1", "--kind", "ack"],
+      ],
+      [
+        "R5 invalid UTF-8 tail after duplicate (no LF)",
+        {
+          origin: "git@github.com:o/proj.git",
+          home: {
+            "assets.yaml": "preferences: {}\n",
+            "ledger.jsonl": "",
+            "ledger.jsonl.rollup": JSON.stringify({
+              version: 1,
+              through: "0000000000000002",
+              sources: {},
+            }),
+            "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+              Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+              Buffer.from([0xff]),
+            ]),
+          },
+        },
+        ["--event", "ev1", "--kind", "update"],
+      ],
+      [
+        "R5 invalid UTF-8 tail after duplicate (with LF)",
+        {
+          origin: "git@github.com:o/proj.git",
+          home: {
+            "assets.yaml": "preferences: {}\n",
+            "ledger.jsonl": "",
+            "ledger.jsonl.rollup": JSON.stringify({
+              version: 1,
+              through: "0000000000000002",
+              sources: {},
+            }),
+            "ledger.jsonl.rollup-0000000000000002": Buffer.concat([
+              Buffer.from('{"event":"report","repo":"proj","ref":"ev1"}\n'),
+              Buffer.from([0xff, 0x0a]),
+            ]),
+          },
+        },
+        ["--event", "ev1", "--kind", "update"],
       ],
       [
         "R2 underscore Repo-name",
