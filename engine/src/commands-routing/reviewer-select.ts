@@ -116,6 +116,8 @@ function capHoldResult(
   prepared: ReturnType<typeof prepareRange>,
   env: RoutingEnv,
 ): RoutingResult {
+  // The hold's commands repeat --ledger.
+  if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
   if (prepared.call.range && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");

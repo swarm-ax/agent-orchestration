@@ -20,6 +20,10 @@ export type Recorded = { action: string; failed?: true; gateWarning?: true };
 const recordedOutcome = (action: string, gateWarning: boolean): Recorded =>
   gateWarning ? { action, gateWarning: true } : { action };
 
+/** The `ts` of the rows, in the offset of an explicit `--now`. */
+const stampText = (host: SelectHost, env: RoutingEnv): string =>
+  env.clock?.stamp ?? localStamp(new Date(host.now.ms));
+
 function write(
   call: RecordedCall,
   host: SelectHost,
@@ -56,9 +60,8 @@ function write(
     return recordedOutcome(pick.action, pass());
   }
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
-  const now = localStamp(new Date(host.now.ms));
   const stamp = {
-    now,
+    now: stampText(host, env),
     repo,
     identity,
     shadowed: pick.shadowed === true,
