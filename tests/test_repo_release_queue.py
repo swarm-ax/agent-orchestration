@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from tests import test_repo
 from tests._isolation import isolate_module
+from tests._release_forge import NATIVE_RULES, RULES
 from tests.test_repo import git, repo, write
 
 setUpModule = isolate_module
@@ -347,8 +348,8 @@ class TestQueuedRelease(unittest.TestCase):
             calls.append(tuple(argv))
             if argv == ["git", "remote", "get-url", "origin"]:
                 return 0, "https://github.com/acme/widgets.git\n"
-            if argv[:3] == ["gh", "api", "graphql"] and "mergeQueue(branch:" in argv[6]:
-                return 0, json.dumps({"data": {"repository": {"mergeQueue": {"id": "queue"}}}})
+            if argv == RULES:
+                return NATIVE_RULES
             if (response := queue(argv)) is not None:
                 return response
             if argv[:3] in (["env", "GOLDEN_UPDATE=1", sys.executable], ["gh", "pr", "list"]):

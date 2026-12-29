@@ -6,14 +6,18 @@ import re
 import shlex
 from urllib.parse import quote
 
-from .repo_common import sh
-from .repo_versions import is_ancestor
+from .repo_common import VERSIONS_PATH
+from .repo_versions import changed_paths, commit_parents, is_ancestor, mechanical_release, release_cut, release_plan
 
 NATIVE_QUEUE = "native"
 LAND_QUEUE = "ao-land-queue"
 LAND_CLI = "engine/tooling/land-queue/cli.ts"
-LAND_CHECKS = {("ao-land-verified", 15368), ("ao-land-certified", 6437517)}
+GITHUB_ACTIONS_APP_ID = 15368
+DEFAULT_LAND_QUEUE_APP_ID = 6437517
 LAND_LABELS = {"land", "land-urgent"}
+HOLD_LABELS = {"hold", "parked", "on-hold", "do-not-merge"}
+LANDED = "landed; awaiting GitHub's merge status"
+CONFLICT = re.compile(r"\b(?:(?:main|base|merge)[ -]conflict|conflicts-with-base)\b", re.I)
 HEAD_MARKER = re.compile(r"<!--\s*ao-land-head\b.*?(?:-->|\Z)", re.S)
 LAND_QUERY = """query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) {
   pullRequest(number:$number) { body labels(first:100) { nodes { name } }
@@ -39,25 +43,38 @@ def _required_checks(rule):
     return {(context, value if type(value) is int else None) for context, value in ids}
 
 
+def land_checks(root):
+    """The checks ao-land-queue must own; release.land_queue_app_id names the GitHub App that certifies."""
+    settings = json.loads(Path(root, VERSIONS_PATH).read_text(encoding="utf-8")).get("release", {})
+    app = settings.get("land_queue_app_id", DEFAULT_LAND_QUEUE_APP_ID) if isinstance(settings, dict) else None
+    if type(app) is not int or app <= 0:
+        raise ValueError(f"invalid release.land_queue_app_id {app!r}; "
+                         f"action: set it to the GitHub App's positive integer ID in {VERSIONS_PATH}, or remove it")
+    return {("ao-land-verified", GITHUB_ACTIONS_APP_ID), ("ao-land-certified", app)}
+
+
 def select_queue(root, run, repo, branch):
     """The queue that GitHub's live rules enforce on `branch`, native first; anything unclear fails closed."""
     if not re.fullmatch(r"(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}\Z)[A-Za-z0-9_.-]+", repo):
         raise ValueError(f"invalid GitHub repository {repo!r}; action: set origin to github.com/<owner>/<repo>")
+    required = land_checks(root)
     command = ["gh", "api", f"repos/{repo}/rules/branches/{quote(branch, safe='')}", "--paginate", "--slurp"]
     try:
         rc, output = run(command, root)
         if rc:
             raise ValueError(f"gh api exit {rc}: {output.strip()[:300]}")
         pages = json.loads(output)
-        if not isinstance(pages, list) or not all(isinstance(page, list) and page for page in pages):
+        if pages == [[]]:
+            raise ValueError("the branch has no rules: no merge_queue rule and no required checks")
+        if not isinstance(pages, list) or not pages or not all(isinstance(page, list) and page for page in pages):
             raise ValueError("expected a list of non-empty rule pages")
         rules = [rule for page in pages for rule in page]
         checks = set().union(*map(_required_checks, rules))
         if any(rule["type"] == "merge_queue" for rule in rules):
             return NATIVE_QUEUE
-        if LAND_CHECKS <= checks:
+        if required <= checks:
             return LAND_QUEUE
-        missing = ", ".join(f"{context} from app {app}" for context, app in sorted(LAND_CHECKS - checks))
+        missing = ", ".join(f"{context} from app {app}" for context, app in sorted(required - checks))
         raise ValueError(f"no merge_queue rule, and missing required checks: {missing}")
     except ValueError as exc:
         raise ValueError(f"cannot select the merge queue of {repo} {branch}: {exc}; "
@@ -66,7 +83,7 @@ def select_queue(root, run, repo, branch):
 
 def engine_node(root):
     """The engine's pinned Node when installed, else the one on PATH."""
-    node = Path(root, "engine/node_modules/.bin/node")
+    node = Path(root, "engine/node_modules/.bin/node").absolute()
     return str(node) if node.is_file() else "node"
 
 
@@ -90,11 +107,20 @@ def _nodes(pr, field):
     return nodes
 
 
-def labelled_to_land(pr):
+def _has_label(pr, names):
     labels = _nodes(pr, "labels")
     if labels is None or not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels):
         raise ValueError("GitHub returned malformed pull request labels; action: retry the release")
-    return any(label["name"].lower() in LAND_LABELS for label in labels)
+    return any(label["name"].lower() in names for label in labels)
+
+
+def labelled_to_land(pr):
+    return _has_label(pr, LAND_LABELS)
+
+
+def on_hold(pr):
+    """A person's hold: replacing the pull request would drop it."""
+    return _has_label(pr, HOLD_LABELS)
 
 
 def marked_to_land(pr, head):
@@ -120,10 +146,9 @@ def land_queue_step(root, run, state, pr, active, admitted):
     The queue may drop the label before GitHub reports the merge, so a head already on the default branch has landed.
     Without a label, an admission seen by this process or a bot failure comment for this head means an ejection. A head
     marker alone does not: the CLI writes it before the label, so an interrupted call is repeated. GITHUB_REPOSITORY
-    binds the CLI to this pull request, and it gets the network timeout that `run_release_command` gives only to gh and
-    git.
+    binds the CLI to this pull request.
     """
-    from .repo_release import RELEASE_NETWORK_TIMEOUT, fetch_release_base, run_release_command
+    from .repo_release import fetch_release_base
 
     url, head = active["url"], active["sha"]
     number = url.rsplit("/", 1)[1]
@@ -131,15 +156,92 @@ def land_queue_step(root, run, state, pr, active, admitted):
     if labelled and marked_to_land(pr, head):
         return f"queued in {LAND_QUEUE}"
     if is_ancestor(root, run, head, fetch_release_base(root, run, state["branch"])):
-        return "landed; awaiting GitHub's merge status"
+        return LANDED
     command = ["env", f"GITHUB_REPOSITORY={state['repo']}", engine_node(root), LAND_CLI, "enqueue", number,
                "--head", head]
     detail = queue_detail(pr, number, head)
     if not labelled and (admitted or detail):
         raise LandQueueEjected(f"{url} was ejected from {LAND_QUEUE} at {head}{detail}; "
                                f"action: fix the cause and run {shlex.join(command)}")
-    rc, output = (sh(command, root, timeout=RELEASE_NETWORK_TIMEOUT) if run is run_release_command
-                  else run(command, root))
+    rc, output = run(command, root)
     if rc:
         raise ValueError(f"{LAND_CLI} enqueue failed for {url} (exit {rc}): {output.strip()[:300]}")
     return f"queued in {LAND_QUEUE}"
+
+
+def adopt_release(root, run, state, active, base):
+    """The open release PR of an attempt that never saved its URL here, for example one from another clone.
+
+    A fragment that landed later can raise the planned bump, so without an explicit cut every next version counts, the
+    planned one first. Everything is read before the single save, so a failed query leaves no wrong cut behind.
+    """
+    from . import repo_release as release
+    from .repo_release_plan import next_versions, release_branch_sha
+
+    if state["queue"] != LAND_QUEUE:
+        return None
+    pinned = state.get("cut")
+    landed = release.pending_release_commit(root, base, run)
+    if landed and not release.remote_release_tag(root, run, "v" + landed[1]):
+        versions = [landed[1]]
+    else:
+        plan = release_plan(root, pinned or base, run)
+        versions = [plan[0]] if plan else []
+        if not pinned:
+            versions += [v for v in next_versions(release.release_version_at(root, run, base)) if v not in versions]
+    for version in versions:
+        target = "release/v" + version
+        sha = release_branch_sha(root, run, {**state, "target": target})
+        cut = release_cut(root, run, sha) if sha else None
+        if (not cut or pinned not in (None, cut) or commit_parents(root, run, sha) != [cut]
+                or not is_ancestor(root, run, cut, base)):
+            continue
+        plan = mechanical_release(root, cut, changed_paths(root, cut, sha, run), run, sha)
+        if not plan or plan[0] != version or not (url := release.find_open_release_pr(root, run, state, target)):
+            continue
+        active = {**(active or {}), "repo": state["repo"], "branch": state["branch"], "target": target,
+                  "version": version, "cut": cut, "sha": sha, "url": url}
+        if pinned:
+            active["pinned_cut"] = True
+        release.save_queue_release(root, run, active)
+        return active
+    return None
+
+
+def observe_queue(root, run, state, active, pr, base):
+    """Select the live queue for one poll of the open release PR and drop the other queue's saved state.
+
+    A pull request held by ao-land-queue gets a `mergeQueueEntry`, as GitHub reports its own queue. Its base is fetched
+    each time, also on the first native poll after a cutover: the queue may already have pushed the release.
+    """
+    from .repo_release import fetch_release_base, save_queue_release
+
+    queue = state["queue"] = select_queue(root, run, state["repo"], state["branch"])
+    if queue == LAND_QUEUE or active.get("land_admitted"):
+        base = fetch_release_base(root, run, state["branch"])
+    stale = ("enqueued_at", "acknowledged_reason") if queue == LAND_QUEUE else ("land_admitted",)
+    if [key for key in stale if active.pop(key, None)]:
+        save_queue_release(root, run, active)
+    if queue == LAND_QUEUE:
+        pr.update(land_fields(root, run, state, active["url"]))
+        held = labelled_to_land(pr) and marked_to_land(pr, active["sha"])
+        pr["mergeQueueEntry"] = {"id": LAND_QUEUE} if held else None
+    return base
+
+
+def land_release_status(root, run, state, pr, active, base):
+    """Advance the release PR in ao-land-queue; return its status and whether an ejection calls for a new cut."""
+    from .repo_release import queue_release_needs_recut, save_queue_release
+
+    try:
+        status = land_queue_step(root, run, state, pr, active, bool(active.get("land_admitted")))
+    except LandQueueEjected:
+        detail = queue_detail(pr, active["url"].rsplit("/", 1)[1], active["sha"])
+        reason = "CONFLICT" if CONFLICT.search(detail) else "FAILED_CHECKS"
+        if on_hold(pr) or not queue_release_needs_recut(root, run, pr, active, base, reason):
+            raise
+        return None, True
+    if not active.get("land_admitted"):
+        active["land_admitted"] = True
+        save_queue_release(root, run, active)
+    return status, False

@@ -259,14 +259,14 @@ class PinLandQueue(unittest.TestCase):
 
 
 class SelectQueue(unittest.TestCase):
-    def select(self, output, rc=0, repository="acme/widgets", branch="trunk"):
+    def select(self, output, rc=0, repository="acme/widgets", branch="trunk", root="."):
         self.calls = []
 
         def run(argv, cwd):
             self.calls.append(argv)
             return rc, output if isinstance(output, str) else json.dumps(output)
 
-        return repo_land_queue.select_queue(".", run, repository, branch)
+        return repo_land_queue.select_queue(root, run, repository, branch)
 
     def rejects(self, output, cause="", rc=0):
         with self.subTest(output=output), self.assertRaisesRegex(
@@ -299,8 +299,9 @@ class SelectQueue(unittest.TestCase):
         self.rejects([[required(("ao-land-verified", 6437517), ("ao-land-certified", 15368))]], "missing required checks")
 
     def test_l7_no_queue_fails_closed(self):
-        self.rejects([], "no merge_queue rule")
-        self.rejects([[]], "non-empty rule pages")
+        self.rejects([[]], "the branch has no rules: no merge_queue rule and no required checks;")
+        for pages in ([], [[], []], [[NATIVE], []], [[], [NATIVE]], [NATIVE]):
+            self.rejects(pages, "non-empty rule pages")
         self.rejects([[required("validate", "typescript")]], "no merge_queue rule")
 
     def test_l8_unreadable_rules_fail_closed(self):
@@ -317,6 +318,27 @@ class SelectQueue(unittest.TestCase):
                            {name: [{}]}, {name: [{"context": None}]}, {name: [{"context": ["x"]}]}):
             self.rejects([[NATIVE, {"type": name, "parameters": parameters}]], "malformed required_status_checks rule")
         self.rejects([[{"type": name}]], "malformed required_status_checks rule")
+
+    def test_certifying_app_comes_from_the_release_settings(self):
+        root = test_repo.fixture_dir(self)
+        config = json.loads(Path(root, repo.VERSIONS_PATH).read_text(encoding="utf-8"))
+
+        def configure(release):
+            write(root, repo.VERSIONS_PATH, json.dumps({**config, "release": release}))
+
+        other = ("ao-land-certified", 7654321)
+        for release, accepted, refused in (({}, CERTIFIED, other), ({"land_queue_app_id": 7654321}, other, CERTIFIED)):
+            with self.subTest(release=release):
+                configure(release)
+                self.assertEqual(self.select([[required(VERIFIED, accepted)]], root=root), "ao-land-queue")
+                with self.assertRaisesRegex(ValueError, f"ao-land-certified from app {accepted[1]};"):
+                    self.select([[required(VERIFIED, refused)]], root=root)
+        for release in (*({"land_queue_app_id": value} for value in (True, "6437517", 0, -1, None, 6437517.0)), []):
+            with self.subTest(release=release):
+                configure(release)
+                with self.assertRaisesRegex(ValueError, "invalid release.land_queue_app_id .*action: set it"):
+                    self.select([[NATIVE]], root=root)
+                self.assertEqual(self.calls, [])
 
     def test_query_escapes_the_branch_and_rejects_other_repositories(self):
         self.assertEqual(self.select([[NATIVE]], branch="release/1.x?a#b"), "native")

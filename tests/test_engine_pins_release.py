@@ -314,7 +314,7 @@ class EnginePins(unittest.TestCase):
         self.assertEqual(sum("enqueuePullRequest" in " ".join(c) for c in self.calls), 1)
 
     def test_no_live_queue_fails_closed_without_auto_merge(self):
-        self.rules = []
+        self.rules = [[]]
         with self.assertRaisesRegex(ValueError, "no merge_queue rule.*action:.*gh api repos/acme/widgets/rules"):
             self.publish()
         self.assertFalse(self.queued)
