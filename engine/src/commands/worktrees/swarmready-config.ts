@@ -25,6 +25,8 @@ export type Registered = {
   roots: string[];
   /** Whether a registration has a path or branch that is not UTF-8. */
   nonUtf8: boolean;
+  /** Each checked-out branch's path. */
+  branches: Map<string, string>;
 };
 
 /** What git registers for the repository. It throws, so nothing is retired unlisted. */
@@ -36,6 +38,8 @@ export function registered(root: string, env: NodeJS.ProcessEnv): Registered {
   };
   const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   const roots = [root, printedPath(common.stdoutBytes)];
+  const branches = new Map<string, string>();
+  let checkout = "";
   let nonUtf8 = false;
   const listing = git("worktree", "list", "--porcelain", "-z").stdoutBytes;
   for (let start = 0, end = 0; end < listing.length; end++) {
@@ -49,9 +53,11 @@ export function registered(root: string, env: NodeJS.ProcessEnv): Registered {
       nonUtf8 = true;
       continue;
     }
-    if (field.startsWith("worktree ")) roots.push(field.slice("worktree ".length));
+    if (field.startsWith("worktree ")) roots.push((checkout = field.slice("worktree ".length)));
+    if (field.startsWith("branch refs/heads/"))
+      branches.set(field.slice("branch refs/heads/".length), checkout);
   }
-  return { roots, nonUtf8 };
+  return { roots, nonUtf8, branches };
 }
 
 /** `path` with the symlinks of its existing part resolved. */

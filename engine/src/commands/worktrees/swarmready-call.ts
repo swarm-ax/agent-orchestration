@@ -45,6 +45,8 @@ export type Run = {
   userConfig: string;
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
+  /** Each checked-out branch's path, read from git before any call. */
+  branches: ReadonlyMap<string, string>;
   /** When the shared `budgetMs` ends; the first call sets it. */
   deadline?: number;
 };
@@ -60,10 +62,19 @@ type Envelope = {
   error?: { message?: unknown; nextAction?: unknown } | null;
 };
 
+const isName = (value: unknown) => typeof value === "string" && value !== "";
+
+/** The fields that name a row's target may be absent, but never of another shape. */
 function isRow(row: unknown): row is SwarmreadyRow {
   if (typeof row !== "object" || row === null) return false;
-  const { verdict, reason } = row as Record<string, unknown>;
-  return typeof verdict === "string" && typeof reason === "string";
+  const { verdict, reason, path, id, branch } = row as Record<string, unknown>;
+  return (
+    typeof verdict === "string" &&
+    typeof reason === "string" &&
+    (path === undefined || isName(path)) &&
+    (id === undefined || isName(id)) &&
+    (branch === undefined || branch === null || isName(branch))
+  );
 }
 
 type Parsed = {

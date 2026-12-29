@@ -1,93 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  eligible,
+  register,
+  retired,
+  row,
+  run,
+  scratch,
+  type Reply,
+} from "./swarmready-adapter-fixture.process.test.ts";
 import { retireWorktrees } from "./swarmready-adapter.ts";
-import type { RetireRequest, SwarmreadyRow } from "./swarmready-call.ts";
-
-const row = (path: string, extra: Partial<SwarmreadyRow> = {}): SwarmreadyRow => ({
-  path,
-  branch: null,
-  verdict: "keep",
-  reason: "dirty",
-  ...extra,
-});
-const eligible = (path: string) => row(path, { verdict: "retire", reason: "eligible" });
-const retired = (path: string) => row(path, { verdict: "retired", reason: "retired" });
-
-type Call = { args: string[]; user: Record<string, unknown>; ownership: Record<string, unknown> };
-type Reply = SwarmreadyRow[] | { status: number; body: string } | "timeout";
-
-function scratch(t: TestContext, assets = "") {
-  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "swarmready-adapter-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const repo = join(dir, "repo");
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  const assetsFile = join(dir, "assets.yaml");
-  fs.writeFileSync(assetsFile, assets);
-  const env = { PATH: process.env.PATH, HOME: dir };
-  return { dir, repo, assetsFile, env };
-}
-
-/** Runs the adapter against a scripted `swarmready` and records each call. */
-async function run(
-  t: TestContext,
-  request: Partial<RetireRequest>,
-  replies: Reply[] = [],
-  assets = "",
-  prepare: (repo: string) => void = () => undefined,
-) {
-  const { repo, assetsFile, env } = scratch(t, assets);
-  prepare(repo);
-  const calls: Call[] = [];
-  const temps: string[] = [];
-  const exec: Exec = ({ args }) => {
-    const value = (flag: string) => args[args.indexOf(flag) + 1] ?? "";
-    const read = (flag: string) => {
-      if (!args.includes(flag)) return {};
-      temps.push(value(flag));
-      assert.equal(fs.statSync(value(flag)).mode & 0o777, 0o600);
-      return JSON.parse(fs.readFileSync(value(flag), "utf8")) as Record<string, unknown>;
-    };
-    calls.push({ args: [...args], user: read("--user-config"), ownership: read("--ownership") });
-    const reply = replies[calls.length - 1] ?? [];
-    if (reply === "timeout") return { kind: "timeout" };
-    const { status, body } = Array.isArray(reply)
-      ? { status: 0, body: JSON.stringify({ data: reply, error: null }) }
-      : reply;
-    const stdout = Buffer.from(body);
-    return { kind: "exit", status, stdout, stderr: Buffer.alloc(0) };
-  };
-  const report = await retireWorktrees({
-    repoDir: repo,
-    assetsFile,
-    env,
-    operation: "retire",
-    mode: "manual",
-    platform: "linux",
-    exec,
-    locate: () => Promise.resolve({ ok: true, path: "/bin/swarmready", source: "cache" }),
-    ...request,
-  });
-  for (const path of temps) assert.equal(fs.existsSync(path), false);
-  // The command and its subcommand, then what follows the shared flags.
-  const shared = [
-    "--repo-dir",
-    "--ownership",
-    "--min-idle-hours",
-    "--remote-reachability",
-    "--user-config",
-  ];
-  const own = (arg: string, i: number, args: string[]) =>
-    arg !== "--json" && !shared.includes(arg) && !shared.includes(args[i - 1] ?? "");
-  const shapes = calls.map(({ args }) => args.filter(own).slice(1).join(" "));
-  return { report, calls, shapes, repo };
-}
+import type { SwarmreadyRow } from "./swarmready-call.ts";
 
 void test("a manual bulk retire previews, applies the eligible paths once and refreshes", async (t) => {
   const { report, calls, shapes } = await run(t, {}, [
@@ -356,16 +285,6 @@ void test("a user config swarmready would reject is never copied", async (t) => 
   await rejected(linked, (found) => register(found, "other", Buffer.from(linked)));
 });
 
-/** Registers a linked worktree by writing its admin files; no git command runs. */
-function register(repo: string, name: string, checkout: Buffer, branch = Buffer.from("topic")) {
-  const admin = join(repo, ".git", "worktrees", name);
-  fs.mkdirSync(admin, { recursive: true });
-  fs.writeFileSync(join(admin, "commondir"), "../..\n");
-  fs.writeFileSync(join(admin, "gitdir"), Buffer.concat([checkout, Buffer.from("/.git\n")]));
-  const head = [Buffer.from("ref: refs/heads/"), branch, Buffer.from("\n")];
-  fs.writeFileSync(join(admin, "HEAD"), Buffer.concat(head));
-}
-
 void test("a Linux manual retire by branch discovers candidates in the retire preview", async (t) => {
   const topic = (value: SwarmreadyRow) => ({ ...value, branch: "topic" });
   const { report, shapes } = await run(t, { branch: "topic" }, [
@@ -577,4 +496,48 @@ void test("a wall-clock rollback cannot stretch the shared budget", async (t) =>
   for (const limit of limits) {
     assert.ok(Number.isInteger(limit) && limit <= 30_000, String(limit));
   }
+});
+
+void test("a row that cannot identify its target is outside the contract", async (t) => {
+  const error = { message: "bad", nextAction: "help" };
+  const bad = [{ path: 123 }, { path: "" }, { path: null }, { branch: 7 }, { id: 7 }];
+  for (const extra of bad)
+    for (const status of [0, 2]) {
+      const data = [{ ...row("/w/a", { reason: "protected" }), ...extra }];
+      const body = JSON.stringify({ data, error: status === 0 ? null : error });
+      for (const [operation, rows] of [
+        ["retire", ["indeterminate /w/a"]],
+        ["preview", []],
+      ] as const) {
+        const request = { operation, path: "/w/a" };
+        const { report } = await run(t, request, [{ status, body }]);
+        const seen = `${operation} ${status} ${JSON.stringify(extra)}`;
+        assert.equal(report.ok, false, seen);
+        assert.deepEqual(
+          report.rows.map((r) => `${r.verdict} ${r.path}`),
+          rows,
+          seen,
+        );
+        const line =
+          operation === "retire" ? "^action: retirement outcome is indeterminate" : "^action: ";
+        assert.match(report.line ?? "", pythonRegex(line), seen);
+      }
+    }
+});
+
+void test("an unanswered automatic branch retire reports the branch's checkout", async (t) => {
+  const assets = "preferences:\n  worktrees:\n    retire: auto\n";
+  const kept = row("/w/topic", { branch: "topic" });
+  const body = JSON.stringify({ data: [kept], error: { message: "bad", nextAction: "help" } });
+  const request = { mode: "auto" as const, branch: "topic" };
+  const { report, shapes } = await run(t, request, [{ status: 2, body }], assets, (repo) =>
+    register(repo, "topic", Buffer.from("/w/topic")),
+  );
+  assert.deepEqual(shapes, ["retire --mode auto --branch topic"]);
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.rows.map((r) => `${r.verdict} ${r.path}`),
+    ["indeterminate /w/topic"],
+  );
+  assert.match(report.line ?? "", pythonRegex("^note: retirement outcome is indeterminate"));
 });

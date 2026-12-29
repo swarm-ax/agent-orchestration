@@ -60,7 +60,9 @@ function preview(run: Run, bulk: boolean): Answer {
     bulk && !run.darwin && path === undefined
       ? call(run, "retire", selected)
       : call(run, "inventory", path === undefined ? selected : ["--path", path]);
-  return { rows: filtered(run, answer.rows), failure: answer.failure };
+  const rows = filtered(run, answer.rows);
+  if (answer.unanswered !== true) return { rows, failure: answer.failure };
+  return { rows: rows.filter(isRetired), failure: answer.failure, unanswered: true };
 }
 
 /**
@@ -78,6 +80,16 @@ function mutate(run: Run, args: string[]): Answer {
   } catch (error) {
     return { rows: [], failure: unknown(messageOf(error)), unanswered: true };
   }
+}
+
+/** A row for each target the failed call was asked about and did not confirm. */
+function unconfirmed(answer: Answer, targets: string[]): SwarmreadyRow[] {
+  const answered = new Set<string>();
+  for (const row of answer.rows) if (row.path !== undefined) answered.add(row.path);
+  const message = String(answer.failure);
+  return targets
+    .filter((path) => !answered.has(path))
+    .map((path) => ({ verdict: "indeterminate", reason: "indeterminate", message, path }));
 }
 
 /** `--apply --path` leaves the advisory alone, so an unfiltered preview refreshes it. */
@@ -107,13 +119,7 @@ function apply(run: Run, paths: string[]): Answer {
     failure = answer.failure;
     if (answer.unanswered === true) {
       unanswered = true;
-      const answered = new Set<string>();
-      for (const row of answer.rows) if (row.path !== undefined) answered.add(row.path);
-      for (const path of group) {
-        if (answered.has(path)) continue;
-        const message = String(failure);
-        rows.push({ verdict: "indeterminate", reason: "indeterminate", message, path });
-      }
+      rows.push(...unconfirmed(answer, group));
     }
     if (failure !== undefined) break;
   }
@@ -123,21 +129,27 @@ function apply(run: Run, paths: string[]): Answer {
 /** Read again after a listing, which may have set the flag. */
 const blocked = (run: Run): boolean => run.nonUtf8;
 
+/** An automatic retire that leaves the selection to `swarmready`. */
+function automatic(run: Run): Answer {
+  const { branch, detached } = run.request;
+  const scoped: string[] = ["--mode", "auto"];
+  if (branch !== undefined) scoped.push("--branch", branch);
+  if (detached === true) scoped.push("--detached");
+  const answer = mutate(run, scoped);
+  // Unfiltered `--mode auto` refreshes the advisory itself; `--branch` does not.
+  if (branch !== undefined && answer.rows.some(isRetired)) refresh(run);
+  const target = branch === undefined ? undefined : run.branches.get(branch);
+  if (answer.unanswered !== true || target === undefined) return answer;
+  return { ...answer, rows: [...answer.rows, ...unconfirmed(answer, [target])] };
+}
+
 function retire(run: Run, policy: WorktreePolicy): Answer {
-  const { mode, path, branch, detached } = run.request;
+  const { mode, path, branch } = run.request;
   const unfiltered = path === undefined && branch === undefined;
   if (run.nonUtf8) return preview(run, unfiltered);
   if (mode === "auto") {
     if (policy.retire !== "auto" || run.darwin) return preview(run, branch === undefined);
-    if (path === undefined) {
-      const scoped: string[] = ["--mode", "auto"];
-      if (branch !== undefined) scoped.push("--branch", branch);
-      if (detached === true) scoped.push("--detached");
-      const answer = mutate(run, scoped);
-      // Unfiltered `--mode auto` refreshes the advisory itself; `--branch` does not.
-      if (branch !== undefined && answer.rows.some(isRetired)) refresh(run);
-      return answer;
-    }
+    if (path === undefined) return automatic(run);
   }
   if (path !== undefined) {
     const answer = apply(run, [path]);
@@ -219,6 +231,7 @@ function prepare(request: RetireRequest): Prepared {
         root,
         darwin: request.platform === "darwin",
         nonUtf8: git.nonUtf8,
+        branches: git.branches,
         ...configure(dir, root, policy, request, env, user),
       };
       const path = request.path === undefined ? undefined : resolve(request.path);
