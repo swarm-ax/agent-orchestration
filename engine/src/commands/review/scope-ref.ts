@@ -2,7 +2,7 @@
 // `_candidate_number` of orch_gate_identity_refs.py, and `shadow_match` for the scope reader.
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { shellQuote, shown } from "../../supervision/text.ts";
+import { shown } from "../../supervision/text.ts";
 import { landingRemoteRepo } from "../landing/forge/remotes.ts";
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { repository } from "../ledger/forge-ref.ts";
@@ -32,6 +32,8 @@ export const ROUTE = pythonRegex(
   String.raw`^(https?)://([^/?#@\[\]\s]+)/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#\s\x00-\x1f\x7f]*)?\Z`,
   "i",
 );
+const NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const PULL_ROUTES = ["pull", "pulls", "pull-requests", "merge_requests"];
 const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const MANGLED = pythonRegex(String.raw`^https?:-`, "i");
@@ -103,10 +105,31 @@ function decodeFact(fact: Row): Key | undefined {
   const item = text(fact, "item_id");
   if (!["pr", "issue", "unknown"].includes(kind) || fact.size !== 6 || item === "")
     return undefined;
-  if (!(proof instanceof Map) || proof.get("fetch") !== repo || repository(repo) !== repo)
-    return undefined;
+  if (!(proof instanceof Map) || repository(repo) !== repo) return undefined;
+  if (adapterProof(proof, repo, item))
+    return kind === "pr" ? { kind: "github", repo, item } : undefined;
+  return proof.get("fetch") === repo ? fetchKey(proof, kind, repo, item) : undefined;
+}
+
+/** A proof from the checkout's fetch remote, alone or with the route of the URL that named the item. */
+function fetchKey(proof: Row, kind: string, repo: string, item: string): Key | undefined {
   if (proof.size === 1) return forgeKey(kind, repo, item, false);
-  return proof.size === 2 && proof.has("route") ? { kind, repo, item } : undefined;
+  const route: unknown = proof.get("route");
+  const routes = kind === "issue" ? ["issues"] : PULL_ROUTES;
+  const named = typeof route === "string" && routes.includes(route);
+  if (proof.size !== 2 || kind === "unknown" || !named || !NUMBER.test(item)) return undefined;
+  return { kind, repo, item };
+}
+
+/** The proof a live GitHub read stores; its repository is `github.com/OWNER/NAME`. */
+function adapterProof(proof: Row, repo: string, item: string): boolean {
+  return (
+    proof.size === 2 &&
+    proof.get("adapter") === "github" &&
+    proof.get("target") === `${repo}#${item}` &&
+    repo.split("/").length === 3 &&
+    NUMBER.test(item)
+  );
 }
 
 /** `_decode`: the key a stored row proves, `undefined` when it proves none. */
@@ -130,7 +153,7 @@ function decodeRow(row: Row): Key | undefined {
     : { kind: "legacy", repo: namespace, item: value };
 }
 
-const forgeKind = (key: Key) => ["pr", "issue", "unknown"].includes(key.kind);
+const forgeKind = (key: Key) => ["pr", "issue", "unknown", "github"].includes(key.kind);
 const stored = (key: Key) => key.kind === "local" || key.kind === "legacy";
 
 /**
@@ -142,7 +165,7 @@ function compareRefs(first: Key | undefined, second: Key | undefined, aliases: A
   if (first.kind === "claim" || second.kind === "claim") return "unresolved";
   const item = first.repo === second.repo && first.item === second.item;
   if (item && forgeKind(first) && forgeKind(second)) {
-    if (github(first.repo)) return "same";
+    if (github(first.repo) || first.kind === "github" || second.kind === "github") return "same";
     if (first.kind === "unknown" || second.kind === "unknown") return "unresolved";
   }
   if (item && first.kind === second.kind) return "same";
@@ -172,24 +195,28 @@ export const sameProject = (row: Row, repo: string, aliases: Aliases): boolean =
   return typeof named === "string" && (aliasRepo(named, aliases) ?? named) === repo;
 };
 
-const itemOf = (subject: Subject) => subject.claim?.item ?? subject.raw;
-
-/**
- * An implementation row of another project that states this item: Python holds it as a label
- * conflict. `defer` when the row could instead prove the same forge item, which Python decides.
- */
-export function otherProject(row: Row, subject: Subject): "hold" | "defer" | "unrelated" {
+/** A row that states this subject's item, which Python weighs when another project wrote it. */
+export function sharesItem(row: Row, subject: Subject): boolean {
   const fact = row.get("ref_identity");
   const stated =
     candidateNumber(row) ?? (fact instanceof Map ? text(fact, "local_id") : text(row, "ref"));
-  if (stated !== itemOf(subject)) return "unrelated";
-  if (!(fact instanceof Map)) return "defer";
+  return stated === (subject.claim?.item ?? subject.raw);
+}
+
+/**
+ * Rows of a non-GitHub item that only Python's projection tells apart: one that stored no identity,
+ * or issue and merge request rows of one number. `routes` gathers the kinds seen so far.
+ */
+export function projectedOnly(row: Row, subject: Subject, routes: Set<string>): boolean {
+  const item = subject.claim?.item;
+  if (item === undefined || !mentions(row, item)) return false;
   const key = decodeRow(row);
-  const next = subject.key;
-  if (fact.get("kind") !== "unverified" && key === undefined) return "defer";
-  return key !== undefined && forgeKind(key) && next !== undefined && forgeKind(next)
-    ? "defer"
-    : "hold";
+  const forge = [key, subject.key].find((one) => one !== undefined && forgeKind(one));
+  if (forge === undefined || github(forge.repo)) return false;
+  if (!row.has("ref_identity")) return true;
+  if (key === undefined || !forgeKind(key)) return false;
+  routes.add(`${key.kind} ${key.repo}`);
+  return routes.has(`issue ${key.repo}`) && routes.has(`pr ${key.repo}`);
 }
 
 /** The shadow delta of a row, unless it is unresolved evidence about another number. */
@@ -206,10 +233,15 @@ function shadowDiff(
   return unrelated || answer === current ? undefined : { reader: "scope", current, shadow: answer };
 }
 
+/** Two verified repositories, whose long URLs can still clean to one ledger key. */
+const otherRepo = (a: Key | undefined, b: Key | undefined): boolean =>
+  a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.repo !== b.repo;
+
 /** An exact label of this subject, which the projection admits without proof of identity. */
 function exactLabel(row: Row, subject: Subject): boolean {
   const label = row.get("ref");
   if (label === subject.raw) return true;
+  if (otherRepo(decodeRow(row), subject.key)) return false;
   const { name = "", item = "" } = subject.claim ?? {};
   if (name === "" || item === "" || label !== cleanRef(subject.raw)) return false;
   // A row with no identity states its number only in the label, even one cleaning mangled.
@@ -234,7 +266,10 @@ export function scopeMatch(
   const diff = shadowDiff(row, subject, named && row.get("ref") === subject.ref, answer);
   // The projection reads two fetch proofs of one item as the same, though neither states a kind.
   const same = equal(prior, subject.key);
-  const proven = same && prior !== undefined && forgeKind(prior);
+  // It does not for a label that spells a host or path in another case than the proof.
+  const labels = [text(row, "ref"), subject.raw];
+  const proven =
+    same && prior !== undefined && forgeKind(prior) && labels.every((l) => l === l.toLowerCase());
   const eligible = answer === "same" || proven || (named && exactLabel(row, subject));
   return { eligible, diff, repeated: same && prior?.kind === "claim" };
 }
@@ -243,14 +278,6 @@ export function advisoryLine(subject: Subject, diff: Diff): string {
   const { raw, claim } = subject;
   const label = raw.includes("://") ? `${claim?.name ?? ""}#${claim?.item ?? ""}` : raw;
   return `advisory: ${shown(label, 160)} (scope) current=${diff.current} shadow=${diff.shadow}\n`;
-}
-
-export function holdLine(subject: Subject, root: string, ledger: string, catalog: string): string {
-  return (
-    `action: hold review; name the canonical project and run orch.py review-round --cap ` +
-    `--repo-dir ${shellQuote(root)} --repo-name "$CANONICAL_PROJECT" --ref ${shellQuote(subject.raw)} ` +
-    `--ledger ${shellQuote(ledger)} --catalog ${shellQuote(catalog)}\n`
-  );
 }
 
 /** Whether any stored label of a row states the number `item`. */

@@ -41,13 +41,13 @@ const gitEnv = {
 
 type Repo = { dir: string; base: string; head: string };
 
-function makeRepo(name: string, remote: string): Repo {
+function makeRepo(name: string, remote: string, first = "one"): Repo {
   const dir = join(box, name);
   mkdirSync(dir, { recursive: true });
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env: gitEnv, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main", "--template=");
-  writeFileSync(join(dir, "a.txt"), "one\n");
+  writeFileSync(join(dir, "a.txt"), `${first}\n`);
   git("add", "-A");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
@@ -66,6 +66,17 @@ const gitlab = makeRepo("shortrepo", "https://gitlab.com/org/shortrepo.git");
 const long = makeRepo("long-repo-name", `https://gitlab.com/${longPath}.git`);
 const port = makeRepo("portrepo", "https://gitlab.example.com:8443/team/portrepo.git");
 
+// Other content, so no commit of `github` exists there.
+const distinct = makeRepo("distinct", "https://github.com/org/distinct.git", "uno");
+const dotless = makeRepo("nodotport", "https://gitlab:8443/team/nodotport.git");
+// Two repositories of one project whose URLs clean to one 64-character ledger key.
+const twinPath = `org/${"very-long-group-name/".repeat(3)}`;
+const twins = makeRepo("tool", `https://gitlab.com/${twinPath}a/tool.git`);
+execFileSync("git", ["remote", "add", "upstream", `https://gitlab.com/${twinPath}b/tool.git`], {
+  cwd: twins.dir,
+  env: gitEnv,
+});
+
 const aliases = join(box, "aliases.yaml");
 writeFileSync(aliases, "preferences:\n  ledger:\n    repo_aliases:\n      old-ghrepo: ghrepo\n");
 
@@ -73,6 +84,10 @@ type Case = {
   name: string;
   repo: Repo;
   prior?: { repo: Repo; ref: string } | undefined;
+  /** Further receipts written after `prior`. */
+  later?: string[] | undefined;
+  /** The engine refuses with this reason and leaves the answer to Python, which exits 0 or 1. */
+  defers?: { reason: string; python: number } | undefined;
   seed?: string | undefined;
   ref: string;
   author: string;
@@ -147,14 +162,14 @@ const pairs: [Repo, string, string][] = [
   [github, "pr-42", "PR-42"],
 ];
 
-function legacyRow(ref: string, repo = "ghrepo", identity?: object): string {
+function legacyRow(ref: string, repo = "ghrepo", identity?: object, at = github): string {
   return (
     JSON.stringify({
       event: "implementation",
       repo,
       ref,
-      base: github.base,
-      head: github.head,
+      base: at.base,
+      head: at.head,
       role: "implementer",
       provider: "claude",
       model: "claude-opus-5-5",
@@ -188,6 +203,93 @@ const verified = {
   item_id: "42",
   proof: { fetch: "github.com/org/ghrepo" },
 };
+
+const checkoutRefs = [
+  "#42",
+  "PR-42",
+  "org/ghrepo#42",
+  "https://github.com/org/ghrepo/pull/42",
+  "item-7",
+  "org/x#43",
+  "#43",
+];
+const number = (ref: string) => ref.slice(-2);
+const IDENTITY = "scope receipt identity";
+const ADVICE = "scope unresolved ref advice";
+const ARGPARSE = "--ref URL needs argparse";
+
+const one = (name: string, repo: Repo, ref: string, more: Partial<Case> = {}): Case => ({
+  name,
+  repo,
+  ref,
+  author: HIGH,
+  ...more,
+});
+const shortMr = gitlabUrl("org/shortrepo", "merge_requests");
+const shortIssue = gitlabUrl("org/shortrepo", "issues");
+const nodot = "GITLAB:8443/team/nodotport#7";
+const twin = (side: string) => `https://gitlab.com/${twinPath}${side}/tool/-/merge_requests/7`;
+const adapter = { ...verified, proof: { adapter: "github", target: "github.com/org/ghrepo#42" } };
+const routed = (kind: string, route: string) => ({
+  ...verified,
+  kind,
+  proof: { fetch: "github.com/org/ghrepo", route },
+});
+
+const findings: Case[] = [
+  // Another project's row in a shared ledger: Python reads it, and here finds no conflict.
+  ...["#42", "item-7"].map((ref) =>
+    one(`unrelated project ${ref}`, distinct, ref, {
+      prior: { repo: github, ref },
+      defers: { reason: IDENTITY, python: 0 },
+    }),
+  ),
+  ...["org/shortrepo#7", "gitlab.com/org/shortrepo#7"].map((ref) =>
+    one(`full unknown ${ref}`, gitlab, ref, {
+      extra: ["--full"],
+      defers: { reason: ADVICE, python: 0 },
+    }),
+  ),
+  one("full routed", gitlab, shortMr, { extra: ["--full"] }),
+  ...["gitlab.com/org/shortrepo#7", "org/shortrepo#7", shortMr].map((ref) =>
+    one(`no identity, then ${ref}`, gitlab, ref, {
+      seed: legacyRow("gitlab.com/org/shortrepo#7", "shortrepo", undefined, gitlab),
+      defers: { reason: IDENTITY, python: 0 },
+    }),
+  ),
+  one("mixed routes", gitlab, "org/shortrepo#7", {
+    prior: { repo: gitlab, ref: shortIssue },
+    later: [shortMr],
+    defers: { reason: IDENTITY, python: 0 },
+  }),
+  ...[adapter, routed("pr", "merge"), routed("unknown", "pull"), routed("issue", "pull")]
+    .concat([routed("pr", "issues"), routed("pr", "pull"), routed("issue", "issues")])
+    .flatMap((identity) =>
+      ["org/ghrepo#42", "https://github.com/org/ghrepo/pull/42", "#42"].flatMap((ref) =>
+        [HIGH, LOW].map((author) =>
+          one(`proof ${JSON.stringify(identity.proof)} ${identity.kind} ${ref}`, github, ref, {
+            author,
+            seed: legacyRow("org-ghrepo#42", "ghrepo", identity),
+          }),
+        ),
+      ),
+    ),
+  ...["/files", "/commits/abc123/", "/", "/checks"].map((page) =>
+    one(`page ${page}`, github, `https://github.com/org/ghrepo/pull/42${page}`),
+  ),
+  ...["/bogus", "/commits/nothex", "/Files", "/files/a/b"].map((page) =>
+    one(`page ${page}`, github, `https://github.com/org/ghrepo/pull/42${page}`, {
+      defers: { reason: ARGPARSE, python: 0 },
+    }),
+  ),
+  ...cross(dotless, "dotless", [nodot, "team/nodotport#7"]),
+  ...[HIGH, LOW].map((author) =>
+    one(`colliding repositories ${author}`, twins, twin("b"), {
+      author,
+      prior: { repo: twins, ref: twin("a") },
+    }),
+  ),
+];
 
 const cases: Case[] = [
   ...cross(github, "github", githubRefs),
@@ -238,19 +340,10 @@ const cases: Case[] = [
     author: HIGH,
     extra: ["--assets", aliases],
   })),
-  ...cross(
-    github,
-    "checkout",
-    [
-      "#42",
-      "PR-42",
-      "org/ghrepo#42",
-      "https://github.com/org/ghrepo/pull/42",
-      "item-7",
-      "org/x#43",
-      "#43",
-    ],
-    other,
+  ...cross(github, "checkout", checkoutRefs, other).map((item) =>
+    number(item.ref) === number(item.prior?.ref ?? "")
+      ? { ...item, defers: { reason: IDENTITY, python: 3 } }
+      : item,
   ),
   ...[
     "#42",
@@ -259,6 +352,7 @@ const cases: Case[] = [
     "org/nothing#3",
     "https://github.com/org/ghrepo/pull/42",
   ].map((ref) => ({ name: `empty ${ref}`, repo: other, ref, author: HIGH })),
+  ...findings,
 ];
 
 const DRIVER = String.raw`
@@ -281,9 +375,9 @@ for case in json.load(sys.stdin):
     if case["seed"] is not None:
         with open(ledger, "w") as fh:
             fh.write(case["seed"])
-    if case["prior"] is not None:
-        first = run(case["prior"]["argv"], case["prior"]["cwd"])
-        assert first[0] == 0, (case["prior"], first)
+    for prior in case["priors"]:
+        first = run(prior["argv"], prior["cwd"])
+        assert first[0] == 0, (prior, first)
     if os.path.exists(ledger):
         shutil.copyfile(ledger, ledger + ".before")
     out.append(run(case["argv"], case["cwd"]))
@@ -325,13 +419,14 @@ void test("scope --ref matrix matches Python without falling back to it", async 
   const jobs = cases.map((item, index) => {
     const ledger = join(box, `case-${index}.jsonl`);
     const { prior } = item;
+    const refs = prior === undefined ? [] : [prior.ref, ...(item.later ?? [])];
     return {
       ledger,
       seed: item.seed ?? null,
-      prior:
-        prior === undefined
-          ? null
-          : { cwd: prior.repo.dir, argv: scopeArgv(prior.repo, prior.ref, HIGH, ledger) },
+      priors: refs.map((ref) => ({
+        cwd: prior?.repo.dir,
+        argv: scopeArgv(prior?.repo ?? item.repo, ref, HIGH, ledger),
+      })),
       cwd: item.repo.dir,
       argv: scopeArgv(item.repo, item.ref, item.author, ledger, item.extra),
     };
@@ -352,9 +447,19 @@ void test("scope --ref matrix matches Python without falling back to it", async 
   for (const [index, job] of jobs.entries()) {
     if (existsSync(`${job.ledger}.before`)) copyFileSync(`${job.ledger}.before`, job.ledger);
     const got = await engine(job.argv, job.cwd);
+    const defers = cases[index]?.defers;
     try {
-      assert.deepEqual(got, oracle[index]);
-      assert.deepEqual(rows(job.ledger), rows(`${job.ledger}.python`));
+      if (defers === undefined) {
+        assert.deepEqual(got, oracle[index]);
+        assert.deepEqual(rows(job.ledger), rows(`${job.ledger}.python`));
+      } else {
+        // Refused without a write; Python, which a host that has it runs next, decides.
+        assert.deepEqual(got, [1, "", `error: ${defers.reason}\n`]);
+        assert.deepEqual(rows(job.ledger), rows(`${job.ledger}.before`));
+        assert.equal(oracle[index]?.[0], defers.python);
+        const added = defers.python === 0 ? 1 : 0;
+        assert.equal(rows(`${job.ledger}.python`).length, rows(job.ledger).length + added);
+      }
     } catch {
       diverged.push(
         `${cases[index]?.name}\n  engine ${JSON.stringify(got)}\n  python ${JSON.stringify(oracle[index])}`,
