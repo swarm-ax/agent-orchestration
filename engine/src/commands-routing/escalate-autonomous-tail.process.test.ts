@@ -525,8 +525,11 @@ for (const [name, args, omit] of tailCases)
       assert.equal(outcome.stderr, "");
       assert.ok(
         outcome.stdout.includes(
-          name.startsWith("unrated") ? "no rated score" : "approve emergency",
+          name.startsWith("unrated")
+            ? "no rated score"
+            : "only emergency models or efforts are higher",
         ),
+        outcome.stdout,
       );
       return;
     }
