@@ -12,13 +12,14 @@ export type ContextBudgetReason =
   | "hysteresis_wait"
   | "below_threshold"
   | "not_at_boundary"
+  | "token_threshold_disabled"
   | "harness_warning"
   | "fallback_turns"
   | "fallback_bytes"
   | "no_telemetry_below_fallback";
 
 export type ContextBudgetConfig = {
-  readonly refreshCap?: number | undefined;
+  readonly refreshCap?: number | null | undefined;
   readonly windowFraction?: number | undefined;
   readonly minCallsCacheWrite?: number | undefined;
   readonly minCallsImplicitCache?: number | undefined;
@@ -42,13 +43,26 @@ export type ContextBudgetInput = {
 export type ContextBudgetDecision = {
   readonly action: "keep" | "refresh";
   readonly reason: ContextBudgetReason;
-  readonly threshold: number;
+  readonly threshold: number | null;
   readonly minCalls: number;
   readonly cacheProfile: CacheProfile;
   readonly telemetry: boolean;
+  readonly actionLine: string;
 };
 
-const DEFAULT_CACHE_WRITE_PROVIDERS: readonly string[] = [
+const ACTION_LINES: Record<ContextBudgetReason, string> = {
+  threshold_reached: "action: refresh context at batch boundary after saving handoff capsule",
+  hysteresis_wait: "action: keep context until callsSinceRefresh reaches minCalls",
+  below_threshold: "action: keep context; below refresh threshold",
+  not_at_boundary: "action: keep context until turn reaches a batch boundary",
+  token_threshold_disabled: "action: keep context; token threshold disabled (refreshCap: null)",
+  harness_warning: "action: refresh context; harness compaction warning received",
+  fallback_turns: "action: refresh context; turn fallback reached without telemetry",
+  fallback_bytes: "action: refresh context; byte fallback reached without telemetry",
+  no_telemetry_below_fallback: "action: keep context; no telemetry (set AO_CONTEXT_TOKENS)",
+};
+
+const DEFAULT_CACHE_WRITE_PROVIDERS = [
   "claude",
   "anthropic",
   "claudeagent",
@@ -56,22 +70,14 @@ const DEFAULT_CACHE_WRITE_PROVIDERS: readonly string[] = [
   "claude-code",
 ];
 
-function isNonNegFinite(value: number | undefined): value is number {
-  return value !== undefined && Number.isFinite(value) && value >= 0;
+function isNonNegFinite(v: number | undefined): v is number {
+  return v !== undefined && Number.isFinite(v) && v >= 0;
 }
-
-function positiveIntOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isInteger(value) && value > 0 ? value : fallback;
+function intOr(v: number | undefined, min: number, fallback: number): number {
+  return v !== undefined && Number.isInteger(v) && v >= min ? v : fallback;
 }
-
-function nonNegIntOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isInteger(value) && value >= 0 ? value : fallback;
-}
-
-function resolveFraction(value: number | undefined): number {
-  return value !== undefined && Number.isFinite(value) && value > 0 && value <= 1
-    ? value
-    : DEFAULT_WINDOW_FRACTION;
+function resolveFraction(v: number | undefined): number {
+  return v !== undefined && Number.isFinite(v) && v > 0 && v <= 1 ? v : DEFAULT_WINDOW_FRACTION;
 }
 
 export function cacheProfileForProvider(
@@ -89,13 +95,13 @@ export function cacheProfileForProvider(
 export function computeRefreshThreshold(
   contextWindow: number | undefined,
   config?: ContextBudgetConfig,
-): number {
-  const cap = positiveIntOr(config?.refreshCap, DEFAULT_REFRESH_CAP);
+): number | null {
+  if (config?.refreshCap === null) return null;
+  const cap = intOr(config?.refreshCap, 1, DEFAULT_REFRESH_CAP);
   if (contextWindow === undefined || !Number.isInteger(contextWindow) || contextWindow <= 0) {
     return cap;
   }
-  const fraction = resolveFraction(config?.windowFraction);
-  return Math.min(cap, Math.floor(fraction * contextWindow));
+  return Math.min(cap, Math.floor(resolveFraction(config?.windowFraction) * contextWindow));
 }
 
 export function computeMinCalls(
@@ -103,8 +109,8 @@ export function computeMinCalls(
   config?: ContextBudgetConfig,
 ): number {
   return cacheProfileForProvider(provider, config?.cacheWriteProviders) === "cache_write"
-    ? nonNegIntOr(config?.minCallsCacheWrite, DEFAULT_MIN_CALLS_CACHE_WRITE)
-    : nonNegIntOr(config?.minCallsImplicitCache, DEFAULT_MIN_CALLS_IMPLICIT_CACHE);
+    ? intOr(config?.minCallsCacheWrite, 0, DEFAULT_MIN_CALLS_CACHE_WRITE)
+    : intOr(config?.minCallsImplicitCache, 0, DEFAULT_MIN_CALLS_IMPLICIT_CACHE);
 }
 
 export function evaluateContextBudget(input: ContextBudgetInput): ContextBudgetDecision {
@@ -115,30 +121,35 @@ export function evaluateContextBudget(input: ContextBudgetInput): ContextBudgetD
   const decide = (
     action: "keep" | "refresh",
     reason: ContextBudgetReason,
-  ): ContextBudgetDecision => ({ action, reason, threshold, minCalls, cacheProfile, telemetry });
+  ): ContextBudgetDecision => ({
+    action,
+    reason,
+    threshold,
+    minCalls,
+    cacheProfile,
+    telemetry,
+    actionLine: ACTION_LINES[reason],
+  });
 
-  if (input.atBoundary === false) {
-    return decide("keep", "not_at_boundary");
+  if (input.atBoundary === false) return decide("keep", "not_at_boundary");
+  if (threshold === null) {
+    return input.harnessWarning === true
+      ? decide("refresh", "harness_warning")
+      : decide("keep", "token_threshold_disabled");
   }
-
   if (telemetry) {
-    if (input.contextTokens < threshold) {
-      return decide("keep", "below_threshold");
-    }
+    if (input.contextTokens < threshold) return decide("keep", "below_threshold");
     if (isNonNegFinite(input.callsSinceRefresh) && input.callsSinceRefresh < minCalls) {
       return decide("keep", "hysteresis_wait");
     }
     return decide("refresh", "threshold_reached");
   }
-
-  if (input.harnessWarning === true) {
-    return decide("refresh", "harness_warning");
-  }
-  const fallbackTurns = positiveIntOr(input.config?.fallbackTurns, DEFAULT_FALLBACK_TURNS);
+  if (input.harnessWarning === true) return decide("refresh", "harness_warning");
+  const fallbackTurns = intOr(input.config?.fallbackTurns, 1, DEFAULT_FALLBACK_TURNS);
   if (isNonNegFinite(input.turnsSinceRefresh) && input.turnsSinceRefresh >= fallbackTurns) {
     return decide("refresh", "fallback_turns");
   }
-  const fallbackBytes = positiveIntOr(input.config?.fallbackBytes, DEFAULT_FALLBACK_BYTES);
+  const fallbackBytes = intOr(input.config?.fallbackBytes, 1, DEFAULT_FALLBACK_BYTES);
   if (isNonNegFinite(input.transcriptBytes) && input.transcriptBytes >= fallbackBytes) {
     return decide("refresh", "fallback_bytes");
   }

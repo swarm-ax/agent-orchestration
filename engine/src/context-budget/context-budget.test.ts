@@ -412,6 +412,43 @@ void test("F4: returns transcriptBytes when tail contains no parseable token sam
   });
   assert.equal(decision.action, "refresh");
   assert.equal(decision.reason, "fallback_bytes");
+  assert.ok(decision.actionLine.startsWith("action: "));
+  assert.ok(metrics.warning?.includes("action: ") === true);
+});
+
+void test("preserves refreshCap: null opt-out and always emits actionLine", () => {
+  assert.equal(computeRefreshThreshold(1_000_000, { refreshCap: null }), null);
+  const disabled = evaluateContextBudget({
+    provider: "claude",
+    contextTokens: 500_000,
+    callsSinceRefresh: 50,
+    config: { refreshCap: null },
+  });
+  assert.equal(disabled.action, "keep");
+  assert.equal(disabled.reason, "token_threshold_disabled");
+  assert.equal(disabled.threshold, null);
+  assert.ok(disabled.actionLine.startsWith("action: "));
+
+  const warned = evaluateContextBudget({
+    provider: "claude",
+    contextTokens: 500_000,
+    harnessWarning: true,
+    config: { refreshCap: null },
+  });
+  assert.equal(warned.action, "refresh");
+  assert.equal(warned.reason, "harness_warning");
+  assert.ok(warned.actionLine.startsWith("action: "));
+
+  const below = evaluateContextBudget({ provider: "codex", contextTokens: 1_000 });
+  assert.ok(below.actionLine.startsWith("action: "));
+  const wait = evaluateContextBudget({
+    provider: "claude",
+    contextTokens: 200_000,
+    callsSinceRefresh: 1,
+  });
+  assert.ok(wait.actionLine.startsWith("action: "));
+  const none = evaluateContextBudget({});
+  assert.ok(none.actionLine.startsWith("action: "));
 });
 
 void test("F5: treats claudeAgent, claude_code, and custom cacheWriteProviders as cache_write", () => {

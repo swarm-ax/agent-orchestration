@@ -13,6 +13,7 @@ export type ContextMetrics = {
   readonly transcriptBytes?: number | undefined;
   readonly callsSinceRefresh?: number | undefined;
   readonly observedAt?: string | undefined;
+  readonly warning?: string | undefined;
 };
 
 export type TailReadOptions = {
@@ -30,12 +31,8 @@ type ParsedSample = {
 };
 
 type LineParser = (record: Record<string, unknown>) => ParsedSample | undefined;
-
-type TailChunk = {
-  readonly text: string;
-  readonly totalBytes: number;
-  readonly truncated: boolean;
-};
+const NO_SAMPLE_WARNING =
+  "no parseable token sample in tail; action: verify transcript format or pass AO_CONTEXT_TOKENS";
 
 function isAsciiDigits(value: string): boolean {
   if (value.length === 0) return false;
@@ -46,23 +43,24 @@ function isAsciiDigits(value: string): boolean {
   return true;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
+function asRecord(v: unknown): Record<string, unknown> | undefined {
+  return typeof v === "object" && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
     : undefined;
 }
-
-function asNonNegFinite(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+function asNonNegFinite(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+function asString(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const t = v.trim();
+  return t.length > 0 ? t : undefined;
 }
 
-function asString(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function readTailChunk(filePath: string, tailBytes: number): TailChunk | undefined {
+function readTailChunk(
+  filePath: string,
+  tailBytes: number,
+): { text: string; totalBytes: number; truncated: boolean } | undefined {
   const limit = Number.isInteger(tailBytes) && tailBytes > 0 ? tailBytes : DEFAULT_TAIL_BYTES;
   let fd: number | undefined;
   try {
@@ -90,7 +88,7 @@ function readTailChunk(filePath: string, tailBytes: number): TailChunk | undefin
       try {
         closeSync(fd);
       } catch {
-        // Ignore close errors on read-only transcript handles.
+        /* ignore close error */
       }
     }
   }
@@ -214,7 +212,9 @@ function readTranscriptMetrics(
     provider,
     source: "transcript",
     transcriptBytes: chunk.totalBytes,
-    ...(summary.latest !== undefined ? { contextTokens: summary.latest.contextTokens } : {}),
+    ...(summary.latest !== undefined
+      ? { contextTokens: summary.latest.contextTokens }
+      : { warning: NO_SAMPLE_WARNING }),
     ...(summary.contextWindow !== undefined ? { contextWindow: summary.contextWindow } : {}),
     ...(summary.model !== undefined ? { model: summary.model } : {}),
     ...(callsSinceRefresh !== undefined ? { callsSinceRefresh } : {}),
@@ -222,26 +222,20 @@ function readTranscriptMetrics(
   };
 }
 
-export function readClaudeTranscriptMetrics(
+export const readClaudeTranscriptMetrics = (
   filePath: string,
   options?: TailReadOptions,
-): ContextMetrics | undefined {
-  return readTranscriptMetrics("claude", filePath, parseClaudeLine, options);
-}
-
-export function readCodexTranscriptMetrics(
+): ContextMetrics | undefined =>
+  readTranscriptMetrics("claude", filePath, parseClaudeLine, options);
+export const readCodexTranscriptMetrics = (
   filePath: string,
   options?: TailReadOptions,
-): ContextMetrics | undefined {
-  return readTranscriptMetrics("codex", filePath, parseCodexLine, options);
-}
-
-export function readAntigravityTranscriptMetrics(
+): ContextMetrics | undefined => readTranscriptMetrics("codex", filePath, parseCodexLine, options);
+export const readAntigravityTranscriptMetrics = (
   filePath: string,
   options?: TailReadOptions,
-): ContextMetrics | undefined {
-  return readTranscriptMetrics("antigravity", filePath, parseAntigravityLine, options);
-}
+): ContextMetrics | undefined =>
+  readTranscriptMetrics("antigravity", filePath, parseAntigravityLine, options);
 
 function parseIntEnv(raw: string | undefined, requirePositive: boolean): number | undefined {
   const trimmed = asString(raw);
@@ -251,11 +245,7 @@ function parseIntEnv(raw: string | undefined, requirePositive: boolean): number 
   return requirePositive && parsed <= 0 ? undefined : parsed;
 }
 
-/**
- * Reads generic context metrics from injected env variables.
- * Callers should pass the real provider name to `evaluateContextBudget` when known
- * so cache-write hysteresis applies instead of the default implicit-cache profile.
- */
+/** Reads env context metrics; pass the real provider to `evaluateContextBudget` when known. */
 export function readEnvContextMetrics(
   env: Readonly<Record<string, string | undefined>>,
 ): ContextMetrics | undefined {
