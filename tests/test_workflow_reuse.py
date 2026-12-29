@@ -259,12 +259,19 @@ class PullRequestLifecycle(unittest.TestCase):
         ruleset = ROOT.parent / "rulesets/main-merge-queue.json"
         config = json.loads(ruleset.read_text())
         self.assertEqual(config["enforcement"], "active")
+        self.assertEqual(config["bypass_actors"], [])
         self.assertIn("refs/heads/main", config["conditions"]["ref_name"]["include"])
-        rules = {rule["type"]: rule["parameters"] for rule in config["rules"]}
-        self.assertEqual(rules["merge_queue"]["grouping_strategy"], "ALLGREEN")
-        self.assertCountEqual(required.values(), [
-            check["context"] for check in rules["required_status_checks"]["required_status_checks"]
-        ])
+        rules = {rule["type"]: rule.get("parameters") for rule in config["rules"]}
+        self.assertIn("deletion", rules)
+        self.assertIn("non_fast_forward", rules)
+        self.assertNotIn("merge_queue", rules)
+        self.assertCountEqual(required.values(), ["validate", "typescript", "Native engine (ubuntu-22.04)"])
+        self.assertFalse(rules["required_status_checks"]["strict_required_status_checks_policy"])
+        self.assertEqual(
+            [(check["context"], check["integration_id"])
+             for check in rules["required_status_checks"]["required_status_checks"]],
+            [("ao-land-verified", 15368), ("ao-land-certified", 6437517)],
+        )
 
     def test_typescript_event_routing_overlaps_queue_and_keeps_pull_request_sequential(self):
         triggers, jobs, guards = job_guards("typescript")
