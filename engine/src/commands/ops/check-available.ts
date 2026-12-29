@@ -179,8 +179,12 @@ function configuredMetered(providers: readonly YamlMap[]): string[] {
     for (const group of Array.isArray(groups) ? groups : []) {
       if (!(group instanceof Map) || group.get("policy") === "avoid") continue;
       const models = group.get("models");
-      for (const name of Array.isArray(models) ? models : [group.get("name")])
+      if (Array.isArray(models)) {
+        for (const name of models) if (typeof name === "string" && name !== "") names.push(name);
+      } else {
+        const name = group.get("name");
         if (typeof name === "string" && name !== "") names.push(name);
+      }
     }
     const efforts = pool.get("model_efforts");
     if (efforts instanceof Map) names.push(...efforts.keys());
