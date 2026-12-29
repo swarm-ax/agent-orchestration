@@ -12,7 +12,7 @@ import { DupKeyError, JsonDecodeError, PyValueError } from "../landing/forge/err
 import { isDict, pyJsonLoads, type PyJson } from "../landing/forge/py-json.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { checkoutRoot, readPolicy } from "../selection/io.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { Defer } from "./report-text.ts";
 import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 
 /** The `Review-options` globs, whose checks need the High risk parser. */
@@ -169,7 +169,6 @@ export function projectOptions(root: string, strict: boolean): Readonly<Record<s
     (policy.invalidFields.has("Review-options") || (raw !== undefined && value === null))
   ) {
     const shown = raw === undefined || raw === "" ? "(invalid or duplicate field)" : raw;
-    if (!isAscii(shown)) throw new Defer("a non-ASCII repr follows Python's Unicode tables");
     const source = joined(selected, policy.source ?? "AGENTS.md");
     throw new PyValueError(
       `repair Review-options value ${pyRepr(shown)} in ${source}; ` +

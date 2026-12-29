@@ -3,8 +3,7 @@
 // review-identity.ts, _review_range), the escalation threshold _finish_recording reads, and which
 // raised errors the command reports as ledger access or as the action. The checkout's repository
 // name, the policy and options readers, the reviewed range and what the identity reads are ports.
-import { preference } from "../../core/assets.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import type { preference } from "../../core/assets.ts";
 import {
   MergeChainVerificationError,
   PyOSError,
@@ -14,12 +13,11 @@ import {
 import { AppendFailed } from "../ledger/store.ts";
 import { MalformedRowError } from "./ledger-read.ts";
 import type { ReviewOptions } from "./outcome.ts";
-import { truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { truthy, type Row } from "./projection.ts";
+import { Defer } from "./report-text.ts";
 import { reviewResult } from "./review-cli.ts";
-import { reviewIdentity } from "./review-identity.ts";
-import type { IdentityPorts } from "./review-identity.ts";
+import { reviewIdentity, type IdentityPorts } from "./review-identity.ts";
+import { integerPreference } from "./round-options.ts";
 
 /** `_assets_at(ap)`: the view the command reads, and the file text it was parsed from. */
 export interface RoundAssets {
@@ -80,7 +78,7 @@ export function roundPolicy(
 }
 
 function need(row: Row, key: string): unknown {
-  if (!Object.hasOwn(row, key)) throw new Defer(`the review options have no ${key}`);
+  if (!Object.hasOwn(row, key)) throw new TypeError(`the review options have no ${key}`);
   return row[key];
 }
 
@@ -136,26 +134,13 @@ export function roundRow(
   return { kind: "row", row };
 }
 
-const PY_NUMBER = pythonRegex(String.raw`^-?\d+(?:\.\d+)?\Z`);
-const NOT_NUMERAL = pythonRegex(String.raw`[^0-9.]+`);
-const DECIMAL = pythonRegex(String.raw`^[0-9]+\.[0-9]+\Z`);
-
 /** `_escalation_prefs(assets)["findings"]`: an int of at least 1, else 3. */
 export function escalationThreshold(assets: RoundAssets): number {
-  const value = preference(assets.map, "escalation.findings");
-  // Python's `\d` reads these digits as a number; a quoted string would be one too.
-  if (typeof value === "string" && !isAscii(value) && PY_NUMBER.test(value))
-    throw new Defer("escalation.findings spells a number in digits outside ASCII");
+  const value = integerPreference(assets, "escalation", "findings");
   if (typeof value !== "number") return 3;
-  if (!Number.isFinite(value)) throw new Defer("escalation.findings overflows a double");
-  if (!Number.isInteger(value)) return 3;
-  if (!Number.isSafeInteger(value)) throw new Defer("escalation.findings is an int past 2**53");
-  // The parser reads `5` and `5.0` alike; Python reads `5.0` as a float. A scalar is a whole run of
-  // digits and dots in the text, so the int is proven only while no decimal run has its value.
-  const runs = assets.text.split(NOT_NUMERAL);
-  if (runs.some((run) => DECIMAL.test(run) && Number(run) === value))
-    throw new Defer("escalation.findings may be a float");
-  return value >= 1 ? value : 3;
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER)
+    throw new Defer("escalation.findings exceeds safe integer precision");
+  return Number.isInteger(value) && value >= 1 ? value : 3;
 }
 
 const ACCESS = "restore ledger access before recording the review round";

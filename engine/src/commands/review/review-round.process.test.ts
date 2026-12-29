@@ -8,13 +8,19 @@ import { test } from "node:test";
 import fc from "fast-check";
 
 import { parseAssets } from "../../core/assets.ts";
-import { escalationThreshold, runReviewRound } from "./entry.ts";
-import type { Row } from "./entry.ts";
+import { escalationThreshold, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
-import { body, policy, report, round, roundPorts, temp } from "./round-harness.process.test.ts";
-import type { State, Turn } from "./round-harness.process.test.ts";
-import { A, B, C, compare, python, sample } from "./turn-harness.process.test.ts";
-import type { Op } from "./turn-harness.process.test.ts";
+import {
+  body,
+  policy,
+  report,
+  round,
+  roundPorts,
+  temp,
+  type State,
+  type Turn,
+} from "./round-harness.process.test.ts";
+import { A, B, C, compare, python, sample, type Op } from "./turn-harness.process.test.ts";
 
 const URL = "https://github.com/o/r/pull/7";
 const CANDIDATE = { written: false, extra: { candidate_sha256: "f".repeat(64) } };
@@ -133,16 +139,15 @@ const ASSETS = [
   "preferences:\n  escalation:\n    findings: true\n",
   "preferences:\n  orchestrator:\n    unflagged_findings: 2.0\n  escalation:\n    findings: 6\n",
   "preferences:\n  ledger:\n    repo_aliases:\n      old/r: o/r\n",
-];
-// Spellings TypeScript reads alike but Python does not: they defer before any write.
-const RARE_ASSETS = [
+
   "preferences:\n  escalation:\n    findings: 5.0\n",
   "preferences:\n  escalation:\n    findings: \uff15\n",
-  "preferences:\n  escalation:\n    findings: 99999999999999999999\n",
+
   "preferences:\n  escalation: {findings: 3.0}\n",
   // A comment between the key and the value (#1632 r1 F1).
   "preferences:\n  escalation: {findings: # comment\n    5.0}\n",
 ];
+const RARE_ASSETS = ["preferences:\n  escalation:\n    findings: 99999999999999999999\n"];
 // `_review_options` always sets `allow_authorized_exception`: the verification hold reads it.
 const options = (rounds: number, cap: string, post: string) => ({
   allow_authorized_exception: cap === "final-review",
@@ -449,52 +454,52 @@ void test("the rounds Python answers before a deferred rule stay in TypeScript",
   }
 });
 
-// Spellings of `escalation.findings`, each read by Python's real assets reader (#1632 r1 F1). The
-// value is Python's threshold, or a defer where TypeScript cannot prove the scalar was an int: Python
-// reads a decimal as a float, the assets parser reads `5.0` as 5.
 const flow = (value: string) => `preferences:\n  escalation: ${value}\n`;
 const block = (value: string) => `preferences:\n  escalation:\n    findings: ${value}\n`;
-const SPELLINGS: readonly (readonly [string, "python" | "defer"])[] = [
-  [block("5 # five"), "python"],
-  [flow("{findings: 5.0 # c\n  }"), "python"],
-  [flow("[findings: 5.0]"), "python"],
-  [block("&a 5.0"), "python"],
-  [block("!!float 5"), "python"],
-  [block('"5.0"'), "python"],
-  [block("5e0"), "python"],
-  [block("0x5"), "python"],
-  [block("+5"), "python"],
-  [block("|\n      5"), "python"],
-  [block("\n      5.0"), "python"],
-  [block("-5.0"), "python"],
-  ["preferences:\n  # findings: 5.0\n  escalation:\n    findings: 4\n", "python"],
-  ["preferences:\n  orchestrator:\n    unflagged_findings: 2.0\n" + block("6").slice(13), "python"],
-  [flow("{findings: # comment\n    5.0}"), "defer"],
-  [flow("{findings:\n    # comment\n    5.0}"), "defer"],
-  [flow("{findings # comment\n    : 5.0}"), "defer"],
-  [flow("{ # comment\n    findings: 5.0}"), "defer"],
-  [flow("{max: 1,\n    findings:\n      5.0}"), "defer"],
-  [flow('{"findings" : 5.0}'), "defer"],
-  [flow("&e {findings: 5.0}"), "defer"],
-  [flow("{? findings: 5.0}"), "defer"],
-  ["preferences:\n  escalation:\n    # note\n    findings: 5.0 # five\n", "defer"],
-  [block("05.00"), "defer"],
-  [block("4.99999999999999999"), "defer"],
-  [block("5.0").replaceAll("\n", "\r\n"), "defer"],
-  // Closed world: an int defers while the text spells its value as a decimal anywhere.
-  [block("5\n    max: 5.0"), "defer"],
-  [block("6 # was 6.0"), "defer"],
+const SPELLINGS = [
+  block("５"),
+  block("1٣"),
+  block('"５"'),
+  block("٣.٠"),
+  block("5 # five"),
+  flow("{findings: 5.0 # c\n  }"),
+  flow("[findings: 5.0]"),
+  block("&a 5.0"),
+  block("!!float 5"),
+  block('"5.0"'),
+  block("5e0"),
+  block("0x5"),
+  block("+5"),
+  block("|\n      5"),
+  block("\n      5.0"),
+  block("-5.0"),
+  "preferences:\n  # findings: 5.0\n  escalation:\n    findings: 4\n",
+  "preferences:\n  orchestrator:\n    unflagged_findings: 2.0\n" + block("6").slice(13),
+  flow("{findings: # comment\n    5.0}"),
+  flow("{findings:\n    # comment\n    5.0}"),
+  flow("{findings # comment\n    : 5.0}"),
+  flow("{ # comment\n    findings: 5.0}"),
+  flow("{max: 1,\n    findings:\n      5.0}"),
+  flow('{"findings" : 5.0}'),
+  flow("&e {findings: 5.0}"),
+  flow("{? findings: 5.0}"),
+  "preferences:\n  escalation:\n    # note\n    findings: 5.0 # five\n",
+  block("05.00"),
+  block("4.99999999999999999"),
+  block("5.0").replaceAll("\n", "\r\n"),
+  // A decimal elsewhere does not change the threshold.
+  block("5\n    max: 5.0"),
+  block("6 # was 6.0"),
 ];
 
-void test("the escalation threshold is Python's, or defers where the int is not proven", () => {
+void test("escalation thresholds match Python for decimal, quoted and Unicode spellings", () => {
   const answers = python(
     body,
-    SPELLINGS.map(([text]): Op => ["threshold", text]),
+    SPELLINGS.map((text): Op => ["threshold", text]),
   );
-  for (const [at, [text, expected]] of SPELLINGS.entries()) {
+  for (const [at, text] of SPELLINGS.entries()) {
     const load = parseAssets(text, "a.yaml");
     const run = () => escalationThreshold({ map: load.ok ? load.assets : new Map(), text });
-    if (expected === "defer") assert.throws(run, Defer, JSON.stringify(text));
-    else assert.equal(run(), (answers[at] as unknown[])[1], JSON.stringify(text));
+    assert.equal(run(), (answers[at] as unknown[])[1], JSON.stringify(text));
   }
 });

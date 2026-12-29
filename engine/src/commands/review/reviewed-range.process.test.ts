@@ -1,7 +1,7 @@
 // Differential test of reviewedRange against the real reviewed_range of orch_review_inputs.py, on
 // real hermetic repositories: valid and non-merge-base ranges, a criss-cross history, trees, tags
 // and blobs as either end, every spelling of --delta-from, evidence, dirty state and target tip.
-// The port may defer only where the oracle needs the forge, a tree candidate, a long diagnosis.
+// The port may defer only where the oracle needs the forge, a tree candidate or base discovery.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -128,6 +128,11 @@ function variants(shas: Shas, small: boolean): Input[] {
         ["unit:passed"],
         ["unit:passed", "unit:passed", "u2"],
         ["bad value"],
+        ["ci", "ci", " https://name:secret@example.org/path?token#fragment"],
+        ["//a#fragment?not-query"],
+        ["ftp://host/x"],
+        ["résumé OK"],
+        ["..."],
         ["https://a.b/c"],
         ["https://a.b/c?x"],
         ["https://a.b"],
@@ -160,10 +165,6 @@ function deferrable(want: readonly unknown[]): boolean {
     "cannot verify --base",
     "no unique merge-base",
     "is outside the fetched target history",
-    "expected an HTTP(S) URL",
-    "malformed URL or path",
-    "URL contains",
-    "replace with --evidence",
     "use a tree SHA only",
   ].some((part) => text.includes(part));
 }

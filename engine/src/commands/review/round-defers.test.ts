@@ -76,18 +76,18 @@ void test("a Skill-version major with a leading zero holds as Python does", () =
   checkout("- Skill-version: >=01.0.0", (dir) => assert.equal(compatibility(dir), hold));
 });
 
-void test("strict Review-options defer a non-ASCII repr and raise an ASCII one", () => {
-  checkout(`- Review-options: {"max_rounds": "\u00e9"}`, (dir) =>
-    assert.throws(() => projectOptions(dir, true), Defer),
-  );
-  checkout(`- Review-options: {"max_rounds": "x"}`, (dir) =>
-    assert.throws(
-      () => projectOptions(dir, true),
-      (error) =>
-        error instanceof PyValueError &&
-        error.message.startsWith(`repair Review-options value '{"max_rounds": "x"}' in ${dir}/`),
-    ),
-  );
+void test("strict Review-options report invalid values with Python repr", () => {
+  for (const value of ["é", "x"]) {
+    const raw = JSON.stringify({ max_rounds: value });
+    checkout(`- Review-options: ${raw}`, (dir) =>
+      assert.throws(
+        () => projectOptions(dir, true),
+        (error) =>
+          error instanceof PyValueError &&
+          error.message.startsWith(`repair Review-options value '${raw}' in ${dir}/`),
+      ),
+    );
+  }
 });
 
 void test("a review count no double holds defers", () => {

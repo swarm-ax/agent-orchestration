@@ -1,20 +1,13 @@
-// The range of a review row with `--base`, matching reviewed_range, review_head, review_merge_base
-// and review_evidence in orch_review_inputs.py. git answers through the checkout context
-// (`checkoutGit`; `checkoutRange` in production), as Python's `core._git` does. What needs the
-// forge or a long diagnosis defers to Python: a tree SHA as the head (a staged candidate), a base
-// that cannot be verified against the target, and an evidence value that is not a pointer. So does
-// what the checkout's git reads unlike Python's: a plain `git status` with replace refs, an
-// fsmonitor or a submodule, and an object only a promisor remote holds (Python's git fetches it).
+// reviewed_range in orch_review_inputs.py. Leave forge discovery, staged trees, and
+// git operations whose result depends on non-hermetic checkout state to Python.
 import { pyRepr } from "../../core/entry.ts";
-import { strip } from "../../core/yaml.ts";
+import { lstrip, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { checkoutGit } from "../../review-pack/hermetic-git.ts";
-import type { GitContext } from "../../review-pack/hermetic-git.ts";
+import { checkoutGit, type GitContext } from "../../review-pack/hermetic-git.ts";
+import { norm } from "../../reviewer-selection/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
-import { truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
-import { isCommitSha, reviewCommit } from "./refs.ts";
-import type { Git } from "./refs.ts";
+import { truthy, type Row } from "./projection.ts";
+import { isCommitSha, reviewCommit, type Git } from "./refs.ts";
 import { Defer } from "./report-text.ts";
 
 const POINTER = pythonRegex(
@@ -64,13 +57,51 @@ function resolvedBase(git: Git, base: string, head: string, tip: string | undefi
   throw new Defer("the base cannot be verified against the target");
 }
 
+const URL_START = pythonRegex(String.raw`^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//`);
+const PATH_LIKE = pythonRegex(String.raw`[@?#=/\\]`);
+const AUTHORITY_END = pythonRegex(String.raw`[/?#]`);
+
+/** Never echo URL components or derive a suggested label from a possible secret. */
+function evidenceError(value: string, position: string): never {
+  const reject = (display: string, reason: string, slug = "review-evidence"): never => {
+    throw new PyValueError(
+      `--evidence${position} ${display}: ${reason}; replace with --evidence ${slug} and rerun review-round`,
+    );
+  };
+  const url = lstrip(value);
+  const prefix = URL_START.exec(url);
+  if (prefix) {
+    const address = url.slice(prefix[0].length);
+    const forbidden = [];
+    if (address.split(AUTHORITY_END, 1)[0]?.includes("@") === true) forbidden.push("credentials");
+    if (address.split("#", 1)[0]?.includes("?") === true) forbidden.push("a query");
+    if (address.includes("#")) forbidden.push("a fragment");
+    return reject(
+      "URL",
+      forbidden.length
+        ? "URL contains " + forbidden.join(", ")
+        : "expected a well-formed HTTP(S) URL",
+    );
+  }
+  if (PATH_LIKE.test(value))
+    return reject(
+      "value",
+      "looks like a malformed URL or path; pass a well-formed HTTP(S) URL or a result label",
+    );
+  return reject(
+    pyRepr(value),
+    "expected an HTTP(S) URL or a result label starting with a letter or digit and using only ASCII letters, digits, . _ : -",
+    norm(value) || "review-evidence",
+  );
+}
+
 /** `review_evidence`: the distinct pointers, or the error the command prints. */
 function evidencePointers(evidence: unknown, report: unknown): string[] {
   const given: unknown[] = Array.isArray(evidence) ? evidence : [];
   const pointers: string[] = [];
-  for (const value of given) {
-    if (!reviewPointer(value))
-      throw new Defer("the evidence is not a pointer; Python explains why");
+  for (const [index, value] of given.entries()) {
+    if (typeof value !== "string") throw new TypeError("--evidence expects strings");
+    if (!reviewPointer(value)) evidenceError(value, given.length > 1 ? ` #${index + 1}` : "");
     if (!pointers.includes(value)) pointers.push(value);
   }
   if (pointers.length === 0 && !truthy(report))
