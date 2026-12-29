@@ -123,18 +123,34 @@ void test("orders urgent stacks first, then FIFO, keeping base before child", ()
   assert.deepEqual(order([pull(3, { queuedAt: 1 }), pull(2, { queuedAt: 1 }), pull(1)]), [1, 2, 3]);
   assert.deepEqual(order([pull(1), pull(2, { ...on(3), queuedAt: 0 }), pull(3)]), [3, 2, 1]);
   const urgent = [pull(1), pull(2), pull(3), pull(4, { ...on(3), labels: ["Land-Urgent"] })];
-  assert.deepEqual(order(urgent), [3, 4, 1]);
+  assert.deepEqual(order(urgent), [3, 4, 1, 2]);
 });
 
 void test("caps batches without splitting a stack unless it exceeds the cap", () => {
-  const singles = Array.from({ length: 9 }, (_, index) => pull(index + 1));
-  const stack = [pull(10), pull(11, on(10))];
-  assert.deepEqual(order([...singles, ...stack]), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  const tall = Array.from({ length: 12 }, (_, index) =>
+  assert.equal(DEFAULT_CONFIG.maxBatch, 16);
+  assert.equal(DEFAULT_CONFIG.urgentMaxBatch, 8);
+  const singles = Array.from({ length: 15 }, (_, index) => pull(index + 1));
+  const stack = [pull(16), pull(17, on(16))];
+  assert.deepEqual(
+    order([...singles, ...stack]),
+    Array.from({ length: 15 }, (_, index) => index + 1),
+  );
+  const tall = Array.from({ length: 18 }, (_, index) =>
     pull(index + 1, index === 0 ? {} : on(index)),
   );
-  assert.deepEqual(order(tall), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-  assert.equal(DEFAULT_CONFIG.urgentMaxBatch, 3);
+  assert.deepEqual(
+    order(tall),
+    Array.from({ length: 16 }, (_, index) => index + 1),
+  );
+});
+
+void test("skips an oversized stack without splitting it and fills remaining slots with later singles", () => {
+  const config = { ...DEFAULT_CONFIG, maxBatch: 4 };
+  const pulls = [pull(1), pull(2), pull(3), pull(4), pull(5, on(4)), pull(6)];
+  const selected = selectBatch(admit(pulls, config).admitted, config).map(
+    (item) => item.pull.number,
+  );
+  assert.deepEqual(selected, [1, 2, 3, 6]);
 });
 
 const suite = (extra: Partial<StepObservation> = {}): StepObservation => ({
@@ -416,8 +432,15 @@ void test("rejects invalid numeric caps and counters instead of disabling them",
 
 void test("keeps a fitting stack whole when only its base is urgent", () => {
   const urgent = { labels: ["land-urgent"] };
-  const pulls = [pull(10, urgent), pull(11, on(10)), pull(12, urgent), pull(13, urgent)];
-  assert.deepEqual(order(pulls), [10, 11, 12]);
+  const pulls = [
+    pull(10, urgent),
+    pull(11, on(10)),
+    ...Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch - 1 }, (_, i) => pull(12 + i, urgent)),
+  ];
+  assert.deepEqual(
+    order(pulls),
+    Array.from({ length: DEFAULT_CONFIG.urgentMaxBatch }, (_, i) => 10 + i),
+  );
 });
 
 void test("ejects duplicated snapshots and their stacks", () => {
