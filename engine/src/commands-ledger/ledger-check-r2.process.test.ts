@@ -56,9 +56,14 @@ const ledger = (body: string | Buffer, more: Setup["home"] = {}): Setup => ({
 });
 
 const handled: [string, string[], Setup][] = [
-  // F1: lengths 49 and 50 are answered identically
+  // F1: lengths 49, 50, 51, 79, 80, 81, and 120 are answered identically (long ones truncated)
   ["F1 alias target length 49", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(49)))],
   ["F1 alias target length 50", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(50)))],
+  ["F1 alias target length 51", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(51)))],
+  ["F1 alias target length 79", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(79)))],
+  ["F1 alias target length 80", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(80)))],
+  ["F1 alias target length 81", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(81)))],
+  ["F1 alias target length 120", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(120)))],
   // F2: microsecond time-of-day cutoff excludes rows just past now's time-of-day
   [
     "F2 19 yesterday rows + 1 at 12:00:00.000400Z",
@@ -73,12 +78,7 @@ const handled: [string, string[], Setup][] = [
 ];
 
 const deferred: [string, string[], Setup][] = [
-  // F1: alias targets > 50 chars and "x/ b" defer cleanly
-  ["F1 alias target length 51", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(51)))],
-  ["F1 alias target length 79", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(79)))],
-  ["F1 alias target length 80", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(80)))],
-  ["F1 alias target length 81", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(81)))],
-  ["F1 alias target length 120", NOW, ledger(select("PR-1"), aliasAssets("a".repeat(120)))],
+  // F1: alias target "x/ b" defers cleanly
   ["F1 alias target x/ b", NOW, ledger(select("PR-1"), aliasAssets("x/ b"))],
   // F3: large receipt_ttl_hours (>= 2^33 seconds) defers cleanly
   [
