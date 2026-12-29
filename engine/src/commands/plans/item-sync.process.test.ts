@@ -535,3 +535,20 @@ print(json.dumps({"data": {"repository": {"r1": {"issueState": "CLOSED", "create
   assert.equal(res.exitCode, 0);
   assert.equal(res.stdout, "action: none; plan closed\n");
 });
+
+void test("duplicate --full and --now use last value in item sync", (t) => {
+  const box = setup({ plan: DEFAULT_PLAN });
+  t.after(() => rmSync(box.root, { recursive: true, force: true }));
+  writeFileSync(
+    join(box.root, "bin/gh"),
+    `#!/usr/bin/env python3
+import json
+print(json.dumps({"data": {"repository": {"r1": {"issueState": "CLOSED", "createdAt": "2026-12-01T00:00:00Z", "body": ""}}}}))
+`,
+  );
+  chmodSync(join(box.root, "bin/gh"), 0o755);
+  const args = ["sync", "demo", "--full", "--full", "--now", "garbage", "--now", NOW];
+  const res = guardDefer(["item", ...args], () => runPlansItem(args, box.plansEnv));
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 0);
+});

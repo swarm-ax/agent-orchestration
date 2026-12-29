@@ -61,6 +61,20 @@ const SPEC: Spec = {
   required: [],
   exclusive: [["--needs-owner", "--no-needs-owner"]],
   dash: ["--ref"],
+  // `--ref` is excluded because argparse's type runs credential stripping on every occurrence.
+  lastWins: [
+    "--state",
+    "--note",
+    "--after",
+    "--thread-harness",
+    "--replace-thread",
+    "--now",
+    "--needs-owner",
+    "--owner-thread",
+    "--no-needs-owner",
+    "--new",
+    "--json",
+  ],
 };
 
 function ownerAction(plan: Plan, env: PlansEnv, decision: string, owner?: string): string {
