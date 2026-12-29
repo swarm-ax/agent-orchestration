@@ -1,23 +1,16 @@
 import { existsSync } from "node:fs";
 
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
-import { gatesLockPath, pySplit, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
 import { type ReviewsLockBudget, underReviewsLock } from "../commands/review/reviews-lock.ts";
-import { deferOnUnsafeLock, SIDECARS } from "../commands/shared/lock-db.ts";
+import { deferOnUnsafeLock, retroLockPath, SIDECARS } from "../commands/shared/lock-db.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow } from "./result.ts";
 
 const RETRO_EVENTS: readonly string[] = ["dispatch", "dispatch-exempt", "dispatch-hold"];
-
-function retroLockPath(real: string): string {
-  const lock = `${real}.retro.lock.sqlite`;
-  if (Buffer.byteLength(lock) > 504 || Buffer.byteLength(pySplit(lock)[1]) > 255 - 8)
-    deferNow("retro lock path too long");
-  return lock;
-}
 
 /** Check lock files before any lock file is created. */
 function deferOnUnsafeLocks(real: string, isImp: boolean): void {

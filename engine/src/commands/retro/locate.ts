@@ -3,9 +3,17 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { flagText, type Flags } from "../../commands-retro/argv.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
+import { checkLedgerDirCreatable } from "../ledger/host-dir.ts";
 import { resolveRewrites } from "../shared/blank-path.ts";
+import { deferOnUnsafeLock, retroLockPath, SIDECARS } from "../shared/lock-db.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { retroRepo } from "./deferred.ts";
+
+/** Check the lock path and its sidecars without taking or creating the lock. */
+export function checkRetroLockCreatable(ledger: string): void {
+  const realDir = checkLedgerDirCreatable(dirname(ledger));
+  deferOnUnsafeLock(retroLockPath(join(realDir, basename(ledger))), SIDECARS);
+}
 
 /** Python opens the name as given, so a `..` follows the link before it. */
 function plain(path: string): string {
