@@ -293,3 +293,32 @@ for (const role of ["implementer", "reviewer"]) {
     }),
   );
 }
+
+await test("override skips manual reset grants on an avoided pool", () =>
+  fixture((box) => {
+    box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+    writeFileSync(
+      box.env.assetsPath,
+      "version: 1\nproviders:\n" +
+        "  - {id: claude, status: ok, manual_reset: true, policy: avoid}\n" +
+        "  - {id: codex, status: ok}\n" +
+        "preferences:\n  approved_emergency:\n" +
+        "    - {target: claude-fable-5-2, when: {risk: [high]}}\n",
+    );
+    const args = [...base];
+    args[11] = "claude:claude-fable-5-2,codex:gpt-6-2-sol";
+    const oracle = pythonSelect(box, args);
+    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+    assert.ok(!oracle.stdout.includes("note: grant for"));
+    const expected = taken(box, "", {
+      exit: oracle.status,
+      stdout: oracle.stdout,
+      stderr: oracle.stderr,
+    });
+    const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.deepEqual(
+      taken(box, "", { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
+      expected,
+    );
+  }));

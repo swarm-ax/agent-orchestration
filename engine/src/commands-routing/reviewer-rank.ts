@@ -271,7 +271,10 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const granted = grants.resetNotes(call.available, shared, resolve);
+  const granted =
+    call.overrideBaseline === true
+      ? new Set<string>()
+      : grants.resetNotes(call.available, shared, resolve);
   if (author !== undefined)
     for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
   const previewGrants: PreviewGrant[] = [];
