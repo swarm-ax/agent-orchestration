@@ -72,14 +72,39 @@ function fixture(t: TestContext) {
 const active = () => reply(200, [pull]);
 const closed = () => reply(200, { ...pull, state: "closed" });
 
+void test("an unreadable record does not stop the watches in other records", async (t) => {
+  const f = fixture(t);
+  f.register();
+  const bad = join(f.dir, "watches", "a~a~1.json");
+  writeFileSync(bad, "{");
+  const result = await f.run(() => reply(200, []), closed);
+  assert.ok(result.error.includes("cannot be read"));
+  const [record] = readRecords(f.dir).flatMap((entry) => entry.record ?? []);
+  assert.ok(record);
+  assert.equal(record.watch, null);
+  assert.equal(record.pending[0]?.outcome, "closed");
+});
+
+void test("an unreadable record stays reported beside another failure", async (t) => {
+  const f = fixture(t);
+  f.register();
+  writeFileSync(join(f.dir, "watches", "a~a~1.json"), "{");
+  const { error } = await f.run(
+    () => reply(200, []),
+    () => reply(404),
+  );
+  assert.ok(error.includes("cannot be read"));
+  assert.ok(error.includes("cannot see a watched PR"));
+});
+
 void test("corrupt records and malformed or failed replies preserve the watch and prior ETag", async (t) => {
   const f = fixture(t);
   const watch = f.register();
   assert.equal((await f.run(active)).error, "");
   const bad = join(f.dir, "watches", "corrupt.json");
   writeFileSync(bad, "{");
-  assert.notEqual((await f.run()).error, "");
-  assert.equal(f.calls.length, 1);
+  assert.ok((await f.run(active)).error.includes("cannot be read"));
+  assert.equal(f.calls.length, 2);
   assert.equal(readRecords(f.dir).find(({ path }) => path === bad)?.record, undefined);
   rmSync(bad);
   for (const result of [
@@ -93,7 +118,7 @@ void test("corrupt records and malformed or failed replies preserve the watch an
   assert.equal((await f.run(() => reply(304))).error, "");
   assert.deepEqual(
     f.calls.map(([, etag]) => etag),
-    ["", '"known"', '"known"', '"known"', '"known"'],
+    ["", '"known"', '"known"', '"known"', '"known"', '"known"'],
   );
 });
 
