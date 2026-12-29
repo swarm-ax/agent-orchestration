@@ -461,6 +461,7 @@ ENGINE_STANDALONE = {
         "receipt",
         "review-pack-native.process",
         "reviews",
+        "rpc-durable.process",
         "rpc-executor",
         "rpc-executor-parity.process",
         "rpc-key-lock.process",
