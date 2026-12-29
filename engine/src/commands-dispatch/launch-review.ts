@@ -23,7 +23,8 @@ export function reviewExclusions(
   const rules = fields.get("Review-skip");
   if (rules === undefined) return [];
   if (spec.role !== "reviewer" || !spec.compiled) deferNow("policy review skip");
-  const files = launchBriefPaths(paths).filter((path) => !rev.hasGlobMagic(path));
+  // Python strips one `./` in `brief_paths` and another in `_review_availability`.
+  const files = launchBriefPaths(launchBriefPaths(paths)).filter((path) => !rev.hasGlobMagic(path));
   const skipped: string[] = [];
   for (const item of splitItems(rules)) {
     const [, provider = "", glob = ""] = skipRule.exec(item) ?? [];

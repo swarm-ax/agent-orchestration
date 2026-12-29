@@ -179,6 +179,8 @@ const ROUNDS =
 for (const [name, paths, selection] of [
   ["a matching glob drops its provider", ["infra/ci/run.sh"], "codex:"],
   ["a `./` rule and a `./` path both normalize", ["./docs/guide.md"], "claudeAgent:"],
+  ["a doubled `./` is stripped twice", ["././infra/x"], "codex:"],
+  ["a doubled backslash prefix is stripped twice", [String.raw`.\.\infra\x`], "codex:"],
   ["one matching path among several is enough", ["src/a.ts", "infra/x"], "codex:"],
   ["an unmatched path keeps every offer", ["docs/deep/guide.md", "src/a.ts"], "claudeAgent:"],
   ["a glob path never matches a rule", ["infra/**", "infra/[ab].tf", "infra/?"], "claudeAgent:"],
@@ -278,6 +280,15 @@ for (const [name, setup, action] of [
     assert.equal(existsSync(ctx.payload), false);
   });
 }
+
+await test("a tripled `./` is refused by Python and defers", (t) => {
+  const ctx = box(t, { policy: SKIP, stale: true });
+  const py = python(ctx, ["--paths", "./././infra/x"]);
+  assert.equal(py.status, 1, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("replace the --paths entry"), py.stdout);
+  ctx.reset();
+  defers(ctx, ["--paths", "./././infra/x"], "compiled launch needs Python path diagnostics");
+});
 
 await test("invalid --paths are refused before the pause and the Review-skip rules", (t) => {
   const ctx = box(t, { policy: SKIP, stale: true });
