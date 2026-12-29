@@ -6,13 +6,8 @@ import { test } from "node:test";
 
 import { parseYaml, spawnExec, type YamlMap } from "../../core/entry.ts";
 import { implementationRounds } from "../../outcomes/entry.ts";
-import { capRebaseReceipt, numberedRounds, reviewGit } from "../review/entry.ts";
-import {
-  checkCapRebase,
-  droppedBaseMerge,
-  selectedReview,
-  VersionObservation,
-} from "./entry-l4b.ts";
+import { capFlow, capRebaseReceipt, numberedRounds, reviewGit } from "../review/entry.ts";
+import { droppedBaseMerge, selectedReview, VersionObservation } from "./entry-l4b.ts";
 import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
 import { automatic, preserves } from "./replay-probe.ts";
 
@@ -209,8 +204,21 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
       result: "clean",
     };
 
-    // Production checkCapRebase derives full_rebase: true and cap_decision: "land" itself.
-    const receipt = checkCapRebase(git, review, final, [final]);
+    // Exercise the wired production capFlow(...).checkCapRebase hook (node-cap-ports.ts -> node-cap-step.ts).
+    const hooks = capFlow(
+      { a: { repo_dir: fx.dir }, root: fx.dir, repo: "example", env: GIT_ENV, git },
+      {
+        path: ledgerPath,
+        record: review,
+        aliases: new Map<string, string>(),
+        options: {},
+      } as unknown as Parameters<typeof capFlow>[1],
+      () => "retry",
+      new Set(["example"]),
+    );
+    const derived = hooks.checkCapRebase(review, final, [final]);
+    assert.equal(typeof derived, "object", JSON.stringify(derived));
+    const receipt: Record<string, unknown> = { ...review, ...(derived as Record<string, unknown>) };
     assert.equal(receipt.full_rebase, true);
     assert.equal(receipt.cap_decision, "land");
     assert.equal(capRebaseReceipt(receipt), true);
@@ -230,18 +238,38 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
       { delta_from: fx.head },
       { scope: "merge-resolution" },
       { result: "findings" },
-      { head: fx.tip },
       { base: fx.oldBase },
-      { head: fx.merge },
-      { head: fx.head },
     ];
     for (const change of invalidCheckChanges) {
+      const rejected = hooks.checkCapRebase({ ...review, ...change }, final, [final]);
+      assert.equal(typeof rejected, "string", JSON.stringify(change));
+    }
+    for (const badRange of [{ head: fx.tip }, { head: fx.merge }, { head: fx.head }]) {
       assert.throws(
-        () => checkCapRebase(git, { ...review, ...change }, final, [final]),
-        Error,
-        JSON.stringify(change),
+        () => hooks.checkCapRebase({ ...review, ...badRange }, final, [final]),
+        (err: unknown) =>
+          err instanceof Error && err.message.includes("post-cap range unavailable"),
+        JSON.stringify(badRange),
       );
     }
+
+    // Counterexample (R2-F1): clean rebase onto tip + extra commit adding file `g` changes the PR patch
+    // after the cap, so the wired checkCapRebase rejects it via patchHold instead of returning land.
+    fx.run("checkout", "-q", "--detach", fx.rebased);
+    writeFileSync(`${fx.dir}/g`, "post-cap change\n");
+    fx.run("add", "g");
+    fx.run("commit", "-qm", "extra post-cap file g");
+    const extraHead = fx.run("rev-parse", "HEAD");
+    const changedPatchHold = hooks.checkCapRebase(
+      { ...review, base: fx.tip, head: extraHead },
+      final,
+      [final],
+    );
+    assert.equal(typeof changedPatchHold, "string");
+    assert.ok(
+      (changedPatchHold as string).includes("the PR patch changed after the cap (g)"),
+      JSON.stringify(changedPatchHold),
+    );
 
     // Build ledger entries and invoke the real production selectedReview (no local stub).
     const rung = "pool-b:engine-b@high";
@@ -316,6 +344,8 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
       { delta_from: fx.head },
       { scope: "merge-resolution" },
       { result: "findings", cap_decision: undefined },
+      // Non-independent same-family reviewer (engine-a) must also be rejected.
+      { provider: "pool-a", model: "engine-a" },
     ];
     for (const change of invalidSelectedChanges) {
       assert.equal(

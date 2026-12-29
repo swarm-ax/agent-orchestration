@@ -187,7 +187,7 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   else h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
 }
 
-function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {
+export function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {
   const key = (l: unknown) => rev.capRefKey(l) ?? null;
   const ar = { strict: true, roles: ["implementer", "orchestrator"], key };
   return {
@@ -200,9 +200,7 @@ function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.Ca
         : `run ${cmd}`;
     },
     history: () => st.nodeCapHistory(inp.path, hc.repo, inp.record.ref, inp.aliases),
-    checkCapRebase: (row, fin) =>
-      st.patchHold(hc, String(row.ref), fin, row.base, row.head) ??
-      `run ${st.capCmd(hc.a, row.ref, row.repo, hc.root, "--close-and-redesign")}`,
+    checkCapRebase: (row, fin, rounds) => st.checkCapRebase(hc, row, fin, rounds),
     capRuns: () => h.reviewAuthorRuns(inp.path, inp.record.ref, names, inp.aliases, ar),
   };
 }
