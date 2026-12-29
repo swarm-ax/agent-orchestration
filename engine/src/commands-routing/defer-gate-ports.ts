@@ -78,3 +78,7 @@ export function gatePorts(
     },
   };
 }
+
+export const isSharedDefer = (error: unknown): string | undefined =>
+  deferralReason(error) ??
+  (error instanceof Error && error.constructor.name === "Deferral" ? error.message : undefined);
