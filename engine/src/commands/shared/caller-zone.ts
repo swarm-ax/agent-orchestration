@@ -14,36 +14,57 @@ const SYSTEM_PATH = "/usr/bin:/bin";
 const HEADER = 44;
 const WALL = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`);
 const NO_OFFSET = pythonRegex(String.raw`^[A-Za-z_/]+\Z`);
+const FIXED_FOOTER = pythonRegex(
+  String.raw`^(?:[A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)[+-]?[0-9]{1,2}(?::[0-9]{2}){0,2}\Z`,
+);
 
 /** The six counts of a TZif header, and the size of the data block after it. */
 function header(data: Buffer, at: number, timeSize: number) {
   const [utc = 0, standard = 0, leaps = 0, times = 0, types = 0, chars = 0] = [
     0, 1, 2, 3, 4, 5,
   ].map((index) => data.readUInt32BE(at + 20 + index * 4));
-  if (types === 0 || leaps !== 0) return undefined;
-  return { times, size: times * (timeSize + 1) + types * 6 + chars + standard + utc };
+  const size = times * (timeSize + 1) + types * 6 + chars + standard + utc;
+  if (types === 0 || types > 256 || leaps !== 0 || at + HEADER + size > data.length)
+    return undefined;
+  return { times, types, size };
 }
 
 const time64 = (data: Buffer, at: number): number =>
   (data.readUInt32BE(at) | 0) * 0x1_0000_0000 + data.readUInt32BE(at + 4);
 
 /** Like libc: the table decides up to its last transition, then the POSIX footer does. */
-function tzifOffset(data: Buffer, seconds: number): number | undefined {
-  if (data.toString("latin1", 0, 4) !== "TZif" || (data[4] ?? 0) < 0x32) return undefined;
+function tzifOffset(data: Buffer, seconds: number, footerOffset = posixOffset): number | undefined {
+  const version = data[4];
+  if (
+    data.toString("latin1", 0, 4) !== "TZif" ||
+    (version !== 50 && version !== 51 && version !== 52)
+  )
+    return undefined;
   const legacy = header(data, 0, 4);
   if (legacy === undefined) return undefined;
   const start = HEADER + legacy.size;
+  if (data.toString("latin1", start, start + 4) !== "TZif" || data[start + 4] !== version)
+    return undefined;
   const table = header(data, start, 8);
   if (table === undefined) return undefined;
   const first = start + HEADER;
-  const { times, size } = table;
-  if (times === 0 || seconds >= time64(data, first + (times - 1) * 8))
-    return posixOffset(data.toString("latin1", first + size + 1, data.length - 1), seconds);
+  const { times, types, size } = table;
+  if (times === 0 || seconds >= time64(data, first + (times - 1) * 8)) {
+    if (data[first + size] !== 10 || data[data.length - 1] !== 10) return undefined;
+    return footerOffset(data.toString("latin1", first + size + 1, data.length - 1), seconds);
+  }
   let index = times - 1;
   while (index >= 0 && time64(data, first + index * 8) > seconds) index--;
   if (index < 0) return undefined;
   const type = data[first + times * 8 + index] ?? 0;
-  return data.readUInt32BE(first + times * 9 + type * 6) | 0;
+  return type < types ? data.readUInt32BE(first + times * 9 + type * 6) | 0 : undefined;
+}
+
+/** Only recorded transitions and fixed-offset footers, with no libc rule extrapolation. */
+export function systemTableOffset(data: Buffer, seconds: number): number | undefined {
+  return tzifOffset(data, seconds, (footer, at) =>
+    FIXED_FOOTER.test(footer) ? posixOffset(footer, at) : undefined,
+  );
 }
 
 /** The folder libc reads zones from, or undefined where a caller's TZDIR is not modelled. */

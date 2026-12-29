@@ -2,7 +2,6 @@
 import { randomUUID } from "node:crypto";
 
 import { refIdentity } from "../commands/ledger/attempt.ts";
-import { localStamp } from "../commands/ledger/clock.ts";
 import { rowLine } from "../commands/ledger/note.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow } from "./types.ts";
@@ -22,13 +21,13 @@ export type ReportRowFields = {
   silent: boolean;
   host: string;
   skillVersion: string;
-  ts?: string;
+  ts: string;
 };
 
 export function formatReportRow(fields: ReportRowFields): string {
   return rowLine({
     event: "report",
-    ts: fields.ts ?? localStamp(new Date()),
+    ts: fields.ts,
     repo: fields.repo,
     ref: fields.event,
     kind: fields.kind,

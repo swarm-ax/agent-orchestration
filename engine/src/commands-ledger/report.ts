@@ -17,6 +17,7 @@ import {
   SKIP_NOTE,
   unlocatedNow,
 } from "./location.ts";
+import { reportClock } from "./report-clock.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
 import { recordedReport, recordReport, reportLedger } from "./report-lock.ts";
 import {
@@ -80,6 +81,9 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
         "rerun report from the reporting checkout",
         "error: the caller environment is unavailable",
       );
+    const clock = reportClock(caller, new Date());
+    const now = text(flags, "--now");
+    const ts = now === "" ? clock : flagStamp(now);
     const ctx = isAbsent(assets)
       ? defaultReportContext(env)
       : configuredReportContext({ ...env, env: caller });
@@ -90,14 +94,12 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
     const silent =
       kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
-    const now = text(flags, "--now");
-    const ts = now === "" ? undefined : flagStamp(now);
     if (unlocatedNow(flags, caller)) {
       const recorded = recordedReport(ledger, ctx.repo, event, [SKIP_NOTE]);
       return handled(0, [SKIP_NOTE, formatAction(recorded, silent, kind, ctx.language, given)]);
     }
     const seen = recordReport({
-      ...(ts === undefined ? {} : { ts }),
+      ts,
       ledger,
       repo: ctx.repo,
       event,

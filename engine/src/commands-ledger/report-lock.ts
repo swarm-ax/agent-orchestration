@@ -242,16 +242,8 @@ export type ReportWrite = {
   rotateAt: number;
   caller: Readonly<Record<string, string | undefined>>;
   skillVersion: string | undefined;
-  /** The `--now` stamp; without it the row takes the wall clock. */
-  ts?: string;
+  ts: string;
 };
-
-/** A row on the wall clock is stamped only in UTC, which needs no zone rules. */
-function requireUtcClock(zone: string | undefined): void {
-  if (zone !== process.env.TZ) deferNow("TZ differs from process TZ");
-  if (zone !== undefined && zone !== "" && zone !== "UTC" && zone !== "Etc/UTC")
-    deferNow("the time zone needs Python");
-}
 
 /**
  * Check `.reports.lock`, suppress duplicates without creating `.write.lock.sqlite`, or scan and
@@ -272,7 +264,6 @@ export function recordReport(input: ReportWrite): boolean {
     return true;
   }
   guard();
-  if (input.ts === undefined) requireUtcClock(caller.TZ);
   const version = requireReportVersion(skillVersion);
   deferOnUnsafeLock(ledger + LEDGER_LOCK);
   let seen = false;
@@ -302,7 +293,7 @@ export function recordReport(input: ReportWrite): boolean {
             silent,
             host: hostId,
             skillVersion: version,
-            ...(input.ts === undefined ? {} : { ts: input.ts }),
+            ts: input.ts,
           });
         return currentHost === undefined ? () => row(host.ensure()) : row(currentHost);
       },
