@@ -49,6 +49,49 @@ class RepoContract(unittest.TestCase):
             mutate(tmp)
         return tmp
 
+    def test_process_timeout_advisory_only_reports_added_literals(self):
+        root = Path(self.fixture())
+        python = root / "tests" / "test_child.py"
+        typescript = root / "engine" / "src" / "child.process.test.ts"
+        python.parent.mkdir(exist_ok=True)
+        typescript.parent.mkdir(parents=True, exist_ok=True)
+        python.write_text("import subprocess\nsubprocess.run([], timeout=7)\n")
+        typescript.write_text('spawnSync("node", [], { timeout: 7_000 });\n')
+        self.repo._git_repo(root)
+
+        python.write_text(
+            "import subprocess\nsubprocess.run([], timeout=7)\n"
+            "subprocess.run([], timeout=5)\n"
+            "subprocess.run([], timeout=0.01)  # timeout-contract: exercise expiration\n"
+            "subprocess.run([], timeout=PROCESS_HANG_TIMEOUT)\n"
+        )
+        typescript.write_text(
+            '// The original timeout moves down one line.\n'
+            'spawnSync("node", [], { timeout: 7_000 });\n'
+            'spawnSync("node", [], {\n  timeout: 10_000,\n});\n'
+            'runOrchPython([], { timeoutMs: 15_000 });\n'
+            'once(child, "close", { signal: AbortSignal.timeout(5_000) });\n'
+            'spawnSync("node", [], { timeout: 5 }); // timeout-contract: exercise expiration\n'
+            'const fixture = { timeout: 1_000, min: 100, max: 500 };\n'
+        )
+
+        def warnings(base=None):
+            return [line for kind, line in self.repo.run_checks(root, base=base).lines
+                    if kind == "warning" and line.startswith("test-process-timeout:")]
+
+        (python.parent / "test_untracked.py").write_text("subprocess.run([], timeout=1)\n")
+        self.assertEqual(warnings(), [])
+        findings = warnings("HEAD")
+        self.assertEqual([line.split(": ")[1] for line in findings], [
+            "engine/src/child.process.test.ts:4",
+            "engine/src/child.process.test.ts:6",
+            "engine/src/child.process.test.ts:7",
+            "tests/test_child.py:3",
+            "tests/test_untracked.py:1",
+        ])
+        self.assertTrue(all("timeout-contract:" in line and "PROCESS_HANG_TIMEOUT" in line
+                            for line in findings))
+
     def broken(self, root):
         links = "".join("[x](docs/missing%03d.md)\n" % i for i in range(100))
         leaks = "".join("See /home/alice%02d/notes.\n" % i for i in range(30))

@@ -6,6 +6,8 @@ import os
 import sys
 
 
+PROCESS_HANG_TIMEOUT = 120
+
 _CHILD_STATE = "AO_TEST_PROTECTED_STATE"
 _BOOTSTRAP = os.path.realpath(__file__)
 _BLOCKED = 125

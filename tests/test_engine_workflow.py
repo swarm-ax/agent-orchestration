@@ -269,6 +269,8 @@ class EngineUnitInputs(unittest.TestCase):
             ("tools/no_python_green_shim.py", "src/slice-router/slice-c.ts"),
             ("tools/no_python_green_shim.py", "src/slice-router/slice-commands.ts"),
             ("tools/no_python_green_shim.py", "src/slice-router/wire.ts"),
+            ("tests/test_repo_output_contract.py", "src"),
+            ("tests/test_repo_output_contract.py", "src/child.process.test.ts"),
             ("tests/test_repo_pr_guards.py", "src/new.ts"),
             ("tests/test_repo_pr_guards.py", "src/new.test.ts"),
             ("tests/test_repo_pr_guards.py", "src/fixtures/data.ts"),

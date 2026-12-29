@@ -36,7 +36,7 @@ from .repo_lint import LIMITS, limits_for, line_count, load_config
 from .repo_shell import check_portable_shell
 from .repo_suite_cpu import check_suite_cpu
 from .repo_terms import installed_version, minimum_version
-from .repo_versions import check_versions
+from .repo_versions import check_versions, git_output
 
 
 # This keeps the declarations in sync and catches syntax drift where feature_version
@@ -337,6 +337,118 @@ def check_python_sources(root, report):
     return sources, gate_sources
 
 
+_PROCESS_CALLS = {"spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync"}
+_PROCESS_TIMEOUT_MS_CALLS = {"executePipe", "runMutateCheck", "runOrchPython", "runPythonOracle",
+                             "spawnExec", "spawnTextExec", "spawnUtf8Exec"}
+_PYTHON_PROCESS_CALLS = {
+    "run_cli", "subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output",
+}
+_TS_TIMEOUT_TOKENS = re.compile(
+    r"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'"""
+    r"""|`(?:\\[\s\S]|[^`\\])*`|[\w$]+|[.()[\]{},:]"""
+)
+_TIMEOUT_CONTRACT = re.compile(r"(?:#|//)\s*timeout-contract:\s*\S")
+
+
+def python_process_timeout_lines(source):
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return  # Syntax diagnostics belong to the Python linter.
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not any(kw.arg == "timeout" for kw in node.keywords):
+            continue
+        name = ast.unparse(node.func)
+        if name not in _PYTHON_PROCESS_CALLS and not name.endswith((".wait", ".communicate", ".join")):
+            continue
+        for kw in node.keywords:
+            val = kw.value
+            if (kw.arg == "timeout" and isinstance(val, ast.Constant)
+                    and type(val.value) in (int, float) and 0 <= val.value < 120):
+                yield val.lineno
+
+
+def typescript_process_timeout_lines(source):
+    """Recognize inline options of common child-process APIs without running Node."""
+    tokens = [m for m in _TS_TIMEOUT_TOKENS.finditer(source) if not m[0].startswith(("//", "/*"))]
+    frames = []
+    for i, token in enumerate(tokens):
+        value = token[0]
+        if value in ("(", "[", "{"):
+            parent = frames[-1] if frames else ("", "")
+            callee = tokens[i - 1][0] if i else ""
+            purpose = ""
+            if value == "(" and callee in _PROCESS_CALLS:
+                purpose = "timeout"
+            if value == "(" and callee in _PROCESS_TIMEOUT_MS_CALLS:
+                purpose = "timeoutMs"
+            if value == "{" and parent[0] == "(" and parent[1]:
+                purpose = parent[1]
+            frames.append((value, purpose))
+        elif value in (")", "]", "}") and frames and frames[-1][0] == {")": "(", "]": "[", "}": "{"}[value]:
+            frames.pop()
+        elif value in {"timeout", "timeoutMs"} and i + 3 < len(tokens):
+            following = tuple(m[0] for m in tokens[i + 1:i + 4])
+            option = frames and frames[-1] == ("{", value) and following[0] == ":" and following[2] in (",", "}")
+            signal = (value == "timeout" and i >= 2 and tokens[i - 2][0] == "AbortSignal" and tokens[i - 1][0] == "."
+                      and following[0] == "(" and following[2] == ")")
+            number = following[1].replace("_", "")
+            if (option or signal) and number.isdecimal() and int(number) < 120_000:
+                yield source.count("\n", 0, tokens[i + 2].start()) + 1
+
+_ADDED_RANGE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def added_test_lines(root, base, run):
+    """Return changed line ranges, plus untracked paths whose lines are all new."""
+    start = git_output(root, run, "merge-base", base, "HEAD").strip()
+    diff = git_output(root, run, "-c", "core.quotePath=false", "diff", "--no-ext-diff",
+                      "--no-textconv", "--find-renames", "--unified=0", start, "--", "tests", "engine")
+    added = {}
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ b/"):
+            path = line[6:].removesuffix("\t")
+        elif path and (match := _ADDED_RANGE.match(line)):
+            first, count = int(match[1]), int(match[2] or "1")
+            if count:
+                added.setdefault(path, []).append(range(first, first + count))
+    for path in git_output(root, run, "ls-files", "--others", "--exclude-standard", "-z",
+                           "--", "tests", "engine").split("\0"):
+        if path:
+            added[path] = None
+    return added
+
+
+def check_process_timeouts(root, base, run, report):
+    try:
+        added = added_test_lines(root, base, run)
+    except ValueError:
+        return  # The base-ref check reports an invalid comparison.
+    for path, ranges in sorted(added.items()):
+        if path.startswith("tests/") and path.endswith(".py"):
+            scan, constant = python_process_timeout_lines, "PROCESS_HANG_TIMEOUT"
+        elif path.startswith("engine/") and path.endswith((".test.ts", ".fixture.ts", "-fixture.ts")):
+            scan, constant = typescript_process_timeout_lines, "PROCESS_HANG_TIMEOUT_MS"
+        else:
+            continue
+        try:
+            source = Path(root, path).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        lines = source.splitlines()
+        for lineno in sorted(set(scan(source))):
+            if ranges is not None and not any(lineno in batch for batch in ranges):
+                continue
+            if not _TIMEOUT_CONTRACT.search(lines[lineno - 1]):
+                report.warning("test-process-timeout",
+                               f"{path}:{lineno}: does this test depend on expiration or a timing bound? "
+                               "If so, add an inline timeout-contract: comment explaining the assertion. "
+                               f"Otherwise, use {constant} for the hang cutoff.")
+
+
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     report = Report()
     check_launcher(root, report)
@@ -360,6 +472,7 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     check_test_skill_version(root, current_version, report)
     check_skill_version_policy(root, report)
     if base:
+        check_process_timeouts(root, base, run, report)
         check_candidate(root, report, base, run, merge_group=merge_group)
         check_added_comments(root, report, base, run)
         check_line_headroom(root, report, base, run)
