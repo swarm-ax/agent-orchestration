@@ -34,6 +34,7 @@ const GATES = ["select", "dispatch-check", "review-round", "land-check"];
 /** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
 const GATE_DEFERS: readonly string[] = [
   "select --rubric",
+  "land-check --risk low",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
   "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",

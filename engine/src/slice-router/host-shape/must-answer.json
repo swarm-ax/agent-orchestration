@@ -1290,6 +1290,12 @@
     "stage": 4
   },
   {
+    "args": ["land-check", "--risk", "low"],
+    "expect": "handled: refusal",
+    "exitCode": 2,
+    "stage": 4
+  },
+  {
     "args": ["review-round", "--ref", "item-7", "--text-only"],
     "expect": "handled",
     "stage": 4
@@ -1628,6 +1634,22 @@
       "harvest",
       "item-7",
       "--dispatch",
+      "implement",
+      "--worker-run",
+      "run-1",
+      "--state",
+      "in progress"
+    ],
+    "expect": "handled: refusal",
+    "exitCode": 1,
+    "stage": 3
+  },
+  {
+    "args": [
+      "item",
+      "harvest",
+      "item-7",
+      "--dispatch",
       "review",
       "--thread",
       "t-2",
@@ -1854,6 +1876,25 @@
       "issue.md"
     ],
     "expect": "handled: refusal",
+    "stage": 3
+  },
+  {
+    "args": [
+      "retro-check",
+      "--repo",
+      "orchard",
+      "--upstream",
+      "https://github.com/maintainers/skill/issues/1",
+      "--target-repo",
+      "maintainers/skill",
+      "--issue-body",
+      "issue.md"
+    ],
+    "env": {
+      "AO_PRIVATE_TERMS": "{box}/home/.config/agent-orchestration/private-terms.txt"
+    },
+    "expect": "handled: refusal",
+    "exitCode": 1,
     "stage": 3
   },
   {
@@ -2170,6 +2211,26 @@
       "src/*"
     ],
     "expect": "handled",
+    "stage": 4
+  },
+  {
+    "args": [
+      "scope",
+      "--base",
+      "{base}",
+      "--head",
+      "{head}",
+      "--repo-dir",
+      ".",
+      "--expect",
+      "src/*",
+      "--max-files",
+      "30",
+      "--max-lines",
+      "1000"
+    ],
+    "expect": "handled",
+    "exitCode": 0,
     "stage": 4
   },
   {
@@ -2792,6 +2853,12 @@
     "expect": "handled",
     "stage": 3,
     "launcher": true
+  },
+  {
+    "args": ["item", "harvest", "item-7", "--note", "transient-edit", "--json"],
+    "expect": "handled",
+    "exitCode": 0,
+    "stage": 3
   },
   {
     "args": ["item", "harvest", "item-7", "--state", "blocked", "--note", "water | then prune"],
