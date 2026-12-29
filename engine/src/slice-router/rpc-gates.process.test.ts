@@ -440,13 +440,11 @@ for (const [worker, caller, status] of [
     );
     const req = request("select", gates.select.slice(0, -4));
     const actual = framed(req, worker, caller);
-    if (status === 4) assert.deepEqual(actual, { status: "defer" });
-    else assert.partialDeepStrictEqual(actual, { result: { status } });
+    assert.partialDeepStrictEqual(actual, { result: { status } });
     rmSync(store, { recursive: true, force: true });
     assert.equal(read(ledger), "");
     const oracle = framed(req, worker, caller, true);
-    assert.partialDeepStrictEqual(oracle, { result: { status } });
-    if (status === 0) assert.deepEqual(actual, oracle);
+    assert.deepEqual(actual, oracle);
   });
 
 void test("dispatch-check uses the caller time zone", () => {
