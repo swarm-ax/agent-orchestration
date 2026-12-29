@@ -1011,7 +1011,6 @@ export const STATIC_REASON_LINES = String.raw`
 "host id needs Python"
 "host identity needs Python"
 "host report"
-"hygiene_paths is not ported"
 "idempotency_key is not ported"
 "identity corrections need Python"
 "identity-correction"

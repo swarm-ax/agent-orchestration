@@ -3,6 +3,7 @@ export { cleanRef } from "../../projection/clean-ref.ts";
 export { repoOf, reviewCheckoutRepo, toplevel } from "../ledger/log-repo.ts";
 export { capTurn, type DecideHooks } from "./cap-decide.ts";
 export { recordedRef, type CapHistory, type CapHooks } from "./cap-flow.ts";
+export { isHygieneDelta } from "./hygiene-delta.ts";
 export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-read.ts";
 export { linkedResolutions, linkedRows, type Recorded } from "./linked-findings.ts";
 export { historical, roundEvidence, type Positioned } from "./moved.ts";
@@ -26,7 +27,7 @@ export { checkoutRange } from "./reviewed-range.ts";
 export { reviewFixCommand } from "./round-commands.ts";
 export { roundLineage } from "./round-lineage.ts";
 export { reviewOptions } from "./round-options.ts";
-export { compatibility, projectOptions } from "./round-policy.ts";
+export { compatibility, projectOptions, selectedPolicy } from "./round-policy.ts";
 export { reviewCheckoutRef } from "./round-ref.ts";
 export { reviewRow } from "./row-types.ts";
 export {
