@@ -3,6 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "n
 import { inspectProbeArgv } from "../commands/assets/probe-argv.ts";
 import { canonicalHelp } from "../commands/shared/canonical-help.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
+import { splitSelectPrefix } from "../commands/shared/py-argparse.ts";
 import {
   ASSETS_ENV,
   assetsPath,
@@ -140,4 +141,65 @@ export function routeContext(
     nodeAvailable: options.node,
     nodeSlices: options.nodeSlices ?? NODE_SLICES,
   };
+}
+
+const mayHoldShortRef = (argv: readonly string[]): boolean =>
+  !argv.includes("--help") &&
+  !argv.includes("-h") &&
+  argv.some((token) => token.startsWith("--ref")) &&
+  argv.some((token) => token.startsWith("--im"));
+
+/** Evaluates the #3391 short-ref hold for a prefixed `select` call, or `undefined` to continue routing. */
+export async function prefixedSelectHold(
+  original: readonly string[],
+  env: Env,
+  options: WireOptions,
+  base: Env,
+): Promise<
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { status: "defer"; argv: readonly string[]; reason: string }
+  | { status: "error"; message: string }
+  | undefined
+> {
+  if (options.prefixedSelect === undefined) return undefined;
+  const bridged = options.selectCapture?.bridged === true;
+  const split = splitSelectPrefix(original);
+  if (
+    split === undefined ||
+    (!bridged && split.prefix.length === 0) ||
+    !mayHoldShortRef(split.subArgv)
+  )
+    return undefined;
+  const cwd = options.cwd ?? process.cwd();
+  const read = options.read ?? readFile;
+  let assets: unknown;
+  let fallbackAssets: string | undefined;
+  if (options.allowPython === false) {
+    const path = knownAssetsPath(env);
+    const loaded = wireAssets(path, read);
+    if ("error" in loaded) return { status: "error", message: loaded.error };
+    assets = loaded.assets;
+    fallbackAssets = path === undefined ? `${process.execPath}/assets.yaml` : undefined;
+  } else if (bridged) {
+    // prepareBridgeArgv already proved opt-in via bridgeGate; never re-read/re-gate assets.yaml.
+    assets = {};
+  } else {
+    const loaded = optedIn(original, base, read, options);
+    if (loaded === undefined) return undefined;
+    assets = loaded.assets;
+  }
+  const route = routeContext(assets, env, bridged ? { ...options, defaultEngine: "ts" } : options);
+  const result = await options.prefixedSelect({
+    original,
+    prefix: split.prefix,
+    argv: split.subArgv,
+    ctx: { route, cwd, ...(fallbackAssets === undefined ? {} : { assetsPath: fallbackAssets }) },
+    env: base,
+    read: options.read,
+    allowPython: options.allowPython !== false,
+  });
+  if (result === undefined) return undefined;
+  return result.status === "defer"
+    ? { status: "defer", argv: ["select", ...split.subArgv], reason: result.reason }
+    : result;
 }

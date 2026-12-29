@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import process from "node:process";
 
 import { runDiscover, saveDiscovery, type SelectCapture } from "../commands/ops/discover.ts";
+export { splitSelectPrefix } from "../commands/shared/py-argparse.ts";
 import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
 import { withAssetsFlag } from "../host/discovery-action.ts";
 import {
@@ -16,6 +17,7 @@ import {
   hookRejectionNote,
   readAvailableSnapshot,
   tryLoadAssetsMap,
+  type DiscoveryAdmission,
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
 import {
@@ -208,13 +210,13 @@ function injectCache(ctx: Ctx, opts: Opts, path: string, harness: string | undef
     ...(injectedHarness === undefined ? {} : { pythonPrefix: ["--harness", injectedHarness] }),
   };
 }
-function refreshOmitted(
-  opts: Parameters<typeof admitDiscovery>[0],
-  flag: string | null | undefined,
-  bridge: Opts,
-): ReturnType<typeof admitDiscovery> | undefined {
+type OmittedAdmission = { kind: "resolved"; admitted: DiscoveryAdmission } | { kind: "capture" };
+
+/** Pure read-only post-initial-admission decision shared by `refreshOmitted` and `selectDiscoveryOutcome`. */
+function resolveOmittedAdmission(opts: Parameters<typeof admitDiscovery>[0]): OmittedAdmission {
   const admitted = admitDiscovery(opts);
-  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache") return admitted;
+  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache")
+    return { kind: "resolved", admitted };
   const { assets, command, argv } = opts;
   const refresh =
     (admitted.kind === "passthrough" && admitted.refresh === true) ||
@@ -230,8 +232,20 @@ function refreshOmitted(
     hasFlag(argv, "--available") ||
     hasProvenArgparseError(command, argv, true)
   )
-    return admitted;
-  if (bridge.passiveProbe === true) return mayCapture(opts) ? undefined : admitted;
+    return { kind: "resolved", admitted };
+  if (!mayCapture(opts))
+    return { kind: "resolved", admitted: admitDiscovery({ ...opts, attempted: true }) };
+  return { kind: "capture" };
+}
+
+function refreshOmitted(
+  opts: Parameters<typeof admitDiscovery>[0],
+  flag: string | null | undefined,
+  bridge: Opts,
+): DiscoveryAdmission | undefined {
+  const plan = resolveOmittedAdmission(opts);
+  if (plan.kind === "resolved") return plan.admitted;
+  if (bridge.passiveProbe === true) return undefined;
   captureOmitted(opts, flag, bridge.selectCapture);
   return admitDiscovery({ ...opts, attempted: true });
 }
@@ -272,6 +286,50 @@ function captureOmitted(
   return captured.exitCode === 0;
 }
 
+function resolveBridgeAssets(
+  argv: readonly string[],
+  cmd: string | undefined,
+  subArgv: readonly string[],
+  opts: Opts,
+  read: ReadBytes,
+): { assets: YamlMap | undefined; flag: string | undefined } | undefined {
+  const defAssets = bridgeGate(argv, cmd, opts, read);
+  if (defAssets === undefined || cmd === undefined) return undefined;
+  const flag = scanAssetsFlag(subArgv);
+  const autoSave = cmd === "check" || cmd === "probe";
+  if (flag === null && !autoSave) return undefined;
+  const assets =
+    flag === undefined
+      ? defAssets
+      : flag === null
+        ? undefined
+        : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
+  return assets === undefined && !autoSave ? undefined : { assets, flag: flag ?? undefined };
+}
+
+/** Read-only check of whether discovery can supply offers, hold without Python, or pass through. */
+export function selectDiscoveryOutcome(
+  argv: readonly string[],
+  opts: { env: DiscoveryEnv; cwd: string; read?: ReadBytes | undefined },
+): "supply" | "held" | "passthrough" {
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  if (cmd !== "select") return "passthrough";
+  const read = opts.read ?? readAssetsBytes;
+  const res = resolveBridgeAssets(argv, cmd, subArgv, { ...opts, read }, read);
+  if (res?.assets === undefined) return "passthrough";
+  const plan = resolveOmittedAdmission({
+    command: cmd,
+    argv: subArgv,
+    env: opts.env,
+    cwd: opts.cwd,
+    globalHarness,
+    assets: res.assets,
+    read,
+  });
+  if (plan.kind === "capture" || plan.admitted.kind === "admitted") return "supply";
+  return plan.admitted.kind === "held" ? "held" : "passthrough";
+}
+
 function runBridge(argv: readonly string[], opts: Opts): BridgeRun {
   const { cmd, subArgv: original, globalHarness } = splitLeadingHarness(argv);
   const probe = probeArgvBeforeConfig(cmd, original, opts.env);
@@ -283,22 +341,12 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeRun {
       ? Array.from(probe.flags, ([name, value]) => (value === true ? name : `${name}=${value}`))
       : original;
   const read = opts.read ?? readAssetsBytes;
-  const defAssets = bridgeGate(argv, cmd, opts, read);
-  if (defAssets === undefined || cmd === undefined) return run(argv);
-  const flag = scanAssetsFlag(subArgv);
-  const autoSave = cmd === "check" || cmd === "probe";
-  if (flag === null && !autoSave) return run(argv);
-  const assets =
-    flag === undefined
-      ? defAssets
-      : flag === null
-        ? undefined
-        : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
-  if (assets === undefined && !autoSave) return run(argv);
+  const resolved = resolveBridgeAssets(argv, cmd, subArgv, opts, read);
+  if (resolved === undefined || cmd === undefined) return run(argv);
   return runWithAssets(
-    { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
+    { argv, subArgv, cmd, globalHarness, assetsArg: resolved.flag },
     opts,
-    assets,
+    resolved.assets,
     read,
   );
 }

@@ -8,7 +8,7 @@ import { hookHelp, hookUsage } from "./commands/shared/hook-help.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
-import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
+import { prepareBridgeArgv, splitSelectPrefix } from "./slice-router/bridge-discovery.ts";
 
 const probeLimit = 16_384;
 const probeWaitMs = 5_000;
@@ -133,12 +133,18 @@ async function runCommand(
 ): Promise<number | undefined> {
   const early = earlyAnswer(argv);
   if (early !== undefined) return early;
-  const selectCapture: SelectCapture | undefined = argv[0] === "select" ? {} : undefined;
+  const selectCapture: SelectCapture | undefined =
+    splitSelectPrefix(argv) !== undefined ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
   if (selectCapture?.argvRejected === true) return dispatch(argv, undefined, native);
   const prepared = prepareBridgeArgv(argv, { selectCapture });
   if (prepared.status === "exit") return prepared.code;
+  if (selectCapture !== undefined && prepared.argv.length > argv.length && ported !== undefined) {
+    selectCapture.bridged = true;
+    const held = await ported(argv, selectCapture);
+    if (held !== undefined) return held;
+  }
   if (prepared.afterSuccess !== undefined) {
     const code = await dispatchAndWait(prepared.argv, native);
     if (code === 0) {

@@ -2,6 +2,7 @@ import { dispatchAndWait } from "../dispatcher.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { NODE_SLICES } from "./router.ts";
 import { SLICE_A_COMMANDS, SLICE_B_COMMANDS, SLICE_C_COMMANDS } from "./slice-commands.ts";
+import { prefixedSelect } from "./wire-select.ts";
 import { runPorted, type Dispatch, type Follow, type WireOptions } from "./wire.ts";
 
 const SLICE_A = new Set<string>(SLICE_A_COMMANDS);
@@ -64,5 +65,6 @@ export const runNodePorted = (
     load,
     follow,
     beforeRun: applyDiscoveryBridge,
+    prefixedSelect,
     ...more,
   });

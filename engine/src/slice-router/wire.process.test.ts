@@ -144,8 +144,23 @@ await test("only admitted prefixed forms run without the Python bridge", () => {
   expectHandled(["--harness=first", "--harness", "demo", "severity"], { AO_ENGINE: "ts" }, overlay);
   expectBridge(["--harness", "demo", "board", "--help"], { AO_ENGINE: "ts" });
   expectBridge(["--harness", "demo", "log", "--event", "bogus"], { AO_ENGINE: "ts" });
-  const pick = ["--available", "x:y", "--implementer", "m", "--ref", "#7"];
-  expectBridge(["--har", "demo", "select", ...pick], { AO_ENGINE: "ts" });
+  expectBridge(
+    ["--har", "demo", "select", "--available", "x:y", "--role", "implementer", "--ref", "#7"],
+    { AO_ENGINE: "ts" },
+  );
+  const heldBox = sandbox();
+  try {
+    const pick = ["--available", "x:y", "--implementer", "m", "--ref", "#7"];
+    const held = viaCli(["--har", "demo", "select", ...pick], heldBox, {
+      PATH: heldBox.bin,
+      AO_ENGINE: "ts",
+    });
+    assert.equal(held.status, 3, held.stderr);
+    assert.ok(held.stdout.startsWith("action: hold selection; "), held.stdout);
+    assert.equal(existsSync(join(heldBox.home, ".config/agent-orchestration/ledger.jsonl")), false);
+  } finally {
+    heldBox.done();
+  }
   expectBridge(["--harness=demo", "surface"], { AO_ENGINE: "python" });
 });
 

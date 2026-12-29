@@ -29,7 +29,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 type Mode = "python" | "hybrid" | "ts";
 let made = 0;
 // What follows a command that is not the last one.
-const TAIL = pythonRegex(String.raw` or(?:, .*)? run\Z`);
+const TAIL = pythonRegex(String.raw` or(?:, .*)? \Z`);
 const SETS = pythonRegex(
   String.raw`set (ARG[0-9]+) to argument ([0-9]+) after orch\.py select`,
   "g",
@@ -144,11 +144,11 @@ void test("a reviewer can omit offers when discovery has a cache", () => {
 /** Every command an action line prints, as the shell reads it with the variables it names set. */
 function commands(out: string, vars: NodeJS.ProcessEnv = {}): string[][] {
   const line = out.split("\n").find((text) => text.startsWith("action: ")) ?? "";
-  const texts = line.split(" orch.py select ").slice(1);
+  const texts = line.split("run orch.py ").slice(1);
   assert.ok(texts.length > 0, out);
   return texts.map((text) => {
     const command = text.replace(TAIL, "");
-    const read = spawnSync("bash", ["-c", `f() { printf '%s\\0' "$@"; }; f select ${command}`], {
+    const read = spawnSync("bash", ["-c", `f() { printf '%s\\0' "$@"; }; f ${command}`], {
       encoding: "utf8",
       env: { PATH: process.env.PATH, ...vars },
     });
@@ -417,4 +417,161 @@ void test("without Python the refusal is the same, and a keyed one asks for a ne
   assert.equal(at.rows(), "");
   const full = args.map((arg) => (arg === "#7" ? FULL : arg));
   assert.equal(at.run("ts", [...full, "--idempotency-key", "k2"]).rc, 0);
+});
+
+void test("global prefixes before select apply the short-ref hold and preserve the prefix", () => {
+  const prefixes: readonly (readonly string[])[] = [
+    ["--harness", "codex"],
+    ["--harness=codex"],
+    ["--ha", "codex"],
+    ["--har=codex"],
+    ["--harness", "a", "--har=codex"],
+    ["--harness="],
+    ["--harness", "-"],
+    ["--harness", "-1"],
+    ["--harness", "a b"],
+    ["--"],
+    ["--harness", "codex", "--"],
+  ];
+  for (const prefix of prefixes) {
+    const at = fixture();
+    const args = [...prefix, ...REVIEW, "--ref", "#7"];
+    for (const mode of ["hybrid", "ts"] as const) {
+      const done = at.run(mode, args);
+      assert.equal(done.rc, 3, `${mode} ${prefix.join(" ")}: ${done.out}${done.err}`);
+      assert.deepEqual(
+        printed(done.out),
+        [...prefix, ...REVIEW, "--ref", FULL],
+        `${mode} ${prefix.join(" ")}`,
+      );
+      assert.equal(at.rows(), "", `${mode} ${prefix.join(" ")}`);
+    }
+    const rerun = at.run("hybrid", printed(at.run("hybrid", args).out));
+    assert.equal(rerun.rc, 0, `${prefix.join(" ")}: ${rerun.out}${rerun.err}`);
+    assert.notEqual(at.rows(), "", prefix.join(" "));
+  }
+  const envPrefixed = fixture();
+  envPrefixed.env.AGENT_ORCHESTRATION_HARNESS = "codex";
+  const heldEnv = envPrefixed.run("hybrid", [...REVIEW, "--ref", "#7"]);
+  assert.equal(heldEnv.rc, 3, heldEnv.out + heldEnv.err);
+  assert.equal(envPrefixed.rows(), "");
+});
+
+void test("prefixed hold without a remote places --repo-dir after select and redacts control chars", () => {
+  const at = fixture();
+  const other = fixture("https://github.com/other/repo.git");
+  spawnSync("git", ["remote", "remove", "origin"], {
+    cwd: at.work,
+    env: { PATH: process.env.PATH },
+  });
+  const done = at.run("hybrid", ["--harness", "codex", ...REVIEW, "--ref", "#7"]);
+  assert.equal(done.rc, 3, done.out + done.err);
+  assert.equal(at.rows(), "");
+  for (const next of commands(done.out, {
+    CHECKOUT: other.work,
+    FULL_REF: "github.com/other/repo#7",
+  })) {
+    assert.deepEqual(next.slice(0, 3), ["--harness", "codex", "select"]);
+    writeFileSync(at.ledger, "");
+    const again = at.run("hybrid", next);
+    assert.equal(again.rc, 0, `${next.join(" ")}: ${again.out}${again.err}`);
+  }
+  const newline = at.run("hybrid", ["--harness", "two\nlines", ...REVIEW, "--ref", "#7"]);
+  assert.equal(newline.rc, 3, newline.out + newline.err);
+  assert.ok(!newline.out.includes("two\nlines"), newline.out);
+  assert.ok(newline.out.includes("set ARG2 to argument 2 after orch.py"), newline.out);
+});
+
+void test("prefixed select argument errors, full refs and started rounds keep Python's answer", () => {
+  const at = fixture();
+  const plain = (text: string) => text.replaceAll(IDS, "ID");
+  const noOffers = [
+    "select",
+    "--role",
+    "reviewer",
+    ...PICK.slice(0, -2),
+    "--run-id",
+    "auto",
+    "--ref",
+    "#7",
+  ];
+  const badArgs: readonly (readonly string[])[] = [
+    ["--harness", "codex", ...REVIEW, "--ref", "#7", "--risk", "lowest"],
+    [
+      "--ha=codex",
+      "select",
+      "--implementer",
+      "fixture:model",
+      "--ref",
+      "#7",
+      "--not-a-real-option",
+    ],
+    ["--", ...REVIEW, "--ref", "#7", "--risk", "lowest"],
+    ["--", ...noOffers],
+    ["--harness=", ...noOffers],
+    ["--harness", "-1", ...noOffers],
+    ["--ha=codex", "--harness=", ...noOffers],
+    ["--harness", "codex", ...noOffers, "--assets", "absent.yaml"],
+    ["--harness", "-=a b", ...REVIEW, "--ref", "#7"],
+    ["--harness", "--role", ...REVIEW, "--ref", "#7"],
+    ["--h", "codex", ...REVIEW, "--ref", "#7"],
+  ];
+  for (const argv of badArgs) {
+    const py = at.run("python", argv);
+    const hy = at.run("hybrid", argv);
+    assert.deepEqual(hy, py, argv.join(" "));
+    assert.equal(at.rows(), "", argv.join(" "));
+  }
+  const missingCache = at.run("hybrid", ["--harness", "codex", ...noOffers]);
+  assert.equal(missingCache.rc, 1, missingCache.out + missingCache.err);
+  assert.ok(missingCache.out.includes("AO_HARNESS_DISCOVERY_FILE"), missingCache.out);
+  assert.equal(at.rows(), "");
+  for (const refArgs of [
+    ["--ref", "-1#7"],
+    ["--ref", FULL, "--ref", "-1#7"],
+  ] as const) {
+    const box = fixture();
+    const res = box.run("hybrid", ["--harness", "codex", ...REVIEW, ...refArgs]);
+    assert.equal(res.rc, 3, `${refArgs.join(" ")}: ${res.out}${res.err}`);
+    assert.equal(box.rows(), "", refArgs.join(" "));
+  }
+  const cached = fixture();
+  const cache = join(cached.home, "discovery.json");
+  const assets = parseYaml(readFileSync(join(cached.home, "assets.yaml"), "utf8")) as YamlMap;
+  writeDiscoveryCache(
+    cache,
+    buildDiscoveryCache({
+      harness: "codex",
+      source: "cli",
+      assets,
+      now: new Date(),
+      providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+    }),
+  );
+  cached.env.AO_DISCOVERY_FILE = cache;
+  for (const prefix of [["--harness", "codex"], ["--harness="]] as const) {
+    if (prefix[0] === "--harness=") cached.env.AGENT_ORCHESTRATION_HARNESS = "codex";
+    const heldCached = cached.run("hybrid", [...prefix, ...noOffers]);
+    assert.equal(heldCached.rc, 3, heldCached.out + heldCached.err);
+    assert.equal(cached.rows(), "");
+    const rerunCached = cached.run("hybrid", printed(heldCached.out));
+    assert.equal(rerunCached.rc, 0, rerunCached.out + rerunCached.err);
+    assert.notEqual(cached.rows(), "");
+    writeFileSync(cached.ledger, "");
+  }
+  for (const prefix of [["--harness", "codex"], ["--ha=codex"], ["--"]] as const) {
+    const args = [...prefix, ...REVIEW, "--ref", FULL];
+    const answers = (["python", "hybrid"] as const).map((mode) => {
+      const box = fixture();
+      const res = box.run(mode, args);
+      return { rc: res.rc, out: plain(res.out), err: res.err, rows: box.rows().length > 0 };
+    });
+    assert.deepEqual(answers[1], answers[0], args.join(" "));
+  }
+  const started = fixture();
+  assert.equal(started.run("hybrid", round(started, "#7", ...TURN)).rc, 0);
+  const kept = started.rows();
+  const res = started.run("hybrid", ["--harness", "codex", ...REVIEW, "--ref", "#7"]);
+  assert.equal(res.rc, 0, res.out + res.err);
+  assert.ok(started.rows().length > kept.length);
 });

@@ -81,7 +81,7 @@ export function parsePyInt(value: string): PyIntResult {
 /** Argparse checks registered options before treating a token containing a space as a value. */
 export function isOptionToken(token: string, candidates: Iterable<string>): boolean {
   if (!token.startsWith("-") || token === "-") return false;
-  if (token.startsWith("-h")) return true;
+  if (token.startsWith("-h") || token.startsWith("-=")) return true;
   if (NEG_NUM_RE.test(token)) return false;
   if (!token.includes(" ") || token === "--") return true;
   return resolvePrefix(token.split("=", 1)[0] ?? "", candidates).status !== "none";
@@ -122,6 +122,35 @@ export function readGlobalHarness(
     deferNow("command needs argparse");
   }
   deferNow("missing command");
+}
+
+/** Splits a valid root parser prefix (`--harness` forms and optional `--`) before `select`. */
+export function splitSelectPrefix(
+  argv: readonly string[],
+): { readonly prefix: readonly string[]; readonly subArgv: readonly string[] } | undefined {
+  let at = 0;
+  while (at < argv.length) {
+    const token = argv[at] ?? "";
+    if (token === "select") return { prefix: argv.slice(0, at), subArgv: argv.slice(at + 1) };
+    if (token === "--") {
+      return argv[at + 1] === "select"
+        ? { prefix: argv.slice(0, at + 1), subArgv: argv.slice(at + 2) }
+        : undefined;
+    }
+    const cut = token.indexOf("=");
+    const name = cut < 0 ? token : token.slice(0, cut);
+    const match = resolvePrefix(name, GLOBAL_FLAGS);
+    if (match.status === "none" || match.status === "ambiguous" || match.flag !== "--harness")
+      return undefined;
+    if (cut >= 0) {
+      at += 1;
+      continue;
+    }
+    const value = argv[at + 1];
+    if (value === undefined || isOptionToken(value, GLOBAL_FLAGS)) return undefined;
+    at += 2;
+  }
+  return undefined;
 }
 
 /** Exact or unique long-option prefix match, mirroring `_ArgumentParser._get_option_tuples`. */

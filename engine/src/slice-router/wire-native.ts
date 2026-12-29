@@ -6,6 +6,7 @@ import { dispatchAndWait } from "../dispatcher.ts";
 import { applyDiscoveryBridge } from "./bridge-discovery.ts";
 import { holdingIdentity } from "./identity-holds.ts";
 import { NODE_SLICES } from "./router.ts";
+import { prefixedSelect } from "./wire-select.ts";
 import { runPorted, type Dispatch, type Follow } from "./wire.ts";
 
 /**
@@ -41,6 +42,7 @@ export const runNativePorted = (
     load,
     follow,
     beforeRun: applyDiscoveryBridge,
+    prefixedSelect,
     selectCapture,
     ...(process.env.AO_ALLOW_PYTHON === "0"
       ? { allowPython: false, defaultEngine: "ts" as const }

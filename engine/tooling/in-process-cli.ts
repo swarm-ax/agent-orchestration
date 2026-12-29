@@ -164,15 +164,22 @@ async function portedCall(args: readonly string[], session: Session): Promise<nu
   const argv = [...args];
   const { runtime } = session;
   const more = options(session);
-  const selectCapture = argv[0] === "select" ? {} : undefined;
+  const selectCapture: { argvRejected?: true; bridged?: true } | undefined =
+    runtime.splitSelectPrefix(argv) !== undefined ? {} : undefined;
   const done = await runtime.runNodePorted(argv, { ...more, selectCapture });
   if (done !== undefined) return done;
+  if (selectCapture?.argvRejected === true) return bridged(session, argv);
   const prepared = runtime.prepareBridgeArgv(argv, {
     selectCapture,
     stdout: more.stdout,
     stderr: more.stderr,
   });
   if (prepared.status === "exit") return prepared.code;
+  if (selectCapture !== undefined && prepared.argv.length > argv.length) {
+    selectCapture.bridged = true;
+    const held = await runtime.runNodePorted(argv, { ...more, selectCapture });
+    if (held !== undefined) return held;
+  }
   const code = await bridged(session, prepared.argv);
   if (code === 0) {
     try {

@@ -29,6 +29,7 @@ import {
   helpWithoutPython,
   knownAssetsPath,
   optedIn,
+  prefixedSelectHold,
   probeArgvBeforeConfig,
   probeDiagnosticsNeedPython,
   readFile,
@@ -68,6 +69,17 @@ type BridgeHook = (
   ctx: Pick<WireOptions, "stdout" | "stderr"> & { env: Env; cwd: string; read: ReadBytes },
 ) => BridgeArgvResult;
 
+/** Evaluates the #3391 short-ref hold for a prefixed `select` call without pulling Slice A into `wire.ts`. */
+export type PrefixedSelect = (call: {
+  original: readonly string[];
+  prefix: readonly string[];
+  argv: readonly string[];
+  ctx: { route: RouteContext; cwd: string; assetsPath?: string };
+  env: Env;
+  read?: ReadBytes | undefined;
+  allowPython: boolean;
+}) => Promise<Dispatched | undefined> | Dispatched | undefined;
+
 export interface WireOptions extends Hosting, RuntimeOptions {
   /** Loads the handlers when TypeScript can answer; `argv` follows the command. */
   load: (command?: string, argv?: readonly string[]) => Promise<Dispatch>;
@@ -88,6 +100,7 @@ export interface WireOptions extends Hosting, RuntimeOptions {
   /** Release exclusions: commands whose native build has a compiler gap. Defaults to `NODE_SLICES`. */
   nodeSlices?: readonly string[];
   beforeRun?: BridgeHook;
+  prefixedSelect?: PrefixedSelect;
   selectCapture?: RouteContext["selectCapture"];
 }
 
@@ -427,14 +440,33 @@ function writeUsage(
   return exitCode;
 }
 
-async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
-  const parsed = invocation(original, options.env ?? process.env);
-  const { argv, env, cmd, subArgv, globalHarness } = parsed;
+async function runPrefixedSelectHold(
+  original: readonly string[],
+  env: Env,
+  options: WireOptions,
+  base: Env,
+): Promise<number | undefined> {
+  const result = await prefixedSelectHold(original, env, options, base);
+  if (result === undefined) return undefined;
+  if (result.status === "error") return refuse(options, result.message);
+  if (result.status === "defer")
+    return options.allowPython === false
+      ? refuseDeferred(options, result.argv, result.reason)
+      : undefined;
+  return writeUsage(options, result);
+}
+
+async function withoutPython(
+  original: readonly string[],
+  parsed: ReturnType<typeof invocation>,
+  options: WireOptions,
+  base: Env,
+): Promise<number> {
+  const { argv, env, cmd, subArgv } = parsed;
   const cwd = options.cwd ?? process.cwd();
   const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
-  const root = rootAnswer(parsed);
   const admitted = allowsPrefix(parsed);
   const help = helpWithoutPython(admitted ? argv : original);
   if (help !== undefined) {
@@ -443,9 +475,25 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   }
   const path = knownAssetsPath(env);
   const read = options.read ?? readFile;
-  const pre = root ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
+  const pre =
+    rootAnswer(parsed) ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
   if (pre?.status === "handled") return writeUsage(options, pre);
-  if (!admitted) return refuseDeferred(options, argv, "--harness");
+  return (
+    (await runPrefixedSelectHold(original, env, options, base)) ??
+    (admitted
+      ? runWithoutPython(original, parsed, options, cwd, path, read)
+      : refuseDeferred(options, argv, "--harness"))
+  );
+}
+
+async function runWithoutPython(
+  original: readonly string[],
+  { argv, env, cmd, globalHarness }: ReturnType<typeof invocation>,
+  options: WireOptions,
+  cwd: string,
+  path: string | undefined,
+  read: ReadBytes,
+): Promise<number> {
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const probe = cmd === "probe" ? { original, snapshot: undefined } : undefined;
@@ -502,7 +550,9 @@ export async function runPorted(
   const parsed = invocation(argv, base);
   const early = earlyProbe(argv, parsed, options);
   if (early !== undefined) return early.code;
-  if (options.allowPython === false) return withoutPython(argv, options);
+  if (options.allowPython === false) return withoutPython(argv, parsed, options, base);
+  const held = await runPrefixedSelectHold(argv, parsed.env, options, base);
+  if (held !== undefined) return held;
   if (!hasRoutableCommand(parsed)) return undefined;
   return runRouted(argv, parsed, options, base);
 }
