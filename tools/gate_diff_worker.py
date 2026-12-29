@@ -161,7 +161,7 @@ def fixture_union_rebase(cwd, env, base, *, reverse=False, sensitive=False, modi
     from .behaviour import fixture_git, fixture_target
 
     fixture_git(cwd, env, "reset", "--hard", base)
-    path = cwd / ("auth.ts" if sensitive else "engine/knip.json")
+    path = cwd / ("auth.ts" if sensitive else "lists/items.json")
     path.parent.mkdir(exist_ok=True)
     start, end = ("function check() {\n", "}\n") if sensitive else ("[\n", '  "existing"\n]\n')
     ours = "  if (!allowed) return deny();\n" if sensitive else '  "upstream",\n'

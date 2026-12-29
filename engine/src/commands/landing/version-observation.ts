@@ -32,7 +32,7 @@ export type VersionFacts = Readonly<{
 export type Unavailable = Readonly<{ tag: "unavailable"; missing: string }> &
   Readonly<{ endpoints: readonly string[]; recovery: string }>;
 export type VersionReplay = Readonly<{ tag: "replay"; forward: boolean }> &
-  Readonly<{ tree: string | null; conflict: boolean; unionConflict?: boolean }>;
+  Readonly<{ tree: string | null; conflict: boolean; unionConflict: boolean }>;
 export type VersionComparison = Readonly<{
   kind:
     | "unknown"
