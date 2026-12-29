@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 
 import { deferNow } from "../../commands-retro/types.ts";
 import { parseYaml, strip, type YamlValue } from "../../core/yaml.ts";
@@ -14,8 +14,16 @@ import {
   type HighRiskRule,
   type RiskMatcher,
 } from "../review/risk-paths.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 import { shellWords } from "../shared/shell-words.ts";
+
+function isAbsent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
 
 export { pyPrintable } from "../../host/text.ts";
 export { shellQuote } from "../../supervision/text.ts";
