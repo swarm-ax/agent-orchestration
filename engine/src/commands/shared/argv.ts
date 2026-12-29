@@ -16,7 +16,10 @@ export type Spec = {
   lastWins?: readonly string[];
 };
 
-/** What only `parseArgsWith` returns, so only it should read a spec that declares these. */
+/**
+ * @public What only `parseArgsWith` returns, so only it should read a spec that declares these.
+ * Tests read it until a command with positionals or repeats imports it.
+ */
 export type ArgsSpec = Spec & {
   /** Flags argparse appends (`action="append"`): every value is kept, in order. */
   repeat?: readonly string[];
@@ -64,6 +67,12 @@ function checkValue(
 function checkPresence(spec: ArgsSpec, found: Flags, positionals: number): void {
   for (const group of spec.exclusive ?? [])
     if (group.filter((name) => found.has(name)).length > 1) deferNow("exclusive flags clash");
+  const names = spec.positionals ?? [];
+  const isRequired = (name: string) => spec.required.includes(name);
+  const lastRequired = names.findLastIndex(isRequired);
+  // argparse saves tokens for a later required positional; reading in order cannot.
+  if (positionals < names.length && !names.slice(0, lastRequired + 1).every(isRequired))
+    deferNow("positional needs argparse");
   const missing = spec.required.filter((name) => {
     const slot = spec.positionals?.indexOf(name) ?? -1;
     return slot < 0 ? !found.has(name) : slot >= positionals;
@@ -105,6 +114,8 @@ function positionalReader(rules: Rules, names: readonly string[], argv: readonly
  * text outside `rules`, abbreviations, `--help`, unknown flags, undeclared positionals or
  * repeats, exclusive-group clashes, and values that start with `-` (but a lone `-` for `dash`
  * flags) or fall outside the choices.
+ *
+ * @public Imported by tests until a command with positionals or repeats needs it.
  */
 export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly string[]): Args {
   const found = new Map<string, string | true>();

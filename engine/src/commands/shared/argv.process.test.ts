@@ -93,6 +93,39 @@ await test("repeats, the separator and missing positionals", () => {
   });
 });
 
+await test("an optional positional ahead of a required one is never misassigned", () => {
+  const spec: ArgsSpec = {
+    command: "demo",
+    valued: {},
+    switches: [],
+    required: ["need"],
+    positionals: ["maybe", "need"],
+  };
+  const oracle = `
+import argparse, json, sys
+p = argparse.ArgumentParser()
+p.add_argument("maybe", nargs="?"); p.add_argument("need")
+json.dump([[v for v in vars(p.parse_args(a)).values() if v is not None] for a in json.load(sys.stdin)], sys.stdout)
+`;
+  const cases = [["x"], ["x", "y"]];
+  const python = spawnSync("python3", ["-I", "-c", oracle], {
+    input: JSON.stringify(cases),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(python.status, 0, python.stderr);
+  const expected = JSON.parse(python.stdout) as string[][];
+  for (const [index, argv] of cases.entries()) {
+    let values: readonly string[] | undefined;
+    const result = guarded(() => {
+      values = parseArgsWith(rules, spec, argv).positionals;
+      return handled(0, []);
+    });
+    if (argv.length < 2) assert.equal(result.status, "defer");
+    else assert.deepEqual(values, expected[index]);
+  }
+});
+
 await test("a spec that declares nothing new still defers repeats and the separator", () => {
   const spec = { command: "demo", valued: { "--one": null }, switches: [], required: [] };
   for (const [argv, reason] of [
