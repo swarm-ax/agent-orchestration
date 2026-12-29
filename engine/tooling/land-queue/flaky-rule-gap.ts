@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createActions, failedJobs } from "./actions.ts";
@@ -181,16 +181,20 @@ export async function record(
   await api.comment(issue, body);
 }
 
-export function lintBefore(root: string, before: string, file: string): boolean | undefined {
+function canLintBefore(root: string, before: string, file: string): boolean {
   if (
     !TEST_FILE.test(file) ||
     !/^100(?:644|755) blob /u.test(git(root, ["ls-tree", before, "--", file]))
   )
-    return;
+    return false;
+  const stat = lstatSync(join(root, file), { throwIfNoEntry: false });
+  return stat?.isFile() === true;
+}
+
+export function lintBefore(root: string, before: string, file: string): boolean | undefined {
+  if (!canLintBefore(root, before, file)) return;
   const full = join(root, file);
   // The current checkout supplies the pinned lint config, plugins, and original file location.
-  const stat = lstatSync(full, { throwIfNoEntry: false });
-  if (stat?.isFile() !== true) return;
   const current = readFileSync(full);
   const previous = execFileSync("git", ["--no-replace-objects", "show", `${before}:${file}`], {
     cwd: root,
@@ -265,24 +269,27 @@ export async function checkPush(
   after: string,
   now: number,
   root = ".",
-): Promise<void> {
+  options?: { deferLint?: boolean },
+): Promise<{ needsLint: boolean }> {
   if (!isSha(before) || !isSha(after)) throw new Error("Expected both GitHub push endpoints");
   if (before === "0".repeat(40) || !hasCommit(root, before)) {
     console.log(
       "Previous main commit unavailable; check the push history before evaluating rule gaps.",
     );
-    return;
+    return { needsLint: false };
   }
   const paths = new Set(
     git(root, ["diff", "--no-renames", "--name-only", "-z", before, after]).split("\0"),
   );
   const production = [...paths].some(productionSource);
-  if (!production && ![...paths].some((path) => TEST_FILE.test(path))) return;
+  if (!production && ![...paths].some((path) => TEST_FILE.test(path))) return { needsLint: false };
   const api = forge(repo, token);
   const issues = await api.issues(new Date(now - 30 * DAY).toISOString());
-  if (issues.length === 0) return;
+  if (issues.length === 0) return { needsLint: false };
   const range = `${before}..${after}`;
   const closing = await pushClosures(api, root, range, issues);
+  const deferLint = options?.deferLint === true;
+  let needsLint = false;
   for (const issue of issues) {
     const file = issueFile(issue);
     const closes = closing.has(issue.number);
@@ -292,12 +299,18 @@ export async function checkPush(
     const marker = `<!-- flaky-fix:${after} -->`;
     if (comments.some((message) => bot(message) && message.body?.includes(marker) === true))
       continue;
-    const result = evaluateGap(issue, comments, paths, closes, now, () =>
-      lintBefore(root, before, file),
-    );
+    const result = evaluateGap(issue, comments, paths, closes, now, () => {
+      if (!canLintBefore(root, before, file)) return undefined;
+      if (deferLint) {
+        needsLint = true;
+        return undefined;
+      }
+      return lintBefore(root, before, file);
+    });
     if (result === undefined) continue;
     await publishGap(api, issue, result, before, after, marker);
   }
+  return { needsLint };
 }
 
 async function publishGap(
@@ -324,10 +337,24 @@ async function publishGap(
 }
 
 if (import.meta.main) {
-  const { GITHUB_REPOSITORY: repo, GH_TOKEN: token, GREEN_PAIR, BEFORE, AFTER } = process.env;
+  const {
+    GITHUB_REPOSITORY: repo,
+    GH_TOKEN: token,
+    GREEN_PAIR,
+    BEFORE,
+    AFTER,
+    GITHUB_OUTPUT,
+  } = process.env;
   if (repo === undefined || repo === "" || token === undefined || token === "")
     throw new Error("Set GITHUB_REPOSITORY and GH_TOKEN");
   if (GREEN_PAIR !== undefined && GREEN_PAIR !== "")
     await record(repo, token, JSON.parse(GREEN_PAIR) as GreenPair);
-  else await checkPush(repo, token, BEFORE ?? "", AFTER ?? "", Date.now());
+  else {
+    const deferLint = process.argv.includes("--defer-lint");
+    const { needsLint } = await checkPush(repo, token, BEFORE ?? "", AFTER ?? "", Date.now(), ".", {
+      deferLint,
+    });
+    if (deferLint && GITHUB_OUTPUT !== undefined && GITHUB_OUTPUT !== "")
+      appendFileSync(GITHUB_OUTPUT, `needs_lint=${needsLint ? "true" : "false"}\n`);
+  }
 }

@@ -132,3 +132,73 @@ void test("a push promotes a recent rejected batch and leaves a retry idempotent
   await checkPush("o/r", "test-token", before, after, now, repo);
   assert.deepEqual(labels, [{ name: "rule-gap" }, { name: "ready" }]);
 });
+
+void test("deferLint skips oxlint on prod-fix and unrelated pushes without node_modules", async (t) => {
+  const { repo, git, commit } = fixture(t);
+  rmSync(join(repo, "engine/node_modules"), { force: true });
+  mkdirSync(join(repo, "engine/src"), { recursive: true });
+  writeFileSync(join(repo, "engine/src/app.ts"), "export const v = 1;\n");
+  const before = commit("export {};\n");
+  writeFileSync(join(repo, "engine/src/app.ts"), "export const v = 2;\n");
+  git("add", "engine/src/app.ts");
+  git("-c", "commit.gpgsign=false", "commit", "-qm", "Fixes #5");
+  const after = git("rev-parse", "HEAD");
+  const labels: { name: string }[] = [];
+  const comments: string[] = [];
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    const path = apiPath(url);
+    if (path === "issues") return Promise.resolve(Response.json([{ ...issue, state: "closed" }]));
+    if (path === "issues/5/comments") {
+      if (init.method === "POST") {
+        const { body } = JSON.parse(typeof init.body === "string" ? init.body : "") as {
+          body: string;
+        };
+        comments.push(body);
+        return Promise.resolve(Response.json({}));
+      }
+      return Promise.resolve(Response.json([{ ...issue, body: marker }]));
+    }
+    if (path === "labels/prod-fix") return Promise.resolve(Response.json({}));
+    assert.equal(path, "issues/5/labels");
+    const body = JSON.parse(typeof init.body === "string" ? init.body : "") as { labels: string[] };
+    labels.push(...body.labels.map((name) => ({ name })));
+    return Promise.resolve(Response.json(labels));
+  });
+  const outcome = await checkPush("o/r", "test-token", before, after, now, repo, {
+    deferLint: true,
+  });
+  assert.deepEqual(outcome, { needsLint: false });
+  assert.deepEqual(labels, [{ name: "prod-fix" }]);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0] ?? "", /prod-fix/u);
+});
+
+void test("deferLint signals needsLint on a matching test change and pass 2 classifies identically", async (t) => {
+  const { repo, commit } = fixture(t);
+  rmSync(join(repo, "engine/node_modules"), { force: true });
+  const before = commit("debugger;\n");
+  const after = commit("export const fixed = true;\n");
+  const comments: string[] = [];
+  t.mock.method(globalThis, "fetch", (url: string, init: RequestInit) => {
+    const path = apiPath(url);
+    if (path === "issues") return Promise.resolve(Response.json([issue]));
+    assert.equal(path, "issues/5/comments");
+    if (init.method === "POST") {
+      const { body } = JSON.parse(typeof init.body === "string" ? init.body : "") as {
+        body: string;
+      };
+      comments.push(body);
+      return Promise.resolve(Response.json({}));
+    }
+    return Promise.resolve(Response.json([{ ...issue, body: marker }]));
+  });
+  const pass1 = await checkPush("o/r", "test-token", before, after, now, repo, { deferLint: true });
+  assert.deepEqual(pass1, { needsLint: true });
+  assert.equal(comments.length, 0);
+
+  symlinkSync(join(import.meta.dirname, "../../node_modules"), join(repo, "engine/node_modules"));
+  const pass2 = await checkPush("o/r", "test-token", before, after, now, repo);
+  assert.deepEqual(pass2, { needsLint: false });
+  assert.equal(comments.length, 1);
+  assert.match(comments[0] ?? "", /failed blocking lint/u);
+});
