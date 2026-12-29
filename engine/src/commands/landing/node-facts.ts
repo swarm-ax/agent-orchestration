@@ -116,6 +116,8 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
 export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
   Record<"assets" | "rawAssets", YamlMap> & {
     a: ld.LandArgs;
+    /** The arguments an admission hold replays, when they differ from `a`. */
+    admissionArgs?: ld.LandArgs | undefined;
     targetPolicy: ld.JsonObject;
     entries?: () => readonly rev.Entry[];
   };
@@ -129,7 +131,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
   return {
     router: p9a.minimalIdentityRouter(as, null, () =>
       p9a.unnamedAdmission(
-        a,
+        opts.admissionArgs ?? a,
         opts.entries?.() ?? readLedger(lp),
         rev.reviewOptions({ map: as, text: "" }, tp).max_rounds,
         () => rev.projectRepoName(d),
