@@ -18,6 +18,8 @@ const PLACEHOLDER = "<PR-or-issue-URL>";
 const CONTROL = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const CREDENTIAL = pythonRegex(String.raw`(?:https?:-|[a-z][a-z0-9+.-]*://)[^\s/]*@`, "i");
 
+const OPTION = pythonRegex(String.raw`^--[a-z][a-z-]*\Z`);
+
 /** The commands that write ledger rows under `--ref`. */
 const WRITERS = new Set(
   (
@@ -26,7 +28,7 @@ const WRITERS = new Set(
   ).split(" "),
 );
 
-const isFlatRef = (ref: string): boolean => !WEB.test(ref) && FLAT.test(cleanRef(ref) ?? "");
+export const isFlatRef = (ref: string): boolean => !WEB.test(ref) && FLAT.test(cleanRef(ref) ?? "");
 
 /** The one URL a fetch remote of `dirs` proves for a flattened label, or undefined. */
 function originalUrl(ref: string, dirs: readonly Where[]): string | undefined {
@@ -100,8 +102,29 @@ function readOnly(command: string, argv: readonly string[]): boolean {
   return command === "handback" && flags.includes("--query") && !reports;
 }
 
-const echoed = (arg: string): string =>
-  CONTROL.test(arg) || CREDENTIAL.test(arg) ? "<redacted-argument>" : shellQuote(arg);
+const unprintable = (arg: string): boolean => CONTROL.test(arg) || CREDENTIAL.test(arg);
+
+/** `arg` as prose shows it. In a command to run, `rerunArgs` stands a variable in for a redacted one. */
+export const echoed = (arg: string): string =>
+  unprintable(arg) ? "<redacted-argument>" : shellQuote(arg);
+
+/** `argv` as shell words that run. An argument that may not be echoed becomes a variable that stops
+ * the shell while unset; `note` says which argument each one repeats. */
+export function rerunArgs(
+  argv: readonly string[],
+  command = "orch.py",
+): { words: string[]; note: string } {
+  const notes: string[] = [];
+  const words = argv.map((arg, at) => {
+    if (!unprintable(arg)) return shellQuote(arg);
+    const name = `ARG${at + 1}`;
+    const option = argv[at - 1] ?? "";
+    const after = OPTION.test(option) ? `, the value of ${option}` : "";
+    notes.push(`set ${name} to argument ${at + 1} after ${command}${after}, not shown here`);
+    return `"\${${name}:?}"`;
+  });
+  return { words, note: notes.map((text) => text + "; ").join("") };
+}
 
 /**
  * The refusal of a ledger writer given a flattened `--ref`, or undefined. It runs before any
@@ -134,8 +157,9 @@ export function flatRefRefusal(
   const hint = known
     ? ""
     : ` (replace ${PLACEHOLDER} with the original URL, e.g. https://HOST/OWNER/REPO/pull/N)`;
+  const { words, note } = rerunArgs(fixed);
   return (
     "error: --ref is a flattened ledger label, not a forge ref; nothing was written\n" +
-    `action: run orch.py ${fixed.map(echoed).join(" ")}${hint}\n`
+    `action: ${note}run orch.py ${words.join(" ")}${hint}\n`
   );
 }

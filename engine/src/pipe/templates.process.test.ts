@@ -102,7 +102,7 @@ void test("a PR lifecycle runs live in at most five pipe calls and keeps gate ho
   assert.ok(existsSync(join(root, "a.payload.json")));
 
   const impl = {
-    ref: "PR-1",
+    ref: "item-1",
     report: join(root, "report.txt"),
     base,
     head,
@@ -127,7 +127,7 @@ void test("a PR lifecycle runs live in at most five pipe calls and keeps gate ho
   // A conforming `STATUS: DONE` report is "review the delivery evidence"; that must advance.
   assert.ok(
     (post.result.steps[0]?.output?.action ?? "").startsWith(
-      "action: review the delivery evidence for PR-1",
+      "action: review the delivery evidence for item-1",
     ),
   );
   assert.ok((post.result.action ?? "").startsWith("action: dispatch reviewer"), post.result.action);
@@ -141,7 +141,7 @@ void test("a PR lifecycle runs live in at most five pipe calls and keeps gate ho
   assert.deepEqual(retry.result.steps[0].output, post.result.steps[0]?.output);
 
   const review = {
-    ref: "PR-1",
+    ref: "item-1",
     risk: "low",
     result: "clean",
     "run-id": "review-1",
@@ -167,7 +167,7 @@ void test("a PR lifecycle runs live in at most five pipe calls and keeps gate ho
   );
   const direct = spawnSync(
     "python3",
-    ["-I", bridge, "--cli", "land-check", "--ref", "PR-1", "--risk", "low", "--repo-dir", repo]
+    ["-I", bridge, "--cli", "land-check", "--ref", "item-1", "--risk", "low", "--repo-dir", repo]
       .concat(["--repo-name", "demo", "--base", base, "--head", head, "--assets", assets])
       .concat(["--available", "claude:claude-opus-5-5"]),
     { encoding: "utf8", env },
@@ -206,7 +206,7 @@ void test("live templates fail closed on bad params and honor the kill switch", 
 
 function postImplParams(f: ReturnType<typeof lifecycle>, over: Record<string, unknown> = {}) {
   return {
-    ref: "PR-1",
+    ref: "item-1",
     report: join(f.root, "report.txt"),
     base: f.base,
     expect: ["feature.ts"],
@@ -273,13 +273,13 @@ void test("unsafe params and landing flags are refused before any step runs", (t
   writeFileSync(
     spec,
     JSON.stringify({
-      steps: [{ id: "land", operation: "land-check", args: { ref: "PR-1", oper: "merge" } }],
+      steps: [{ id: "land", operation: "land-check", args: { ref: "item-1", oper: "merge" } }],
     }),
   );
   writeFileSync(
     batch,
-    `${JSON.stringify({ id: "a", operation: "handback", args: { ref: "PR-1", report: "r.txt", ledger } })}\n` +
-      `${JSON.stringify({ id: "b", operation: "land-check", args: { argv: ["--ref", "PR-1", "--risk", "low", "--recei", "r.json"] } })}\n`,
+    `${JSON.stringify({ id: "a", operation: "handback", args: { ref: "item-1", report: "r.txt", ledger } })}\n` +
+      `${JSON.stringify({ id: "b", operation: "land-check", args: { argv: ["--ref", "item-1", "--risk", "low", "--recei", "r.json"] } })}\n`,
   );
   for (const args of [
     ["pipe", spec],

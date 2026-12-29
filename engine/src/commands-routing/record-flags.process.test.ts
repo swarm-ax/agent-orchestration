@@ -12,7 +12,17 @@ const review = [
   "--risk",
   "low",
 ];
-const item = ["--ref", "#12", "--repo", "orchard", "--repo-dir", ".", "--run-id", "auto", "--ui"];
+const item = [
+  "--ref",
+  "item-12",
+  "--repo",
+  "orchard",
+  "--repo-dir",
+  ".",
+  "--run-id",
+  "auto",
+  "--ui",
+];
 const run = (name: string, args: string[]): Case => ({ name, args, assets: plain });
 
 const ranked: Case[] = [

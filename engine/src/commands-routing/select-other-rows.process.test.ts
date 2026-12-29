@@ -190,11 +190,6 @@ const acceptedCases: Array<{ name: string; ref: string; rows: readonly Row[] }> 
       },
     ],
   },
-  {
-    name: "claim #fc-2 beside same-repo select row",
-    ref: "#fc-2",
-    rows: [{ event: "select", repo: "orchard", ref: "#fc-2", ts: "2026-03-01T10:00:00+00:00" }],
-  },
 ];
 
 const PR_REF = "github.com/acme/orchard#7";
@@ -276,6 +271,18 @@ function assertDefers(ts: ReturnType<typeof runCli>): void {
   assert.equal(ts.ledgerAfter, ts.ledgerBefore);
 }
 
+await test("claim #fc-2 beside its own select row holds before a second pick", () => {
+  const rows = [
+    { event: "select", repo: "orchard", ref: "#fc-2", ts: "2026-03-01T10:00:00+00:00" },
+  ];
+  for (const mode of ["ts", "hybrid"] as const) {
+    const done = runCli(mode, "#fc-2", rows);
+    assert.equal(done.status, 3, done.stdout + done.stderr);
+    assert.ok(done.stdout.includes("'#fc-2' names no verified repository"), done.stdout);
+    assert.equal(done.ledgerAfter, done.ledgerBefore);
+  }
+});
+
 await test("F1: same-repo select row naming another GitHub repo defers without Python", () => {
   const rows = [
     {
@@ -327,7 +334,7 @@ await test("cross-repo forge select row defers without Python", () => {
   assertDefers(ts);
 });
 
-await test("claim ref with review-round defers without Python", () => {
+await test("claim ref beside a proven round of the same item holds without Python", () => {
   const rows = [
     {
       event: "review-round",
@@ -346,7 +353,9 @@ await test("claim ref with review-round defers without Python", () => {
     },
   ];
   const ts = runCli("ts", "#fc-2", rows);
-  assertDefers(ts);
+  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
+  assert.ok(ts.stdout.includes("'#fc-2' names no verified repository"), ts.stdout);
+  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
 });
 
 for (const [name, ref, rows] of [
