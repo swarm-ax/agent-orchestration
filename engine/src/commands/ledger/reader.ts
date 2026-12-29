@@ -340,9 +340,11 @@ function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
   const active = openSegment(real, fail);
   try {
     const listed = archivesOf(real, fail);
+    // With no file at the open there is nothing to lose: a first write after it is a later append.
     const current = (): boolean => {
+      if (active === undefined) return true;
       const now = named(real, fail);
-      return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
+      return now?.ino === active.stat.ino && now.dev === active.stat.dev;
     };
     if (!current()) fail("defer", "ledger rotated while reading");
     const reduced = request.readArchives?.(listed);

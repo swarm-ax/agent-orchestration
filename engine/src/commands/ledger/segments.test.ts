@@ -52,6 +52,36 @@ void test("a rotation after the snapshot reads the segments as they were", () =>
   assert.deepEqual(during("readSync"), ["1", "2"]);
 });
 
+/** Reads a ledger that does not exist yet while another writer creates it right before `call`. */
+function created(call: "readdirSync" | "lstatSync", stable: boolean): string[] {
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  const original = fs[call] as (...args: unknown[]) => unknown;
+  let written = false;
+  mock.method(fs, call, (...args: unknown[]) => {
+    if (!written && (call !== "lstatSync" || args[0] === real)) {
+      written = true;
+      fs.writeFileSync(real, "1\n");
+    }
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    return [...ledgerLines(real, { stable })].map((line) => line.text);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+// Two first writers: the loser opened nothing, so its snapshot is the empty ledger. Nothing rotated.
+for (const call of ["readdirSync", "lstatSync"] as const)
+  for (const stable of [false, true])
+    void test(`a first write before ${call} reads as empty (stable=${String(stable)})`, () => {
+      assert.deepEqual(created(call, stable), []);
+    });
+
 /** Streams a ledger whose active file holds `content`. */
 function read(content: string | Buffer): string[] {
   const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
