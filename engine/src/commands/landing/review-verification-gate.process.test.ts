@@ -291,7 +291,7 @@ function evalOp(op: Op): unknown {
   ];
 }
 
-void test("2,000 op differential parity for verification gate & helpers + silent Defer", () => {
+void test("2,000 op differential parity for verification gate & helpers + inert __proto__ metadata", () => {
   const dir = mkdtempSync(join(tmpdir(), "ao-p6b-verif-"));
   try {
     const rng = mulberry32(0x617b7a6b);
@@ -310,13 +310,12 @@ void test("2,000 op differential parity for verification gate & helpers + silent
     assert.equal(deferred / ops.length < 0.05, true, `deferred ${deferred}/${ops.length} >= 5%`);
     const beforeFiles = readdirSync(dir).sort();
     const protoObj = JSON.parse('{"__proto__":{"x":1}}') as Record<string, unknown>;
-    assert.throws(
-      () =>
-        reviewExceptionMatches(protoObj, "example", new Set([REFS[0]]), new Map(), [
-          BASES[0],
-          HEADS[0],
-        ]),
-      Defer,
+    assert.equal(
+      reviewExceptionMatches(protoObj, "example", new Set([REFS[0]]), new Map(), [
+        BASES[0],
+        HEADS[0],
+      ]),
+      false,
     );
     assert.deepEqual(readdirSync(dir).sort(), beforeFiles);
   } finally {

@@ -1,9 +1,9 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { put, runKey } from "../review/entry.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { holdAction, linkedFindings, type Recorded } from "../review/linked-findings.ts";
 import { Defer } from "../review/report-text.ts";
-import { runKey } from "../review/resolutions.ts";
 import { reviewFixCommand } from "../review/round-commands.ts";
 import { reviewRow } from "../review/row-types.ts";
 import * as ld from "./entry.ts";
@@ -22,14 +22,13 @@ export function sanitizeValue(v: unknown, d = 0): unknown {
   if (v instanceof Map) {
     const out: Record<string, unknown> = {};
     for (const [k, val] of Array.from(v)) {
-      if (typeof k !== "string" || k === "__proto__") throw new Defer("bad map key");
-      out[k] = sanitizeValue(val, d + 1);
+      if (typeof k !== "string") throw new Defer("bad map key");
+      put(out, k, sanitizeValue(val, d + 1));
     }
     return out;
   }
   if (Array.isArray(v)) return v.map((x) => sanitizeValue(x, d + 1));
   if (typeof v !== "object" || v === null) return v;
-  if (Object.hasOwn(v, "__proto__")) throw new Defer("unsupported __proto__");
   for (const val of Object.values(v)) sanitizeValue(val, d + 1);
   return v;
 }

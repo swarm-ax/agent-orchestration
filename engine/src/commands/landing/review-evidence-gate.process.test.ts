@@ -318,7 +318,7 @@ function evalEvidence(op: Op, cached: ReadonlyMap<string, readonly Entry[]>): un
       ];
 }
 
-void test("1,600 op differential parity for _landing_review_evidence + approved #1716 v2 divergence + silent Defer", () => {
+void test("1,600 op differential parity for _landing_review_evidence + approved #1716 v2 divergence + inert __proto__ metadata", () => {
   const dir = mkdtempSync(join(tempDir(), "ao-p6b-ev-"));
   try {
     const [ledgerA, ledgerB, ledgerC] = ["a.jsonl", "b.jsonl", "c.jsonl"].map((n) =>
@@ -409,19 +409,18 @@ void test("1,600 op differential parity for _landing_review_evidence + approved 
 
     const beforeFiles = readdirSync(dir).sort();
     const protoObj = JSON.parse('{"__proto__":{"x":1}}') as Record<string, unknown>;
-    assert.throws(
-      () =>
-        evaluateLinkedFindings({
-          a: protoObj,
-          repoDir: dir,
-          repo: "example",
-          ref: "pr-42",
-          head: HEADS[1],
-          options: { max_rounds: 3, stop_on_regression: false, after_cap_blocking: ["security"] },
-          pr: [],
-          issues: [],
-        }),
-      Defer,
+    assert.equal(
+      evaluateLinkedFindings({
+        a: protoObj,
+        repoDir: dir,
+        repo: "example",
+        ref: "pr-42",
+        head: HEADS[1],
+        options: { max_rounds: 3, stop_on_regression: false, after_cap_blocking: ["security"] },
+        pr: [],
+        issues: [],
+      }).kind,
+      "clear",
     );
     assert.deepEqual(readdirSync(dir).sort(), beforeFiles);
   } finally {

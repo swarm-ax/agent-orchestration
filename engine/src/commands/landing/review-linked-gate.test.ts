@@ -15,6 +15,16 @@ import {
   type LandingReviewEvidencePorts,
 } from "./entry-p6b.ts";
 import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
+import { sanitizeValue } from "./review-linked-gate.ts";
+
+void test("linked metadata preserves __proto__ as data without inheriting approvals", () => {
+  const nested = new Map([["approved", true]]);
+  const row = sanitizeValue(new Map([["__proto__", nested]])) as Row;
+  assert.equal(Object.hasOwn(row, "__proto__"), true);
+  assert.equal(row.approved, undefined);
+  assert.deepEqual(sanitizeValue(row), JSON.parse('{"__proto__":{"approved":true}}'));
+  assert.throws(() => sanitizeValue(new Map([[1, true]])), Defer);
+});
 
 const [B0, B1, B2] = ["0".repeat(40), "1".repeat(40), "2".repeat(40)];
 const [H1, H2, H3] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];

@@ -164,10 +164,7 @@ for (const [name, assets, catalog] of [
   });
 }
 
-for (const [name, assets, available] of [
-  ["non-array providers", "providers: 123\n", "pool:reviewer"],
-  ["non-ASCII discovery", "", "póol:reviewer"],
-] as const) {
+for (const [name, assets, available] of [["non-ASCII discovery", "", "póol:reviewer"]] as const) {
   void test(`${name} reaches Python before any native review state writes`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
@@ -191,6 +188,7 @@ for (const [name, assets, available] of [
 }
 
 for (const [name, assets] of [
+  ["non-array providers", "providers: 123\n"],
   ["bare providers", "providers:\n"],
   ["null providers", "providers: null\n"],
 ] as const) {

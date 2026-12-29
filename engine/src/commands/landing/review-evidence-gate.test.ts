@@ -4,7 +4,6 @@ import { test } from "node:test";
 import { parseYaml, type YamlMap } from "../../core/yaml.ts";
 import { LedgerAccessError, MalformedRowError } from "../review/ledger-read.ts";
 import type { Row } from "../review/projection.ts";
-import { Defer } from "../review/report-text.ts";
 import {
   checkLandingVerification,
   collectLinkedRounds,
@@ -371,7 +370,7 @@ void test("landingReviewEvidence: missing-range, 2-pass rows, candidate bind, CA
   assert.equal(resolved.kind, "evidence");
 });
 
-void test("landingReviewEvidence: errors, projection, review-identity, and silent Defer on __proto__", () => {
+void test("landingReviewEvidence: errors, projection, review-identity, and inert __proto__ metadata", () => {
   for (const err of [new LedgerAccessError("EACCES"), new PyOSError("boom")]) {
     const res = landingReviewEvidence(
       evidenceInput(
@@ -436,57 +435,28 @@ void test("landingReviewEvidence: errors, projection, review-identity, and silen
 
   const protoObj = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
   const protoMap = new Map<unknown, unknown>([["__proto__", "bad"]]);
-  let called = false;
-  assert.throws(
-    () =>
-      landingReviewEvidence(
-        evidenceInput(
-          [],
-          { a: protoObj },
-          {
-            readEntries: () => {
-              called = true;
-              return [];
-            },
-          },
-        ),
-      ),
-    Defer,
+  assert.deepEqual(
+    landingReviewEvidence(evidenceInput([], { a: protoObj })),
+    landingReviewEvidence(evidenceInput([], { a: {} })),
   );
-  assert.throws(
-    () => reviewExceptionMatches(protoObj, REPO, new Set([REF]), new Map(), [B2, H3]),
-    Defer,
+  for (const value of [protoObj, protoMap]) {
+    assert.equal(reviewExceptionMatches(value, REPO, new Set([REF]), new Map(), [B2, H3]), false);
+  }
+  assert.deepEqual(
+    checkLandingVerification(verifInput({ rows: [protoObj] })),
+    checkLandingVerification(verifInput({ rows: [{}] })),
   );
-  assert.throws(
-    () => reviewExceptionMatches(protoMap, REPO, new Set([REF]), new Map(), [B2, H3]),
-    Defer,
-  );
-  assert.throws(
-    () =>
-      checkLandingVerification(
-        verifInput({
-          rows: [protoObj],
-          qualifies: () => {
-            called = true;
-            return true;
-          },
-        }),
-      ),
-    Defer,
-  );
-  assert.throws(
-    () =>
-      evaluateLinkedFindings({
-        a: protoObj,
-        repoDir: "/tmp/repo",
-        repo: REPO,
-        ref: PLAIN_PR,
-        head: H3,
-        options: OPTIONS,
-        pr: [],
-        issues: [],
-      }),
-    Defer,
-  );
-  assert.equal(called, false);
+  const linked = (a: Row) =>
+    evaluateLinkedFindings({
+      a,
+      repoDir: "/tmp/repo",
+      repo: REPO,
+      ref: PLAIN_PR,
+      head: H3,
+      options: OPTIONS,
+      pr: [],
+      issues: [],
+    });
+  assert.deepEqual(linked(protoObj), linked({}));
+  assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
 });
