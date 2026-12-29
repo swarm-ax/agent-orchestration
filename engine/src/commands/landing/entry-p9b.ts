@@ -28,12 +28,12 @@ export function landCheckCmd(
   const lead = a0 === "land-check" || a0 === "--harness" || a0.startsWith("--harness=");
   const help = helpText("land-check", a0 === "land-check" ? argv.slice(1) : argv, opts.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
+  if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
+    return { status: "defer", reason: "--idempotency-key" };
   const home = opts.home ?? opts.env["HOME"];
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
-  // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
-  if (p.namespace["idempotency_key"] !== undefined)
-    return { status: "defer", reason: "--idempotency-key" };
   const lines: string[] = [];
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };
   if (opts.closing) co.closing = opts.closing;

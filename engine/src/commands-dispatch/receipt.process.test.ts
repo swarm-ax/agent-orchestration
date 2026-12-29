@@ -434,6 +434,48 @@ const cases: Case[] = [
     home: { ...paused({ plan: "wait" }), "plans/p.threads.json": "{}" },
     defers: true,
   },
+  // Ref-only pauses that Python resolves to another row: the ref is spelled, not held.
+  ...["task-beta", "1234", "i-0123abcd", "618.dc_c"].flatMap((ref) => {
+    const row = (id: string, cell: string): string => `| ${id} | Work | pending | ${cell} | |`;
+    const table = (mine: string): string[] => [
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      mine,
+      row("B", "#7"),
+    ];
+    const held = (scope: string): Partial<Case> => ({
+      defers: true,
+      oracleSays: `hold ${scope} until the owner resumes it`,
+    });
+    const specs: Case[] = [
+      {
+        name: `an active item pause on ${ref}`,
+        home: paused({ "item A": "wait" }, table(row("A", ref))),
+        ...held("item p/A"),
+      },
+      {
+        name: `an active PR pause on ${ref}`,
+        home: paused({ "ref o/r#7": "wait" }, table(row("A", `${ref} #7`))),
+        ...held("ref p/o/r#7"),
+      },
+      { name: `a lifted pause on ${ref}`, home: paused({}, table(row("A", ref))) },
+      {
+        name: `a pause on another item than ${ref}`,
+        home: paused({ "item B": "wait" }, table(row("A", ref))),
+      },
+      {
+        name: `a pause on another repo's number beside ${ref}`,
+        home: paused({ "ref acme/other#7": "wait" }, table(row("A", `${ref} o/r#7`))),
+      },
+    ];
+    // An expired receipt: the answer comes from the ledger, past the pause check.
+    const ledger = lines(receipt({ ref, ...stale }));
+    return specs.map((spec) => ({
+      ...spec,
+      ref,
+      home: { ...spec.home, "ledger.jsonl": ledger },
+    }));
+  }),
   { name: "plans without a pause", home: { "plans/p.md": "# plan\n" } },
   {
     name: "linked and dangling plans",

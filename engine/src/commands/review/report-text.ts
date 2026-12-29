@@ -1,10 +1,10 @@
 // Python text rules that review reports depend on: text-mode line iteration, str.split() and int().
 // Values whose outcome would depend on the running Python's Unicode tables raise Defer instead, and
 // `held` keeps a command that defers from printing or writing anything.
-import { resolve } from "node:path";
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { absPath, expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
 
 // io.TextIOWrapper decodes 8192 bytes at a time, so an invalid byte only stops the lines of its chunk.
@@ -167,12 +167,16 @@ export function* textLines(bytes: Uint8Array): Generator<string> {
  * HOME's trailing slashes and falls back to `/`: the path names a checkout, not only a file.
  */
 export function expandUser(path: string, home: string | undefined): string {
-  if (!path.startsWith("~")) return path;
-  if ((path.length > 1 && path[1] !== "/") || home === undefined)
-    throw new Defer("expanduser needs the password database");
-  let user = home;
-  while (user.endsWith("/")) user = user.slice(0, -1);
-  return user + path.slice(1) || "/";
+  const expanded = sharedExpandUser(path, home);
+  if (expanded === undefined) throw new Defer("expanduser needs the password database");
+  return expanded;
+}
+
+/** `abspath(expanduser(path))` from `cwd`, deferring as `expandUser` does. */
+export function checkoutPath(path: string, cwd: string, home: string | undefined): string {
+  const full = absPath(path, cwd, home);
+  if (full === undefined) throw new Defer("expanduser needs the password database");
+  return full;
 }
 
 /**
@@ -187,5 +191,7 @@ export function anchorRepoDir(
 ): void {
   if (typeof a.repo_dir !== "string" || a.repo_dir === "") return;
   const dir = expandUser(a.repo_dir, home);
-  if (resolve(cwd, dir) !== resolve(dir)) a.repo_dir = resolve(cwd, dir);
+  // `dir` is already expanded: only join and normalize it, so HOME is read once.
+  const theirs = pyNormpath(pyJoin(cwd, dir));
+  if (theirs !== pyNormpath(pyJoin(process.cwd(), dir))) a.repo_dir = theirs;
 }

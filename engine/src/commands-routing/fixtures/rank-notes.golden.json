@@ -1,0 +1,14 @@
+[
+  "advisory: quota pacing near reset: extra detail",
+  "note: provider exhausted: pool0 (2), pool1, pool2, pool3, pool4, pool5, pool6, pool7, pool8, pool9, … 2 more (rerun with --full)",
+  "note: empty label",
+  "note: standalone",
+  "note: reason 0: pool",
+  "note: reason 1: pool",
+  "note: reason 2: pool",
+  "note: reason 3: pool",
+  "note: reason 4: pool",
+  "note: reason 5: pool",
+  "note: reason 6: pool",
+  "… 2 more (rerun with --full)"
+]

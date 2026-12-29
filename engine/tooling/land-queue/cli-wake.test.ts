@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
-import type { QueueWal } from "./state.ts";
+import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
 
 const TOKEN = "ghs_secret_token";
@@ -176,6 +176,43 @@ void test("withdraw wakes an idle queue only for the pulls left in it", async ()
   const active = queue({ pulls: [pull(5, ["land"]), pull(6, ["land"])], wal: busy });
   assert.equal(await active.run("withdraw", "5"), 0);
   assert.deepEqual([active.requests, active.listed()], [[], 0]);
+});
+
+const slot = (lane: 0 | 1, number: number): ProbeSlot => ({
+  lane,
+  batchId: `n9-1-${lane === 0 ? "L" : "R"}`,
+  baseSha: HEAD,
+  candidateSha: "b".repeat(40),
+  tempBranch: `land/batch-${lane}`,
+  attempt: 1,
+  infraRetries: 0,
+  validationRunId: 20 + lane,
+  pulls: [{ number, headSha: HEAD, originalBase: "main", retargeted: false }],
+});
+
+void test("withdraw and status see every active probe of a version 2 WAL", async () => {
+  const pulls = [pull(5, ["land"]), pull(6, ["land"])];
+  const line = (name: string, lane: number, number: number) =>
+    `active: n9-1-${name} lane=${lane} base=${HEAD} candidate=${"b".repeat(40)} run=${20 + lane} pulls=#${number}`;
+  const [left, right] = [line("L", 0, 5), line("R", 1, 6)];
+  for (const [probes, expected] of [
+    [
+      [slot(0, 5), slot(1, 6)],
+      [left, right],
+    ],
+    [[slot(1, 6)], [right]],
+  ] as const) {
+    const wal: QueueWal = { version: 2, probes: [...probes], requeueCounts: {}, updatedAt: 1 };
+    const active = queue({ pulls, wal });
+    assert.equal(await active.run("withdraw", "5"), 0);
+    assert.deepEqual([active.requests, active.listed()], [[], 0]);
+    const text = queue({ pulls, wal });
+    await text.run("status");
+    assert.deepEqual(text.lines.slice(0, -2), [...expected, "queued: 2"]);
+    const json = queue({ pulls, wal });
+    await json.run("status", "--json");
+    assert.deepEqual((JSON.parse(json.lines[0] ?? "") as { active: unknown }).active, wal);
+  }
 });
 
 void test("withdraw names the retry command when the wake fails", async () => {

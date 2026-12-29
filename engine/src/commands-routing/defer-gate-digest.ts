@@ -48,16 +48,28 @@ function sortJson(v: unknown, allowFloats: boolean): string {
 }
 
 export function inputDigest(c: DeferCall, assets: YamlMap | null, catalog: Catalog): string {
-  const req = new Map<string, unknown>(REQUEST_KEYS.map((k) => [k, null]));
+  const req = new Map<string, unknown>();
   req.set("role", c.role || null).set("complexity", c.complexity || null);
   req.set("risk", c.risk || null).set("implementer", c.implementer || null);
   req.set("available", c.available).set("ui", false).set("pool_cap", c.poolCap);
   req.set("pool_busy", c.poolBusy);
   req.set("coordination", c.coordination === "" ? null : Number(c.coordination));
+  return requestDigest(req, assets, catalog, false);
+}
+
+/** `_selection_gate_inputs`; `request` holds the fields that are not `None`. */
+export function requestDigest(
+  request: ReadonlyMap<string, unknown>,
+  assets: YamlMap | null,
+  catalog: Catalog,
+  floats: boolean,
+): string {
+  const req = new Map<string, unknown>(REQUEST_KEYS.map((k) => [k, null]));
+  request.forEach((value, key) => req.set(key, value));
   const sub = new Map<string, YamlValue>();
   for (const k of ["providers", "preferences"])
     if (assets?.has(k) === true) sub.set(k, assets.get(k) as YamlValue);
-  const body = `{"assets":${sortJson(sub, false)},"models":${sortJson(catalog.get("models") ?? null, true)},"request":${sortJson(req, false)}}`;
+  const body = `{"assets":${sortJson(sub, floats)},"models":${sortJson(catalog.get("models") ?? null, true)},"request":${sortJson(req, false)}}`;
   return createHash("sha256").update(body).digest("hex");
 }
 

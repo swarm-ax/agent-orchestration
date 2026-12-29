@@ -23,6 +23,7 @@ import {
   nowIso,
   reportStorePossible,
   runReviewRound,
+  workingTreeManifest,
   type Row,
 } from "./entry.ts";
 import { Defer } from "./report-text.ts";
@@ -327,22 +328,27 @@ void test("unported flags defer silently before any lock, write, gate state, or 
     sbDirty.home,
   );
   const outDirty: string[] = [];
-  assert.throws(
-    () =>
-      runReviewRound(
-        nsDirty,
-        nodeRoundPorts(nsDirty, {
-          env: sbDirty.env,
-          cwd: dirtyRepo.cwd,
-          print: (l) => outDirty.push(l),
-        }),
-      ),
-    Defer,
+  const expectedManifest = workingTreeManifest(dirtyRepo.cwd, dirtyRepo.base, sbDirty.env);
+  const rcDirty = runReviewRound(
+    nsDirty,
+    nodeRoundPorts(nsDirty, {
+      env: sbDirty.env,
+      cwd: dirtyRepo.cwd,
+      print: (l) => outDirty.push(l),
+    }),
   );
-  assert.deepEqual(
-    [outDirty, readFileSync(sbDirty.ledger, "utf8"), existsSync(`${sbDirty.ledger}.gates.json`)],
-    [[], "", false],
-  );
+  assert.equal(rcDirty, 0, outDirty.join("\n"));
+  const dirtyRows = readFileSync(sbDirty.ledger, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Row)
+    .filter((row) => row.event === "review-round");
+  assert.equal(dirtyRows.length, 1);
+  const [dirtyRow] = dirtyRows;
+  assert.ok(dirtyRow !== undefined);
+  assert.equal(dirtyRow.dirty, true);
+  assert.equal(dirtyRow.candidate_manifest_sha256, expectedManifest);
 });
 
 void test("runReviewRound with nodeRoundPorts runs supported forms natively and defers --cap", () => {

@@ -1,8 +1,15 @@
+import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { printableAnswer } from "../landing/forge/forge-text.ts";
-import { deferNow, readFlags } from "../selection/types.ts";
+import { deferNow } from "../selection/types.ts";
 
 export type Parsed = { flags: ReadonlyMap<string, string | true>; positionals: string[] };
+export type ParseOptions = {
+  /** Plain `store` / `store_true` flags where argparse keeps the last occurrence. */
+  lastWins?: readonly string[];
+  /** Allowed values checked on every occurrence before a repeated flag overwrites it. */
+  choices?: Readonly<Record<string, readonly string[]>>;
+};
 
 export const THREAD_ID_MAX = 200;
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
@@ -11,21 +18,48 @@ const unfit = pythonRegex(String.raw`[\s,|]`);
 /** `.` or `..` segments, `//` and a trailing slash: forms Python's path functions treat differently. */
 export const lexical = pythonRegex(String.raw`(^|/)\.\.?(/|$)|//|/$`);
 
+type FlagSpec = {
+  valued: readonly string[];
+  switches: readonly string[];
+  paths: readonly string[];
+  options: ParseOptions;
+};
+
+function readOptionValue(
+  token: string,
+  cut: number,
+  name: string,
+  next: () => string | undefined,
+  spec: FlagSpec,
+): string {
+  if (!spec.valued.includes(name)) deferNow("flag needs argparse");
+  const value = cut < 0 ? next() : token.slice(cut + 1);
+  if (value === undefined || (cut < 0 && value.startsWith("-"))) {
+    deferNow("flag value needs argparse");
+  }
+  if (spec.paths.includes(name) && strip(value) === "") deferNow("empty path is an argparse error");
+  const allowed = spec.options.choices?.[name];
+  if (allowed !== undefined && !allowed.includes(value)) deferNow("flag value needs argparse");
+  return value;
+}
+
 /**
  * Exact long flags with at most one contiguous run of positionals. Abbreviations, `--help`, `-x`
- * tokens, `--`, repeated flags, flag values that start with `-` and positionals split by a flag
- * all defer to argparse.
+ * tokens, `--`, repeated flags outside `options.lastWins`, flag values that start with `-` and
+ * positionals split by a flag all defer to argparse.
  */
 export function parseArgs(
   argv: readonly string[],
   valued: readonly string[],
   switches: readonly string[],
   paths: readonly string[] = [],
+  options: ParseOptions = {},
 ): Parsed {
   if (argv.some((token) => token.includes("\0"))) deferNow("NUL byte cannot come from a shell");
-  const tokens: string[] = [];
+  const flags = new Map<string, string | true>();
   const positionals: string[] = [];
-  const seen = new Set<string>();
+  const lastWins = options.lastWins ?? [];
+  const spec: FlagSpec = { valued, switches, paths, options };
   let runEnded = false;
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";
@@ -37,18 +71,15 @@ export function parseArgs(
     runEnded = positionals.length > 0;
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
-    if (seen.has(name)) deferNow("repeated flag needs argparse");
-    seen.add(name);
-    tokens.push(token);
-    let value = cut < 0 ? undefined : token.slice(cut + 1);
-    if (valued.includes(name) && cut < 0) {
-      value = argv[++at];
-      if (value === undefined || value.startsWith("-")) deferNow("flag value needs argparse");
-      tokens.push(value);
-    }
-    if (paths.includes(name) && value?.trim() === "") deferNow("empty path is an argparse error");
+    if (flags.has(name) && !lastWins.includes(name)) deferNow("repeated flag needs argparse");
+    if (switches.includes(name) && cut < 0) flags.set(name, true);
+    else
+      flags.set(
+        name,
+        readOptionValue(token, cut, name, () => argv[++at], spec),
+      );
   }
-  return { flags: readFlags(tokens, valued, switches), positionals };
+  return { flags, positionals };
 }
 
 /** A path flag's value; `~` needs the home directory (an empty path already deferred in parsing). */

@@ -32,3 +32,4 @@ export {
 } from "../../reviewer-selection/provider-view.ts";
 export { standingEmergencyAccess } from "../../reviewer-selection/emergency-grants.ts";
 export { planBinding, requirePlanProof } from "./plan-ref.ts";
+export { withArchiveMemo } from "../../host/ledger-cache.ts";

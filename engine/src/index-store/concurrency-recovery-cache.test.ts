@@ -21,7 +21,7 @@ await test("selection reads the canonical active ledger after a stale legacy cac
   const cache = ledger + ".selection-cache.json";
   const staged = join(root, "staged");
   const readRefs = () =>
-    loadSelectLedger(root, context(root).env, createReadJournal()).rows.map((entry) => entry.ref);
+    loadSelectLedger(ledger, context(root).env, createReadJournal()).rows.map((entry) => entry.ref);
   assert.ok(appendDedup(ledger, "before"));
   assert.deepEqual(readRefs(), ["before"]);
   // The selection loader reads active rows in scanLedger. Its cache writer only persists

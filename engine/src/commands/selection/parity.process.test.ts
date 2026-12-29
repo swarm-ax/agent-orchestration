@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -124,22 +134,26 @@ const typedPolicies: [string, string[]][] = [
   ],
 ];
 
-const unsure: [string, string][] = [
+const policyDiagnostics: [string, string][] = [
   ["missing source", "- High risk: source:src/missing.ts"],
   ["known failures free text", "- Known failures: flaky things"],
   [
     "known failure errors",
     "- Known failures: /a/i => rerun; a => rerun; /x/ => later; /y/ => ` `; // => rerun",
   ],
+  ["unterminated regex ending in a backslash", "- Known failures: /a;b => rerun\\"],
   ["high risk free text", "- High risk: anything that touches money"],
   [
     "high risk errors",
     "- High risk: /abs; a/../b; x***; z:q; a[; {a,b}; class:; source:~/x; source:a*b",
   ],
-  ["skill version", "- Skill-version: >=0.1.0"],
   ["model routing with a catalog", "- Models: ui → family:openai"],
   ["auto-activating risk", "- High risk: class:auto-activating"],
   ["negated glob", "- High risk: a[!b]/**"],
+];
+
+const deferredPolicy: [string, string][] = [
+  ["skill version", "- Skill-version: >=0.1.0"],
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
   ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
@@ -591,11 +605,10 @@ const cases: Case[] = [
   ...['" default"', '""', '"a "', '"a\\u0001b"', '"a;b"'].map((key) =>
     policyCase("F6 lane key " + key, policy(`- Retro lanes: {${key}: "direct"}`), { defers: true }),
   ),
-  policyCase(
-    "F7 source starting with dots",
-    { ...policy("- High risk: source:..example"), "..example": "x\n" },
-    { defers: true },
-  ),
+  policyCase("F7 source starting with dots", {
+    ...policy("- High risk: source:..example"),
+    "..example": "x\n",
+  }),
   ...[
     ["double", 'surface:\n    "orchestrator_min_phases": 2.0'],
     ["single", "surface:\n    'orchestrator_min_phases': 2.0"],
@@ -682,7 +695,8 @@ const cases: Case[] = [
     policyCase(name, policy(...lines)),
     policyCase(name + " (full)", policy(...lines), { args: ["--repo", ".", "--full"] }),
   ]),
-  ...unsure.map(([name, line]) => policyCase(name, policy(line), { defers: true })),
+  ...policyDiagnostics.map(([name, line]) => policyCase(name, policy(line))),
+  ...deferredPolicy.map(([name, line]) => policyCase(name, policy(line), { defers: true })),
   policyCase("source file exists", {
     ...policy("- High risk: source:src/a.ts"),
     "src/a.ts": "x\n",
@@ -734,20 +748,29 @@ const cases: Case[] = [
   ),
   policyCase("unknown models family with catalog", policy("- Models: ui → family:unknown_family"), {
     args: ["--repo", ".", "--check"],
-    defers: true,
     exits: 1,
     says: "unknown family",
   }),
   policyCase("model note link with check", policy("- Models: ui → family:openai ([a](missing))"), {
     args: ["--repo", ".", "--check"],
-    defers: true,
     exits: 1,
   }),
   policyCase("repo is a file", { file: "x\n" }, { args: ["--repo", "file"], defers: true }),
 ];
 
-function listing(dir: string): string[] {
-  return readdirSync(dir, { recursive: true }).map(String).sort();
+function snapshot(dir: string, compareContents: boolean): string[] {
+  const names = readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
+  if (!compareContents) return names;
+  return names.map((name) => {
+    const path = join(dir, name);
+    const info = lstatSync(path, { bigint: true });
+    const data = info.isFile()
+      ? readFileSync(path, "base64")
+      : info.isSymbolicLink()
+        ? readlinkSync(path)
+        : "";
+    return JSON.stringify([name, String(info.mode), String(info.mtimeNs), data]);
+  });
 }
 
 function lay(dir: string, files: Record<string, string | Uint8Array>): void {
@@ -789,9 +812,11 @@ for (const spec of cases) {
         mkdirSync(dirname(join(work, path)), { recursive: true });
         symlinkSync(target, join(work, path));
       }
-      const before = [listing(home), listing(work)];
+      const state = () => [home, work].map((dir) => snapshot(dir, spec.kind === "policy"));
+      const before = state();
       // The port is pure, so it runs first: the oracle may rewrite files such as a gate index.
       const actual = guardDefer([spec.kind, ...spec.args], () => run(spec, work, assets));
+      if (spec.kind === "policy") assert.deepEqual(state(), before, "policy must not write");
       const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...spec.args], {
         cwd: work,
         encoding: "utf8",
@@ -804,12 +829,11 @@ for (const spec of cases) {
           AGENT_ORCHESTRATION_HARNESS: spec.harness,
         },
       });
-      const after = [listing(home), listing(work)];
+      const after = state();
+      if (spec.exits !== undefined) assert.equal(expected.status, spec.exits, expected.stderr);
+      if (spec.says !== undefined) assert.ok(expected.stdout.includes(spec.says), expected.stdout);
       if (spec.defers === true) {
         assert.equal(actual.kind, "defer", spec.name);
-        if (spec.exits !== undefined) assert.equal(expected.status, spec.exits, expected.stderr);
-        if (spec.says !== undefined)
-          assert.ok(expected.stdout.includes(spec.says), expected.stdout);
         return;
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));

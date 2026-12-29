@@ -4,9 +4,10 @@ import { formatFailureSummary } from "./classify.ts";
 import type { Deps, Input, Plan, sharedSteps } from "./coordinator.ts";
 import { fetchBaseAndHeads, git, isAncestor, pushAtomicLand } from "./git-ops.ts";
 import { GitHubError, type GitHub } from "./github.ts";
+import * as probes from "./probes.ts";
 import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
 import * as state from "./state.ts";
-import type { ActiveWal, QueueWal } from "./state.ts";
+import type { ActiveWal, PendingBisect, QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
@@ -26,7 +27,7 @@ export type LiveDeps = Omit<Deps, "github"> & {
   clean: (text: string) => string;
   sleep: (ms: number) => Promise<unknown>;
 };
-type Cycle = LiveDeps & { input: Input; log: string[] };
+type Cycle = LiveDeps & { input: Input; log: string[]; own: state.Own };
 type Sha = string | null;
 type Turn = { wal: QueueWal | null; refSha: Sha };
 type Reasons = Map<number, string[]>;
@@ -65,23 +66,26 @@ async function eject(cycle: Cycle, open: PullSnapshot[], reasons: Reasons, jobUr
   }
 }
 
-async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}) {
+const save = ({ repo, own }: Cycle, wal: ActiveWal | state.IdleWal, refSha: Sha) =>
+  state.batchWriter(repo, REMOTE, own)(wal, refSha);
+
+async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}, half = "") {
   const { github, input } = cycle;
-  const batchId = `n${input.runId}-${input.runAttempt}`;
+  const batchId = `n${input.runId}-${input.runAttempt}${half}`;
   await bestEffort(cycle, "dispatch the next turn", () =>
     github.dispatchWorkflow(WORKFLOW, MAIN, { batchId }, { batch_id: batchId, ...inputs }),
   );
 }
 
-async function continueQueue(cycle: Cycle, handled: ReadonlySet<number>) {
+async function continueQueue(cycle: Cycle, handled: ReadonlySet<number>, wal: ActiveWal) {
+  const { siblings, pendingBisect } = cycle.own;
+  if (siblings.length > 0) return;
+  const pending = pendingBisect?.pulls.filter((number) => !handled.has(number)) ?? [];
+  if (pendingBisect !== undefined && pending.length > 0)
+    if (await reBisectOnMain(cycle, wal, pending, pendingBisect.depth)) return;
   const open = await cycle.github.openPulls();
   if (open.some((pull) => !handled.has(pull.number) && queueLabels(pull).length > 0))
     await dispatchNext(cycle);
-}
-
-function goIdle({ repo }: Cycle, wal: ActiveWal, refSha: Sha): Turn {
-  const idle = state.idleWal(wal);
-  return { wal: idle, refSha: state.writeWalCas(repo, REMOTE, idle, refSha) };
 }
 
 async function abandon(cycle: Cycle, wal: ActiveWal, refSha: Sha, prefix = LIVE) {
@@ -94,7 +98,7 @@ async function abandon(cycle: Cycle, wal: ActiveWal, refSha: Sha, prefix = LIVE)
     log.push(`- GitHub refused to restore a base: ${error.errors.map(String).join("; ")}`);
   }
   steps.dropBranch(repo, wal, await github.openPulls(), prefix);
-  return goIdle(cycle, wal, refSha);
+  return save(cycle, state.idleWal(wal), refSha);
 }
 
 type Rejection = { open: PullSnapshot[]; reasons: Reasons; jobUrl?: string };
@@ -105,7 +109,7 @@ async function ejectBatch(cycle: Cycle, wal: ActiveWal, refSha: Sha, rejection: 
     reasons.set(number, [`ancestor-ejected:#${ancestor}`]);
   await abandon(cycle, wal, refSha);
   await eject(cycle, open, reasons, jobUrl);
-  await continueQueue(cycle, new Set(reasons.keys()));
+  await continueQueue(cycle, new Set(reasons.keys()), wal);
 }
 
 async function finishLanded(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<Turn> {
@@ -136,7 +140,7 @@ async function finishLanded(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<
   }
   steps.dropBranch(repo, wal, open, LIVE);
   log.push(`LANDED ${wal.candidateSha}: ${list(members)}`);
-  return goIdle(cycle, wal, refSha);
+  return save(cycle, state.idleWal(wal), refSha);
 }
 
 async function recover(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<string | Turn> {
@@ -151,25 +155,34 @@ async function recover(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<strin
   return abandon(cycle, wal, refSha, prefix);
 }
 
+async function reconcile(cycle: Cycle, start: Turn): Promise<{ turn: Turn; waits: string[] }> {
+  const waits: string[] = [];
+  let turn = start;
+  for (const { lane } of state.heldBatches(start.wal).map(({ own }) => own)) {
+    const held = state.heldBatches(turn.wal).find(({ own }) => own.lane === lane);
+    if (held === undefined) continue;
+    const result = await recover({ ...cycle, own: held.own }, held.wal, turn.refSha);
+    if (typeof result === "string") waits.push(result);
+    else turn = result;
+  }
+  return { turn, waits };
+}
+
 export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan> {
   const { repo, github, runUrl, steps } = deps;
-  const { prNumbers, bisectDepth, expectedBaseSha, expectedProbeTree } = input;
+  const { lane, prNumbers, bisectDepth, expectedBaseSha, expectedProbeTree } = input;
   const probing = prNumbers.length > 0;
   if (probing && (bisectDepth < 1 || expectedBaseSha === "" || expectedProbeTree === ""))
     throw new Error("live pr_numbers need bisect_depth, base_sha and probe_tree");
   const log: string[] = [];
-  const cycle: Cycle = { ...deps, input, log };
+  const cycle: Cycle = { ...deps, input, log, own: { siblings: [] } };
   const none = (line: string): Plan => ({ outputs: { has_batch: "false" }, lines: [line, ...log] });
-  let turn: Turn = state.readWal(repo, REMOTE);
-  if (turn.wal !== null && turn.wal.batchId !== null) {
-    const recovered = await recover(cycle, turn.wal, turn.refSha);
-    if (typeof recovered === "string") return none(recovered);
-    turn = recovered;
-  }
+  const { turn, waits } = await reconcile(cycle, state.readWal(repo, REMOTE));
+  const attaching = probing && probes.canAttach(turn.wal, { ...input, baseSha: expectedBaseSha });
+  if (waits.length > 0 && !attaching) return none(waits.join("; "));
   const open = await github.openPulls();
-  const pulls = steps
-    .selectPulls(open, turn.wal, [])
-    .map((pull) => (probing && !prNumbers.includes(pull.number) ? { ...pull, labels: [] } : pull));
+  const selected = steps.selectPulls(open, turn.wal, []);
+  const pulls = probing ? probes.labelOnly(selected, prNumbers) : selected;
   const queued = new Set(pulls.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
   if (queued.size === 0) return none("no queued pull requests");
   const heads = admit(pulls).admitted.map(({ pull }) => pull.headSha);
@@ -194,7 +207,16 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
     await eject(cycle, open, new Map(explained), runUrl);
   }
   if (entries.length === 0) return none("nothing to batch");
-  return steps.launch(deps, input, { ...turn, prefix: LIVE, pulls, batch, lines: log });
+  const own = probing ? probes.attachedTo(turn.wal, lane) : cycle.own;
+  const write = state.batchWriter(repo, REMOTE, own);
+  return steps.launch(deps, input, {
+    ...turn,
+    prefix: LIVE,
+    pulls,
+    batch,
+    lines: log,
+    save: write,
+  });
 }
 
 async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void> {
@@ -202,7 +224,7 @@ async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void>
   const { baseSha, candidateSha, batchId } = wal;
   const land = async (active: ActiveWal, ref: Sha) => {
     await finishLanded(cycle, active, ref);
-    await continueQueue(cycle, new Set(membersOf(wal).map(({ number }) => number)));
+    await continueQueue(cycle, new Set(membersOf(wal).map(({ number }) => number)), active);
   };
   const open = await github.openPulls();
   const mainTip = fetchBaseAndHeads(repo, REMOTE, MAIN, [candidateSha]);
@@ -212,8 +234,10 @@ async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void>
   if (mainTip !== baseSha || blockers.size > 0) {
     log.push("GREEN but NOT certifiable", ...[...blockers].map(([n, why]) => `- #${n}: ${why}`));
     if (mainTip !== baseSha) log.push("- main moved during validation");
+    const siblingLanded = mainTip !== baseSha && cycle.own.lane !== undefined;
     const blamed = admit(pulls).ejected.filter(
-      ({ number, reason }) => blockers.has(number) && reason !== "missing-land-label",
+      ({ number, reason }) =>
+        !siblingLanded && blockers.has(number) && reason !== "missing-land-label",
     );
     const reasons = new Map(blamed.map(({ number, reason }) => [number, [reason]]));
     return ejectBatch(cycle, wal, refSha, { open, reasons });
@@ -222,7 +246,9 @@ async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void>
   await actionsStatus.postStatus(candidateSha, { ...success, context: "ao-land-verified" });
   await github.postStatus(candidateSha, { ...success, context: "ao-land-certified" });
   const target = { github, repo, remote: REMOTE, defaultBranch: MAIN };
-  const moved = await retargetBeforePush({ ...target, wal, refSha, openPulls: open });
+  const writeWal = (_repo: string, _remote: string, next: ActiveWal, old: Sha) =>
+    save(cycle, next, old).refSha;
+  const moved = await retargetBeforePush({ ...target, wal, refSha, openPulls: open, writeWal });
   if (!moved.ok) {
     const reasons = new Map([[moved.failedPr ?? 0, [`GitHub refused to retarget it to ${MAIN}`]]]);
     return ejectBatch(cycle, moved.wal, moved.refSha, { open, reasons });
@@ -235,38 +261,97 @@ async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void>
       await abandon(cycle, moved.wal, moved.refSha);
       if (tip === baseSha) throw error;
       log.push("NOT landed: main moved before the push; no pull is blamed");
-      return continueQueue(cycle, new Set());
+      return continueQueue(cycle, new Set(), moved.wal);
     }
   }
   return land(moved.wal, moved.refSha);
 }
 
-type Bisection = { entries: BatchEntry[]; step: BisectStep };
+type Bisection = { entries: BatchEntry[]; step: BisectStep; mainTip: string };
 export function bisectStep(repo: string, wal: ActiveWal, depth: number): Bisection {
-  fetchBaseAndHeads(repo, REMOTE, MAIN, [wal.candidateSha]);
+  const mainTip = fetchBaseAndHeads(repo, REMOTE, MAIN, [wal.candidateSha]);
   const range = `${wal.baseSha}..${wal.candidateSha}`;
   const merges = git(repo, ["rev-list", "--first-parent", "--reverse", range]).split("\n");
   if (merges.length !== wal.pulls.length) throw new Error("candidate does not match its batch");
   const entries = wal.pulls.map((pull, i) => ({ ...pull, commitSha: merges[i] ?? "" }));
-  return { entries, step: planBisect(entries, depth) };
+  return { entries, step: planBisect(entries, depth), mainTip };
+}
+
+type ProbeStep = Extract<BisectStep, { kind: "probe" }>;
+async function dispatchStep(cycle: Cycle, baseSha: string, step: ProbeStep, suffixTip?: string) {
+  const { repo, steps } = cycle;
+  const { prefix, suffix, probeCommitSha, nextDepth: depth } = step;
+  cycle.log.push(`bisect: probe ${probeCommitSha} with prefix ${list(prefix)}`);
+  const left = probes.probeInputs(0, baseSha, {
+    entries: prefix,
+    tree: steps.treeOf(repo, probeCommitSha),
+    depth,
+  });
+  if (suffixTip === undefined) return dispatchNext(cycle, left);
+  cycle.log.push(`bisect: probe ${suffixTip} with suffix ${list(suffix)} in parallel`);
+  const right = probes.probeInputs(1, baseSha, {
+    entries: suffix,
+    tree: steps.treeOf(repo, suffixTip),
+    depth,
+  });
+  await dispatchNext(cycle, left, "-L");
+  return dispatchNext(cycle, right, "-R");
+}
+
+async function dispatchHalves(cycle: Cycle, wal: ActiveWal, refSha: Sha, step: ProbeStep) {
+  const { repo, github, steps } = cycle;
+  const pulls = steps.selectPulls(await github.openPulls(), wal, []);
+  const suffixTip = probes.independentSuffix(repo, wal.baseSha, step, pulls);
+  await abandon(cycle, wal, refSha);
+  return dispatchStep(cycle, wal.baseSha, step, suffixTip);
+}
+
+async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], depth: number) {
+  const { repo, github, log, steps } = cycle;
+  const open = await github.openPulls();
+  const pulls = probes.labelOnly(steps.selectPulls(open, wal, []), numbers);
+  const { admitted } = admit(pulls);
+  if (admitted.length === 0) return false;
+  const heads = admitted.map(({ pull }) => pull.headSha);
+  const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
+  const { entries, tipSha } = steps.planUnjudged(repo, baseSha, pulls, []);
+  if (entries.length === 1) {
+    log.push(`bisect: probe ${tipSha} isolates ${list(entries)} on ${baseSha}`);
+    const next = Math.min(depth + 1, CONFIG.maxBisectDepth);
+    const half = { entries, tree: steps.treeOf(repo, tipSha), depth: next };
+    await dispatchNext(cycle, probes.probeInputs(0, baseSha, half));
+    return true;
+  }
+  const step = planBisect(entries, depth);
+  if (step.kind !== "probe") return false;
+  const suffixTip = probes.independentSuffix(repo, baseSha, step, pulls);
+  await dispatchStep(cycle, baseSha, step, suffixTip);
+  return true;
 }
 
 type Verdict = Awaited<ReturnType<typeof sharedSteps.judge>>;
 async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl }: Verdict) {
-  const { repo, github, input, log, runUrl, steps } = cycle;
+  const { repo, github, input, log, runUrl, own } = cycle;
   const title = `functional-defect in batch ${wal.batchId} (${list(wal.pulls)})`;
   log.push(`FAIL: ${title}`, ...failed);
-  const { step } = bisectStep(repo, wal, input.bisectDepth);
-  if (step.kind === "probe") {
-    await abandon(cycle, wal, refSha);
-    log.push(`bisect: probe ${step.probeCommitSha} with prefix ${list(step.prefix)}`);
-    return dispatchNext(cycle, {
-      pr_numbers: step.prefix.map(({ number }) => number).join(),
-      bisect_depth: String(step.nextDepth),
-      base_sha: wal.baseSha,
-      probe_tree: steps.treeOf(repo, step.probeCommitSha),
-    });
+  const { step, mainTip } = bisectStep(repo, wal, input.bisectDepth);
+  const half = membersOf(wal).map(({ number }) => number);
+  const { bisectDepth: depth } = input;
+  if (wal.pulls.length > 1 && own.siblings.length > 0) {
+    const splittable = depth >= 1 && depth < CONFIG.maxBisectDepth;
+    const deferred: PendingBisect | undefined = splittable ? { pulls: half, depth } : undefined;
+    const pendingBisect = own.pendingBisect ?? deferred;
+    await abandon({ ...cycle, own: { ...own, pendingBisect } }, wal, refSha);
+    log.push("bisect: deferred until the sibling probe finishes; no pull is blamed");
+    return;
   }
+  if (wal.pulls.length > 1 && own.lane !== undefined && mainTip !== wal.baseSha) {
+    await abandon(cycle, wal, refSha);
+    log.push("bisect: main moved, so this half is split on the current main; no pull is blamed");
+    if (await reBisectOnMain(cycle, wal, half, depth)) return;
+    return continueQueue(cycle, new Set(), wal);
+  }
+  if (step.kind === "probe") return dispatchHalves(cycle, wal, refSha, step);
   const requeueCounts = { ...wal.requeueCounts };
   const judged = new Set(wal.pulls.map(keyOf));
   for (const key of judged) requeueCounts[key] = (requeueCounts[key] ?? 0) + 1;
@@ -279,13 +364,16 @@ async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUr
 
 export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<string[]> {
   const log: string[] = [];
-  const cycle: Cycle = { ...deps, input, log };
   const { repo, steps } = deps;
   const { runId, batchId, candidateSha } = input;
-  const { wal, refSha }: Turn = state.readWal(repo, REMOTE);
-  const ours = wal?.batchId === batchId && wal.candidateSha === candidateSha;
-  if (!ours || wal.validationRunId !== runId || wal.tempBranch !== `${LIVE}${batchId}`)
-    return [`batch ${batchId} is no longer active; nothing to do`];
+  const { wal: stored, refSha }: Turn = state.readWal(repo, REMOTE);
+  const held = state.heldBatches(stored).find(({ wal }) => {
+    const ours = wal.batchId === batchId && wal.candidateSha === candidateSha;
+    return ours && wal.validationRunId === runId && wal.tempBranch === `${LIVE}${batchId}`;
+  });
+  if (held === undefined) return [`batch ${batchId} is no longer active; nothing to do`];
+  const { wal, own } = held;
+  const cycle: Cycle = { ...deps, input, log, own };
   const verdict = await steps.judge(cycle, wal, input);
   const { decision, nowMs } = verdict;
   if (decision.action === "pass") await certify(cycle, wal, refSha);
@@ -296,10 +384,10 @@ export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<s
     const change = backoff
       ? { notBeforeMs: decision.notBeforeMs }
       : { infraRetries: wal.infraRetries + 1 };
-    state.writeWalCas(repo, REMOTE, { ...wal, ...change, updatedAt: nowMs }, refSha);
+    save(cycle, { ...wal, ...change, updatedAt: nowMs }, refSha);
     const verb = backoff ? "BACKOFF" : "RETRY on the next turn";
     log.push(`${verb}: ${decision.failureClass} in batch ${batchId}; no pull is blamed`);
-    if (!backoff) await dispatchNext(cycle);
+    if (!backoff) await dispatchNext(cycle, own.lane === undefined ? {} : { lane: `${own.lane}` });
   }
   return log;
 }

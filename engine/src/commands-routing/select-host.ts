@@ -23,7 +23,7 @@ import {
   type SelectInputs,
 } from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
-import { conflictDefer, deferNow, type RoutingEnv } from "./types.ts";
+import { conflictDefer, deferNow, ledgerFile, type RoutingEnv } from "./types.ts";
 
 export type SelectHost = {
   /** The file as written: the ledger's cooldowns are not laid onto it yet. */
@@ -33,6 +33,7 @@ export type SelectHost = {
   /** Python reads a time without an offset in the local zone. */
   now: models.Now;
   plansDir: string;
+  ledger: string;
   /** Every row of an event in `EVENTS`, whole and in file order. */
   rows: readonly Row[];
   /** The same for `UNRANKED`, kept apart so that `rows` stays what Python ranks from. */
@@ -154,14 +155,19 @@ function read(
   const plansDir = join(folder, "plans");
   const plansDefer = watchSelectPlans(journal, plansDir);
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
-  const ledger = loadSelectLedger(folder, env.env, journal, afterRead);
+  const file = ledgerFile(env, folder);
+  const ledger = loadSelectLedger(file, env.env, journal, afterRead);
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
     assets,
     catalog,
     resolve: models.resolver(catalog),
-    now: { ms: Date.now(), offsetMinutes: -new Date().getTimezoneOffset() },
+    now: {
+      ms: env.clock?.ms ?? Date.now(),
+      offsetMinutes: env.clock?.offsetMinutes ?? -new Date().getTimezoneOffset(),
+    },
     plansDir,
+    ledger: file,
     rows: ledger.rows,
     unranked: ledger.unranked,
     pending: ledger.pending,

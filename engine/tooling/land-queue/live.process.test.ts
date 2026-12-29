@@ -352,7 +352,7 @@ void test("a refused rerun is replanned", async (t) => {
   assert.equal((await f.plan(11)).outputs["batch_id"], "b11");
 });
 
-void test("a failed batch of two probes its prefix, ejects the culprit and its children", async (t) => {
+void test("a failed batch of two probes both halves, ejects the culprit and its children", async (t) => {
   const f = liveFixture(t);
   const { headSha } = f.open(1);
   f.open(2);
@@ -361,13 +361,21 @@ void test("a failed batch of two probes its prefix, ejects the culprit and its c
   f.open(4, { baseRef: "b1", labels: [] });
   const { baseSha, candidateSha } = f.active();
   f.fail(job({ name: "typescript / ts-bridge app-secret" }));
-  assert.match(await f.finalize(10, RED), /bisect: probe [0-9a-f]{40} with prefix #1$/mu);
+  assert.match(
+    await f.finalize(10, RED),
+    /bisect: probe [0-9a-f]{40} with prefix #1\nbisect: probe [0-9a-f]{40} with suffix #2 in parallel$/u,
+  );
   assertIdle(f);
   assert.deepEqual(f.labelled(), [1, 2, 3]);
   const probe_tree = f.git("rev-parse", `${candidateSha}~1^{tree}`);
-  const pins = { bisect_depth: "1", base_sha: baseSha, probe_tree };
-  const inputs = { batch_id: "n10-1", pr_numbers: "1", ...pins };
-  assert.deepEqual(f.dispatches, [{ batchId: "n10-1", inputs }]);
+  const pins = { bisect_depth: "1", base_sha: baseSha };
+  const left = { batch_id: "n10-1-L", lane: "0", pr_numbers: "1", ...pins, probe_tree };
+  const alone = f.git("merge-tree", "--write-tree", baseSha, "b2");
+  const right = { batch_id: "n10-1-R", lane: "1", pr_numbers: "2", ...pins, probe_tree: alone };
+  assert.deepEqual(f.dispatches, [
+    { batchId: "n10-1-L", inputs: left },
+    { batchId: "n10-1-R", inputs: right },
+  ]);
 
   const { batchId, prNumbers, bisectDepth } = await f.probe(11);
   assert.deepEqual(
@@ -383,9 +391,9 @@ void test("a failed batch of two probes its prefix, ejects the culprit and its c
     [1, 3],
   );
   const [first] = f.comments;
-  assert.equal(first?.key, `1:${headSha}:n10-1`);
+  assert.equal(first?.key, `1:${headSha}:n10-1-L`);
   assert.match(first.body, /functional-defect[^]*ts-bridge \*\*\*: Tests[^]*Job: https:.*job\/1$/u);
-  assert.equal(f.dispatches.length, 2);
+  assert.equal(f.dispatches.length, 3);
 });
 
 void test("a green probe lands its prefix and keeps the suffix queued", async (t) => {

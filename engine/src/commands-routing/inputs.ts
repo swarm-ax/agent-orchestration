@@ -10,7 +10,14 @@ export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
 export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow, finish, handled, type RoutingEnv, type SelectContext } from "./types.ts";
+import {
+  deferNow,
+  finish,
+  handled,
+  ledgerFile,
+  type RoutingEnv,
+  type SelectContext,
+} from "./types.ts";
 
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
 const fileNonAscii = pythonRegex(String.raw`[^\t\r\n\x20-\x7e]`);
@@ -30,7 +37,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export function requireEmptySandbox(env: RoutingEnv): void {
   const assets = resolve(env.cwd, env.assetsPath);
   const home = dirname(assets);
-  for (const path of [assets, join(home, "plans"), join(home, "ledger.jsonl")]) {
+  for (const path of [assets, join(home, "plans"), ledgerFile(env, home)]) {
     try {
       fs.lstatSync(path);
     } catch (error) {
@@ -43,7 +50,7 @@ export function requireEmptySandbox(env: RoutingEnv): void {
 function failAvailableFile(bad: string, env: RoutingEnv, command: string): never {
   if (command === "select" || command === "defer") {
     const home = dirname(resolve(env.cwd, env.assetsPath));
-    for (const p of [join(home, "plans"), join(home, "ledger.jsonl")]) {
+    for (const p of [join(home, "plans"), ledgerFile(env, home)]) {
       try {
         if (fs.lstatSync(p, { throwIfNoEntry: false }) === undefined) continue;
       } catch {

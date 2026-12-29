@@ -1,6 +1,5 @@
-// Triage D retro ports (u3-triage-lane3.md) against existing TS modules with no production edits.
-// Clusters (8), reservation matrix (1), consumer-ref checks (6) lack TS modules; multi-group held
-// list randomization (1) explicitly defers in dispatch-decide.ts. Those 16 are reported in the PR.
+// Triage D retro ports (u3-triage-lane3.md). Clusters, consumer-ref checks, and multi-group held
+// list ordering (heldGroups in dispatch-decide.ts) are now ported in this branch.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -109,28 +108,29 @@ await test("recorded hold_dedupe_minutes extends the retained hold rolling windo
     const expired = START + DAY + 60 * MINUTE;
     const base = [row("dispatch-hold", "#1", START, { severity: "P3", hold_dedupe_minutes: 60 })];
     write([...base, ...atCap(inside)]);
-    // While #1 is inside DAY + recorded 60m, #2 sees another held group and defers for ordering.
-    assert.throws(
-      () => ask(host, "#2", inside),
-      (err: unknown) => err instanceof Error && err.message.includes("several held groups"),
-    );
+    // While #1 is inside DAY + recorded 60m, #2 sees both held groups in priority order.
+    const insideOut = ask(host, "#2", inside);
+    assert.ok(insideOut.lines.join("\n").includes("cap holds in priority order: #1 (P3), #2 (P3)"));
 
     write([...base, ...atCap(expired)]);
     // At the exact boundary (START + DAY + 60m), #1 ages out and #2 is handled alone.
     const out = ask(host, "#2", expired);
     assert.equal(out.row?.event, "dispatch-hold");
     assert.equal(out.row.ref, "#2");
+    assert.ok(!out.lines.join("\n").includes("cap holds in priority order:"));
 
     // Non-60 recorded window (30m) proves the exact recorded value is used, not hardcoded 60m.
     const shortBase = [
       row("dispatch-hold", "#1", START, { severity: "P3", hold_dedupe_minutes: 30 }),
     ];
     write([...shortBase, ...atCap(START + DAY + 29 * MINUTE)]);
-    assert.throws(
-      () => ask(host, "#2", START + DAY + 29 * MINUTE),
-      (err: unknown) => err instanceof Error && err.message.includes("several held groups"),
+    const shortInside = ask(host, "#2", START + DAY + 29 * MINUTE);
+    assert.ok(
+      shortInside.lines.join("\n").includes("cap holds in priority order: #1 (P3), #2 (P3)"),
     );
     write([...shortBase, ...atCap(START + DAY + 30 * MINUTE)]);
-    assert.equal(ask(host, "#2", START + DAY + 30 * MINUTE).row?.event, "dispatch-hold");
+    const shortExpired = ask(host, "#2", START + DAY + 30 * MINUTE);
+    assert.equal(shortExpired.row?.event, "dispatch-hold");
+    assert.ok(!shortExpired.lines.join("\n").includes("cap holds in priority order:"));
   });
 });

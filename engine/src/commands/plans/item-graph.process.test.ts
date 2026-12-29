@@ -283,7 +283,7 @@ const cases: Case[] = [
   }),
   ready("--full defers", ["--full"], { defers: true }),
   ready("--skip defers", ["--skip", "a"], { defers: true }),
-  ready("repeated --json defers", ["--json", "--json"], { defers: true }),
+  ready("repeated --json is idempotent", ["--json", "--json"]),
   after("sets prerequisites", ["a", "--after", "d", ...NOW]),
   after("sets two prerequisites with spaces", ["e", "--after", " a , d ", ...NOW]),
   after("clears prerequisites", ["b", "--after", "", ...NOW]),

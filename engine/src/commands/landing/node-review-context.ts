@@ -41,6 +41,7 @@ export type GateLike = {
   repo?: Str;
   inputs?: Ns;
   setInputs?: (inputs: Ns | undefined) => void;
+  planAdvice?: (action: string, steps: readonly string[]) => void;
   landingDecision: unknown;
   deferReminder: (fn: () => string | readonly string[] | null, prefix?: string) => void;
   hold: (
@@ -84,3 +85,4 @@ export type RC = {
 };
 
 export { nameClaim, observeClaim } from "./ref-shadow.ts";
+export { foreignRows } from "./foreign-row.ts";

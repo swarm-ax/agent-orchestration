@@ -4,9 +4,18 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
-import { GATE_RECORD_WARNING, lockCapHold, recordSelection } from "./record-selection.ts";
-import { runInputs } from "./record-state.ts";
-import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
+import {
+  GATE_RECORD_WARNING,
+  lockCapHold,
+  recordSelection,
+  runInputs,
+} from "./record-selection.ts";
+import {
+  rankReviewer,
+  reviewerItemC6,
+  type CrossFamilyC6Context,
+  type RankCall,
+} from "./reviewer-rank.ts";
 import {
   prepareRange,
   type ReviewRange,
@@ -15,10 +24,12 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
+import { trackedQuotaHold } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
   deferNow,
+  finish,
   handled,
   isConflict,
   type SelectContext,
@@ -30,6 +41,8 @@ export type ReviewerCall = {
   range?: ReviewRange | undefined;
   /** An explicit reviewer role adds the report contract. */
   explicit: boolean;
+  role: string;
+  excluded: readonly string[];
   trackedImplementer?: true;
   context: SelectContext;
   plan?: string | undefined;
@@ -116,6 +129,8 @@ function capHoldResult(
   prepared: ReturnType<typeof prepareRange>,
   env: RoutingEnv,
 ): RoutingResult {
+  // The hold's commands repeat --ledger.
+  if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
   if (prepared.call.range && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
@@ -134,12 +149,16 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   const call = prepared.filter();
   runInputs(call, host);
+  const onEmpty: RankCall["onEmpty"] = (offers) => {
+    const hold = trackedQuotaHold(offers, call, host, env, held);
+    if (hold !== undefined) finish(hold);
+  };
   const pick =
     call.override !== undefined
       ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
       : call.trackedImplementer
-        ? rankTracked(call, host, call.context.harness)
-        : rankReviewer(call, host);
+        ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
+        : rankReviewer({ ...call, onEmpty }, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
@@ -164,6 +183,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     followup: pick.followup,
     overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
     shadowed: held.shadowed === true,
+    capMarks: held.capMarks,
   };
   const recorded = recordSelection(call, host, chosen, env, {
     item: at?.item,

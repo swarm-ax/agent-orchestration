@@ -31,7 +31,6 @@ export type NodeCompositorOptions = Partial<{
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
-
 export function nodeCompositorPorts(
   o: Env,
   opts: NodeCompositorOptions = {},
@@ -225,13 +224,18 @@ export function nodeCompositorPorts(
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
       if ("rc" in res) return nr.stopHold<NodeGate>(a, gate, res, "preflight", emit);
+      // A plan's holds replay the arguments as given, before the range is inferred into `a`.
+      const replay = a["plan"] === true ? { ...res.replay } : res.replay;
       Object.assign(a, res.a);
       const prepared: NodePre["prepared"] = res.prepared
         ? { item: res.prepared.item, state: res.prepared.state, saved: res.saved }
         : null;
-      const [clearing, item] = [ld.named(a, "clear_followup"), res.prepared?.item ?? null];
-      const assets = as.map;
-      const m1 = { owners, gate, replay: res.replay, clearing, item, prepared, li: res, repoDir };
+      const [clearing, item, assets] = [
+        ld.named(a, "clear_followup"),
+        res.prepared?.item ?? null,
+        as.map,
+      ];
+      const m1 = { owners, gate, replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       const m3 = { closing, landingPreflight: captured.value, grants };
       const result: NodePre = { ...m1, ...m2, ...m3, gateInputs: {}, followups: {} };
@@ -247,7 +251,15 @@ export function nodeCompositorPorts(
         snap.ensureLoaded();
         return snap.entries() ?? [];
       };
-      const pfO = { a, repoDir, assets, rawAssets, targetPolicy: policy, ledgerPath };
+      const pfO = {
+        a,
+        admissionArgs: a["plan"] === true ? replay : undefined,
+        repoDir,
+        assets,
+        rawAssets,
+        targetPolicy: policy,
+        ledgerPath,
+      };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
@@ -289,6 +301,7 @@ export function nodeCompositorPorts(
       }
       return { ...result };
     },
+    planPolicy: (pol) => (pol as NodePol).lp,
     precheck: (ctx) => {
       const [a, pre, pol] = [ctx[0], ctx[1] as NodePre, ctx[2] as NodePol];
       nf.p9a.nodeLandingPrecheck(envO)(ctx);

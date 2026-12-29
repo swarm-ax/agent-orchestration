@@ -78,7 +78,7 @@ function refusedRef(
   const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
   const unproven = unprovenForeignPull(ref, found, proving);
   if (unproven !== undefined) return unproven;
-  const scoped = shorthandScope(ref, found, checkout);
+  const scoped = shorthandScope(ref, found, checkout, repoDir);
   if (scoped.status === "defer") deferNow(scoped.reason);
   return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
