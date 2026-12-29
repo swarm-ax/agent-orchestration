@@ -4,15 +4,22 @@ import { dirname, join, resolve } from "node:path";
 import {
   policyDecision,
   preference,
-  type FieldCheck,
   type Policy,
   type YamlValue,
+  type YamlMap,
 } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Defer, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
-import { kindOf, linkErrors, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
-import { parseField, PLAIN } from "./policy-fields.ts";
+import { kindOf, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
+import {
+  activationNotice,
+  contextPolicyFields,
+  automaticRiskGlobs,
+  typedPolicy,
+  type Field,
+  type RiskField,
+} from "./policy-diagnostics.ts";
 import { assetsFile, harnessView, regularFile } from "./severity.ts";
 import {
   action,
@@ -47,8 +54,8 @@ function inline(key: string, items: readonly string[]): string {
   return `${key}: ${shown.join("; ")}` + (rest > 0 ? `; ${more(rest)}` : "");
 }
 
-function fieldLines(key: string, raw: string, dir: string, full: boolean): string[] {
-  const list = parseField(key, raw, dir).list;
+function fieldLines(key: string, raw: string, field: Field | undefined, full: boolean): string[] {
+  const list = field?.list;
   const items = list?.[full ? 1 : 0] ?? [];
   if (items.length > 0)
     return full
@@ -61,10 +68,7 @@ function fieldLines(key: string, raw: string, dir: string, full: boolean): strin
 }
 
 /** `_report_policy_result`: warnings, errors and the final line. */
-function report(policy: Policy, dir: string, full: boolean): [number, string[]] {
-  // Python words an invalid `Retro.cap_exempt_severity` apart from the other Retro repairs.
-  if (policy.invalidFields.has("Retro")) deferNow("repair line names orch.py");
-  const decision = policyDecision(policy, orchCommand("policy", "--check", "--repo", dir));
+function report(policy: Policy, dir: string, full: boolean, risk?: RiskField): [number, string[]] {
   const lines = [
     ...capped(
       policy.warnings.map((text) => "warn: " + text),
@@ -74,9 +78,26 @@ function report(policy: Policy, dir: string, full: boolean): [number, string[]] 
       policy.errors.map((text) => "error: " + text),
       full,
     ),
-    decision.line,
   ];
-  return [decision.ok ? 0 : 1, lines];
+  if (risk !== undefined && risk.issues.length > 0) {
+    lines.push(
+      ...capped(
+        risk.issues.map((text) => "error: " + text),
+        full,
+      ),
+    );
+    lines.push(...capped(risk.repairs, full).map(action));
+    lines.push(
+      action(
+        "repair the policy globs: list the allowed characters instead of negated classes and use normalized repo-relative paths, then rerun policy --check",
+      ),
+    );
+    return [1, lines];
+  }
+  // Python words an invalid `Retro.cap_exempt_severity` apart from the other Retro repairs.
+  if (policy.invalidFields.has("Retro")) deferNow("repair line names orch.py");
+  const decision = policyDecision(policy, orchCommand("policy", "--check", "--repo", dir));
+  return [decision.ok ? 0 : 1, [...lines, decision.line]];
 }
 
 function publishMode(
@@ -84,6 +105,7 @@ function publishMode(
   dir: string,
   requirement: string,
   full: boolean,
+  risk?: RiskField,
 ): SelectionResult {
   if (policy.invalidFields.has("Publish-mode")) deferNow("repair line names orch.py");
   const fallback = requirement === "yes" ? "ready+hold" : "queue-on-publish";
@@ -97,30 +119,17 @@ function publishMode(
   }
   lines.push(`PUBLISH_MODE: ${mode}`);
   if (policy.errors.length === 0) return handled(0, lines);
-  const [code, rest] = report(policy, dir, full);
+  const [code, rest] = report(policy, dir, full, risk);
   return handled(code, [...lines, ...rest]);
 }
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
-function selectedPolicy(
-  dir: string,
-  full: boolean,
-  links = false,
-  catalog = false,
-): [string, Policy] {
+function selectedPolicy(dir: string, full: boolean): [string, Policy] {
   const load = (at: string): Policy => {
     const texts = [at];
     // A JSON escape can spell any character, so it counts as one outside the set.
     const seen = (text: string) => void texts.push(text.includes("\\u") ? "\0" : text);
-    const check: FieldCheck = (key, value, source) => {
-      modelledText(...texts);
-      if (key === "Models" && catalog) deferNow("Models catalog validation");
-      return links && PLAIN.includes(key)
-        ? linkErrors(key, value, at, source)
-        : parseField(key, value, at).errors;
-    };
-    const policy = readPolicy(at, check, false, full, seen);
-    // Again, for a file without fields.
+    const policy = readPolicy(at, () => [], false, full, seen);
     modelledText(...texts);
     return policy;
   };
@@ -191,7 +200,8 @@ function contextRefresh(
     return handled(1, [
       action("pass a non-negative input-token count and a positive context-window size"),
     ]);
-  const [, policy] = selectedPolicy(dir, false);
+  const [selected, policy] = selectedPolicy(dir, false);
+  contextPolicyFields(policy, selected);
   const path = assetsFile(flags, env);
   const [layers, warnings] = thresholds(policy, path, env);
   const [key, value] = layers
@@ -316,11 +326,30 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       if (lines.length > 0) return handled(1, lines);
     }
     requireCatalog(path);
-    const [dir, policy] = selectedPolicy(start, full, check, true);
-    if (typeof requirement === "string") return publishMode(policy, dir, requirement, full);
-    if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
-    const fields = [...policy.fields].flatMap(([key, raw]) => fieldLines(key, raw, dir, full));
-    const [code, rest] = report(policy, dir, full);
-    return handled(code, [`policy: ${policy.source}`, ...fields, ...rest]);
+    return showPolicy(start, path, full, check, requirement, assets);
   });
+}
+
+function showPolicy(
+  start: string,
+  assetsPath: string,
+  full: boolean,
+  check: boolean,
+  requirement: string | true | undefined,
+  assets: YamlMap,
+): SelectionResult {
+  const [dir, policy] = selectedPolicy(start, full);
+  const { fields, risk } = typedPolicy(dir, policy, assetsPath, check);
+  if (typeof requirement === "string") return publishMode(policy, dir, requirement, full, risk);
+  if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
+  const lines = [
+    `policy: ${policy.source}`,
+    ...(risk?.automatic === true ? activationNotice(assets) : []),
+  ];
+  for (const [key, raw] of Array.from(policy.fields)) {
+    lines.push(...fieldLines(key, raw, fields.get(key), full));
+    if (key === "High risk" && risk?.automatic === true) lines.push(...automaticRiskGlobs(full));
+  }
+  const [code, rest] = report(policy, dir, full, risk);
+  return handled(code, [...lines, ...rest]);
 }
