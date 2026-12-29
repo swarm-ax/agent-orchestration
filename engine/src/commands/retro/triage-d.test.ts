@@ -67,7 +67,7 @@ await test("parseYaml completes 2000 unclosed nested flow starts and a 600-deep 
 await test("hold dedupe is capped at 60 minutes and renews when severity changes", () => {
   withHost((host, write) => {
     const events: Record<string, unknown>[] = [...atCap(START), filing("#1", "P3")];
-    const emitted: { ts: unknown; severity: unknown }[] = [];
+    const emitted: { event: unknown; ts: unknown; severity: unknown }[] = [];
     // P2 replaces P1 here because P1 is cap-exempt in decide() and emits dispatch-exempt.
     const steps: readonly [number, string][] = [
       [0, "P3"],
@@ -82,13 +82,13 @@ await test("hold dedupe is capped at 60 minutes and renews when severity changes
       const out = ask(host, "#1", START + minute * MINUTE);
       if (out.row !== undefined) {
         events.push(out.row);
-        emitted.push({ ts: out.row.ts, severity: out.row.severity });
+        emitted.push({ event: out.row.event, ts: out.row.ts, severity: out.row.severity });
       }
     }
     assert.deepEqual(emitted, [
-      { ts: iso(START), severity: "P3" },
-      { ts: iso(START + 60 * MINUTE), severity: "P3" },
-      { ts: iso(START + 61 * MINUTE), severity: "P2" },
+      { event: "dispatch-hold", ts: iso(START), severity: "P3" },
+      { event: "dispatch-hold", ts: iso(START + 60 * MINUTE), severity: "P3" },
+      { event: "dispatch-hold", ts: iso(START + 61 * MINUTE), severity: "P2" },
     ]);
 
     // A recorded hold_dedupe_minutes above 60 is still bounded to 60 minutes.
@@ -120,5 +120,17 @@ await test("recorded hold_dedupe_minutes extends the retained hold rolling windo
     const out = ask(host, "#2", expired);
     assert.equal(out.row?.event, "dispatch-hold");
     assert.equal(out.row.ref, "#2");
+
+    // Non-60 recorded window (30m) proves the exact recorded value is used, not hardcoded 60m.
+    const shortBase = [
+      row("dispatch-hold", "#1", START, { severity: "P3", hold_dedupe_minutes: 30 }),
+    ];
+    write([...shortBase, ...atCap(START + DAY + 29 * MINUTE)]);
+    assert.throws(
+      () => ask(host, "#2", START + DAY + 29 * MINUTE),
+      (err: unknown) => err instanceof Error && err.message.includes("several held groups"),
+    );
+    write([...shortBase, ...atCap(START + DAY + 30 * MINUTE)]);
+    assert.equal(ask(host, "#2", START + DAY + 30 * MINUTE).row?.event, "dispatch-hold");
   });
 });
