@@ -180,14 +180,7 @@ void test("batched differential with open-row headers and needs-owner cells has 
       for (const [eIdx, eol] of eols.entries()) {
         cases.push({
           name: `p${pIdx}-i${iIdx}-e${eIdx}`,
-          text: [
-            "## Current state",
-            "",
-            `${indent}${prefix}`,
-            "",
-            ...ITEMS_TABLE,
-            "",
-          ].join(eol),
+          text: ["## Current state", "", `${indent}${prefix}`, "", ...ITEMS_TABLE, ""].join(eol),
         });
       }
     }
@@ -222,7 +215,11 @@ void test("batched differential with open-row headers and needs-owner cells has 
       writePlan(dir, "p.md", item.text);
       const got = tsReady(dir);
       const extra = got.filter((id) => !pyReady.includes(id));
-      assert.deepEqual(extra, [], `extra ready items for ${item.name}: TS=${got} py=${pyReady}`);
+      assert.deepEqual(
+        extra,
+        [],
+        `extra ready items for ${item.name}: TS=${got.join(",")} py=${pyReady.join(",")}`,
+      );
       assert.deepEqual(got, pyReady, `mismatch for ${item.name}`);
     });
   }

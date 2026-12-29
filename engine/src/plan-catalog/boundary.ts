@@ -201,8 +201,10 @@ function candidates(visible: string[], start: number, end: number, py: boolean):
   for (let i = start + 1; i < end; i += 1) {
     const line = visible[i] ?? "";
     if (py && firstNeedsOwner === -1 && stripText(line, true).startsWith("|")) {
-      const row = cellsWith(line, true).map((cell) => decodeWith(cell, true).toLowerCase());
-      if (row.some((cell) => cell.includes("needs owner"))) firstNeedsOwner = i;
+      const closed = cellsWith(line, true);
+      const raw = closed.length > 0 ? closed : cellsWith(`${stripText(line, true)}|`, true);
+      const row = raw.map((cell) => decodeWith(cell, true).toLowerCase());
+      if (row.some((cell) => cell === "needs owner")) firstNeedsOwner = i;
     }
     if (stripText(visible[i - 1] ?? "", py).startsWith("|")) continue;
     const columns = header(line, py);
