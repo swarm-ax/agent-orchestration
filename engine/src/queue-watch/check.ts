@@ -49,9 +49,9 @@ function outcome(pull: Pull, watch: Watch): string | undefined {
 const base = (repo: string) => `/repos/${repo}/pulls`;
 const pagePath = (repo: string, page: number) =>
   `${base(repo)}?state=open&per_page=${PAGE}&page=${page}`;
-const detail = (watch: Watch) => `${base(watch.repo)}/${watch.pr}`;
+export const pullDetailPath = (repo: string, pr: number): string => `${base(repo)}/${pr}`;
 
-function parsePulls(body: string, pr: number | undefined): Pull[] {
+export function parsePulls(body: string, pr: number | undefined): Pull[] {
   const value: unknown = JSON.parse(body);
   const pulls: unknown[] = pr !== undefined ? [value] : Array.isArray(value) ? value : [null];
   if (!pulls.every(isPull) || (pr !== undefined && pulls[0]?.number !== pr))
@@ -162,7 +162,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
         result.error = UNAVAILABLE;
         return;
       }
-      const answer = await reader.get(detail(watch), watch.pr, signal);
+      const answer = await reader.get(pullDetailPath(watch.repo, watch.pr), watch.pr, signal);
       if (answer === undefined) return;
       pull = answer?.[0];
       if (pull === undefined) {
@@ -189,7 +189,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
       unreadable = error;
       const watches = [...repos.values()].flat();
       const ids = new Set(watches.map(({ id }) => id));
-      const paths = new Set(watches.map(detail));
+      const paths = new Set(watches.map(({ repo, pr }) => pullDetailPath(repo, pr)));
       for (const repo of repos.keys())
         for (let page = 1; page <= MAX_PAGES; page++) paths.add(pagePath(repo, page));
       for (const key of reader.cache.keys()) if (!paths.has(key)) reader.cache.delete(key);

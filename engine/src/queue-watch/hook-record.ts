@@ -73,7 +73,12 @@ export function applyQueueHook(
           return null;
       }
       const watch = newWatch(dir, hook.wanted);
-      place(record, watch);
+      if (hook.kind === "enqueue") {
+        record.watch = watch;
+        record.pending = [];
+      } else {
+        place(record, watch);
+      }
       save(path, record, now);
       return watch;
     },
