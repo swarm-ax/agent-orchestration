@@ -138,7 +138,7 @@ def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None)
         if not match:
             raise ValueError("cannot discover the default branch from origin")
         branch = state["branch"] = match[1]
-        origin = fetch_release_base(root, run, branch)
+        origin = state["origin"] = fetch_release_base(root, run, branch)
         head = git_output(root, run, "rev-parse", "HEAD").strip()
         state["head"] = head
         if cfg is not None:
@@ -153,7 +153,7 @@ def release_state(root, run=sh, check_fn=run_checks, *, publish=False, cut=None)
             origin_cfg = json.loads(git_output(root, run, "show", f"{origin}:{VERSIONS_PATH}"))
             if release_mode(origin_cfg) == "commit":
                 raise ReleaseCutError("--cut requires release.mode=pr; action: run python3 tools/repo.py release without --cut")
-            state.update(cut=resolve_cut(root, run, branch, origin, cut), origin=origin, mode="pr")
+            state.update(cut=resolve_cut(root, run, branch, origin, cut), mode="pr")
         active = read_queue_release(root, run, state) if cut is not None else None
         if active:
             require_matching_cut(root, state, active.get("cut"), pinned=active.get("pinned_cut"))

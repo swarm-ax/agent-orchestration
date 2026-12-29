@@ -25,6 +25,11 @@ void test("a dry run prints each step it would take and changes no ref and no re
   const line = await release(dry);
   const commit = dry.lines.find((text) => text.startsWith("release commit: "))?.slice(16) ?? "";
   assert.deepEqual([w.refs(), w.releases()], before);
+  assert.ok(
+    dry.lines.includes(
+      "insufficient sample: native coverage unavailable: could not find two skill release tags",
+    ),
+  );
   assert.deepEqual(
     dry.lines.filter((text) => text.startsWith("would ")),
     [

@@ -579,6 +579,19 @@ def save_replacement(root, run, active, base, pinned):
     return active
 
 
+def report_native_coverage(root, ref, out):
+    pinned = Path(root, "engine/node_modules/.bin/node").absolute()
+    node = str(pinned) if pinned.is_file() else "node"
+    code, report = sh([node, "engine/tooling/release/native-coverage.ts", "--ref", ref], root, timeout=15)
+    if code == 0 and report.strip():
+        for line in report.splitlines():
+            out(line)
+    else:
+        cause = {124: "reporter timed out", 127: "could not start reporter",
+                 0: "reporter returned no output"}.get(code, "reporter failed")
+        out(f"insufficient sample: native coverage unavailable: {cause}")
+
+
 def release_performance_lines(root, state, run, perf_runs):
     perf = load_repo_tool("performance")
     title = "Performance delta vs previous release"
@@ -692,6 +705,8 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
     except (OSError, ValueError) as exc:
         out(f"error: invalid replay summary: {exc}")
         return 1
+    ref = state.get("candidate_commit") or state.get("cut") or state.get("origin") or "HEAD"
+    report_native_coverage(root, ref, out)
     if state.get("queue"):
         return publish_queued_release(root, run, state, wait_seconds, out, full)
     version = state["version"]

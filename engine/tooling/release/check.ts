@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { releaseFiles, TARGETS } from "../release-manifest.ts";
@@ -51,6 +52,28 @@ async function step(file: string, args: string[], env: NodeJS.ProcessEnv): Promi
   }
 }
 
+function reportNativeCoverage(repo: string, commit: string, say: (line: string) => void): void {
+  const script = fileURLToPath(new URL("native-coverage.ts", import.meta.url));
+  const result = spawnSync(process.execPath, [script, "--ref", commit], {
+    cwd: repo,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  const output = result.status === 0 ? result.stdout.trim() : "";
+  const cause =
+    result.error && "code" in result.error && result.error.code === "ETIMEDOUT"
+      ? "reporter timed out"
+      : result.error !== undefined
+        ? "could not start reporter"
+        : result.status !== 0
+          ? "reporter failed"
+          : "reporter returned no output";
+  for (const line of (output || `insufficient sample: native coverage unavailable: ${cause}`).split(
+    "\n",
+  ))
+    say(line);
+}
+
 /**
  * Checks the release commit itself: validates its skill, installs the skill in a temporary HOME with the
  * binaries served from `mirror` (as engine-v<version>/<asset>) on 127.0.0.1, and runs --self-check. Each
@@ -62,7 +85,9 @@ export async function checkRelease(
   mirror: string,
   expect: { version: string; tree?: string },
   validate = ["agentskills", "validate"],
+  say = console.log,
 ): Promise<void> {
+  reportNativeCoverage(repo, commit, say);
   const home = mkdtempSync(join(resolve(tmpdir()), "ao-release-home-"));
   const server = createServer((request, response) => {
     const path = resolve(mirror, `.${new URL(request.url ?? "", "http://mirror").pathname}`);
