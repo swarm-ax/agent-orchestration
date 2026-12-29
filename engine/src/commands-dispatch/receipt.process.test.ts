@@ -403,12 +403,12 @@ const cases: Case[] = [
     home: paused({ "ref task-alpha": "wait" }),
   },
   {
-    name: "a matching ref pause still defers",
+    name: "a matching ref pause",
     ref: "task-beta",
     home: paused({ "ref task-beta": "wait" }),
   },
   {
-    name: "a matching pull URL still defers",
+    name: "a matching pull URL",
     ref: "https://github.com/o/r/pull/12",
     home: paused({ "item 12": "wait" }),
   },
@@ -424,7 +424,7 @@ const cases: Case[] = [
     oracleSays: "hold item p/i-79403a38 until the owner resumes it",
   },
   {
-    name: "a matching plain task still defers",
+    name: "a matching plain task",
     ref: "task-beta",
     home: paused({ "item 12": "wait" }, [
       "| ID | Item | State | PR / issue | Needs owner |",

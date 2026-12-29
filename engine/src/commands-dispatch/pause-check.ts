@@ -301,7 +301,22 @@ function scanPausePlans(
     return deferNow("a plan may pause this ref");
   };
   const watch = journal && watchPlansDir(journal, folder);
-  for (const plan of watch?.plans ?? planTexts(folder)) {
+  const stem = (name: string): string => name.slice(0, -".md".length);
+  const plans = [...(watch?.plans ?? planTexts(folder))].sort((a, b) => {
+    const sa = stem(a.name);
+    const sb = stem(b.name);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  });
+  // Validate every pause record before returning a hold so Python can emit unreadable-state notes.
+  for (const plan of plans) {
+    if (!plan.text.includes(MARKER)) continue;
+    try {
+      pauseView(plan.text);
+    } catch {
+      return deferNow("invalid pause record");
+    }
+  }
+  for (const plan of plans) {
     const hold = check(plan);
     if (hold !== undefined) return hold;
   }

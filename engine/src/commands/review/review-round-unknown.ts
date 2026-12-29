@@ -13,12 +13,36 @@ const REVIEW_FLAGS = new Map(
     action.flags.map((flag) => [flag, action] as const),
   ),
 );
+// Options declared with `help=argparse.SUPPRESS` in Python's `review-round` parser; keep them
+// out of `did you mean` hints without setting `suppress` on the shared namespace spec.
+const REVIEW_HIDDEN = new Set([
+  "--full",
+  "--assets",
+  "--now",
+  "--catalog",
+  "--available",
+  "--selection",
+  "--adjudicate",
+  "--brief",
+  "--cap",
+  "--close-and-redesign",
+  "--land",
+  "--adapter",
+  "--target",
+  "--risk",
+  "--wait-checks",
+  "--merge-method",
+  "--attestation",
+  "--ledger",
+  "--idempotency-key",
+]);
 const REVIEW_VISIBLE = [
   "-h",
   "--help",
   ...REVIEW_ROUND_SPEC.actions
     .filter((action) => action.suppress !== true)
-    .flatMap((action) => action.flags),
+    .flatMap((action) => action.flags)
+    .filter((flag) => !REVIEW_HIDDEN.has(flag)),
 ];
 
 export function parseReviewRoundWithHints(

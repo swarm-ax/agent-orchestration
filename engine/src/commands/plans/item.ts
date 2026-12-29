@@ -365,10 +365,19 @@ function missingItemWithFlags(
     !sel.startsWith("-")
   )
     return undefined;
-  parseFlagsWith(rules, SPEC, argv.slice(1));
-  return handled(1, [
+  const [flags, cleaned] = cleanRef(parseFlagsWith(rules, SPEC, argv.slice(1)));
+  const done = handled(1, [
     "action: pass a plan and item, or use item lifecycle <plan> with --event-file or --snapshot; see item --help",
   ]);
+  const shaped = flags.has("--json") ? m.jsonRefusal(done) : done;
+  return cleaned && shaped.status === "handled"
+    ? {
+        status: "handled",
+        exitCode: shaped.exitCode,
+        stdout: shaped.stdout,
+        stderr: ADVISORY + shaped.stderr,
+      }
+    : shaped;
 }
 
 /**

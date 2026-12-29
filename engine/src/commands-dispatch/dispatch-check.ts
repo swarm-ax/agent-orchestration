@@ -109,7 +109,8 @@ function selectionRefusal(
     rawObs !== undefined &&
     rawObs !== "-" &&
     repoName === undefined;
-  const exactPause = !args.flags.has("--repo") && !args.flags.has("--repo-dir");
+  const exactPause =
+    !args.flags.has("--repo") && !args.flags.has("--repo-dir") && !args.flags.has("--repo-name");
   const loadAttempt = (): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
     let found: ReturnType<typeof readReceiptWithHold>;

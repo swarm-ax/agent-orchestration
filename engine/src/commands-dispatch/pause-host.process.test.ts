@@ -310,3 +310,35 @@ await test("ref-only pause matches Python work_hold for repository-scoped refs a
     }
   }
 });
+
+await test("host pause: --repo-name defers instead of holding another repo's paused plan", () => {
+  const box = mkdtempSync("/tmp/host-pause-reponame-");
+  try {
+    const home = join(box, "home");
+    const work = join(box, "work");
+    mkdirSync(join(home, "plans"), { recursive: true });
+    mkdirSync(work);
+    writeFileSync(
+      join(home, "plans/p.md"),
+      [...table, '<!-- orch:paused {"plan":"wait"} -->', ""].join("\n"),
+    );
+    const args = [
+      "--ref",
+      "#12",
+      "--selection",
+      "sel-1",
+      "--repo-name",
+      "z/q",
+      "--now",
+      "2026-03-02T12:00:00+00:00",
+    ];
+    const actual = runDispatchCheck(args, {
+      cwd: work,
+      assetsPath: join(home, "assets.yaml"),
+      repoRoot: work,
+    });
+    assert.equal(actual.status, "defer");
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
