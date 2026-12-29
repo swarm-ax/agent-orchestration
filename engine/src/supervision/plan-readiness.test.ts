@@ -3,7 +3,15 @@
 // `orch.py item ready --json`, and silent v1 plan-index cache migration (CACHE_MIGRATION_OUTPUT).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -505,7 +513,10 @@ void test("DISPATCH_SCHEMA: full receipt file validation matches real orch.py it
     ["applied-string", { [lkey]: { item: "B", step: "s", state: "pending", applied: "yes" } }],
     ["harness-number", { [lkey]: { item: "B", step: "s", state: "pending", harness: 1 } }],
     ["milestone-incomplete", { [mkey]: { item: "B", step: "s", state: "pending", report: false } }],
-    ["complete-missing-thread", { [ckey]: { item: "B", step: "s", state: "pending", target: "t" } }],
+    [
+      "complete-missing-thread",
+      { [ckey]: { item: "B", step: "s", state: "pending", target: "t" } },
+    ],
   ];
 
   for (const [label, payload] of invalidCases) {
@@ -559,6 +570,50 @@ void test("DISPATCH_SYMLINK: symlinked dispatch.json is followed like orch.py it
     const indexed = indexPlans(dir, { maxChars: 200, home: dir });
     assert.deepEqual(callReadyItemIdsAt(indexed.plans[0], join(dir, "own.md")), pyReady);
   });
+});
+
+void test("DISPATCH_UTF8_LINK: invalid UTF-8 byte in dispatch.json fails closed for regular file and symlink", () => {
+  const key = "launch-" + "e".repeat(32);
+  const badUtf8 = Buffer.concat([
+    Buffer.from(`{"${key}":{"item":"A","step":"implementation","state":"pending","thread":"t-`),
+    Buffer.from([0xff]),
+    Buffer.from(`"}}`),
+  ]);
+  for (const useSymlink of [false, true]) {
+    withDir((dir) => {
+      put(dir, {
+        "own.md": [
+          "# own",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: owner-a",
+          "",
+          "### Items",
+          "| ID | Item | State | Needs owner | Threads |",
+          "| --- | --- | --- | --- | --- |",
+          "| A | task | pending | no | |",
+          "",
+        ].join("\n"),
+      });
+      if (useSymlink) {
+        writeFileSync(join(dir, "receipt.json"), badUtf8);
+        symlinkSync(join(dir, "receipt.json"), join(dir, "own.md.dispatch.json"));
+      } else {
+        writeFileSync(join(dir, "own.md.dispatch.json"), badUtf8);
+      }
+
+      const py = orchReady(dir, "own.md");
+      assert.equal(py.status, 1, `expected orch.py exit 1 (symlink=${useSymlink})`);
+
+      const indexed = indexPlans(dir, { maxChars: 200, home: dir });
+      assert.deepEqual(
+        callReadyItemIdsAt(indexed.plans[0], join(dir, "own.md")),
+        [],
+        `expected fail-closed [] (symlink=${useSymlink})`,
+      );
+    });
+  }
 });
 
 void test("CACHE_PARTIAL: legacy v1 unparsed entry with partial rows migrates quietly once", () => {
