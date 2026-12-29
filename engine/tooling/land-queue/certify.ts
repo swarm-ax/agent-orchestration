@@ -20,7 +20,7 @@ export type { Input, Plan };
 export const REMOTE = "origin";
 export const MAIN = CONFIG.defaultBranch;
 
-type Writes = "dispatchWorkflow" | "removeLabel" | "commentFailure" | "postStatus";
+type Writes = "removeLabel" | "commentFailure" | "postStatus";
 export type LiveDeps = Omit<Deps, "github"> & {
   github: Deps["github"] &
     Pick<GitHub, "pull" | "retarget" | "checkRunsRest" | "within" | Writes> &

@@ -3,7 +3,7 @@ import { setTimeout } from "node:timers/promises";
 
 import { redact } from "./git-ops.ts";
 import { restReads, type RestWindow } from "./rest-reads.ts";
-import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
+import { DEFAULT_CONFIG as CONFIG, isBackoffWakeTitle, type PullSnapshot } from "./types.ts";
 export const ghToken = (): string => {
   const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
   return run.status === 0 ? String(run.stdout) : "";
@@ -244,8 +244,16 @@ function build(options: Options) {
   }
   async function wakeWorkflow(file: string, ref: string): Promise<"waiting" | "dispatched"> {
     const path = `${workflowPath(file, "runs")}?branch=${encodeURIComponent(ref)}&per_page=20`;
-    const { workflow_runs } = await request<{ workflow_runs: { status: string }[] }>("GET", path);
-    if (workflow_runs.some(({ status }) => UNSTARTED.includes(status))) return "waiting";
+    const { workflow_runs } = await request<{
+      workflow_runs: { status: string; display_title?: string }[];
+    }>("GET", path);
+    if (
+      workflow_runs.some(
+        ({ status, display_title }) =>
+          UNSTARTED.includes(status) && !isBackoffWakeTitle(display_title),
+      )
+    )
+      return "waiting";
     await request("POST", workflowPath(file, "dispatches"), { ref });
     return "dispatched";
   }

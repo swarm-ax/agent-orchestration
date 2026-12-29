@@ -99,3 +99,7 @@ export type Prebuilt = Record<"sourceHash" | "artifact" | "digest", string> & {
   /** The candidate's content cannot be hashed: it is split or ejected, never certified. */
   defect?: boolean;
 };
+
+export function isBackoffWakeTitle(title: string | undefined): boolean {
+  return title?.startsWith("ao-land-queue-backoff ") === true;
+}

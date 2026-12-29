@@ -85,3 +85,20 @@ void test("early hook reads badJobs once so a flaking second read cannot pair RE
   assert.ok(f.dispatches.length > 0);
   assert.doesNotMatch(outcome.lines.join("\n"), /RETRY|BACKOFF/u);
 });
+
+void test("hands a live backoff to a detached timer for the current lane", async (t) => {
+  const f = liveFixture(t);
+  f.deps.backoffWake = true;
+  f.open(1);
+  await f.plan(10);
+  f.store({ infraRetries: 1 });
+  f.fail(OOM);
+  assert.match(await f.finalize(10, RED, { runAttempt: 2, lane: 1 }), /^BACKOFF/u);
+  assert.equal(f.active().notBeforeMs, f.deps.now() + 300_000);
+  assert.deepEqual(f.dispatches, [
+    {
+      batchId: "w10-2",
+      inputs: { batch_id: "w10-2", backoff_wake: "true", lane: "1" },
+    },
+  ]);
+});

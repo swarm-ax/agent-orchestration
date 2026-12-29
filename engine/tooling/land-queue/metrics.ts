@@ -1,5 +1,6 @@
 import { oneLine } from "./pr-checks.ts";
 import type { MergedPullSnapshot, WorkflowJobSnapshot, WorkflowRunSnapshot } from "./rest-reads.ts";
+import { isBackoffWakeTitle } from "./types.ts";
 
 type MetricsInput = {
   nowMs: number;
@@ -66,7 +67,12 @@ const startOf = (run: WorkflowRunSnapshot) => Date.parse(run.runStartedAt ?? run
 
 export function isMeasured(run: WorkflowRunSnapshot, startMs: number, nowMs: number): boolean {
   const started = startOf(run);
-  return run.status === "completed" && started >= startMs && started <= nowMs;
+  return (
+    !isBackoffWakeTitle(run.displayTitle) &&
+    run.status === "completed" &&
+    started >= startMs &&
+    started <= nowMs
+  );
 }
 
 const planFailed = (jobs: readonly WorkflowJobSnapshot[]) =>
@@ -158,7 +164,11 @@ function countFailures(batches: readonly Batch[]): Record<string, number> {
 export function computeQueueMetrics(input: MetricsInput): QueueMetrics {
   const { nowMs, hours, runs, jobsByRunId, mergedPulls } = input;
   const startMs = nowMs - hours * HOUR_MS;
-  const scanned = runs.filter((run) => isMeasured(run, startMs, nowMs));
+  const scanned = runs.filter(
+    (run) =>
+      isMeasured(run, startMs, nowMs) &&
+      jobsByRunId.get(run.id)?.some((job) => job.name === "wake-after-backoff") !== true,
+  );
   const batches: Batch[] = [];
   let idleRuns = 0;
   let cancelledOther = 0;

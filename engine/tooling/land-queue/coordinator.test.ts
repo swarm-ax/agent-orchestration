@@ -261,12 +261,12 @@ void test("rejects every mode but shadow and every unsafe input", () => {
 void test("the shadow coordinator names no operation that lands or writes to a pull request", () => {
   const source = readFileSync(new URL("coordinator.ts", import.meta.url), "utf8");
   const forbidden =
-    /pushAtomicLand|retargetBeforePush|restoreRetargets|\.retarget\(|commentFailure|removeLabel|addLabel|postStatus|setBody|dispatchWorkflow|retarget\.ts/u;
+    /pushAtomicLand|retargetBeforePush|restoreRetargets|\.retarget\(|commentFailure|removeLabel|addLabel|postStatus|setBody|retarget\.ts/u;
   assert.doesNotMatch(source, forbidden);
   assert.doesNotMatch(source, /pushCandidate|deleteRemoteBranch|deleteBranch|clearWalCas/u);
   assert.match(
     source,
-    /github: Pick<GitHub, "openPulls" \| "findDispatchedRun" \| "rerunFailedJobs">/u,
+    /github: Pick<\s*GitHub,\s*"openPulls" \| "findDispatchedRun" \| "rerunFailedJobs" \| "dispatchWorkflow"\s*>/u,
   );
   const imports = [...source.matchAll(/from "([^"]+)"/gu)].map(([, name]) => name ?? "");
   assert.ok(

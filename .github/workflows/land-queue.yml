@@ -1,5 +1,5 @@
 name: ao-land-queue
-run-name: ao-land-queue ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
+run-name: ${{ inputs.backoff_wake == 'true' && 'ao-land-queue-backoff' || 'ao-land-queue' }} ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
 # Dormant until LAND_QUEUE_LIVE is 'true': shadow mode pushes land/shadow-* only and never writes to main or a pull
 # request. Live mode lands batches from land/batch-*. LAND_QUEUE_PAUSED == 'true' stops both.
 on:
@@ -11,19 +11,44 @@ on:
       base_sha: { type: string, description: "Refuse to plan unless main is still at this commit" }
       probe_tree: { type: string, description: "Refuse to plan unless the batch has exactly this Git tree" }
       lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }
+      backoff_wake: { type: string, description: "Internal dispatch to wait and wake the queue" }
   schedule: [{ cron: "2-57/5 * * * *" }]
 
 # Two lanes validate in parallel. State writers queue without evicting each other when suites fail together.
-concurrency: { group: "ao-land-queue-lane-${{ inputs.lane == '1' && '1' || '0' }}", cancel-in-progress: false }
+# The timer has its own group. In a validation lane a new serial probe can replace a pending wake.
+concurrency:
+  group: >-
+    ${{ inputs.backoff_wake == 'true' && format('ao-land-queue-wake-{0}', github.run_id) ||
+        format('ao-land-queue-lane-{0}', inputs.lane == '1' && '1' || '0') }}
+  cancel-in-progress: false
 
 permissions: {}
 
 jobs:
+  wake-after-backoff:
+    if: >-
+      (vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true') &&
+      vars.LAND_QUEUE_PAUSED != 'true' && github.ref == 'refs/heads/main' &&
+      vars.LAND_QUEUE_BACKOFF_WAKE == 'true' && inputs.backoff_wake == 'true'
+    # Before setting LAND_QUEUE_BACKOFF_WAKE=true, create this environment with a 5-minute
+    # wait timer, a main-only branch policy, and no secrets. The wait happens before allocation.
+    environment: land-queue-backoff
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: { actions: write }
+    steps:
+      - name: Wake the queue after the environment timer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LANE: ${{ inputs.lane == '1' && '1' || '0' }}
+        run: gh workflow run land-queue.yml --ref main -f lane="$LANE"
+
   plan:
     # Set LAND_QUEUE_SHADOW or LAND_QUEUE_LIVE only after the environment exists: a missing one is created without its branch policy.
     if: >-
       (vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true') &&
-      vars.LAND_QUEUE_PAUSED != 'true' && github.ref == 'refs/heads/main'
+      vars.LAND_QUEUE_PAUSED != 'true' && github.ref == 'refs/heads/main' && inputs.backoff_wake != 'true'
     concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -258,10 +283,12 @@ jobs:
           app-id: ${{ vars.LAND_APP_ID }}
           private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}
           repositories: ${{ github.event.repository.name }}
+          permission-actions: ${{ vars.LAND_QUEUE_BACKOFF_WAKE == 'true' && 'write' || '' }}
           permission-contents: write
           permission-pull-requests: read
       - name: Judge the shadow batch
         env: &verdict
+          LAND_QUEUE_BACKOFF_WAKE: ${{ vars.LAND_QUEUE_BACKOFF_WAKE }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}
           BATCH_ID: ${{ needs.plan.outputs.batch_id }}
