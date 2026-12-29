@@ -1,4 +1,4 @@
-// What the adapter deletes through a `swarmready` that, like 0.15.0, only previews without
+// What the adapter deletes through a `swarmready` that, like 0.16.0, only previews without
 // `--apply` or `--mode auto`.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";

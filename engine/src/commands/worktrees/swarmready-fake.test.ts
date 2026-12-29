@@ -60,7 +60,7 @@ export function fakeHost(t: TestContext, script?: string): FakeHost {
       join(root, "package.json"),
       JSON.stringify({
         name: "@swarm-ax/swarmready-tools",
-        version: "0.15.0",
+        version: "0.16.0",
         bin: { swarmready: "bin/swarmready" },
       }),
     );
