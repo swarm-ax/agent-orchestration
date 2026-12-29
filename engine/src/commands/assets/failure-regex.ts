@@ -114,8 +114,14 @@ function triviaEnd(source: string, at: number, verbose: boolean): number {
   if (!verbose) return at;
   const ch = source[at] ?? "";
   if (ch === "#") {
-    const end = source.indexOf("\n", at);
-    return end < 0 ? source.length : end + 1;
+    for (let i = at + 1; i < source.length; i += 1) {
+      if (source[i] === "\n") return i + 1;
+      if (source[i] !== "\\") continue;
+      if (i + 1 === source.length)
+        throw new InvalidFailureRegex(source, i, "bad escape (end of pattern)");
+      i += 1;
+    }
+    return source.length;
   }
   return VERBOSE_SPACE.includes(ch) ? at + 1 : at;
 }
@@ -124,6 +130,7 @@ function normalize(source: string, flags: string): PatternParts {
   const state: Scan = { modes: new Set(flags), groups: [], body: "", classAt: -1, firstMember: -1 };
   let trivia = false;
   let at = 0;
+  let previousAt = -1;
   while (at < source.length) {
     const next = state.classAt < 0 ? triviaEnd(source, at, state.modes.has("x")) : at;
     if (next !== at) {
@@ -132,14 +139,17 @@ function normalize(source: string, flags: string): PatternParts {
       continue;
     }
     const ch = source[at] ?? "";
+    if (trivia && ch === "?" && state.groups.at(-1) === previousAt && state.body.endsWith("("))
+      throw new SyntaxError("Separated group prefix needs Python");
     if (trivia && "?+".includes(ch) && "*+?}".includes(state.body.at(-1) ?? " "))
       throw new SyntaxError("Separated repeat operators need Python");
     trivia = false;
+    previousAt = at;
     at += appendToken(source, at, state);
   }
   if (state.classAt >= 0)
     throw new InvalidFailureRegex(source, state.classAt, "unterminated character set");
-  const open = state.groups[0];
+  const open = state.groups.at(-1);
   if (open !== undefined)
     throw new InvalidFailureRegex(source, open, "missing ), unterminated subpattern");
   state.modes.delete("x");

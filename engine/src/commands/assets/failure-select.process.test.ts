@@ -77,6 +77,7 @@ type Case = {
   message?: string;
   repoFlag?: string;
   code?: number;
+  defer?: boolean;
   dryRun?: boolean;
   replay?: boolean;
   blankPath?: string;
@@ -135,6 +136,10 @@ function compare(t: TestContext, c: Case): void {
     const result = runFailureCommand(args(ts, message), ts.env);
     assert.equal(readFileSync(ts.env.assetsPath, "utf8"), assets);
     assert.equal(readFileSync(py.env.assetsPath, "utf8"), assets);
+    if (c.defer === true) {
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      return;
+    }
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, oracle.status);
     if (c.blankPath !== undefined) {
@@ -160,13 +165,8 @@ function compare(t: TestContext, c: Case): void {
     check("different failure text");
     assert.deepEqual([readFileSync(ts.ledger), readFileSync(py.ledger)], before);
   }
-  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true;
+  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true || c.defer === true;
   assert.equal(snapshot(ts.ledger).length, noWrite ? 0 : 1);
-  if (noWrite)
-    assert.deepEqual(
-      readdirSync(ts.home).filter((name) => name.includes(".lock")),
-      [],
-    );
   if (noWrite)
     assert.deepEqual(
       readdirSync(ts.home).filter((name) => name.includes(".lock")),
@@ -419,6 +419,44 @@ await test("verbose known patterns handle whitespace, comments, and omitted repe
   compare(t, {
     args: ["--select=" + SELECT, "--known", "(?x)(?#network) e r{,2} o r # comment=>retry-cache"],
     message: "ERROr",
+    result: pythonRegex("action: retry-cache"),
+  }));
+
+await test("an escaped newline continues a verbose comment", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "(?x)a # c\\\nb=>retry-cache"],
+    message: "a",
+    result: pythonRegex("action: retry-cache"),
+  }));
+
+await test("a trailing backslash in a verbose comment is an invalid escape", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "(?x)a # c\\=>rerun"],
+    result: pythonRegex(String.raw`bad escape \(end of pattern\) at position 9`),
+    code: 1,
+  }));
+
+await test("nested unclosed groups report the innermost group", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "((a=>rerun"],
+    result: pythonRegex(String.raw`missing \), unterminated subpattern at position 1`),
+    code: 1,
+  }));
+
+for (const pattern of ["(?x)( ?:a)", "((?#)?:a)"]) {
+  await test(`trivia inside the group prefix defers ${pattern}`, (t) =>
+    compare(t, {
+      args: ["--select=" + SELECT, "--known", `${pattern}=>rerun`],
+      result: pythonRegex("nothing to repeat"),
+      code: 1,
+      defer: true,
+    }));
+}
+
+await test("verbose trivia before a quantifier on a literal opening parenthesis is allowed", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", String.raw`(?x)(\( ?)a=>retry-cache`],
+    message: "(a",
     result: pythonRegex("action: retry-cache"),
   }));
 
