@@ -7,6 +7,7 @@ import * as rev from "../review/entry.ts";
 import { localEnv } from "../review/node-correction-authors.ts";
 import { Defer } from "../review/report-text.ts";
 import type { CapRange as Range } from "./cap-recovery.ts";
+import { detectDiffEffects, detectReplayEffects } from "./git-effects.ts";
 import type { RC } from "./node-reviews.ts";
 import { surrogateEscapeDecode } from "./remote-name.ts";
 
@@ -50,12 +51,17 @@ function shownPath(key: string) {
 /** `_review_patch_id`: a patch without one ID has no identity and names no file. */
 function patch(rc: RC, range: Range, replayed: boolean): Patch {
   const files = new Map<string, string>();
-  // Before a replay nothing may be fetched. After it, Python's own read runs, and what it
-  // fetches stays in the replay store.
-  const env = replayed ? rc.o.env : localEnv(rc.o.env);
+  const env = localEnv(rc.o.env);
   const options = { cwd: rc.pre.repoDir, env, keepEnv: Object.keys(env) };
   const git = rev.reviewGit(rc.exec, options);
-  const diff = git(["diff", ...flags.split(" "), range.base, range.head, "--"]);
+  const diff = git([
+    ...SAFE_GIT.slice(2),
+    "diff",
+    ...flags.split(" "),
+    range.base,
+    range.head,
+    "--",
+  ]);
   if (
     diff.code !== 0 &&
     (!replayed || diff.code === GIT_TIMEOUT_CODE || diff.code === GIT_SPAWN_CODE)
@@ -75,9 +81,33 @@ function patch(rc: RC, range: Range, replayed: boolean): Patch {
   return { id, normalized, files };
 }
 
-/** A merge driver is an external program that each replay runs again: Python alone decides then. */
-export function runsDriver(rc: RC): boolean {
-  return rc.git(["config", "--get-regexp", String.raw`^merge\..*\.driver$`]).code !== 1;
+const SAFE_GIT =
+  "--no-replace-objects --no-lazy-fetch -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(
+    " ",
+  );
+
+/** Pure pre-effect guard for automatic merge verification (`remergeEmpty`). */
+export function requireIsolatedMerge(rc: RC, sha: string): void {
+  if (!rev.isCommitSha(sha)) throw new Defer("cap automatic merge");
+  const revRes = rc.git([...SAFE_GIT, "rev-list", "--parents", "-n", "1", sha]);
+  const parents = revRes.code === 0 ? revRes.text.trim().split(" ").slice(1) : [];
+  const [p1 = "", p2 = ""] = parents;
+  if (parents.length !== 2) throw new Defer("cap automatic merge");
+  const mbRes = rc.git([...SAFE_GIT, "merge-base", "--all", p1, p2]);
+  const bases = mbRes.code === 0 ? mbRes.text.trim().split("\n").filter(rev.isCommitSha) : [];
+  const mergeBase = bases[0];
+  if (bases.length !== 1 || mergeBase === undefined) throw new Defer("cap automatic merge");
+  const opts = { mergeBase, ours: p1, theirs: p2, target: sha, includeDiffDrivers: false };
+  if (!detectReplayEffects(rc.git, { ...opts, env: rc.o.env }).isolated)
+    throw new Defer("cap automatic merge");
+}
+
+/** Defer before replay if a supplied-base diff needs missing promisor objects. */
+export function requireLocalDiff(git: rev.Git, range: Range, env: RC["o"]["env"]): void {
+  const opts = { from: range.base, to: range.head, includeDiffDrivers: false, env };
+  const { kinds } = detectDiffEffects(git, opts);
+  if (kinds.includes("partial-object") || kinds.includes("unreadable"))
+    throw new Defer("cap patch diff");
 }
 
 /** The end of `patch_hold_detail`: name the changed files, or refuse an equal but unproven patch. */
