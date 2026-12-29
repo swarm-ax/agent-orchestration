@@ -446,7 +446,7 @@ for (const [name, setup, file, extra, expectedReason] of [
       const before = readFileSync(box.ledger);
       const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
       assert.equal(result.kind, "defer", JSON.stringify(result));
-      assert.match(result.reason, new RegExp(expectedReason));
+      assert.ok(result.reason.includes(expectedReason), result.reason);
       assert.deepEqual(readFileSync(box.ledger), before);
       const oracle = pythonSelect(box, args);
       assert.notEqual(oracle.status, 0, oracle.stdout);
