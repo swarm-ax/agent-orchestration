@@ -6,6 +6,7 @@
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { optStr, orchCommand } from "../landing/command.ts";
 import type { LandArgs } from "../landing/command.ts";
+import { safeRef } from "../shared/flat-ref.ts";
 import { isMap, projectedCounts, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -120,7 +121,7 @@ export function escalateStep(ref: string, rung: unknown, total: number, threshol
   const current = rung.startsWith("<") ? rung : shellQuote(rung);
   const cause = total >= threshold ? `findings --findings ${total}` : "rework";
   return (
-    `; run orch.py escalate --role implementer --ref ${shellQuote(ref)} --current ${current} ` +
+    `; run orch.py escalate --role implementer --ref ${shellQuote(safeRef(ref))} --current ${current} ` +
     `--cause ${cause} --available <provider:model,...> --complexity <complexity> --risk <risk>`
   );
 }

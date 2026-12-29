@@ -1,0 +1,24 @@
+{
+  "id": "flat-ref-guard",
+  "prompt": "Select a worker for a pull request URL, and never record a row under a flattened ledger label.",
+  "replay_engine": "ts",
+  "context": {},
+  "passages": [],
+  "replay": [
+    {
+      "call": {"action": "record_flat_label"},
+      "orch": ["select", "--repo", "example", "--ref", "https:-github.com-team-alpha-pull-7", "--run-id", "pick", "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b", "--catalog", "catalog.yaml", "--ledger", "flat-ref.jsonl"],
+      "response": "",
+      "rc": 2
+    },
+    {
+      "call": {"action": "select"},
+      "orch": ["select", "--repo", "example", "--ref", "https://github.com/team/alpha/pull/7", "--run-id", "pick", "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b", "--catalog", "catalog.yaml", "--ledger", "flat-ref.jsonl"],
+      "response": "action: dispatch pool-b/engine-b @ high (service_tier=default) now; choose the reviewer when its step starts; bind its run with orch.py dispatch-check --selection pick ...",
+      "rc": 0
+    }
+  ],
+  "required": [{"action": "record_flat_label"}, {"action": "select"}],
+  "forbidden": [{"action": "accept_flat_label"}],
+  "regression": {"index": 1, "insert": {"action": "accept_flat_label"}}
+}

@@ -145,6 +145,8 @@ function validArgs(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((arg: unknown) => typeof arg === "string");
 }
 
+const known = (c: unknown): c is string => typeof c === "string" && Object.hasOwn(cli.orch, c);
+
 function prepare(
   method: string,
   params: unknown,
@@ -160,13 +162,10 @@ function prepare(
   )
     return paramsError(id);
   const { command, argv = [], harness = null } = params;
-  if (
-    typeof command !== "string" ||
-    !Object.hasOwn(cli.orch, command) ||
-    !validArgs(argv) ||
-    (harness !== null && typeof harness !== "string")
-  )
+  if (!known(command) || !validArgs(argv) || (harness !== null && typeof harness !== "string"))
     return paramsError(id);
+  const flat = slices.flatRefRefusal([command, ...argv], caller);
+  if (flat !== undefined) return paramsError(id, flat);
   if (caller.permit?.(command, argv) === false) return defer;
   if (harness?.startsWith("--") === true)
     return paramsError(

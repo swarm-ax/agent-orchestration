@@ -1,5 +1,6 @@
 // The cap history of review rows that name no repository, and `_review_cap_actions` for one ref.
 import type { PyObject } from "../landing/forge/py-json.ts";
+import { safeRef } from "../shared/flat-ref.ts";
 import { ledgerRefKey } from "./ledger-fields.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import { numberedRounds, reviewOutcome, type ReviewOptions } from "./outcome.ts";
@@ -66,7 +67,7 @@ export function capActions(
   ) {
     const status = outcome === "" ? "decision needed" : outcome;
     const label = typeof latest.ref === "string" ? latest.ref : ref;
-    actions.push(`${ref}: review cap ${status}; run ${command(label)}`);
+    actions.push(`${ref}: review cap ${status}; run ${command(safeRef(label))}`);
   }
   return actions;
 }
