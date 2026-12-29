@@ -33,6 +33,7 @@ type Case = {
   assetsAt?: string;
   defers?: boolean;
   invalidChoice?: string;
+  refusal?: string;
 };
 
 const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
@@ -233,9 +234,11 @@ const cases: Case[] = [
   dfr("coordination out of range", ["--ref", "X", "--coordination", "9"]),
   dfr("glued flags", ["--ref=X", "--available=" + known]),
   dfr("empty ref beside a discovery file", ["--ref", "", "--available", "@found.txt"]),
-  dfr("user hold writes the ledger", ["--ref", "X", "--user-hold", "--needs", "provider:a/b"], {
-    defers: true,
-  }),
+  dfr(
+    "user hold refuses an unknown need without an assets file",
+    ["--ref", "X", "--user-hold", "--needs", "provider:a/b"],
+    { refusal: "error: unknown target 'b' in --needs" },
+  ),
   dfr("plan flag defers", ["--ref", "X", ...worker, "--available", known, "--plan", "p.md"], {
     defers: true,
   }),
@@ -401,6 +404,10 @@ for (const spec of cases) {
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
+      if (spec.refusal !== undefined) {
+        assert.equal(actual.exitCode, 1);
+        assert.ok(actual.stdout.startsWith(spec.refusal), actual.stdout);
+      }
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
