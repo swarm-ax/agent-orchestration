@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { board, runCases } from "./harness.process.test.ts";
+
+const NOW = "2026-12-01T12:00:00Z";
+const planMtime = Date.parse(NOW) / 1000;
+const PLAN = [
+  "## Current state",
+  "",
+  "| ID | Item | State | Needs owner | Note |",
+  "| --- | --- | --- | --- | --- |",
+  "| a1 | A | pending | no | café |",
+  "",
+].join("\n");
+
+const project = { home: { "assets.yaml": "version: 1\n", "plans/p1.md": PLAN }, planMtime };
+const overflow = {
+  ...project,
+  home: {
+    ...project.home,
+    "plans/p1.md": PLAN.replace(" | Note |", " | Decisions |").replace(
+      "café",
+      '[{"at":"n","text":"b","m":[1e999,-1e999]}]',
+    ),
+  },
+  mutates: true,
+};
+const args = ["--json", "--now", NOW];
+const publish = [...args, "--publish", "board.json"];
+
+await runCases([
+  board("JSON --publish writes the same bytes and returns the same page", publish, {
+    ...project,
+    mutates: true,
+  }),
+  board(
+    "JSON fields and exceptions filter the page but not the published report",
+    [...publish, "--exceptions", "--fields", "plans,language", "--limit", "2048"],
+    { ...project, mutates: true },
+  ),
+  board(
+    "JSON stale cursor returns an action after publishing",
+    [...publish, "--cursor", "p1-0000000000000000"],
+    { ...project, mutates: true },
+  ),
+  board("JSON rejects a non-finite decision value after publishing", publish, overflow),
+  board(
+    "JSON field projection can omit a non-finite decision value",
+    [...publish, "--fields", "language"],
+    overflow,
+  ),
+  board("JSON --publish works with an empty plans folder", publish, {
+    homeDirs: ["plans"],
+    mutates: true,
+  }),
+  board("JSON --publish errors when the plans folder is missing", publish),
+  board("JSON --publish errors with an unwritable target", publish, {
+    ...project,
+    dirs: ["board.json"],
+  }),
+  board(
+    "JSON --publish errors when the target overlaps plan state",
+    [...args, "--publish", "plans/existing.md", "--plans-dir", "plans"],
+    { files: { "plans/existing.md": PLAN }, planMtime },
+  ),
+  board(
+    "JSON --all refuses even before reading assets or the clock",
+    ["--json", "--all", "--now", "bad timestamp"],
+    { home: { "assets.yaml": "not: [valid" } },
+  ),
+  board(
+    "JSON invalid owner returns an action envelope",
+    [...args, "--mine", "invalid id"],
+    project,
+  ),
+  board(
+    "JSON invalid forge repository returns an action envelope",
+    [...args, "--reconcile", "--forge-repo", "not a repo"],
+    project,
+  ),
+  board(
+    "JSON --ack-version without an owner returns an action envelope",
+    [...args, "--ack-version", "1.0.0"],
+    project,
+  ),
+  board(
+    "JSON --nudge with --publish returns an error envelope before writing",
+    [...publish, "--nudge"],
+    project,
+  ),
+]);
+
+void test("engine CLI publishes a JSON board with AO_ALLOW_PYTHON=0", () => {
+  const root = mkdtempSync(join(tmpdir(), "board-json-flags-"));
+  try {
+    const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+    const oracle = fileURLToPath(
+      new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
+    );
+    const home = join(root, "home");
+    const planDir = join(home, "plans");
+    mkdirSync(planDir, { recursive: true });
+    const plan = join(planDir, "p1.md");
+    writeFileSync(plan, PLAN);
+    utimesSync(plan, planMtime, planMtime);
+    const env = {
+      PATH: process.env.PATH,
+      HOME: home,
+      AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
+      LANG: "C.UTF-8",
+      TZ: process.env.TZ,
+      PYTHONDONTWRITEBYTECODE: "1",
+    };
+    const opts = { cwd: root, env, encoding: "utf8", timeout: 10_000 } as const;
+    const expected = spawnSync("python3", [oracle, "board", ...publish], {
+      ...opts,
+      env: { ...env, _AO_HANDED_OFF: "1" },
+    });
+    assert.ifError(expected.error);
+    assert.equal(expected.status, 0, expected.stderr);
+    const target = join(root, "board.json");
+    const contents = readFileSync(target, "utf8");
+    rmSync(target);
+    const actual = spawnSync(process.execPath, [cli, "board", ...publish], {
+      ...opts,
+      env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+    });
+    assert.ifError(actual.error);
+    assert.equal(actual.status, expected.status, actual.stderr);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(actual.stderr, expected.stderr);
+    assert.equal(readFileSync(target, "utf8"), contents);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

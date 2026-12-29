@@ -17,6 +17,7 @@ import {
   boardItem,
   boardJsonOutput,
   decisionHistory,
+  PyFloat,
 } from "./board-json-output.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
 import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
@@ -36,7 +37,7 @@ type Envelope = {
   next_cursor: string | null;
 };
 
-type PlanEntry = { slug: string; json: string };
+type PlanEntry = { slug: string; encode: () => string };
 
 const byteLength = (text: string): number => Buffer.byteLength(text, "utf8");
 
@@ -48,22 +49,19 @@ function makeEnvelope(
   nextCursor: string | null = null,
   code = 0,
 ): Envelope {
-  const kind =
-    code !== 0
-      ? decision.startsWith("action: ")
-        ? "action"
-        : "error"
-      : decision.startsWith("action: ")
-        ? "action"
-        : "ok";
-  const summary =
-    decision.startsWith("action: ") || decision.startsWith("ok: ") || decision.startsWith("error: ")
-      ? decision.slice(kind.length + 2)
-      : decision;
+  const split = decision.indexOf(": ");
+  const prefix = split < 0 ? "" : decision.slice(0, split);
+  const recognized = ["action", "error", "ok"].includes(prefix);
+  const kind = recognized ? prefix : code === 0 ? "ok" : "error";
+  const summary = recognized ? decision.slice(split + 2) : decision;
+  const actionMarker = "; action: ";
+  const actionAt = kind === "error" ? summary.indexOf(actionMarker) : -1;
+  const next =
+    kind === "action" ? summary : actionAt < 0 ? "" : summary.slice(actionAt + actionMarker.length);
   return {
     schema: 1,
     ok: code === 0,
-    decision: { kind, code, summary, next: kind === "action" ? summary : null },
+    decision: { kind, code, summary, next: next || null },
     warnings,
     data,
     truncated,
@@ -71,14 +69,50 @@ function makeEnvelope(
   };
 }
 
-function omitData(data: Record<string, unknown>, decision: string, budget: number): Envelope {
+function omitData(
+  data: Record<string, unknown>,
+  decision: string,
+  budget: number,
+  code = 0,
+): Envelope {
   // Measure with truncated: false to match Python orch_json._omit_data.
-  const withWarning = makeEnvelope(data, decision, [OMIT_HINT], false);
+  const withWarning = makeEnvelope(data, decision, [OMIT_HINT], false, null, code);
   if (byteLength(JSON.stringify(withWarning) + "\n") <= budget) {
     withWarning.truncated = true;
     return withWarning;
   }
-  return makeEnvelope(data, `action: ${OMIT_HINT}`, [], true);
+  return makeEnvelope(data, `action: ${OMIT_HINT}`, [], true, null, code);
+}
+
+/** Wrap the plain command-level refusals the same way as orch_json.command_output. */
+export function boardJsonRefusal(
+  result: SelectionResult,
+  flags: ReadonlyMap<string, string | true>,
+): SelectionResult {
+  if (result.kind !== "handled" || result.exitCode === 0 || result.stdout.startsWith("{"))
+    return result;
+  const lines = result.stdout.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const decision =
+    lines.findLast((line) =>
+      ["action: ", "error: ", "ok: "].some((prefix) => line.startsWith(prefix)),
+    ) ?? "";
+  const { limit } = readJsonOptions(flags);
+  const code = result.exitCode;
+  const envelope = makeEnvelope(
+    {},
+    decision,
+    lines.filter((line) => line !== decision),
+    false,
+    null,
+    code,
+  );
+  const encoded = JSON.stringify(envelope) + "\n";
+  const stdout =
+    byteLength(encoded) <= limit
+      ? encoded
+      : JSON.stringify(omitData({}, decision, limit, code)) + "\n";
+  return { kind: "handled", exitCode: code, stdout, stderr: result.stderr };
 }
 
 function projectFields(
@@ -152,7 +186,7 @@ function renderPlanPage(
   for (let index = offset; index < plans.length; index++) {
     const plan = plans[index];
     if (plan === undefined) break;
-    let row = plan.json;
+    let row = plan.encode();
     let rowSize = byteLength(row) + (rows.length > 0 ? 1 : 0);
     if (size + rowSize > limit) {
       if (rows.length > 0) break;
@@ -245,29 +279,20 @@ function planJson(view: BoardStatus, asked: BoardProjection["asked"]): string {
   const year = Number(updated.slice(0, 4));
   if (updated.length !== 24 || year < 1 || year > 9999 || view.age >= 1e16)
     deferNow("board JSON timestamp needs Python");
-  const head = JSON.stringify({
+  return boardJsonOutput({
     plan: plan.slug,
     has_items: plan.rows !== undefined,
     last_updated_at: updated.slice(0, 19) + "+00:00",
-  });
-  // Python emits integral ages as floats too. Keep that spelling in the JSON number.
-  const age = Number.isInteger(view.age) ? view.age.toFixed(1) : String(view.age);
-  const tail = JSON.stringify({
+    age_hours: new PyFloat(view.age),
     stale: view.stale,
     lag_count: 0,
     owning_thread: plan.owner,
     forge_incomplete: false,
     nudge: null,
     ...(plan.holds.length === 0 ? {} : { holds: plan.holds }),
+    items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
     threads: [],
   });
-  const items = view.rows
-    .map((row) => boardJsonOutput(boardItem(view, row, asked.get(row))))
-    .join(",");
-  const marker = '"threads":[]';
-  const splitAt = tail.lastIndexOf(marker);
-  const withItems = tail.slice(1, splitAt) + `"items":[${items}],` + tail.slice(splitAt);
-  return head.slice(0, -1) + ',"age_hours":' + age + "," + withItems;
 }
 
 export function boardPage(
@@ -318,7 +343,7 @@ export function boardPage(
       // Python reads them for the repositories of the listed plans, so none without a plan.
       ...(views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))),
     ],
-    plans.map((view) => ({ slug: view.plan.slug, json: planJson(view, asked) })),
+    plans.map((view) => ({ slug: view.plan.slug, encode: () => planJson(view, asked) })),
     close,
     readJsonOptions(parsed.flags),
   );

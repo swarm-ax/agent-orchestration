@@ -48,12 +48,8 @@ const cases: Case[] = [
   ]),
 
   board("json without a plans folder", ["--json"]),
-  board("json refusal for a malformed owner ID defers", ["--json", "--mine", "bad id"], {
-    defers: true,
-  }),
-  board("json refusal for an empty owner ID defers", ["--json", "--mine="], {
-    defers: true,
-  }),
+  board("json refusal for a malformed owner ID", ["--json", "--mine", "bad id"]),
+  board("json refusal for an empty owner ID", ["--json", "--mine="]),
   board("json with owner questions", ["--json", "--mine", "owner-1", ...jsonTime], {
     home: { "plans/asked.md": "Owner thread: owner-1\n\n" + OWNED, "plans/note.md": "# Brief\n" },
     planMtime,
