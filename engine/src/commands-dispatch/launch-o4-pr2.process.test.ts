@@ -14,7 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { skillFile } from "../skill-dir.ts";
-import { beforeEffects } from "../slice-router/wrote.ts";
+import { beforeEffects, withBeforeWrite } from "../slice-router/wrote.ts";
 import { resolveGateTarget } from "./launch-gate.ts";
 import { runLaunch } from "./launch.ts";
 
@@ -151,6 +151,7 @@ function runNativeCli(args: readonly string[], ctx: ReturnType<typeof fixture>) 
 for (const [name, spec, flags, status] of [
   ["Codex resume payload", SPEC, RESUME, 0],
   ["resume with empty gate index", SPEC, RESUME, 0],
+  ["resume preserves an unrelated gate with Unicode metadata", SPEC, RESUME, 0],
   ["resume with custom output", SPEC, [...RESUME, "--out", "new/resume.json"], 0],
   ["compiled print brief", COMPILED, ["--print-brief"], 0],
   ["invalid compiled brief to stderr", COMPILED, ["--print-brief"], 1],
@@ -181,6 +182,20 @@ for (const [name, spec, flags, status] of [
     const setup = () => {
       if (name === "resume with empty gate index")
         writeFileSync(join(ctx.cwd, STATE, "ledger.jsonl.gates.json"), "{}\n");
+      if (name === "resume preserves an unrelated gate with Unicode metadata") {
+        const index = join(ctx.cwd, STATE, "ledger.jsonl.gates.json");
+        const state = JSON.parse(readFileSync(index, "utf8")) as Record<string, unknown>;
+        state["launch:orchard/#8"] = {
+          gate: "launch",
+          ref: "orchard/#8",
+          reason: "no-offers",
+          inputs: null,
+          grants: {},
+          followups: [],
+          note: "café",
+        };
+        writeFileSync(index, JSON.stringify(state));
+      }
       if (name === "invalid compiled brief to stderr")
         writeFileSync(join(ctx.cwd, "brief.txt"), "GOAL: only\n");
     };
@@ -305,3 +320,130 @@ for (const [name, spec, flags, reason] of [
     assert.deepEqual(snapshot(ctx.cwd), before);
   });
 }
+
+function pythonResume(ctx: ReturnType<typeof fixture>, setup = "") {
+  const prefix =
+    setup === ""
+      ? [skillFile("scripts/orch.py")]
+      : [
+          "-c",
+          `import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv.pop(1))
+import orch
+gate_state = orch._sibling_module("orch_gate_state")
+passed = gate_state._Gate.passed
+def race(self):
+    ${setup}
+    return passed(self)
+gate_state._Gate.passed = race
+sys.exit(orch.main())
+`,
+          skillFile("scripts"),
+        ];
+  return spawnSync("python3", [...prefix, "launch", ...command(RESUME)], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+    timeout: 25_000,
+  });
+}
+
+await test("an expired retry_after resolves as changed in Python and defers natively", (t) => {
+  const ctx = fixture(t, SPEC);
+  const index = join(ctx.cwd, STATE, "ledger.jsonl.gates.json");
+  const state = JSON.parse(readFileSync(index, "utf8")) as Record<string, Record<string, unknown>>;
+  for (const entry of Object.values(state)) entry.retry_after = "2026-11-25T00:00:00Z";
+  writeFileSync(index, JSON.stringify(state));
+  const before = snapshot(ctx.cwd);
+  assert.deepEqual(
+    beforeEffects(() => runLaunch(command(RESUME), ctx)),
+    {
+      status: "defer",
+      reason: "Codex resume gate needs Python",
+    },
+  );
+  assert.deepEqual(snapshot(ctx.cwd), before);
+  const oracle = pythonResume(ctx);
+  assert.equal(oracle.status, 0, oracle.stderr);
+  assert.ok(
+    readFileSync(join(ctx.cwd, STATE, "ledger.jsonl"), "utf8").includes(
+      '"reason":"resolved-changed"',
+    ),
+  );
+});
+
+await test("a ledger lock corrupted after preflight preserves the payload and emits Python's warning", (t) => {
+  const ctx = fixture(t, SPEC);
+  const lock = join(STATE, "ledger.jsonl.write.lock.sqlite");
+  const oracle = pythonResume(ctx, `Path(${JSON.stringify(lock)}).mkdir()`);
+  assert.equal(oracle.status, 0, oracle.stderr);
+  assert.ok(oracle.stdout.includes("note: gate telemetry could not be recorded;"));
+  const expected = snapshot(ctx.cwd, true);
+  ctx.reset();
+  const result = withBeforeWrite(
+    () => mkdirSync(join(ctx.cwd, lock)),
+    () => runLaunch(command(RESUME), ctx),
+  );
+  assert.deepEqual(result, {
+    status: "handled",
+    exitCode: 0,
+    stdout: oracle.stdout,
+    stderr: oracle.stderr,
+  });
+  assert.deepEqual(snapshot(ctx.cwd, true), expected);
+});
+
+await test("assets lock contention leaves the stale payload available for Python", (t) => {
+  const ctx = fixture(t, SPEC);
+  const args = command(RESUME);
+  const code = `import os, sqlite3, subprocess, sys
+path = sys.argv[1]
+fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+os.close(fd)
+with sqlite3.connect(path) as db:
+    db.executescript("CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1")
+    db.execute("BEGIN IMMEDIATE")
+    child = subprocess.run(sys.argv[2:], timeout=22)
+sys.exit(child.returncode)
+`;
+  const cli = spawnSync(
+    "python3",
+    [
+      "-c",
+      code,
+      ctx.assetsPath + ".lock.sqlite",
+      process.execPath,
+      join(import.meta.dirname, "../cli.ts"),
+      "launch",
+      ...args,
+    ],
+    {
+      cwd: ctx.cwd,
+      env: { ...ctx.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+      encoding: "utf8",
+      timeout: 25_000,
+    },
+  );
+  assert.ifError(cli.error);
+  assert.notEqual(cli.status, 0);
+  assert.ok(
+    (cli.stdout + cli.stderr).includes("static probe assets lock needs Python"),
+    cli.stdout + cli.stderr,
+  );
+  assert.equal(readFileSync(join(ctx.cwd, PAYLOAD), "utf8"), STALE);
+  const assetsLock = ctx.assetsPath + ".lock.sqlite";
+  const lockBytes = readFileSync(assetsLock);
+  const oracle = pythonResume(ctx);
+  assert.equal(oracle.status, 0, oracle.stderr);
+  const expected = snapshot(ctx.cwd, true);
+  ctx.reset();
+  writeFileSync(assetsLock, lockBytes, { mode: 0o600 });
+  assert.deepEqual(runLaunch(args, ctx), {
+    status: "handled",
+    exitCode: 0,
+    stdout: oracle.stdout,
+    stderr: oracle.stderr,
+  });
+  assert.deepEqual(snapshot(ctx.cwd, true), expected);
+});

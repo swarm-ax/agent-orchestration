@@ -1,10 +1,17 @@
-import { randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 
 import { refIdentity, safeRef } from "../commands/ledger/attempt.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
-import { AppendFailed, appendLine, hostLine, ledgerPath } from "../commands/ledger/store.ts";
+import {
+  AppendFailed,
+  appendLine,
+  appendPreflight,
+  hostLine,
+  LEDGER_LOCK,
+  ledgerPath,
+} from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
+import { readableLaunchLock } from "./launch-lock-state.ts";
 import {
   buildSelectReceiptRow,
   cleanupStaleLaunchPayloads,
@@ -28,7 +35,7 @@ export type { ParsedLaunchSpec };
 export type Offer = ResolvedOffer;
 export type Compiled = {
   message: string;
-  record?: (outPath: string, writePayload?: () => void) => DispatchResult;
+  record?: (outPath: string, writePayload: () => void, finishProbe: () => void) => DispatchResult;
 };
 
 export function selectionLedger(env: DispatchEnv, ref: string, explicitLedger?: string): string {
@@ -56,7 +63,7 @@ export function receipt(
   ts: string = localStamp(now),
   explicitLedger?: string,
 ): NonNullable<Compiled["record"]> {
-  const runId = randomUUID().replaceAll("-", "");
+  const runId = crypto.randomUUID().replaceAll("-", "");
   const row = buildSelectReceiptRow({
     ts,
     repo,
@@ -81,11 +88,11 @@ export function receipt(
       ...row,
       ref_identity: refIdentity(repo, ref),
       host_id: host,
-      idempotency_key: randomUUID().replaceAll("-", ""),
+      idempotency_key: crypto.randomUUID().replaceAll("-", ""),
       skill_version: skillVersion(),
     }),
   );
-  return (outPath, writePayload) => {
+  return (outPath, writePayload, finishProbe) => {
     if (safeRealPath(file) === safeRealPath(outPath))
       return deferNow("ledger path matches payload path");
     const writeFail = (error: unknown): DispatchResult =>
@@ -98,11 +105,18 @@ export function receipt(
     } catch (error) {
       return writeFail(error);
     }
+    appendPreflight(file);
+    try {
+      if (!readableLaunchLock(file + LEDGER_LOCK)) deferNow("ledger lock is unusable or busy");
+    } catch {
+      deferNow("ledger lock is unusable or busy");
+    }
+    finishProbe();
     const state: { writeError: unknown; wrote: boolean } = { writeError: undefined, wrote: false };
     // The payload is written once the ledger is open and checked, right before the receipt row.
     const ready = (): void => {
       try {
-        writePayload?.();
+        writePayload();
         state.wrote = true;
       } catch (error) {
         state.writeError = error;

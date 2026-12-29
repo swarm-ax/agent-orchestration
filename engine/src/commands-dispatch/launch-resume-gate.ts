@@ -46,7 +46,8 @@ export function checkResumeGate(
   )
     deferNow(reason);
   const entry = match[1];
-  if (!isDict(entry) || entry.get("inputs") !== null) deferNow(reason);
+  if (!isDict(entry) || entry.get("inputs") !== null || (entry.get("retry_after") ?? null) !== null)
+    deferNow(reason);
   appendPreflight(realLedger);
   try {
     const lock = realLedger + LEDGER_LOCK;

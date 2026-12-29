@@ -55,7 +55,7 @@ export type LaunchCliOutput = { stdout: string[]; stderr: string[] };
 export type PrivateWriteResult =
   | { ok: true; path: string }
   | { ok: false; error: string; code?: string };
-function pyJsonDumps(value: unknown, indent?: number): string {
+export function pyJsonDumps(value: unknown, indent?: number): string {
   const raw = JSON.stringify(value, null, indent);
   let out = "";
   for (let i = 0; i < raw.length; i++) {

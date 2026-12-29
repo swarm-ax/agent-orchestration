@@ -108,7 +108,7 @@ export function checkStaticProbe(env: DispatchEnv): void {
 }
 
 /** Reproduce the static probe before returning a preview or cleaning a refused payload. */
-export function finishRefusalProbe(env: DispatchEnv): void {
+export function finishCheckedStaticProbe(env: DispatchEnv): void {
   checkStaticProbe(env);
   try {
     finishStaticProbe(env);

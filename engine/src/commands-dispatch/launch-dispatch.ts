@@ -6,6 +6,7 @@ import { buildPayload, reportBriefPreview, slugOf, type BuiltLaunch } from "./la
 import * as briefs from "./launch-compiled.ts";
 import {
   checkStaticProbe,
+  finishCheckedStaticProbe,
   finishLaunchLocks,
   launchGateLedger,
   type OutputTarget,
@@ -49,8 +50,9 @@ function finishDispatch(
   };
   let report: DispatchResult | undefined;
   if (compiled?.record !== undefined) {
-    report = compiled.record(outPath, writePayload);
+    report = compiled.record(outPath, writePayload, () => finishCheckedStaticProbe(env));
   } else {
+    finishCheckedStaticProbe(env);
     try {
       writePayload();
     } catch (e) {
@@ -60,9 +62,19 @@ function finishDispatch(
       ]);
     }
   }
-  if (report && report.status === "handled" && report.exitCode !== 0) return report;
-  finishLaunchLocks(specAbs, env, options.ledger, options.clock?.stamp, resumeGate);
-  if (report) return report;
+  if (report !== undefined && (report.status === "defer" || report.exitCode !== 0)) return report;
+  const warning = finishLaunchLocks(specAbs, env, options.ledger, options.clock?.stamp, resumeGate);
+  if (report !== undefined) {
+    if (warning === undefined) return report;
+    const actionStart = report.stdout.lastIndexOf("\naction: ") + 1;
+    return {
+      status: "handled",
+      exitCode: report.exitCode,
+      stdout:
+        report.stdout.slice(0, actionStart) + warning + "\n" + report.stdout.slice(actionStart),
+      stderr: report.stderr,
+    };
+  }
   const deg = roles.reviewerDegradation(r);
   const out = formatLaunchOutput({
     role: spec.role,
@@ -89,6 +101,7 @@ function finishDispatch(
     preNotes: r.preNotes,
     notes: r.notes,
   });
+  if (warning !== undefined) out.stdout.splice(-1, 0, warning);
   return handled(0, out.stdout, out.stderr);
 }
 

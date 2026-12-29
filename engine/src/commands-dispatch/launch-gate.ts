@@ -4,14 +4,20 @@ import { dirname, join, resolve } from "node:path";
 
 import { withAssetsLock } from "../commands/assets/lock.ts";
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
-import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
 import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
 import { appendLine, hostLine, ledgerPath, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { boundedLock } from "../commands/review/reviews-lock.ts";
+import { pyJsonDumps } from "./launch-payload.ts";
 
-type GateEntry = { gate?: unknown; ref?: unknown; reason?: unknown; inputs?: unknown };
+type GateEntry = {
+  gate?: unknown;
+  ref?: unknown;
+  reason?: unknown;
+  inputs?: unknown;
+  retry_after?: unknown;
+};
 
 function readGateState(gatesIndex: string): Record<string, GateEntry> | undefined {
   try {
@@ -81,20 +87,18 @@ export function finishStaticProbe(env: GateEnv): void {
   withAssetsLock(resolve(env.cwd ?? process.cwd(), env.assetsPath), () => undefined);
 }
 
-/** Acquire assets/gates locks and resolve any prior `launch:<repo>/<item-hash>` gate entry.
- * When the gates lock is unusable, leaves `gates.json` untouched instead of writing unlocked. */
+/** Resolve the launch gate after publishing its payload, with best-effort telemetry. */
 export function finishLaunchLocks(
   specAbs: string,
   env: GateEnv & { env?: Readonly<Record<string, string | undefined>> | undefined },
   explicitLedger?: string,
   nowStamp?: string,
   resumeGate?: string | null,
-): void {
-  finishStaticProbe(env);
-  const target = resolveGateTarget(specAbs, env, explicitLedger);
-  if (target === undefined) return;
-  const { gatesIndex, realLedger, suffix } = target;
+): string | undefined {
   try {
+    const target = resolveGateTarget(specAbs, env, explicitLedger);
+    if (target === undefined) return undefined;
+    const { gatesIndex, realLedger, suffix } = target;
     boundedLock(30).lock(gatesLockPath(gatesIndex), (): boolean => {
       const state = readGateState(gatesIndex);
       if (state === undefined) return false;
@@ -105,7 +109,11 @@ export function finishLaunchLocks(
         return false;
       }
       const entry = state[matchKey];
-      if (resumeGate !== undefined && entry?.inputs !== null) return false;
+      if (
+        resumeGate !== undefined &&
+        (entry?.inputs !== null || (entry.retry_after ?? null) !== null)
+      )
+        return false;
       const ref = typeof entry?.ref === "string" ? entry.ref : "";
       const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
       const ts = nowStamp ?? `${new Date().toISOString().slice(0, 19)}+00:00`;
@@ -129,11 +137,11 @@ export function finishLaunchLocks(
       appendLine(realLedger, row, false);
       delete state[matchKey];
       if (Object.keys(state).length === 0) removeMarkedFile(gatesIndex);
-      else writeAtomic(gatesIndex, `${JSON.stringify(state)}\n`, 0o600);
+      else writeAtomic(gatesIndex, `${pyJsonDumps(state)}\n`, 0o600);
       return true;
     });
-  } catch (error) {
-    if (error instanceof LandingLockUnusable) return;
-    throw error;
+  } catch {
+    return "note: gate telemetry could not be recorded; restore the local ledger and gate index";
   }
+  return undefined;
 }

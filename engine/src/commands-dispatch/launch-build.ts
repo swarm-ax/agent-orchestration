@@ -4,7 +4,7 @@ import { preference } from "../core/entry.ts";
 import * as briefs from "./launch-compiled.ts";
 import {
   buildCodexPayload,
-  finishRefusalProbe,
+  finishCheckedStaticProbe,
   launchLanguage,
   refuseExecution,
   type OutputTarget,
@@ -147,7 +147,7 @@ export function buildPayload(
       ? buildCodexPayload(payload, r, spec.workspace, repoDir, env, options)
       : payload;
   if (typeof ready === "string") {
-    finishRefusalProbe(env);
+    finishCheckedStaticProbe(env);
     return refuseExecution(target, ready);
   }
   return { payload: ready, compiled, phaseRef, repoBase };
@@ -158,7 +158,7 @@ export function reportBriefPreview(
   r: ResolvedOffer,
   env: DispatchEnv,
 ): DispatchResult {
-  finishRefusalProbe(env);
+  finishCheckedStaticProbe(env);
   if ("status" in built) return built;
   const degraded = roles.reviewerDegradation(r);
   const report = formatCompiledLaunchOutput({
