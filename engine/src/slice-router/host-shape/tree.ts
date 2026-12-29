@@ -42,6 +42,15 @@ export function tree(dir: string): Tree {
 }
 
 /**
+ * `tree` without the permanent lock files and their SQLite sidecars. Only for a defer after a race
+ * under the lock (#3000); every other defer compares the whole `tree`.
+ */
+export function stateTree(dir: string): Tree {
+  const lock = pythonRegex(String.raw`\.lock(?:\.sqlite)?(?:-wal|-shm|-journal)?$`);
+  return Object.fromEntries(Object.entries(tree(dir)).filter(([name]) => lock.exec(name) === null));
+}
+
+/**
  * The tree of a finished run. The checkout's index bytes record each copy's inodes and mtimes, so
  * its entry holds instead what Git reads from it: version, entries with their flags, resolve-undo
  * records and status. The bytes of every other file stay.
