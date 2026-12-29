@@ -1,15 +1,25 @@
 import { git, hasCommit, isAncestor, isSha, isShallow } from "./git-ops.ts";
+import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 const REF = "refs/ao-queue/state";
 export type WalPull = Record<"headSha" | "originalBase", string> &
   Record<"retargeted", boolean> & { number: number; external?: true };
-type Ledger = { version: 1; requeueCounts: Record<string, number>; updatedAt: number };
-export type ActiveWal = Ledger &
-  Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", string> &
+type Ledger = { requeueCounts: Record<string, number>; updatedAt: number };
+type Batch = Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", string> &
   Record<"attempt" | "infraRetries", number> &
   Partial<Record<"validationRunId" | "notBeforeMs", number>> & { pulls: WalPull[] };
+export type ActiveWal = Ledger & Batch & { version: 1 };
 export type IdleWal = Ledger &
-  Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", null> & { pulls: [] };
-export type QueueWal = ActiveWal | IdleWal;
+  Record<"batchId" | "baseSha" | "candidateSha" | "tempBranch", null> & { version: 1; pulls: [] };
+export type Lane = 0 | 1;
+export type ProbeSlot = Batch & { lane: Lane };
+export type PendingBisect = { pulls: number[]; depth: number };
+export type ProbingWal = Ledger & {
+  version: 2;
+  probes: ProbeSlot[];
+  batchId?: undefined;
+  pendingBisect?: PendingBisect;
+};
+export type QueueWal = ActiveWal | IdleWal | ProbingWal;
 const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;
 type Sha = string | null;
 type Kind = "already-landed" | "resume-batch" | "base-moved";
@@ -28,28 +38,53 @@ const isPull = (pull: WalPull) =>
   [undefined, true].includes(pull.external);
 const isRequeue = ([key, count]: [string, unknown]) =>
   /^[1-9]\d*:[0-9a-f]{40}$/u.test(key) && isCount(count);
-const isBatch = (wal: QueueWal) =>
-  wal.batchId === null
-    ? ([wal.baseSha, wal.candidateSha, wal.tempBranch] as unknown[]).every((v) => v === null) &&
-      !wal.pulls.length
-    : isText(wal.batchId) &&
-      /^[\w.-]+$/u.test(wal.batchId) &&
-      [wal.baseSha, wal.candidateSha].every(isSha) &&
-      isText(wal.tempBranch) &&
-      BRANCH.test(wal.tempBranch) &&
-      [wal.attempt, wal.infraRetries].every(isCount) &&
-      [wal.validationRunId, wal.notBeforeMs].every(isOptionalCount);
+const isBatch = (batch: Batch) =>
+  Array.isArray(batch.pulls) &&
+  batch.pulls.every(isPull) &&
+  isText(batch.batchId) &&
+  /^[\w.-]+$/u.test(batch.batchId) &&
+  [batch.baseSha, batch.candidateSha].every(isSha) &&
+  isText(batch.tempBranch) &&
+  BRANCH.test(batch.tempBranch) &&
+  [batch.attempt, batch.infraRetries].every(isCount) &&
+  [batch.validationRunId, batch.notBeforeMs].every(isOptionalCount);
+const isIdle = (wal: IdleWal) =>
+  ([wal.baseSha, wal.candidateSha, wal.tempBranch] as unknown[]).every((v) => v === null) &&
+  Array.isArray(wal.pulls) &&
+  (wal.pulls as unknown[]).length === 0;
+const isDistinct = (values: unknown[]) => new Set(values).size === values.length;
+const isSlot = (slot: ProbeSlot) =>
+  isRecord(slot) && [0, 1].includes(slot.lane) && isBatch(slot) && slot.pulls.length > 0;
+const isPending = (pending: PendingBisect) =>
+  isRecord(pending) &&
+  Array.isArray(pending.pulls) &&
+  pending.pulls.length > 0 &&
+  pending.pulls.every((number) => isCount(number) && number > 0) &&
+  isDistinct(pending.pulls) &&
+  isCount(pending.depth) &&
+  pending.depth >= 1 &&
+  pending.depth <= CONFIG.maxBisectDepth;
+const isProbing = ({ probes, batchId, pendingBisect }: ProbingWal) =>
+  (batchId as unknown) === undefined &&
+  (pendingBisect === undefined || isPending(pendingBisect)) &&
+  Array.isArray(probes) &&
+  [1, 2].includes(probes.length) &&
+  probes.every(isSlot) &&
+  isDistinct(probes.map((slot) => slot.lane)) &&
+  isDistinct(probes.map((slot) => slot.batchId));
+const isBody = (wal: QueueWal) => {
+  if (wal.version === 2) return isProbing(wal);
+  if ((wal.version as unknown) !== 1) return false;
+  return wal.batchId === null ? isIdle(wal) : isBatch(wal);
+};
 function parseWal(text: string): QueueWal {
   const wal = JSON.parse(text) as QueueWal;
   const valid =
     isRecord(wal) &&
-    (wal.version as unknown) === 1 &&
     isCount(wal.updatedAt) &&
     isRecord(wal.requeueCounts) &&
     Object.entries(wal.requeueCounts).every(isRequeue) &&
-    Array.isArray(wal.pulls) &&
-    wal.pulls.every(isPull) &&
-    isBatch(wal);
+    isBody(wal);
   if (!valid) throw new Error(`invalid ${REF} state.json`);
   return wal;
 }
@@ -86,3 +121,61 @@ export function reconcileWal(repo: string, baseTipSha: string, wal: ActiveWal): 
   if (baseTipSha === wal.baseSha) return { kind: "resume-batch", wal };
   return { kind: "base-moved", wal, retargetsToRestore: wal.pulls.filter((p) => p.retargeted) };
 }
+export type Own = {
+  lane?: Lane | undefined;
+  siblings: ProbeSlot[];
+  pendingBisect?: PendingBisect | undefined;
+};
+type Held = { wal: ActiveWal; own: Own };
+export function heldBatches(wal: QueueWal | null): Held[] {
+  if (wal === null || wal.batchId === null) return [];
+  if (wal.version === 1) return [{ wal, own: { siblings: [] } }];
+  const { probes, requeueCounts, updatedAt, pendingBisect } = wal;
+  return probes.map(({ lane, ...batch }) => ({
+    wal: { version: 1, ...batch, requeueCounts, updatedAt },
+    own: { lane, siblings: probes.filter((other) => other.lane !== lane), pendingBisect },
+  }));
+}
+
+function withSiblings(own: Own, wal: ActiveWal | IdleWal): QueueWal {
+  const { lane, siblings, pendingBisect } = own;
+  const { requeueCounts, updatedAt } = wal;
+  const shared = {
+    version: 2 as const,
+    requeueCounts,
+    updatedAt,
+    ...(pendingBisect === undefined ? {} : { pendingBisect }),
+  };
+  if (wal.batchId === null) return siblings.length === 0 ? wal : { ...shared, probes: siblings };
+  if (lane === undefined) return wal;
+  const { validationRunId, notBeforeMs, ...rest } = wal;
+  const { batchId, baseSha, candidateSha, tempBranch, attempt, infraRetries, pulls } = rest;
+  const slot: ProbeSlot = {
+    lane,
+    batchId,
+    baseSha,
+    candidateSha,
+    tempBranch,
+    attempt,
+    infraRetries,
+    pulls,
+    ...(validationRunId === undefined ? {} : { validationRunId }),
+    ...(notBeforeMs === undefined ? {} : { notBeforeMs }),
+  };
+  const probes = [...siblings, slot].toSorted((a, b) => a.lane - b.lane);
+  return { ...shared, probes };
+}
+
+export type SaveBatch = (
+  wal: ActiveWal | IdleWal,
+  old: string | null,
+) => {
+  wal: QueueWal;
+  refSha: string;
+};
+export const batchWriter =
+  (repo: string, remote: string, own: Own): SaveBatch =>
+  (wal, old) => {
+    const next = withSiblings(own, wal);
+    return { wal: next, refSha: writeWalCas(repo, remote, next, old) };
+  };
