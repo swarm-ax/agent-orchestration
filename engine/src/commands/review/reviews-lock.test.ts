@@ -131,7 +131,13 @@ void test("AO_REVIEWS_LOCK_TIMEOUT_MS is a positive integer, else 30 s; a deadli
   ])
     assert.equal(limit(bad), 30_000, String(bad));
   assert.deepEqual(
-    [limit(undefined, 1_000), limit("200", 1_000), limit("200", 0)],
-    [1_000, 200, 0],
+    [
+      limit(undefined, 1_000),
+      limit("200", 1_000),
+      limit("200", 0),
+      limit("200", -1),
+      limit("200", Number.NaN),
+    ],
+    [1_000, 200, 0, 0, 0],
   );
 });

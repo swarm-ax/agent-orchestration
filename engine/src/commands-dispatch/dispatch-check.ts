@@ -93,7 +93,7 @@ function selectionRefusal(
     rawObs !== undefined &&
     rawObs !== "-" &&
     repoName === undefined;
-  const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
+  const loadAttempt = (): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
     let found: ReturnType<typeof readReceipt>;
     let file: ReturnType<typeof normalizeObserved>;
@@ -103,7 +103,7 @@ function selectionRefusal(
       assets = receiptAssets(checkout, prepared.assetsPath);
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
-      found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
+      found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
       if (checkRangeFirst) {
         // Python refuses an incompatible receipt range before decoding the observation.
         if (typeof found !== "string") {
@@ -134,7 +134,7 @@ function selectionRefusal(
     }
     return { args: attemptArgs, accepted: found, file };
   };
-  const first = loadAttempt(false);
+  const first = loadAttempt();
   if ("status" in first) return first;
   return runVerdict(first, checkout, loadAttempt, hooks);
 }
