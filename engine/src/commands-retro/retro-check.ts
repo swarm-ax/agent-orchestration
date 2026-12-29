@@ -11,31 +11,38 @@ import {
   type RetroEnv,
 } from "./types.ts";
 
+const RETRO_CHECK_VALUED = {
+  "--repo": null,
+  "--dispatch": null,
+  "--signature": null,
+  "--file": null,
+  "--base": null,
+  "--head": null,
+  "--diff-base": null,
+  "--issue-body": null,
+  "--owner-approved": null,
+  "--claim": null,
+  "--severity": ["P0", "P1", "P2", "P3"],
+  "--rows": null,
+  "--issue": null,
+  "--target-repo": null,
+  "--upstream-issue": null,
+  "--now": null,
+} as const;
+
+const RETRO_CHECK_SWITCHES = ["--release", "--full"] as const;
+
 const RETRO_CHECK: Spec = {
   command: "retro-check",
   usageTail: " (scale: --full --help)",
-  valued: {
-    "--repo": null,
-    "--dispatch": null,
-    "--signature": null,
-    "--file": null,
-    "--base": null,
-    "--head": null,
-    "--diff-base": null,
-    "--owner-approved": null,
-    "--claim": null,
-    "--severity": ["P0", "P1", "P2", "P3"],
-    "--rows": null,
-    "--issue": null,
-    "--target-repo": null,
-    "--upstream-issue": null,
-  },
-  switches: ["--release"],
+  valued: RETRO_CHECK_VALUED,
+  switches: RETRO_CHECK_SWITCHES,
   required: ["--repo"],
   exclusive: [
     ["--dispatch", "--file"],
     ["--rows", "--issue", "--release"],
   ],
+  lastWins: [...Object.keys(RETRO_CHECK_VALUED), ...RETRO_CHECK_SWITCHES],
 };
 
 /** A repository name `_repo_key` and `_shown` leave unchanged: one short path segment. */
@@ -59,12 +66,15 @@ function checkMode(get: (name: string) => string | undefined, release: boolean):
     refuse("use --target-repo and --upstream-issue with --upstream TRACKING-ISSUE");
   if (dispatch === undefined && get("--diff-base") !== undefined)
     refuse("use --dispatch ITEM for --diff-base, --new-path or --deleted-path");
+  if (dispatch === undefined && get("--issue-body") !== undefined)
+    refuse("use --dispatch ITEM for --paths or --issue-body");
 }
 
 /**
  * `orch.py retro-check` in a sandbox without assets, ledger, plans, git or checkout policy:
- * the missing `--repo` usage error, the mode refusals and the empty-ledger report. Reservations,
- * dispatches, landing lanes, upstream filing, `--full` and every real ledger defer.
+ * the missing `--repo` usage error, the mode refusals (including `--issue-body`), `--full`,
+ * `--now`, repeated flags (`lastWins`), and the empty-ledger report. Reservations, dispatches,
+ * landing lanes, upstream filing and every real ledger defer.
  */
 export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const help = helpText("retro-check", argv, env.env);
