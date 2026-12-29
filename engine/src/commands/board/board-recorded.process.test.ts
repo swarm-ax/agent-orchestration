@@ -174,18 +174,6 @@ const recorded: Spec[] = [
 
 const unported: Spec[] = [
   {
-    name: "a decision entry that is not flat",
-    plans: { "a.md": decided([asks("a1", { decisions: [{ ...said("x"), n: 1.5 }] })]) },
-    defers: "decision entry needs Python",
-  },
-  {
-    name: "a decision entry with index-like keys",
-    plans: {
-      "a.md": decided([asks("a1", { decisions: [{ ...said("x"), "9": "a", "10": "b" }] })]),
-    },
-    defers: "decision entry needs Python",
-  },
-  {
     name: "a decision cell only Python parses",
     plans: { "a.md": decided([asks("a1", { decisions: "[NaN]" })]) },
     defers: "decision cell needs Python",

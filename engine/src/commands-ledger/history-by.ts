@@ -6,14 +6,16 @@ import { entryRole, ledgerRefKey, parsePme } from "../commands/review/ledger-fie
 import { openCatalog } from "../host/catalog.ts";
 import { parseEntryLine, retention, type Row } from "../host/ledger.ts";
 import { roundHalfEven } from "../outcomes/entry.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { norm, resolver, type Resolve } from "../reviewer-selection/entry.ts";
+import {
+  compareCodePoints,
+  needsTierActionCheck,
+  floatRepr,
+  stringRepr,
+} from "./history-shared.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const EVENTS = ["select", "complete", "escalate", "usage"];
-const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z`);
-const PROVIDER_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
-const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
 const CAP = 10;
 
 type Group = {
@@ -36,53 +38,20 @@ function floatNumber(value: unknown): number | undefined {
   return typeof raw === "number" ? raw : undefined;
 }
 
-function isPrintableAscii(text: string): boolean {
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) return false;
-  }
-  return true;
-}
-
-function checkFloat(n: number): void {
-  if (!Number.isFinite(n) || (n !== 0 && Math.abs(n) < 1e-4) || Math.abs(n) >= 1e16) {
-    deferNow("grouping needs Python");
-  }
-}
-
-function formatFloat(n: number): string {
-  checkFloat(n);
-  return Number.isInteger(n) ? `${n}.0` : String(n);
-}
-
 function pyNumber(value: number): string {
   if (Number.isInteger(value)) {
     if (!Number.isSafeInteger(value)) deferNow("grouping needs Python");
     return String(value);
   }
-  checkFloat(value);
-  return String(value);
+  return floatRepr(value);
 }
 
 function pyRepr(value: unknown, inCost = false): string {
   if (value === undefined || value === null) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "string") {
-    if (!isPrintableAscii(value)) deferNow("grouping needs Python");
-    const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
-    const escaped = value
-      .replaceAll("\\", "\\\\")
-      .replaceAll(quote, `\\${quote}`)
-      .replaceAll("\n", "\\n")
-      .replaceAll("\r", "\\r")
-      .replaceAll("\t", "\\t");
-    return `${quote}${escaped}${quote}`;
-  }
+  if (typeof value === "string") return stringRepr(value);
   const f = floatNumber(value);
-  if (f !== undefined) {
-    if (Object.is(f, -0)) deferNow("grouping needs Python");
-    return formatFloat(f);
-  }
+  if (f !== undefined) return floatRepr(f);
   if (typeof value === "number") {
     if (Object.is(value, -0) || (inCost && Number.isInteger(value)))
       deferNow("grouping needs Python");
@@ -98,7 +67,7 @@ function pyPart(value: unknown): string {
   if (value === true) return "True";
   if (typeof value === "string") return value;
   const f = floatNumber(value);
-  if (f !== undefined) return f === 0 ? "?" : formatFloat(f);
+  if (f !== undefined) return f === 0 ? "?" : floatRepr(f);
   if (typeof value === "number") return pyNumber(value);
   if (Array.isArray(value))
     return value.length === 0 ? "?" : `[${value.map((item) => pyRepr(item)).join(", ")}]`;
@@ -233,8 +202,7 @@ function pyCost(rawCost: unknown): string {
   if (Array.isArray(rawCost))
     return rawCost.length === 0 ? "?" : `[${rawCost.map((item) => pyRepr(item, true)).join(", ")}]`;
   if (typeof rawCost === "number" && !Number.isInteger(rawCost)) {
-    checkFloat(rawCost);
-    return String(rawCost);
+    return pyPart(rawCost);
   }
   deferNow("grouping needs Python");
 }
@@ -270,17 +238,6 @@ function countFinish({ group, finish }: Attempt): void {
     }
     group.counted++;
   }
-}
-
-function needsTierActionCheck(row: Row): boolean {
-  const thread = row.tier_thread;
-  const tier = row.service_tier;
-  if (typeof thread !== "string" || !RUN_ID.test(thread)) return false;
-  if (typeof tier !== "string" || tier.trim() === "") return false;
-  if (STANDARD_TIERS.has(tier.trim().toLowerCase())) return false;
-  const provider = row.provider;
-  const hasProvider = typeof provider === "string" && PROVIDER_ID.test(provider);
-  return hasProvider || row.source === "codex" || row.source === "claude";
 }
 
 function escalatedFrom(row: Record<string, unknown>, raw: string): string {
@@ -331,7 +288,7 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
   }
   for (const attempt of attempts) countFinish(attempt);
   return Array.from(groups.values()).sort(
-    (a, b) => b.refs.size - a.refs.size || (a.key < b.key ? -1 : Number(a.key > b.key)),
+    (a, b) => b.refs.size - a.refs.size || compareCodePoints(a.key, b.key),
   );
 }
 

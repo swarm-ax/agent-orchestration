@@ -168,7 +168,7 @@ void test("snapshot stale drift is bounded while fragment stale, disallowed, and
   }
 });
 
-void test("the four and eight process shards cover and balance the eligible tests", () => {
+void test("the four, eight and twelve process shards cover and balance the eligible tests", () => {
   const files = globSync("**/*.test.ts", {
     cwd: engineRoot,
     exclude: ["**/node_modules/**"],
@@ -196,7 +196,7 @@ void test("the four and eight process shards cover and balance the eligible test
       "and update engine/tooling/test-timing/process-weights.json with per-file medians in seconds. " +
       `Unweighted files: ${missing.join(", ")}`,
   );
-  for (const shardCount of [4, 8]) {
+  for (const shardCount of [4, 8, 12]) {
     const shards = Array.from({ length: shardCount }, (_, index) =>
       processShard(eligible, `${index + 1}/${shardCount}`),
     );

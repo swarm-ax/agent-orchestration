@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 
-import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
@@ -36,6 +36,7 @@ export function stampUnseen(entries: YamlValue[], nowIso: string): boolean {
 export type ListingContext = {
   args: { vals: ReadonlyMap<string, string>; flags: ReadonlySet<string> };
   harness: string | undefined;
+  available: string[] | undefined;
   assetsPath: string;
   catalog: string;
   plans: string;
@@ -67,9 +68,9 @@ export function followupSummary(
   entries: YamlMap[],
   ctx: ListingContext,
 ): { lines: string[]; holds: string[]; count: number } {
-  const { vals, flags } = ctx.args;
+  const { flags } = ctx.args;
   const now: models.Now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
-  const available = vals.get("--available")?.split(",").map(strip).filter(Boolean);
+  const { available } = ctx;
   const path = ctx.catalog || skillFile("catalog.yaml");
   const catalog = existsSync(path)
     ? models.loadCatalog(path, ctx.assetsPath)

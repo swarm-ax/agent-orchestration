@@ -126,24 +126,17 @@ function readAssets(path: string): string {
   }
 }
 
-const hasEntries = (value: unknown): boolean =>
-  value !== undefined && value !== null && !(Array.isArray(value) && value.length === 0);
-
 function checkAssets(
   path: string,
   env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+  nowMs: number,
   home?: string,
 ): string[] {
   const text = readAssets(path);
-  const { assets, notices } = capabilityAssets(text, path, env, home);
+  const { assets, notices } = capabilityAssets(text, path, env, nowMs, home);
   if (!text.split("\n").some((line) => line.startsWith("providers:")))
     deferNow("initializing probe assets needs Python");
 
-  if (
-    hasEntries(preference(assets, "approved_fast")) ||
-    hasEntries(preference(assets, "approved_emergency"))
-  )
-    deferNow("probe follow-ups or approvals need Python");
   const layout = preference(assets, "ledger.layout");
   if (layout !== undefined && layout !== "single") deferNow("ledger layout needs Python");
 
@@ -220,7 +213,7 @@ export function runProbeCapabilities(
     const assets = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
     checkFastTierConfig(cwd, home, env, assets);
     const beside = dirname(resolve(assets));
-    const notices = checkAssets(assets, env, home);
+    const notices = checkAssets(assets, env, (asOf ?? now * 1000) / 1000, home);
     const givenLedger = flags.get("--ledger");
     const ledger =
       givenLedger === undefined ? join(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);

@@ -1,8 +1,0 @@
-{
-  "src/commands-dispatch/cut-points.process.test.ts": 2.3,
-  "src/commands-routing/cut-points.process.test.ts": 2.1,
-  "src/commands/board/cut-points.process.test.ts": 1.9,
-  "src/commands/landing/cut-points.process.test.ts": 4.0,
-  "src/commands/review/cut-points.process.test.ts": 3.4,
-  "src/commands/review/git-watch-semantic.process.test.ts": 0.3
-}

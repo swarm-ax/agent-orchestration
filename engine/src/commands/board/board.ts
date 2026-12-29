@@ -18,7 +18,6 @@ import {
   clock,
   formatNudgeLines,
   makeBoardReconcile,
-  noAlerts,
   NUDGE_STATE,
   nudgeCandidates,
   nudgeDay,
@@ -26,6 +25,8 @@ import {
   preflightBoardNudgeState,
   publishBoard,
   publishError,
+  formatAlertLines,
+  readAlerts,
   requirePortedSections,
   withProposal,
 } from "./extras.ts";
@@ -134,11 +135,6 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
     assets !== undefined
       ? { ...requirePortedSections(env, parsed, assets), assetsSeen }
       : undefined;
-  if (assets !== undefined) noAlerts(pdir);
-  if (parsed.flags.has("--publish") && parsed.flags.has("--mine"))
-    deferNow("board publish writes a file");
-  if (parsed.flags.has("--publish") && parsed.flags.has("--reconcile"))
-    deferNow("board publish with --reconcile needs Python");
   if (parsed.flags.has("--forge-repo") && !parsed.flags.has("--reconcile"))
     deferNow("--forge-repo without --reconcile needs Python");
   // A host without assets has no other guard, and the claim writes the nudge state.
@@ -186,7 +182,11 @@ function makePublish(
 ) {
   if (publishTarget === undefined) return undefined;
   const assetsFlag = parsed.flags.get("--assets");
-  return (projection: Parameters<typeof publishBoard>[5]) =>
+  return (
+    projection: Parameters<typeof publishBoard>[5],
+    beforeWrite?: Parameters<typeof publishBoard>[6],
+    afterWrite?: Parameters<typeof publishBoard>[7],
+  ) =>
     publishBoard(
       env,
       publishTarget,
@@ -194,6 +194,8 @@ function makePublish(
       language ?? "en",
       typeof assetsFlag === "string" ? assetsFlag : undefined,
       projection,
+      beforeWrite,
+      afterWrite,
     );
 }
 
@@ -255,7 +257,6 @@ function showBoard(
     publishTarget === undefined
   )
     return empty(true);
-  if (assets === undefined && hasPlans) noAlerts(pdir);
   const mode = structured ? "board-json" : "board";
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
   const read = () => (hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : []);
@@ -275,6 +276,7 @@ function showBoard(
     reconcile ? reconcileHook(env, parsed, pdir, assets) : undefined,
     nudgeHook(extras),
     makePublish(env, parsed, publishTarget, pdir, language),
+    { read: readAlerts, format: formatAlertLines },
   );
 }
 

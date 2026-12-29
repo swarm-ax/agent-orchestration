@@ -362,6 +362,7 @@ ENGINE_STANDALONE = {
         "commands-plans",
         "commands-retro",
         "commands-routing",
+        "context-budget",
         "core",
         "decision-projection",
         "escrow",

@@ -16,7 +16,9 @@ import { deferNow, handled, type LedgerCommandResult } from "./types.ts";
 
 type Inputs = ReturnType<typeof calibrationInputs>;
 type Offer = Candidate & { rung: string };
+type ParsedOffer = { candidate: Offer; demoted: number; priority: number; rest: number[] };
 const unsafeInt = (v: unknown): boolean => typeof v === "number" && !Number.isSafeInteger(v);
+const numCmp = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
 type Receipt = { offers: Offer[]; complexity: string; risk: string };
 
 export function digits(value: number, places: number): string {
@@ -35,7 +37,7 @@ function offer(
   scores: Row,
   data: Inputs,
   models: ReturnType<typeof modelsById>,
-): Offer | undefined {
+): ParsedOffer | undefined {
   const parsed = parsePme(raw);
   if (parsed === undefined) return undefined;
   const [provider, spelling, effort] = parsed;
@@ -61,19 +63,49 @@ function offer(
     Math.min(2.5, Math.max(0, surplus)) !== surplus
   )
     return undefined;
+  const demoted = hard[0] as number;
   const priority = hard[1] ?? 0;
-  if (Math.abs(priority) > 1_000_000) deferNow("replay precedence needs Python");
+  const rest = [...hard.slice(2), -surplus, tail];
   return {
-    pair: `${provider}:${id}`,
-    provider,
-    id,
-    pool: data.pool(provider),
-    effort,
-    key: [(hard[0] as number) * 3_000_000 + priority, ...hard.slice(2), -surplus, tail],
-    emergency,
-    surplus: model.get("cost") === "emergency" ? 0 : surplus,
-    rung: raw,
+    demoted,
+    priority,
+    rest,
+    candidate: {
+      pair: `${provider}:${id}`,
+      provider,
+      id,
+      pool: data.pool(provider),
+      effort,
+      key: [0, ...rest],
+      emergency,
+      surplus: model.get("cost") === "emergency" ? 0 : surplus,
+      rung: raw,
+    },
   };
+}
+
+function rankHardKeys(parsed: ParsedOffer[]): Offer[] {
+  // Compress (handback_demoted, priority) to order-preserving ranks per receipt so
+  // arbitrary safe-integer priorities never overflow the single packed key[0] slot.
+  const sorted = [...parsed].sort(
+    (a, b) => numCmp(a.demoted, b.demoted) || numCmp(a.priority, b.priority),
+  );
+  let rank = -1;
+  let prevDemoted = NaN;
+  let prevPriority = NaN;
+  const ranks = new Map<ParsedOffer, number>();
+  for (const entry of sorted) {
+    if (entry.demoted !== prevDemoted || entry.priority !== prevPriority) {
+      rank++;
+      prevDemoted = entry.demoted;
+      prevPriority = entry.priority;
+    }
+    ranks.set(entry, rank);
+  }
+  return parsed.map((entry) => ({
+    ...entry.candidate,
+    key: [ranks.get(entry) ?? 0, ...entry.rest],
+  }));
 }
 
 function receipts(data: Inputs, rows: Row[], now: number) {
@@ -95,16 +127,19 @@ function receipts(data: Inputs, rows: Row[], now: number) {
       continue;
     const scores = mapping(row.score_breakdown);
     const names: unknown[] = Array.isArray(candidates) ? candidates : [];
-    if (names.length > 64) deferNow("large receipt needs Python");
-    const offers: Offer[] = [];
+    const parsedOffers: ParsedOffer[] = [];
     for (const name of names) {
       const candidate = typeof name === "string" ? offer(name, scores, data, models) : undefined;
       if (candidate === undefined) break;
-      offers.push(candidate);
+      parsedOffers.push(candidate);
     }
-    if (offers.length < 2 || offers.length !== names.length || offers[0]?.rung !== row.rung)
+    if (
+      parsedOffers.length < 2 ||
+      parsedOffers.length !== names.length ||
+      parsedOffers[0]?.candidate.rung !== row.rung
+    )
       skipped++;
-    else append(byStamp, stamp, [{ offers, complexity, risk }]);
+    else append(byStamp, stamp, [{ offers: rankHardKeys(parsedOffers), complexity, risk }]);
   }
   return { byStamp, skipped };
 }
