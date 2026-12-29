@@ -465,22 +465,41 @@ await test("override --available @file with blank --reason still defers safely",
     assert.notEqual(oracle.status, 0, oracle.stdout);
   }));
 
-await test("an override below the task floor is refused without writes", () =>
-  fixture((box) => {
-    const args = [...base];
-    args[1] = "codex:gpt-6-2-sol@low";
-    args[7] = "hard";
-    const before = taken(box, "", { exit: 0, stdout: "", stderr: "" });
-    const result = runSelect(args, box.env);
-    assert.deepEqual(result, {
-      kind: "handled",
-      exitCode: 1,
-      stdout:
-        "error: override target is not eligible\naction: choose an eligible override and rerun select\n",
-      stderr: "",
-    });
-    assert.deepEqual(taken(box, "", { exit: 0, stdout: "", stderr: "" }), before);
-    const oracle = pythonSelect(box, args);
-    assert.notEqual(oracle.status, 0, oracle.stdout);
-    assert.deepEqual(taken(box, "", { exit: 0, stdout: "", stderr: "" }), before);
-  }));
+for (const [name, model, effort, prefs, exit] of [
+  ["below the task floor", "gpt-6-2-sol", "low", "", 1],
+  ["unrated effort", "gpt-6-2-sol", "none", "", 1],
+  ["emergency effort without approval", "gpt-6-2-sol", "max", "", 1],
+  ["approved emergency effort", "gpt-6-2-sol", "max", "approved_emergency: [gpt-6-2-sol@max]", 0],
+  ["lowered tier floor", "gpt-6-2-sol", "low", "tier_floors: {T3: 40}", 0],
+] as const) {
+  await test(`tracked override matches Python for ${name}`, () =>
+    fixture((box) => {
+      if (prefs)
+        writeFileSync(
+          box.env.assetsPath,
+          readFileSync(box.env.assetsPath, "utf8") + `preferences:\n  ${prefs}\n`,
+        );
+      const args = [...base];
+      args[1] = `codex:${model}@${effort}`;
+      args[7] = "hard";
+      const oracle = pythonSelect(box, args);
+      assert.equal(oracle.status, exit, oracle.stdout + oracle.stderr);
+      const expected = taken(box, "", { exit, stdout: oracle.stdout, stderr: oracle.stderr });
+      const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+      assert.equal(result.kind, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, exit);
+      if (exit === 0) {
+        assert.deepEqual(
+          taken(box, "", {
+            exit: result.exitCode,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }),
+          expected,
+        );
+      } else {
+        assert.ok(result.stdout.startsWith("error: override target is not eligible\n"));
+        assert.equal(readFileSync(box.ledger, "utf8"), "");
+      }
+    }));
+}

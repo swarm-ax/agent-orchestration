@@ -129,21 +129,25 @@ function oracle(home: string, rows: readonly unknown[]) {
 const snapshot = (home: string): string[] =>
   readdirSync(home).map((name) => `${name} ${String(statSync(join(home, name)).mtimeMs)}`);
 
-void test("unreadable repository policy refuses without writing", () => {
+void test("a policy reader reports unreadable files without deciding the command result", () => {
   for (const kind of ["directory", "invalid UTF-8"] as const) {
     within({}, (home) => {
       const path = join(home, "AGENTS.md");
       if (kind === "directory") mkdirSync(path);
       else writeFileSync(path, Buffer.from([0xff]));
       const before = snapshot(home);
-      const result = guarded(() => {
-        requirePlainPolicy(home);
-        return handled(0, []);
-      });
-      assert.deepEqual(
-        result,
-        handled(1, ["action: repair the repository policy files and rerun select"]),
-      );
+      if (kind === "directory")
+        assert.throws(() => requirePlainPolicy(home), {
+          message: "repository policy cannot be read",
+        });
+      else
+        assert.deepEqual(
+          guarded(() => {
+            requirePlainPolicy(home);
+            return handled(0, []);
+          }),
+          { kind: "defer", reason: "repository policy cannot be read" },
+        );
       assert.deepEqual(snapshot(home), before);
     });
   }

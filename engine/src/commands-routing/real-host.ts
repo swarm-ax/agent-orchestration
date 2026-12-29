@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { openAssets } from "../host/assets.ts";
 import type { AssetsView } from "../host/types.ts";
-import { requireReadablePolicy } from "./assets-shape.ts";
+import { requireReadablePolicy, UnreadableRepositoryPolicy } from "./assets-shape.ts";
 import { requireNoPause } from "./pause-scan.ts";
 import { requireQuietAssets } from "./quiet-assets.ts";
 import { requirePlainPath } from "./quiet-state.ts";
@@ -38,6 +38,7 @@ export function requireRefusalHost(
     if ((also.pausedRef ?? "") !== "") requireNoPause(dirname(path), also.pausedRef ?? "");
     return view;
   } catch (error) {
+    if (error instanceof UnreadableRepositoryPolicy) throw error;
     // The host layer's defer is the shared one, and a failed read is Python's to report.
     return deferNow(error instanceof Error ? error.message : "state Python cannot read");
   }

@@ -17,7 +17,7 @@ import { openPolicy } from "../host/policy.ts";
 import { HARNESS_ID, PROVIDER_ID, pythonOutputIsUtf8 } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
-import { action, deferNow, finish, handled, type RoutingEnv } from "./types.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
 
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
 const printable = pythonRegex(String.raw`^[ -~]*\Z`);
@@ -249,21 +249,38 @@ export function assetsPresent(env: RoutingEnv): boolean {
   }
 }
 
-function refusePolicy(): never {
-  return finish(handled(1, [action("repair the repository policy files and rerun select")]));
+export class UnreadableRepositoryPolicy extends Error {
+  constructor() {
+    super("repository policy cannot be read");
+  }
+}
+
+function policyFile(path: string): "absent" | "readable" | "unreadable" {
+  let bytes: Buffer;
+  try {
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return "absent";
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (info?.isFile() !== true || (info.mode & 0o444) === 0) return "unreadable";
+    bytes = readRegularFile(path);
+  } catch {
+    return "unreadable";
+  }
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    // Python parses repository policy with replacement characters.
+    deferNow("repository policy cannot be read");
+  }
+  return "readable";
 }
 
 export function requireReadablePolicy(root: string): void {
-  try {
-    for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
-      const path = join(root, name);
-      if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
-      if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true) return refusePolicy();
-      new TextDecoder("utf-8", { fatal: true }).decode(readRegularFile(path));
-    }
-  } catch {
-    return refusePolicy();
-  }
+  const primary = policyFile(join(root, ".agents/orchestration.md"));
+  if (primary === "unreadable") throw new UnreadableRepositoryPolicy();
+  if (policyFile(join(root, "AGENTS.md")) !== "unreadable") return;
+  // With a primary policy, Python only consults AGENTS.md for a duplicate-policy warning.
+  if (primary === "readable") deferNow("repository policy cannot be read");
+  throw new UnreadableRepositoryPolicy();
 }
 
 /** The active ledger or any file of its history: Python reads them all. */

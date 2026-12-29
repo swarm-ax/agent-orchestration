@@ -6,7 +6,7 @@ export function runProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions & ProbeCapabilitiesOptions,
 ): CommandResult {
-  return argv.includes("--capabilities")
+  return argv.some((arg) => arg === "--capabilities" || arg.startsWith("--capabilities="))
     ? runProbeCapabilities(argv, options)
     : runLiveProbeCommand(argv, options);
 }
