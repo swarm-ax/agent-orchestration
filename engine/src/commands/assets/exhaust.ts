@@ -11,6 +11,7 @@ import {
   exhaustReader,
   duplicateProviderIdAction,
   capacityRedirect,
+  ledgerGuardKey,
   redirect,
   selectionFlags,
   validateSelection,
@@ -345,6 +346,7 @@ export function runExhaust(
     const scoped = args.vals.has("--group") || args.vals.has("--model");
     const prePlan = buildPlan(preAssets, args, now, cat);
     if (!prePlan.ok) return handled(1, prePlan.lines);
+    const preLedgerKey = ledgerGuardKey(preAssets);
     const ledger = L.prepareLedger(writer, args.vals, now.ts, runId);
     const st: { plan: Plan; assets: YamlMap } = { plan: prePlan, assets: preAssets };
     const result = { next: undefined as ReturnType<typeof redirect> | undefined };
@@ -357,6 +359,7 @@ export function runExhaust(
       }
       const ls = prepareExhaustLines(source, now.ts);
       const fresh = admit(ls);
+      if (ledgerGuardKey(fresh) !== preLedgerKey) deferNow("preferences.ledger changed under lock");
       if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];

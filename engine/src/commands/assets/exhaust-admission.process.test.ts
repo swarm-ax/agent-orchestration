@@ -99,7 +99,7 @@ await test("F1 returns handled(1) without writing if file turns deferred under l
   try {
     const baseOps = nodeAssetsFileOps();
     let injected = false;
-    const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+    const mutated = `${BASIC}preferences:\n  ledger:\n    repo_aliases:\n      demo: canonical-demo\n`;
     const ops = {
       ...baseOps,
       readFile: (path: string) => {

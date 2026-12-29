@@ -107,12 +107,22 @@ function validateProviders(value: YamlValue | undefined): void {
     if (ids.has(k) && ids.get(k) !== owner) deferNow("ambiguous provider alias");
 }
 
+export type AdmitAssetsOptions = {
+  /** Allow a top-level `harnesses:` mapping (caller must apply harness overlays itself). */
+  readonly allowHarnesses?: boolean;
+};
+
 /** Admit text and parse assets mapping, rejecting unmodelled overlays and layout errors. */
-export function admitAssetsMapping(text: string, project?: (assets: YamlMap) => YamlMap): YamlMap {
+export function admitAssetsMapping(
+  text: string,
+  project?: (assets: YamlMap) => YamlMap,
+  opts?: AdmitAssetsOptions,
+): YamlMap {
   admitAssetsText(text);
   const loaded = parseAssets(text, "<assets>", plainNode);
   if (!loaded.ok) deferNow("assets are not a mapping");
-  if (loaded.assets.has("harnesses")) deferNow("harnesses overlay");
+  if (opts?.allowHarnesses !== true && loaded.assets.has("harnesses"))
+    deferNow("harnesses overlay");
   const assets = project?.(loaded.assets) ?? loaded.assets;
   validateProviders(assets.get("providers"));
   return assets;
