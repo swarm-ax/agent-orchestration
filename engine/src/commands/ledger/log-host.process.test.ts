@@ -147,11 +147,7 @@ const cases: Case[] = [
     ...assets(UNICODE_CAP),
     has: rx`"provider_instance":"openai"`,
   }),
-  d(
-    "a float cap in Unicode digits",
-    [sel()],
-    assets(UNICODE_CAP.replace("\u0662", "\u0662.\u0660")),
-  ),
+  uncapped("\u0662.\u0660"),
   ...rotated("a revert", revert()),
   ...rotated("friction with default classes", note("--repo", "r")),
   ...rotated("friction with a derived repository", note(), origin("https://github.com/t/widget")),
@@ -264,17 +260,10 @@ const cases: Case[] = [
   d("a rotation next to a rollup", [sel()], {
     home: { "assets.yaml": ROTATE + "3\n", "ledger.jsonl": "{}\n", "ledger.jsonl.rollup": "{}" },
   }),
-  ...[
-    "-1",
-    "1.0",
-    "&n 100.0",
-    "&n 100",
-    '"100"',
-    "true",
-    "2147483648",
-    "9".repeat(4301),
-    "1e3",
-  ].map((size) => d(`a rotation size of ${size.slice(0, 12)}`, [sel()], rotateAt(size))),
+  ...["-1", "1.0", "&n 100.0", "&n 100", '"100"', "true", "2147483648", "1e3"].map((size) =>
+    c(`a rotation size of ${size}`, [sel()], rotateAt(size)),
+  ),
+  d("a rotation integer beyond the Python digit limit", [sel()], rotateAt("9".repeat(4301))),
   c("a repo alias names the row", [sel()], { ...ALIASED, has: rx`"repo":"s"` }),
   c("a repo alias of the given path", [sel({ repo: "o/r" })], { ...ALIASED, has: rx`"repo":"s"` }),
   c("a repo alias of a derived name", [sel({ repo: null })], {
@@ -299,13 +288,13 @@ const cases: Case[] = [
     has: rx`"event":"complete","repo":"s".*"namespace":"s"`,
   }),
   d("an invalid index setting", [sel()], assets("preferences:\n  ledger:\n    index: 3\n")),
-  d("a float cap", [sel()], assets("providers:\n  - id: openai\n    max_concurrent: 2.0\n")),
+  uncapped("2.0"),
   c("a provider alias stamps the pool", [sel({ provider: "gpt" })], {
     ...assets("providers:\n  - id: openai\n    aliases: [gpt]\n    max_concurrent: 2\n"),
     has: rx`"provider_instance":"openai"`,
   }),
   d("a repeated provider", [sel()], assets("providers:\n  - id: a\n  - id: A\n")),
-  d(
+  c(
     "a harness overlay of the ledger",
     [sel()],
     assets("harnesses:\n  t3:\n    preferences:\n      ledger:\n        layout: split\n"),

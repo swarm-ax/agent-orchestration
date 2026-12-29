@@ -122,6 +122,7 @@ const CASES: Case[] = [
   { name: "over the size, after archive 3", assets: host(R), active: R + 300, archives: [3] },
   { name: "a last line without its newline", assets: host(R), active: '{"a":1}' },
   { name: "at the size without its newline", assets: host(8), active: '{"a":1,"b":2}' },
+  { name: "rotate_bytes of 2 GiB", assets: host(2_147_483_648), active: 2 * 1024 * 1024 + 5 },
   { name: "rotate_bytes 0", assets: host(0), active: 2 * 1024 * 1024 + 5 },
   { name: "the host's 25 MB, under", assets: host(25_000_000), active: 24_999_999 },
   { name: "the host's 25 MB, at", assets: host(25_000_000), active: 25_000_000 },

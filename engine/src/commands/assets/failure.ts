@@ -1,7 +1,7 @@
 import { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { ledgerAt, ledgerBeside } from "../ledger/common.ts";
-import { failureAssets, namedLedger } from "../ledger/log-assets.ts";
+import { failureAssets, hasConfiguredCaps, namedLedger } from "../ledger/log-assets.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import * as res from "../shared/result.ts";
 import * as fa from "./failure-args.ts";
@@ -118,7 +118,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     const [clsRes, family] = fp.classify(ctx, known);
     const [evidence, capped] = [
       fa.failureEvidence(p.message, text),
-      fp.configuredCaps(view.assets),
+      hasConfiguredCaps(view.assets),
     ];
     const id = resolveId(env, repoDir, view, capped, p.role, target.real, now.ms, ref);
     if ("status" in id) return id;

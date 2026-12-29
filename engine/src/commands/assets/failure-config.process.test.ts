@@ -496,6 +496,13 @@ await test("instance-limit active_role resolves unique active role and handles a
     assets: CAP_ASSETS,
     seed: [sel("2026-06-15T10:00:00Z", "reviewer")],
   });
+  // A whole-valued float does not enable active role inference.
+  for (const cap of ["2.0", "٢.٠"]) {
+    assertMatchesPy(t, ["boom", "--ref", "cap-1", "--now", NOW], {
+      assets: CAP_ASSETS.replace("max_concurrent: 2", `max_concurrent: ${cap}`),
+      seed: [sel("2026-06-15T10:00:00Z", "reviewer")],
+    });
+  }
   // Ambiguous (two active roles) -> exit 1 asking for --role
   assertMatchesPy(t, ["boom", "--ref", "cap-2", "--now", NOW], {
     assets: CAP_ASSETS,
@@ -623,4 +630,11 @@ await test("reset zones and years follow Python: no-zone parentheses, inferred y
     ["2026-12-01 08:30 (America/New_York); request_time=2026-06-15T12:00:00Z", NOW],
   ] as const)
     assertMatchesPy(t, resetArgv(`quota exceeded; resets ${when}`, now));
+});
+
+await test("an empty ledger overlay preserves failure logging", (t) => {
+  assertMatchesPy(t, ["mystery crash", "--ref", "item-1", "--role", "implementer", "--now", NOW], {
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\nharnesses:\n  codex:\n    preferences:\n      ledger: {}\n",
+  });
 });

@@ -166,7 +166,7 @@ export function placeOf(
   item: Item;
   attempt: Attempt;
 } {
-  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true, true);
   const explicit = text(flags, "--repo");
   const repo =
     explicit === "" && flags.has("--repo-dir")

@@ -60,10 +60,6 @@ const badGrp = (g: unknown): boolean => {
     ms !== undefined && ms !== null && (!Array.isArray(ms) || ms.some((m) => typeof m !== "string"))
   );
 };
-export const configuredCaps = (a: YamlMap): boolean =>
-  provs(a).some(
-    (p) => p instanceof Map && typeof p.get("id") === "string" && isInt(p.get("max_concurrent"), 1),
-  );
 export function providerConfig(
   a: YamlMap,
   fn: (id: string) => string,

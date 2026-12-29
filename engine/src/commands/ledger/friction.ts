@@ -139,7 +139,7 @@ export function logFriction(
   if (!COMPONENT.test(component)) deferNow("component is refused by Python");
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
   const { note, changed } = cleanNote(written);
-  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true, true);
   const { repo, unknown, fallback } = noteRepo(flags, checkout?.root, assets);
   const refused = categoryRefusal(flags);
   if (refused !== undefined) {
@@ -211,7 +211,7 @@ export function logRevert(
     if (value !== "") shas[key] = SHA.test(value) ? value.toLowerCase() : deferNow("commit SHA");
   }
   const { note, changed } = cleanNote(text(flags, "--note"));
-  const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
+  const assets = logAssets(env.cwd, env.assetsPath, env.env, true, true);
   const { repo, unknown, fallback } = noteRepo(flags, checkout.root, assets);
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
   const identity =
