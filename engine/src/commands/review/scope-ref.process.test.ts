@@ -312,6 +312,7 @@ async function engine(argv: string[], cwd: string): Promise<Result> {
   let stderr = "";
   const code = await runNodePorted(argv, {
     allowPython: false,
+    defaultEngine: "ts",
     env: gitEnv,
     cwd,
     stdout: (text) => (stdout += text),
@@ -360,7 +361,11 @@ void test("scope --ref matrix matches Python without falling back to it", async 
       );
     }
   }
-  assert.equal(diverged.length, 0, `${diverged.length}/${jobs.length}\n${diverged.slice(0, 8).join("\n")}`);
+  assert.equal(
+    diverged.length,
+    0,
+    `${diverged.length}/${jobs.length}\n${diverged.slice(0, 8).join("\n")}`,
+  );
 });
 
 void test("scope --ref refuses credentialed and malformed URLs without echoing them", async () => {
@@ -379,10 +384,7 @@ void test("scope --ref refuses credentialed and malformed URLs without echoing t
   ];
   for (const [index, ref] of refs.entries()) {
     const ledger = join(box, `secret-${index}.jsonl`);
-    const [code, stdout, stderr] = await engine(
-      scopeArgv(github, ref, HIGH, ledger),
-      github.dir,
-    );
+    const [code, stdout, stderr] = await engine(scopeArgv(github, ref, HIGH, ledger), github.dir);
     assert.equal(code, 1, ref);
     for (const secret of secrets) assert.ok(!`${stdout}${stderr}`.includes(secret), ref);
     assert.equal(existsSync(ledger), false, ref);

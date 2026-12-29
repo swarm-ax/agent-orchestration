@@ -61,8 +61,20 @@ function readGlobalHarness(
   deferNow("missing command");
 }
 
+/** A forge item URL `scope --ref` takes: no user info, query, fragment, bracket or space. */
+const ITEM_URL = pythonRegex(
+  String.raw`^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.~/-]+/(?:pulls?|pull-requests|issues|merge_requests)/[1-9][0-9]*(?:/[A-Za-z0-9_.~/-]*)?\Z`,
+  "i",
+);
+
 function coerceValue(action: Action, value: string): string | number {
-  if (action.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action) && value.includes("://"))
+  const item = SCOPE_SPEC.actions.includes(action) && ITEM_URL.test(value);
+  if (
+    action.dest === "ref" &&
+    !REVIEW_ROUND_SPEC.actions.includes(action) &&
+    !item &&
+    value.includes("://")
+  )
     deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
   if (action.choices !== undefined && !action.choices.includes(value)) deferNow("invalid choice");
