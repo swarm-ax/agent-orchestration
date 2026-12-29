@@ -1,9 +1,11 @@
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { text, type Flags } from "./argv.ts";
 import { badPairs, parseRung, type SelectInputs } from "./inputs.ts";
 import { orchestratorPick, rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { GATE_RECORD_WARNING, recordSelection } from "./record-selection.ts";
+import { REASONS } from "./reviewer-rank.ts";
 import { loadSelfHost } from "./select-orchestrator-host.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -35,7 +37,6 @@ export function selectOrchestratorRef(
   if (
     [...flags.keys()].some((key) => !FLAGS.includes(key)) ||
     !flags.has("--available") ||
-    (runId !== undefined && runId !== "auto") ||
     flags.has("--current") !== (current !== undefined) ||
     flags.has("--phase") !== (current !== undefined) ||
     coordination === "" ||
@@ -52,11 +53,14 @@ export function selectOrchestratorRef(
     harness,
     host,
   );
-  // Stops and quota exclusions can change gate or receipt telemetry.
-  if (ladder.excluded.size > 0) deferNow("orchestrator quota exclusions need Python");
   const notes = ledgerLines(host);
   const call = { orchestrator: true as const, ref, runId, complexity: "", risk: "" };
   const pick = orchestratorPick(ladder, host.plansDir);
+  if (ladder.excluded.size > 0) {
+    const mask = new Map<string, PyJson>();
+    for (const reason of REASONS) mask.set(reason, ladder.excluded.get(reason)?.size ?? 0);
+    pick.quotaReasonMask = mask;
+  }
   const recorded = recordSelection(call, host, pick, env);
   if (recorded.failed) return handled(1, [action(recorded.action)]);
   return handled(0, [

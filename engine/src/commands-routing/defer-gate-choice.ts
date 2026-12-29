@@ -49,10 +49,55 @@ function implementerDecision(call: DeferCall, host: DeferHost, env: RoutingEnv):
   };
 }
 
-export function decideDefer(call: DeferCall, host: DeferHost, env: RoutingEnv): Decision {
+function orchestratorDecision(call: DeferCall, host: DeferHost, env: RoutingEnv): Decision {
   const { catalog } = host;
   const original = host.assetsMap ?? new Map();
-  if (call.effective !== "implementer" && call.capped.size > 0) deferNow("pool caps need Python");
+  requireCoordinatorQuiet(host.plansDir, env);
+  const { poolId } = models.viewed(original, host.rows);
+  const assets = cooled(original, host.rows, host.resolve, host.now);
+  models.checkView(assets);
+  const floors = models.tierFloors(assets);
+  const tier = TIERS[Number(call.coordination)] ?? deferNow("coordination");
+  const floor = Number(floors.get(tier));
+  const ctx: Context = {
+    assets,
+    floor,
+    paced: floor >= Number(floors.get("T3")),
+    resolve: host.resolve,
+    now: host.now,
+    emergency: models.emergencyEfforts(catalog),
+    avoid: models.avoidMatch(assets, host.resolve),
+    ladderCap: "high",
+  };
+  const scan = rank(ctx, call.pairs);
+  if (call.capped.size === 0) return buildLadder(call.coordination, floor, scan, env, [], call.ref);
+  if (
+    call.pairs.some((pair) => {
+      const provider = pair.split(":")[0] ?? "";
+      return models.norm(provider) !== models.norm(poolId(provider));
+    })
+  )
+    deferNow("pool caps need Python");
+  const start = scan.rows[0] ?? deferNow("no offer meets the tier");
+  const busy = call.capped.get(models.norm(poolId(start.provider)));
+  if (busy === undefined) return buildLadder(call.coordination, floor, scan, env, [], call.ref);
+  const freePairs = call.pairs.filter(
+    (pair) => !call.capped.has(models.norm(poolId(pair.split(":")[0] ?? ""))),
+  );
+  const freeScan = freePairs.length > 0 ? rank(ctx, freePairs) : undefined;
+  if (freeScan !== undefined && freeScan.rows.length > 0)
+    return buildLadder(call.coordination, floor, freeScan, env, [], call.ref);
+  const all = buildLadder(call.coordination, floor, scan, env, [], call.ref);
+  return {
+    lines: all.lines,
+    act: `queue ${call.ref} for the next batch (pool ${start.provider} at cap ${busy}/${call.poolCap}); treat as a batch cap, not a quota wait`,
+    queued: true,
+  };
+}
+
+export function decideDefer(call: DeferCall, host: DeferHost, env: RoutingEnv): Decision {
+  const original = host.assetsMap ?? new Map();
+  if (call.effective === "reviewer" && call.capped.size > 0) deferNow("pool caps need Python");
   if (call.effective === "reviewer") {
     const p = rankReviewer(
       {
@@ -70,25 +115,6 @@ export function decideDefer(call: DeferCall, host: DeferHost, env: RoutingEnv): 
       act: `${p.action.slice(0, at + 4)}; do not defer ${call.ref}${p.action.slice(at + 4)}`,
     };
   }
-  if (call.effective === "orchestrator") {
-    requireCoordinatorQuiet(host.plansDir, env);
-    const assets = cooled(original, host.rows, host.resolve, host.now);
-    models.checkView(assets);
-    const floors = models.tierFloors(assets);
-    const tier = TIERS[Number(call.coordination)] ?? deferNow("coordination");
-    const floor = Number(floors.get(tier));
-    const ctx: Context = {
-      assets,
-      floor,
-      paced: floor >= Number(floors.get("T3")),
-      resolve: host.resolve,
-      now: host.now,
-      emergency: models.emergencyEfforts(catalog),
-      avoid: models.avoidMatch(assets, host.resolve),
-      ladderCap: "high",
-    };
-    const scan = rank(ctx, call.pairs);
-    return buildLadder(call.coordination, floor, scan, env, [], call.ref);
-  }
+  if (call.effective === "orchestrator") return orchestratorDecision(call, host, env);
   return implementerDecision(call, host, env);
 }
