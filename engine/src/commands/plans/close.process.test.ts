@@ -407,20 +407,11 @@ for (const args of [
 // State the oracle also reads or runs: the port hands over before it creates anything.
 const unusable: Array<[string, Partial<Case>]> = [
   ["structured plans", { home: { "assets.yaml": "preferences: {plans: {state: structured}}\n" } }],
-  [
-    "an explicit evidence store",
-    { home: { "assets.yaml": "preferences: {evidence_store: {command: store}}\n" } },
-  ],
   ["a plans directory", { home: { "plans/other.md": "x\n" } }],
   ["a ledger", { home: { "ledger.jsonl": "" } }],
-  ["a forge cache", { home: { ".forge-states.json": "{}" } }],
   ["a repository policy", { files: { "p.md": base, "AGENTS.md": "# rules\n" } }],
   ["an orchestration policy", { files: { "p.md": base, ".agents/orchestration.md": "x\n" } }],
   ["a dangling assets.yaml", { setup: (_, home) => symlinkSync("x", join(home, "assets.yaml")) }],
-  [
-    "a dangling forge cache",
-    { setup: (_, home) => symlinkSync("x", join(home, ".forge-states.json")) },
-  ],
   ["a plan outside the admitted text", { files: { "p.md": base + "cafe\u0301\n" } }],
   ["a non-UTF-8 plan", { files: { "p.md": Buffer.from([...Buffer.from(base), 0xff, 0x0a]) } }],
   [

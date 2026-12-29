@@ -22,7 +22,7 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStableRetry, replaceChecked, type readStable } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { Deferral, deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 import { planOf, scanPlanBody } from "./plan-text.ts";
 
@@ -147,8 +147,14 @@ export function scanPlan(path: string): Plan {
 export { requireDecisionText, scanPlanText } from "./plan-text.ts";
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */
-function writePlan(plan: Plan, lines: readonly string[]): void {
-  replaceChecked(plan.path, plan.base, Buffer.from(lines.join(""), "utf8"), readBounded);
+function writePlan(plan: Plan, lines: readonly string[], beforeWrite?: () => void): void {
+  replaceChecked(
+    plan.path,
+    plan.base,
+    Buffer.from(lines.join(""), "utf8"),
+    readBounded,
+    beforeWrite,
+  );
 }
 
 /** Decides `work` on an unlocked read of the plan and writes nothing; `itemHost` checked the encoding. */
@@ -166,6 +172,7 @@ export function readPlan(
 export type Edit = {
   result: CommandResult;
   lines?: readonly string[] | undefined;
+  beforeWrite?: (() => void) | undefined;
   commit?: ((write: () => CommandResult) => CommandResult) | undefined;
 };
 
@@ -235,10 +242,15 @@ export function saveEdit(plan: Plan, edit: Edit): CommandResult {
   if (edit.lines !== undefined) {
     const bytes = Buffer.from(edit.lines.join(""), "utf8");
     try {
-      writePlan(plan, edit.lines);
+      writePlan(plan, edit.lines, edit.beforeWrite);
     } catch (error) {
       // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
-      if (bytes.equals(plan.base.bytes) || !isWritten(plan.path, bytes)) throw error;
+      if (
+        error instanceof Deferral ||
+        bytes.equals(plan.base.bytes) ||
+        !isWritten(plan.path, bytes)
+      )
+        throw error;
       return handled(1, [
         `error: ${basename(plan.path)} was updated but the update could not be confirmed`,
         "action: read the plan and rerun the command only if the change is missing",

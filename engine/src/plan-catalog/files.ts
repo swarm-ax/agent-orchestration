@@ -68,6 +68,7 @@ export function replaceChecked(
   base: ReturnType<typeof readStable>,
   bytes: Buffer,
   readBytes: ReadBytes,
+  beforeWrite?: () => void,
 ): void {
   const temporary = mkdtempSync(join(dirname(path), ".orch-plan-"));
   const staged = join(temporary, "projection");
@@ -83,6 +84,7 @@ export function replaceChecked(
     const current = readStable(path, readBytes);
     if (current.stamp !== base.stamp || !current.bytes.equals(base.bytes))
       throw new Error("Markdown changed before projection replace");
+    beforeWrite?.();
     markWrite(path);
     renameSync(staged, path);
     if (process.platform !== "win32") {
