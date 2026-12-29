@@ -135,7 +135,10 @@ export function recordScope(
         early.unresolved === true
           ? { reader: "scope", current: "same", shadow: "unresolved" }
           : { reader: "scope", current: "distinct", shadow: "same" };
-      const out = early.advisory === undefined ? event : { ...event, ref_shadow: [shadow] };
+      const out =
+        early.advisory === undefined && early.unresolved !== true
+          ? event
+          : { ...event, ref_shadow: [shadow] };
       const changed = "ledger changed; rerun scope";
       const decide = (): CommandResult | undefined => {
         if (realPathOf(path) !== real) return error(moved);
