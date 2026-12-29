@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 
 import { validSignature } from "../../backlog/distinct.ts";
 import { deferNow } from "../../commands-retro/types.ts";
@@ -142,6 +142,15 @@ function hasStrayFlowBracket(text: string): boolean {
     }
   }
   return depth !== 0;
+}
+
+/** True when `path` exists and resolves to a readable directory. */
+export function isReadableDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** Reject assets files that configure retro, evidence sinks, or alias/define repos. */

@@ -1,5 +1,3 @@
-import { statSync } from "node:fs";
-
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
 import { spawnTextExec } from "../../core/entry.ts";
@@ -8,7 +6,7 @@ import { policyAtCommit } from "../review/policy-at-commit.ts";
 import { reviewCommit, reviewGit, type Git } from "../review/refs.ts";
 import { absPath } from "../shared/paths.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
-import { hasSteeringEnv, requirePlainAssets } from "./deferred-guards.ts";
+import { hasSteeringEnv, isReadableDirectory, requirePlainAssets } from "./deferred-guards.ts";
 import {
   changedPaths,
   classifyLandingChanges,
@@ -58,14 +56,6 @@ function holdLanding(reason: string, action: string): CommandResult {
 
 function holdVerify(message: string): CommandResult {
   return holdLanding(message, `action: hold landing; ${message}`);
-}
-
-function isReadableDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 function resolveRepoDir(rawRoot: string | undefined, env: RetroEnv): string | CommandResult {
