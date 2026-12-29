@@ -47,6 +47,8 @@ export type Notice = {
   url: string;
   inspect: string;
   detectedAt: string;
+  /** The labels that were absent at dequeue. Older notices may omit them. */
+  labels?: string[];
   held?: NoticeHold;
 };
 export type PullRecord = {
@@ -147,6 +149,7 @@ const isNotice = (name: string, notice: Notice): boolean =>
   isAbout(name, notice) &&
   isText(notice.outcome, notice.url) &&
   isTime(notice.detectedAt) &&
+  (notice.labels === undefined || (Array.isArray(notice.labels) && isText(...notice.labels))) &&
   validHold(notice.held);
 
 const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
@@ -331,7 +334,9 @@ export function endWatch(
       const { id, repo, pr, head, thread, inspect } = held;
       const { outcome, url } = result;
       const detectedAt = new Date(now).toISOString();
-      record.pending.push({ id, repo, pr, head, thread, outcome, url, inspect, detectedAt });
+      const notice: Notice = { id, repo, pr, head, thread, outcome, url, inspect, detectedAt };
+      if (outcome === "dequeued") notice.labels = held.labels;
+      record.pending.push(notice);
     }
     return true;
   });
@@ -374,6 +379,23 @@ export const dropNotice = (dir: string, notice: Notice, now: number): boolean =>
     record.pending = pending;
     return true;
   });
+
+/** Retire a confirmed dequeue only if the next visit can be watched in the same write. */
+export function restoreRequeuedWatch(dir: string, notice: Notice, now: number): boolean {
+  const path = recordPath(dir, notice.repo, notice.pr);
+  return exclusively(dir, () => {
+    const record = readRecord(path);
+    const pending = record?.pending.find(({ id }) => id === notice.id);
+    if (record === undefined || pending === undefined) return true;
+    const { head, labels } = pending;
+    if (record.watch !== null || head === null || labels === undefined || labels.length === 0)
+      return false;
+    record.watch = newWatch(dir, { ...pending, head, labels });
+    record.pending = record.pending.filter(({ id }) => id !== pending.id);
+    save(path, record, now);
+    return true;
+  });
+}
 
 /** To call after the delivery: a crash in between repeats the notice. `false` when it is gone. */
 export const markDelivered = (dir: string, notice: Notice, now: number): boolean =>

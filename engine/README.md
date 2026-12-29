@@ -14,6 +14,10 @@ Run the TypeScript checks from `engine/` with `pnpm format:check`, `pnpm lint`, 
 
 The Python tests verify the shared wire and hazard fixtures. To update fixtures for an intentional contract change, run `python3 -m tests.test_engine_contracts` from the repository root and `pnpm format` from `engine/`. The parity helpers cover the Python operations and input forms exercised by these fixtures. Rewrite unsupported regex constructs explicitly, with a Python reference case for each rewrite.
 
+## Waiting for the land queue
+
+A manual `node engine/tooling/land-queue/cli.ts wait <pr>` can produce a second notice while queue-watch is active. When `enqueue` says the service will notify the thread, you can skip the manual wait.
+
 ## Native development
 
 Run `pnpm start hook probe < event.json` from `engine/` to use the Node fallback.

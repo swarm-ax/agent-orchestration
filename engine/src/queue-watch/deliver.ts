@@ -1,4 +1,4 @@
-import { parsePulls, pullDetailPath, requestState } from "./check.ts";
+import { isRequeued, parsePulls, pullDetailPath, requestState } from "./check.ts";
 import type { Reply, Transport } from "./github.ts";
 import { decideNotice } from "./notice-decision.ts";
 import {
@@ -6,6 +6,7 @@ import {
   markDelivered,
   readRecord,
   readRecords,
+  restoreRequeuedWatch,
   setNoticeHold,
   type Notice,
 } from "./store.ts";
@@ -61,6 +62,7 @@ function forgeState(reply: Reply | undefined, notice: Notice): Input["forge"] {
     if (pull === undefined || (pull.merged !== false && pull.merged_at !== null)) return "unknown";
     if (pull.state === "open" && notice.outcome === "closed") return "reopened";
     if (notice.head !== null && pull.head.sha !== notice.head) return "head-changed";
+    if (isRequeued(pull, notice)) return "requeued";
     return "current";
   } catch {
     return "unknown";
@@ -73,6 +75,21 @@ function observeSafety(readSafety: ReadSafety, thread: string): Safety {
   } catch {
     return UNREADABLE;
   }
+}
+
+function restored(dir: string, notice: Notice, time: number): boolean {
+  try {
+    return restoreRequeuedWatch(dir, notice, time);
+  } catch {
+    return false;
+  }
+}
+
+function deliveryForge(forge: Input["forge"], notice: Notice): Input["forge"] {
+  // A failed rearm or an unavailable forge read leaves the dequeue eligible for delivery.
+  if (forge === "requeued" || (forge === "unknown" && notice.outcome === "dequeued"))
+    return "current";
+  return forge;
 }
 
 /** Runs one delivery pass at a time for the service that owns this evaluator. */
@@ -147,10 +164,11 @@ export function createDelivery(
     const time = now();
     const text = fact === null ? "" : messageOf(fact, pending.inspect);
     const safety = observeSafety(readSafety, pending.thread);
+    if (forge === "requeued" && safety.target !== "gone" && restored(dir, pending, time)) return "";
     const decision = decideNotice({
       ...start,
       ...safety,
-      forge,
+      forge: deliveryForge(forge, pending),
       now: time,
       proof: safety.proof ?? null,
     });
