@@ -408,10 +408,9 @@ const cases: Case[] = [
       assets: prefs("ledger:", "  repo_aliases:", "    orchestrator_min_hours: 1.0"),
     },
   ),
-  surface("repo alias non-map defers", ["--repo", "old", "--approved"], {
+  surface("ignores a non-mapping repo alias preference", ["--repo", "old", "--approved"], {
     files: policy("- Repo-name: demo"),
     assets: prefs("ledger:", "  repo_aliases: not-a-map"),
-    defers: true,
   }),
   surface("repo alias non-ascii defers", ["--repo", "old", "--approved"], {
     files: policy("- Repo-name: demo"),

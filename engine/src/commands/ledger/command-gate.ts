@@ -35,13 +35,7 @@ export function prepareCommandGate(
   ledger: string,
   decision: Decision,
 ): (commit?: () => boolean) => string[] {
-  const { assets, env, repo } = gateContext(
-    scope,
-    decision.root,
-    decision.repo,
-    decision.policy,
-    decision.resolvedRepo,
-  );
+  const { assets, env, repo } = gateContext(scope, decision);
   const precise = decision.preciseNow;
   const now =
     precise === undefined
