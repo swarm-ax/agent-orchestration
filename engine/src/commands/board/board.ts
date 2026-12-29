@@ -63,8 +63,8 @@ const CONVERSATIONS = ".conversations.tick.json";
  * `orch.py board`: the argument refusals on any host, and the default, `--full`, `--mine`,
  * `--ack-version` and `--plans-dir` text reports (`planBoard`) where Python would add no section
  * that is not ported (`extras.ts` for a host with assets; one without assets or ledger has none).
- * Default JSON pages share the plan projection. A successful text report adds one stderr note on
- * the native engine install when a health record exists.
+ * Default JSON pages share the plan projection. A successful report can add stderr notes
+ * for observed queue notice holds and engine installation health.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const vars = env.env ?? process.env;
@@ -72,12 +72,12 @@ export function runBoardCommand(argv: readonly string[], env: BoardEnv): Selecti
   const { AO_ALLOW_PYTHON, ...hostVars } = vars;
   const host = AO_ALLOW_PYTHON === "0" ? { ...env, env: hostVars } : env;
   const result = savingBacklog(host, (run) => withBoardJsonErrors(() => decideSettled(argv, run)));
-  if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
+  if (result.kind !== "handled" || result.exitCode !== 0) return result;
   return {
     kind: "handled",
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr: result.stderr + healthNote(env.env ?? process.env),
+    stderr: result.stderr + healthNote(vars, argv.includes("--json")),
   };
 }
 

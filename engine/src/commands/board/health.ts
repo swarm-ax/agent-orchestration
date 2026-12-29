@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import type { AssetsView } from "../../host/types.ts";
 import { readHealth } from "../../installer/health.ts";
 import { defaultCacheDir } from "../../lifecycle-install-command.ts";
+import { heldNoticeLine } from "../../queue-watch/held-health.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import type { Plan, StatePrefixes } from "./board-plans.ts";
 import type { Children } from "./board-view.ts";
@@ -15,7 +16,7 @@ import type { BoardEnv } from "./sandbox.ts";
  * cannot resolve its cache directory) gets exactly the oracle's output. The record's fields are
  * validated enums, a version and a target: nothing from the file is echoed unchecked.
  */
-export function healthNote(env: NodeJS.ProcessEnv): string {
+function installNote(env: NodeJS.ProcessEnv): string {
   try {
     const health = readHealth(defaultCacheDir(env));
     if (health === undefined) return "";
@@ -24,6 +25,11 @@ export function healthNote(env: NodeJS.ProcessEnv): string {
   } catch {
     return "";
   }
+}
+
+export function healthNote(env: NodeJS.ProcessEnv, structured: boolean): string {
+  const held = heldNoticeLine(env, Date.now());
+  return (structured ? "" : installNote(env)) + (held === "" ? "" : held + "\n");
 }
 
 export function boundChildHealth(
