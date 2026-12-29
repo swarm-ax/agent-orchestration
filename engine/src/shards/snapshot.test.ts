@@ -205,3 +205,186 @@ void test("sealAllShards seals only local host shards across repos", () => {
     undefined,
   );
 });
+
+void test("snapshotSummary and readSnapshot preserve event __proto__ in byKind", () => {
+  const fs = new MemoryFs();
+  const shard: ShardId = { host: "h1", repo: "r" };
+  makeBackend(fs, jan).append(shard, [
+    { event: "__proto__", n: 1 },
+    { event: "scope", n: 2 },
+  ]);
+  const res = sealShard({ root, host: "h1", fs, settings, shard, before: "2026-02" });
+  const snap = res.sealed[0];
+  assert.ok(snap !== undefined);
+  assert.equal(Object.hasOwn(snap.byKind, "__proto__"), true);
+  assert.equal(snap.byKind["__proto__"], 1);
+  assert.equal(snap.byKind.scope, 1);
+  assert.equal(Object.getPrototypeOf(snap.byKind), Object.prototype);
+
+  const check = verifySnapshot(fs, snapshotPath(root, shard, "2026-01"));
+  assert.equal(check.ok, true);
+  assert.equal(Object.hasOwn(check.snapshot.byKind, "__proto__"), true);
+  assert.equal(check.snapshot.byKind["__proto__"], 1);
+  assert.equal(check.snapshot.byKind.scope, 1);
+});
+
+void test("sealAllShards isolates corrupt shard errors and continues sealing others", () => {
+  const fs = new MemoryFs();
+  const bad: ShardId = { host: "h1", repo: "a-bad" };
+  const good: ShardId = { host: "h1", repo: "b-good" };
+  makeBackend(fs, jan).append(bad, [{ event: "x" }]);
+  makeBackend(fs, jan).append(good, [{ event: "y" }]);
+  sealShard({ root, host: "h1", fs, settings, shard: bad, before: "2026-02" });
+  const badPath = snapshotPath(root, bad, "2026-01");
+  const badNode = fs.nodes.get(badPath);
+  assert.ok(badNode !== undefined);
+  badNode.data = new TextEncoder().encode("{not-json\n");
+
+  const results = sealAllShards({ root, host: "h1", fs, settings, before: "2026-02" });
+  assert.equal(results.length, 2);
+  const badRes = results.find((r) => r.shard === "h1/a-bad");
+  const goodRes = results.find((r) => r.shard === "h1/b-good");
+  assert.equal(badRes?.error?.includes("action:"), true);
+  assert.deepEqual(badRes.sealed, []);
+  assert.equal(goodRes?.error, undefined);
+  assert.deepEqual(
+    goodRes?.sealed.map((s) => s.month),
+    ["2026-01"],
+  );
+});
+
+void test("sealAllShards validates before with no shards and refuses open UTC month by default", () => {
+  const empty = new MemoryFs();
+  assert.throws(
+    () => sealAllShards({ root, host: "h1", fs: empty, settings, before: "bad" }),
+    hint("YYYY-MM"),
+  );
+  const now = () => Date.UTC(2026, 2, 15, 0, 0, 0);
+  assert.throws(
+    () => sealAllShards({ root, host: "h1", fs: empty, settings, before: "2026-04", now }),
+    hint("open UTC month"),
+  );
+  assert.deepEqual(
+    sealAllShards({
+      root,
+      host: "h1",
+      fs: empty,
+      settings,
+      before: "2026-04",
+      now,
+      allowOpenMonth: true,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    sealAllShards({ root, host: "h1", fs: empty, settings, before: "2026-03", now }),
+    [],
+  );
+});
+
+void test("monthOfHlc fails closed for years >= 10000", () => {
+  const y10000 = Date.UTC(10000, 0, 1, 0, 0, 0);
+  assert.throws(
+    () => monthOfHlc(encode({ wall: y10000, counter: 0, node: "h1" })),
+    hint("0000-9999"),
+  );
+});
+
+void test("verifySnapshot rejects filename month mismatch, extra fields, and symlinked snapshots dir", () => {
+  const fs = new MemoryFs();
+  const shard: ShardId = { host: "h1", repo: "r" };
+  makeBackend(fs, jan).append(shard, [{ event: "scope" }]);
+  sealShard({ root, host: "h1", fs, settings, shard, before: "2026-02" });
+  const janPath = snapshotPath(root, shard, "2026-01");
+  const febPath = snapshotPath(root, shard, "2026-02");
+  const original = fs.text(janPath);
+
+  // Filename month mismatch.
+  const janNode = fs.nodes.get(janPath);
+  assert.ok(janNode !== undefined);
+  fs.add(febPath, "file", 0o600, { data: janNode.data });
+  const mismatch = verifySnapshot(fs, febPath);
+  assert.equal(mismatch.ok, false);
+  assert.ok(mismatch.reason.includes("month"));
+
+  // Unknown extra field.
+  const withExtra = JSON.parse(original) as Record<string, unknown>;
+  withExtra.extra = true;
+  janNode.data = new TextEncoder().encode(`${JSON.stringify(withExtra)}\n`);
+  const extraCheck = verifySnapshot(fs, janPath);
+  assert.equal(extraCheck.ok, false);
+  assert.ok(extraCheck.reason.includes("Unknown"));
+
+  // Symlinked snapshots/ directory.
+  const snapDir = `${shardDir(root, shard)}/${SNAPSHOT_DIR}`;
+  fs.nodes.set(snapDir, {
+    kind: "symlink",
+    uid: fs.uid,
+    mode: 0o777,
+    nlink: 1,
+    inode: 9999,
+    data: new Uint8Array(),
+  });
+  const symCheck = verifySnapshot(fs, janPath);
+  assert.equal(symCheck.ok, false);
+  assert.ok(symCheck.reason.includes("Unsafe shard path"));
+});
+
+void test("sealShard holds the shard lock during seal", () => {
+  const fs = new MemoryFs();
+  const shard: ShardId = { host: "h1", repo: "r" };
+  makeBackend(fs, jan).append(shard, [{ event: "scope" }]);
+  const lockPath = `${shardDir(root, shard)}/events.lock.sqlite`;
+  const locksBefore = fs.locks;
+  sealShard({ root, host: "h1", fs, settings, shard, before: "2026-02" });
+  assert.equal(fs.locks, locksBefore + 1);
+
+  fs.held.add(lockPath);
+  try {
+    assert.throws(
+      () => sealShard({ root, host: "h1", fs, settings, shard, before: "2026-02" }),
+      hint("Cannot lock shard"),
+    );
+  } finally {
+    fs.held.delete(lockPath);
+  }
+});
+
+void test("sealShard fsyncs the snapshot file and its directory when durable", () => {
+  const fs = new MemoryFs();
+  const shard: ShardId = { host: "h1", repo: "r" };
+  makeBackend(fs, jan).append(shard, [{ event: "scope" }]);
+  fs.synced.length = 0;
+
+  sealShard({
+    root,
+    host: "h1",
+    fs,
+    settings: { ...settings, durable: true },
+    shard,
+    before: "2026-02",
+  });
+  const snapPath = snapshotPath(root, shard, "2026-01");
+  const snapNode = fs.nodes.get(snapPath);
+  assert.ok(snapNode !== undefined);
+  assert.ok(fs.synced.includes(`fd:${snapNode.inode}`));
+  assert.ok(fs.synced.includes(`${shardDir(root, shard)}/${SNAPSHOT_DIR}`));
+});
+
+void test("sealShard creates snapshots dir with 0700 via privateDir and refuses unsafe dir", () => {
+  const fs = new MemoryFs();
+  const shard: ShardId = { host: "h1", repo: "r" };
+  makeBackend(fs, jan).append(shard, [{ event: "scope" }]);
+  sealShard({ root, host: "h1", fs, settings, shard, before: "2026-02" });
+  const snapDir = `${shardDir(root, shard)}/${SNAPSHOT_DIR}`;
+  assert.equal(fs.nodes.get(snapDir)?.mode, 0o700);
+
+  const other = new MemoryFs();
+  const s2: ShardId = { host: "h1", repo: "r2" };
+  makeBackend(other, jan).append(s2, [{ event: "scope" }]);
+  other.add(`${shardDir(root, s2)}/${SNAPSHOT_DIR}`, "directory", 0o755);
+  assert.throws(
+    () => sealShard({ root, host: "h1", fs: other, settings, shard: s2, before: "2026-02" }),
+    hint("group or other access"),
+  );
+});
