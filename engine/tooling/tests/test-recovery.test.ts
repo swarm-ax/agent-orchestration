@@ -13,6 +13,7 @@ import {
 } from "@swarm-ax/swarmready-tools/ci-recovery";
 
 import { scratchRoot } from "../scratch-root.ts";
+import failureReporter, { type FailureEvent } from "../test-failure-reporter.ts";
 
 const runner = join(import.meta.dirname, "../run-tests.ts");
 
@@ -557,6 +558,58 @@ test("slow operation", { timeout: 1_150 }, async () => {
       ),
     ),
     suite.test(
+      "unit group late async error from before hook alongside high-pressure timeout does not recover",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const fixture = `
+import { before, test } from "node:test";
+import { existsSync, writeFileSync } from "node:fs";
+before(() => {
+  const marker = import.meta.filename + ".late";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  setTimeout(() => { throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" }); }, 10);
+});
+test("slow operation", { timeout: 1_150 }, async () => {
+  const marker = import.meta.filename + ".attempted";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  await new Promise((done) => setTimeout(done, 1_250));
+});
+`;
+        const result = await inject(t, [fixture], "high", "unit");
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /functional/u);
+        assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+        assert.equal(existsSync(result.artifact), false);
+      },
+    ),
+    suite.test(
+      "unit group late module-level async error alongside high-pressure timeout does not recover",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const fixture = `
+import { test } from "node:test";
+import { existsSync, writeFileSync } from "node:fs";
+if (!existsSync(import.meta.filename + ".late")) {
+  writeFileSync(import.meta.filename + ".late", "");
+  setTimeout(() => { throw Object.assign(new Error("module EPIPE"), { code: "EPIPE" }); }, 10);
+}
+test("slow operation", { timeout: 1_150 }, async () => {
+  const marker = import.meta.filename + ".attempted";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  await new Promise((done) => setTimeout(done, 1_250));
+});
+`;
+        const result = await inject(t, [fixture], "high", "unit");
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /functional/u);
+        assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+        assert.equal(existsSync(result.artifact), false);
+      },
+    ),
+    suite.test(
       "unit group benign diagnostic alongside high-pressure timeout still recovers",
       { skip: process.platform !== "linux" },
       async (t) => {
@@ -741,4 +794,57 @@ void test("S2 recognizes Actions download timeout signatures in a failed setup s
   );
   assert.equal(result.classification, "infrastructure", result.summary);
   assert.ok(result.signatures.includes("actions-download-info"));
+});
+
+void test("failureReporter handles all Node async-activity diagnostic forms and ignores benign ones", async () => {
+  const file = "/repo/sample.test.ts";
+  type ReporterEvent =
+    Parameters<typeof failureReporter>[0] extends AsyncIterable<infer Event> ? Event : never;
+  const diagnostic = (message: string): ReporterEvent => ({
+    type: "test:diagnostic",
+    data: { nesting: 0, message, level: "info", file },
+  });
+  async function collect(messages: readonly string[]): Promise<FailureEvent[]> {
+    const out: FailureEvent[] = [];
+    const source = (async function* () {
+      for (const message of messages) {
+        await Promise.resolve();
+        yield diagnostic(message);
+      }
+    })();
+    for await (const line of failureReporter(source)) out.push(JSON.parse(line) as FailureEvent);
+    return out;
+  }
+
+  const blocking = await collect([
+    'Error: Test "x" generated asynchronous activity after the test ended. This activity created the error "Error: boom" and would have caused the test to fail, but instead triggered an uncaughtException event.',
+    'Error: Test "" generated asynchronous activity after the test ended. This activity created the error "Error: empty" and would have caused the test to fail, but instead triggered an unhandledRejection event.',
+    'Error: Test hook "before" generated asynchronous activity after the test ended. This activity created the error "Error: hook boom" and would have caused the test to fail, but instead triggered an uncaughtException event.',
+    'Error: Test hook "afterEach" at sample.test.ts:4:1 generated asynchronous activity after the test ended. This activity created the error "Error: line1\nline2" and would have caused the test to fail, but instead triggered an unhandledRejection event.',
+    'Error: A resource generated asynchronous activity after the test ended. This activity created the error "Error: mod" which triggered an uncaughtException event, caught by the test runner.',
+    'Error: A resource generated asynchronous activity after the test ended. This activity created the error "Error: rej\ndetail" which triggered an unhandledRejection event, caught by the test runner.',
+  ]);
+  assert.deepEqual(
+    blocking.map((event) =>
+      event.kind === "failure"
+        ? { kind: event.kind, name: event.name, timeout: event.timeout }
+        : event,
+    ),
+    [
+      { kind: "failure", name: "x", timeout: false },
+      { kind: "failure", name: file, timeout: false },
+      { kind: "failure", name: "before", timeout: false },
+      { kind: "failure", name: "afterEach", timeout: false },
+      { kind: "failure", name: file, timeout: false },
+      { kind: "failure", name: file, timeout: false },
+    ],
+  );
+
+  const benign = await collect([
+    "info message",
+    "tests 2",
+    "pass 2",
+    "Note: generated asynchronous activity",
+  ]);
+  assert.deepEqual(benign, []);
 });

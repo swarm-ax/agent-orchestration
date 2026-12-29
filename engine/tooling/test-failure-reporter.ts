@@ -50,8 +50,10 @@ function isTopLevelHookFailure(data: Extract<TestEvent, { type: "test:fail" }>["
   return data.name === data.file && "failureType" in error && error.failureType === "hookFailed";
 }
 
-const ASYNC_ACTIVITY_ERROR =
-  /^Error: Test "(?<name>.*)" at .+ generated asynchronous activity after the test ended\. This activity created the error .+ triggered an (?:uncaughtException|unhandledRejection) event\.$/su;
+const TEST_ASYNC_ACTIVITY_ERROR =
+  /^Error: Test(?: hook)? "(?<name>.*)"(?: at [^\n]+:\d+:\d+)? generated asynchronous activity after the test ended\. This activity created the error ".*" and would have caused the test to fail, but instead triggered an (?:uncaughtException|unhandledRejection) event\.$/su;
+const RESOURCE_ASYNC_ACTIVITY_ERROR =
+  /^Error: A resource generated asynchronous activity after the test ended\. This activity created the error ".*" which triggered an (?:uncaughtException|unhandledRejection) event, caught by the test runner\.$/su;
 
 function isTestEvent(data: { entryFile?: string; file?: string; name?: string }): boolean {
   return data.entryFile !== undefined || (data.file !== undefined && data.name !== data.file);
@@ -60,11 +62,14 @@ function isTestEvent(data: { entryFile?: string; file?: string; name?: string })
 function toDiagnosticFailure(
   data: Extract<TestEvent, { type: "test:diagnostic" }>["data"],
 ): FailureEvent | undefined {
-  const match = ASYNC_ACTIVITY_ERROR.exec(data.message);
-  if (match === null) return undefined;
+  const match = TEST_ASYNC_ACTIVITY_ERROR.exec(data.message);
+  if (match === null && !RESOURCE_ASYNC_ACTIVITY_ERROR.test(data.message)) return undefined;
+  const matchedName = match?.groups?.name;
+  const fallbackName =
+    data.file !== undefined && data.file !== "" ? data.file : "asynchronous activity";
   return {
     kind: "failure",
-    name: match.groups?.name ?? data.file ?? "asynchronous activity",
+    name: matchedName !== undefined && matchedName !== "" ? matchedName : fallbackName,
     finishedAt: Date.now(),
     duration: 0,
     timeout: false,
