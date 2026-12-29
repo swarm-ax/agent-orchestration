@@ -1,5 +1,18 @@
 # Orchestrator changelog
 
+## 0.152.11
+
+- Link land queue failure comments to the jobs that supplied the failure evidence.
+- Let the concurrent handback receipt test accept a deferral that writes no ledger row.
+- Handle approval deadlines with second-resolution offsets or X separators and years 0001 through 9999 in native `probe`. Preserve invalid next-reset grants with an empty baseline or a timezone-free backstop without activating them. Defer version-dependent approval timestamps to Python before sampling.
+- Preserve filesystem path resolution in probe for an assets file followed by `/.` and Codex account homes containing parent segments.
+- Handle explicit reporting checkouts in the TypeScript engine, using their repository identity and policy and preserving the checkout in follow-up commands.
+- Handle `report --conversation-language` in the TypeScript engine with Python's language precedence and validation.
+- Native `scope` now leaves conflicting local project evidence to Python before writing a numbered receipt (#618, #2018).
+- Match Python's 60-second review-lock timeout per acquisition when recording a native scope receipt.
+- Keep ledger writes on their separate timeout and honor the existing review-lock environment override.
+- Native `select` accepts boolean `unparsed` on providers and model groups, preserving the recorded exhaustion and reset time when ranking offers.
+
 ## 0.152.10
 
 - Native `land-check` now carries findings across equivalent predecessor patches and checks the author of a full review before dropping contained findings on linear histories (#3429).
