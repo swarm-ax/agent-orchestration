@@ -272,7 +272,10 @@ void test("F2: landing-lane does not lazy-fetch missing blobs in a partial clone
       ["--repo", "demo", "--landing-lane", "reviewed-pr", "--base", base, "--head", head],
       { cwd: partial, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
     );
-    assert.equal(res.status, "defer");
+    assert.equal(res.status, "handled");
+    assert.equal(res.exitCode, 3);
+    assert.ok(res.stdout.includes("error: cannot verify the final retro lane ("), res.stdout);
+    assert.ok(res.stdout.includes("action: hold landing; "), res.stdout);
     assert.deepEqual(readdirSync(packDir).sort(), beforePacks);
   });
 });
@@ -583,28 +586,29 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
       "defer",
     );
 
-    // F8: --repo-dir starting with '~' defers
+    // F8: --repo-dir starting with '~' expands via HOME and holds exit 3 when unreadable
     const base = "0".repeat(40);
     const head = "1".repeat(40);
-    assert.equal(
-      runRetroUpstream(
-        "retro-check",
-        [
-          "--repo",
-          "demo",
-          "--landing-lane",
-          "reviewed-pr",
-          "--repo-dir",
-          "~/orchard",
-          "--base",
-          base,
-          "--head",
-          head,
-        ],
-        { cwd: work, assetsPath, env },
-      ).status,
-      "defer",
+    const f8 = runRetroUpstream(
+      "retro-check",
+      [
+        "--repo",
+        "demo",
+        "--landing-lane",
+        "reviewed-pr",
+        "--repo-dir",
+        "~/orchard",
+        "--base",
+        base,
+        "--head",
+        head,
+      ],
+      { cwd: work, assetsPath, env },
     );
+    assert.equal(f8.status, "handled");
+    assert.equal(f8.exitCode, 3);
+    assert.ok(f8.stdout.includes("error: cannot verify the final retro lane ("), f8.stdout);
+    assert.ok(f8.stdout.includes("action: hold landing; "), f8.stdout);
   });
 });
 
