@@ -23,7 +23,12 @@ import { markWrite } from "../slice-router/wrote.ts";
 import { formatReportRow, requireReportVersion } from "./report-row.ts";
 import { deferNow, handled } from "./types.ts";
 
+const LOCK_OPEN =
+  constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const LOCK_CREATE = LOCK_OPEN | constants.O_CREAT | constants.O_EXCL;
 const RESTORE_LEDGER = "action: restore ledger access to record this reporting event";
+
+class LedgerReadError extends Error {}
 
 function is16Digits(value: string): boolean {
   if (value.length !== 16) return false;
@@ -33,12 +38,6 @@ function is16Digits(value: string): boolean {
   }
   return true;
 }
-
-class LedgerReadError extends Error {}
-
-const LOCK_OPEN =
-  constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-const LOCK_CREATE = LOCK_OPEN | constants.O_CREAT | constants.O_EXCL;
 
 /** Python puts the default ledger beside the assets file. */
 export function reportLedger(given: string, assets: string, cwd: string): string {
@@ -55,34 +54,46 @@ function rollupSegments(ledger: string): string[] | undefined {
     .filter((suffix) => suffix.startsWith(".archive-") && is16Digits(suffix.slice(9)))
     .sort()
     .map((suffix) => ledger + suffix);
-  let raw: string;
+  let bytes: Buffer;
   try {
-    raw = readFileSync(`${ledger}.rollup`, "utf8");
+    bytes = readFileSync(`${ledger}.rollup`);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return archives;
     throw new LedgerReadError("invalid ledger rollup index");
   }
+  // Python opens `.rollup` with encoding="ascii".
+  for (const byte of bytes) {
+    if (byte > 0x7f) throw new LedgerReadError("invalid ledger rollup index");
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(bytes.toString("ascii"));
   } catch {
     throw new LedgerReadError("invalid ledger rollup index");
   }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new LedgerReadError("unsupported ledger rollup index");
+  const record = parsed as Record<string, unknown>;
+  // Python evaluates `True == 1`; defer on non-integer `version` or `sources` value types if exotic.
+  if (typeof record.version === "boolean") deferNow("rollup index version needs Python");
   if (
-    parsed === null ||
-    typeof parsed !== "object" ||
-    Array.isArray(parsed) ||
-    (parsed as Record<string, unknown>).version !== 1 ||
-    typeof (parsed as Record<string, unknown>).through !== "string" ||
-    !is16Digits((parsed as Record<string, unknown>).through as string) ||
-    (parsed as Record<string, unknown>).sources === null ||
-    typeof (parsed as Record<string, unknown>).sources !== "object" ||
-    Array.isArray((parsed as Record<string, unknown>).sources)
+    record.version !== 1 ||
+    typeof record.through !== "string" ||
+    !is16Digits(record.through) ||
+    record.sources === null ||
+    typeof record.sources !== "object" ||
+    Array.isArray(record.sources)
   ) {
     throw new LedgerReadError("unsupported ledger rollup index");
   }
-  const through = (parsed as Record<string, unknown>).through as string;
+  const through = record.through;
   return [`${ledger}.rollup-${through}`, ...archives.filter((p) => p.slice(-16) > through)];
+}
+
+function needsRotation(ledger: string, rotateAt: number): boolean {
+  if (rotateAt <= 0) return false;
+  const info = lstatSync(ledger, { throwIfNoEntry: false });
+  return info !== undefined && info.isFile() && info.size >= rotateAt;
 }
 
 /** Whether a `report` row for this repository and event is already there. */
@@ -99,26 +110,30 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
       }
       return found;
     }
-    const fail = (_kind: string, message: string): never => {
+    const fail = (kind: string, message: string): never => {
+      if (kind === "defer") deferNow(message);
       throw new LedgerReadError(message);
     };
     const seen = { pos: 0 };
     for (const file of [...segments, ledger]) {
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (info?.isSymbolicLink() === true) deferNow("symlink ledger segment needs Python");
       const opened = openSegment(file, fail);
       if (opened === undefined) {
         if (file === ledger) continue;
         throw new LedgerReadError("ledger segment is gone");
       }
       try {
-        for (const line of linesOf(opened.fd, file, {}, seen)) {
+        for (const line of linesOf(opened.fd, file, { fail }, seen)) {
           const row = parseEntryLine(line.text, true);
-          if (row?.event === "report" && row.repo === repo && row.ref === event) found = true;
+          // Match Python: stop immediately at the first duplicate without opening later segments.
+          if (row?.event === "report" && row.repo === repo && row.ref === event) return true;
         }
       } finally {
         closeSync(opened.fd);
       }
     }
-    return found;
+    return false;
   } catch (error) {
     if (error instanceof LedgerReadError) finish(handled(1, [RESTORE_LEDGER]));
     throw error;
@@ -182,12 +197,17 @@ export function recordReport(input: ReportWrite): boolean {
   const lock = `${ledger}.reports.lock`;
   const missingLock = checkReportsLock(lock);
   appendPreflight(ledger);
+  const guard = (): void => {
+    if (needsRotation(ledger, rotateAt) && rollupSegments(ledger) !== undefined)
+      deferNow("rotated ledger needs rotation in Python");
+  };
   // Fast path for already-recorded events: avoid creating `.write.lock.sqlite` when Python
   // only reads the ledger and holds `.reports.lock`.
   if (recordedReport(ledger, repo, event)) {
     if (missingLock) ensureReportsLock(lock);
     return true;
   }
+  guard();
   if (caller.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
   if (caller.TZ !== undefined && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC")
     deferNow("the time zone needs Python");
@@ -216,7 +236,7 @@ export function recordReport(input: ReportWrite): boolean {
           skillVersion: version,
         });
       },
-      undefined,
+      guard,
       rotateAt,
     );
   } catch (error) {

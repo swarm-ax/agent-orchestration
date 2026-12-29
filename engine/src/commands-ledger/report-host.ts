@@ -1,20 +1,20 @@
-import { realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, join, posix, resolve } from "node:path";
 
-import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { ROTATE_BYTES } from "../commands/ledger/store.ts";
-import { readIfPresent } from "../commands/ops/files.ts";
+import { readBounded } from "../commands/ops/files.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
-const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
-/** `_suspicious_repo`: a directory name of a disposable checkout, not a repository. */
+const DECLARED_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+const SCP_PREFIX = pythonRegex(String.raw`^[^/\\]+:(?![/\\])`);
+/** `_suspicious_repo`: exact lowercase "unknown" is checked separately so "UNKNOWN" stays valid. */
 const SUSPICIOUS = pythonRegex(
-  String.raw`^unknown\Z|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
   "i",
 );
 const DEFAULT_LANGUAGE = "the owner's message language";
@@ -28,19 +28,30 @@ export type ReportContext = {
 
 type CheckoutPolicy = { repoName?: string; language?: string; acks?: boolean };
 
+function isAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) > 0x7f) return false;
+  return true;
+}
+
 function readCheckoutPolicy(root: string): CheckoutPolicy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
-    const body = readIfPresent(join(root, file), 1024 * 1024);
-    return body === undefined ? undefined : Buffer.from(body);
+    const path = join(root, file);
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+    const body = readBounded(path, 1024 * 1024);
+    if (typeof body === "string" || body.length > 1024 * 1024) throw new Error("unreadable policy");
+    return body;
   };
   const policy = loadPolicy(root, read);
   if (!policy.found) return {};
+  if (policy.errors.some((error) => error.startsWith("cannot read ")))
+    deferNow("repository policy needs Python");
   // Python `_project_options` drops invalid (None) policy fields and ignores unrelated errors.
   const rawRepo = policy.fields.get("Repo-name");
+  if (rawRepo !== undefined && !isAscii(rawRepo)) deferNow("non-ASCII Repo-name needs Python");
   const rawLang = policy.fields.get("Owner-language");
   const rawAcks = policy.fields.get("Report-acks");
   return {
-    ...(rawRepo !== undefined && REPO.test(rawRepo) && rawRepo !== "." && rawRepo !== ".."
+    ...(rawRepo !== undefined && DECLARED_REPO.test(rawRepo) && rawRepo !== "." && rawRepo !== ".."
       ? { repoName: rawRepo }
       : {}),
     ...(rawLang !== undefined && OWNER_LANGUAGE.test(rawLang) ? { language: rawLang } : {}),
@@ -48,16 +59,56 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   };
 }
 
+/** Python `_repo_key` on POSIX paths: normpath, last path segment, default "unknown". */
 function repoKey(raw: string): string {
-  const last = raw.split("/").filter(Boolean).at(-1) ?? "";
-  return last.endsWith(".git") ? last.slice(0, -4) : last;
+  const s = raw.trim();
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === "/" || s[end - 1] === "\\")) end -= 1;
+  const trimmed = s.slice(0, end);
+  if (trimmed.includes("\\")) deferNow("backslash repository path needs Python");
+  const normalized = posix.normalize(trimmed);
+  const last = normalized.split("/").at(-1) ?? "";
+  return last === "" ? "unknown" : last;
+}
+
+/** Python `_log_repo` remote origin path extraction (`urlsplit.path` or scp-like strip). */
+function parseOriginPath(raw: string): string {
+  if (!isAscii(raw)) deferNow("non-ASCII remote origin needs Python");
+  const schemeAt = raw.indexOf("://");
+  let path: string;
+  if (schemeAt >= 0) {
+    const rest = raw.slice(schemeAt + 3);
+    const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
+    const stop = stops.length > 0 ? Math.min(...stops) : -1;
+    const authority = stop >= 0 ? rest.slice(0, stop) : rest;
+    if (authority.includes("[") || authority.includes("]"))
+      deferNow("IPv6 remote origin needs Python");
+    try {
+      path = new URL(raw).pathname;
+    } catch {
+      deferNow("remote origin needs Python");
+    }
+  } else {
+    path = raw.replace(SCP_PREFIX, "");
+  }
+  if (!path.includes("%")) return path;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    deferNow("remote origin escape needs Python");
+  }
+  if (!isAscii(decoded)) deferNow("non-ASCII remote origin needs Python");
+  return decoded;
 }
 
 function resolveCandidate(raw: string, alias: (name: string) => string): string | undefined {
-  const name = repoKey(raw);
-  if (name === "" || !REPO.test(name)) return undefined;
+  const key = repoKey(raw);
+  const name = key.endsWith(".git") ? key.slice(0, -4) : key;
+  if (!isAscii(name)) deferNow("non-ASCII repository name needs Python");
   const mapped = alias(name);
-  return mapped !== name || !SUSPICIOUS.test(name) ? mapped : undefined;
+  const suspicious = name === "" || name === "unknown" || SUSPICIOUS.test(name);
+  return mapped !== name || !suspicious ? mapped : undefined;
 }
 
 /** `_log_repo` without `--repo`: policy Repo-name, origin URL, git common dir, then directory name. */
@@ -70,8 +121,7 @@ function resolveReportRepo(
   if (policyRepoName !== undefined) return alias(policyRepoName);
   const url = gitAnswer(env, cwd, ["config", "--get", "remote.origin.url"]);
   if (url !== undefined) {
-    const identity = url.includes("%") || url.includes("/.") ? null : landingRemoteRepo(url);
-    const fromOrigin = identity === null ? undefined : resolveCandidate(identity, alias);
+    const fromOrigin = resolveCandidate(parseOriginPath(url), alias);
     if (fromOrigin !== undefined) return fromOrigin;
   }
   const common = gitAnswer(env, cwd, ["rev-parse", "--git-common-dir"]);
