@@ -276,6 +276,30 @@ void test("a reviewer of the author's family still answers at stages 2 and 3", (
   }
 });
 
+for (const [stage, offer, why] of [
+  [2, SONNET, "no different-family candidate meets T2"],
+  [3, OPUS, "no other model meets T2"],
+] as const)
+  void test(`an excluded cross-family offer still explains a stage ${stage} reviewer`, () => {
+    const providers = ["- id: claude", "  status: ok", "- id: codex", "  status: ok"];
+    const args = call("reviewer", `${offer},${SOL}`, "standard/low");
+    same(offer, { providers, args: [...args, "--exclude-provider", "codex"] }, (got) => {
+      assert.equal(got.exit, 0);
+      assert.ok(got.stdout.includes(why), got.stdout);
+    });
+  });
+
+void test("an untracked hold in another time zone stays with Python", () => {
+  fixture((b) => {
+    writeFileSync(b.env.assetsPath, yaml({ providers: both, args: [] }));
+    b.env.env = { ...b.env.env, TZ: process.env.TZ === "Etc/GMT+7" ? "UTC" : "Etc/GMT+7" };
+    assert.deepEqual(runSelect(call("implementer", OPUS), b.env), {
+      kind: "defer",
+      reason: "the time zone needs Python",
+    });
+  });
+});
+
 void test("what is not modelled stays with Python, and nothing is written", () => {
   const later = `resets_at: ${iso(3)}`;
   const sonnet = ["- id: claude", "  status: ok", ...spent("codex", later)];

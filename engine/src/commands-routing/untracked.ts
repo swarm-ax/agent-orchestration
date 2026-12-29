@@ -55,7 +55,7 @@ export function selectRanked(
   return untracked(env, harness, failOnLow, (host) => {
     const asked = { ...given, available: given.pairs };
     const onEmpty: RankCall["onEmpty"] = (offers) => {
-      const hold = untrackedQuotaHold(offers, asked, host);
+      const hold = untrackedQuotaHold(offers, asked, host, env);
       if (hold !== undefined) finish(hold);
     };
     const call: RankCall = { ...asked, untracked: true, onEmpty };

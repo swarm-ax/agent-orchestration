@@ -1,5 +1,7 @@
 // The hold of a `select` whose every offer that meets the tier is exhausted. A below-tier stage, a
 // degraded reviewer or a stop for the user has none, and the caller defers to Python.
+import process from "node:process";
+
 import { fmtOff } from "../commands/assets/exhaust-reset.ts";
 import { preference } from "../core/entry.ts";
 import { exhaustedTier, type Exhausted, type Offers } from "./exhausted-tier.ts";
@@ -7,7 +9,7 @@ import { ledgerLines } from "./ledger-lines.ts";
 import { noteLines } from "./rank.ts";
 import type { RankCall } from "./reviewer-rank.ts";
 import type { SelectHost } from "./select-host.ts";
-import { action, deferNow, handled, type RoutingResult } from "./types.ts";
+import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export type QuotaHold = {
   notes: string[];
@@ -69,9 +71,11 @@ export function untrackedQuotaHold(
   offers: Offers,
   call: RankCall,
   host: SelectHost,
+  env: RoutingEnv,
 ): RoutingResult | undefined {
   const hold = quotaHold(offers, call, host);
   if (hold === undefined) return undefined;
+  if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   if (!host.journal.verify()) deferNow("the host changed meanwhile");
   const next = action(`${hold.until}; ${FOLLOWUP.none}`);
   return handled(4, [...hold.notes, ...hold.tail, next]);

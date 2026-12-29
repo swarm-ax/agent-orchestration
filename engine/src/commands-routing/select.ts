@@ -396,7 +396,7 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
 
 function rankSelection(
   flags: Flags,
-  { pairs, context }: Offers,
+  { pairs, discovery, context }: Offers,
   env: RoutingEnv,
   present: boolean,
   effective: string,
@@ -438,6 +438,7 @@ function rankSelection(
       complexity: text(flags, "--complexity"),
       risk: text(flags, "--risk"),
       pairs,
+      discovery,
     },
     env,
     context.harness,
