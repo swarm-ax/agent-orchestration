@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { test } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { formatLineage, type LineageSection } from "./lineage-section.ts";
+import type { HermeticRange } from "./hermetic-git.ts";
+import { collectMetrics, formatLineage, type LineageSection } from "./lineage-section.ts";
 
 // The CLI flags' control rule: report text never carries one of these raw.
 const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
@@ -125,4 +127,157 @@ void test("formatLineage reports the certified carry, what it leaves out and why
   assert.deepEqual(formatLineage(down).slice(1), [
     `Lineage carry unavailable: ${escaped}; action: rerun`,
   ]);
+});
+
+const stubRange = (numstat: Uint8Array): HermeticRange => ({
+  patch: () => {
+    throw new Error("unused");
+  },
+  numstat: () => numstat,
+  trees: () => {
+    throw new Error("unused");
+  },
+  blobsPresent: () => new Set(),
+});
+
+void test("collectMetrics matches golden Python vectors for mixed, docs-only, generated-only, and edge numstat inputs", () => {
+  // Generated once from skills/agent-orchestration/scripts/orch_review_lineage.py (no Python at runtime).
+  const mixedNumstat = [
+    "1\t0\tREADME.md",
+    "-\t-\tassets/logo.bin",
+    "2\t0\tdocs/guide.md",
+    "1\t0\tpnpm-lock.yaml",
+    "0\t3\tsrc/a.py",
+    "3\t0\tsrc/b.py",
+    "400\t0\tsrc/engine.py",
+    "250\t0\tsrc/engine.ts",
+    "1\t0\tsrc/gen/vectors.json",
+    "0\t5\tsrc/old.py",
+    "20\t0\ttests/test_engine.py",
+  ].join("\0");
+  assert.deepEqual(collectMetrics(stubRange(Buffer.from(`${mixedNumstat}\0`))), {
+    prodFiles: [
+      "assets/logo.bin",
+      "src/a.py",
+      "src/b.py",
+      "src/engine.py",
+      "src/engine.ts",
+      "src/gen/vectors.json",
+      "src/old.py",
+    ],
+    allFiles: [
+      "README.md",
+      "assets/logo.bin",
+      "docs/guide.md",
+      "src/a.py",
+      "src/b.py",
+      "src/engine.py",
+      "src/engine.ts",
+      "src/gen/vectors.json",
+      "src/old.py",
+      "tests/test_engine.py",
+    ],
+    prodLoc: 662,
+    effectiveLoc: 662,
+  });
+
+  // Docs/tests/generated-only range: effectiveLoc falls back to allFiles sum.
+  const docsNumstat = ["2\t0\tdocs/guide.md", "1\t0\tgo.sum", "2\t0\ttests/test_engine.py"].join(
+    "\0",
+  );
+  assert.deepEqual(collectMetrics(stubRange(Buffer.from(`${docsNumstat}\0`))), {
+    prodFiles: [],
+    allFiles: ["docs/guide.md", "tests/test_engine.py"],
+    prodLoc: 0,
+    effectiveLoc: 4,
+  });
+
+  // test_slice3b2_lineage_ratchet.py docs-only + lockfile vector.
+  const ratchetDocs = ["3\t0\tdocs/guide.md", "3\t0\tdocs/notes.md", "4\t0\tpnpm-lock.yaml"].join(
+    "\0",
+  );
+  assert.deepEqual(collectMetrics(stubRange(Buffer.from(`${ratchetDocs}\0`))), {
+    prodFiles: [],
+    allFiles: ["docs/guide.md", "docs/notes.md"],
+    prodLoc: 0,
+    effectiveLoc: 6,
+  });
+
+  // Generated-only diff (all standard generated patterns, case-insensitive).
+  const generatedOnly = [
+    "1\t0\tgo.sum",
+    "1\t0\tpnpm-lock.yaml",
+    "1\t0\tCargo.lock",
+    "1\t0\tgradle.lockfile",
+    "1\t0\tsub/foo.pb.go",
+    "1\t0\tsub/foo.generated.ts",
+    "1\t0\tassets/bundle.min.js",
+    "1\t0\t__snapshots__/ui.SNAP",
+  ].join("\0");
+  assert.deepEqual(collectMetrics(stubRange(Buffer.from(`${generatedOnly}\0`))), {
+    prodFiles: [],
+    allFiles: [],
+    prodLoc: 0,
+    effectiveLoc: 0,
+  });
+
+  // Non-prod path classification (docs, tests, __tests__, specs, test_*.py, *_test.*, *.test.*, *.spec.*, .md/.rst/.txt).
+  const nonProd = [
+    "1\t0\tdoc/a.ts",
+    "1\t0\ttests/b.ts",
+    "1\t0\tpkg/__tests__/c.ts",
+    "1\t0\tspecs/d.yaml",
+    "1\t0\tpkg/test_e.py",
+    "1\t0\tpkg/f_test.go",
+    "1\t0\tpkg/g.test.ts",
+    "1\t0\tpkg/h.SPEC.js",
+    "1\t0\tnotes.rst",
+    "1\t0\tnotes.txt",
+    "2\t0\tlib/sub",
+  ].join("\0");
+  assert.deepEqual(collectMetrics(stubRange(Buffer.from(`${nonProd}\0`))), {
+    prodFiles: ["lib/sub"],
+    allFiles: [
+      "doc/a.ts",
+      "lib/sub",
+      "notes.rst",
+      "notes.txt",
+      "pkg/__tests__/c.ts",
+      "pkg/f_test.go",
+      "pkg/g.test.ts",
+      "pkg/h.SPEC.js",
+      "pkg/test_e.py",
+      "specs/d.yaml",
+      "tests/b.ts",
+    ],
+    prodLoc: 2,
+    effectiveLoc: 2,
+  });
+
+  // Empty diff, duplicate path summing, and empty path skipping.
+  assert.deepEqual(collectMetrics(stubRange(Buffer.alloc(0))), {
+    prodFiles: [],
+    allFiles: [],
+    prodLoc: 0,
+    effectiveLoc: 0,
+  });
+  assert.deepEqual(
+    collectMetrics(
+      stubRange(Buffer.from(`${["2\t1\tsrc/a.ts", "3\t0\tsrc/a.ts", "1\t1\t"].join("\0")}\0`)),
+    ),
+    { prodFiles: ["src/a.ts"], allFiles: ["src/a.ts"], prodLoc: 6, effectiveLoc: 6 },
+  );
+
+  // Non-UTF-8 path returns undefined instead of merging distinct identities.
+  const nonUtf8 = Buffer.concat([
+    Buffer.from("1\t0\tsrc/a"),
+    Buffer.from([0xff]),
+    Buffer.from("\0"),
+  ]);
+  assert.equal(collectMetrics(stubRange(nonUtf8)), undefined);
+
+  // Malformed records throw.
+  const malformed = { message: "malformed git diff --numstat output" };
+  assert.throws(() => collectMetrics(stubRange(Buffer.from("1\t0\0"))), malformed);
+  assert.throws(() => collectMetrics(stubRange(Buffer.from("x\t0\tsrc/a.ts\0"))), malformed);
 });
