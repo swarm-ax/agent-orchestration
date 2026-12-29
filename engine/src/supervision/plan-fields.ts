@@ -1,7 +1,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 // Plan fields the local tick reads from one plan: the Owner thread, pause hold texts and the
 // Items table rows, as `_owning_thread`, `_hold` and `_items_layout` read them in Python.
-import { decode, type Table } from "../plan-catalog/boundary.ts";
+import type { Table } from "../plan-catalog/boundary.ts";
 import { emptyItem, nextClock, type PlanState } from "../plan-catalog/crdt.ts";
 import { scanFieldValues, trimNoBom } from "../plan-catalog/queries.ts";
 import { stripUrlCredentials } from "../plan-catalog/ref-credentials.ts";
@@ -18,8 +18,11 @@ const REPO_URL = pythonRegex(
   "i",
 );
 
-/** Decode a cell like `boundary.decode`, keeping U+FEFF (matching Python `str.strip()`). */
-const decodeNoBom = (raw: string): string => trimNoBom(raw).split(CELL_ESCAPE).join("");
+/**
+ * Decode one table cell with `trimNoBom` (Python `str.strip()`, which matches `str.isspace()`
+ * across all 0..0x10FFFF code points and keeps U+FEFF, U+200B, and U+180E).
+ */
+export const decodeCell = (raw: string): string => trimNoBom(raw).split(CELL_ESCAPE).join("");
 /** `_owning_thread` without a snapshot: the single valid `Owner thread:` of Current state. */
 export function owner(plain: readonly string[], end: number, maxChars: number): string | null {
   const values = scanFieldValues(plain.slice(0, end), OWNER).map(trimTicks);
@@ -68,7 +71,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
     "prIssue",
   ].map(column);
   return [...table.rows].map(([id, row]): PlanItemInput => {
-    const cell = (index: number | undefined) => decode(row[index ?? -1] ?? "");
+    const cell = (index: number | undefined) => decodeCell(row[index ?? -1] ?? "");
     const list = cell(threads);
     const tids = list === "" ? [] : list.split(",").map(trimNoBom);
     let stored: unknown;
@@ -87,7 +90,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
         return typeof tag === "string" && HARNESS.test(tag) ? [[tid, tag]] : [];
       }),
     );
-    const afterCell = after === undefined || after === -1 ? "" : decodeNoBom(row[after] ?? "");
+    const afterCell = cell(after);
     const afterIds = afterCell === "" ? [] : afterCell.split(",").map(trimNoBom);
     const prCell = cell(prIssue);
     const owned = NEEDS.exec(cell(needs));
@@ -117,7 +120,10 @@ export function trimTicks(value: string): string {
 export function refState(table: Table): PlanState {
   const index = table.columns.findIndex((entry) => entry.key === "prIssue");
   return refsState(
-    [...table.rows].map(([id, row]) => [id, index === -1 ? undefined : decode(row[index] ?? "")]),
+    [...table.rows].map(([id, row]) => [
+      id,
+      index === -1 ? undefined : decodeCell(row[index] ?? ""),
+    ]),
   );
 }
 

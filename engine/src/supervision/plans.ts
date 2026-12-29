@@ -26,7 +26,7 @@ import { heldItems, pauseView } from "../plan-catalog/pauses.ts";
 import { blankIndentedHeadings } from "../plan-catalog/queries.ts";
 import { headerDrift } from "./columns.ts";
 import type { PlanInput } from "./model.ts";
-import { hold, items, owner, refState, repo } from "./plan-fields.ts";
+import { decodeCell, hold, items, owner, refState, repo } from "./plan-fields.ts";
 import { shown } from "./text.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -82,7 +82,7 @@ export function readRegular(path: string, max: number): { bytes: Buffer } | { sk
 function itemsTable(text: string): { table?: Table; problem?: string } {
   let table: Table | undefined;
   try {
-    table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"), true);
+    table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"), true, decodeCell);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { problem: reason.replace("Invalid Items table: ", "") };

@@ -106,9 +106,9 @@ export const names = new Map<string, Key>([
   ["thread", "threads"],
 ]);
 
-function header(text: string): Column[] {
+function header(text: string, decodeCell: (raw: string) => string = decode): Column[] {
   const rawCells = cells(text);
-  const labels = rawCells.map(decode);
+  const labels = rawCells.map(decodeCell);
   const legacy =
     !labels.some((name) => names.get(name.toLowerCase()) === "id") &&
     labels.some((name) => legacyTitle.test(name));
@@ -158,13 +158,14 @@ function readRows(
   first: number,
   end: number,
   columns: Column[],
+  decodeCell: (raw: string) => string = decode,
 ): Map<string, string[]> {
   const rows = new Map<string, string[]>();
   const idIndex = columns.findIndex(({ key }) => key === "id");
   for (const line of visible.slice(first, end)) {
     const row = cells(line);
     if (row.length !== columns.length) fail("row width differs from header");
-    const id = decode(row[idIndex] ?? "");
+    const id = decodeCell(row[idIndex] ?? "");
     if (!itemId.test(id)) fail(`invalid item ID ${JSON.stringify(id)}`);
     if (rows.has(id)) fail(`duplicate item ID ${id}`);
     rows.set(id, row);
@@ -174,14 +175,20 @@ function readRows(
 
 // Python `_items_layout` reading: a ragged or invalid row is skipped (ragged ones are counted), and
 // an ID used by more than one row is dropped with all its rows, as `_active_conversation_items` does.
-function readLenientRows(visible: string[], first: number, end: number, columns: Column[]) {
+function readLenientRows(
+  visible: string[],
+  first: number,
+  end: number,
+  columns: Column[],
+  decodeCell: (raw: string) => string = decode,
+) {
   const rows = new Map<string, string[]>();
   const counts = new Map<string, number>();
   const idIndex = columns.findIndex(({ key }) => key === "id");
   let skipped = 0;
   for (const line of visible.slice(first, end)) {
     const row = cells(line);
-    const id = decode(row[idIndex] ?? "");
+    const id = decodeCell(row[idIndex] ?? "");
     counts.set(id, (counts.get(id) ?? 0) + 1);
     if (row.length !== columns.length) skipped += 1;
     else if (itemId.test(id) && !rows.has(id)) rows.set(id, row);
@@ -190,8 +197,13 @@ function readLenientRows(visible: string[], first: number, end: number, columns:
   return { rows, skipped };
 }
 
-function readLayout(visible: string[], top: number, sectionEnd: number) {
-  const columns = header(visible[top] ?? "");
+function readLayout(
+  visible: string[],
+  top: number,
+  sectionEnd: number,
+  decodeCell: (raw: string) => string = decode,
+) {
+  const columns = header(visible[top] ?? "", decodeCell);
   const keys = columns.map(({ name, key }) => key ?? `custom:${name}`);
   if (columns.some(({ name }) => !name) || new Set(keys).size !== keys.length)
     fail("ambiguous column headers");
@@ -228,7 +240,11 @@ function validateBounds(
 }
 
 /** `lenient` skips bad rows instead of failing, for read-only callers such as the local tick. */
-export function parseTable(bytes: Buffer, lenient = false): Table | undefined {
+export function parseTable(
+  bytes: Buffer,
+  lenient = false,
+  decodeCell: (raw: string) => string = decode,
+): Table | undefined {
   const source = bytes.toString("utf8");
   if (!Buffer.from(source).equals(bytes)) fail("invalid UTF-8");
   const lines = linesOf(source);
@@ -240,7 +256,7 @@ export function parseTable(bytes: Buffer, lenient = false): Table | undefined {
   const top = found[0];
   if (top === undefined && starts.length + ends.length === 0) return undefined;
   if (top === undefined || !span) fail("markers require an Items table inside Current state");
-  const { columns, separator, bottom } = readLayout(visible, top, span[1]);
+  const { columns, separator, bottom } = readLayout(visible, top, span[1], decodeCell);
   const marked = validateBounds(starts, ends, top, bottom, span);
   return {
     source,
@@ -250,7 +266,7 @@ export function parseTable(bytes: Buffer, lenient = false): Table | undefined {
     columns,
     separator,
     ...(lenient
-      ? readLenientRows(visible, top + 2, bottom, columns)
-      : { rows: readRows(visible, top + 2, bottom, columns) }),
+      ? readLenientRows(visible, top + 2, bottom, columns, decodeCell)
+      : { rows: readRows(visible, top + 2, bottom, columns, decodeCell) }),
   };
 }
