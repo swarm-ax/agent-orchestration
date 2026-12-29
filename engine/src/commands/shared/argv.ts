@@ -48,6 +48,31 @@ const isValue = (spec: Spec, name: string, value: string | undefined): value is 
   value !== undefined &&
   (!value.startsWith("-") || (value === "-" && (spec.dash?.includes(name) ?? false)));
 
+function checkValue(
+  rules: Rules,
+  spec: Spec,
+  name: string,
+  value: string | undefined,
+): asserts value is string {
+  if (!isValue(spec, name, value) || !rules.value(value, name))
+    deferNow("flag value needs argparse");
+  const choices = spec.valued[name] ?? null;
+  if (choices !== null && !choices.includes(value)) deferNow("invalid choice");
+}
+
+/** The checks argparse runs once every token is read: exclusive groups, then required names. */
+function checkPresence(spec: ArgsSpec, found: Flags, positionals: number): void {
+  for (const group of spec.exclusive ?? [])
+    if (group.filter((name) => found.has(name)).length > 1) deferNow("exclusive flags clash");
+  const missing = spec.required.filter((name) => {
+    const slot = spec.positionals?.indexOf(name) ?? -1;
+    return slot < 0 ? !found.has(name) : slot >= positionals;
+  });
+  if (missing.length === 0) return;
+  const problem = `the following arguments are required: ${missing.join(", ")}`;
+  finish(handled(2, [], usageError(spec.command, spec.usageTail ?? "", problem)));
+}
+
 /**
  * Positionals in one unbroken run, optionally opened or split by a single `--`. argparse hands
  * out interrupted runs, and a bare or second `--`, differently across versions, so those defer.
@@ -101,23 +126,11 @@ export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly strin
     }
     if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    if (!isValue(spec, name, value) || !rules.value(value, name))
-      deferNow("flag value needs argparse");
-    const choices = spec.valued[name] ?? null;
-    if (choices !== null && !choices.includes(value)) deferNow("invalid choice");
+    checkValue(rules, spec, name, value);
     found.set(name, value);
     if (appends) repeated.set(name, [...(repeated.get(name) ?? []), value]);
   }
-  for (const group of spec.exclusive ?? [])
-    if (group.filter((name) => found.has(name)).length > 1) deferNow("exclusive flags clash");
-  const missing = spec.required.filter((name) => {
-    const slot = names.indexOf(name);
-    return slot < 0 ? !found.has(name) : slot >= positionals.values.length;
-  });
-  if (missing.length > 0) {
-    const problem = `the following arguments are required: ${missing.join(", ")}`;
-    finish(handled(2, [], usageError(spec.command, spec.usageTail ?? "", problem)));
-  }
+  checkPresence(spec, found, positionals.values.length);
   return { flags: found, repeated, positionals: positionals.values };
 }
 
