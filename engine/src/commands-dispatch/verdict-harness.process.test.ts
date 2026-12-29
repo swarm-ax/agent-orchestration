@@ -308,7 +308,8 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           "handled",
           JSON.stringify({ actual, python: expected.stdout, exit: expected.status }),
         );
-        assert.equal(actual.stdout, expected.stdout, expected.stderr);
+        const printed = expected.stdout.replaceAll(join(base, "b"), join(base, "a"));
+        assert.equal(actual.stdout, printed, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(expected.stderr, "");

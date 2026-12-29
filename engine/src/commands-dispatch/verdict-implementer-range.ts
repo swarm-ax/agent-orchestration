@@ -92,14 +92,12 @@ function requireSafeHistory(args: Args, accepted: Accepted, env: DispatchEnv): v
     )
   )
     deferNow("review history needs Python");
-  if (
-    capped(
-      history.rounds,
-      { repo: checked.subject.repo, ref: checked.subject.ref },
-      budgetOptions(accepted.assets, env),
-    )
-  )
-    deferNow("the pull request is at its review cap");
+  // Python validates the rounds, but refuses the range before it reads the cap.
+  capped(
+    history.rounds,
+    { repo: checked.subject.repo, ref: checked.subject.ref },
+    budgetOptions(accepted.assets, env),
+  );
 }
 
 export function mismatchedImplementerRange(

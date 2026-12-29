@@ -15,7 +15,7 @@ import {
   type readArgs,
 } from "./result.ts";
 import { finalSlot, mismatchedImplementerRange, otherRef, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate } from "./verdict-holds.ts";
+import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
@@ -47,7 +47,7 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
-): ReturnType<typeof shadowOf> {
+): ReturnType<typeof shadowOf> | DispatchResult {
   const { assets, row, view, journal } = accepted;
   const retro = (): void => {
     if (checked.role === "implementer")
@@ -57,17 +57,30 @@ function checkDispatchHistory(
     retro();
     return { shadowed: false, rounds: [] };
   }
+  const options = budgetOptions(assets, env);
   const history = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
     checked.workerScope,
-    budgetOptions(assets, env),
+    options,
     slot,
     now,
     checked.bound,
   );
   journal.addCheck(checked.ancestry.unchanged);
   requireUnshadowed(args, checked.bound, history.shadowed);
+  if (slot === undefined) {
+    const { repo, ref } = checked.subject;
+    const advice = adviceOf({
+      shadow: history.shadowed ? "cap" : undefined,
+      subject: checked.subject,
+    });
+    const hold = reviewCapHold(args, history.rounds, { repo, ref }, options, env, advice);
+    if (hold !== undefined) {
+      if (!checked.ancestry.unchanged()) deferNow("Git ancestry changed during dispatch-check");
+      return hold;
+    }
+  }
   retro();
   return history;
 }
@@ -102,7 +115,9 @@ function decide(
   });
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, claim } = checkDispatchHistory(args, accepted, checked, env, now, slot);
+  const history = checkDispatchHistory(args, accepted, checked, env, now, slot);
+  if ("status" in history) return history;
+  const { shadowed, rounds, claim } = history;
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const mismatch = contextMismatch(args, row);

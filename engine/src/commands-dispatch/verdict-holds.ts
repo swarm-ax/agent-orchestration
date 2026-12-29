@@ -4,11 +4,22 @@ import { precheckStrictGateIndex } from "../commands-routing/defer-gate-io.ts";
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
 import { ordinaryBudget } from "../commands/review/outcome.ts";
+import { capAction } from "../commands/review/report-lines.ts";
 import { reviewRows, type RoundsInput } from "../commands/review/review-rows.ts";
 import { readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField, parseField } from "../commands/selection/policy-fields.ts";
 import { loadPolicy, preference, type PolicyRead, type YamlMap } from "../core/entry.ts";
-import { deferNow, type DispatchEnv } from "./result.ts";
+import {
+  action,
+  deferNow,
+  type DispatchEnv,
+  type DispatchResult,
+  flagValue,
+  handled,
+  type readArgs,
+} from "./result.ts";
+
+export const ON_CAP: ReadonlySet<unknown> = new Set(["final-review", "close-and-redesign", "ask"]);
 
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
@@ -76,6 +87,33 @@ export function budgetHistory(
   });
   if (found.kind !== "rows") return deferNow("a malformed review round");
   return found.rows;
+}
+
+export function reviewCapHold(
+  args: ReturnType<typeof readArgs>,
+  rounds: readonly PyObject[],
+  subject: { repo: string; ref: string },
+  options: BudgetOptions,
+  { repoRoot }: Pick<DispatchEnv, "repoRoot">,
+  advice: readonly string[] = [],
+): DispatchResult | undefined {
+  if (!capped(rounds, subject, options)) return undefined;
+  if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
+  const call = {
+    ref: flagValue(args, "--ref"),
+    current_harness: flagValue(args, "--harness"),
+    assets: flagValue(args, "--assets"),
+    catalog: flagValue(args, "--catalog"),
+    ledger: flagValue(args, "--ledger"),
+  };
+  const command = capAction(
+    call,
+    rounds.at(-1)?.get("ref"),
+    subject.repo,
+    { on_cap: options.on_cap },
+    args.flags.has("--repo-dir") ? repoRoot : undefined,
+  );
+  return handled(3, [...advice, action(command)]);
 }
 
 /** Defers unless Python would let one more reviewer dispatch after these rounds of one ref. */
