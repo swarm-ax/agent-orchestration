@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -19,7 +20,19 @@ import { skillFile, textOf } from "./files.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
+const {
+  O_APPEND,
+  O_CREAT,
+  O_DIRECTORY,
+  O_EXCL,
+  O_NOFOLLOW,
+  O_NONBLOCK,
+  O_RDONLY,
+  O_RDWR,
+  O_WRONLY,
+} = fs.constants;
+export const MAPPED_USAGE_SPOOL_BYTES = 16 * 1024 * 1024;
+const SPOOL_READ_CHUNK = 64 * 1024;
 const MAX_BYTES = 1 << 20;
 const MAX_LINES = 5000;
 const PARTIAL = "the ledger ends in a partial row";
@@ -274,10 +287,328 @@ export function appendUsage(
   });
 }
 
+const strictText = new TextDecoder("utf-8", { fatal: true });
+const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
+const SNAPSHOT_STATES = new Set([
+  "queued",
+  "running",
+  "waiting",
+  "idle",
+  "held",
+  "quota",
+  "closed",
+  "complete",
+  "completed",
+  "done",
+  "landed",
+  "merged",
+  "cancelled",
+  "canceled",
+  "aborted",
+]);
+const SNAPSHOT_ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
+const STALL_WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
+const SUSPICIOUS_REPO = pythonRegex(
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
+  "i",
+);
+const WORK_TYPE = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const SIGNAL_NAME = pythonRegex(String.raw`^[\w.-]+\Z`);
+export type ThreadAttr = { role: string; ref: string | undefined; repo: string | undefined };
+export type AttrFn = (thread: unknown) => ThreadAttr;
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  const plain = typeof value === "object" && value !== null && !Array.isArray(value);
+  return plain && !Object.hasOwn(value, "\u0000float");
+}
+
+function objOf(value: unknown): Record<string, unknown> {
+  return isPlainObj(value) ? value : {};
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function isValidSnapshotThread(thread: unknown): thread is Record<string, unknown> {
+  if (!isPlainObj(thread)) return false;
+  const { id, ref, state, role } = thread;
+  if (!isNonBlankString(id) || !isNonBlankString(ref) || !isNonBlankString(state)) return false;
+  if (!SNAPSHOT_STATES.has(state) || typeof role !== "string" || !SNAPSHOT_ROLES.has(role))
+    return false;
+  if (
+    Object.hasOwn(thread, "work_type") &&
+    (typeof thread.work_type !== "string" || !WORK_TYPE.test(thread.work_type))
+  )
+    return false;
+  if (
+    Object.hasOwn(thread, "wait_kind") &&
+    (typeof thread.wait_kind !== "string" || !STALL_WAIT_KINDS.has(thread.wait_kind))
+  )
+    return false;
+  for (const key of ["notifies", "pending_work"])
+    if (Object.hasOwn(thread, key) && typeof thread[key] !== "boolean") return false;
+  return true;
+}
+
+function validateSnapshotData(parsed: Record<string, unknown>): {
+  repo: string;
+  threads: Record<string, unknown>[];
+} {
+  const { repo, threads } = parsed;
+  if (
+    typeof repo !== "string" ||
+    repo === "" ||
+    repo === "unknown" ||
+    SUSPICIOUS_REPO.test(repo) ||
+    !Array.isArray(threads)
+  )
+    return deferNow("snapshot needs Python");
+  const ids = new Set<string>();
+  const valid: Record<string, unknown>[] = [];
+  for (const item of threads) {
+    if (!isValidSnapshotThread(item)) return deferNow("snapshot needs Python");
+    const tid = item.id as string;
+    if (ids.has(tid)) return deferNow("snapshot needs Python");
+    ids.add(tid);
+    valid.push(item);
+  }
+  if (
+    Object.hasOwn(parsed, "owner_thread") &&
+    (typeof parsed.owner_thread !== "string" || !ids.has(parsed.owner_thread))
+  )
+    return deferNow("snapshot needs Python");
+  if (
+    Object.hasOwn(parsed, "signals") &&
+    (!Array.isArray(parsed.signals) ||
+      !parsed.signals.every((name) => typeof name === "string" && SIGNAL_NAME.test(name)))
+  )
+    return deferNow("snapshot needs Python");
+  return { repo, threads: valid };
+}
+
+export const orchScriptPath = (): string => skillFile("scripts/orch.py");
+
+function collectExplicitMappings(threads: readonly unknown[]): Map<string, Set<string>> {
+  const explicit = new Map<string, Set<string>>();
+  for (const item of threads) {
+    const node = objOf(item);
+    if (Array.isArray(node.recentRuns)) deferNow("--map-from window inference needs Python");
+    const thread = Object.hasOwn(node, "thread") ? objOf(node.thread) : node;
+    if (typeof thread.worktreePath === "string" && thread.worktreePath !== "")
+      deferNow("--map-from window inference needs Python");
+    const tid = thread.threadId;
+    const providerId = thread.providerThreadId;
+    if (typeof tid !== "string" || tid === "") continue;
+    if (typeof providerId === "string" && RUN_ID.test(providerId)) {
+      const set = explicit.get(providerId) ?? new Set<string>();
+      set.add(tid);
+      explicit.set(providerId, set);
+    }
+  }
+  return explicit;
+}
+
+/** Loads explicit `providerThreadId -> Set<threadId>` mappings; window evidence defers to Python. */
+export function loadMapFrom(
+  cwd: string,
+  args: readonly string[],
+  limit: number,
+): Map<string, Set<string>> {
+  if (args.length !== 2 || args[0] !== "t3") deferNow("--map-from needs Python");
+  const target = args[1] ?? "";
+  const odd =
+    target === "" ||
+    target.startsWith("~") ||
+    target.endsWith("/") ||
+    target.split("/").includes("..");
+  if (odd) deferNow("--map-from path needs Python");
+  const bytes = readPlain(target.startsWith("/") ? target : join(cwd, target), limit);
+  if (bytes === undefined) deferNow("--map-from file is missing");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(strictText.decode(bytes));
+  } catch {
+    deferNow("--map-from JSON needs Python");
+  }
+  const root = objOf(parsed);
+  const payload = objOf(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
+  if (!Array.isArray(payload.threads)) deferNow("--map-from evidence needs Python");
+  return collectExplicitMappings(payload.threads);
+}
+
+function addAttr(store: Map<string, Set<string>>, key: string, value: string): void {
+  const set = store.get(key) ?? new Set<string>();
+  set.add(value);
+  store.set(key, set);
+}
+
+function singleOf(store: Map<string, Set<string>>, key: string): string | undefined {
+  const set = store.get(key);
+  return set?.size === 1 ? [...set][0] : undefined;
+}
+
+function buildSnapshotAttr(
+  snapshots: readonly { repo: string; threads: Record<string, unknown>[] }[],
+  defaultHarness: string,
+  cleanRef: (ref: string) => string,
+): AttrFn {
+  const roles = new Map<string, Set<string>>();
+  const refs = new Map<string, Set<string>>();
+  const repos = new Map<string, Set<string>>();
+  for (const snapshot of snapshots) {
+    for (const thread of snapshot.threads) {
+      const tid = thread.id;
+      const ref = thread.ref;
+      const role = thread.role;
+      const harness = typeof thread.harness === "string" ? thread.harness : defaultHarness;
+      if (harness !== defaultHarness) continue;
+      if (typeof tid !== "string" || typeof ref !== "string" || typeof role !== "string")
+        deferNow("snapshot thread entry needs Python");
+      addAttr(roles, tid, role);
+      addAttr(refs, tid, cleanRef(ref));
+      addAttr(repos, tid, snapshot.repo);
+    }
+  }
+  return (thread: unknown): ThreadAttr => {
+    if (typeof thread !== "string") return { role: "unknown", ref: undefined, repo: undefined };
+    return {
+      role: singleOf(roles, thread) ?? "unknown",
+      ref: singleOf(refs, thread),
+      repo: singleOf(repos, thread),
+    };
+  };
+}
+
+/** Reads `*.threads.json` attribution for `--map-from`; `*.md` plans defer to Python. */
+export function loadSnapshotAttribution(
+  dir: string,
+  source: string,
+  cleanRef: (ref: string) => string,
+): { native: AttrFn; mapped: AttrFn } {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir).toSorted();
+  } catch (error) {
+    if (errno(error) !== "ENOENT") deferNow("the plans directory is unreadable");
+  }
+  const snapshots: { repo: string; threads: Record<string, unknown>[] }[] = [];
+  for (const name of names) {
+    if (name.endsWith(".md") && !name.endsWith(".log.md")) deferNow("plan files attribute threads");
+    if (!name.endsWith(".threads.json")) continue;
+    const bytes = readPlain(join(dir, name));
+    if (bytes === undefined) continue;
+    const parsed = objOf(parseJson(strictText.decode(bytes)) ?? deferNow("snapshot needs Python"));
+    snapshots.push(validateSnapshotData(parsed));
+  }
+  return {
+    native: buildSnapshotAttr(snapshots, source, cleanRef),
+    mapped: buildSnapshotAttr(snapshots, "t3", cleanRef),
+  };
+}
+
+export class MappedUsageSpool {
+  private readonly maxBytes: number;
+  private lines: string[] = [];
+  private bufferedBytes = 0;
+  private spillDir: string | undefined;
+  private spillFd: number | undefined;
+
+  constructor(maxBytes = MAPPED_USAGE_SPOOL_BYTES) {
+    this.maxBytes = maxBytes;
+  }
+
+  get spilled(): boolean {
+    return this.spillFd !== undefined;
+  }
+
+  write(observation: unknown): void {
+    const line = JSON.stringify(observation) + "\n";
+    const bytes = Buffer.byteLength(line, "utf8");
+    if (this.spillFd === undefined && this.bufferedBytes + bytes > this.maxBytes) this.spill();
+    if (this.spillFd !== undefined) {
+      writeAll(this.spillFd, line);
+      return;
+    }
+    this.lines.push(line);
+    this.bufferedBytes += bytes;
+  }
+
+  private spill(): void {
+    // Assign spillDir right after mkdtempSync so close() removes it even if openSync throws.
+    // Do not call markWrite: a private temp spool is not a ledger write and must preserve Python fallback.
+    const dir = fs.mkdtempSync(join(tmpdir(), "orch-usage-spool-"));
+    this.spillDir = dir;
+    const fd = fs.openSync(join(dir, "observations.jsonl"), O_RDWR | O_CREAT | O_EXCL, 0o600);
+    this.spillFd = fd;
+    for (const line of this.lines) writeAll(fd, line);
+    this.lines = [];
+    this.bufferedBytes = 0;
+  }
+
+  *readLines(): Generator<string> {
+    if (this.spillFd === undefined) {
+      for (const line of this.lines) yield line;
+      return;
+    }
+    const fd = this.spillFd;
+    const chunk = Buffer.allocUnsafe(SPOOL_READ_CHUNK);
+    let offset = 0;
+    let carry: Buffer = Buffer.alloc(0);
+    for (;;) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, offset);
+      if (read === 0) break;
+      offset += read;
+      const buf =
+        carry.length === 0
+          ? chunk.subarray(0, read)
+          : Buffer.concat([carry, chunk.subarray(0, read)]);
+      let start = 0;
+      for (;;) {
+        const nl = buf.indexOf(0x0a, start);
+        if (nl < 0) break;
+        yield buf.toString("utf8", start, nl + 1);
+        start = nl + 1;
+      }
+      carry = start < buf.length ? Buffer.from(buf.subarray(start)) : Buffer.alloc(0);
+    }
+    if (carry.length > 0) yield carry.toString("utf8");
+  }
+
+  close(): void {
+    const fd = this.spillFd;
+    this.spillFd = undefined;
+    if (fd !== undefined) closeQuietly(fd);
+    const dir = this.spillDir;
+    this.spillDir = undefined;
+    if (dir !== undefined) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of private temporary spool directory.
+      }
+    }
+    this.lines = [];
+    this.bufferedBytes = 0;
+  }
+}
+
 /** Python rotates a single ledger past this size; a capture that would reach it stays in Python. */
 const ROTATE_BYTES = 2 * 1024 * 1024;
-export type BulkRow = { key: string; line: (host: string) => string };
-type Batch = { added: string[]; fresh: boolean };
+export type BulkRow = {
+  key: string;
+  usedMapping?: boolean | undefined;
+  isUnknown?: boolean | undefined;
+  line: (host: string) => string;
+};
+export type BulkStats = {
+  added: number;
+  alreadyRecorded: number;
+  inputDuplicates: number;
+  matched: number;
+  unknown: number;
+};
+type Batch = { added: string[]; fresh: boolean; stats: BulkStats };
 
 /** `_usage_batch` over a strict read of the whole ledger: which rows are new, and do they fit. */
 function batch(
@@ -304,16 +635,35 @@ function batch(
     count++;
     recorded.add(runKey);
   }
+  const newKeys = new Set<string>();
   const added: string[] = [];
+  let alreadyRecorded = 0;
+  let inputDuplicates = 0;
+  let matched = 0;
+  let unknown = 0;
+  const available = limit - count;
   for (const row of rows) {
-    if (recorded.has(row.key)) continue;
-    recorded.add(row.key);
+    if (recorded.has(row.key)) {
+      alreadyRecorded++;
+      continue;
+    }
+    if (newKeys.has(row.key)) {
+      inputDuplicates++;
+      continue;
+    }
+    if (added.length >= available) return deferNow("the usage row limit");
+    newKeys.add(row.key);
     added.push(row.line(host));
+    if (row.usedMapping === true) matched++;
+    if (row.isUnknown === true) unknown++;
   }
-  if (added.length > 0 && added.length > limit - count) return deferNow("the usage row limit");
   const size = added.reduce((sum, line) => sum + Buffer.byteLength(line), bytes.length);
   if (size >= ROTATE_BYTES) return deferNow("the capture would rotate the ledger");
-  return { added, fresh: bytes.length === 0 };
+  return {
+    added,
+    fresh: bytes.length === 0,
+    stats: { added: added.length, alreadyRecorded, inputDuplicates, matched, unknown },
+  };
 }
 
 /** Confirms a plain, readable single-layout ledger and host identity already exist on disk. */
@@ -326,13 +676,13 @@ export function requireExistingSingleLedger(ledger: string, env: Env): void {
   batch(target, [], host.value, MAX_LINES);
 }
 
-/** Appends every row whose `run_key` is new, all or none; returns how many were written. */
+/** Appends every row whose `run_key` is new, all or none; returns `_usage_batch` counts. */
 export function appendBulk(
   ledger: string,
   env: Env,
   rows: readonly BulkRow[],
   limit: number,
-): number {
+): BulkStats {
   const target = resolveLedger(ledger);
   const { real, missing } = target;
   const host = prepareHostId(env);
@@ -344,7 +694,7 @@ export function appendBulk(
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    const { added, fresh } = batch(resolveLedger(real), rows, marker, limit);
+    const { added, fresh, stats } = batch(resolveLedger(real), rows, marker, limit);
     if (added.length > 0)
       appendRow(
         real,
@@ -355,6 +705,6 @@ export function appendBulk(
         fresh,
       );
     else if (host.value === undefined) host.ensure();
-    return added.length;
+    return stats;
   });
 }

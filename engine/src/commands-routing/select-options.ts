@@ -1,7 +1,7 @@
 import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import {
   offeredPairs,
@@ -12,6 +12,7 @@ import {
 } from "./inputs.ts";
 import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
+import { splitSelectArgs, type SelectArgs } from "./select-argv.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const ROLES = ["implementer", "reviewer", "orchestrator"];
@@ -77,17 +78,10 @@ export const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 export function parseSelectOptions(args: readonly string[]): {
   flags: Flags;
   excluded: string[];
-  paths: string[];
-} {
-  if (blankPathOption(args, ["--assets", "--plan"])) deferNow("an empty path needs Python");
-  // Only the trailing nargs="+" form on a reviewer override is modelled.
-  const start = args.indexOf("--paths");
-  const argv = start < 0 ? args : args.slice(0, start);
-  const paths = start < 0 ? [] : args.slice(start + 1);
-  if (start >= 0) {
-    if (!paths.length || paths.some((path) => !plainPath.test(path)))
-      deferNow("flag needs argparse");
-  }
+} & Pick<SelectArgs, "paths" | "clock" | "ledger"> {
+  if (blankPathOption(args, ["--assets", "--plan", "--ledger"]))
+    deferNow("an empty path needs Python");
+  const { rest: argv, paths, clock, ledger, missing } = splitSelectArgs(args, EXTENDED_SELECT);
   const extended = argv.some((arg) => EXTRA_OPTIONS.has(arg.split("=", 1)[0] ?? ""));
   const excluded: string[] = [];
   const flags = parseFlags(
@@ -95,16 +89,30 @@ export function parseSelectOptions(args: readonly string[]): {
     argv,
     new Map([["--exclude-provider", excluded]]),
   );
-  if (extended && !flags.has("--override") && !flags.has("--reason")) requireExtendedForm(flags);
-  if (start >= 0 && (!flags.has("--override") || !text(flags, "--implementer")))
-    deferNow("flag needs argparse");
-  return { flags, excluded, paths };
+  if (missing !== undefined) usageError(SELECT, missing);
+  if (extended && !flags.has("--override") && !flags.has("--reason"))
+    requireExtendedForm(flags, paths);
+  // Python scopes Review-skip to `--repo-dir`, and repeats `--ledger` in a final review's commands.
+  if (
+    paths.length > 0 &&
+    (flags.has("--repo-dir") ||
+      text(flags, "--role") === "orchestrator" ||
+      (!flags.has("--override") && specialImplementer(flags)))
+  )
+    deferNow("--paths needs Python");
+  if (
+    ledger !== undefined &&
+    ["--base", "--head", "--final-review"].some((name) => flags.has(name))
+  )
+    deferNow("--ledger needs Python");
+  return { flags, excluded, paths, clock, ledger };
 }
 
-function requireExtendedForm(flags: Flags): void {
+function requireExtendedForm(flags: Flags, paths: readonly string[]): void {
   // These options have no effect before ranking. Afterwards, only the ordinary,
   // untracked path can prove a preference fallback or a below-tier choice is unused.
   if (
+    paths.length > 0 ||
     !flags.has("--available") ||
     text(flags, "--available").startsWith("@") ||
     specialImplementer(flags) ||
@@ -121,8 +129,6 @@ function requireExtendedForm(flags: Flags): void {
   )
     deferNow("flag needs argparse");
 }
-
-const plainPath = pythonRegex(String.raw`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*[a-zA-Z0-9_]\Z`);
 
 const overrideSpelling = pythonRegex(String.raw`^[ -~]*:[ -~]*@[ -~]*\Z`);
 
@@ -227,9 +233,24 @@ export function selectOverrideRefusal(flags: Flags, env: RoutingEnv): RoutingRes
   return handled(1, [action(message)]);
 }
 
-export function selectEnvironment(flags: Flags, host: RoutingEnv): RoutingEnv {
+export function selectEnvironment(
+  { flags, clock, ledger }: ReturnType<typeof parseSelectOptions>,
+  host: RoutingEnv,
+): RoutingEnv {
   const assetsPath = text(flags, "--assets");
-  const env = assetsPath ? { ...host, assetsPath } : host;
+  // One literal in declaration order: scriptc fixes the key order of this type.
+  const env: RoutingEnv = {
+    cwd: host.cwd,
+    assetsPath: assetsPath || host.assetsPath,
+    repoRoot: host.repoRoot,
+    env: host.env,
+    selectHooks: host.selectHooks,
+    selectCapture: host.selectCapture,
+    lockMeter: host.lockMeter,
+    ledgerPath: ledger,
+    clock,
+    lockBudget: host.lockBudget,
+  };
   if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
   if (assetsPath) requirePlainPath(env);
   return env;

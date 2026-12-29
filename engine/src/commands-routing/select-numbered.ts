@@ -1,0 +1,158 @@
+import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { budgetOptions } from "../commands-dispatch/verdict-holds.ts";
+import {
+  aliasRepo,
+  CONTROLS,
+  hasParentLink,
+  sameIdentity,
+  wellFormedShadow,
+} from "../commands-dispatch/verdict-subject.ts";
+import type { LandArgs } from "../commands/landing/command.ts";
+import { capCommand, capRefKey, runKey } from "../commands/review/entry.ts";
+import {
+  ambiguousPath,
+  parseGithubForge,
+  plainLocal,
+  refMatchesForge,
+  safeShortLabel,
+} from "../host/other-identity.ts";
+import { sameSelectionCap, selectionNotice } from "../host/other-items.ts";
+import type { SelectHost } from "./select-host.ts";
+import type { Item } from "./select-subject.ts";
+import type { RoutingEnv } from "./types.ts";
+
+type Row = Record<string, unknown>;
+type Slot = { latest: Row; ordinary: boolean; legacy: boolean };
+
+export type NumberedHistory = {
+  take: (row: Row) => "guarded" | "skip" | undefined;
+  slots: Map<string, Slot>;
+  marks: Set<string>;
+  capped: boolean;
+};
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+const optionalText = (value: unknown): boolean => value === undefined || typeof value === "string";
+
+function plainReview(row: Row): boolean {
+  return (
+    !hasParentLink(row) &&
+    !CONTROLS.some((field) => field !== "cap_decision" && Boolean(row[field])) &&
+    (row["role"] === undefined || row["role"] === "reviewer" || row["role"] === "implementer") &&
+    (row["ref_shadow"] === undefined || wellFormedShadow(row["ref_shadow"])) &&
+    ["cap_decision", "patch_id", "budget_key", "preserved_from"].every((f) =>
+      optionalText(row[f]),
+    ) &&
+    [undefined, 0, 1].some((charge) => row["charge_v1"] === charge)
+  );
+}
+
+function provenLabel(row: Row, number: string): boolean {
+  const fact = parseGithubForge(row["ref_identity"]);
+  if (fact?.kind !== "pr" || fact.itemId !== number || ambiguousPath(fact.repoPath)) return false;
+  const label = row["ref"];
+  const canonical = `github.com/${fact.repoPath}#${number}`;
+  return safeShortLabel(label) && refMatchesForge(label, canonical, fact.repoPath, fact);
+}
+
+export function numberedHistory(item: Item): NumberedHistory | undefined {
+  const { ref, repo, number, identity, aliases = new Map<string, string>() } = item;
+  if (number === undefined || number === "0") return undefined;
+  if (ref !== number && ref !== `#${number}`) return undefined;
+  if (identity["kind"] !== "unverified" || identity["claim"] !== "") return undefined;
+  const slots = new Map<string, Slot>();
+  const marks = new Set<string>();
+  const project = (name: unknown): string | undefined => aliasRepo(name, aliases) ?? undefined;
+
+  const unrelated = (row: Row): boolean =>
+    row["ref_identity"] === undefined &&
+    row["event"] !== "implementation" &&
+    selectionNotice(row) === false &&
+    plainLocal(text(row["ref"])) &&
+    project(row["repo"]) !== undefined &&
+    project(row["repo"]) !== repo;
+
+  const history: NumberedHistory = {
+    slots,
+    marks,
+    capped: false,
+    take(row) {
+      if (unrelated(row)) return "skip";
+      const round = row["event"] === "review-round";
+      if (!round && row["event"] !== "review-cap") return undefined;
+      if (project(row["repo"]) !== repo || !plainReview(row) || !provenLabel(row, number))
+        return undefined;
+      const decided = text(row["cap_decision"]) !== "";
+      if (!round) {
+        if (row["role"] === "reviewer" || text(row["decision"]) === "") return undefined;
+        history.capped = true;
+        return "guarded";
+      }
+      const run = runKey(row["run_id"]);
+      if (run === undefined) return undefined;
+      const legacy = capRefKey(row["ref"]) === capRefKey(ref);
+      const slot = slots.get(run);
+      slots.set(run, {
+        latest: row,
+        ordinary: slot?.ordinary === true || !decided,
+        legacy: slot?.legacy === true || legacy,
+      });
+      history.capped ||= decided;
+      marks.add(legacy ? "same" : "distinct");
+      return "guarded";
+    },
+  };
+  return history;
+}
+
+function displayedRounds(slots: readonly Slot[], counting: "patch" | "review"): number {
+  let previous = "";
+  let count = 0;
+  for (const { latest } of slots) {
+    const patch = text(latest["patch_id"]) || text(latest["budget_key"]);
+    const kept = text(latest["preserved_from"]);
+    const fresh = patch !== previous && kept !== previous;
+    if (counting === "review" || latest["charge_v1"] === 1 || !previous || !patch || fresh) count++;
+    previous = patch;
+  }
+  return count;
+}
+
+export function numberedHold(
+  history: NumberedHistory,
+  host: SelectHost,
+  env: RoutingEnv,
+  call: { args: LandArgs; repo: string; repoDir: string; ledger: string },
+): string | undefined {
+  const options = budgetOptions(host.assets, env, false, () => undefined);
+  const ordinary = Array.from(history.slots.values()).filter((slot) => slot.ordinary);
+  const legacy = ordinary.filter((slot) => slot.legacy);
+  const last = legacy.at(-1);
+  if (
+    !history.capped &&
+    last !== undefined &&
+    displayedRounds(legacy, options.round_counting) >= options.max_rounds
+  )
+    return `run ${capCommand(call.args, last.latest["ref"], call.repo, call.repoDir)}`;
+  if (!history.capped && ordinary.length < options.max_rounds) return undefined;
+  const command = ["orch.py", "correct-identity", "--repo-dir", call.repoDir || "."];
+  const inspect = [...command, "--ledger", call.ledger, "--dry-run"].map(shellQuote).join(" ");
+  return `hold review; inspect identity with ${inspect}`;
+}
+
+function sameLocalCap(row: Row, { repo, ref, identity }: Item): boolean {
+  return (
+    row["repo"] === repo &&
+    row["ref"] === ref &&
+    row["role"] !== "reviewer" &&
+    text(row["decision"]) !== "" &&
+    plainReview(row) &&
+    sameIdentity(row["ref_identity"], identity)
+  );
+}
+
+export function capMatcher(item: Item, localCap: boolean, unranged: boolean) {
+  const { repo, ref, identity } = item;
+  return (row: Row): boolean =>
+    localCap ? sameLocalCap(row, item) : sameSelectionCap(row, { repo, ref, identity }, unranged);
+}

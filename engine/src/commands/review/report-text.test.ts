@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { deferNow } from "../shared/result.ts";
-import { Defer, direct, held, pyInt } from "./report-text.ts";
+import { anchorRepoDir, Defer, direct, held, pyInt } from "./report-text.ts";
 
 void test("pyInt strips only the spaces int() strips: \\x1c to \\x1f are a ValueError", () => {
   assert.equal(pyInt(" \t\n\v\f\r12\r\f\v\n\t "), 12);
@@ -39,4 +39,15 @@ void test("held drops queued output and writes on a shared deferral", () => {
     { message: "changed inputs" },
   );
   assert.deepEqual({ lines, writes }, { lines: [], writes: 0 });
+});
+
+void test("anchorRepoDir expands HOME once, as abspath(expanduser(...)) does", () => {
+  for (const [home, expected] of [
+    ["~/base", "/var/tmp/~/base/repo"],
+    ["~svc", "/var/tmp/~svc/repo"],
+  ] as const) {
+    const a: Record<string, unknown> = { repo_dir: "~/repo" };
+    anchorRepoDir(a, "/var/tmp", home);
+    assert.equal(a.repo_dir, expected, home);
+  }
 });

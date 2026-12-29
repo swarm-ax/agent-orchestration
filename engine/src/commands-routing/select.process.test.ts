@@ -266,6 +266,16 @@ const ranked: Case[] = [
   },
   { name: "a refusal with assets", args: ["--available", offers], assets: plain },
   { name: "empty offers with assets", args: ["--available", ","], assets: plain },
+  {
+    name: "same model, fresh context",
+    args: offering("claude:claude-opus-5-5", "--implementer", "claude-opus-5-5"),
+    assets: plain,
+  },
+  {
+    name: "same family, different model",
+    args: offering("claude:claude-sonnet-5-5", "--implementer", "claude-opus-5-5"),
+    assets: plain,
+  },
 ];
 
 const deferred: Case[] = [
@@ -416,16 +426,6 @@ const deferred: Case[] = [
     name: "degraded below the tier",
     args: reviewerOf("claude-opus-5-5", "high", "hard"),
     assets: assets(pool("claude", "efforts: [low]"), pool("codex", "efforts: [low, medium]")),
-  },
-  {
-    name: "same model, fresh context",
-    args: offering("claude:claude-opus-5-5", "--implementer", "claude-opus-5-5"),
-    assets: plain,
-  },
-  {
-    name: "same family, different model",
-    args: offering("claude:claude-sonnet-5-5", "--implementer", "claude-opus-5-5"),
-    assets: plain,
   },
   { name: "unknown implementer", args: reviewerOf("nobody-9"), assets: plain },
   {

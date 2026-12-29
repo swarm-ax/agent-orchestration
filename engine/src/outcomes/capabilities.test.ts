@@ -13,6 +13,7 @@ import {
   capabilityFailure,
   capabilityState,
   CLEAN_TO_CLEAR,
+  diffDiscovery,
   isCapabilityEvidenceRow,
   isQuarantined,
   PageCUSUM,
@@ -523,4 +524,176 @@ json.dump(out, sys.stdout)
   });
   assert.ok(sawQuarantine, "differential corpus should exercise active quarantines");
   assert.ok(sawCleanStreak, "differential corpus should exercise clean_streak recovery");
+});
+
+void test("diffDiscovery handles autonomous T3, Codex, hidden, and field-drift cases", () => {
+  const before = {
+    discovery: {
+      providers: [
+        {
+          providerInstanceId: "pool-a",
+          models: [
+            {
+              id: "model-1",
+              supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "low" }],
+              serviceTiers: [{ id: "default" }, { id: "priority" }],
+            },
+            { id: "model-gone", efforts: ["medium"] },
+            { id: "model-hidden", hidden: true, efforts: ["low"] },
+          ],
+        },
+        { id: "pool-b", models: ["beta-1"] },
+      ],
+      fields: { tool_use: true, effort: true, service_tier: false },
+    },
+  };
+  const after = {
+    discovery: {
+      providers: [
+        {
+          providerInstanceId: "pool-a",
+          models: [
+            {
+              model: "model-1",
+              efforts: ["low", "medium", "low"],
+              service_tiers: ["default"],
+            },
+            { id: "model-new", efforts: ["high"] },
+          ],
+        },
+        { id: "pool-b", models: ["beta-1"] },
+      ],
+      fields: { tool_use: false, effort: true, service_tier: true },
+    },
+  };
+
+  assert.deepEqual(diffDiscovery(before, after), {
+    new_models: ["pool-a:model-new"],
+    removed_models: ["pool-a:model-gone"],
+    changed_efforts: [
+      { model: "pool-a:model-1", before: ["high", "low"], after: ["low", "medium"] },
+    ],
+    changed_tiers: [
+      { model: "pool-a:model-1", before: ["default", "priority"], after: ["default"] },
+    ],
+    broken_fields: ["tool_use"],
+  });
+
+  // Bare list and Codex model/list result.data shapes
+  assert.deepEqual(
+    diffDiscovery(["m-a", { id: "m-b", efforts: ["low"] }], {
+      result: {
+        data: [
+          { model: "m-a" },
+          { id: "m-b", efforts: ["high"] },
+          { id: "m-c" },
+          { id: "m-hidden", hidden: true },
+        ],
+      },
+    }),
+    {
+      new_models: ["m-c"],
+      removed_models: [],
+      changed_efforts: [{ model: "m-b", before: ["low"], after: ["high"] }],
+      changed_tiers: [],
+      broken_fields: [],
+    },
+  );
+});
+
+void test("diffDiscovery matches Python orch_capabilities.diff_discovery across edge cases", () => {
+  const cases: { name: string; expected: unknown; live: unknown }[] = [
+    { name: "null inputs", expected: null, live: null },
+    { name: "empty objects", expected: {}, live: {} },
+    {
+      name: "bare list vs data wrapper",
+      expected: ["a", { model: "b", efforts: ["high", "low"] }],
+      live: { data: [{ id: "a" }, { id: "b", efforts: "not-a-list" }, { id: "c" }] },
+    },
+    {
+      name: "fallback to second option key when first is not a list",
+      expected: {
+        models: [
+          {
+            id: "x",
+            efforts: "invalid",
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: " " }],
+            service_tiers: 123,
+            serviceTiers: [{ id: "default" }, { id: "fast" }],
+          },
+        ],
+      },
+      live: {
+        models: [{ id: "x", efforts: ["low"], service_tiers: ["default"] }],
+      },
+    },
+    {
+      name: "outer fields fallback vs inner fields override",
+      expected: {
+        fields: { executed_model: true, effort: true, tool_use: true, service_tier: true },
+        discovery: { models: ["m"] },
+      },
+      live: {
+        fields: { executed_model: true, effort: true, tool_use: true, service_tier: true },
+        discovery: { fields: { executed_model: false }, models: ["m"] },
+      },
+    },
+    {
+      name: "provider id fallback and empty provider",
+      expected: {
+        providers: [
+          { providerInstanceId: "", id: "inst", models: [{ id: "", model: "m1" }] },
+          { id: "only-id", models: ["m2", { id: "m3", hidden: true }] },
+        ],
+      },
+      live: {
+        providers: [
+          { providerInstanceId: "inst", models: [{ id: "m1", efforts: [] }] },
+          { id: "only-id", models: ["m2", { id: "m3", hidden: false }] },
+          "not-a-mapping",
+        ],
+      },
+    },
+    {
+      name: "unicode code-point ordering",
+      expected: { models: ["z", "é", "a", "😀"] },
+      live: { models: ["é", "😀", "b"] },
+    },
+    {
+      name: "whitespace id does not fall back to model",
+      expected: { models: [{ id: "   ", model: "fallback" }] },
+      live: { models: [{ id: "fallback" }] },
+    },
+    {
+      name: "duplicate model names keep last entry",
+      expected: {
+        models: [
+          { id: "dup", efforts: ["low"] },
+          { id: "dup", efforts: ["high"] },
+        ],
+      },
+      live: { models: [{ id: "dup", efforts: ["high"] }] },
+    },
+    {
+      name: "non-list result.data falls through to data then models",
+      expected: { result: { data: "bad" }, data: ["m1"], models: ["m2"] },
+      live: { result: { data: null }, data: null, models: ["m2"] },
+    },
+  ];
+
+  const pyCode = String.raw`
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch_capabilities as cap
+out = [cap.diff_discovery(c["expected"], c["live"]) for c in json.load(sys.stdin)]
+json.dump(out, sys.stdout)
+`;
+  const expected = python(pyCode, repoRoot, cases) as unknown[];
+  cases.forEach((spec, idx) => {
+    assert.deepEqual(
+      diffDiscovery(spec.expected, spec.live),
+      expected[idx],
+      `diffDiscovery parity: ${spec.name}`,
+    );
+  });
 });

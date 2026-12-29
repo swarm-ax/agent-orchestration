@@ -4,9 +4,10 @@
 import { resolve } from "node:path";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { catalogModels, routed, truthy } from "../../reviewer-selection/catalog.ts";
-import { family, loadCatalog, norm } from "../../reviewer-selection/entry.ts";
+import { family, loadCatalog, norm, parseTime } from "../../reviewer-selection/entry.ts";
 import { deferNow } from "../selection/types.ts";
 import type { Rule } from "./check-prefs.ts";
 import { plainMapping } from "./check-yaml.ts";
@@ -24,6 +25,8 @@ const KEYS = new Set<unknown>([
 const NAME = pythonRegex(String.raw`^[!-~](?:[ -~]*[!-~])?\Z`);
 const displayName = pythonRegex(String.raw`^[!-~\p{L}](?:[ -~\p{L}]*[!-~\p{L}])?\Z`);
 const DATE = pythonRegex(String.raw`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}\Z`);
+const TIER_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z`);
+const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
 const PRICES = ["uncached_input_tokens", "cached_input_tokens", "output_tokens"];
 
 const named: Rule = (value) => typeof value === "string" && NAME.test(value);
@@ -152,6 +155,9 @@ function quietVouching(model: YamlMap, models: readonly YamlMap[]): boolean {
   );
 }
 
+export const baseLineage = (catalog: YamlMap, full: boolean): string[] =>
+  lineageLines(catalogModels(catalog), full);
+
 function lineageLines(models: readonly YamlMap[], full: boolean): string[] {
   const items = models
     .filter((model) => model.has("replaces"))
@@ -172,6 +178,140 @@ export type LocalCatalog = {
   lineage: string[];
 };
 
+function plainQuirks(quirks: YamlValue): boolean {
+  if (!(quirks instanceof Map)) return false;
+  return [...quirks].every(([key, values]) => {
+    if (!PROVIDER_ID.test(key) || !(values instanceof Map)) return false;
+    const mult = values.get("fast_quota_multiplier");
+    const tiers = values.get("standard_service_tiers");
+    const option = values.get("t3_tier_option");
+    if (
+      values.has("fast_quota_multiplier") &&
+      (typeof mult !== "number" || !Number.isFinite(mult) || mult <= 0)
+    )
+      return false;
+    if (
+      values.has("standard_service_tiers") &&
+      (!Array.isArray(tiers) ||
+        !tiers.every((tier) => typeof tier === "string" && TIER_ID.test(tier)))
+    )
+      return false;
+    return !values.has("t3_tier_option") || (typeof option === "string" && TIER_ID.test(option));
+  });
+}
+
+const SAFE_LITERAL = pythonRegex(String.raw`^[A-Za-z0-9_ -]\Z`);
+const SAFE_CLASS_BODY = pythonRegex(String.raw`^[A-Za-z0-9_ :-]+\Z`);
+
+/** Conservative subset of regex syntax where JS and Python agree without warnings. */
+function isSafeRefusalRegex(pattern: string): boolean {
+  let depth = 0;
+  let atom = false;
+  for (let i = 0; i < pattern.length;) {
+    const ch = pattern[i] ?? "";
+    if (ch === "\\") {
+      if (pattern[i + 1] !== "b") return false;
+      atom = false;
+      i += 2;
+    } else if (ch === "[") {
+      const end = pattern.indexOf("]", i + 1);
+      if (end <= i + 1) return false;
+      const body = pattern.slice(i + 1, end);
+      if (body.includes("--") || !SAFE_CLASS_BODY.test(body)) return false;
+      atom = true;
+      i = end + 1;
+    } else if (ch === "(") {
+      if (pattern.startsWith("(?:", i)) i += 3;
+      else if (pattern.startsWith("(?i:", i)) i += 4;
+      else return false;
+      depth += 1;
+      atom = false;
+    } else if (ch === ")") {
+      if (depth === 0) return false;
+      depth -= 1;
+      atom = true;
+      i += 1;
+    } else if (ch === "|") {
+      atom = false;
+      i += 1;
+    } else if (ch === "?") {
+      if (!atom) return false;
+      atom = false;
+      i += 1;
+    } else if (SAFE_LITERAL.test(ch)) {
+      atom = true;
+      i += 1;
+    } else {
+      return false;
+    }
+  }
+  return depth === 0;
+}
+
+function plainRefusalPatterns(patterns: YamlValue): boolean {
+  if (!(patterns instanceof Map)) return false;
+  return [...patterns].every(([key, list]) => {
+    if (key !== "*" && !RUN_ID.test(key)) return false;
+    if (!Array.isArray(list) || list.length === 0) return false;
+    return list.every((item) => {
+      if (typeof item !== "string" || item.trim() === "" || !isSafeRefusalRegex(item)) return false;
+      try {
+        pythonRegex(item);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  });
+}
+
+/** `_catalog_quirk_errors` finds nothing on `quirks` or refusal pattern tables. */
+export function plainCatalogRules(catalog: YamlMap): boolean {
+  if (catalog.has("quirks") && !plainQuirks(catalog.get("quirks") ?? null)) return false;
+  for (const key of ["refusal_patterns", "refusal_text_patterns"])
+    if (catalog.has(key) && !plainRefusalPatterns(catalog.get(key) ?? null)) return false;
+  return true;
+}
+
+/** Every `index_versions` entry has a valid `retrieved` date within the default stale window. */
+export function catalogFresh(catalog: YamlMap, now: number): boolean {
+  const versions = catalog.get("index_versions");
+  if (!(versions instanceof Map)) return true;
+  for (const meta of versions.values()) {
+    if (!(meta instanceof Map)) continue;
+    const retrieved = calendar(meta.get("retrieved"));
+    if (retrieved === undefined || now >= retrieved + 89 * 86_400_000) return false;
+  }
+  return true;
+}
+
+/** Base catalog validation matching `_catalog_quirk_errors`, `_catalog_model_errors`, and lineage. */
+export function plainBaseCatalog(catalog: YamlMap, now: number): boolean {
+  if (!plainCatalogRules(catalog)) return false;
+  if (catalog.has("models") && !Array.isArray(catalog.get("models"))) return false;
+  const raw = catalog.get("models");
+  const models: YamlMap[] = [];
+  const ids = new Set<unknown>();
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (!(item instanceof Map)) return false;
+    if (ids.has(item.get("id"))) return false;
+    ids.add(item.get("id"));
+    models.push(item);
+  }
+  const versions = catalog.get("index_versions");
+  return models.every((model) => plainModel(model, versions, now)) && plainLineage(models);
+}
+
+/** `get_now(iso_arg)`: parsed ISO timestamp, or `fallback` when absent or unparseable. */
+export function parseCheckNow(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = parseTime(raw, {
+    ms: fallback,
+    offsetMinutes: -new Date(fallback).getTimezoneOffset(),
+  });
+  return parsed ?? fallback;
+}
+
 /** The catalog merged with the file beside `assets`, or undefined when there is none. */
 export function localCatalog(
   assets: string,
@@ -180,6 +320,7 @@ export function localCatalog(
   max: number,
   read = readIfPresent,
   hasOffers = false,
+  catalogPath = skillFile("catalog.yaml"),
 ): LocalCatalog | undefined {
   const absolute = resolve(assets);
   const text = read(resolve(absolute, "../catalog.local.yaml"), max);
@@ -187,10 +328,15 @@ export function localCatalog(
   const local = plainMapping(text, true);
   if (![...local.keys()].every((key) => KEYS.has(key))) deferNow("local catalog keys need Python");
   const entries = catalogModels(local);
-  const catalog = loadCatalog(skillFile("catalog.yaml"), absolute, () => text);
+  const catalog = loadCatalog(catalogPath, absolute, () => text);
   const models = catalogModels(catalog);
+  const mergedIds = new Set(models.map((model) => model.get("id")));
   const versions = catalog.get("index_versions");
-  if (!models.every((model) => plainModel(model, versions, now)) || !plainLineage(models))
+  if (
+    mergedIds.size < models.length ||
+    !models.every((model) => plainModel(model, versions, now)) ||
+    !plainLineage(models)
+  )
     deferNow("the merged catalog needs Python's report");
   const ids = new Set(entries.map((model) => norm(str(model.get("id")))));
   if (ids.size < entries.length) deferNow("a repeated local model needs Python");

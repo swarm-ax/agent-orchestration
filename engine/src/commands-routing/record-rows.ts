@@ -47,6 +47,7 @@ export type RecordedPick = {
   /** Set when the cap advisory about another repository's round is printed. */
   overrideMetadata?: { overrideReason: string; preOverridePick?: string } | undefined;
   shadowed?: boolean;
+  capMarks?: readonly string[] | undefined;
 };
 
 /** When and where the rows are written, and the identity of their ref. */
@@ -56,15 +57,27 @@ export type Stamp = {
   identity: PyObject;
   shadowed: boolean;
   scopeShadowed?: boolean;
+  capMarks?: readonly string[] | undefined;
 };
 
 const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 
 /** `decorate`: the identity of the ref, then the mark of the cap advisory. */
-function decorated(row: Map<string, PyJson>, { identity, shadowed, scopeShadowed }: Stamp): Row {
+function decorated(
+  row: Map<string, PyJson>,
+  { identity, shadowed, scopeShadowed, capMarks }: Stamp,
+): Row {
   row.set("ref_identity", identity);
   const marks: PyJson[] = [];
+  for (const current of capMarks ?? [])
+    marks.push(
+      new Map<string, PyJson>([
+        ["reader", "cap"],
+        ["current", current],
+        ["shadow", "unresolved"],
+      ]),
+    );
   for (const reader of [shadowed ? "cap" : "", scopeShadowed === true ? "scope" : ""]) {
     if (!reader) continue;
     const mark = new Map<string, PyJson>([

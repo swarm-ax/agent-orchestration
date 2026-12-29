@@ -11,7 +11,13 @@ import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import type { Out } from "./queue-text.ts";
-import { lockFilePath, PyFileNotFoundError, pyJoin, pySplit } from "./state-files.ts";
+import {
+  lockFilePath,
+  PyFileNotFoundError,
+  pyJoin,
+  pySplit,
+  sharedExpandUser,
+} from "./state-files.ts";
 import type { StateFiles } from "./state-files.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -85,13 +91,9 @@ export const attemptMarkerPath = (files: StateFiles, ledger: string, key: PyJson
 
 /** `os.path.expanduser` with `HOME`; `~user` or no `HOME` needs the password database. */
 export function expandUser(path: string, env: Env): string {
-  if (!path.startsWith("~")) return path;
-  const end = path.includes("/") ? path.indexOf("/") : path.length;
-  const home = env["HOME"];
-  if (end !== 1 || home === undefined) throw new Defer("expanduser needs the password database");
-  let user = home;
-  while (user.endsWith("/")) user = user.slice(0, -1);
-  return user + path.slice(end) || "/";
+  const expanded = sharedExpandUser(path, env["HOME"]);
+  if (expanded === undefined) throw new Defer("expanduser needs the password database");
+  return expanded;
 }
 
 /** `--ledger`, else `ledger.jsonl` beside `--assets` or the default assets file. */

@@ -228,7 +228,7 @@ void test("differential: receipt and one-call merges with global provider aliase
   }
 });
 
-void test("differential: findings hold, revalidation hold, and pre-lock --plan silent defer", () => {
+void test("differential: findings hold, revalidation hold, and pre-lock --plan writes nothing", () => {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const untouched = join(fx.dir, "untouched");
@@ -248,7 +248,7 @@ void test("differential: findings hold, revalidation hold, and pre-lock --plan s
       ],
       { cwd: fx.repo, env: fx.env },
     );
-    assert.equal(planRes.status, "defer");
+    assert.equal(planRes.status, "handled");
     assert.equal(existsSync(untouched), false);
 
     // Findings hold

@@ -2,7 +2,6 @@
 // (`selection_inputs`) and whether the pick would resolve a pending gate.
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
 
 import { watchGatesSemantic, type ReadJournal } from "../commands-dispatch/host-watch.ts";
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
@@ -15,7 +14,7 @@ import { deferNow } from "./types.ts";
 
 const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
-export const ledgerOf = (host: SelectHost): string => join(dirname(host.plansDir), "ledger.jsonl");
+export const ledgerOf = (host: SelectHost): string => host.ledger;
 
 /** Whether a selection row already holds the run ID. */
 function used(rows: SelectHost["rows"], run: string): boolean {

@@ -34,10 +34,10 @@ const GATES = ["select", "dispatch-check", "review-round", "land-check"];
 /** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
 const GATE_DEFERS: readonly string[] = [
   "select --rubric",
+  "land-check --risk low",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
   "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",
-  "land-check --plan --ref item-7 --risk low",
   "land-check --ref item-7 --risk low --target github.com/maintainers/orchard#7 --adapter github --operation merge --assets absent.yaml",
 ];
 const DEFERS: Record<string, readonly string[]> = {
@@ -196,7 +196,11 @@ void test("keyed Python pins and deferred forms leave no effects with either bri
   for (const [args, runtime, diagnostic] of [
     [log, "engine: python", migration],
     [log, "slice_overrides: {log: python}", migration],
-    [["scope", "--base", ref], "", "error: scope --idempotency-key needs Python\n"],
+    [
+      ["scope", "--base", ref],
+      "",
+      "error: scope --idempotency-key needs Python\naction: this orch scope call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+    ],
   ] as const) {
     for (const allowPython of [false, true]) {
       let stderr = "";

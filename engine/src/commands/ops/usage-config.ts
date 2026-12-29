@@ -143,27 +143,13 @@ export function emptyExport(cwd: string, input: string, limit: number): void {
   }
 }
 
-/** Only T3 mapping files with no threads (no explicit IDs or windows) skip session scanning. */
-export function emptyMapFrom(cwd: string, args: readonly string[], limit: number): void {
-  if (args.length !== 2 || args[0] !== "t3") deferNow("--map-from needs Python");
-  const target = args[1] ?? "";
-  if (
-    target === "" ||
-    target.startsWith("~") ||
-    target.endsWith("/") ||
-    target.split("/").includes("..")
-  )
-    deferNow("--map-from path needs Python");
-  const bytes = readPlain(fromCwd(cwd, target), Math.min(limit, 512));
-  if (bytes === undefined) deferNow("--map-from file is missing");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(strictText.decode(bytes));
-  } catch {
-    deferNow("--map-from JSON needs Python");
-  }
-  const root = map(parsed);
-  const payload = map(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
-  if (!Array.isArray(payload.threads) || payload.threads.length > 0)
-    deferNow("--map-from evidence needs Python");
+/** The resolved `--plans-dir`, or `plans/` beside the assets file. */
+export function plansDirOf(
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+): string {
+  const beside = dirname(resolve(ctx.cwd, assetsArg));
+  const plans = flags.get("--plans-dir");
+  return plans === undefined ? join(beside, "plans") : fromCwd(ctx.cwd, plans);
 }

@@ -418,17 +418,31 @@ if (mode === "post-gates") {
         RR_FAULT: mode,
       },
     });
-    assert.equal(done.status, 1, `${mode}: expected exit 1, got ${done.status}: ${done.stderr}`);
+    if (mode === "post-gates") {
+      assert.equal(done.status, 0, `${mode}: expected exit 0, got ${done.status}: ${done.stderr}`);
+      assert.ok(
+        done.stdout.includes(
+          "note: gate telemetry could not be recorded; restore the local ledger and gate index\n",
+        ),
+        `${mode}: missing gate telemetry warning: ${done.stdout}`,
+      );
+      assert.ok(
+        done.stdout.includes("action: fix the findings and re-review the delta\n"),
+        `${mode}: missing action line: ${done.stdout}`,
+      );
+    } else {
+      assert.equal(done.status, 1, `${mode}: expected exit 1, got ${done.status}: ${done.stderr}`);
+      assert.ok(
+        done.stderr.includes(`error: engine failed after writing `) &&
+          done.stderr.includes(expectSuffix),
+        `${mode}: missing write-guard error naming ${expectSuffix}: ${done.stderr}`,
+      );
+      assert.ok(
+        done.stderr.includes(`action: run tail -n 5 `) && done.stderr.includes(expectSuffix),
+        `${mode}: missing action check for ${expectSuffix}: ${done.stderr}`,
+      );
+    }
     assert.equal(existsSync(pyMark), false, `${mode}: Python must NEVER start after write`);
-    assert.ok(
-      done.stderr.includes(`error: engine failed after writing `) &&
-        done.stderr.includes(expectSuffix),
-      `${mode}: missing write-guard error naming ${expectSuffix}: ${done.stderr}`,
-    );
-    assert.ok(
-      done.stderr.includes(`action: run tail -n 5 `) && done.stderr.includes(expectSuffix),
-      `${mode}: missing action check for ${expectSuffix}: ${done.stderr}`,
-    );
     assert.equal(
       readRows(sb.ledger).filter((r) => r.event === "review-round").length,
       1,

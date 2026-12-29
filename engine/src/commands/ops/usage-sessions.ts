@@ -6,9 +6,8 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import * as models from "../../reviewer-selection/entry.ts";
-import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../selection/types.ts";
-import { fromCwd, readIfPresent } from "./files.ts";
+import { fromCwd, readIfPresent, skillFile } from "./files.ts";
 import { words, type OpsContext } from "./result.ts";
 import {
   codexTurns,
@@ -19,8 +18,19 @@ import {
   type Obj,
   type Observation,
 } from "./usage-codex.ts";
+import {
+  MAPPED_USAGE_SPOOL_BYTES,
+  MappedUsageSpool,
+  type AttrFn,
+  type ThreadAttr,
+} from "./usage-store.ts";
 
-export type SessionRow = { key: string; body: Record<string, unknown> };
+export type SessionRow = {
+  key: string;
+  body: Record<string, unknown>;
+  usedMapping?: boolean;
+  isUnknown?: boolean;
+};
 export type Source = "claude" | "codex";
 export type Capture = { source: Source; root: string; limit: number; assets: string };
 const METRICS = words(
@@ -69,6 +79,7 @@ function claudeRequests(rows: Obj[]): Observation[] {
       ended: row.timestamp,
       model: typeof model === "string" && !model.includes("/") ? model : undefined,
       tier: usage.speed,
+      sidechain: row.isSidechain === true,
       metrics: {
         input_tokens: total,
         cached_input_tokens: read,
@@ -110,29 +121,28 @@ const field = (value: number | undefined): Obj =>
   value === undefined ? { provenance: "unknown" } : { value, provenance: "observed" };
 
 /** The `service_tier` keys of `_entry`, for an observation that names a tier. */
-function tierFields(seen: Observation): Obj {
+function tierFields(seen: Observation, thread?: unknown): Obj {
   if (typeof seen.tier !== "string") return {};
   if (!ASCII.test(seen.tier) || seen.tier.length > 200) return deferNow("a tier needs Python");
   const tier = seen.tier.trim();
   if (tier === "") return {};
   const started = stampOf(seen.started);
-  const thread = typeof seen.thread === "string" && ID.test(seen.thread) ? seen.thread : undefined;
+  const identity = thread !== undefined && thread !== "" ? thread : seen.thread;
+  const tierThread = typeof identity === "string" && ID.test(identity) ? identity : undefined;
   return {
     service_tier: tier,
     ...(started === undefined ? {} : { tier_observed_at: started.iso }),
-    ...(thread === undefined ? {} : { tier_thread: thread }),
+    ...(tierThread === undefined ? {} : { tier_thread: tierThread }),
   };
 }
 
-/** `_entry` for an unattributed session row: quiet plans leave the role unknown and no ref. */
-function entryOf(source: Source, run: string, seen: Observation, lookup: Lookup): SessionRow {
+function buildUsage(seen: Observation, model: string | undefined, lookup: Lookup): Obj {
   const metrics = { ...seen.metrics };
   for (const [total = "", cached = ""] of [
     ["input_tokens", "cached_input_tokens"],
     ["context_input_tokens", "context_cached_input_tokens"],
   ])
     if ((metrics[cached] ?? 0) > (metrics[total] ?? Infinity)) metrics[cached] = undefined;
-  const model = typeof seen.model === "string" && MODEL.test(seen.model) ? seen.model : undefined;
   const listed = model === undefined ? undefined : lookup(model);
   if (listed?.has("usage_usd_per_million") === true) deferNow("a priced model needs Python");
   const window = metric(listed?.get("context_window"), 1);
@@ -142,22 +152,41 @@ function entryOf(source: Source, run: string, seen: Observation, lookup: Lookup)
   usage.context_window =
     seenWindow === undefined ? field(seenWindow) : { ...field(seenWindow), source: from };
   usage.usd = field(undefined);
-  const tier = tierFields(seen);
+  return usage;
+}
+
+/** `_entry` for a session row: unattributed captures pass no `attr` and keep role unknown. */
+function entryOf(
+  source: Source,
+  run: string,
+  seen: Observation,
+  lookup: Lookup,
+  attr?: ThreadAttr,
+  usedMapping = false,
+  thread?: unknown,
+): SessionRow {
+  const role = attr?.role ?? "unknown";
+  const ref = attr?.ref;
+  if (role === "orchestrator") deferNow("orchestrator attribution needs Python");
+  const model = typeof seen.model === "string" && MODEL.test(seen.model) ? seen.model : undefined;
+  const usage = buildUsage(seen, model, lookup);
+  const tier = tierFields(seen, thread);
   const ended = stampOf(seen.ended);
   const key = createHash("sha256").update(`["${source}", "${run}"]`).digest("hex");
   const body = {
     event: "usage",
     run_key: key,
     source,
-    role: "unknown",
+    role,
     usage,
     ...tier,
+    ...(ref === undefined ? {} : { ref }),
     ...(model === undefined ? {} : { model }),
     ...(ended === undefined ? {} : { observed_at: ended.iso }),
     // `_native_usage_provider`: without configured providers the source names the only pool.
     ...(Object.hasOwn(tier, "service_tier") ? { provider: source } : {}),
   };
-  return { key, body };
+  return { key, body, usedMapping, isUnknown: role === "unknown" && ref === undefined };
 }
 
 /** `--sessions`, or Claude's own projects folder; forms Python spells differently defer. */
@@ -242,4 +271,73 @@ export function sessionRows(capture: Capture): { rows: SessionRow[]; invalid: nu
     }
   }
   return { rows, invalid };
+}
+
+function resolveMappedAttr(
+  source: Source,
+  seen: Observation,
+  aliases: ReadonlyMap<string, string>,
+  nativeAttr: AttrFn,
+  mappedAttr: AttrFn,
+): { attr: ThreadAttr; usedMapping: boolean; alias: string | undefined } {
+  const rawNative = nativeAttr(seen.thread);
+  const native: ThreadAttr =
+    source === "codex" && seen.sidechain === true && rawNative.role === "orchestrator"
+      ? { role: "unknown", ref: undefined, repo: undefined }
+      : rawNative;
+  const alias = typeof seen.thread === "string" ? aliases.get(seen.thread) : undefined;
+  if (seen.sidechain === true || alias === undefined)
+    return { attr: native, usedMapping: false, alias: undefined };
+  if (native.role !== "unknown" || native.ref !== undefined)
+    return { attr: native, usedMapping: false, alias: undefined };
+  const mapped = mappedAttr(alias);
+  const usedMapping = mapped.role !== "unknown" || mapped.ref !== undefined;
+  return { attr: mapped, usedMapping, alias: usedMapping ? alias : undefined };
+}
+
+/**
+ * Buffers observations through `MappedUsageSpool`, then streams them back line-by-line to apply
+ * native-first attribution and alias mapping matching `orch_usage.py`.
+ */
+export function mappedSessionRows(
+  capture: Capture,
+  aliases: ReadonlyMap<string, string>,
+  nativeAttr: AttrFn,
+  mappedAttr: AttrFn,
+  spoolMaxBytes = MAPPED_USAGE_SPOOL_BYTES,
+): { rows: SessionRow[]; invalid: number } {
+  const { source, root, limit, assets } = capture;
+  const claude = source === "claude";
+  const lookup = lookupIn(assets);
+  const spool = new MappedUsageSpool(spoolMaxBytes);
+  try {
+    let invalid = 0;
+    for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
+      const read = rowsOf(readSession(path, limit));
+      for (const seen of claude ? claudeRequests(read) : codexTurns(read)) {
+        if (!claude && seen.run?.includes("%") === true)
+          deferNow("an encoded turn ID needs Python");
+        spool.write(seen);
+      }
+    }
+    const rows: SessionRow[] = [];
+    for (const line of spool.readLines()) {
+      const seen = JSON.parse(line) as Observation;
+      if (seen.run === undefined || !RUN.test(seen.run)) {
+        invalid++;
+        continue;
+      }
+      const { attr, usedMapping, alias } = resolveMappedAttr(
+        source,
+        seen,
+        aliases,
+        nativeAttr,
+        mappedAttr,
+      );
+      rows.push(entryOf(source, seen.run, seen, lookup, attr, usedMapping, alias));
+    }
+    return { rows, invalid };
+  } finally {
+    spool.close();
+  }
 }

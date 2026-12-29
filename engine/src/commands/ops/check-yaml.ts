@@ -1,8 +1,5 @@
-import { createHash } from "node:crypto";
-
 import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../selection/types.ts";
 import { ASSETS_EXAMPLE_YAML } from "./check-example.ts";
 import { readIfPresent } from "./files.ts";
@@ -10,6 +7,9 @@ import { readIfPresent } from "./files.ts";
 const quoted = pythonRegex(String.raw`(?<![^\s[{,:])("(?:\\.|[^"\\])*"|'(?:''|[^'])*')`);
 const line = pythonRegex(
   String.raw`^( *)(- )?(?:(?P<key>[A-Za-z0-9_.-]+):(?P<value>| .*)|(?P<item>[^\s:&!*>|%@?].*))\Z`,
+);
+const wildcardLine = pythonRegex(
+  String.raw`^( *)(- )?(?:(?P<key>\*):(?P<value>| .*)|(?P<item>[^\s:&!*>|%@?].*))\Z`,
 );
 const innermost = pythonRegex(String.raw`\{[^{}\[\]]*\}|\[[^{}\[\]]*\]`);
 const comment = pythonRegex(String.raw`(?: +|^)#.*$| +$`);
@@ -80,8 +80,8 @@ function plainValue(value: string): boolean {
 type Level = { indent: number; keys: Set<string>; seq: boolean; scores: boolean };
 type Entry = { indent: number; dash: boolean; key: string | undefined; value: string };
 
-function entryOf(text: string): Entry | undefined {
-  const match = line.exec(text);
+function entryOf(text: string, allowWildcard = false): Entry | undefined {
+  const match = (allowWildcard ? wildcardLine : line).exec(text);
   if (match === null) return undefined;
   const [, spaces = "", dash, key, value, item] = match;
   if (dash !== undefined && item !== undefined && nestedItem.test(item)) return undefined;
@@ -114,18 +114,25 @@ function place(levels: Level[], entry: Entry, opened: boolean, scores: boolean):
 }
 
 /** The line with each quoted key unquoted and each other quoted scalar as `q`. */
-function unquotedLine(source: string, aliases: boolean): string | undefined {
+function unquotedLine(
+  source: string,
+  aliases: boolean,
+  wildcards = false,
+): { bare: string; wildcardKey: boolean } | undefined {
   const pieces = source.split(quoted);
+  let wildcardKey = false;
   for (let at = 1; at < pieces.length; at += 2) {
     const before = at === 1 ? (pieces[0] ?? "") : "";
     const key = pieces[at + 1]?.trimStart().startsWith(":") === true;
     const content = pieces[at]?.slice(1, -1) ?? "";
     // Python reads a dash item that opens with a quote as one scalar, never as a map.
     if (dashed.test(before) && !trailer.test(pieces.slice(at + 1).join(""))) return undefined;
-    if (key && !(aliases ? aliasKey : bareKey).test(content)) return undefined;
+    const star = wildcards && content === "*";
+    if (key && !star && !(aliases ? aliasKey : bareKey).test(content)) return undefined;
+    if (key && star) wildcardKey = true;
     pieces[at] = key ? content : "q";
   }
-  return pieces.join("");
+  return { bare: pieces.join(""), wildcardKey };
 }
 
 /** No number of this line can be read differently by Python: only scores may be integral decimals. */
@@ -137,19 +144,21 @@ function exactNumbers(entry: Entry, scored: boolean, scores: boolean): boolean {
 }
 
 /** `scores` allows integral decimals under a `scores` key, as a catalog file has them. */
-function plainYaml(text: string, scores: boolean, aliases: boolean): boolean {
+function plainYaml(text: string, scores: boolean, aliases: boolean, wildcards: boolean): boolean {
   if (SPACES.some((char) => text.includes(char))) return false;
   const levels: Level[] = [];
   let opened = true;
   let scored = false;
   for (const source of text.split("\n")) {
-    const bare = unquotedLine(
+    const unquoted = unquotedLine(
       source,
       aliases && source.trimStart().startsWith("repo_aliases: {"),
-    )?.replace(comment, "");
+      wildcards,
+    );
+    const bare = unquoted?.bare.replace(comment, "");
     if (bare === "") continue;
     if (bare === undefined || foreign.test(bare)) return false;
-    const entry = entryOf(bare);
+    const entry = entryOf(bare, unquoted?.wildcardKey === true);
     if (entry === undefined || !plainValue(entry.value)) return false;
     if (!place(levels, entry, opened, scored)) return false;
     scored = scores && (entry.key === "scores" || levels.at(-1)?.scores === true);
@@ -159,8 +168,13 @@ function plainYaml(text: string, scores: boolean, aliases: boolean): boolean {
   return true;
 }
 
-export function plainMapping(text: string, scores = false, aliases = false): YamlMap {
-  const parsed = plainYaml(text, scores, aliases) ? parseYaml(text) : undefined;
+export function plainMapping(
+  text: string,
+  scores = false,
+  aliases = false,
+  wildcards = false,
+): YamlMap {
+  const parsed = plainYaml(text, scores, aliases, wildcards) ? parseYaml(text) : undefined;
   return parsed instanceof Map ? parsed : deferNow("YAML needs Python");
 }
 
@@ -171,11 +185,5 @@ export const mapping = (
   aliases = false,
   read = readIfPresent,
 ): YamlMap => plainMapping(read(path, max) ?? deferNow(absent), false, aliases);
-
-export function pinned(name: string, sha256: string, max: number): YamlMap {
-  const text = readIfPresent(skillFile(name), max) ?? "";
-  if (createHash("sha256").update(text).digest("hex") !== sha256) deferNow(`${name} is not pinned`);
-  return parseYaml(text) as YamlMap;
-}
 
 export const bundledExample = (): YamlMap => parseYaml(ASSETS_EXAMPLE_YAML) as YamlMap;

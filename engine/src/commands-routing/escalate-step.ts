@@ -1,4 +1,3 @@
-import { preference } from "../core/assets.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { Rung } from "./inputs.ts";
 import { TIERS } from "./ladder.ts";
@@ -21,6 +20,9 @@ export type Escalation = {
   to?: Rung | undefined;
 };
 
+/** The host, with its pools as Python resolves aliases and lays the live cooldowns on them. */
+export type EscalationHost = SelectHost & { view: Pick<models.View, "assets" | "poolId"> };
+
 const COMPLEXITY = ["trivial", "standard", "hard", "frontier"];
 
 function taskFloor(call: Escalation, host: SelectHost): number {
@@ -34,25 +36,6 @@ function taskFloor(call: Escalation, host: SelectHost): number {
   return typeof floor === "number" ? floor : deferNow("escalation tier floor");
 }
 
-function requireDefaults(host: SelectHost, call: Escalation): void {
-  const { assets } = host;
-  const names = ["approved_emergency", "approved_fast", "quota", "select", "review.repo_transfers"];
-  if (call.role === "orchestrator")
-    names.push("orchestrator.ladder", "orchestrator.tiers", "orchestrator.max_effort");
-  if (names.some((name) => preference(assets, name) !== undefined))
-    deferNow("configured escalation policy");
-  const pools = assets.get("providers");
-  if (
-    Array.isArray(pools) &&
-    pools.some(
-      (pool) =>
-        pool instanceof Map &&
-        ["max_concurrent", "manual_reset", "tpm_limit"].some((key) => pool.has(key)),
-    )
-  )
-    deferNow("configured escalation quota");
-}
-
 type Shown = { rung: string; label: string };
 
 function shown(pair: string, effort: string): Shown {
@@ -63,18 +46,17 @@ function shown(pair: string, effort: string): Shown {
   return { rung: `${pair}@${effort}`, label: `${provider}${separator}${model} @ ${effort}` };
 }
 
-export function effortStep(
-  host: SelectHost,
-  call: Escalation,
+export type Current = { rung: Rung; pair: string; label: string; model: models.CatalogModel };
+
+/** The offer `--current` names, spelled as the catalog and the discovery list both spell it. */
+export function currentRoute(
+  host: EscalationHost,
+  { current }: Escalation,
   pairs: readonly string[],
-): { here: Shown; to: Shown; score: unknown; pool: string } {
-  requireDefaults(host, call);
-  const {
-    current: { provider, model: mid, effort },
-  } = call;
-  const { catalog, resolve, now } = host;
-  const { assets, poolId } = models.checkedView(host.assets);
-  const orchestrator = call.role === "orchestrator";
+): Current {
+  const { provider, model: mid, effort } = current;
+  const { resolve } = host;
+  const { poolId } = host.view;
   const pair = `${provider}:${mid}`;
   const [model] = resolve(mid, false, true);
   if (
@@ -87,9 +69,24 @@ export function effortStep(
         candidate !== pair &&
         poolId(candidate.split(":")[0] ?? "") === poolId(provider) &&
         resolve(candidate.slice(candidate.indexOf(":") + 1), true, true)[0] === model,
-    ) ||
-    catalogSkip(model, orchestrator) !== undefined
+    )
   )
+    deferNow("escalation model route needs Python");
+  return { rung: current, pair, label: shown(pair, effort).label, model };
+}
+
+export function effortStep(
+  host: EscalationHost,
+  call: Escalation,
+  { pair, model }: Current,
+): { here: Shown; to: Shown; score: unknown; pool: string } {
+  const {
+    current: { provider, model: mid, effort },
+  } = call;
+  const { catalog, resolve, now } = host;
+  const { assets, poolId } = host.view;
+  const orchestrator = call.role === "orchestrator";
+  if (catalogSkip(model, orchestrator) !== undefined)
     deferNow("escalation model route needs Python");
   if (call.role === "reviewer") {
     const author = models.resolveImplementer(catalog, call.implementer);
@@ -129,7 +126,7 @@ export function effortStep(
 }
 
 function checkApprovedTarget(
-  host: SelectHost,
+  host: EscalationHost,
   call: Escalation,
   pairs: readonly string[],
   poolId: (id: string) => string,
@@ -184,13 +181,12 @@ function checkedApprovedScore(
 
 /** Validate an explicitly approved `--to provider:model@effort` escalation target. */
 export function approvedStep(
-  host: SelectHost,
+  host: EscalationHost,
   call: Escalation,
   pairs: readonly string[],
 ): { here: Shown; to: Shown; score: unknown; pool: string } {
-  requireDefaults(host, call);
   const { catalog, resolve, now } = host;
-  const { assets, poolId } = models.checkedView(host.assets);
+  const { assets, poolId } = host.view;
   const { current, to, curPair, toPair, mCur, mTo } = checkApprovedTarget(
     host,
     call,
@@ -213,41 +209,4 @@ export function approvedStep(
   const blocked = models.instanceBlocked(usable.pool, emergency, to.model, mTo, resolve);
   if (blocked.has(to.effort)) deferNow("approved target effort blocked");
   return { here: shown(curPair, current.effort), to: shown(toPair, to.effort), score, pool };
-}
-
-export function guardHistory(host: SelectHost, call: Escalation): number {
-  const { assets, rows } = host;
-  const cap = preference(
-    assets,
-    call.role === "orchestrator" ? "orchestrator.max_escalations" : "escalation.max",
-  ) as number | undefined;
-  const threshold =
-    preference(
-      assets,
-      call.role === "orchestrator" ? "orchestrator.unflagged_findings" : "escalation.findings",
-    ) ?? 3;
-  if (
-    call.cause === "findings" &&
-    (typeof threshold !== "number" ||
-      !Number.isSafeInteger(threshold) ||
-      threshold < 1 ||
-      (call.findings ?? 0) < threshold)
-  )
-    deferNow("escalation findings need Python");
-  if (
-    rows.some(
-      (row) =>
-        ["capacity", "escalate", "review-cap", "identity-correction"].includes(
-          row.event as string,
-        ) ||
-        (row.event === "review-round" && row.cap_decision !== undefined) ||
-        (call.role === "implementer" &&
-          call.cause === "status" &&
-          row.event === "complete" &&
-          row.outcome !== "ok" &&
-          row.outcome !== "rework"),
-    )
-  )
-    deferNow("escalation history needs Python");
-  return cap ?? 2;
 }

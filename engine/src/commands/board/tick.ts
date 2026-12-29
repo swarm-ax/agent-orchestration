@@ -94,6 +94,8 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
   return undefined;
 }
 
+const LAST_WINS = [...VALUED, ...SWITCHES];
+
 /**
  * `orch.py tick`: the argument refusals on any host `tickHost` reads, the unreadable-input errors,
  * and the batch tick of an existing plans folder with its recovery blocks (`claim`, including
@@ -101,7 +103,10 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
  * host with no assets or ledger, and an existing quiet one on a host with both (`singleTick`). `--mine` filters to the owner and adds its child plans' health (`child-health.ts`).
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
+  const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS, {
+    lastWins: LAST_WINS,
+    choices: { "--from": HARNESSES },
+  });
   const from = parsed.flags.get("--from");
   const batched = parsed.flags.has("--from") || parsed.flags.has("--snapshot");
   const mine = parsed.flags.get("--mine");

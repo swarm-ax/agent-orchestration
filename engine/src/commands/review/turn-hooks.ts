@@ -2,6 +2,7 @@
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
 import { reviewEntries } from "./ledger-read.ts";
+import { attachManifest } from "./manifest.ts";
 import { reviewOutcome, type ReviewOptions } from "./outcome.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { TailHooks } from "./record-review.ts";
@@ -84,15 +85,17 @@ export function validateReviewEvidence(i: EvidenceInput): string | undefined {
 export function deferUnsupportedRound(a: Row): void {
   if (truthy(a.adjudicate)) defer("--adjudicate is not ported");
   if (a.merge_from !== undefined && a.merge_from !== null) defer("--merge-from is not ported");
-  if (truthy(a.dirty)) defer("dirty first-round manifest is not ported");
 }
 
 export const nodeTailHooks = (i: {
   adjudicate: boolean;
   validateEvidence: TailHooks["evidence"];
+  repoDir?: string;
+  env?: Readonly<Record<string, string | undefined>>;
 }): TailHooks => ({
   adjudications: () => (i.adjudicate ? defer("--adjudicate is not ported") : []),
   evidence: i.validateEvidence,
-  manifest: () => defer("dirty first-round manifest is not ported"),
+  manifest: (effective) =>
+    i.repoDir === undefined ? {} : attachManifest(i.repoDir, effective, i.env),
   ci: () => defer("review CI read is not ported"),
 });

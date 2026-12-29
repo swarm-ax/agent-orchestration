@@ -30,7 +30,7 @@ function ranked(
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
   const call = { complexity: "standard", risk: "low" };
-  const grants = requireDefaults(given, catalog, call, false, true);
+  const grants = requireDefaults(given, catalog, { ...call, now }, false, true);
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
   const floor = Number(floors.get("T2"));

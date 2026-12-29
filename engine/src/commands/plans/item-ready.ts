@@ -44,7 +44,7 @@ export function readQueue(
       pending: Request[];
     }
   | CommandResult {
-  const flags = parseFlagsWith(RULES, { ...SPEC, switches }, rest);
+  const flags = parseFlagsWith(RULES, { ...SPEC, switches, lastWins: switches }, rest);
   const host = readHost(env);
   const path = locateNamed(env, plan) ?? deferNow("item mode");
   const file = viewPlan(path);

@@ -126,7 +126,7 @@ export function nodeRecordPorts(
       retry,
     });
   const tail = {
-    ...h.nodeTailHooks({ adjudicate: inp.adjudicate, validateEvidence: ev }),
+    ...h.nodeTailHooks({ adjudicate: inp.adjudicate, validateEvidence: ev, repoDir: dir, env }),
     ci: (eff: h.Row) =>
       h.isSet(a.forge_state) || h.isSet(eff.candidate_sha256)
         ? h.defer("review CI read is not ported")

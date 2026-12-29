@@ -181,6 +181,26 @@ void test("the daily cap holds a new group, and a P0 filing is exempt", () => {
   });
 });
 
+void test("held groups sort by severity before ref and cap the list at 10", () => {
+  withBox((box) => {
+    const full = [counted("1", "08"), counted("2", "09"), counted("3", "10")];
+    const heldRows = [
+      row("dispatch-hold", "z", "2026-12-20T11:50:00-05:00", { severity: "P2" }),
+      ...Array.from({ length: 10 }, (_, i) =>
+        row("dispatch-hold", `a-${String(i).padStart(2, "0")}`, "2026-12-20T11:51:00-05:00", {
+          severity: i % 2 === 0 ? "P3" : "P2",
+        }),
+      ),
+    ];
+    const out = same(box, [...full, ...heldRows], "--dispatch", "12");
+    check(
+      out,
+      1,
+      "cap holds in priority order: a-01 (P2), a-03 (P2), a-05 (P2), a-07 (P2), a-09 (P2), z (P2), 12 (P3), a-00 (P3), a-02 (P3), a-04 (P3), … 2 more (rerun with --full)",
+    );
+  });
+});
+
 void test("unsupported forms and states defer before any lock or write", () => {
   withBox((box) => {
     const dispatch = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
@@ -274,7 +294,7 @@ async function whileLocked(box: Box, argv: string[], meanwhile: () => void): Pro
 }
 
 void test(
-  "a second group held while waiting for the lock defers without writing",
+  "a second group held while waiting for the lock reports held groups in priority order",
   { skip: process.platform !== "linux" },
   async () => {
     const root = mkdtempSync(join(tmpdir(), "retro-dispatch-wait-"));
@@ -285,8 +305,10 @@ void test(
       seed(box, full);
       const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
       const out = await whileLocked(box, argv, () => seed(box, [...full, second]));
-      assert.equal((JSON.parse(out) as { status: string }).status, "defer", out);
-      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 1);
+      const parsed = JSON.parse(out) as { status: string; stdout: string };
+      assert.equal(parsed.status, "handled", out);
+      assert.ok(parsed.stdout.includes("cap holds in priority order: 12 (P3), 13 (P3)"), out);
+      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

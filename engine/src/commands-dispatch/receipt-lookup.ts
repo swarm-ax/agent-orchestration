@@ -298,9 +298,14 @@ export function plainLabel(ref: string): string | undefined {
   return SIMPLE_LABEL.test(ref) && !GENERATED_ID.test(ref) ? ref : undefined;
 }
 
-export function checkDispatchPause(home: string, ref: string, journal: ReadJournal): void {
+export function checkDispatchPause(
+  home: string,
+  ref: string,
+  journal: ReadJournal,
+  refOnly = false,
+): void {
   const urlNumber = PULL_URL.exec(ref)?.[1] ?? BARE_REF.exec(ref)?.[1];
-  requireNoPause(`${home}/plans`, ref, urlNumber, plainLabel(ref), undefined, journal);
+  requireNoPause(`${home}/plans`, ref, urlNumber, plainLabel(ref), undefined, journal, refOnly);
 }
 
 export function readReceipt(
@@ -313,7 +318,7 @@ export function readReceipt(
   hooks?: DispatchHooks,
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
-  checkDispatchPause(home, input.ref, journal);
+  checkDispatchPause(home, input.ref, journal, true);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

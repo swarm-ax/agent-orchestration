@@ -14,17 +14,6 @@ const REF = pythonRegex(String.raw`^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,61}[A-Za-z0-9
 /** A ref that is only a number: `_clean_ref` keeps it as typed and `_claim` names no repository. */
 const NUMBERED = pythonRegex(String.raw`^(?:#?[0-9]{1,32}|pr-[1-9][0-9]{0,31})\Z`, "i");
 const ITEM = pythonRegex(String.raw`^(?:pr[-_]+)?[0-9]+\Z`, "i");
-/** A `--note` that `_clean_note` returns untouched: plain words, one space apart, at most 160 characters. */
-const NOTE = pythonRegex(String.raw`^[A-Za-z0-9.,;:!?()'"_= -]{1,160}\Z`);
-const SPACING = pythonRegex(String.raw`^ | $|  `);
-const KEYWORD = pythonRegex(
-  String.raw`pass|pwd|secret|token|api[_-]?key|credential|auth|cookie|session|prompt|system|user|assistant`,
-  "i",
-);
-const TOKEN = pythonRegex(
-  String.raw`\b(?:gh[pousr]_|github_pat_|sk-|xox[abpr]-|AKIA)|[A-Za-z0-9_=-]{40}`,
-  "i",
-);
 const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 
 export const safeRef = (ref: string): boolean => REF.test(ref) && !ITEM.test(ref);
@@ -53,13 +42,6 @@ export const plainLabel = (ref: string, clean: string): boolean =>
 
 /** The `--ref` shapes `log` answers. */
 export const portedRef = (ref: string): boolean => safeRef(ref) || numberedRef(ref);
-
-/** Anything `_clean_note` could redact (prompt text, secret values, paths, token-like runs) is not safe. */
-export const safeNote = (note: string): boolean =>
-  NOTE.test(note) &&
-  !SPACING.test(note) &&
-  !TOKEN.test(note) &&
-  !((note.includes(":") || note.includes("=")) && KEYWORD.test(note));
 
 type Identity = Record<string, string | number>;
 

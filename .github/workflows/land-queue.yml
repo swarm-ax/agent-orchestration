@@ -10,9 +10,12 @@ on:
       bisect_depth: { type: string, default: "0", description: "Bisection depth of this batch, 0 to 4" }
       base_sha: { type: string, description: "Refuse to plan unless main is still at this commit" }
       probe_tree: { type: string, description: "Refuse to plan unless the batch has exactly this Git tree" }
+      lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }
   schedule: [{ cron: "2-57/5 * * * *" }]
 
-concurrency: { group: ao-land-queue-main, cancel-in-progress: false }
+# Two lanes validate in parallel. Each run has at most one job in ao-land-queue-state, so that group never holds more than
+# one running and one waiting job, and GitHub cancels no waiting job.
+concurrency: { group: "ao-land-queue-lane-${{ inputs.lane == '1' && '1' || '0' }}", cancel-in-progress: false }
 
 permissions: {}
 
@@ -22,6 +25,7 @@ jobs:
     if: >-
       (vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true') &&
       vars.LAND_QUEUE_PAUSED != 'true' && github.ref == 'refs/heads/main'
+    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
@@ -60,10 +64,11 @@ jobs:
           BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
           EXPECTED_BASE_SHA: ${{ inputs.base_sha }}
           PROBE_TREE: ${{ inputs.probe_tree }}
+          LANE: ${{ inputs.lane == '1' && '1' || '0' }}
         run: >-
           node engine/tooling/land-queue/coordinator.ts plan --mode="$MODE" --batch-id="$BATCH_ID"
           --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH" --expected-base-sha="$EXPECTED_BASE_SHA"
-          --expected-probe-tree="$PROBE_TREE"
+          --expected-probe-tree="$PROBE_TREE" --lane="$LANE"
 
   validate:
     needs: [plan]
@@ -93,6 +98,7 @@ jobs:
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true' && vars.LAND_QUEUE_PAUSED != 'true'
+    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
@@ -119,16 +125,19 @@ jobs:
           VALIDATE_RESULT: ${{ needs.validate.result }}
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
           NATIVE_ENGINE_RESULT: ${{ needs.native-engine.result }}
+          LANE: ${{ inputs.lane == '1' && '1' || '0' }}
         run: >-
           node engine/tooling/land-queue/coordinator.ts finalize --mode=shadow --batch-id="$BATCH_ID"
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
           --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
+          --lane="$LANE"
 
   certify-and-land:
     needs: [plan, validate, typescript, native-engine]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true'
+    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
@@ -153,3 +162,4 @@ jobs:
           node engine/tooling/land-queue/coordinator.ts finalize --mode=live --batch-id="$BATCH_ID"
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
           --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
+          --lane="$LANE"
