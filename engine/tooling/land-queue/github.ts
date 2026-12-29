@@ -69,18 +69,12 @@ function build(options: Options) {
   const [owner, name] = repo.split("/");
   const api = `/repos/${repo}`;
   const cache = new Map<string, { etag: string; data: unknown }>();
-  async function request<T>(
-    verb: string,
-    path: string,
-    body?: object,
-    retry = verb !== "POST",
-    until = Infinity,
-  ) {
+  async function request<T>(verb: string, path: string, body?: object, retry = verb !== "POST") {
     const url = `https://api.github.com${path}`;
     const cached = verb === "GET" ? cache.get(url) : undefined;
     const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` };
     if (cached) Object.assign(headers, { "if-none-match": cached.etag });
-    const deadline = Math.min(now() + retryBudgetMs, until);
+    const deadline = now() + retryBudgetMs;
     for (let delay = baseDelayMs; ; delay = Math.min(2 * delay, 30_000)) {
       let status = 0;
       let detail: string;
@@ -137,7 +131,7 @@ function build(options: Options) {
     throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
   }
   type Match = { batchId?: string; headSha?: string; sinceMs?: number; dispatchedAtMs?: number };
-  // `confirm` rejects to stop the dispatch; no dispatch starts or continues after `deadline`.
+  // `confirm` rejects to stop the dispatch; no dispatch is sent after `deadline`.
   type Dispatch = Match & { deadline?: number; confirm?: () => Promise<void> };
   type Run = Record<"created_at" | "head_sha", string> &
     Partial<Record<"display_title" | "name", string>> & { id: number };
@@ -184,8 +178,7 @@ function build(options: Options) {
       if (existing !== undefined || now() - dispatchedAtMs < 300_000) return existing;
       await confirm?.();
       if (now() >= deadline) throw new Error(`${file} was not dispatched before its deadline`);
-      const path = workflowPath(file, "dispatches");
-      await request("POST", path, { ref, inputs }, false, deadline);
+      await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
       return existing;
     },
     rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),
