@@ -91,6 +91,9 @@ export function outsidePlan(row: PyObject, target: string): boolean {
   return true;
 }
 
+export const unboundRound = (row: PyObject): boolean =>
+  row.get("event") === "review-round" && (row.get("base") ?? null) === null;
+
 export function unboundCap(row: PyObject): boolean {
   return (
     row.get("event") === "review-cap" &&

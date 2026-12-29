@@ -11,7 +11,7 @@ import { projectCapHistory } from "../review/node-cap-step.ts";
 import { Defer } from "../review/report-text.ts";
 import { sortedCompactDigest } from "./forge/markers.ts";
 import { aliasRepo, type Aliases } from "./identity.ts";
-import { identity, outsidePlan } from "./plan-identity.ts";
+import { identity, outsidePlan, unboundRound } from "./plan-identity.ts";
 import type { LandingPolicy } from "./policy.ts";
 import { authorRuns, receiptFor, scopeRows } from "./review-authors.ts";
 import { deferredFields } from "./review-fields.ts";
@@ -41,13 +41,15 @@ function checked(raw: Entry[1]): Row {
     ].some((k) => raw.has(k))
   )
     throw new Defer("plan transfer unsupported evidence");
-  if (row.event === "implementation" || row.event === "review-round") {
+  // Only a fresh projection reaches this with a round that has no range.
+  const unbound = unboundRound(raw);
+  if ((row.event === "implementation" || row.event === "review-round") && !unbound) {
     if (!sha(row.base) || !sha(row.head)) throw new Defer("plan transfer evidence range");
   }
   if (
     row.event === "review-round" &&
     (row.dirty !== false ||
-      !reviewRowShape(row) ||
+      (!unbound && !reviewRowShape(row)) ||
       runKey(row.run_id) === undefined ||
       deferredFields.some((k) => raw.has(k)))
   )
