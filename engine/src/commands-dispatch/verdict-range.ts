@@ -20,7 +20,7 @@ export function finalRange(args: Args): { base: string; head: string } | undefin
   return { base, head };
 }
 
-export function requireKeptBase(range: { base: string; head: string }, env: DispatchEnv): void {
+export function requireKeptBase(range: Slot, env: DispatchEnv): void {
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const merge = git(where, ["--no-replace-objects", "merge-base", "--all", range.base, range.head]);
   if (merge.code !== 0 || merge.stdout.trim() !== range.base) deferNow("Python resolves the base");
