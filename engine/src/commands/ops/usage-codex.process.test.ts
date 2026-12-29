@@ -186,6 +186,43 @@ const codex: Scenario[] = [
         "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 3, cached_input_tokens: 0.5, output_tokens: 15}}]\n",
     },
   },
+  {
+    name: "a priced model with integer usd formats as 3.0",
+    files: {
+      ...rollout(
+        turn("t1", count(1_000_000, 0, { cached_input_tokens: 0, cache_write_input_tokens: 0 })),
+      ),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 3, cached_input_tokens: 0, output_tokens: 0}}]\n",
+    },
+  },
+  {
+    name: "a priced model with all-zero rates formats usd as 0.0",
+    files: {
+      ...rollout(turn("t1", count(100, 50))),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 0, cached_input_tokens: 0, output_tokens: 0}}]\n",
+    },
+  },
+  {
+    name: "a priced model with tiny usd below 1e-4 uses Python exponent format",
+    files: {
+      ...rollout(
+        turn("t1", count(5, 0, { cached_input_tokens: 0, cache_write_input_tokens: 0 })),
+        turn("t2", count(1, 0, { cached_input_tokens: 0, cache_write_input_tokens: 0 })),
+      ),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 3, cached_input_tokens: 0, output_tokens: 0}}]\n",
+    },
+  },
+  {
+    name: "a priced model with 1e-07 usd uses Python two-digit exponent format",
+    files: {
+      ...rollout(turn("t1", count(1, 0, { cached_input_tokens: 0, cache_write_input_tokens: 0 }))),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 0.1, cached_input_tokens: 0, output_tokens: 0}}]\n",
+    },
+  },
 ].map((spec) => ({ args: ["--sessions", "in"], from: "codex", ...spec }));
 
 const assetsAbove = `../${CFG}assets.yaml`;

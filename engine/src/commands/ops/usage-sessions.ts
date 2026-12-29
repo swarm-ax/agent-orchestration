@@ -198,6 +198,21 @@ function costOf(usage: Obj, prices: unknown): number | undefined {
   return Math.abs(usd) < 1e20 ? Number(usd.toFixed(12)) : usd;
 }
 
+function costRepr(value: number): string {
+  if (value === 0) return "0.0";
+  const [mantissa = "", power = "0"] = value.toExponential().split("e");
+  const digits = mantissa.replace(".", "");
+  const exponent = Number(power);
+  if (exponent < -4 || exponent >= 16) {
+    const head = digits.length > 1 ? `${digits.slice(0, 1)}.${digits.slice(1)}` : digits;
+    const shown = String(Math.abs(exponent)).padStart(2, "0");
+    return `${head}e${exponent < 0 ? "-" : "+"}${shown}`;
+  }
+  if (exponent < 0) return `0.${"0".repeat(-exponent - 1)}${digits}`;
+  const whole = digits.slice(0, exponent + 1).padEnd(exponent + 1, "0");
+  return `${whole}.${digits.slice(exponent + 1) || "0"}`;
+}
+
 function buildUsage(seen: Observation, model: string | undefined, lookup: Lookup): Obj {
   const metrics = { ...seen.metrics };
   for (const [total = "", cached = ""] of [
@@ -213,7 +228,10 @@ function buildUsage(seen: Observation, model: string | undefined, lookup: Lookup
   usage.context_window =
     seenWindow === undefined ? field(seenWindow) : { ...field(seenWindow), source: from };
   const usd = costOf(usage, listed?.get("usage_usd_per_million"));
-  usage.usd = usd === undefined ? field(undefined) : { value: usd, provenance: "estimated" };
+  usage.usd =
+    usd === undefined
+      ? field(undefined)
+      : { value: JSON.rawJSON(costRepr(usd)), provenance: "estimated" };
   return usage;
 }
 
