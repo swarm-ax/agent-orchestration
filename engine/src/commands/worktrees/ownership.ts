@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import { runBounded } from "../../host/discovery-process.ts";
 import { isArgv } from "../../supervision/adapter-command.ts";
 import { ledgerClaims } from "./ownership-ledger.ts";
-import { planClaims, reason } from "./ownership-local.ts";
+import { planClaims, reason, type OrphanThreadDiagnostic } from "./ownership-local.ts";
 import { checkoutMentions } from "./ownership-mentions.ts";
 import {
   bytes,
@@ -227,7 +227,11 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
     } catch (error) {
       sources.push({ id, status: "failed" });
       const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`ownership: ${id}: ${message}\n`);
+      for (const line of message.split("\n")) {
+        process.stderr.write(
+          line.startsWith(`ownership: ${id}: `) ? `${line}\n` : `ownership: ${id}: ${line}\n`,
+        );
+      }
     }
   };
   const { file, config } = ownershipAssets();
@@ -261,6 +265,7 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
     mentions: checkoutMentions(dir, repo),
     ids: live?.ids,
     named: new Set<string>(),
+    orphanThreads: new Map<string, OrphanThreadDiagnostic[]>(),
     ...(live !== undefined && sessions === undefined ? { request } : {}),
   };
   collect("plans", () => {
@@ -276,6 +281,13 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
     const reread = (ids: string[]) => {
       const next = read(ids);
       if (next === undefined) {
+        const orphanErrors = threads.flatMap((id) =>
+          (host.orphanThreads.get(id) ?? []).map((entry) => entry.unverified),
+        );
+        if (orphanErrors.length > 0) {
+          const base = failure instanceof Error ? failure.message : String(failure);
+          failure = new Error([base, ...orphanErrors].join("\n"));
+        }
         live = undefined;
         throw failure;
       }
@@ -291,15 +303,39 @@ async function emit(dir: string, sessions: string | undefined, env: NodeJS.Proce
       before = reread([]);
       live = reread(threads);
       if (changed(live)) {
-        failure = new Error("sessions changed during thread lookup; retry ownership");
+        const latestIds = live.ids;
+        const orphanErrors = threads
+          .filter((id) => before?.rows.get(id) !== live?.rows.get(id) || !latestIds.has(id))
+          .flatMap((id) =>
+            (host.orphanThreads.get(id) ?? []).map((entry) =>
+              latestIds.has(id) ? entry.changed : entry.missing,
+            ),
+          );
+        failure = new Error(
+          ["sessions changed during thread lookup; retry ownership", ...orphanErrors].join("\n"),
+        );
         live = undefined;
         throw failure;
       }
     }
     const listed = live.ids;
     const missing = threads.filter((id) => !listed.has(id));
-    if (missing.length > 0)
+    if (missing.length > 0) {
+      const ordinary = missing.filter((id) => !host.orphanThreads.has(id));
+      const orphanErrors = missing.flatMap((id) =>
+        (host.orphanThreads.get(id) ?? []).map((entry) => entry.missing),
+      );
+      if (orphanErrors.length > 0) {
+        const parts = [
+          ...(ordinary.length > 0
+            ? [`fix missing plan threads in sessions export: ${ordinary.join(", ")}`]
+            : []),
+          ...orphanErrors,
+        ];
+        throw new Error(parts.join("\n"));
+      }
       throw new Error("fix missing plan threads in sessions export: " + missing.join(", "));
+    }
     return plans;
   });
   collect("ledger", () => ledgerClaims(file, repo, config));

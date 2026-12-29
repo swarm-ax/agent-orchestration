@@ -1,8 +1,18 @@
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { opaqueText, printable, pyPrintable, utf8Io } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { parseTable } from "../plan-catalog/boundary.ts";
+import { parseReceipts } from "../plan-catalog/receipts.ts";
 import { headingOf, ownerNeeds, splitLines, stateSpan, unfenced } from "./plan-table.ts";
 import {
   absent,
@@ -214,6 +224,105 @@ function rowAdvice(table: Table | undefined, full: boolean): Advice {
   return out;
 }
 
+function readSidecar(receiptPath: string): { text?: string; warn?: string; fix?: string } {
+  let info: ReturnType<typeof lstatSync>;
+  try {
+    info = lstatSync(receiptPath, { throwIfNoEntry: false });
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return {
+      warn: `could not stat dispatch receipts (${why})`,
+      fix: "restore as a readable regular JSON file",
+    };
+  }
+  if (info === undefined) return {};
+  if (!info.isFile())
+    return { warn: "is not a regular file", fix: "restore as a readable regular JSON file" };
+  let fd: number;
+  try {
+    fd = openSync(receiptPath, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return {
+      warn: `could not be read: ${why}`,
+      fix: "restore as a readable regular JSON file",
+    };
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile())
+      return { warn: "is not a regular file", fix: "restore as a readable regular JSON file" };
+    if (stat.size > MAX_PLAN_BYTES)
+      return {
+        warn: `exceeds ${MAX_PLAN_BYTES} bytes`,
+        fix: "shrink or repair the dispatch receipts file",
+      };
+    const buf = Buffer.alloc(stat.size + 1);
+    const count = readSync(fd, buf, 0, buf.length, null);
+    if (count !== stat.size)
+      return { warn: "changed while being read", fix: "rerun plan-check once writes settle" };
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, count)) };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { warn: `could not be read: ${why}`, fix: "restore or fix as valid UTF-8 JSON" };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function itemIdsFromPlan(data: Buffer): Set<string> {
+  try {
+    const parsed = parseTable(data);
+    return parsed === undefined ? new Set<string>() : new Set(parsed.rows.keys());
+  } catch {
+    try {
+      const lenient = parseTable(data, true);
+      return lenient === undefined ? new Set<string>() : new Set(lenient.rows.keys());
+    } catch {
+      return new Set<string>();
+    }
+  }
+}
+
+function orphanReceiptAdvice(data: Buffer, file: string, env: PlansEnv, plan: string): Advice {
+  const receiptPath = file + ".dispatch.json";
+  const receiptName = safePath(env, plan + ".dispatch.json");
+  const sidecar = readSidecar(receiptPath);
+  if (sidecar.warn !== undefined) {
+    return {
+      warns: [`dispatch receipts file ${receiptName} ${sidecar.warn}`],
+      fixes: [`${sidecar.fix ?? "restore or fix"} (${receiptName})`],
+    };
+  }
+  if (sidecar.text === undefined) return { warns: [], fixes: [] };
+  let receipts: ReturnType<typeof parseReceipts>;
+  try {
+    receipts = parseReceipts(sidecar.text);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return {
+      warns: [`dispatch receipts file ${receiptName} could not be read: ${why}`],
+      fixes: [`restore or fix ${receiptName} as valid dispatch receipts JSON`],
+    };
+  }
+  const known = itemIdsFromPlan(data);
+  const out: Advice = { warns: [], fixes: [] };
+  for (const key of receipts.keys()) {
+    const record = receipts.get(key);
+    if (record === undefined || record.retired !== undefined) continue;
+    const item = typeof record.item === "string" ? record.item : "";
+    if (item !== "" && known.has(item)) continue;
+    const itemLabel = item === "" ? "<empty>" : item;
+    out.warns.push(
+      `orphan dispatch receipt ${key} references missing item ${itemLabel} in ${receiptName}`,
+    );
+    out.fixes.push(
+      `restore item ${itemLabel} to the Items table or retire receipt ${key} in ${receiptName} (set "retired": "item closed" after confirming the item is done)`,
+    );
+  }
+  return out;
+}
+
 /** The action of a plan with something to fix; a long heading is cut so the line stays in bounds. */
 function repair(
   fixes: readonly string[],
@@ -245,7 +354,14 @@ function repair(
   );
 }
 
-function report(data: Buffer, file: string, plan: string, options: Options, locale: Locale) {
+function report(
+  data: Buffer,
+  file: string,
+  plan: string,
+  options: Options,
+  locale: Locale,
+  env: PlansEnv,
+) {
   const lines = splitLines(printable(opaqueText(data, "plan"), locale));
   const plain = unfenced(lines);
   const span = stateSpan(plain);
@@ -270,18 +386,27 @@ function report(data: Buffer, file: string, plan: string, options: Options, loca
   if (rows !== undefined)
     output.push(`items: ${rows.length} row(s), ${rows.filter(Boolean).length} need the owner`);
   const items = rowAdvice(table, options.full);
-  output.push(...[...warns, ...items.warns].map((warn) => "warn: " + warn));
+  const orphans = orphanReceiptAdvice(data, file, env, plan);
+  output.push(...[...warns, ...items.warns, ...orphans.warns].map((warn) => "warn: " + warn));
   fixes.push(...items.fixes);
-  if (fixes.length === 0 && !big)
-    return handledAs(0, [
-      ...output,
-      `action: ok; keep rewriting "Current state" in place and append history to ${log}`,
-    ]);
+  if (fixes.length === 0 && !big) {
+    const okAction =
+      orphans.fixes.length === 0
+        ? `ok; keep rewriting "Current state" in place and append history to ${log}`
+        : `${orphans.fixes.join("; ")}, then rerun plan-check`;
+    return handledAs(0, [...output, `action: ${okAction}`]);
+  }
   const ref =
     items.warns.length > 0
       ? "references/supervision.md#items-table"
       : 'references/supervision.md "Durable orchestration state"';
-  const next = repair(fixes, big ? bulk : undefined, log, ref, options.maxKb);
+  const next = repair(
+    [...fixes, ...orphans.fixes],
+    big ? bulk : undefined,
+    log,
+    ref,
+    options.maxKb,
+  );
   return handledAs(options.multi ? 1 : 0, [...output, "action: " + next]);
 }
 
@@ -351,7 +476,7 @@ export function runPlanCheck(argv: readonly string[], env: PlansEnv): PlanComman
     const file = plan.startsWith("/") ? plan : `${env.cwd}/${plan}`;
     const data = readPlan(file);
     const result =
-      data === undefined ? unreadable(env, plan) : report(data, file, plan, options, locale);
+      data === undefined ? unreadable(env, plan) : report(data, file, plan, options, locale, env);
     if (result.status === "handled") printable(result.stdout, locale);
     return result;
   });
