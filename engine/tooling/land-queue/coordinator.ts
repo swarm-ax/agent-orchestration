@@ -1,10 +1,10 @@
 import { appendFileSync } from "node:fs";
 
-import { createActions, observeJobs, scrub, type Actions, type Results } from "./actions.ts";
+import { createActions, scrub, type Actions, type Results } from "./actions.ts";
 import { admit } from "./admission.ts";
-import { classifyFailure, formatFailureSummary } from "./classify.ts";
 import { fetchBaseAndHeads, git } from "./git-ops.ts";
 import { createGitHub, GitHubError, type GitHub } from "./github.ts";
+import { judge, formatFailureSummary } from "./judge.ts";
 import * as live from "./live.ts";
 import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import { planBatch } from "./planner.ts";
@@ -222,19 +222,6 @@ function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
     `next: gh workflow run ${WORKFLOW} ${batch} ${pins}`,
   ];
 }
-async function judge({ actions, now }: Deps, wal: ActiveWal, { runId, results }: Input) {
-  const green =
-    CONFIG.requiredSuites.every((suite) => results[suite] === "success") &&
-    CONFIG.optionalSuites.every((suite) =>
-      [undefined, "success", "skipped"].includes(results[suite]),
-    );
-  const jobs = green ? [] : await actions.badJobs(runId);
-  const { infraRetries, pulls } = wal;
-  const [steps, nowMs] = [observeJobs(results, jobs), now()];
-  const decision = classifyFailure({ steps, batchSize: pulls.length, infraRetries, nowMs });
-  const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
-  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs };
-}
 export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<string[]> {
   const { repo } = deps;
   const { runId, batchId, candidateSha, prNumbers, bisectDepth } = input;
@@ -284,7 +271,8 @@ export function parseCommand(
   mode = "shadow",
 ): Input {
   const [command, ...args] = argv;
-  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
+  const optional = [...CONFIG.optionalSuites, "preflight", "preflight-base"];
+  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites, ...optional];
   if (!args.every((arg) => names.some((name) => arg.startsWith(`--${name}=`))))
     throw new Error(`use only --name=value with ${names.join()}`);
   const read = (name: string, valid: RegExp, fallback = "") => {
@@ -303,7 +291,7 @@ export function parseCommand(
   const result = final ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
   const results = [
     ...CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]),
-    ...CONFIG.optionalSuites
+    ...optional
       .map((suite) => [suite, read(suite, /^(?:success|failure|cancelled|skipped)?$/u)])
       .filter(([, value]) => value !== ""),
   ];
