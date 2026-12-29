@@ -66,7 +66,6 @@ export function skillVersionNotes(
   opts: OwnerOpts,
   tracked: boolean,
 ): { kind: "ok"; commit: () => VerOut } | { kind: "exit"; result: SelectionResult } {
-  const flock = lock.findFlock();
   let skill: { version: string; entries: Map<string, string[]> };
   try {
     skill = readSkill(vars);
@@ -77,7 +76,7 @@ export function skillVersionNotes(
   const { version, entries } = skill;
   const current = ver(version) as Semver;
   const state = join(pdir, ".skill-versions.json");
-  lock.checkLockFile(state + ".lock");
+  lock.checkLockFile(state + lock.LOCK_SUFFIX);
   const raw = readState(state, "{}");
   const loaded = parseJson(raw.text);
   let [baseline, best] = [version, undefined as Semver | undefined];
@@ -122,11 +121,11 @@ export function skillVersionNotes(
     return { kind: "ok", notes, ack: show ? ackCmd : undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return (lock.touchLock(flock, state + ".lock"), first);
+  if (first.kind === "exit") return (lock.touchLock(state + lock.LOCK_SUFFIX), first);
   const commit = (): VerOut => {
     let fresh: VerOut = first;
     const next = (cur: Json) => ((fresh = compute(cur)), fresh.kind === "ok" ? body : undefined);
-    const e = lock.casCommit(flock, state, "{}", raw, loaded, next, ACCESS_ERR);
+    const e = lock.casCommit(state, "{}", raw, loaded, next, ACCESS_ERR);
     return e !== undefined ? lock.failResult(e) : fresh;
   };
   return { kind: "ok", commit };

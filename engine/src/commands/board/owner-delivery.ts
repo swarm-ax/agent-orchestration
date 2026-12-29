@@ -69,9 +69,8 @@ export function prepareDelivery(
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
 ): { kind: "ok"; commit: () => DelOut } | { kind: "exit"; result: SelectionResult } {
-  const flock = lock.findFlock();
   const path = join(pdir, ".board-nudges.json");
-  lock.checkLockFile(path + ".lock");
+  lock.checkLockFile(path + lock.LOCK_SUFFIX);
   const raw = readState(path, '{"days": {}}');
   const loaded = parseJson(raw.text);
   let body: string | undefined;
@@ -118,7 +117,7 @@ export function prepareDelivery(
     return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return (lock.touchLock(flock, path + ".lock"), first);
+  if (first.kind === "exit") return (lock.touchLock(path + lock.LOCK_SUFFIX), first);
   const err = "Permission denied or write failed";
   const commit = (): DelOut => {
     let [fresh, last]: [DelOut, DelOk] = [first, first];
@@ -126,7 +125,7 @@ export function prepareDelivery(
       (fresh = compute(cur)),
       fresh.kind === "ok" ? ((last = fresh), body) : undefined
     );
-    const e = lock.casCommit(flock, path, '{"days": {}}', raw, loaded, next, err);
+    const e = lock.casCommit(path, '{"days": {}}', raw, loaded, next, err);
     return e === undefined ? fresh : ((last.error = e), last);
   };
   return { kind: "ok", commit };
