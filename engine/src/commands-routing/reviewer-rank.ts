@@ -1,4 +1,12 @@
-import { attach, bands, compareOffers, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
+import {
+  reserveNotes,
+  attach,
+  bands,
+  compareOffers,
+  paceAdvice,
+  penalize,
+  spareAdvisory,
+} from "./pace-order.ts";
 export { spareAdvisory, paceAdvice, bands, compareOffers, penalize };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
@@ -7,12 +15,12 @@ import { strip, type YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
+  capNotes,
   noteLines,
   catalogSkip,
   COSTS,
   dispatchRef,
   offerEffort,
-  POLICIES,
   precedence,
   quota,
   type Context,
@@ -45,6 +53,8 @@ export type RankCall = {
   unreadableOffer?: Context["unreadableOffer"];
   /** Only ranking-context notes survive replacement of the baseline pick. */
   overrideBaseline?: boolean;
+  /** Only select handles reserves. With C6, leave same-family dispatch to Python as before. */
+  reserveStages?: readonly number[];
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
   onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
   /** The caller counts the full instances (`instance-caps.ts`); any other defers on a limit. */
@@ -357,7 +367,12 @@ function rank(call: RankCall, host: SelectHost): Pick {
   for (const stage of [1, 2, 3] as const) {
     const row = sorted.find((one) => stageOf(author, one.model) === stage);
     if (row === undefined) continue;
-    if (row.key[4] === POLICIES.indexOf("preserve")) deferNow("a reserve pick");
+    const pickedNotes = reserveNotes(
+      row,
+      meet,
+      { offers, host, available: call.available, tier: rt, floor: offers.floor },
+      call.reserveStages?.includes(stage) === true,
+    );
     const exposed = models.exposedModels(
       catalog,
       assets,
@@ -390,8 +405,9 @@ function rank(call: RankCall, host: SelectHost): Pick {
           : [
               ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
               ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
+              ...pickedNotes,
               ...sameFamily(stage, native, rt),
-              ...scan.granted,
+              ...capNotes([...scan.granted]),
               ...(row.serviceTier?.advisory === undefined ? [] : [row.serviceTier.advisory]),
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,

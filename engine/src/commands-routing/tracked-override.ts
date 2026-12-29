@@ -1,7 +1,7 @@
 import { preference } from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { dispatchRef } from "./rank.ts";
+import { capNotes, dispatchRef } from "./rank.ts";
 import { rankReviewer, overrideOffers, rungOf, type RankCall } from "./reviewer-rank.ts";
 import { scores } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -91,7 +91,7 @@ export function rankOverride(
     scoreBreakdown,
     provisional: false,
     quotaReasonMask: baseline.quotaReasonMask,
-    notes: [`advisory: override recorded (${rung})`, ...grants],
+    notes: [`advisory: override recorded (${rung})`, ...capNotes(grants)],
     ...(baseline.hasCooldown === undefined ? {} : { hasCooldown: baseline.hasCooldown }),
     followup: undefined,
     overrideMetadata: {

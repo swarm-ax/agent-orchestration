@@ -204,7 +204,7 @@ function attemptSelect(
     const ranked: RankCall = { ...within, onEmpty: ended };
     return call.trackedImplementer
       ? rankTracked(ranked, host, context.harness)
-      : rankReviewer(ranked, host);
+      : rankReviewer({ ...ranked, reserveStages: call.c6 ? [1] : [1, 2, 3] }, host);
   };
   const { pick, all, capped, queue } = withinCaps(
     caps,
