@@ -10,7 +10,23 @@ const GIT_CONFIG_LITERAL_RE = /\.git[\\/]config\b|config\.worktree\b/u;
 const GIT_CONFIG_TEMPLATE_RE =
   /\$\{\s*(?:[\w$]+\.)?(?:gitDir|commonDir|gitCommonDir|git|common)\s*\}[\\/]config(?:\.worktree)?(?:["'`]|$)/u;
 const GIT_DIR_IDENT_RE = /^(?:[\w$]+\.)?(?:gitDir|commonDir|gitCommonDir|git|common)$/u;
-const QUOTED_LITERAL_RE = /^(['"`])([^'"`\\]*)\1$/u;
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "instanceof",
+  "typeof",
+  "void",
+  "delete",
+  "yield",
+  "await",
+  "new",
+  "else",
+  "do",
+]);
+const REGEX_PREFIX_PUNCT = "=([{,;:?!&|^~+-%<>";
 
 type MaskedSource = {
   codeOnly: string[];
@@ -74,35 +90,119 @@ function scanTemplate(
   return i;
 }
 
+const QUOTED_LITERAL_RE = /^(['"`])([^'"`\\]*)\1$/u;
+
+function skipRegex(masked: MaskedSource, source: string, start: number): number {
+  let i = start + 1;
+  let inClass = false;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\") {
+      i = Math.min(i + 2, source.length);
+      continue;
+    }
+    if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) {
+      i++;
+      break;
+    } else if (ch === "\n") break;
+    i++;
+  }
+  while (/[a-zA-Z]/u.test(source[i] ?? "")) i++;
+  blankRange(masked.codeOnly, source, start, i);
+  return i;
+}
+
+function readWordEnd(source: string, start: number): number {
+  let i = start + 1;
+  while (/[$\w]/u.test(source[i] ?? "")) i++;
+  return i;
+}
+
+type LexState = {
+  i: number;
+  braces: number;
+  regexAllowed: boolean;
+  inTemplate: boolean;
+};
+
+function skipLiteralOrComment(
+  state: LexState,
+  ch: string,
+  next: string,
+  masked: MaskedSource,
+  source: string,
+  scanBlock: (idx: number, inTemplate: boolean) => number,
+): boolean {
+  if (ch === "/" && (next === "/" || next === "*")) {
+    state.i = skipComment(masked, source, state.i);
+    return true;
+  }
+  if (ch === '"' || ch === "'") {
+    state.i = skipQuoted(masked, source, state.i);
+    state.regexAllowed = false;
+    return true;
+  }
+  if (ch === "`") {
+    state.i = scanTemplate(masked, source, state.i, scanBlock);
+    state.regexAllowed = false;
+    return true;
+  }
+  if (ch === "/" && state.regexAllowed) {
+    state.i = skipRegex(masked, source, state.i);
+    state.regexAllowed = false;
+    return true;
+  }
+  return false;
+}
+
+function stepToken(
+  state: LexState,
+  masked: MaskedSource,
+  source: string,
+  scanBlock: (idx: number, inTemplate: boolean) => number,
+): boolean {
+  const ch = source[state.i] ?? "";
+  const next = source[state.i + 1] ?? "";
+  if (/\s/u.test(ch)) {
+    state.i++;
+  } else if (skipLiteralOrComment(state, ch, next, masked, source, scanBlock)) {
+    return false;
+  } else if (/[$\w]/u.test(ch)) {
+    const end = readWordEnd(source, state.i);
+    state.regexAllowed = REGEX_PREFIX_KEYWORDS.has(source.slice(state.i, end));
+    state.i = end;
+  } else if ((ch === "+" && next === "+") || (ch === "-" && next === "-")) {
+    state.i += 2;
+    state.regexAllowed = false;
+  } else if (state.inTemplate && ch === "{") {
+    state.braces++;
+    state.regexAllowed = true;
+    state.i++;
+  } else if (state.inTemplate && ch === "}") {
+    state.i++;
+    if (state.braces === 0) return true;
+    state.braces--;
+    state.regexAllowed = false;
+  } else {
+    state.regexAllowed = REGEX_PREFIX_PUNCT.includes(ch);
+    state.i++;
+  }
+  return false;
+}
+
 function maskSource(source: string): { codeOnly: string; commentFree: string } {
   const masked: MaskedSource = {
     codeOnly: source.split(""),
     commentFree: source.split(""),
   };
   const scanBlock = (start: number, inTemplate: boolean): number => {
-    let i = start;
-    let braces = 0;
-    while (i < source.length) {
-      const ch = source[i];
-      const next = source[i + 1];
-      if (ch === "/" && (next === "/" || next === "*")) {
-        i = skipComment(masked, source, i);
-      } else if (ch === '"' || ch === "'") {
-        i = skipQuoted(masked, source, i);
-      } else if (ch === "`") {
-        i = scanTemplate(masked, source, i, scanBlock);
-      } else if (inTemplate && ch === "{") {
-        braces++;
-        i++;
-      } else if (inTemplate && ch === "}") {
-        if (braces === 0) return i + 1;
-        braces--;
-        i++;
-      } else {
-        i++;
-      }
+    const state: LexState = { i: start, braces: 0, regexAllowed: true, inTemplate };
+    while (state.i < source.length) {
+      if (stepToken(state, masked, source, scanBlock)) return state.i;
     }
-    return i;
+    return state.i;
   };
   scanBlock(0, false);
   return {
@@ -128,7 +228,7 @@ function splitTopLevelArgs(codeOnly: string, openParen: number): [number, number
     if (ch === "(" || ch === "[" || ch === "{") depth++;
     else if (ch === ")" || ch === "]" || ch === "}") {
       if (ch === ")" && depth === 0) {
-        if (i > start) args.push([start, i]);
+        if (codeOnly.slice(start, i).trim().length > 0) args.push([start, i]);
         return args;
       }
       if (depth > 0) depth--;

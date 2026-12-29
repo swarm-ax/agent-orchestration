@@ -112,6 +112,56 @@ void test("checkConcurrencyGuards catches violations in temp engine while ignori
   assert.match(errors[1] ?? "", /^engine\/src\/commands\/review\/bad-stat\.ts:1:/u);
 });
 
+void test("handles regex literals without opening phantom strings or breaking division", () => {
+  const positives: [string, string, number][] = [
+    ["src/ctx-cli-plan.ts", 'const r = /"/;\nreadStable(p, r);', 2],
+    ["src/commands/review/foo.ts", 's.replace(/\'/g, "");\nstatSync(join(gitDir, "config"));', 2],
+    ["src/ctx-cli-plan.ts", "const bt = /`/;\nreadStable(p);", 2],
+    ["src/ctx-cli-plan.ts", 'const cc = /[//"]/;\nreadStable(p);', 2],
+    ["src/ctx-cli-plan.ts", 'const esc = /a\\/*"/;\nreadStable(p);', 2],
+    ["src/ctx-cli-plan.ts", "const ratio = a / b;\nconst other = c / d;\nreadStable(p);", 3],
+  ];
+  for (const [file, source, line] of positives) {
+    const errors = checkConcurrencySource(file, source);
+    assert.equal(errors.length, 1, `expected violation for ${file}: ${source}`);
+    assert.match(errors[0] ?? "", new RegExp(`^engine/${file}:${line}:`, "u"));
+  }
+
+  assert.deepEqual(
+    checkConcurrencySource(
+      "src/ctx-cli-plan.ts",
+      'const ratio = a / b;\nconst msg = "readStable(p)";\nconst ratio2 = (a + 1) / 2;',
+    ),
+    [],
+  );
+});
+
+void test("handles trailing commas in multiline join calls without flagging subpaths", () => {
+  const multiline = checkConcurrencySource(
+    "src/commands/review/foo.ts",
+    ["statSync(", "  join(", "    gitDir,", '    "config",', "  ),", ");"].join("\n"),
+  );
+  assert.equal(multiline.length, 1);
+  assert.match(multiline[0] ?? "", /^engine\/src\/commands\/review\/foo\.ts:1:/u);
+
+  const trailingComment = checkConcurrencySource(
+    "src/commands/review/foo.ts",
+    'statSync(join(gitDir, "config", /* trailing */));',
+  );
+  assert.equal(trailingComment.length, 1);
+  assert.match(trailingComment[0] ?? "", /^engine\/src\/commands\/review\/foo\.ts:1:/u);
+
+  assert.deepEqual(
+    checkConcurrencySource(
+      "src/commands/review/foo.ts",
+      ["statSync(", "  join(", "    gitDir,", '    "config",', '    "subdir",', "  ),", ");"].join(
+        "\n",
+      ),
+    ),
+    [],
+  );
+});
+
 void test("repository source files pass checkConcurrencyGuards", () => {
   assert.deepEqual(checkConcurrencyGuards(engineRoot), []);
 });
