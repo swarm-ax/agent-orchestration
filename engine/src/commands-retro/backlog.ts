@@ -8,19 +8,24 @@ import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
 import { requireNoSteering } from "./sandbox.ts";
 import { deferNow, guarded, handled, type RetroCommandResult, type RetroEnv } from "./types.ts";
 
+const BACKLOG_VALUED = {
+  "--repo": null,
+  "--repo-dir": null,
+  "--plan": null,
+  "--ledger": null,
+  "--plans-dir": null,
+  "--assets": null,
+  "--now": null,
+} as const;
+
+const BACKLOG_SWITCHES = ["--full"] as const;
+
 const BACKLOG: Spec = {
   command: "backlog",
-  valued: {
-    "--repo": null,
-    "--repo-dir": null,
-    "--plan": null,
-    "--ledger": null,
-    "--plans-dir": null,
-    "--assets": null,
-    "--now": null,
-  },
-  switches: ["--full"],
+  valued: BACKLOG_VALUED,
+  switches: BACKLOG_SWITCHES,
   required: ["--repo"],
+  lastWins: [...Object.keys(BACKLOG_VALUED), ...BACKLOG_SWITCHES],
 };
 
 const help = [

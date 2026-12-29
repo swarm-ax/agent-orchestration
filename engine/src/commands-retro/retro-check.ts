@@ -1,7 +1,12 @@
 import { helpText } from "../commands/shared/help.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { flagText, isFlagWord, parseArgs, type ArgsSpec } from "./argv.ts";
-import { requireEmptySandbox, requireNoLedgerOverride, requireNoPathOverrides } from "./sandbox.ts";
+import {
+  checkRepoDir,
+  requireEmptySandbox,
+  requireNoLedgerOverride,
+  requireNoPathOverrides,
+} from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -121,9 +126,10 @@ function checkMode(
 /**
  * `orch.py retro-check` in a sandbox without assets, ledger, plans, git or checkout policy:
  * the missing `--repo` usage error, the mode refusals (including `--paths`, `--new-path`,
- * `--deleted-path`, `--issue-body`), `--closed-issue`, `--repo-dir .`, `--assets`, `--ledger`,
- * `--plans-dir`, `--full`, `--now`, repeated flags (`lastWins`), and the empty-ledger report.
- * Reservations, dispatches, landing lanes, upstream filing and every real ledger defer.
+ * `--deleted-path`, `--issue-body`), `--closed-issue`, `--repo-dir` (empty directory or missing
+ * refusal), `--assets`, `--ledger`, `--plans-dir`, `--full`, `--now`, repeated flags (`lastWins`),
+ * and the empty-ledger report. Reservations, dispatches, landing lanes, upstream filing and every
+ * real ledger defer.
  */
 export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const help = helpText("retro-check", argv, env.env);
@@ -133,8 +139,6 @@ export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroComm
     const { flags, repeated } = parseArgs(RETRO_CHECK, rest);
     const get = (name: string): string | undefined => flagText(flags, name);
     requireEmptySandbox(env);
-    const repoDir = get("--repo-dir");
-    if (repoDir !== undefined && repoDir !== ".") deferNow("repo-dir needs checkout lookup");
     requireNoPathOverrides(env.cwd, get("--assets"), get("--plans-dir"));
     const ledger = get("--ledger");
     if (ledger !== undefined) requireNoLedgerOverride(env.cwd, ledger);
@@ -146,6 +150,9 @@ export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroComm
       hasDeletedPath: (repeated.get("--deleted-path")?.length ?? 0) > 0,
       hasPaths,
     });
+    const repoDir = get("--repo-dir");
+    if (repoDir !== undefined && checkRepoDir(env.cwd, repoDir) === "missing")
+      refuse("pass an existing checkout with --repo-dir");
     const [dispatch, file] = [get("--dispatch"), get("--file")];
     if (get("--signature") !== undefined && dispatch === undefined)
       refuse("use --dispatch ITEM with --signature");

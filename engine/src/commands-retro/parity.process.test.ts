@@ -197,7 +197,41 @@ const cases: Case[] = [
   ),
   c("dispatch repeated", retro("--repo", "r", "--dispatch", "i1", "--dispatch", "i2"), later),
   c("repo dir", retro("--repo", "r", "--repo-dir", ".")),
-  c("repo dir missing", retro("--repo", "r", "--repo-dir", "missing"), later),
+  c("repo dir missing", retro("--repo", "r", "--repo-dir", "missing")),
+  c("repo dir file", retro("--repo", "r", "--repo-dir", "f"), { files: { f: "" } }),
+  c("repo dir broken symlink", retro("--repo", "r", "--repo-dir", "link"), {
+    links: { work: { link: "nowhere" } },
+  }),
+  c("repo dir symlink to dir", retro("--repo", "r", "--repo-dir", "link"), {
+    files: { "empty/keep.txt": "" },
+    links: { work: { link: "empty" } },
+    ...later,
+  }),
+  c("repo dir empty subdir", retro("--repo", "r", "--repo-dir", "empty"), {
+    files: { "empty/keep.txt": "" },
+  }),
+  c("repo dir subdir with policy", retro("--repo", "r", "--repo-dir", "sub"), {
+    files: { "sub/AGENTS.md": "## Orchestration\n" },
+    ...later,
+  }),
+  c("repo dir tilde", retro("--repo", "r", "--repo-dir", "~repo"), later),
+  c(
+    "repo dir missing with signature",
+    retro("--repo", "r", "--repo-dir", "missing", "--signature", "s"),
+  ),
+  c(
+    "repo dir missing with issue body",
+    retro("--repo", "r", "--repo-dir", "missing", "--issue-body", "f.md"),
+  ),
+  c(
+    "repo dir missing with dispatch",
+    retro("--repo", "r", "--repo-dir", "missing", "--dispatch", "i"),
+  ),
+  c(
+    "repo dir repeated ends missing",
+    retro("--repo", "r", "--repo-dir", ".", "--repo-dir", "missing"),
+  ),
+  c("repo dir repeated ends dot", retro("--repo", "r", "--repo-dir", "missing", "--repo-dir", ".")),
   c("ledger flag", retro("--repo", "r", "--ledger", "l.jsonl")),
   c("ledger flag present", retro("--repo", "r", "--ledger", "l.jsonl"), {
     files: { "l.jsonl": "" },
@@ -348,8 +382,19 @@ const cases: Case[] = [
   c("json", backlog("--repo", "r", "--json"), later),
   c("help", backlog("--help")),
   c("abbreviated flag", backlog("--re", "r"), later),
-  c("repeated flag", backlog("--repo", "r", "--repo", "s"), later),
-  c("repeated plan", backlog("--repo", "r", "--plan", "a", "--plan", "b"), later),
+  c("repeated flag", backlog("--repo", "r", "--repo", "s")),
+  c("repeated plan", backlog("--repo", "r", "--plan", "a", "--plan", "b"), {
+    oracleStdout: pythonRegex("restore access to plan .*b\\.md"),
+  }),
+  c("repeated full", backlog("--repo", "r", "--full", "--full")),
+  c(
+    "repeated now",
+    backlog("--repo", "r", "--now", "2026-01-01T00:00:00Z", "--now", "2026-01-02T00:00:00Z"),
+  ),
+  c("repeated repo dir", backlog("--repo", "r", "--repo-dir", "a", "--repo-dir", ".")),
+  c("repeated ledger", backlog("--repo", "r", "--ledger", "l1", "--ledger", "l2")),
+  c("repeated plans dir", backlog("--repo", "r", "--plans-dir", "p1", "--plans-dir", "p2")),
+  c("repeated assets", backlog("--repo", "r", "--assets", "a1", "--assets", "a2")),
   c("positional", backlog("--repo", "r", "extra"), later),
   c("empty repo", backlog("--repo", ""), later),
   c("repo path", backlog("--repo", "owner/name")),
