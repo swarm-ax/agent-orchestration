@@ -1,0 +1,3 @@
+{
+  "entry": ["src/commands/landing/legacy-owners.ts!", "src/commands/landing/tip-policy-fields.ts!"]
+}
