@@ -15,16 +15,7 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { PlanInput, PlanItemInput } from "./model.ts";
-import {
-  planBytes,
-  planLabel,
-  planSlugs,
-  readPlan,
-  readRegular,
-  reservedItems,
-  withReserved,
-  type PlanFile,
-} from "./plans.ts";
+import { planBytes, planLabel, planSlugs, readPlan, readRegular, type PlanFile } from "./plans.ts";
 import { writeAtomic } from "./state.ts";
 import { parseInstant } from "./text.ts";
 
@@ -116,9 +107,9 @@ function storedPlan(value: unknown, slug: string): PlanInput | undefined {
   return { slug, owner, holds, ...(planHeld === undefined ? {} : { planHeld }), items, repo };
 }
 
-/** True for a v1 plan entry written before `planHeld`/`after`/`prIssue` were stored. */
+/** True for a v1 plan entry (including partial `unparsed` rows) written before `planHeld`/`after`/`prIssue` were stored. */
 function lacksReadiness(entry: Entry | undefined): boolean {
-  return entry !== undefined && entry.kind === "plan" && entry.plan?.planHeld === undefined;
+  return entry !== undefined && entry.plan !== undefined && entry.plan.planHeld === undefined;
 }
 
 function storedEntry(value: unknown, name: string): Entry | undefined {
@@ -296,8 +287,7 @@ export function indexPlans(dir: string, options: IndexOptions): PlanIndex {
     if (found === undefined) continue;
     entries.set(`${slug}.md`, found.entry);
     dirty ||= found.changed;
-    if (found.entry.plan !== undefined)
-      result.plans.push(withReserved(found.entry.plan, reservedItems(join(dir, `${slug}.md`))));
+    if (found.entry.plan !== undefined) result.plans.push(found.entry.plan);
     if (found.entry.note === undefined) continue;
     result.unparsed.push(slug);
     if (found.entry.hash === null) result.unreadable.push(slug);

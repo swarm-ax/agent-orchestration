@@ -12,6 +12,7 @@ import type {
   PlanItemInput,
   StallLimits,
 } from "./model.ts";
+import { reservedItems, withReserved } from "./plans.ts";
 import { append, filled, own, parseInstant, type Instant } from "./text.ts";
 
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
@@ -86,7 +87,10 @@ function isBlockedLocally(item: PlanItemInput | undefined, deps: readonly string
   );
 }
 
-/** Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`. */
+/**
+ * Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`.
+ * Returns ready item IDs in Markdown row order (not critical-height order as Python does).
+ */
 export function readyItemIds(
   plan: PlanInput,
   prefixes: StatePrefixes = parseStatePrefixes(undefined),
@@ -112,6 +116,15 @@ export function readyItemIds(
     }
   }
   return plan.items.filter((row) => ready.has(row.id)).map((row) => row.id);
+}
+
+/** Lazy `readyItemIds` that reads `<planPath>.dispatch.json` only when called. */
+export function readyItemIdsForPath(
+  plan: PlanInput,
+  planPath: string,
+  prefixes: StatePrefixes = parseStatePrefixes(undefined),
+): string[] {
+  return readyItemIds(withReserved(plan, reservedItems(planPath)), prefixes);
 }
 
 interface Context {

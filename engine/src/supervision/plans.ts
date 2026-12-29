@@ -175,28 +175,90 @@ interface ReadPlans {
   unparsed: string[];
 }
 
-/** Unsettled item IDs from `<planPath>.dispatch.json`, matching Python `_unsettled_dispatch`. */
-export function reservedItems(path: string): string[] | "unreadable" {
-  const dispatch = `${path}.dispatch.json`;
-  let read: ReturnType<typeof readRegular>;
-  try {
-    read = readRegular(dispatch, MAX_PLAN_BYTES);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : "unreadable";
+const DISPATCH_PREFIXES = ["launch-", "complete-", "milestone-"];
+const RETIRED_REASONS = new Set(["item closed", "no child found"]);
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function isDispatchKey(key: string): boolean {
+  const prefix = DISPATCH_PREFIXES.find((p) => key.startsWith(p));
+  if (prefix === undefined || key.length !== prefix.length + 32) return false;
+  for (let i = prefix.length; i < key.length; i++) {
+    const code = key.charCodeAt(i);
+    if (!((code >= 48 && code <= 57) || (code >= 97 && code <= 102))) return false;
   }
-  if ("skip" in read) return "unreadable";
+  return true;
+}
+
+function isValidMilestoneFields(record: Record<string, unknown>): boolean {
+  return (
+    typeof record.report === "boolean" &&
+    isPlainObject(record.event) &&
+    isPlainObject(record.before) &&
+    isPlainObject(record.changes)
+  );
+}
+
+/** Match Python `_dispatch_receipts` validation for every receipt entry. */
+function isValidDispatchReceipt(key: string, record: unknown): record is Record<string, unknown> {
+  if (!isDispatchKey(key) || !isPlainObject(record)) return false;
+  for (const field of ["item", "step", "state"]) {
+    if (typeof record[field] !== "string") return false;
+  }
+  for (const field of ["thread", "harness", "run", "repo"]) {
+    if (Object.hasOwn(record, field) && typeof record[field] !== "string") return false;
+  }
+  if (key.startsWith("milestone-") && !isValidMilestoneFields(record)) return false;
+  if (Object.hasOwn(record, "applied") && typeof record.applied !== "boolean") return false;
+  if (
+    Object.hasOwn(record, "retired") &&
+    (typeof record.retired !== "string" || !RETIRED_REASONS.has(record.retired))
+  )
+    return false;
+  if (
+    key.startsWith("complete-") &&
+    (typeof record.target !== "string" || typeof record.thread !== "string")
+  )
+    return false;
+  return true;
+}
+
+/** Read `<planPath>.dispatch.json` following symlinks like Python `_read_json`. */
+function readDispatchBytes(dispatch: string): { bytes: Buffer } | "missing" | "unreadable" {
+  let fd: number;
+  try {
+    fd = openSync(dispatch, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return "unreadable";
+    const bytes = readBounded(fd, MAX_PLAN_BYTES);
+    return bytes === undefined ? "unreadable" : { bytes };
+  } catch {
+    return "unreadable";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Unsettled item IDs from `<planPath>.dispatch.json`, matching Python `_dispatch_receipts` + `_unsettled_dispatch`. */
+export function reservedItems(path: string): string[] | "unreadable" {
+  const read = readDispatchBytes(`${path}.dispatch.json`);
+  if (read === "missing") return [];
+  if (read === "unreadable") return "unreadable";
   let data: unknown;
   try {
     data = JSON.parse(read.bytes.toString("utf8"));
   } catch {
     return "unreadable";
   }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return "unreadable";
+  if (!isPlainObject(data)) return "unreadable";
   const ids = new Set<string>();
-  for (const record of Object.values(data as Record<string, unknown>)) {
-    if (typeof record !== "object" || record === null || Array.isArray(record)) return "unreadable";
+  for (const [key, record] of Object.entries(data)) {
+    if (!isValidDispatchReceipt(key, record)) return "unreadable";
     if (Object.hasOwn(record, "thread") || Object.hasOwn(record, "retired")) continue;
-    const item = (record as Record<string, unknown>).item;
+    const item = record.item;
     if (typeof item === "string" && item !== "") ids.add(item);
   }
   return [...ids];
@@ -222,7 +284,8 @@ export function withReserved(
 /**
  * Plans in slug order. Each plan that is not a regular file, is unreadable (`pause_read_note`) or
  * whose Items table cannot be parsed in full becomes a note and an `unparsed` slug; a plan with
- * a partly read table still contributes the rows that were read.
+ * a partly read table still contributes the rows that were read. Dispatch receipts are read lazily
+ * via `reservedItems` / `readyItemIdsForPath`, never on the tick/supervise index path.
  */
 export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
   const read: ReadPlans = { plans: [], notes: [], unparsed: [] };
@@ -231,7 +294,7 @@ export function readPlans(dir: string, maxChars: number, home: string): ReadPlan
     const file = planLabel(path, home);
     const got = planBytes(path, file);
     const plan = "bytes" in got ? readPlan(got.bytes, slug, maxChars, file) : got;
-    if (plan.plan !== undefined) read.plans.push(withReserved(plan.plan, reservedItems(path)));
+    if (plan.plan !== undefined) read.plans.push(plan.plan);
     if (plan.note === undefined) continue;
     read.unparsed.push(slug);
     read.notes.push(plan.note);
