@@ -1,4 +1,5 @@
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, readdirSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -26,6 +27,41 @@ export function requireEmptySandbox(env: RetroEnv): void {
     deferNow("assets path needs expansion");
   requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath));
   requireNoCheckout(resolve(env.cwd));
+}
+
+/** Ensure an overridden `--ledger` path and any rotated sibling files are absent. */
+export function requireNoLedgerOverride(cwd: string, ledgerPath: string): void {
+  if (ledgerPath === "" || ledgerPath.startsWith("~")) deferNow("ledger path needs expansion");
+  const full = resolve(cwd, ledgerPath);
+  if (!isAbsent(full)) deferNow("ledger present or unreadable");
+  const dir = dirname(full);
+  if (isAbsent(dir)) return;
+  if (!lstatSync(dir).isDirectory()) deferNow("ledger directory is a link or file");
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return deferNow("ledger directory unreadable");
+  }
+  const stem = basename(full);
+  if (names.some((name) => name === stem || name.startsWith(`${stem}.`)))
+    deferNow("ledger or segment present");
+}
+
+/** Ensure optional `--assets` and `--plans-dir` overrides point to absent paths. */
+export function requireNoPathOverrides(
+  cwd: string,
+  assetsPath: string | undefined,
+  plansDir: string | undefined,
+): void {
+  if (assetsPath !== undefined) {
+    if (assetsPath === "" || assetsPath.startsWith("~")) deferNow("assets path needs expansion");
+    requireNoAssetsOrLedger(resolve(cwd, assetsPath));
+  }
+  if (plansDir !== undefined) {
+    if (plansDir === "" || plansDir.startsWith("~")) deferNow("plans path needs expansion");
+    if (!isAbsent(resolve(cwd, plansDir))) deferNow("plans directory present or unreadable");
+  }
 }
 
 /** No git work tree, bare repository or checkout policy: the oracle then names the repo by directory. */
