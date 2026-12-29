@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { type BriefLedger, recentPathAntibodies } from "./brief-ledger.ts";
 import { briefMatchPaths, launchBriefPaths } from "./brief-paths.ts";
+import { Deferral } from "./commands/shared/result.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { receiptFields, receiptInstructions } from "./receipt.ts";
 import { type PathAntibody, selectPathAntibodies } from "./review-pack/antibodies.ts";
@@ -418,6 +419,7 @@ export function briefStream(input = readFileSync(0, "utf8"), source?: LaunchSour
       ? { missing: checkBrief(req.text, req.role) }
       : compileBrief(req, source);
   } catch (err) {
+    if (source !== undefined && err instanceof Deferral) throw err;
     return { error: err instanceof Error ? err.message : "invalid brief input" };
   }
 }

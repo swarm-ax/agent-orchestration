@@ -113,6 +113,6 @@ export function configWith(
   const own = options.get("min_gap_hours");
   return {
     gap: typeof own === "number" ? own : preferenceNumber(assets.assets, "retro.min_gap_hours", 6),
-    urgent: SEVERITIES.slice(0, BYPASS[urgent]),
+    urgent: SEVERITIES.filter((_, index) => index < (BYPASS[urgent] ?? SEVERITIES.length)),
   };
 }
