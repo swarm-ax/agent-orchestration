@@ -236,7 +236,11 @@ void test("non-local scope --ref forms match Python differentially", () => {
     const tsLedger = join(box, `ts-ref-${idx}.jsonl`);
     const argv = scopeArgs(item.repo, item.ref, tsLedger, item.extra);
     const got = runTs(item.repo.dir, argv);
-    assert.equal(got.status, "handled", `${item.name}: expected handled, got ${JSON.stringify(got)}`);
+    assert.equal(
+      got.status,
+      "handled",
+      `${item.name}: expected handled, got ${JSON.stringify(got)}`,
+    );
     assert.deepEqual(
       [got.exitCode, got.stdout, got.stderr],
       [expCode, expStdout, expStderr],
@@ -261,46 +265,48 @@ void test("non-local scope --ref forms run natively under allowPython: false", (
 });
 
 void test("non-local scope repeat, author conflict, and cross-repo hold (rc = 3)", () => {
-  const ghRow = JSON.stringify({
-    event: "implementation",
-    repo: "ghrepo",
-    ref: "github.com/org/ghrepo#42",
-    base: ghRepo.base,
-    head: ghRepo.head,
-    role: "implementer",
-    provider: "claude",
-    model: "claude-opus-5-5",
-    effort: "high",
-    family: "anthropic",
-    ref_identity: {
-      version: 1,
-      authority: "github.com",
-      repo_path: "org/ghrepo",
-      kind: "pr",
-      item_id: "42",
-      proof: { fetch: "github.com/org/ghrepo" },
-    },
-  }) + "\n";
+  const ghRow =
+    JSON.stringify({
+      event: "implementation",
+      repo: "ghrepo",
+      ref: "github.com/org/ghrepo#42",
+      base: ghRepo.base,
+      head: ghRepo.head,
+      role: "implementer",
+      provider: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      family: "anthropic",
+      ref_identity: {
+        version: 1,
+        authority: "github.com",
+        repo_path: "org/ghrepo",
+        kind: "pr",
+        item_id: "42",
+        proof: { fetch: "github.com/org/ghrepo" },
+      },
+    }) + "\n";
 
-  const otherRepoRow = JSON.stringify({
-    event: "implementation",
-    repo: "other",
-    ref: "#42",
-    base: ghRepo.base,
-    head: ghRepo.head,
-    role: "implementer",
-    provider: "claude",
-    model: "claude-opus-5-5",
-    effort: "high",
-    family: "anthropic",
-    ref_identity: {
-      version: 1,
-      kind: "unverified",
-      item_kind: "unknown",
-      item_id: "42",
-      claim: "",
-    },
-  }) + "\n";
+  const otherRepoRow =
+    JSON.stringify({
+      event: "implementation",
+      repo: "other",
+      ref: "#42",
+      base: ghRepo.base,
+      head: ghRepo.head,
+      role: "implementer",
+      provider: "claude",
+      model: "claude-opus-5-5",
+      effort: "high",
+      family: "anthropic",
+      ref_identity: {
+        version: 1,
+        kind: "unverified",
+        item_kind: "unknown",
+        item_id: "42",
+        claim: "",
+      },
+    }) + "\n";
 
   const scenarios = [
     {

@@ -8,6 +8,7 @@ import { reviewEntries } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
+import { sameRefIdentity, type RefIdentity } from "./scope-ref.ts";
 
 type Receipt = Record<string, string> & {
   repo: string;
@@ -18,7 +19,7 @@ type Receipt = Record<string, string> & {
   family: string;
 };
 
-function prior(path: string, row: Receipt) {
+function prior(path: string, row: Receipt, expectedId: RefIdentity) {
   let seen = false;
   let conflict = false;
   for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
@@ -29,12 +30,7 @@ function prior(path: string, row: Receipt) {
     }
     if (
       entry.get("repo") !== row.repo ||
-      !(id instanceof Map) ||
-      id.size !== 4 ||
-      id.get("version") !== 1 ||
-      id.get("kind") !== "local" ||
-      id.get("namespace") !== row.repo ||
-      id.get("local_id") !== row.ref ||
+      !sameRefIdentity(id, expectedId) ||
       entry.has("ref_shadow")
     )
       return "identity";
@@ -46,7 +42,7 @@ function prior(path: string, row: Receipt) {
       continue;
     if (seen) return "multiple";
     seen = true;
-    conflict = Object.entries(row).some(([key, value]) => entry.get(key) !== value);
+    conflict = Object.keys(row).some((key) => entry.get(key) !== row[key]);
   }
   return conflict ? "conflict" : seen ? "repeat" : "new";
 }
@@ -58,8 +54,11 @@ export function recordScope(
   row: Receipt,
   now: unknown,
   lines: string[],
+  identity?: RefIdentity,
+  rawRef?: string,
 ): CommandResult {
-  if (!safeRef(row.ref)) return { status: "defer", reason: "scope non-local ref" };
+  const refId = identity ?? (safeRef(row.ref) ? refIdentity(row.repo, row.ref) : undefined);
+  if (refId === undefined) return { status: "defer", reason: "scope non-local ref" };
   const ok = {
     status: "handled" as const,
     exitCode: 0,
@@ -80,19 +79,32 @@ export function recordScope(
     "use the original effective author for this range or reconcile its scope receipt";
   try {
     const real = ledgerPath(path, true);
-    const state = prior(real, row);
-    if (state === "identity") return { status: "defer", reason: "scope receipt identity" };
+    const state = prior(real, row, refId);
+    if (state === "identity") {
+      if (env.AO_ALLOW_PYTHON === "0" && refId.kind !== "local") {
+        const quoted = `'${(rawRef ?? row.ref).replaceAll("'", "'\\''")}'`;
+        return {
+          status: "handled" as const,
+          exitCode: 3,
+          stdout:
+            `action: hold review; name the canonical project and run orch review-round --cap ` +
+            `--repo-dir . --repo-name "$CANONICAL_PROJECT" --ref ${quoted} --ledger ${path}\n`,
+          stderr: "",
+        };
+      }
+      return { status: "defer", reason: "scope receipt identity" };
+    }
     if (state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
     const version = h.installedVersion();
     const write = reviewWriter(real, config, { env, skillVersion: version });
-    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, row.ref) };
+    const event = { ...row, ts: h.nowIso(now), ref_identity: refId };
     write.check();
     appendPreflight(real);
     reviewLine(event, { host: "dry", key: "0".repeat(32), version });
     try {
       mkdirSync(dirname(real), { recursive: true });
       return underReviewsLock(real, undefined, () => {
-        const current = prior(real, row);
+        const current = prior(real, row, refId);
         if (current === "repeat") return ok;
         if (current === "conflict") return error(conflict);
         if (current !== "new")

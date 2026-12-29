@@ -7,6 +7,7 @@ import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
+import { resolveScopeRef } from "./scope-ref.ts";
 import { recordScope } from "./scope-store.ts";
 
 type Context = { cwd: string; home?: string | undefined; env: h.Env };
@@ -36,7 +37,6 @@ export function scopeReceipt(
     if (status.code !== 0 || status.text !== "")
       return fail("record the implementation receipt from a clean tracked tree");
   }
-  if (typeof a.ref === "string" && a.ref.includes("://")) return defer("scope URL ref");
   try {
     const ap = assets(a, ctx);
     const parsed = parsePme(a.author);
@@ -52,11 +52,14 @@ export function scopeReceipt(
     const group = family(model);
     if (group === undefined)
       return fail(`set a non-empty family for ${id} in the catalog and rerun scope`);
+    const resolved = resolveScopeRef(a.ref, repo, { cwd: root, env: ctx.env });
+    if (resolved === undefined)
+      return defer(a.ref.includes("://") ? "scope URL ref" : "scope non-local ref");
 
     const row = {
       event: "implementation",
       repo,
-      ref: a.ref,
+      ref: resolved.ref,
       base: range.base,
       head: range.head,
       role: a.author_role,
@@ -68,7 +71,7 @@ export function scopeReceipt(
     if (preference(config.map, "review.repo_transfers") !== undefined)
       return defer("scope repo transfers");
     const path = resolve(ctx.cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
-    return recordScope(path, config, ctx.env, row, a.now, lines);
+    return recordScope(path, config, ctx.env, row, a.now, lines, resolved.identity, a.ref);
   } catch {
     return defer("scope author configuration");
   }
