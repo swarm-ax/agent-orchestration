@@ -186,16 +186,52 @@ void test("GatesLockPaths: a lock path of 504 bytes stays and one of 505 moves t
   }
 });
 
+function hasSuffixWithoutSqlite(text: string, token: string): boolean {
+  for (let idx = text.indexOf(token); idx !== -1; idx = text.indexOf(token, idx + token.length)) {
+    if (!text.startsWith(".sqlite", idx + token.length)) return true;
+  }
+  return false;
+}
+
+function matchesHardcodedFlockFile(text: string): boolean {
+  return (
+    hasSuffixWithoutSqlite(text, ".gates.json.lock") ||
+    hasSuffixWithoutSqlite(text, 'index + ".lock') ||
+    hasSuffixWithoutSqlite(text, "index + '.lock") ||
+    hasSuffixWithoutSqlite(text, "index + `.lock") ||
+    hasSuffixWithoutSqlite(text, "${index}.lock")
+  );
+}
+
 void test("GatesLockPaths: no production TypeScript site spells the flock file", () => {
+  // Sanity-check the matcher against positive and negative samples.
+  for (const bad of [
+    'const p = ".gates.json.lock";',
+    "const p = '.gates.json.lock';",
+    "const p = `${ledger}.gates.json.lock`;",
+    'const p = index + ".lock";',
+    "const p = index + '.lock';",
+    "const p = `${index}.lock`;",
+  ]) {
+    assert.equal(matchesHardcodedFlockFile(bad), true, `expected matcher to catch: ${bad}`);
+  }
+  for (const good of [
+    'const p = ".gates.json.lock.sqlite";',
+    "const p = `${ledger}.gates.json.lock.sqlite`;",
+    'const p = index + ".lock.sqlite";',
+    "const p = `${index}.lock.sqlite`;",
+  ]) {
+    assert.equal(matchesHardcodedFlockFile(good), false, `unexpected match on: ${good}`);
+  }
+
   const srcRoot = new URL("../../../", import.meta.url).pathname;
   for (const file of listTsProductionFiles(srcRoot)) {
     const text = readFileSync(file, "utf8");
     assert.equal(
-      text.includes('.gates.json.lock"'),
+      matchesHardcodedFlockFile(text),
       false,
-      `hardcoded .gates.json.lock in ${file}`,
+      `hardcoded flock file spelling in ${file}`,
     );
-    assert.equal(text.includes('index + ".lock"'), false, `hardcoded index + ".lock" in ${file}`);
   }
 });
 
@@ -216,6 +252,7 @@ void test("GatesLockExcludes: a gate pass waits while another process holds the 
   `;
   const holder = spawn(process.execPath, ["--input-type=module", "-e", holderScript, lock], {
     stdio: ["pipe", "pipe", "pipe"],
+    timeout: 15_000,
   });
   let closed = false;
   const releaseHolder = async () => {
@@ -340,6 +377,7 @@ void test("GatesLockExcludes: rewrites under contention lose nothing", async (t)
   const workers = ["a", "b", "c", "d"].map((who) =>
     spawn(process.execPath, ["--input-type=module", "-e", workerScript, root, ledger, who, "25"], {
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: 15_000,
     }),
   );
   const exits = await Promise.all(

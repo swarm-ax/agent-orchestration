@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { GitResult } from "../../core/entry.ts";
 import type { Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
+import { validateReviewEvidence } from "../review/turn-hooks.ts";
 import {
   classifyVersion,
   VersionObservation,
@@ -125,6 +126,7 @@ void test("VersionEvidenceTests: content and endpoint changes are independent", 
 void test("VersionEvidenceTests: implicit ort requires unique historical base", () => {
   for (const implicit of [undefined, oldFacts.supplied, oldFacts.base] as const) {
     const responses: GitResult[] = [
+      gitResult(0, `${oldFacts.base}\n`), // merge-base --all old.base old.head inside read()
       gitResult(0, ""), // merge-base --is-ancestor old.base new.base
       gitResult(129, "", "unknown option"), // merge-tree --write-tree --merge-base=...
       gitResult(implicit === undefined ? 1 : 0, implicit === undefined ? "" : `${implicit}\n`), // merge-base --all
@@ -134,16 +136,9 @@ void test("VersionEvidenceTests: implicit ort requires unique historical base", 
         gitResult(0, `${newFacts.tree}\n`), // implicit merge-tree --write-tree new.base old.head
       );
     }
-    const { git, calls } = scriptedGit(responses);
-    const obs = loadedObservation(git);
-    const prior = { base: oldFacts.base, head: oldFacts.head, run_id: "prior" };
-    // Provide a stubbed unique merge-base for obs.read(prior)
-    const readResponses = [
-      gitResult(0, `${oldFacts.base}\n`), // merge-base --all old.base old.head inside read()
-      ...responses,
-    ];
-    const run = scriptedGit(readResponses);
+    const run = scriptedGit(responses);
     const runObs = loadedObservation(run.git);
+    const prior = { base: oldFacts.base, head: oldFacts.head, run_id: "prior" };
     const result = runObs.compare(prior, newFacts);
 
     assert.deepEqual(run.calls[2], [
@@ -162,8 +157,6 @@ void test("VersionEvidenceTests: implicit ort requires unique historical base", 
       assert.ok(result.error.recovery.includes("upgrade Git"), result.error.recovery);
       assert.equal(run.calls.length, 4);
     }
-    assert.equal(obs instanceof VersionObservation, true);
-    assert.equal(calls.length, 0);
   }
 });
 
@@ -200,6 +193,8 @@ void test("VersionEvidenceTests: replay error is not a conflict", () => {
 });
 
 void test("VersionEvidenceTests: adapterRange is currently deferred in TS", () => {
+  // Case 17 (test_adapter_binds_only_the_observed_range) only verifies the stub defer;
+  // the Python test is retained until VersionObservation.adapterRange() is ported.
   const { git } = scriptedGit([]);
   const obs = new VersionObservation(git, "/checkout", SUBJECT);
   assert.throws(() => obs.adapterRange(), Defer);
@@ -207,11 +202,41 @@ void test("VersionEvidenceTests: adapterRange is currently deferred in TS", () =
 });
 
 void test("VersionEvidenceTests: linear fix missing check (range-diff) is not yet ported in TS", () => {
+  // Case 18 (test_linear_fix_missing_with_equal_merge_sets) stays uncovered in TS;
+  // the Python test is retained until range-diff evidence verification is ported.
   // In Python, orch_review_inputs.range_diff_pair raises ValueError("dropped commits").
-  // In TS, range-diff evidence verification is not yet ported (node-reviews.ts / turn-hooks.ts defer).
-  const { git } = scriptedGit([]);
-  const obs = new VersionObservation(git, "/checkout", SUBJECT);
-  assert.throws(() => obs.current(), Defer);
+  // Here we exercise the real TS defer seam in review/turn-hooks.ts:validateReviewEvidence.
+  assert.throws(
+    () =>
+      validateReviewEvidence({
+        effective: {
+          event: "review-round",
+          run_id: "r2",
+          repo: "repo",
+          ref: "PR-12",
+          base: NEW_BASE,
+          head: NEW_HEAD,
+          dirty: false,
+          result: "clean",
+          scope: "range-diff",
+          old_base: OLD_BASE,
+          old_head: OLD_HEAD,
+        },
+        n: 2,
+        rows: [],
+        explicit: [],
+        options: {
+          max_rounds: 3,
+          stop_on_regression: true,
+          after_cap_blocking: ["security"],
+          block_followups_before_cap: false,
+          round_counting: "patch",
+        },
+        retry: () => "",
+      }),
+    (err: unknown) =>
+      err instanceof Defer && err.message === "range-diff evidence verification is not ported",
+  );
 });
 
 void test("VersionEvidenceTests: retarget does not replay", () => {
