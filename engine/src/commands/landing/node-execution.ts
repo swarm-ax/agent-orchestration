@@ -5,7 +5,7 @@ import { assetsPath, parseAssets, type YamlMap, type YamlValue } from "../../cor
 import { pythonRegex } from "../../parity/regex.ts";
 import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
-import { Defer, deferralReason } from "../review/node-round-helpers.ts";
+import { Defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { readPolicy } from "../selection/io.ts";
 import { harnessAliases, optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -18,15 +18,6 @@ const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +
   ' --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"';
 
-const wrapDefer = <T>(work: () => T): T => {
-  try {
-    return work();
-  } catch (e) {
-    const why = e instanceof Defer ? undefined : deferralReason(e);
-    if (why !== undefined) throw new Defer(why);
-    throw e;
-  }
-};
 const txt = (v: unknown, w: string): string => {
   if (typeof v !== "string") throw new Defer(`${w} is not text`);
   return v;

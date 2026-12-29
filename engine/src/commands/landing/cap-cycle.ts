@@ -36,7 +36,10 @@ function cycleOf({ rc, seen, ref }: Input, spend: Row) {
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref, { ...rc.pre.li.target });
   const patchChanged: PatchChanged = (prior, base, head) => {
     const { kind, error } = observation.transition(prior, base, head, { allowUnionConflict: true });
-    if (error || kind === "unknown") throw new Defer("cap version unavailable");
+    if (error)
+      return invalid(
+        `missing ${error.missing} for ${error.endpoints.join(" ")}; ${error.recovery} and retry`,
+      );
     return kind === "patch-changed";
   };
   return { patchChanged, ...replayReservations(seen.snapshots, spend, patchChanged) };
@@ -127,6 +130,7 @@ export function afterRebase(
   seen: rev.CapHistory,
   base: string,
   head: string,
+  command: Input["command"],
 ): ReturnType<typeof updateRange> {
   const old = { base: String(seen.final.base), head: String(seen.final.head) };
   if ([old.base, old.head, base, head].every(rev.isCommitSha)) {
@@ -151,8 +155,16 @@ export function afterRebase(
   }
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
   const result = observation.transition(seen.final, base, head, { allowUnionConflict: true });
+  if (result.error) {
+    const { missing, endpoints, recovery } = result.error;
+    const retry = command("--base", base, "--head", head).slice("run ".length);
+    return {
+      reason: "post-cap-range-unavailable",
+      action: `missing ${missing} for ${endpoints.join(" ")}; ${recovery}; retry ${retry}`,
+    };
+  }
   if (
-    result.error ||
+    old.base === base ||
     !result.headMoved ||
     (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
   )

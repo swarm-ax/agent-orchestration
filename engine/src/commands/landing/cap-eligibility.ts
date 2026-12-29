@@ -1,23 +1,34 @@
 // The author scope and reviewer checks for a bound correction, before the landing lock.
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { shellQuote, isAscii } from "../../commands-dispatch/pycompat.ts";
+import { pyRepr } from "../../core/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { entryRole, parsePme } from "../review/ledger-fields.ts";
-import { Defer } from "../review/report-text.ts";
 import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
 import * as ld from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { loadCat, reviewOnlyForgeRef, type RC } from "./node-reviews.ts";
 
+const { Defer } = models;
 type Row = rev.Row;
 const roles = ["implementer", "orchestrator"];
 function commits(rc: RC, row: Row) {
   if (!rev.isCommitSha(String(row.base)) || !rev.isCommitSha(String(row.head)))
     throw new Defer("cap author range");
   const range = String(row.base) + ".." + String(row.head);
-  const result = rc.git(["--no-replace-objects", "rev-list", "--parents", range, "--"]);
-  if (result.code !== 0) throw new Defer("cap author history");
+  const result = rc.git([
+    "--no-replace-objects",
+    "rev-list",
+    "--reverse",
+    "--parents",
+    range,
+    "--",
+  ]);
+  if (result.code !== 0)
+    throw new PyValueError(
+      "restore the review history with " + ld.gitFix(rc.pre.repoDir, ["fetch", "--all"]),
+    );
   const counts = new Map<string, number>();
   for (const line of result.text.trim().split("\n")) {
     const parts = line.split(" ");
@@ -36,6 +47,10 @@ const primaryAuthor = (row: Row, slot: Row) =>
   row.head === slot.head &&
   rev.truthy(row.model) &&
   roles.includes(String(row.role));
+function scopeEvidence({ ref_identity: _identity, ref_shadow: _shadow, ...evidence }: Row) {
+  return evidence;
+}
+
 function addCommits(target: Set<string>, found: Map<string, number>) {
   found.forEach((_, sha) => {
     target.add(sha);
@@ -95,6 +110,7 @@ export function authors(
     collectIntermediateRebases(rc, refKey, seenRanges, allCommits, names);
   }
   let primary: Row | undefined;
+  let conflict = false;
   for (const [, raw] of rc.entries ?? []) {
     const anchor = raw.get("head");
     if (typeof anchor !== "string" || !allCommits.has(anchor)) continue;
@@ -109,13 +125,16 @@ export function authors(
       names.add(row.model);
       names.add(parsePme(row.effective)?.[1]);
       if (!primaryAuthor(row, slot)) continue;
-      if (primary && !rev.pyEquals(primary, row)) throw new Defer("cap author conflict");
-      primary = row;
+      const evidence = scopeEvidence(row);
+      primary ??= evidence;
+      if (!rev.pyEquals(primary, evidence)) conflict = true;
     }
   }
   current.forEach((count, sha) => {
     if (count > 2 && !original.has(sha)) throw new Defer("cap automatic merge");
   });
+  if (conflict)
+    throw new PyValueError("reconcile conflicting scope author receipts for the current range");
   names.delete(undefined);
   names.delete(null);
   return { names, primary: String(primary?.model ?? spend.implementer) };
@@ -223,6 +242,21 @@ export function pending(rc: RC, ref: string, spend: Row, slot: Row): string {
   return rev.pendingCorrection({ a, root, repo, ref, slot, action, select, implementer });
 }
 
+export function capAuthor(
+  catalog: models.Catalog,
+  name: unknown,
+): { author: models.CatalogModel; family: string } {
+  if (typeof name !== "string") throw new Defer("cap author name");
+  const author = models.resolveImplementer(catalog, name);
+  if (!author) {
+    if (!isAscii(name)) throw new Defer("cap author spelling");
+    throw new PyValueError(`restore model ${pyRepr(name)} in the catalog and run orch.py check`);
+  }
+  const family = models.family(author);
+  if (family === undefined) throw new Defer("cap author family");
+  return { author, family };
+}
+
 function eligible(rc: RC, spend: Row, slot: Row, row: Row, receipt: Row, bound: Row) {
   const { names, primary } = authors(rc, spend, slot);
   const catalog = loadCat(rc.pre);
@@ -231,10 +265,7 @@ function eligible(rc: RC, spend: Row, slot: Row, row: Row, receipt: Row, bound: 
   const families = new Set<string>();
   let excluded = false;
   for (const name of names) {
-    if (typeof name !== "string") throw new Defer("cap author name");
-    const author = models.resolveImplementer(catalog, name);
-    const family = models.family(author);
-    if (!author || family === undefined) throw new Defer("cap author model");
+    const { author, family } = capAuthor(catalog, name);
     if (reviewer && !freshContextEligible(author, reviewer)) excluded = true;
     families.add(family);
   }
