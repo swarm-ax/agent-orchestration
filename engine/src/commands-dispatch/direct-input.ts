@@ -11,6 +11,7 @@ import {
   openDispatchJournal,
   prepareReceiptInput,
   receiptAssets,
+  requireNoLocalPlan,
 } from "./receipt-lookup.ts";
 import {
   deferNow,
@@ -18,7 +19,6 @@ import {
   type DispatchHooks,
   flagValue,
   type readArgs,
-  requireNoLocalPlan,
 } from "./result.ts";
 import { selectAncestors, workerSubject } from "./verdict-state.ts";
 type Args = ReturnType<typeof readArgs>;
@@ -86,7 +86,8 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   )
     deferNow("dispatch ledger");
   // A local label names no forge change.
-  if (subject.identity.kind !== "local") requireNoLocalPlan(view.entries);
+  if (subject.identity.kind !== "local")
+    requireNoLocalPlan(view.entries, args, env, journal, assets);
   return {
     args,
     role,

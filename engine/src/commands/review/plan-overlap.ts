@@ -155,14 +155,20 @@ export function planRange(a: Args, git: Git): readonly [string, string] | undefi
   return base === undefined || head === undefined || base === head ? undefined : [base, head];
 }
 
+/** Dispatch can rule out a plan without proving the request identity. In that case
+ * assume a forge request and never discount a plan for an independent boundary. */
 export function planOverlap(
   rows: PlanRows,
-  request: SourceRow,
+  request: SourceRow | undefined,
   a: Args,
   aliases: ad.Aliases,
   git: Git,
 ): Overlap | undefined {
-  if (rows.works.length === 0 || rows.reviews.length === 0 || !forgeShaped(request))
+  if (
+    rows.works.length === 0 ||
+    rows.reviews.length === 0 ||
+    (request !== undefined && !forgeShaped(request))
+  )
     return undefined;
   const range = planRange(a, git);
   if (range === undefined) return undefined;
@@ -170,6 +176,7 @@ export function planOverlap(
   const holds = (older: string, newer: string) =>
     older === newer || git(["merge-base", "--is-ancestor", older, newer]).code === 0;
   const independent = (plan: Plan) =>
+    request !== undefined &&
     rows.boundaries.some(
       (own) =>
         sameRequest(request, own.source, aliases) &&

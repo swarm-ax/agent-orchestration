@@ -13,6 +13,7 @@ import {
   prepareReceiptInput,
   readReceipt,
   receiptAssets,
+  requireNoLocalPlan,
   rereadOnce,
   withArchiveMemo,
 } from "./receipt-lookup.ts";
@@ -27,7 +28,6 @@ import {
   guarded,
   handled,
   type readArgs,
-  requireNoLocalPlan,
 } from "./result.ts";
 import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
@@ -52,12 +52,6 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     const raw = flagValue(args, name);
     if (raw !== undefined && (!isAscii(raw) || !isPrintable(raw))) deferNow("observed value");
   }
-}
-
-/** A shorthand receipt has its own check in `shorthandScope`. */
-function requireNoReceiptPlan(found: ReturnType<typeof readReceipt>): void {
-  if (typeof found !== "string" && found.row.exact_shorthand !== true)
-    requireNoLocalPlan(found.view.entries);
 }
 
 /** Python refuses an incompatible receipt range before decoding the observation. */
@@ -110,7 +104,9 @@ function selectionRefusal(
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
-      requireNoReceiptPlan(found);
+      // Shorthand receipts have their own check in shorthandScope.
+      if (typeof found !== "string" && found.row.exact_shorthand !== true)
+        requireNoLocalPlan(found.view.entries, attemptArgs, checkout, journal, assets);
       if (checkRangeFirst) {
         const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
         if (refusal !== undefined) return refusal;
@@ -171,7 +167,6 @@ const DIRECT_FLAGS_IDENTITY_OR_TRANSFER = new Set([
   "repo_transfers needs Python",
   "cap repository transfer",
   "preferences.review.repo_transfers requires Python",
-  "local plan",
   "a local plan may move its rounds here",
   "no remote proves the ref",
   "other rows name the pull request",

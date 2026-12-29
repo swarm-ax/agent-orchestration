@@ -172,8 +172,6 @@ const handledCases: Case[] = [
       entry("dispatch-check", { repo: "other", ref: "github.com-other-org-other#12" }),
     ),
     env: handedOff,
-    // An implementation beside a review round may be a local plan's.
-    defers: true,
   },
   {
     name: "other-repo legacy gh-cleaned review-round prints cap advisory",
@@ -313,8 +311,6 @@ const handledCases: Case[] = [
       }),
     ),
     env: handedOff,
-    // An implementation beside a review round may be a local plan's.
-    defers: true,
   },
   {
     name: "same-repo forge identity for another item_id with non-matching hash fragment",
