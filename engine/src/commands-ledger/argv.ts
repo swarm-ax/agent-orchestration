@@ -1,7 +1,9 @@
+import { pyStrip } from "../commands-dispatch/pycompat.ts";
 import { parseFlagsWith, type Flags, type Rules, type Spec } from "../commands/shared/argv.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
+export { pyStrip };
 export type { Flags, Spec };
 
 const printable = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
@@ -15,8 +17,17 @@ const rules: Rules = {
 };
 
 /** Shared strict flag reader; only the missing-required-flags usage error is decided here. */
-export const parseFlags = (spec: Spec, argv: readonly string[]): Flags =>
-  parseFlagsWith(rules, spec, argv);
+export const parseFlags = (spec: Spec, argv: readonly string[], extra?: Rules["value"]): Flags =>
+  parseFlagsWith(
+    extra === undefined
+      ? rules
+      : {
+          token: rules.token,
+          value: (value, name) => rules.value(value, name) && extra(value, name),
+        },
+    spec,
+    argv,
+  );
 
 /** A string flag value; an absent flag reads as "" like Python's falsy `None`. */
 export function text(flags: Flags, name: string): string {

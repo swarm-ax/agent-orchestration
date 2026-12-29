@@ -2,11 +2,23 @@ import { isSha } from "./git-ops.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 
 export type RestPull = Omit<PullSnapshot, "unresolvedThreadCount" | "requeueCount" | "queuedAt">;
+type RestPullStatus = RestPull &
+  ({ merged: true; mergeCommitSha: string } | { merged: false; mergeCommitSha: null });
+type FailureComment = {
+  pr: number;
+  headSha: string;
+  requestId: string;
+  createdAt: string;
+  reason: string;
+  jobUrl: string;
+  details: string[];
+};
 type Json = Record<string, unknown>;
 type Threads = { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean } };
+export type RestWindow = { deadline: number; signal: AbortSignal };
 type Api = {
   repo: string;
-  get: (path: string) => Promise<unknown>;
+  getPage: (path: string, window?: RestWindow) => Promise<{ data: unknown; link: string | null }>;
   threads: (number: number) => Promise<Threads>;
 };
 
@@ -54,29 +66,98 @@ function restPull(value: unknown, repo: string): RestPull {
   };
 }
 
+const FAILURE_MARKER = /^<!-- ao-land-failure: ([1-9]\d*):([0-9a-f]{40}):([\w.-]+) -->$/u;
+const REMOVED = "Removed from the land queue: ";
+const JOB = "Job:";
+
+function isoTime(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const date =
+    /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+  if (!date.test(value) || !Number.isFinite(Date.parse(value))) return false;
+  return new Date(`${value.slice(0, 10)}T00:00:00Z`).toISOString().startsWith(value.slice(0, 10));
+}
+
+function failureComment(value: unknown): FailureComment[] {
+  const { user, body, created_at: createdAt } = object(value, "issue comment");
+  if (
+    user === null ||
+    user === undefined ||
+    object(user, "comment user")["type"] !== "Bot" ||
+    !isoTime(createdAt)
+  )
+    return [];
+  const content = text(body ?? "", "issue comment body");
+  const lines = content
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const marker = lines.find((line) => FAILURE_MARKER.test(line)) ?? "";
+  const match = FAILURE_MARKER.exec(marker);
+  if (match === null) return [];
+  const [, pr, headSha = "", requestId = ""] = match;
+  const jobIndex = lines.findLastIndex((line) => line.startsWith(JOB));
+  const summary = lines.filter((line, index) => !FAILURE_MARKER.test(line) && index !== jobIndex);
+  const main =
+    summary.find((line) => line.startsWith(REMOVED)) ??
+    summary.find((line) => line.startsWith("FAIL:")) ??
+    summary.find((line) => !line.startsWith(JOB));
+  if (main === undefined) return [];
+  const mainIndex = summary.indexOf(main);
+  return [
+    {
+      pr: Number(pr),
+      headSha,
+      requestId,
+      createdAt,
+      reason: main.startsWith(REMOVED) ? main.slice(REMOVED.length) : main,
+      jobUrl: lines[jobIndex]?.slice(JOB.length).trim() ?? "",
+      details: summary.filter((_, index) => index !== mainIndex),
+    },
+  ];
+}
+
 function queueTime(value: unknown): number | undefined {
   const event = object(value, "issue event");
-  if (event["event"] !== "labeled") return undefined;
-  const label = text(object(event["label"], "event label")["name"], "event label");
-  if (!QUEUE_LABELS.includes(label.toLowerCase())) return undefined;
-  return Date.parse(text(event["created_at"], "event time"));
+  const { event: kind, label, created_at: date } = event;
+  if (kind !== "labeled" || label === null || label === undefined) return undefined;
+  const { name } = object(label, "event label");
+  if (typeof name !== "string" || !QUEUE_LABELS.includes(name.toLowerCase()) || !isoTime(date))
+    return undefined;
+  return Date.parse(date);
 }
 
 type RestReads = {
   pullRest(number: number): Promise<RestPull>;
+  pullStatusRest(number: number, window?: RestWindow): Promise<RestPullStatus>;
+  failureCommentsRest(number: number, window?: RestWindow): Promise<FailureComment[]>;
   openPullsRest(): Promise<RestPull[]>;
-  queuedAtRest(number: number): Promise<number>;
+  queuedAtRest(number: number, window?: RestWindow): Promise<number>;
   unresolvedThreadCount(number: number): Promise<number>;
 };
 
-export function restReads({ repo, get, threads }: Api): RestReads {
+function nextPage(link: string | null): string | undefined {
+  const target = /<([^<>]+)>;\s*rel="next"/u.exec(link ?? "")?.[1];
+  if (target === undefined) return undefined;
+  const url = URL.parse(target);
+  if (url?.origin !== "https://api.github.com" || url.username !== "" || url.password !== "")
+    throw malformed("pagination link");
+  return url.pathname + url.search;
+}
+
+export function restReads({ repo, getPage, threads }: Api): RestReads {
   const api = `/repos/${repo}`;
-  async function pages(path: string): Promise<unknown[]> {
+  const get = async (path: string, window?: RestWindow) => (await getPage(path, window)).data;
+  async function pages(path: string, window?: RestWindow, followLinks = false): Promise<unknown[]> {
     const rows: unknown[] = [];
+    let next: string | undefined = `${path}per_page=100&page=1`;
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const found = list(await get(`${path}per_page=100&page=${page}`), "page");
+      const { data, link } = await getPage(next, window);
+      const found = list(data, "page");
       rows.push(...found);
-      if (found.length < 100) return rows;
+      if (followLinks) next = nextPage(link);
+      else next = found.length < 100 ? undefined : `${path}per_page=100&page=${page + 1}`;
+      if (next === undefined) return rows;
     }
     throw new Error(`GitHub GET ${path} exceeded ${MAX_PAGES} pages`);
   }
@@ -86,15 +167,31 @@ export function restReads({ repo, get, threads }: Api): RestReads {
       if (pull.number !== number) throw malformed("pull request number");
       return pull;
     },
+    async pullStatusRest(number: number, window?: RestWindow): Promise<RestPullStatus> {
+      const raw = object(await get(`${api}/pulls/${number}`, window), "pull request");
+      const pull = restPull(raw, repo);
+      if (pull.number !== number) throw malformed("pull request number");
+      const { merged, merge_commit_sha: sha } = raw;
+      if (typeof merged !== "boolean" || (merged && pull.state === "OPEN"))
+        throw malformed("pull request merged status");
+      if (!merged) return { ...pull, merged, mergeCommitSha: null };
+      const mergeCommitSha = text(sha, "merge commit sha");
+      if (!isSha(mergeCommitSha)) throw malformed("merge commit sha");
+      return { ...pull, merged, mergeCommitSha };
+    },
+    async failureCommentsRest(number: number, window?: RestWindow): Promise<FailureComment[]> {
+      return (await pages(`${api}/issues/${number}/comments?`, window)).flatMap(failureComment);
+    },
     async openPullsRest(): Promise<RestPull[]> {
       const rows = await pages(`${api}/pulls?state=open&`);
       return [
         ...new Map(rows.map((row) => restPull(row, repo)).map((p) => [p.number, p])).values(),
       ];
     },
-    async queuedAtRest(number: number): Promise<number> {
-      const events = await pages(`${api}/issues/${number}/events?`);
-      return events.map(queueTime).findLast((time) => time !== undefined) ?? NaN;
+    async queuedAtRest(number: number, window?: RestWindow): Promise<number> {
+      const events = await pages(`${api}/issues/${number}/events?`, window, window !== undefined);
+      const latest = Math.max(...events.flatMap((event) => queueTime(event) ?? []));
+      return latest === -Infinity ? NaN : latest;
     },
     async unresolvedThreadCount(number: number): Promise<number> {
       const comments = await get(`${api}/pulls/${number}/comments?per_page=1`);

@@ -23,6 +23,18 @@ function valid(name: string, value: YamlValue): boolean {
 /** Leaves out the values this file validates, so that the assets check reads only the rest. */
 function project(assets: YamlMap): YamlMap {
   const checked = projectSelectionAssets(assets);
+  // `check` warns about a metered pool that is not avoided; `escalate` only skips its offers.
+  const pools = checked.get("providers");
+  if (Array.isArray(pools))
+    checked.set(
+      "providers",
+      pools.map((pool) => {
+        if (!(pool instanceof Map) || pool.get("pay_per_use") !== true) return pool;
+        const rest = new Map(pool);
+        rest.delete("pay_per_use");
+        return rest;
+      }),
+    );
   const prefs = checked.get("preferences");
   if (!(prefs instanceof Map)) return checked;
   const copy: YamlMap = new Map();

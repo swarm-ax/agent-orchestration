@@ -155,9 +155,8 @@ const cases: Case[] = [
     defers: "strict policy options",
   },
   {
-    name: "unmodelled Tick option",
+    name: "unknown Tick option",
     policy: ['- Tick: {"future_option":{}}'],
-    defers: "unknown policy option",
   },
   { name: "host shape", assets: HOST, policy: HOST_POLICY, files: HOST_FILES, says: "ok: " },
   {

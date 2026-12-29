@@ -14,6 +14,7 @@ import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io
 import { kindOf, orchCommand, plainValue, retroPreferences } from "./policy-check.ts";
 import {
   activationNotice,
+  compatibilityWarnings,
   contextPolicyFields,
   automaticRiskGlobs,
   typedPolicy,
@@ -105,12 +106,13 @@ function publishMode(
   dir: string,
   requirement: string,
   full: boolean,
+  notes: readonly string[],
   risk?: RiskField,
 ): SelectionResult {
   if (policy.invalidFields.has("Publish-mode")) deferNow("repair line names orch.py");
   const fallback = requirement === "yes" ? "ready+hold" : "queue-on-publish";
   let mode = policy.fields.get("Publish-mode") ?? fallback;
-  const lines: string[] = [];
+  const lines = [...notes];
   if (requirement === "yes" && mode === "queue-on-publish") {
     mode = "ready+hold";
     lines.push(
@@ -201,13 +203,14 @@ function contextRefresh(
       action("pass a non-negative input-token count and a positive context-window size"),
     ]);
   const [selected, policy] = selectedPolicy(dir, false);
-  contextPolicyFields(policy, selected);
+  const unknown = contextPolicyFields(policy, selected);
+  const notes = compatibilityWarnings(selected, policy, unknown, homeOf(env));
   const path = assetsFile(flags, env);
   const [layers, warnings] = thresholds(policy, path, env);
   const [key, value] = layers
     .flatMap((layer) => REFRESH.filter((k) => layer.has(k)).map((k) => [k, layer.get(k)] as const))
     .at(0) ?? ["refresh_percent", 75];
-  const answer = (text: string) => handled(0, [...warnings, action(text)]);
+  const answer = (text: string) => handled(0, [...notes, ...warnings, action(text)]);
   if (value === null)
     return answer("keep context (token threshold disabled; refresh on harness signals)");
   let threshold = Number(value);
@@ -279,6 +282,8 @@ function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv):
   if (String(flags.get("--repo") ?? "").startsWith("-")) deferNow("option-like value");
 }
 
+const homeOf = (env: SelectionEnv): string | undefined => (env.env ?? process.env).HOME;
+
 /** `orch.py policy`; a field or repair the port cannot reproduce exactly defers. */
 export function runPolicy(argv: readonly string[], env: SelectionEnv): SelectionResult {
   return guardedUtf8(env, () => {
@@ -326,7 +331,7 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       if (lines.length > 0) return handled(1, lines);
     }
     requireCatalog(path);
-    return showPolicy(start, path, full, check, requirement, assets);
+    return showPolicy(start, path, full, check, requirement, assets, homeOf(env));
   });
 }
 
@@ -337,12 +342,16 @@ function showPolicy(
   check: boolean,
   requirement: string | true | undefined,
   assets: YamlMap,
+  home: string | undefined,
 ): SelectionResult {
   const [dir, policy] = selectedPolicy(start, full);
-  const { fields, risk } = typedPolicy(dir, policy, assetsPath, check);
-  if (typeof requirement === "string") return publishMode(policy, dir, requirement, full, risk);
+  const { fields, risk, unknown } = typedPolicy(dir, policy, assetsPath, check);
+  const notes = compatibilityWarnings(dir, policy, unknown, home);
+  if (typeof requirement === "string")
+    return publishMode(policy, dir, requirement, full, notes, risk);
   if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
   const lines = [
+    ...notes,
     `policy: ${policy.source}`,
     ...(risk?.automatic === true ? activationNotice(assets) : []),
   ];

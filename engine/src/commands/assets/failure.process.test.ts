@@ -117,7 +117,6 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
     ["-h"],
     ["boom", "--ref", "item-1", "--bogus"],
     ["boom", "--ref", "-dash"],
-    ["boom", "--ref", "a", "--ref", "b"],
     ["boom", "--ref", "item-1", "--role", "invalid"],
     ["one", "two", "--ref", "item-1"],
     [],

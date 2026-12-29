@@ -63,6 +63,8 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
   let listed = 0;
   const done = () => Promise.resolve(null);
   const github: CliDeps["github"] = {
+    pullStatusRest: () => assert.fail("unexpected status read"),
+    failureCommentsRest: () => assert.fail("unexpected failure comment read"),
     pullRest: (n) => Promise.resolve(pulls.find((p) => p.number === n) ?? pull(n)),
     unresolvedThreadCount: () => Promise.resolve(0),
     queuedAtRest: () => Promise.resolve(1),

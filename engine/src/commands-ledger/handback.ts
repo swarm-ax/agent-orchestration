@@ -4,7 +4,7 @@ import { logAssets } from "../commands/ledger/log-assets.ts";
 import { repoOf } from "../commands/ledger/log-repo.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { parseFlags, pyStrip, text, type Flags, type Spec } from "./argv.ts";
 import { handbackQuery, plainRef } from "./handback-query.ts";
 import { handbackReport, pyRepr } from "./handback-report.ts";
 import { climbs, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
@@ -29,6 +29,7 @@ const HANDBACK: Spec = {
   },
   switches: ["--expect-pr", "--design-block"],
   required: ["--ref"],
+  lastWins: ["--ref", "--query", "--report", "--receipt", "--run-id", "--assets"],
 };
 
 /** What `shlex.join` leaves unquoted, so a corrective command shows the value as typed. */
@@ -58,6 +59,15 @@ function rerun(flags: Flags, designBlock = true): string {
   return parts.map(shlexQuote).join(" ");
 }
 
+const PATH_FLAGS = new Set(["--report", "--receipt", "--assets"]);
+
+/** Extra per-occurrence checks `_path_option_type` and `_safe_ref_args` run before last-wins. */
+function handbackValue(value: string, name: string): boolean {
+  if (PATH_FLAGS.has(name) && pyStrip(value) === "") deferNow("blank path needs Python");
+  if (name === "--ref" && value.includes("://")) deferNow("--ref URL needs Python");
+  return true;
+}
+
 /**
  * `orch.py handback`: flag refusals, archived receipt queries, a missing report file, and
  * non-logging reports without a receipt (including on real hosts with `assets.yaml`). Anything that
@@ -65,7 +75,7 @@ function rerun(flags: Flags, designBlock = true): string {
  */
 export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const flags = parseFlags(HANDBACK, argv);
+    const flags = parseFlags(HANDBACK, argv, handbackValue);
     const ref = text(flags, "--ref");
     if (ref.trim() === "") deferNow("blank ref");
     const query = text(flags, "--query");

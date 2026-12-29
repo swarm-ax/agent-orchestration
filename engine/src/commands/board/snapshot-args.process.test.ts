@@ -73,18 +73,18 @@ await runCases([
   snap("close match unknown option", [...t3, "--outt=x"], { files }),
   snap("multiple unknown options", [...t3, "--unknown1", "--unknown2"], { files }),
 
+  // `--full` with unknown option or explicit value.
+  snap("--full with unknown option", [...t3, "--full", "--unexpected"], { files }),
+  snap("--full with explicit value", [...t3, "--full=1"], { files }),
+  snap("--full with empty explicit value", [...t3, "--full="], { files }),
+
   // Unported forms stay fail-closed.
   snap("defers repeated --from when one is invalid", [...t3, "--from", "code"], {
     files,
     defers: true,
     reason: "repeated flag needs argparse",
   }),
-  snap("defers --full with unknown option", [...t3, "--full", "--unexpected"], {
-    files,
-    defers: true,
-    reason: "flag needs argparse",
-  }),
-  snap("defers --full with value", [...t3, "--full=1"], {
+  snap("defers --full with non-ASCII explicit value", [...t3, "--full=é"], {
     files,
     defers: true,
     reason: "flag needs argparse",

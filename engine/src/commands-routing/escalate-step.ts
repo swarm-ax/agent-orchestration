@@ -1,3 +1,6 @@
+import { PyFloat } from "../commands/landing/forge/py-json.ts";
+import { preference } from "../core/assets.ts";
+import type { YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { Rung } from "./inputs.ts";
 import { TIERS } from "./ladder.ts";
@@ -16,8 +19,9 @@ export type Escalation = {
   implementer: string;
   findings: number | undefined;
   current: Rung;
-  approved?: boolean;
-  to?: Rung | undefined;
+  approved: boolean;
+  toRaw: string;
+  to: Rung | undefined;
 };
 
 /** The host, with its pools as Python resolves aliases and lays the live cooldowns on them. */
@@ -38,7 +42,7 @@ function taskFloor(call: Escalation, host: SelectHost): number {
 
 type Shown = { rung: string; label: string };
 
-function shown(pair: string, effort: string): Shown {
+export function shown(pair: string, effort: string): Shown {
   const at = pair.indexOf(":");
   const provider = pair.slice(0, at);
   const model = pair.slice(at + 1);
@@ -75,138 +79,129 @@ export function currentRoute(
   return { rung: current, pair, label: shown(pair, effort).label, model };
 }
 
+/** 1 or 2 where Python calls a reviewer `independent`: another family, or another model of it.
+ * Any model may take another role. */
+export function reviewStage(
+  host: EscalationHost,
+  call: Escalation,
+  model: models.CatalogModel,
+): 1 | 2 | undefined {
+  if (call.role !== "reviewer") return 1;
+  const author = models.resolveImplementer(host.catalog, call.implementer);
+  if (author === undefined) return deferNow("the implementer needs Python");
+  const stage = stageOf(author, model);
+  return stage === 3 ? undefined : stage;
+}
+
+type Score = { value?: number; raw: unknown };
+
+/** `_rung_score`, with the number type Python prints and records; null for an unrated rung. */
+export function rungScore(model: models.CatalogModel, effort: string): Score {
+  const scores = model.get("scores");
+  const value = scores instanceof Map ? scores.get(effort) : undefined;
+  if (!(scores instanceof Map) || typeof value !== "number") return { raw: null };
+  const raw = models.catalogScalar(scores, effort, value);
+  return { value, raw: Number.isInteger(value) ? raw : new PyFloat(value) };
+}
+
+/** What Python's offer filters read, for the call's own floor. */
+export function offerContext(host: EscalationHost, call: Escalation): Parameters<typeof quota>[0] {
+  const { catalog, resolve, now } = host;
+  const { assets } = host.view;
+  const avoid = models.avoidMatch(assets, resolve);
+  const emergency = models.emergencyEfforts(catalog);
+  return { assets, now, resolve, floor: taskFloor(call, host), emergency, avoid, paced: false };
+}
+
+/** `_service_tier` is `default` unless the pool asks for a faster tier a grant could open. */
+export function requireDefaultTier(assets: YamlMap, pool: YamlMap): void {
+  const tier = pool.get("service_tier") ?? "default";
+  const ungranted = !models.truthy(preference(assets, "approved_fast"));
+  if (tier !== "default" && !(tier === "fast-when-approved" && ungranted))
+    deferNow("escalation offer needs a service tier");
+}
+
+/** `cross`: an approved switch of the orchestrator's provider waits for a phase boundary. */
+export type Step = { to: Shown; score: unknown; pool: string; cross?: string };
+
+/** A higher rung on each other offer, where the current one cannot step. Python ranks the offers;
+ * a lone one in the preferred class wins in any order, and more than one needs that ranking. */
+function otherModel(
+  host: EscalationHost,
+  call: Escalation,
+  { model: from }: Current,
+  pairs: readonly string[],
+): Step {
+  const { poolId } = host.view;
+  const context = offerContext(host, call);
+  const { resolve } = context;
+  const current = models.norm(call.current.provider);
+  const score = rungScore(from, call.current.effort).value;
+  if (call.role === "orchestrator" || score === undefined)
+    return deferNow("the next model needs Python");
+  const found: { preferred: boolean; step: () => Step }[] = [];
+  for (const pair of new Set(pairs)) {
+    const provider = pair.slice(0, pair.indexOf(":"));
+    const mid = pair.slice(provider.length + 1);
+    const [model] = resolve(mid, true, true);
+    if (model === undefined || catalogSkip(model, false) !== undefined) continue;
+    if (models.norm(provider) === current && model === from) continue;
+    const stage = reviewStage(host, call, model);
+    if (stage === undefined) continue;
+    const pool = poolId(provider);
+    const usable = quota(context, `${pool}:${mid}`, model, () => undefined);
+    if (usable === undefined) continue;
+    const blocked = models.instanceBlocked(usable.pool, context.emergency, mid, model, resolve);
+    const best = bestEffort(model, blocked, context.floor, undefined);
+    if (typeof best === "string") continue;
+    const start = EFFORTS.indexOf(best.effort);
+    const up = best.rated.find(([e, value]) => EFFORTS.indexOf(e) >= start && value > score);
+    if (up === undefined) continue;
+    found.push({
+      preferred: call.role === "reviewer" ? stage === 1 : models.norm(provider) === current,
+      step: () => {
+        if (model.get("id") !== mid || pool !== provider || usable.pool.get("id") !== pool)
+          deferNow("escalation model route needs Python");
+        requireDefaultTier(context.assets, usable.pool);
+        return { to: shown(pair, up[0]), score: rungScore(model, up[0]).raw, pool };
+      },
+    });
+  }
+  const preferred = found.filter((one) => one.preferred);
+  const [only, second] = preferred.length > 0 ? preferred : found;
+  if (only === undefined || second !== undefined) deferNow("the next model needs Python");
+  return only.step();
+}
+
 export function effortStep(
   host: EscalationHost,
   call: Escalation,
-  { pair, model }: Current,
-): { here: Shown; to: Shown; score: unknown; pool: string } {
-  const {
-    current: { provider, model: mid, effort },
-  } = call;
-  const { catalog, resolve, now } = host;
-  const { assets, poolId } = host.view;
+  route: Current,
+  pairs: readonly string[],
+): Step {
+  const { pair, model } = route;
+  const { provider, model: mid, effort } = call.current;
   const orchestrator = call.role === "orchestrator";
   if (catalogSkip(model, orchestrator) !== undefined)
     deferNow("escalation model route needs Python");
-  if (call.role === "reviewer") {
-    const author = models.resolveImplementer(catalog, call.implementer);
-    if (!author || stageOf(author, model) !== 1) deferNow("reviewer independence needs Python");
-  }
-  const floor = taskFloor(call, host);
-  const avoid = models.avoidMatch(assets, resolve);
-  const emergency = models.emergencyEfforts(catalog);
-  const pool = poolId(provider);
-  const context = { assets, now, resolve, floor, emergency, avoid, paced: false };
-  const usable = quota(context, `${pool}:${mid}`, model, () => undefined);
-  if (
-    !usable ||
-    usable.pool.get("id") !== pool ||
-    ![undefined, "default"].includes(usable.pool.get("service_tier") as string | undefined)
-  )
-    deferNow("escalation offer restricted by pool policy");
+  const context = offerContext(host, call);
+  const { assets, floor, emergency, resolve } = context;
+  const usable = quota(context, pair, model, () => undefined);
+  // The author's own model cannot review at any effort, and a restricted pool offers none.
+  if (!usable || reviewStage(host, call, model) === undefined)
+    return otherModel(host, call, route, pairs);
+  if (usable.pool.get("id") !== provider) deferNow("escalation pool needs Python");
+  requireDefaultTier(assets, usable.pool);
   const blocked = models.instanceBlocked(usable.pool, emergency, mid, model, resolve);
   const rated = bestEffort(model, blocked, floor, orchestrator ? "high" : undefined);
-  const scores = model.get("scores");
-  const score = scores instanceof Map ? scores.get(effort) : undefined;
+  const score = rungScore(model, effort).value;
   const step =
-    typeof rated === "string" || typeof score !== "number"
+    typeof rated === "string" || score === undefined
       ? undefined
       : rated.rated.find(
           ([next, value]) =>
             EFFORTS.indexOf(next) > EFFORTS.indexOf(effort) && value >= floor && value > score,
         );
-  if (!step || !(scores instanceof Map)) deferNow("the next model or unrated rung needs Python");
-  const [next, value] = step;
-  return {
-    here: shown(pair, effort),
-    to: shown(pair, next),
-    score: models.catalogScalar(scores, next, value),
-    pool,
-  };
-}
-
-function checkApprovedTarget(
-  host: EscalationHost,
-  call: Escalation,
-  pairs: readonly string[],
-  poolId: (id: string) => string,
-) {
-  const { current, to } = call;
-  if (to === undefined) deferNow("missing approved target");
-  const { catalog, resolve } = host;
-  const orchestrator = call.role === "orchestrator";
-  const curPair = `${current.provider}:${current.model}`;
-  const toPair = `${to.provider}:${to.model}`;
-  const [mCur] = resolve(current.model, false, true);
-  const [mTo] = resolve(to.model, false, true);
-  if (
-    !mCur ||
-    !mTo ||
-    mCur.get("id") !== current.model ||
-    mTo.get("id") !== to.model ||
-    !pairs.includes(curPair) ||
-    !pairs.includes(toPair) ||
-    poolId(current.provider) !== current.provider ||
-    poolId(to.provider) !== to.provider ||
-    catalogSkip(mTo, orchestrator) !== undefined ||
-    (orchestrator && current.provider !== to.provider)
-  )
-    deferNow("approved escalation route needs Python");
-  if (call.role === "reviewer") {
-    const author = models.resolveImplementer(catalog, call.implementer);
-    if (!author || stageOf(author, mTo) !== 1) deferNow("reviewer independence needs Python");
-  }
-  return { current, to, curPair, toPair, mCur, mTo };
-}
-
-function checkedApprovedScore(
-  mCur: ReturnType<SelectHost["resolve"]>[0],
-  mTo: ReturnType<SelectHost["resolve"]>[0],
-  current: Rung,
-  to: Rung,
-): unknown {
-  const curScores = mCur?.get("scores");
-  const toScores = mTo?.get("scores");
-  const curScore = curScores instanceof Map ? curScores.get(current.effort) : undefined;
-  const toScore = toScores instanceof Map ? toScores.get(to.effort) : undefined;
-  if (
-    !(toScores instanceof Map) ||
-    typeof toScore !== "number" ||
-    (typeof curScore === "number" && toScore <= curScore) ||
-    (mTo === mCur && EFFORTS.indexOf(to.effort) <= EFFORTS.indexOf(current.effort))
-  )
-    deferNow("approved target score or effort needs Python");
-  return models.catalogScalar(toScores, to.effort, toScore);
-}
-
-/** Validate an explicitly approved `--to provider:model@effort` escalation target. */
-export function approvedStep(
-  host: EscalationHost,
-  call: Escalation,
-  pairs: readonly string[],
-): { here: Shown; to: Shown; score: unknown; pool: string } {
-  const { catalog, resolve, now } = host;
-  const { assets, poolId } = host.view;
-  const { current, to, curPair, toPair, mCur, mTo } = checkApprovedTarget(
-    host,
-    call,
-    pairs,
-    poolId,
-  );
-  const score = checkedApprovedScore(mCur, mTo, current, to);
-  const floor = taskFloor(call, host);
-  const avoid = models.avoidMatch(assets, resolve);
-  const emergency = models.emergencyEfforts(catalog);
-  const pool = poolId(to.provider);
-  const context = { assets, now, resolve, floor, emergency, avoid, paced: false };
-  const usable = quota(context, `${pool}:${to.model}`, mTo, () => undefined);
-  if (
-    !usable ||
-    usable.pool.get("id") !== pool ||
-    ![undefined, "default"].includes(usable.pool.get("service_tier") as string | undefined)
-  )
-    deferNow("approved escalation offer restricted by pool policy");
-  const blocked = models.instanceBlocked(usable.pool, emergency, to.model, mTo, resolve);
-  if (blocked.has(to.effort)) deferNow("approved target effort blocked");
-  return { here: shown(curPair, current.effort), to: shown(toPair, to.effort), score, pool };
+  if (!step) deferNow("the next model or unrated rung needs Python");
+  return { to: shown(pair, step[0]), score: rungScore(model, step[0]).raw, pool: provider };
 }
