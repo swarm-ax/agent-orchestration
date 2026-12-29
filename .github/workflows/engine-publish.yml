@@ -65,7 +65,8 @@ jobs:
           PREBUILT_DIGEST: ${{ inputs.prebuilt_digest }}
           REQUEST_ID: ${{ inputs.request_id }}
         run: |
-          [[ -z "${REQUEST_ID:-}" || "$REQUEST_ID" =~ ^[A-Za-z0-9._:-]{1,64}$ ]] ||
+          # The C locale keeps the ranges ASCII; a UTF-8 collation puts letters such as é inside them.
+          (LC_ALL=C; [[ -z "${REQUEST_ID:-}" || "$REQUEST_ID" =~ ^[A-Za-z0-9._:-]{1,64}$ ]]) ||
             { echo "::error::request_id must be 1 to 64 characters of A-Z a-z 0-9 . _ : -" >&2; exit 1; }
           sha="$GITHUB_SHA"
           # Prebuilt mode publishes a land queue candidate before main moves to it. Every guard fails closed.
@@ -254,7 +255,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_HASH: ${{ steps.release.outputs.source_hash }}
-        run: |
+        run: &released-files |
           released="$RUNNER_TEMP/released"
           mkdir -- "$released"
           gh release download "engine-src-$SOURCE_HASH" --repo "$GITHUB_REPOSITORY" --dir "$released"
@@ -276,15 +277,22 @@ jobs:
           tag="engine-src-$SOURCE_HASH"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
           cd "$RUNNER_TEMP/$FILES" || exit 1
+          # The installer's size bounds (engine/src/installer/manifest.ts), and one for the manifest.
+          [[ -f manifest.json && ! -L manifest.json ]] && (( $(stat -c %s manifest.json) <= 65536 )) ||
+            { echo "::error::manifest.json is not a regular file of at most 65536 bytes: $tag" >&2; exit 1; }
           actual=$(for name in linux-{x64,arm64}-{gnu,musl} darwin-arm64 node.mjs; do
             file="agent-orchestration-$name"
             [[ -f "$file" && ! -L "$file" ]] || exit 1
+            bytes=$(stat -c %s "$file")
+            (( bytes > 0 && bytes <= 268435456 )) ||
+              { echo "::error::$file has $bytes bytes, outside 1 to 268435456" >&2; exit 1; }
             sum=$(sha256sum < "$file")
-            jq -n --arg name "$name" --arg url "$url/$file" --arg sha256 "${sum%% *}" --argjson bytes "$(stat -c %s "$file")" \
+            jq -n --arg name "$name" --arg url "$url/$file" --arg sha256 "${sum%% *}" --argjson bytes "$bytes" \
               '{key: $name, value: {url: $url, sha256: $sha256, bytes: $bytes}}'
           done | jq -s from_entries)
           jq -se --arg tag "$tag" --argjson actual "$actual" \
-            'length == 1 and .[0].release_tag == $tag and (.[0].assets + {"node.mjs": .[0].node}) == $actual' \
+            'length == 1 and .[0].release_tag == $tag and .[0].assets == ($actual | del(.["node.mjs"]))
+              and .[0].node == $actual["node.mjs"]' \
             manifest.json >/dev/null || { echo "::error::manifest.json does not declare these files: $tag" >&2; exit 1; }
       # A version bump changes the skill identity but not the engine, so this also runs for a published engine.
       - name: Compute the skill identity
@@ -434,19 +442,35 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
           # Every entry is checked before anything is written.
           python3 -I - assets.zip engine-assets <<'PY'
-          import os, shutil, stat, sys, zipfile
+          import os, stat, sys, zipfile
 
           targets = "linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64 node.mjs".split()
           names = ["manifest.json"] + ["agent-orchestration-" + target for target in targets]
+          limits = dict.fromkeys(names, 256 * 1024 * 1024)
+          limits["manifest.json"] = 64 * 1024
+          total_limit = 1024 * 1024 * 1024
+          too_large = "::error::An archive entry exceeds its size limit"
           with zipfile.ZipFile(sys.argv[1]) as archive:
               entries = archive.infolist()
+              # 0x10 is the DOS directory flag.
               if sorted(entry.orig_filename for entry in entries) != sorted(names) or any(
-                      stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in entries):
+                      stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) or entry.external_attr & 0x10
+                      for entry in entries):
                   sys.exit("::error::The archive does not hold exactly the seven expected regular files")
+              if (any(entry.file_size > limits[entry.filename] for entry in entries)
+                      or sum(entry.file_size for entry in entries) > total_limit):
+                  sys.exit(too_large)
               os.mkdir(sys.argv[2])
+              total = 0
               for entry in entries:
+                  written = 0
                   with archive.open(entry) as source, open(os.path.join(sys.argv[2], entry.filename), "xb") as out:
-                      shutil.copyfileobj(source, out)
+                      while chunk := source.read(1024 * 1024):
+                          written += len(chunk)
+                          total += len(chunk)
+                          if written > limits[entry.filename] or total > total_limit:
+                              sys.exit(too_large)
+                          out.write(chunk)
           PY
           cd engine-assets || exit 1
           digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
@@ -518,6 +542,25 @@ jobs:
             exit 1
           fi
           echo "already_published=false" >> "$GITHUB_OUTPUT"
+      # Another publisher's release is adopted only after the checks that the verify job runs on one.
+      - name: Verify the release that another run published
+        if: steps.recheck.outputs.already_published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *verify-manifest
+      - name: Download the files of that release
+        if: steps.recheck.outputs.already_published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *released-files
+      - name: Require the files that its manifest declares
+        if: steps.recheck.outputs.already_published == 'true'
+        shell: bash
+        env:
+          FILES: released
+        run: *declared-files
       - name: Require the exact seven verified files
         if: steps.recheck.outputs.already_published == 'false'
         shell: bash

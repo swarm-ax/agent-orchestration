@@ -201,6 +201,9 @@ gh() {
              for name in ("publish-release", "attest-identity")],
             [[
                 ("Recheck the release before publication", None),
+                *((name, missing.replace("'false'", "'true'")) for name in (
+                    "Verify the release that another run published", "Download the files of that release",
+                    "Require the files that its manifest declares")),
                 ("Require the exact seven verified files", missing),
                 ("Require the files that the manifest declares", missing),
                 ("actions/attest-build-provenance", missing),
@@ -498,6 +501,8 @@ node() {
             expected = sorted(path.name for path in assets.iterdir())
             link = zipfile.ZipInfo(expected[0])
             link.external_attr = (stat.S_IFLNK | 0o777) << 16
+            dos_directory = zipfile.ZipInfo(expected[0])
+            dos_directory.external_attr = 0x10
             for case, entries in {
                 "traversal": [*expected, "../escape"],
                 "absolute": [*expected, str(root / "escape")],
@@ -506,6 +511,7 @@ node() {
                 "duplicate in place of a file": [*expected[1:], expected[1]],
                 "symlink": [link, *expected[1:]],
                 "directory": [*expected, "sub/"],
+                "DOS directory flag": [dos_directory, *expected[1:]],
             }.items():
                 with self.subTest(archive=case):
                     dest = root / case
@@ -521,7 +527,9 @@ node() {
                     self.assertFalse((root / "escape").exists())
 
             declared = self.script("Require the released files that the manifest declares")
-            for case in ("valid", "swapped bytes", "other tag", "other url", "other size", "missing declaration"):
+            for case in ("valid", "swapped bytes", "other tag", "other url", "other size", "missing declaration",
+                         "extra node asset", "empty binary", "oversized binary", "oversized bundle",
+                         "oversized manifest"):
                 with self.subTest(declared=case):
                     dest = root / f"declared {case}"
                     shutil.copytree(assets, dest / "released")
@@ -539,6 +547,22 @@ node() {
                         changed["assets"][TARGETS[0]]["bytes"] += 1
                     elif case == "missing declaration":
                         del changed["assets"][TARGETS[0]]
+                    elif case == "extra node asset":
+                        changed["assets"]["node.mjs"] = changed["node"]
+                    elif case in ("empty binary", "oversized binary", "oversized bundle"):
+                        name = "node.mjs" if case == "oversized bundle" else "darwin-arm64"
+                        size = 0 if case == "empty binary" else 256 * 1024 * 1024 + 1
+                        path = dest / "released" / f"agent-orchestration-{name}"
+                        with path.open("wb") as file:
+                            file.truncate(size)
+                        declaration = changed["node"] if name == "node.mjs" else changed["assets"][name]
+                        with path.open("rb") as file:
+                            digest = hashlib.sha256()
+                            while chunk := file.read(1 << 20):
+                                digest.update(chunk)
+                        declaration.update(bytes=size, sha256=digest.hexdigest())
+                    elif case == "oversized manifest":
+                        changed["padding"] = "x" * 65536
                     (dest / "released/manifest.json").write_text(json.dumps(changed))
                     result = self.execute(declared, dest, FILES="released")
                     self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
@@ -696,6 +720,7 @@ gh() {
             "request id with spaces": {"env": {"REQUEST_ID": "a b"}},
             "request id with a newline": {"env": {"REQUEST_ID": "a\nb"}},
             "request id too long": {"env": {"REQUEST_ID": "a" * 65}},
+            "request id outside ASCII": {"env": {"REQUEST_ID": "café", "LC_ALL": "en_US.utf8"}},
         }.items():
             with self.subTest(case=case):
                 result, output = self.resolve(**changes)

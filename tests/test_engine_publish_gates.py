@@ -217,6 +217,29 @@ gh() { echo "release not found"; return 1; }
                 self.assertEqual(result.returncode == 0, builds, result.stderr)
                 self.assertEqual("build=true" in (root / "output").read_text(), builds)
 
+    def test_oversized_archive_entries_are_refused_before_extraction(self):
+        script = 'gh() { cat fixture.zip; }\n' + self.script("Require the exact seven verified files")
+        binaries = [f"agent-orchestration-{name}" for name in [*TARGETS, "node.mjs"]]
+        for case, sizes in {
+            "binary": {binaries[0]: 256 * 1024 * 1024 + 1},
+            "manifest": {"manifest.json": 64 * 1024 + 1},
+            "total": dict.fromkeys(binaries, 220 * 1024 * 1024),
+        }.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with zipfile.ZipFile(root / "fixture.zip", "w") as archive:
+                    for name in ["manifest.json", *binaries]:
+                        archive.writestr(name, b"x")
+                data = bytearray((root / "fixture.zip").read_bytes())
+                for name, size in sizes.items():
+                    at = data.index(name.encode(), data.index(b"PK\x01\x02")) - 46
+                    data[at + 24:at + 28] = size.to_bytes(4, "little")
+                (root / "fixture.zip").write_bytes(data)
+                result = self.execute(script, root, ARTIFACT_ID="123", EXPECTED="a" * 64)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("exceeds its size limit", result.stderr)
+                self.assertFalse((root / "engine-assets").exists())
+
     @unittest.skipUnless(yaml is not None and shutil.which("jq") and shutil.which("unzip"),
                          "requires PyYAML, jq, and unzip")
     def test_push_and_dispatch_of_one_engine_publish_it_once(self):
@@ -228,9 +251,11 @@ gh() {
     "release view") [[ -d $STATE/release ]] || { echo "release not found"; return 1; }; echo "false 7" ;;
     "release create")
       mkdir "$STATE/release" || return 1
-      cp manifest.json "$STATE/release/"
+      cp manifest.json agent-orchestration-* "$STATE/release/"
       echo "$*" >> "$STATE/releases" ;;
-    "release download") cp "$STATE/release/manifest.json" "${@: -1}/" ;;
+    "release download")
+      if [[ $* == *" --pattern manifest.json "* ]]; then cp "$STATE/release/manifest.json" "${@: -1}/"
+      else cp "$STATE"/release/* "${@: -1}/"; fi ;;
     "attestation verify")
       [[ $3 != *skill-identity.txt ]] || {
         subject=$(sha256sum < "$3")
@@ -287,6 +312,9 @@ gh() {
                 releases = (state / "releases").read_text().splitlines()
                 self.assertEqual(len(releases), 1)
                 self.assertIn(f"--target {'1' * 40} --latest=false", releases[0])
+                (state / "release/agent-orchestration-darwin-arm64").write_text("tampered")
+                with self.assertRaisesRegex(AssertionError, "manifest.json does not declare these files"):
+                    self.run_job("publish-release", contexts[1], Path(tmp) / "tampered", prelude)
                 actions = [json.loads(line) for line in (state / "actions").read_text().splitlines()]
                 self.assertEqual([name for name, _ in actions],
                                  ["actions/attest-build-provenance"] + ["actions/attest"] * identities)
