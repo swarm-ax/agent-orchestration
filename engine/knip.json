@@ -52,6 +52,7 @@
     "tooling/test-cli-bundle.ts",
     "tooling/**/*-probe.ts",
     "src/commands/shared/namespace.ts!",
+    "src/commands/shared/identity-sources.ts!",
     "tooling/test-timing/rules.ts",
     "**/*.test.ts"
   ],

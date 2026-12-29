@@ -1,8 +1,15 @@
-import { parseFlagsWith, type Flags, type Rules, type Spec } from "../commands/shared/argv.ts";
+import {
+  parseArgsWith,
+  type Args,
+  type ArgsSpec,
+  type Flags,
+  type Rules,
+  type Spec,
+} from "../commands/shared/argv.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
-export type { Flags, Spec };
+export type { Args, ArgsSpec, Flags, Spec };
 
 const word = pythonRegex(String.raw`^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?\Z`);
 const printable = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
@@ -15,9 +22,12 @@ const rules: Rules = {
   value: (value) => word.test(value),
 };
 
-/** Shared strict flag reader, with an opt-in value rule for commands that read UTF-8 paths. */
-export const parseFlags = (spec: Spec, argv: readonly string[], admit?: Rules["value"]): Flags =>
-  parseFlagsWith(
+/** Whether `value` is a non-empty, unpadded printable ASCII token safe for strict parsing. */
+export const isFlagWord = (value: string): boolean => word.test(value);
+
+/** Shared strict args reader (`repeat` and `positionals`), with an opt-in value rule. */
+export const parseArgs = (spec: ArgsSpec, argv: readonly string[], admit?: Rules["value"]): Args =>
+  parseArgsWith(
     admit === undefined
       ? rules
       : {
@@ -27,6 +37,10 @@ export const parseFlags = (spec: Spec, argv: readonly string[], admit?: Rules["v
     spec,
     argv,
   );
+
+/** Shared strict flag reader, with an opt-in value rule for commands that read UTF-8 paths. */
+export const parseFlags = (spec: Spec, argv: readonly string[], admit?: Rules["value"]): Flags =>
+  parseArgs(spec, argv, admit).flags;
 
 /** A string flag value, or undefined when the flag is absent (Python `None`). */
 export function flagText(flags: Flags, name: string): string | undefined {
