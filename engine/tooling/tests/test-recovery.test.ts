@@ -199,23 +199,28 @@ const sqliteBusyFixture = timeoutFixture
   );
 const artifactFile = "swarmready-flaky-recovery.json";
 
-async function inject(t: TestContext, fixtures: readonly string[], pressure = "high") {
+async function inject(
+  t: TestContext,
+  fixtures: readonly string[],
+  pressure = "high",
+  group: "process" | "unit" = "process",
+) {
   const cwd = mkdtempSync(join(scratchRoot(), "ao-recovery-"));
   writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
   const summary = join(cwd, "summary.md");
+  const suffix = group === "process" ? ".process.test.ts" : ".test.ts";
   fixtures.forEach((source, index) =>
-    writeFileSync(join(cwd, `fixture-${index}.process.test.ts`), source),
+    writeFileSync(join(cwd, `fixture-${index}${suffix}`), source),
   );
+  const groupArgs =
+    group === "process" ? ["--group", "process", "--shard", "1/1"] : ["--group", "unit"];
   const child = spawn(
     process.execPath,
     [
       "--import",
       `data:text/javascript,${encodeURIComponent(syntheticPressure)}`,
       runner,
-      "--group",
-      "process",
-      "--shard",
-      "1/1",
+      ...groupArgs,
     ],
     {
       cwd,
@@ -409,6 +414,107 @@ void test("process recovery and signal handling", { concurrency: 4 }, async (sui
           assert.equal(existsSync(result.artifact), false);
         },
       ),
+    ),
+    suite.test(
+      "unit group timeout under high pressure recovers and emits artifact and summary",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(t, [timeoutFixture], "high", "unit");
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.match(
+          result.stdout,
+          /SWARMREADY_INTERMITTENT_TEST fixture-0\.test\.ts::slow operation/u,
+        );
+        assert.match(readFileSync(result.summary, "utf8"), /### Isolated test recovery/u);
+        const raw = readFileSync(result.artifact);
+        assert.ok(raw.length <= 128 * 1024);
+        const parsed = parseFlakyRecoveryArtifact(JSON.parse(raw.toString("utf8")));
+        assert.ok(parsed.ok, parsed.reason ?? "");
+        assert.deepEqual(
+          parsed.artifact.entries.map(({ file, tests, triggers }) => ({ file, tests, triggers })),
+          [{ file: "fixture-0.test.ts", tests: ["slow operation"], triggers: ["cpuSome"] }],
+        );
+      },
+    ),
+    suite.test(
+      "unit group nested subtest timeout under high pressure recovers without rollup veto",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const nestedFixture = `
+import { test } from "node:test";
+import { existsSync, writeFileSync } from "node:fs";
+test("parent suite", async (t) => {
+  await t.test("nested slow op", { timeout: 1_150 }, async () => {
+    const marker = import.meta.filename + ".attempted";
+    if (existsSync(marker)) return;
+    writeFileSync(marker, "");
+    await new Promise((done) => setTimeout(done, 1_250));
+  });
+});
+`;
+        const result = await inject(t, [nestedFixture], "high", "unit");
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.match(
+          result.stdout,
+          /SWARMREADY_INTERMITTENT_TEST fixture-0\.test\.ts::nested slow op/u,
+        );
+        const parsed = parseFlakyRecoveryArtifact(
+          JSON.parse(readFileSync(result.artifact, "utf8")),
+        );
+        assert.ok(parsed.ok, parsed.reason ?? "");
+        assert.deepEqual(
+          parsed.artifact.entries.map(({ file, tests }) => ({ file, tests })),
+          [{ file: "fixture-0.test.ts", tests: ["nested slow op"] }],
+        );
+      },
+    ),
+    suite.test(
+      "unit group timeout under low pressure does not retry",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const result = await inject(t, [timeoutFixture], "low", "unit");
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /performance/u);
+        assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+        assert.equal(existsSync(result.artifact), false);
+      },
+    ),
+    suite.test(
+      "unit group non-timeout functional failure under high pressure does not retry",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const epipeFixture = `
+import { test } from "node:test";
+test("broken pipe", () => {
+  const error = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+  throw error;
+});
+`;
+        const result = await inject(t, [epipeFixture], "high", "unit");
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stderr, /functional/u);
+        assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+        assert.equal(existsSync(result.artifact), false);
+      },
+    ),
+    suite.test(
+      "unit group persistent timeout fails without artifact",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const persistentFixture = `
+import { test } from "node:test";
+test("always slow", { timeout: 1_150 }, async () => {
+  await new Promise((done) => setTimeout(done, 1_250));
+});
+`;
+        const result = await inject(t, [persistentFixture], "high", "unit");
+        assert.equal(result.status, 1, result.stdout + result.stderr);
+        assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.doesNotMatch(result.stdout, /SWARMREADY_INTERMITTENT_TEST/u);
+        assert.equal(existsSync(result.artifact), false);
+      },
     ),
   ]);
 });
