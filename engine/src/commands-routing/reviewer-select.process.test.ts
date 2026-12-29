@@ -247,7 +247,7 @@ function both(spec: Case) {
       for (const copy of [box, port]) chmodSync(join(copy.root, "other/AGENTS.md"), 0);
     const done = runOrchPython(["select", ...args], {
       cwd: box.env.cwd,
-      env: box.env.env,
+      env: { ...box.env.env, _AO_HANDED_OFF: "1" },
       timeoutMs: 60_000,
     });
     const before = ledger(port);

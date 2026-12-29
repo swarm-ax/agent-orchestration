@@ -31,13 +31,13 @@
           "parity/no-unguarded-write",
           "swarmready/descriptor-lock-identity",
           "swarmready/no-direct-process-group-signals",
+          "swarmready/no-fixed-listen-ports",
           "swarmready/no-internal-barrels",
+          "swarmready/no-short-runtime-timeouts",
           "swarmready/require-suppression-reason",
           "test-timing/no-file-handoff-by-existence",
-          "test-timing/no-fixed-listen-ports",
           "test-timing/no-long-fixed-sleeps",
           "test-timing/no-real-time-sleeps",
-          "test-timing/no-short-runtime-timeouts",
           "test-timing/no-skipped-node-tests",
           "test-timing/no-unit-child-processes",
           "test-timing/no-wall-clock-assertions",
@@ -159,9 +159,7 @@
         "swarmready/no-file-handoff-by-existence": "off",
         "swarmready/no-long-fixed-sleeps": "off",
         "swarmready/no-real-time-sleeps": "off",
-        "swarmready/no-short-runtime-timeouts": "off",
         "swarmready/no-skipped-node-tests": "off",
-        "swarmready/no-fixed-listen-ports": "off",
         "swarmready/no-unit-child-processes": "off"
       }
     }

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { waitForClose } from "../../../tooling/test-child.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -824,20 +825,33 @@ c.close()
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    await new Promise<void>((resolve, reject) => {
-      holder.stdout.once("data", () => resolve());
-      holder.once("error", reject);
-      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
-    });
-    const stateDir = join(box, ".local/state/agent-orchestration");
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
-    const res = runRetroUpstream(
-      "retro-check",
-      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
-      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box), skillVersion: "0.0.0" },
-    );
-    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    let res: ReturnType<typeof runRetroUpstream>;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("error", reject);
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+      });
+      const stateDir = join(box, ".local/state/agent-orchestration");
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", {
+        mode: 0o600,
+      });
+      res = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        {
+          cwd: work,
+          assetsPath: join(cfg, "assets.yaml"),
+          env: makeEnv(box),
+          skillVersion: "0.0.0",
+        },
+      );
+      await waitForClose(holder);
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitForClose(holder);
+    }
     assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 0);
     assert.equal(res.stdout, "ok: released dispatch reservation for 12\n");
@@ -885,17 +899,23 @@ c.close()
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    await new Promise<void>((resolve, reject) => {
-      holder.stdout.once("data", () => resolve());
-      holder.once("error", reject);
-      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
-    });
-    const res = runRetroUpstream(
-      "retro-check",
-      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
-      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
-    );
-    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    let res: ReturnType<typeof runRetroUpstream>;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("error", reject);
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+      });
+      res = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+      );
+      await waitForClose(holder);
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitForClose(holder);
+    }
     assert.equal(res.status, "defer");
   } finally {
     rmSync(box, { recursive: true, force: true });

@@ -157,7 +157,7 @@ function inBox(rows: Row[], run: (folder: string, env: Record<string, string>) =
 function oracle(folder: string, env: Record<string, string>, args: string[]) {
   return spawnSync("python3", ["-I", decodeURIComponent(ORCH.pathname), "history", ...args], {
     cwd: folder,
-    env,
+    env: { ...env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 10_000,
   });

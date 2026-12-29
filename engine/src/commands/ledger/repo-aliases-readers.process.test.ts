@@ -221,7 +221,7 @@ function runPy(fx: Fixture, command: string, args: readonly string[], sandbox: S
   const res = spawnSync("python3", [ORCH, command, ...args], {
     cwd: fx.repo,
     encoding: "utf8",
-    env: sandbox.env,
+    env: { ...sandbox.env, _AO_HANDED_OFF: "1" },
   });
   assert.equal(res.error, undefined, `python3 ${command} failed to spawn: ${res.error}`);
   return { exitCode: res.status ?? -1, stdout: res.stdout, stderr: res.stderr };

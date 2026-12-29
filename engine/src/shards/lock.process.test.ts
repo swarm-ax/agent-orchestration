@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { waitForClose } from "../../tooling/test-child.ts";
 import { LocalShardBackend, LOCK_FILE, nodeShardFs, SHARD_DEFAULTS, shardDir } from "./entry.ts";
 
 const holder = `
@@ -44,8 +45,11 @@ void test("shard locks wait out an external lock longer than SQLite's busy timeo
     mkdirSync(shardDir(root, shard), { recursive: true, mode: 0o700 });
     writeFileSync(lock, "", { mode: 0o600 });
     const waited = await hold(lock, 1500);
-    assert.equal(store.append(shard, [{ n: 1 }]).stamps.length, 1);
-    await new Promise((resolve) => waited.once("exit", resolve));
+    try {
+      assert.equal(store.append(shard, [{ n: 1 }]).stamps.length, 1);
+    } finally {
+      await waitForClose(waited);
+    }
     const short = new LocalShardBackend({
       root,
       host: "h1",
@@ -54,12 +58,15 @@ void test("shard locks wait out an external lock longer than SQLite's busy timeo
       now: Date.now,
     });
     const stuck = await hold(lock, 4000);
-    assert.throws(
-      () => short.append(shard, [{ n: 2 }]),
-      (error: unknown) => error instanceof Error && error.message.includes("lock_timeout_ms"),
-    );
-    stuck.kill();
-    await new Promise((resolve) => stuck.once("exit", resolve));
+    try {
+      assert.throws(
+        () => short.append(shard, [{ n: 2 }]),
+        (error: unknown) => error instanceof Error && error.message.includes("lock_timeout_ms"),
+      );
+    } finally {
+      stuck.kill();
+      await waitForClose(stuck);
+    }
     assert.equal(short.append(shard, [{ n: 3 }]).stamps.length, 1);
     assert.deepEqual(
       store.read(shard).entries.map((entry) => entry.record.n),

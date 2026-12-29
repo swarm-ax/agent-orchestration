@@ -3,7 +3,7 @@
 // (`.conversations.tick.json`) and replays compare without translation.
 import type { StatePrefixes } from "../plan-catalog/states.ts";
 
-/** Python `_CONVERSATION_ALERTS`, plus `self-assigned` (#498). */
+/** Python `_CONVERSATION_ALERTS`, plus `self-assigned` (#498) and `waiting-external`. */
 const ALERT_KINDS = [
   "stalled",
   "failed",
@@ -14,6 +14,7 @@ const ALERT_KINDS = [
   "self-assigned",
   "no-thread",
   "not open",
+  "waiting-external",
 ] as const;
 
 export type Classification = (typeof ALERT_KINDS)[number] | "healthy" | "slow" | "unobserved";
@@ -97,6 +98,12 @@ export interface EvaluatorInput {
   statePrefixes?: StatePrefixes;
   /** Slugs of plans the reader could not parse; any makes the tick defer to the LLM. */
   unparsed?: readonly string[];
+  /** False when every configured provider in `assets.yaml` is exhausted. */
+  hasAvailableProvider?: boolean;
+  /** Pending `followups[].ref` values where `kind === "resume"` in `assets.yaml`. */
+  resumeRefs?: ReadonlySet<string>;
+  /** Threads that own a plan anywhere in the current fleet run. */
+  fleetOwnedThreads?: ReadonlySet<string>;
 }
 
 export interface Observation {

@@ -211,11 +211,10 @@ function archiveLines(archives: readonly string[]): string[] {
   return lines.flat();
 }
 
-function checkManualArchives(archives: readonly string[], key: string): void {
+function checkManualArchives(archives: readonly string[], key: string): boolean {
   const lines = archiveLines(archives);
-  // A single run uses the fast key scan in Python while the active line count is below the cap.
-  if (lines.length > MAX_LINES || lines.some((line) => isRecorded(line, key)))
-    deferNow("a manual run needs Python to check archived usage");
+  if (lines.length > MAX_LINES) deferNow("a manual run needs Python to check archived usage");
+  return lines.some((line) => isRecorded(line, key));
 }
 
 function writeAll(fd: number, text: string): void {
@@ -276,9 +275,9 @@ export function appendUsage(
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    checkManualArchives(resolveLedger(real).archives, key);
+    const archived = checkManualArchives(resolveLedger(real).archives, key);
     const seen = scan(real, key) ?? deferNow(PARTIAL);
-    if (seen.found) {
+    if (archived || seen.found) {
       prepareHostId(env).ensure();
       return false;
     }
@@ -486,13 +485,13 @@ function recordNodeWindows(
   }
 }
 
-function collectMapFromEvidence(
+function collectFileEvidence(
   threads: readonly unknown[],
+  explicit: Map<string, Set<string>>,
+  runsMap: Map<string, Map<string, SessionWindow>>,
+  broadMap: Map<string, Map<string, SessionWindow>>,
   parseStamp: StampParser,
-): MapFromEvidence {
-  const explicit = new Map<string, Set<string>>();
-  const runsMap = new Map<string, Map<string, SessionWindow>>();
-  const broadMap = new Map<string, Map<string, SessionWindow>>();
+): void {
   for (const item of threads) {
     const node = objOf(item);
     const thread = Object.hasOwn(node, "thread") ? objOf(node.thread) : node;
@@ -504,6 +503,13 @@ function collectMapFromEvidence(
     }
     recordNodeWindows(tid, node, thread, runsMap, broadMap, parseStamp);
   }
+}
+
+function buildMapFromEvidence(
+  explicit: Map<string, Set<string>>,
+  runsMap: Map<string, Map<string, SessionWindow>>,
+  broadMap: Map<string, Map<string, SessionWindow>>,
+): MapFromEvidence {
   const windowsByThread = new Map<string, SessionWindow[]>();
   const windowsByKey = new Map<string, SessionWindow[]>();
   const allThreads = new Set<string>([...runsMap.keys(), ...broadMap.keys()]);
@@ -521,15 +527,7 @@ function collectMapFromEvidence(
   return { explicit, windowsByThread, windowsByKey };
 }
 
-/** Loads explicit `providerThreadId -> Set<threadId>` mappings and timestamped window evidence. */
-export function loadMapFrom(
-  cwd: string,
-  args: readonly string[],
-  limit: number,
-  parseStamp: StampParser,
-): MapFromEvidence {
-  if (args.length !== 2 || args[0] !== "t3") deferNow("--map-from needs Python");
-  const target = args[1] ?? "";
+function readMapFromNodes(cwd: string, target: string, limit: number): unknown[] {
   const odd =
     target === "" ||
     target.startsWith("~") ||
@@ -546,12 +544,29 @@ export function loadMapFrom(
   }
   const root = objOf(parsed);
   const payload = objOf(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
-  const nodes = Array.isArray(payload.threads)
+  return Array.isArray(payload.threads)
     ? payload.threads
     : isPlainObj(payload.thread)
       ? [payload]
       : deferNow("--map-from evidence needs Python");
-  return collectMapFromEvidence(nodes, parseStamp);
+}
+
+/** Loads explicit `providerThreadId -> Set<threadId>` mappings and timestamped window evidence. */
+export function loadMapFrom(
+  cwd: string,
+  args: readonly string[],
+  limit: number,
+  parseStamp: StampParser,
+): MapFromEvidence {
+  if (args.length < 2 || args[0] !== "t3") deferNow("--map-from needs Python");
+  const explicit = new Map<string, Set<string>>();
+  const runsMap = new Map<string, Map<string, SessionWindow>>();
+  const broadMap = new Map<string, Map<string, SessionWindow>>();
+  for (const target of args.slice(1)) {
+    const nodes = readMapFromNodes(cwd, target, limit);
+    collectFileEvidence(nodes, explicit, runsMap, broadMap, parseStamp);
+  }
+  return buildMapFromEvidence(explicit, runsMap, broadMap);
 }
 
 function addAttr(store: Map<string, Set<string>>, key: string, value: string): void {

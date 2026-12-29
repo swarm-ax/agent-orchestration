@@ -974,7 +974,7 @@ signed_engine() {
 }
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
-RELEASED='check item log snapshot'
+RELEASED='check item log snapshot select'
 # Commands only the engine has: never handed to Python.
 ENGINE_ONLY='discover review-pack'
 

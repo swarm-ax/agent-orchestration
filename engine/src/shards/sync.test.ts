@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 import fc from "fast-check";
 
+import { waitForClose } from "../../tooling/test-child.ts";
 import {
   createDirTransport,
   createGitTransport,
@@ -655,30 +656,38 @@ void test("syncPull and syncPush deterministically wait on shard locks and git w
     );
     const peerLock = `${shardDir(localRoot, peerShard)}/${LOCK_FILE}`;
     const peerHeld = await holdLock(peerLock, 1200);
-    const pullBlocked = syncPull({
-      root: localRoot,
-      host: "h1",
-      fs,
-      settings: shortSettings,
-      transport: peerTransport,
-    });
-    assert.equal(pullBlocked.errors.length, 1);
-    assert.equal(pullBlocked.errors[0]?.reason.includes("lock_timeout_ms"), true);
-    await new Promise((resolve) => peerHeld.once("exit", resolve));
+    try {
+      const pullBlocked = syncPull({
+        root: localRoot,
+        host: "h1",
+        fs,
+        settings: shortSettings,
+        transport: peerTransport,
+      });
+      assert.equal(pullBlocked.errors.length, 1);
+      assert.equal(pullBlocked.errors[0]?.reason.includes("lock_timeout_ms"), true);
+    } finally {
+      if (peerHeld.exitCode === null && peerHeld.signalCode === null) peerHeld.kill();
+      await waitForClose(peerHeld);
+    }
 
     // Hold own shard lock in another process and verify syncPush blocks on it.
     const ownLock = `${shardDir(localRoot, ownShard)}/${LOCK_FILE}`;
     const ownHeld = await holdLock(ownLock, 1200);
-    const pushBlocked = syncPush({
-      root: localRoot,
-      host: "h1",
-      fs,
-      settings: shortSettings,
-      transport: peerTransport,
-    });
-    assert.equal(pushBlocked.errors.length, 1);
-    assert.equal(pushBlocked.errors[0]?.reason.includes("lock_timeout_ms"), true);
-    await new Promise((resolve) => ownHeld.once("exit", resolve));
+    try {
+      const pushBlocked = syncPush({
+        root: localRoot,
+        host: "h1",
+        fs,
+        settings: shortSettings,
+        transport: peerTransport,
+      });
+      assert.equal(pushBlocked.errors.length, 1);
+      assert.equal(pushBlocked.errors[0]?.reason.includes("lock_timeout_ms"), true);
+    } finally {
+      if (ownHeld.exitCode === null && ownHeld.signalCode === null) ownHeld.kill();
+      await waitForClose(ownHeld);
+    }
 
     // Once released, syncPush succeeds.
     const pushOk = syncPush({

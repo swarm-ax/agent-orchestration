@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, matchesGlob, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { ENGINE_INPUT_FILES } from "./build-identity.ts";
+import {
+  SOURCE_HASH_INPUTS,
+  computeSourceHash,
+  walkClosure,
+  type RepoSnapshot,
+} from "./engine-source-hash.ts";
 import {
   CROSS_WORKFLOW_PATHS,
   HOST_CLOSURE_ENTRIES,
@@ -505,4 +512,51 @@ void test("selectNativeJobs and CLI handle equal, host-only, different, parse-er
   );
   assert.equal(proc.status, 0, proc.stderr);
   assert.equal(readFileSync(output, "utf8"), "run_suite=false\nrun_host=false\nrun_cross=false\n");
+});
+
+void test("the native compiler cache key covers every compilation input", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const read = (p: string) => readFileSync(resolve(repoRoot, p), "utf8");
+  const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: repoRoot, encoding: "utf8" })
+    .split("\0")
+    .filter((p) => p !== "");
+  const snapshot: RepoSnapshot = { files: new Map(tracked.map((p) => [p, () => read(p)])) };
+  const workflow = read(".github/workflows/native-engine.yml");
+  const step = workflow.split("id: compiler-cache\n")[1]?.split("\n      - ")[0] ?? "";
+  const key = /^ +key: (native-compiler-.+)$/mu.exec(step)?.[1] ?? "";
+  const globs = [...key.matchAll(/hashFiles\(([^)]*)\)/gu)].flatMap((call) =>
+    [...(call[1] ?? "").matchAll(/'([^']+)'/gu)].map((quoted) => quoted[1] ?? ""),
+  );
+
+  const inputs = new Set(computeSourceHash(snapshot).files);
+  for (const input of SOURCE_HASH_INPUTS) {
+    if (input.kind === "workflow-pins" && snapshot.files.has(input.path)) inputs.add(input.path);
+  }
+  for (const file of ENGINE_INPUT_FILES) inputs.add(`engine/${file}`);
+  for (const file of tracked) {
+    if (/^engine\/(?:src|tooling\/guard)\//u.test(file)) inputs.add(file);
+  }
+  const extra = /const extraEntries = \[([\s\S]*?)\];/u.exec(
+    read("engine/tooling/native-build.ts"),
+  );
+  const entries = [...(extra?.[1] ?? "").matchAll(/"([^"]+)"/gu)].map((quoted) => quoted[1] ?? "");
+  assert.ok(entries.length > 0, "expected extraEntries in native-build.ts");
+  for (const entry of [...entries, "tooling/daemon-client-probe.ts"]) {
+    assert.ok(snapshot.files.has(`engine/${entry}`), entry);
+    walkClosure(`engine/${entry}`, snapshot, inputs);
+  }
+
+  const covered = (file: string) =>
+    globs.some((glob) => matchesGlob(file.replaceAll("/.", "/_"), glob));
+  assert.ok(inputs.has("engine/src/native.ts"));
+  assert.deepEqual(
+    [...inputs].filter((file) => !covered(file)),
+    [],
+    "add these inputs to the native-compiler-* hashFiles() in native-engine.yml",
+  );
+  for (const literal of ["${{ runner.arch }}", "${{ env.NATIVE_TARGET }}", "ziglang-0.16.0"])
+    assert.ok(key.includes(literal), literal);
+  assert.ok(key.startsWith("native-compiler-ubuntu-22.04-"));
+  const fallback = /restore-keys: \|\n +(\S.*)$/mu.exec(step)?.[1];
+  assert.equal(fallback, key.slice(0, key.lastIndexOf("${{ hashFiles(")));
 });

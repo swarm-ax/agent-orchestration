@@ -5,6 +5,8 @@
 // make the same quiet or non-quiet decision, and persist the same claim map (`days`). The two
 // intended differences, listed in docs/agents/fleet-supervisor.md, are asserted as such:
 // - #498: the owner's own finished thread is `self-assigned` here, `finished-unreported` in Python.
+// - `waiting-external` (TS-only): fires only when the harness emits `waiting_on: "external"`,
+//   which Python snapshots never emit, so shared fixtures remain in exact parity.
 // - `supervise` wakes nobody for a plan without an owner (Python's `unassigned` block, S2a's
 //   `recipient: null` envelope); the digest lists it as `owner-missing` instead.
 // A rerun at the same instant is compared too: under the default caps both route the blocks the

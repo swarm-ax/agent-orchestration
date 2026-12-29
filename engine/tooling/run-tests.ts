@@ -310,6 +310,8 @@ async function runTests(values: GroupArgs) {
           logDuration,
           sampler !== null,
           ledgerBurstTest,
+          false,
+          label !== "unit",
         );
         failed.push(...results.filter((result) => result.failed));
         if (logDuration && Date.now() - started >= 420_000) {
