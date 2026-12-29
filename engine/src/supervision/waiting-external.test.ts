@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { conversation, dump, t3Rows } from "../commands/board/listing.ts";
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { evaluate, claimKey } from "./evaluate.ts";
 import type { ConversationRow, EvaluatorInput, PlanInput } from "./model.ts";
 import { indexPlans } from "./plan-index.ts";
-import { readSnapshot } from "./snapshot.ts";
 import { hasAvailableProvider, tickSettings } from "./settings.ts";
+import { readSnapshot } from "./snapshot.ts";
 
 const NOW_15 = "2026-12-29T01:15:00Z";
 const NOW_14 = "2026-12-29T01:14:00Z";
@@ -58,15 +58,15 @@ void test("waiting-external: active child (waiting_on: work) emits no notice", (
     { id: "I1", state: "in progress", needs: false, threads: ["w1"] },
     { id: "I2", state: "pending", needs: false, threads: [] },
   ]);
-  const res = evaluate(baseInput([plan], [extRow("owner-a", AT_00, "work"), extRow("w1", AT_00, "work")]));
+  const res = evaluate(
+    baseInput([plan], [extRow("owner-a", AT_00, "work"), extRow("w1", AT_00, "work")]),
+  );
   assert.equal(res.wake, false);
   assert.deepEqual(res.alerts, []);
 });
 
 void test("waiting-external: external wait without kind emits no notice", () => {
-  const plan = ownPlan([
-    { id: "I2", state: "pending", needs: false, threads: [] },
-  ]);
+  const plan = ownPlan([{ id: "I2", state: "pending", needs: false, threads: [] }]);
   const res = evaluate(baseInput([plan], [extRow("owner-a", AT_00, null)]));
   assert.equal(res.wake, false);
   assert.deepEqual(res.alerts, []);
@@ -84,13 +84,17 @@ void test("waiting-external: own plan fires at >= 15 min with ready item, not at
   const late = evaluate(baseInput([plan], threads, { now: NOW_15 }));
   assert.equal(late.wake, true);
   assert.equal(late.alerts.length, 1);
-  assert.equal(late.alerts[0]?.classification, "waiting-external");
-  assert.equal(late.alerts[0]?.thread, "owner-a");
-  assert.equal(late.alerts[0]?.plan, "lane-a");
-  assert.equal(late.alerts[0]?.item, "I2");
+  const lateAlert = late.alerts[0];
+  assert.ok(lateAlert !== undefined);
+  assert.equal(lateAlert.classification, "waiting-external");
+  assert.equal(lateAlert.thread, "owner-a");
+  assert.equal(lateAlert.plan, "lane-a");
+  assert.equal(lateAlert.item, "I2");
   assert.equal(late.decisions.length, 1);
-  assert.equal(late.decisions[0]?.includes("lane-a/I2"), true);
-  assert.equal(late.decisions[0]?.includes("owner-a"), true);
+  const lateDecision = late.decisions[0];
+  assert.ok(lateDecision !== undefined);
+  assert.equal(lateDecision.includes("lane-a/I2"), true);
+  assert.equal(lateDecision.includes("owner-a"), true);
 });
 
 void test("waiting-external: own plan with 0 ready items (After pending, Needs owner, pause, held) emits no notice", () => {
@@ -98,16 +102,19 @@ void test("waiting-external: own plan with 0 ready items (After pending, Needs o
     { id: "I1", state: "in progress", needs: false, threads: [] },
     { id: "I2", state: "pending", needs: false, threads: [], after: ["I1"] },
   ]);
-  assert.deepEqual(evaluate(baseInput([afterPending], [extRow("owner-a")])).alerts.filter((a) => a.classification === "waiting-external"), []);
+  assert.deepEqual(
+    evaluate(baseInput([afterPending], [extRow("owner-a")])).alerts.filter(
+      (a) => a.classification === "waiting-external",
+    ),
+    [],
+  );
 
   const afterMissing = ownPlan([
     { id: "I2", state: "pending", needs: false, threads: [], after: ["NOPE"] },
   ]);
   assert.equal(evaluate(baseInput([afterMissing], [extRow("owner-a")])).wake, false);
 
-  const needsOwner = ownPlan([
-    { id: "I2", state: "pending", needs: true, threads: [] },
-  ]);
+  const needsOwner = ownPlan([{ id: "I2", state: "pending", needs: true, threads: [] }]);
   assert.equal(evaluate(baseInput([needsOwner], [extRow("owner-a")])).wake, false);
 
   const pausedPlan = ownPlan(
@@ -116,9 +123,7 @@ void test("waiting-external: own plan with 0 ready items (After pending, Needs o
   );
   assert.deepEqual(evaluate(baseInput([pausedPlan], [extRow("owner-a")])).alerts, []);
 
-  const heldOnly = ownPlan([
-    { id: "I2", state: "pending", needs: false, threads: [], held: true },
-  ]);
+  const heldOnly = ownPlan([{ id: "I2", state: "pending", needs: false, threads: [], held: true }]);
   assert.equal(evaluate(baseInput([heldOnly], [extRow("owner-a")])).wake, false);
 
   const resumePending = ownPlan(
@@ -151,9 +156,11 @@ void test("waiting-external: coordinator plan shape uses 20 min for 1 open row a
   assert.equal(evaluate(baseInput([oneRow], [extRow("lane-3")], { now: NOW_15 })).wake, false);
   const at20 = evaluate(baseInput([oneRow], [extRow("lane-3")], { now: NOW_20 }));
   assert.equal(at20.alerts.length, 1);
-  assert.equal(at20.alerts[0]?.classification, "waiting-external");
-  assert.equal(at20.alerts[0]?.thread, "lane-3");
-  assert.equal(at20.alerts[0]?.owning_thread, "coord-owner");
+  const at20Alert = at20.alerts[0];
+  assert.ok(at20Alert !== undefined);
+  assert.equal(at20Alert.classification, "waiting-external");
+  assert.equal(at20Alert.thread, "lane-3");
+  assert.equal(at20Alert.owning_thread, "coord-owner");
 
   const twoRows: PlanInput = {
     slug: "coord",
@@ -318,10 +325,7 @@ void test("waiting-external: deduped once per (thread, last_activity_at), re-fir
   const thirdAlert = third.alerts[0];
   assert.equal(third.wake, true);
   assert.ok(thirdAlert !== undefined);
-  assert.equal(
-    claimKey(thirdAlert),
-    '["waiting-external", "owner-a", "2026-12-29T01:30:00Z"]',
-  );
+  assert.equal(claimKey(thirdAlert), '["waiting-external", "owner-a", "2026-12-29T01:30:00Z"]');
 });
 
 void test("waiting-external: external_wait_minutes=0 disables and invalid value falls back to 15", () => {
@@ -535,8 +539,22 @@ void test("waiting-external: stale version-1 plan index is rebuilt so After depe
             holds: [],
             repo: null,
             items: [
-              { id: "I1", state: "in progress", needs: false, threads: ["w1"], thread_harnesses: {}, held: false },
-              { id: "I2", state: "pending", needs: false, threads: [], thread_harnesses: {}, held: false },
+              {
+                id: "I1",
+                state: "in progress",
+                needs: false,
+                threads: ["w1"],
+                thread_harnesses: {},
+                held: false,
+              },
+              {
+                id: "I2",
+                state: "pending",
+                needs: false,
+                threads: [],
+                thread_harnesses: {},
+                held: false,
+              },
             ],
           },
         },
@@ -546,7 +564,9 @@ void test("waiting-external: stale version-1 plan index is rebuilt so After depe
     const rebuilt = indexPlans(dir, { maxChars: 200, home: dir });
     assert.ok(rebuilt.notes.some((n) => n.includes("it has another version")));
     assert.deepEqual(rebuilt.plans[0]?.items[1]?.after, ["I1"]);
-    const evalRes = evaluate(baseInput(rebuilt.plans, [extRow("owner-a"), extRow("w1", AT_00, "work")]));
+    const evalRes = evaluate(
+      baseInput(rebuilt.plans, [extRow("owner-a"), extRow("w1", AT_00, "work")]),
+    );
     assert.deepEqual(
       evalRes.alerts.filter((a) => a.classification === "waiting-external"),
       [],

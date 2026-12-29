@@ -39,8 +39,11 @@ function readyItems(plan: PlanInput, prefixes: StatePrefixes): PlanItemInput[] {
 function isWaitingExternal(row: ConversationRow | undefined, now: Instant, minutes: number) {
   if (row === undefined || row.status !== "waiting" || row.waiting_on !== "external") return false;
   const activity = parseInstant(row.last_activity_at);
-  return activity !== undefined && now.micros >= activity.micros &&
-    now.micros - activity.micros >= minutes * MINUTE_MICROS;
+  return (
+    activity !== undefined &&
+    now.micros >= activity.micros &&
+    now.micros - activity.micros >= minutes * MINUTE_MICROS
+  );
 }
 
 /** Advisory `waiting-external` observations for both own plans and coordinator-linked threads. */
