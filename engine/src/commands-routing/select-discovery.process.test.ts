@@ -379,7 +379,9 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
                   "--available",
                   `@${fullCapsUnrunnable}`,
                 ]
-              : [...prefix, cmd, "--ref", "item-1"];
+              : cmd === "probe"
+                ? [...prefix, cmd, "--available", `@${fullCapsUnrunnable}`]
+                : [...prefix, cmd, "--ref", "item-1"];
           const r = spawnSync(process.execPath, [CLI, ...args], {
             cwd: dir,
             encoding: "utf8",

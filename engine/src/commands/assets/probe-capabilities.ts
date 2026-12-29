@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { assetsPath } from "../../core/entry.ts";
 import { parseEntryLine, retention, type Row } from "../../host/ledger.ts";
 import { capabilityFailure, probeCapabilityLines } from "../../outcomes/capabilities.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
@@ -25,75 +24,9 @@ export type ProbeCapabilitiesOptions = {
 const ACTION = "action: no provider was probed; run select to apply them";
 const LEDGER_ADVISORY =
   "advisory: restore read access to the ledger and rerun probe --capabilities";
-const SWITCHES = new Set(["--capabilities", "--full"]);
-const VALUES = new Set(["--assets", "--ledger", "--now"]);
-const PYTHON_OPTIONS = [
-  ...SWITCHES,
-  ...VALUES,
-  "--catalog",
-  "--init",
-  "--provider",
-  "--low-threshold",
-  "--exhausted-threshold",
-  "--available",
-  "--fresh",
-  "--idempotency-key",
-  "--help",
-];
-
-function refuseArguments(): never {
-  return finish(
-    handled(
-      2,
-      [],
-      "error: invalid probe --capabilities arguments\naction: check the arguments and rerun probe --capabilities\n",
-    ),
-  );
-}
-
-function unsupportedFlag(name: string, hasValue: boolean): never {
-  if (hasValue && SWITCHES.has(name)) refuseArguments();
-  if (
-    name === "-h" ||
-    (name.startsWith("--") && PYTHON_OPTIONS.some((option) => option.startsWith(name)))
-  )
-    deferNow("probe option needs argparse or the Python probe");
-  return refuseArguments();
-}
-
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const nonempty = (value: string | undefined): string | undefined =>
   value === "" ? undefined : value;
-const BLANK_PATH = pythonRegex(String.raw`^\s*\Z`);
-
-function parseFlags(argv: readonly string[]): Map<string, string> {
-  // Argparse can print help even after an unknown option or positional argument.
-  if (
-    argv.some((arg) => arg.startsWith("-h") || (arg.startsWith("--h") && "--help".startsWith(arg)))
-  )
-    deferNow("probe option needs argparse or the Python probe");
-  const flags = new Map<string, string>();
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i] ?? "";
-    const cut = token.indexOf("=");
-    const name = cut < 0 ? token : token.slice(0, cut);
-    if (flags.has(name)) deferNow("repeated flag needs argparse");
-    if (cut < 0 && SWITCHES.has(name)) {
-      flags.set(name, "");
-      continue;
-    }
-    if (!VALUES.has(name)) unsupportedFlag(name, cut >= 0);
-    const value = cut < 0 ? argv[++i] : token.slice(cut + 1);
-    if (cut < 0 && value !== undefined && value.startsWith("-"))
-      deferNow("probe value needs argparse");
-    if (value === undefined) refuseArguments();
-    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value))
-      deferNow("probe option needs argparse or the Python probe");
-    flags.set(name, value);
-  }
-  if (!flags.has("--capabilities")) refuseArguments();
-  return flags;
-}
 
 function fileArg(cwd: string, given: string): string {
   // Node's folder and basename helpers normalize some spellings that the OS resolves component by component.
@@ -178,26 +111,31 @@ function readEvidence(
 }
 
 /** Capability evidence and provably missing accounts, without sampling or editing assets. */
-export function runProbeCapabilities(
+export function runParsedProbeCapabilities(
   argv: readonly string[],
+  p: {
+    assets: string | undefined;
+    ledger: string | undefined;
+    now: string | undefined;
+    full: boolean;
+  },
   options?: ProbeCapabilitiesOptions,
 ): CommandResult {
   return guarded(() => {
     const env = options?.env ?? process.env;
     const cwd = options?.cwd ?? process.cwd();
-    const flags = parseFlags(argv);
-    const resolved = probeClock(flags.get("--now"), env, new Date());
+    const resolved = probeClock(p.now, env, new Date());
     const stamps = new Map<string, bigint>();
     const home = nonempty(options?.home ?? env.HOME);
-    const givenAssets = flags.get("--assets") ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
+    const givenAssets = p.assets ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
     if (givenAssets === undefined && home === undefined) deferNow("default assets need HOME");
     const assets = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
     checkFastTierConfig(cwd, home, env, assets);
     const beside = dirname(resolve(assets));
-    const full = flags.has("--full");
+    const full = p.full;
     const clock = { seconds: resolved.seconds, ms: resolved.now.ms };
     const plan = planCapabilityAssets(assets, env, clock, full, home);
-    const givenLedger = flags.get("--ledger");
+    const givenLedger = p.ledger;
     const ledger =
       givenLedger === undefined ? join(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
     const rows = readEvidence(

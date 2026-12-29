@@ -7,8 +7,8 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { hasFastTierDefault } from "./probe-accounts.ts";
-import { runProbeCapabilities } from "./probe-capabilities.ts";
 import { runLiveProbeCommand } from "./probe-live.ts";
+import { runProbeCapabilities } from "./probe.ts";
 
 const ORCH = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),

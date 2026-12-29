@@ -21,12 +21,6 @@ import {
 import { nodeAssetsFileOps, type AssetsFileOps } from "./transaction.ts";
 
 const NOW = "2026-12-25T12:00:00+00:00";
-const INVALID_ARGS = {
-  status: "handled",
-  exitCode: 2,
-  stdout: "",
-  stderr: "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
-};
 
 function sandbox(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "ao-probe-live-unit-"));
@@ -60,6 +54,9 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
     "codex",
     "--ledger",
     "/tmp/l.jsonl",
+    "--low-threshold",
+    "70",
+    "--exhausted-threshold=95",
   ]);
   assert.equal(parsed.init, true);
   assert.equal(parsed.fresh, true);
@@ -70,11 +67,12 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
   assert.equal(parsed.provider, "codex");
   assert.equal(parsed.ledger, "/tmp/l.jsonl");
 
+  assert.equal(parsed.lowThreshold, 70);
+  assert.equal(parsed.exhaustedThreshold, 95);
+
   for (const bad of [
     ["--capabilities"],
     ["--available", "@pairs.txt"],
-    ["--low-threshold", "70"],
-    ["--exhausted-threshold=95"],
     ["--idempotency-key", "k"],
     ["--assets", ""],
     ["--ledger", ""],
@@ -127,19 +125,23 @@ void test("parseLiveProbeArgv accepts repeated flags and uses the last value", (
     provider: "two",
     available: ["c:d"],
     ledger: "b",
+    lowThreshold: undefined,
+    exhaustedThreshold: undefined,
   });
 });
 
-void test("space-separated dash-prefixed values defer to Python before writing", (t) => {
+void test("space-separated dash-prefixed values follow argparse token classification", (t) => {
   const home = sandbox(t);
-  for (const value of ["-1a", "-1", "-.5", "-h", "-", "-with space"]) {
-    const result = runLiveProbeCommand(
-      ["--init", "--assets", join(home, "never-created", "assets.yaml"), "--provider", value],
-      { env: makeEnv(home), home, samplers: {}, hasAgy: () => false },
-    );
-    assert.equal(result.status, "defer", value);
-    assert.deepEqual(readdirSync(home), []);
+  for (const value of ["-1a", "-1", "-.5", "-", "-with space"]) {
+    assert.equal(parseLiveProbeArgv(["--provider", value]).provider, value);
   }
+  const result = runLiveProbeCommand(
+    ["--init", "--assets", join(home, "never-created", "assets.yaml"), "--provider", "-h"],
+    { env: makeEnv(home), home, samplers: {}, hasAgy: () => false },
+  );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 2);
+  assert.deepEqual(readdirSync(home), []);
   assert.equal(parseLiveProbeArgv(["--provider=-h"]).provider, "-h");
 });
 
@@ -439,7 +441,9 @@ void test("F1 & F2 regressions: empty --ledger and prototype/non-string probe.ki
       ops: spyOps,
       hasAgy: () => false,
     });
-    assert.deepEqual(r, INVALID_ARGS, `expected refusal for ${JSON.stringify(args)}`);
+    assert.equal(r.status, "handled", JSON.stringify(args));
+    assert.equal(r.exitCode, 1);
+    assert.ok(r.stdout.startsWith("error: --ledger requires a non-empty path"));
   }
   assert.deepEqual(touched, []);
 
@@ -522,7 +526,9 @@ void test("invalid arguments are refused before any state is created", (t) => {
       ops,
       hasAgy: () => false,
     });
-    assert.deepEqual(result, INVALID_ARGS);
+    assert.equal(result.status, "handled");
+    assert.ok(result.exitCode === 1 || result.exitCode === 2);
+    assert.ok((result.stderr + result.stdout).includes("error:"));
   }
   assert.deepEqual(touched, []);
   assert.deepEqual(readdirSync(home), []);

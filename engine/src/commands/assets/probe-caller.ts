@@ -12,7 +12,7 @@ import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
 export { planProbeApprovals } from "./probe-approvals.ts";
-export { checkFollowups, probeHelpCommand, stampUndated } from "./probe-inert.ts";
+export { checkFollowups, stampUndated } from "./probe-inert.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 // Python opens the raw path but places the ledger, cache and catalog beside its collapsed form.
