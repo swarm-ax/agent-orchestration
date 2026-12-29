@@ -150,14 +150,21 @@ const policyDiagnostics: [string, string][] = [
   ["model routing with a catalog", "- Models: ui → family:openai"],
   ["auto-activating risk", "- High risk: class:auto-activating"],
   ["negated glob", "- High risk: a[!b]/**"],
+  ["skill version", "- Skill-version: >=0.1.0"],
+  ["outdated install", "- Skill-version: >=99.0.0"],
+  ["invalid skill version", "- Skill-version: ~1.2.3"],
+  ["unknown nested option", '- Supervision: {"child_health": {"enabled": true}}'],
+  [
+    "unknown options",
+    '- Review-options: {"looser": 1}\n- Board: {"state_prefixes": {"later": ["n"]}}',
+  ],
+  ["invalid cap fix review", '- Review-options: {"looser": 1, "post_cap_fix_review": true}'],
 ];
 
 const deferredPolicy: [string, string][] = [
-  ["skill version", "- Skill-version: >=0.1.0"],
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
   ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
-  ["unknown nested option", '- Supervision: {"child_health": {"enabled": true}}'],
   ["unported option map", '- Ledger: {"daily_timezone": "UTC"}'],
 ];
 
@@ -510,7 +517,6 @@ const cases: Case[] = [
   policyCase(
     "typed fields",
     policy("- Skill-version: >=0.1.0", "- High risk: a/**", "- Models: ui → family:openai"),
-    { defers: true },
   ),
   policyCase("emphasised key markup", policy("- **Implement**: a")),
   policyCase("fenced block", {
@@ -524,7 +530,7 @@ const cases: Case[] = [
   policyCase("duplicate key", policy("- Implement: a", "- Implement: b")),
   policyCase("empty value", policy("- Land:")),
   policyCase("invalid Surface", policy('- Surface: {"orchestrator_on_stacked": 3}')),
-  policyCase("unknown Surface option", policy('- Surface: {"nope": 1}'), { defers: true }),
+  policyCase("unknown Surface option", policy('- Surface: {"nope": 1}')),
   policyCase("agents section", { "AGENTS.md": "# A\n\n## Orchestration\n- Implement: a\n" }),
   policyCase("retro settings", policy('- Retro lanes: {"default": "direct"}')),
   policyCase("review gate settings", policy("- Review-options: {}")),
@@ -701,6 +707,15 @@ const cases: Case[] = [
     ...policy("- High risk: source:src/a.ts"),
     "src/a.ts": "x\n",
   }),
+  policyCase("outdated install with a project lock", {
+    ...policy("- Skill-version: >=99.0.0", "- Frob: x", '- Release: {"later": 1}'),
+    "skills-lock.json": '{"skills":{"agent-orchestration":{}}}',
+  }),
+  policyCase(
+    "outdated install at a context check",
+    policy("- Skill-version: >=99.0.0", '- Context: {"later": 1}'),
+    { args: ["--repo", ".", "--context-tokens", "5"] },
+  ),
   policyCase("review required with default", policy("- Land: queue"), {
     args: ["--repo", ".", "--review-required", "no"],
   }),
