@@ -1,4 +1,4 @@
-"""Publish the engine tag and queue pins attested by the tagged build."""
+"""Publish the engine tag, verify its attested build and queue the pins of a tree that still has engine.txt."""
 
 import hashlib
 import json
@@ -7,7 +7,8 @@ import re
 import tempfile
 import time
 
-from .repo_land_queue import LAND_QUEUE, NATIVE_QUEUE, land_fields, land_queue_step, queue_detail, select_queue
+from .repo_github_rest import PollBackoff
+from .repo_land_queue import LAND_QUEUE, LANDED, NATIVE_QUEUE, land_queue_step, poll_pull, queue_detail, read_land_comments
 from .repo_release_notices import release_version_at
 from .repo_versions import SEMVER, git_fetch, git_output
 
@@ -52,20 +53,68 @@ def remote_tag(root, run, tag):
     return remote_release_tag(root, run, tag)
 
 
-def engine_plan(root, run, sha):
-    if not sha or not git_output(root, run, "ls-tree", sha, "--", PIN, WORKFLOW):
+def version_key(number):
+    return tuple(map(int, number.split(".")))
+
+
+def older_engines(numbers, version):
+    """The stable engine versions below `version`, newest first."""
+    return sorted((number for number in numbers if SEMVER.fullmatch(number) and version_key(number) < version_key(version)),
+                  key=version_key, reverse=True)
+
+
+def complete_engine(root, run, repo, version):
+    """The SHA-256 of each target in the published release of `version`; None unless it holds all that verified_pins needs."""
+    assets = assets_for(root, run, repo, "engine-v" + version) or {}
+    names = {target: "agent-orchestration-" + target for target in TARGETS}
+    if "engine.txt" not in assets or not all(
+            re.fullmatch("sha256:[0-9a-f]{64}", str(assets.get(name))) for name in (*names.values(), NODE_ASSET)):
         return None
-    previous, pins = parse_pins(git_output(root, run, "show", f"{sha}:{PIN}"))
-    tag = "engine-v" + previous
-    source = remote_tag(root, run, tag)
-    if not source:
-        raise ValueError(f"restore missing origin tag {tag} before releasing")
+    return {target: assets[name].removeprefix("sha256:") for target, name in names.items()}
+
+
+def published_engine(root, run, repo, version):
+    """The newest complete engine release below `version`: its version, commit and digests."""
+    if not repo:
+        raise ValueError("origin must name the GitHub repository that holds the engine releases")
+    commits = {}
+    for line in git_output(root, run, "ls-remote", "--tags", "origin", "refs/tags/engine-v*").splitlines():
+        commit, ref = line.split()
+        name = ref.removeprefix("refs/tags/engine-v")
+        if SEMVER.fullmatch(name.removesuffix("^{}")):
+            commits[name] = commit
+    for previous in older_engines(commits, version):
+        if pins := complete_engine(root, run, repo, previous):
+            return previous, commits.get(previous + "^{}", commits[previous]), pins
+    return None
+
+
+def engine_plan(root, run, state, version, sha):
+    """The previous engine version, its digests and whether engine/ changed since; None without an engine workflow.
+
+    A tree with engine.txt names the previous engine there. Without it, the published engine releases do."""
+    names = git_output(root, run, "ls-tree", "--name-only", sha, "--", PIN, WORKFLOW).splitlines() if sha else []
+    if not names:
+        return None
+    if PIN in names:
+        previous, pins = parse_pins(git_output(root, run, "show", f"{sha}:{PIN}"))
+        source = remote_tag(root, run, "engine-v" + previous)
+        if not source:
+            raise ValueError(f"restore missing origin tag engine-v{previous} before releasing")
+    elif found := published_engine(root, run, state["repo"], version):
+        previous, source, pins = found
+    else:
+        return None, {}, True
     if run(["git", "cat-file", "-e", source + "^{commit}"], root)[0]:
-        git_fetch(root, run, "--no-tags", "origin", "refs/tags/" + tag)
+        git_fetch(root, run, "--no-tags", "origin", "refs/tags/engine-v" + previous)
     changed = git_output(root, run, "rev-parse", source + ":engine", sha + ":engine").splitlines()
     if len(changed) != 2:
         raise ValueError("cannot compare engine trees")
     return previous, pins, changed[0] != changed[1]
+
+
+def has_pin(root, run, rev):
+    return bool(git_output(root, run, "ls-tree", rev, "--", PIN).strip())
 
 
 def assets_for(root, run, repo, tag):
@@ -127,15 +176,16 @@ def verified_pins(root, run, repo, version, sha, assets):
 def preview_engine(root, run, state, out):
     version = state["version"]
     sha = state.get("candidate_commit") or state.get("head")
-    plan = engine_plan(root, run, sha)
+    plan = engine_plan(root, run, state, version, sha)
     if not plan:
         return
     previous, current, changed = plan
     tag = "engine-v" + version
     if not changed:
-        out(f"  unchanged engine tree: keep engine-v{previous} in {PIN}")
+        out(f"  unchanged engine tree: keep engine-v{previous}")
     else:
-        out(f"  push {tag} on the landed release, verify {WORKFLOW} and auto-queue {PIN}, {NODE_BUNDLE} and {NODE_PIN}")
+        pins = f" and auto-queue {PIN}, {NODE_BUNDLE} and {NODE_PIN}" if has_pin(root, run, sha) else ""
+        out(f"  push {tag} on the landed release, verify {WORKFLOW}{pins}")
         remote = remote_tag(root, run, tag)
         if remote:
             if state["plan"] or remote != sha:
@@ -148,7 +198,8 @@ def preview_engine(root, run, state, out):
                 out(f"  {NODE_ASSET}: {node_ver} SHA-256 {node_sha}")
     for target in TARGETS:
         pending = f" -> {version} SHA-256 pending {WORKFLOW}" if changed and previous != version else ""
-        out(f"  agent-orchestration-{target}: {previous} SHA-256 {current[target]}{pending}")
+        known = f"{previous} SHA-256 {current[target]}" if previous else "no published engine"
+        out(f"  agent-orchestration-{target}: {known}{pending}")
 
 
 def node_refresh_action(version):
@@ -218,6 +269,8 @@ def queue_pins(root, run, state, version, sha, text, node_bytes, node_pin):
     from .repo_release import find_open_release_pr, fetch_release_base
     branch, repo = state["branch"], state["repo"]
     base = fetch_release_base(root, run, branch)
+    if not has_pin(root, run, base):  # the pin left the branch after this release was cut
+        return
     current = git_output(root, run, "show", f"{base}:{PIN}")
     if (
         current == text
@@ -270,39 +323,42 @@ No local execution of downloaded binaries or bundle."""
 
 def admit_pins(root, run, state, active):
     """Land the pin PR through the queue GitHub enforces at each poll; it can change while the release waits."""
-    from .repo_release import SavedQueueReleaseError, enqueue_ready_release, release_pr_status
+    from .repo_release import SavedQueueReleaseError, enqueue_ready_release
     url, head = active["url"], active["sha"]
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
-    admitted = None
+    state, admitted, status, backoff = dict(state), None, None, PollBackoff()
     while True:
         try:
-            pr = release_pr_status(root, run, state, active)
+            pr = poll_pull(root, run, state, active)
         except SavedQueueReleaseError as exc:
             raise ValueError(f"verify pin PR {url}: {exc}") from exc
-        if pr["state"] == "MERGED":
+        queue = state["queue"]
+        merged = pr["state"] == "MERGED"
+        if merged and (queue != LAND_QUEUE or pr["mergeCommit"]):
             return
-        queue = select_queue(root, run, state["repo"], state["branch"])
         if queue == LAND_QUEUE:
-            pr.update(land_fields(root, run, state, url))
-        if pr["state"] != "OPEN":
+            read_land_comments(root, run, state, url, pr)
+        if pr["state"] == "CLOSED":
             raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr, url.rsplit('/', 1)[1], head)}")
-        if queue == LAND_QUEUE:
+        if merged:
+            status = LANDED
+        elif queue == LAND_QUEUE:
             status = land_queue_step(root, run, state, pr, active, admitted == LAND_QUEUE)
             if admitted != LAND_QUEUE:
                 state["out"](f"  engine pins {url} {status} at {head}")
             admitted = LAND_QUEUE
         elif admitted != NATIVE_QUEUE and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
             state["out"](f"  queued engine pins {url} at {head}")
-            admitted = NATIVE_QUEUE
+            admitted, status = NATIVE_QUEUE, None
             continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise EnginePending(f"waiting for engine pins {url} to merge")
-        time.sleep(min(10, remaining))
+        time.sleep(backoff.delay((queue, pr["state"], status), remaining))
 
 
 def publish_engine(root, run, state, version, sha):
-    plan = engine_plan(root, run, sha)
+    plan = engine_plan(root, run, state, version, sha)
     if not plan or not plan[2]:
         return
     tag = "engine-v" + version
@@ -312,9 +368,13 @@ def publish_engine(root, run, state, version, sha):
     if not remote:
         git_output(root, run, "push", "--no-follow-tags", "origin", f"{sha}:refs/tags/{tag}")
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
+    backoff = PollBackoff()
     while (assets := assets_for(root, run, state["repo"], tag)) is None:
         if time.monotonic() >= deadline:
             raise EnginePending(f"waiting for {WORKFLOW} to publish {tag}")
-        time.sleep(min(10, max(0, deadline - time.monotonic())))
+        time.sleep(backoff.delay(tag, deadline - time.monotonic()))
     text, node_bytes, node_pin = verified_pins(root, run, state["repo"], version, sha, assets)
-    queue_pins(root, run, state, version, sha, text, node_bytes, node_pin)
+    if has_pin(root, run, sha):
+        queue_pins(root, run, state, version, sha, text, node_bytes, node_pin)
+    else:
+        state["out"](f"  verified {tag}: five engine targets and {NODE_ASSET}")

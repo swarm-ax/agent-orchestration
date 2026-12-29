@@ -85,8 +85,6 @@ const cases: Case[] = [
     name: "auto-activating policy at the review cap",
     policy: withReview({ max_rounds: 1, auto_activating_exclude: [] }),
     ledger: lines(receipt(), ...rounds(1)),
-    defers: true,
-    refused: true,
   },
   ...["class:auto_activating", "class:Auto-Activating", "Class:auto-activating"].map((item) => ({
     name: `near miss ${item} in an auto-activating policy`,

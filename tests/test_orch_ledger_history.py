@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,9 +10,20 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from tests._isolation import isolate_module, run_cli  # noqa: E402
-from tests._orch_test_support import ORCH, _Args, _hist, _run, _write, orch  # noqa: E402
+from tests._orch_test_support import ORCH, _write, orch  # noqa: E402
 
 setUpModule = isolate_module
+
+
+def _history_cli(ledger, **kw):
+    args = ["history", "--ledger", ledger]
+    for key in ("assets", "ref", "last", "now", "role", "by", "catalog"):
+        if kw.get(key) is not None:
+            args.extend([f"--{key}", str(kw[key])])
+    if kw.get("full"):
+        args.append("--full")
+    p = run_cli(ORCH, *args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return p.returncode, p.stdout
 
 
 class TestHistoryCommand(unittest.TestCase):
@@ -40,7 +52,7 @@ class TestHistoryCommand(unittest.TestCase):
         _write(self.ledger, "".join(json.dumps(e) + "\n" for e in entries) + "not json\n[1]\n")
 
     def history(self, **kw):
-        rc, out = _run(orch.history_cmd, _hist(self.ledger, **{"assets": self.assets, **kw}))
+        rc, out = _history_cli(self.ledger, **{"assets": self.assets, **kw})
         return rc, out.rstrip("\n").split("\n")
 
     def test_one_line_per_ref_most_recent_first_with_a_summary(self):
@@ -142,9 +154,9 @@ class TestHistoryCommand(unittest.TestCase):
         self.assertNotIn("/home", "\n".join(lines))
 
     def test_provisional_flag_help_says_when_to_use_it(self):
-        sub = next(a for a in orch.build_parser()._actions if a.dest == "cmd").choices["log"]
-        text = next(a.help for a in sub._actions if "--provisional" in a.option_strings)
-        self.assertIn("below the required tier", text)
+        p = run_cli(ORCH, "log", "--help", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("below the required tier", " ".join(p.stdout.split()))
 
     def test_unknown_ref_is_an_error_with_an_action(self):
         rc, lines = self.history(ref="PR-404")
@@ -154,7 +166,7 @@ class TestHistoryCommand(unittest.TestCase):
 
     def test_missing_ledger_and_assets_is_an_empty_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
-            rc, out = _run(orch.history_cmd, _hist(os.path.join(tmp, "none.jsonl"), assets=os.path.join(tmp, "none.yaml")))
+            rc, out = _history_cli(os.path.join(tmp, "none.jsonl"), assets=os.path.join(tmp, "none.yaml"))
         self.assertEqual((rc, out), (0, "ok: 0 ref(s); 0 pending follow-up(s)\n"))
 
     def test_compact_caps_the_list_and_full_shows_all(self):
@@ -200,16 +212,16 @@ class TestLedgerQualityHistory(unittest.TestCase):
                 fh.write(json.dumps(e) + "\n")
 
     def by(self, role="implementer", by="model,effort", full=False, **kw):
-        rc, out = _run(orch.history_cmd, _Args(ledger=self.ledger, assets=self.assets, ref=None, last=None, now="2026-11-20T21:00:00Z",
-                                               full=full, role=role, by=by, **kw))
+        rc, out = _history_cli(self.ledger, assets=self.assets, now="2026-11-20T21:00:00Z",
+                               full=full, role=role, by=by, **kw)
         return rc, out.rstrip("\n").split("\n")
 
     def test_log_records_unflagged_only_when_given(self):
-        args = dict(assets=self.assets, ledger=self.ledger, now="2026-11-20T21:00:00Z", event=None, complexity="hard", risk="high",
-                    ui=False, provider="codex", model="gpt-6-2-sol", effort="high", reviewer=None, outcome="ok", findings=4,
-                    repo="demo", provisional=False, role="orchestrator", rubric=None, requested=None, effective=None)
-        self.assertEqual(_run(orch.log_cmd, _Args(**args, unflagged=3))[0], 0)
-        self.assertEqual(_run(orch.log_cmd, _Args(**args))[0], 0)
+        base = ["log", "--assets", self.assets, "--ledger", self.ledger, "--now", "2026-11-20T21:00:00Z",
+                "--complexity", "hard", "--risk", "high", "--provider", "codex", "--model", "gpt-6-2-sol",
+                "--effort", "high", "--outcome", "ok", "--findings", "4", "--repo", "demo", "--role", "orchestrator"]
+        self.assertEqual(run_cli(ORCH, *base, "--unflagged", "3", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).returncode, 0)
+        self.assertEqual(run_cli(ORCH, *base, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).returncode, 0)
         rows = self.rows()
         self.assertEqual(rows[0]["unflagged"], 3)
         self.assertNotIn("unflagged", rows[1])
@@ -315,8 +327,8 @@ class TestLedgerLegacyHistory(unittest.TestCase):
             for row in ({"event": "select", "ref": "PR-1", "provider": "claudeAgent", "model": "Claude Opus 5.5"},
                         {"event": "select", "ref": "PR-2", "provider": "claudeagent", "model": "claude-opus-5-5"}):
                 fh.write(json.dumps(row) + "\n")
-        rc, out = _run(orch.history_cmd, _Args(ledger=self.ledger, assets=self.assets, ref=None, last=None, now=self.NOW,
-                                               full=False, role="implementer", by="model,effort"))
+        rc, out = _history_cli(self.ledger, assets=self.assets, now=self.NOW,
+                               full=False, role="implementer", by="model,effort")
         self.assertEqual(rc, 0, out)
         self.assertIn("claudeagent:claude-opus-5-5@?: 2 item(s)", out)
         self.assertIn("ok: 1 combination(s) for role implementer", out)

@@ -5,22 +5,26 @@ import {
   badThreads,
   checkSelectionDispatch,
   graphRows,
+  isClosed,
+  itemsLayout,
   project,
   resolve,
   runKey,
-  sameRun,
   shellQuote,
+  stateKind,
   STEP,
   THREAD_HARNESS,
+  Unsupported,
   type Context,
+  type PreparedSelection,
   type Target,
 } from "./dispatch-context.ts";
 import { outcome } from "./dispatch-gate.ts";
+import { recordPrepared } from "./dispatch-record.ts";
 import { destination, workspace } from "./dispatch-workspace.ts";
 import * as m from "./item-meta.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
 import { holdOf, pauseScope, pendingRequests, readRecords } from "./records.ts";
-import { isClosed, itemsLayout, stateKind, Unsupported } from "./table.ts";
 export { completeEvent } from "./item-complete.ts";
 
 const SPEC: Spec = {
@@ -91,48 +95,12 @@ function abandonDispatch(t: Target, key: string): Edit {
   return outcome(t, [], action, undefined, dump(book), "override");
 }
 
-function prepareRecorded(t: Target, saved: ReturnType<typeof receipts>[string] | undefined): Edit {
-  if (saved === undefined)
-    return outcome(
-      t,
-      [],
-      "prepare the dispatch with item --dispatch before recording a child",
-      "dispatch-guard",
-    );
-  if (saved.retired === "no child found")
-    return outcome(t, [], "use a non-abandoned dispatch when recording a child", "dispatch-guard");
-  if (saved.thread !== undefined) {
-    if (t.worker !== saved.thread)
-      return outcome(
-        t,
-        [],
-        "use the child ID already recorded for this dispatch",
-        "dispatch-guard",
-      );
-    if (
-      t.run !== undefined &&
-      t.run !== "" &&
-      saved.run !== undefined &&
-      !sameRun(saved.run, t.run)
-    )
-      return outcome(t, [], "use the run ID already recorded for this dispatch", "dispatch-guard");
-    if (
-      t.run !== undefined &&
-      t.run !== "" &&
-      saved.harness !== undefined &&
-      saved.harness !== t.harness
-    )
-      return outcome(t, [], "use the harness already recorded for this dispatch", "dispatch-guard");
-  }
-  return deferNow("recording a prepared dispatch needs Python");
-}
-
 function prepare(t: Target, abandon: boolean): Edit {
   const { plan, layout, book, item, step, row, host, env } = t;
   const key = transition("launch", plan.path, item, step);
   if (abandon) return abandonDispatch(t, key);
   const saved = book[key];
-  if (t.worker !== undefined) return prepareRecorded(t, saved);
+  if (t.worker !== undefined) return recordPrepared(t, key, saved);
   if (saved?.thread !== undefined) return outcome(t, [], "none; dispatch already recorded");
   const { records } = readRecords(plan);
   const scope = pauseScope(plan, layout, records, item);
@@ -232,6 +200,15 @@ function validateDispatchFlags(
   return validateWorkerAndState(host, flags);
 }
 
+const BINDING_FLAGS = [
+  "--thread",
+  "--thread-harness",
+  "--worker-run",
+  "--selection",
+  "--observed",
+  "--state",
+] as const;
+
 function parseBinding(
   env: PlansEnv,
   host: m.Host,
@@ -240,24 +217,23 @@ function parseBinding(
   abandon: boolean,
   nowRaw: string | true | undefined,
 ):
-  | { worker: string; run?: string | undefined; harness?: string | undefined }
+  | {
+      worker: string;
+      run?: string | undefined;
+      harness?: string | undefined;
+      stateOverride?: string | undefined;
+      selection?: PreparedSelection | undefined;
+    }
   | CommandResult
   | undefined {
+  if (!BINDING_FLAGS.some((f) => flags.has(f))) return undefined;
   const thread = flags.get("--thread");
   const threadHarness = flags.get("--thread-harness");
   const workerRun = flags.get("--worker-run");
   const selection = flags.get("--selection");
   const observed = flags.get("--observed");
   const state = flags.get("--state");
-  if (
-    thread === undefined &&
-    threadHarness === undefined &&
-    workerRun === undefined &&
-    selection === undefined &&
-    observed === undefined &&
-    state === undefined
-  )
-    return undefined;
+  const stateOverride = typeof state === "string" && state !== "" ? m.pyStrip(state) : undefined;
   const bad = validateDispatchFlags(host, flags, abandon);
   if (bad !== undefined) return bad;
   if (typeof thread !== "string") return deferNow("flag needs argparse");
@@ -266,13 +242,14 @@ function parseBinding(
       worker: thread,
       run: typeof workerRun === "string" ? workerRun : undefined,
       harness: typeof threadHarness === "string" ? threadHarness : undefined,
+      stateOverride,
     };
   }
   if (typeof threadHarness !== "string" || !THREAD_HARNESS.test(threadHarness))
     return deferNow("selection harness needs Python");
   if (typeof selection !== "string" || typeof observed !== "string")
     return deferNow("selection without --observed needs Python");
-  const run = checkSelectionDispatch(
+  const checked = checkSelectionDispatch(
     env,
     item,
     thread,
@@ -282,7 +259,15 @@ function parseBinding(
     typeof nowRaw === "string" ? nowRaw : undefined,
     typeof workerRun === "string" ? workerRun : undefined,
   );
-  return typeof run === "string" ? { worker: thread, run, harness: threadHarness } : run;
+  return "status" in checked
+    ? checked
+    : {
+        worker: thread,
+        run: checked.run,
+        harness: threadHarness,
+        stateOverride,
+        selection: checked,
+      };
 }
 
 export function reserveDispatch(
@@ -299,13 +284,13 @@ export function reserveDispatch(
       return deferNow("flag needs argparse");
     const abandon = flags.has("--abandon-dispatch");
     const nowRaw = flags.get("--now");
-    const now = m.parseNow(nowRaw, env).local;
+    const { local: now, stamp } = m.parseNow(nowRaw, env);
     const host = m.itemHost(env);
     const binding = parseBinding(env, host, item, flags, abandon, nowRaw);
     if (binding !== undefined && "status" in binding) return binding;
     const path = locateNamed(env, name) ?? deferNow("item mode");
     return editPlan(env, path, (plan) =>
-      decide({ env, item, step, now, host, ...binding }, plan, abandon),
+      decide({ env, item, step, now, stamp, host, ...binding }, plan, abandon),
     );
   } catch (error) {
     if (error instanceof Unsupported) return deferNow("unsupported Items table");

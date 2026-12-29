@@ -10,6 +10,7 @@ import { COMMIT_SHA } from "./markers.ts";
 import { closingKeys, lineageNote } from "./merged-lineage.ts";
 import type { PyObject } from "./py-json.ts";
 import { landingRefKey } from "./ref-key.ts";
+import { INSPECT } from "./worktree-advice.ts";
 
 type Row = Readonly<Record<string, unknown>>;
 
@@ -53,6 +54,15 @@ function receiptClosing(
   const keys = closingKeys(rows, head);
   if (keys === undefined) return lineageNote("no accepted review round at the merged head");
   return { ...keys, base, head, linkedIssues };
+}
+
+/** The advice after the merge: the merge stands, so a failure is the inspect hint, never an error. */
+export function adviceAfterMerge(read: () => string): string {
+  try {
+    return read();
+  } catch {
+    return INSPECT;
+  }
 }
 
 /** Records the merged receipt's lineage, or prints the note why not; it never throws. */

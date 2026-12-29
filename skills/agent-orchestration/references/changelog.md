@@ -1,5 +1,28 @@
 # Orchestrator changelog
 
+## 0.150.3
+
+- Keep review rounds and post-cap review slots for verified rebases that resolve adjacent insertion conflicts by retaining both sides verbatim. Landing on the updated range still requires a fresh independent review (Part of #617).
+- The TypeScript engine now answers `review-round --selection` when `preferences.selection.receipt_ttl_hours` is set, and when the receipt asks for a fresh reviewer select, with the same output as Python.
+- Handle bound selection receipts carrying a string `worker` natively in `dispatch-check` with Python parity, including `childThreadId` advisory fallback and observed-worker mismatch refusal (Part of #618).
+- Accept `--worker-run` and `--state` in native `item --dispatch`, matching Python validation and receipt guard refusals before delegating prepared-dispatch recording, and defer non-`EACCES`/`EPERM` `ErrnoException` codes in `item --complete-event` instead of throwing an uncaught handler error.
+- Native `land-check` shares a 30-second reviews-lock budget across admission and rechecks, capped by the remaining `--wait-checks` deadline. It reports contention in engine-call telemetry, releases the lock before reloading changed evidence, and stops before writing when the lock wait expires (#618).
+- Under an explicit `ts` engine on Node, a keyed retry whose stored receipt holds `NaN`, `Infinity` or integers past 2**53, or only that text in its saved output, replays without Python.
+- Native `review-round` reuses cached ledger archives and prepares review and cap decisions before taking the reviews lock. It meters its lock wait for the call record and stops with an action and no ledger writes if the 30-second wait budget runs out (#618).
+- Handle non-`ok` implementer quota statuses natively in `select` (removing the `implementer quota status` defer in `reviewer-rank.ts`) and include `, status <value>` in `select-implementer.ts` fallback notes to match Python (#618).
+- Pin the verified engine 0.150.2 binaries and Node 26 bundle.
+- Answer `board` natively over ledger friction, showing the backlog ranking lines and filing proposal as Python does; a `--mine` view that would rank still runs in Python (#618).
+- Native shorthand `dispatch-check` reads past numeric ledger rows whose repository is unrelated to the checkout. Previous `Repo-name` declarations and their aliases still reach Python for the admission decision (#618).
+- The engine no longer reads a generated item ID as a plan label, so `select` cannot dispatch past a pause on a plan table without an `ID` column (#618).
+- Hold native `land-check` when unresolved review history needs a canonical project. Delegate uncertain identity and spend evidence to Python (Part of #618).
+- Two first writers on a new ledger no longer make one of them defer with `ledger rotated while reading` (#618).
+- Implementer launches with `brief_inputs` can now compile the dispatch payload and record its selection in the engine. Matching review findings from the active repository ledger appear in the brief when paths are supplied.
+- Keep tracked selection overrides native when baseline ranking emits advisories, preserving skipped grants and quota counts in their original order.
+- Keep each slice’s review ref stable and document landing a reviewed local plan.
+- Honor explicit assets paths and trailing help in native select, and record tracked overrides with reviewer independence, surface rules and path statistics.
+- Check shipped shell entry points for POSIX and macOS launcher portability regressions in Linux CI.
+- `board` owner state (`.skill-versions.json` and `.board-nudges.json`) now shares permanent `.lock.sqlite` lock files between TypeScript and Python instead of POSIX `flock`, removing `spawnSync("flock")` from `owner-lock.ts` and protecting both `.lock.sqlite` files and their sidecars in `board --publish` (#618).
+
 ## 0.150.2
 
 - Add opt-in `"base-rewrite-preserving-patch"` version comparison in `record_patch` (`orch_gate_version.py`, `orch_gate_version_io.py`, `orch_review_cap.py`) and its TypeScript mirror (`engine/src/commands/landing/version-observation.ts`) so unchanged rebases onto a non-ancestor or retargeted base (e.g., stacked PRs after squash-merge of the parent, `#2644`) keep `charge_v1 = 0` and `preserved_from = key` without charging a spurious review round. Anti-rollback, disjoint history, conflicts, any edit, `preserves()`, and post-cap gates remain fail-closed (Part of `#617`).

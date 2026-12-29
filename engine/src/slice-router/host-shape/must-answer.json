@@ -370,12 +370,12 @@
   },
   {
     "args": ["dispatch-check", "--ref", "item-7", "--expected", "codex:gpt-6-2-sol@low,default"],
-    "expect": "deferred: state on disk",
+    "expect": "handled",
     "stage": 3
   },
   {
     "args": ["dispatch-check", "--ref", "item-7", "--expected", "claude:claude-opus-5-5@high"],
-    "expect": "deferred: state on disk",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -420,7 +420,7 @@
       "--effort",
       "high"
     ],
-    "expect": "deferred: an observation records a gate",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -998,7 +998,7 @@
   },
   {
     "args": ["board", "--nudge"],
-    "expect": "deferred: nudge claims need Python",
+    "expect": "handled",
     "stage": 3
   },
   {

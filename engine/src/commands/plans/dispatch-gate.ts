@@ -45,6 +45,12 @@ function gate(t: Target, reason?: string, manual?: string) {
   });
 }
 
+export { GATE_RECORD_WARNING };
+
+export function preparePassGate(t: Target): (() => string[]) | undefined {
+  return t.host.gateLedger === undefined ? undefined : gate(t);
+}
+
 export function outcome(
   t: Target,
   lines: string[],

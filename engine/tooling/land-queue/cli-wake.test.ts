@@ -63,8 +63,10 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
   let listed = 0;
   const done = () => Promise.resolve(null);
   const github: CliDeps["github"] = {
-    pull: (n) => Promise.resolve(pulls.find((p) => p.number === n) ?? pull(n)),
-    openPulls: () => {
+    pullRest: (n) => Promise.resolve(pulls.find((p) => p.number === n) ?? pull(n)),
+    unresolvedThreadCount: () => Promise.resolve(0),
+    queuedAtRest: () => Promise.resolve(1),
+    openPullsRest: () => {
       listed += 1;
       return Promise.resolve(pulls);
     },

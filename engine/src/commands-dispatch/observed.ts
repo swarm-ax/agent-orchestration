@@ -1,13 +1,14 @@
 // Observations whose normalized settings can use the existing verified receipt path.
 // A file's unsupported adapter or payload is rejected before the receipt rows are scanned.
+import { existsSync } from "node:fs";
+
 import { pyJsonLoads, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import type { YamlMap } from "../core/entry.ts";
 import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { openThread } from "../host/thread.ts";
-import type { Catalog } from "../reviewer-selection/catalog.ts";
 import { observedText } from "./observed-input.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import { isRunId } from "./receipt-lookup.ts";
+import { type Accepted, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import {
   canonicalPool,
@@ -16,6 +17,7 @@ import {
   readDispatchCatalog,
 } from "./verdict-settings.ts";
 
+type Catalog = FileObservation["catalog"];
 type Args = ReturnType<typeof readArgs>;
 
 const settingsFlags = ["--provider", "--model", "--effort", "--service-tier", "--executed-model"];
@@ -188,11 +190,23 @@ function observationBinding(
   const worker = text(seen.get("worker"));
   if (
     (run !== undefined && (!isRunId(run) || (supplied !== undefined && supplied !== run))) ||
-    (run === undefined && supplied === undefined) ||
-    (worker !== undefined && worker !== "" && !isRunId(worker))
+    (run === undefined && supplied === undefined)
   )
     deferNow("observed binding needs Python");
   return { run, worker: worker === "" ? undefined : worker };
+}
+
+function observedSettings(seen: PyObject, worker: string | undefined, firstBinding: boolean) {
+  const executed = text(seen.get("executed_model"));
+  const model = firstBinding
+    ? required(seen.get("model") ?? executed)
+    : required(seen.get("model"));
+  const omitWorker = worker !== undefined && !isRunId(worker);
+  const effort =
+    firstBinding && !omitWorker && executed === undefined
+      ? text(seen.get("effort"))
+      : required(seen.get("effort"));
+  return { executed, model, effort, omitWorker };
 }
 
 /** Rewrite a supported observation into equivalent settings for the existing verdict. */
@@ -201,6 +215,7 @@ export function normalizeObserved(
   env: DispatchEnv,
   assets: YamlMap,
   path: string,
+  firstBinding = false,
 ): FileObservation | undefined {
   const file = flagValue(args, "--observed");
   if (file === undefined) return undefined;
@@ -220,19 +235,24 @@ export function normalizeObserved(
   const { run, worker } = observationBinding(args, seen);
   const provider = required(seen.get("provider"));
   const [canonical, pool] = canonicalPool(assets, provider, harness);
-  const model = required(seen.get("model"));
-  const effort = required(seen.get("effort"));
+  const { executed, model, effort, omitWorker } = observedSettings(seen, worker, firstBinding);
   const tier =
     harness === "t3"
       ? text(seen.get("service_tier"))
       : defaultTier(seen.get("service_tier"), quirks(provider, canonical, pool, catalog));
-  const executed = text(seen.get("executed_model"));
+  if (omitWorker && (!firstBinding || tier === undefined))
+    deferNow("observed binding needs Python");
   if (run !== undefined) args.flags.set("--worker-run", run);
   [provider, model, effort, tier, executed].forEach((value, index) => {
     const key = settingsFlags[index];
     if (key !== undefined && value !== undefined) args.flags.set(key, value);
   });
-  return { worker, catalog };
+  return { worker: omitWorker ? undefined : worker, catalog };
+}
+
+export function requireFirstObservedBind(found: Accepted): void {
+  if (found.selectCount !== 0 || !existsSync(found.view.real))
+    deferNow("observed binding needs Python");
 }
 
 export function exclusiveObservation(args: Args): void {

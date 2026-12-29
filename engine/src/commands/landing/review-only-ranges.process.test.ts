@@ -1,4 +1,5 @@
 // Reviews of several ranges answered natively on `--ref` without `--target` (#617 C1-B5c).
+import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { findings, ref } from "./full-range-fixture.process.test.ts";
@@ -114,3 +115,44 @@ void test("a final land asks for the update chain after a rebase", (t) => {
   fx.git("cherry-pick", first, last);
   fx.parity(rows, 3, `--final-review --repo demo --ref '${ref}'`, { base });
 });
+
+// The rows of another base that no range of the delta walk reaches change nothing.
+for (const [name, verdict] of [
+  ["clean", {}],
+  ["findings", findings],
+] as const)
+  for (const resolved of [true, false])
+    void test(`a delta after a rebased-away ${name} review, resolved=${resolved}`, (t) => {
+      const fx = reviewOnly(t);
+      fx.git("checkout", "-q", "--detach", fx.base);
+      const stale = { ...cleanRow(ref, fx.base, fx.commit("dropped"), "old"), ...verdict };
+      fx.git("checkout", "-q", "--detach", fx.base);
+      const base = fx.commit("upstream");
+      fx.git("cherry-pick", fx.head);
+      const reviewed = fx.git("rev-parse", "HEAD");
+      const first = { ...cleanRow(ref, base, reviewed, "one"), ...findings };
+      const delta = cleanRow(ref, base, fx.commit("fix"), "two");
+      const fixed = { ...delta, delta_from: reviewed, ...(resolved ? { resolves: ["one"] } : {}) };
+      const pattern = resolved ? "land now" : "--resolves one";
+      fx.parity([stale, first, fixed], resolved ? 0 : 3, pattern, { base });
+    });
+
+void test("a delta beside a clean review of its own fix", (t) => {
+  const fx = reviewOnly(t);
+  const head = fx.commit("more");
+  const delta = { ...fx.first, head, run_id: "two", delta_from: fx.head };
+  fx.parity([fx.first, delta, cleanRow(ref, fx.head, head, "three")], 0, "land now");
+});
+
+// argparse keeps the last of `--repo` and `--repo-dir`.
+for (const risk of [true, false])
+  void test("a repository name before --repo-dir, risk=" + String(risk), (t) => {
+    const fx = reviewOnly(t);
+    const next = ["--ref", ref, "--repo", "demo", "--repo-dir", fx.repo, "--base", fx.base];
+    next.push("--head", fx.head, "--ledger", fx.ledger, ...(risk ? ["--risk", "low"] : []));
+    next.push("--assets", String(fx.args[fx.args.indexOf("--assets") + 1]));
+    fx.args.splice(0, fx.args.length, ...next);
+    const { actual, py } = fx.run([fx.first], fx.base);
+    assert.equal(py.exitCode, risk ? 0 : 2, py.stdout + py.stderr);
+    assert.deepEqual(actual, { status: "handled", ...py });
+  });
