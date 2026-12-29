@@ -15,6 +15,7 @@ export function deliveryCycle(
   reader: ReturnType<typeof requestState>,
   env: Env,
   signal: AbortSignal,
+  beforeDeliver: () => void = () => {},
 ): () => Promise<{ ready: boolean; error: string }> {
   let adapter: ReturnType<typeof configuredT3Adapter>;
   let ready = false;
@@ -37,9 +38,12 @@ export function deliveryCycle(
     reader,
     signal,
   );
+  const stopped = (): boolean => signal.aborted;
   return async () => {
     adapter = configuredT3Adapter(env);
-    if (adapter === null || signal.aborted) return { ready: false, error: "" };
+    if (adapter === null || stopped()) return { ready: false, error: "" };
+    beforeDeliver();
+    if (stopped()) return { ready: false, error: "" };
     // An empty thread ID is never a valid delivery target. A missing row proves
     // the reader reached a compatible projection, even on an idle cycle.
     ready = readT3Safety(adapter.database, "")?.target === "target-missing";
