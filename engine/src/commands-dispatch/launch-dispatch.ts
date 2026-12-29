@@ -22,10 +22,15 @@ import {
   writeLaunchPayloadFile,
   type LaunchPayload,
 } from "./launch-payload.ts";
+import {
+  checkLaunchPause,
+  checkManagedPlan,
+  formatResolveFailure,
+  resolvePlanPath,
+} from "./launch-plan-gate.ts";
 import { resolveLaunchHarness, resolveLaunchModel } from "./launch-resolve.ts";
 import { readCatalogSpec, type LaunchWorkspace, type ParsedLaunchSpec } from "./launch-spec.ts";
-import { requireNoPause } from "./pause-check.ts";
-import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
+import { deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
 type ResolvedOffer = Extract<ReturnType<typeof resolveLaunchModel>, { kind: "resolved" }>;
 const SELF_REVIEW = new Set(["none", "cheap", "full"]);
@@ -297,12 +302,24 @@ export function dispatchLaunch(
   if (specPath.includes("\0")) deferNow("path needs Python");
   const spec = readSpecOrFail(specPath, catalogPath, cliAvailable, cliHarness, env);
   if ("status" in spec) return spec;
-  requireSupportedSpec(spec, options);
+  const specAbs = resolve(env.cwd, specPath);
   const slug = slugOf(spec.title);
-  requireNoPause(join(dirname(resolve(env.assetsPath)), "plans"), options.ref ?? slug);
+  const planPath = spec.plan !== undefined ? resolvePlanPath(specAbs, spec.plan) : undefined;
+  checkLaunchPause(planPath, env, options.ref ?? slug);
+  if (planPath !== undefined) {
+    const failed = checkManagedPlan(
+      planPath,
+      spec.multiItem,
+      specAbs,
+      cliHarness,
+      spec.harness,
+      env,
+    );
+    if (failed !== undefined) return failed;
+  }
+  requireSupportedSpec(spec, options);
   const assets = canSkipProbe(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
-  const specAbs = resolve(env.cwd, specPath);
   const repoDir = spec.repo !== undefined ? resolve(dirname(specAbs), spec.repo) : env.cwd;
   const policy = spec.compiled
     ? briefs.selectedPolicy(repoDir, env)
@@ -319,8 +336,7 @@ export function dispatchLaunch(
     noProbe: true,
     briefOutput: false,
   });
-  if (r.kind !== "resolved")
-    return handled(r.exitCode, [...r.preNotes, ...r.notes, ...(r.errors ?? []), action(r.action)]);
+  if (r.kind !== "resolved") return formatResolveFailure(r, specAbs, cliHarness, spec.harness);
   if (resolveLaunchHarness(cliHarness, spec.harness).isCodex && r.provider !== "codex")
     deferNow("non-default codex instance requires profile check");
   const { fields } = policy;
