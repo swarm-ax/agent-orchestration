@@ -22,7 +22,6 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { tryLockDb } from "../commands/shared/lock-db.ts";
-import { readHealth } from "./health.ts";
 import { install } from "./install.ts";
 import { hostInfo, detectTarget } from "./manifest.ts";
 
@@ -558,7 +557,7 @@ await test("the one retry can succeed, and only the current fingerprint's engine
 
   const offline = run("4", "install");
   assert.deepEqual([offline.status, offline.asked, offline.sleeps], [0, 1, ""], offline.stderr);
-  assert.match(offline.stdout, /already installed/);
+  assert.ok(offline.stdout.includes("already installed"), offline.stdout);
 
   writeFileSync(join(skill, "engine-changes", "a".repeat(16)), "");
   for (const answer of ["3", "4", "1"]) {
@@ -569,7 +568,8 @@ await test("the one retry can succeed, and only the current fingerprint's engine
   assert.equal(existsSync(join(cache, "native.health.json")), true);
 });
 
-await test("a background install records an unpublished engine and stays silent", (t) => {
+await test("a background install records an unpublished engine and stays silent", async (t) => {
+  const { readHealth } = await import("./health.ts");
   const { cache, run } = skillSandbox(t);
   const before = Math.floor(Date.now() / 1000);
   const first = run("3", "install", "--background");
