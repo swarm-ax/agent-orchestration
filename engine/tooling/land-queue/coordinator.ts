@@ -4,7 +4,13 @@ import { createActions, scrub, type Actions, type Results } from "./actions.ts";
 import { admit } from "./admission.ts";
 import { fetchBaseAndHeads, git } from "./git-ops.ts";
 import { createGitHub, GitHubError, type GitHub } from "./github.ts";
-import { judge, formatFailureSummary } from "./judge.ts";
+import {
+  finalizeFailedBatch,
+  formatFailureSummary,
+  judge,
+  parseResults,
+  type Verdict,
+} from "./judge.ts";
 import * as live from "./live.ts";
 import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import { planBatch } from "./planner.ts";
@@ -14,7 +20,8 @@ import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 import type { AdmittedPull, Prebuilt, PullSnapshot } from "./types.ts";
 const FLAGS =
   "mode lane batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree " +
-  "engine-publish source-hash hash-defect prebuilt-artifact prebuilt-digest";
+  "engine-publish source-hash hash-defect prebuilt-artifact prebuilt-digest failed-suite";
+const LIVE = "land/batch-";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
@@ -30,6 +37,7 @@ export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
     lane: Lane;
     prNumbers: number[];
     results: Results;
+    failedSuite?: string;
     /** Set when the queue publishes the engine before it lands. */
     engine?: Prebuilt;
   };
@@ -230,7 +238,11 @@ function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
     `next: gh workflow run ${WORKFLOW} ${batch} ${pins}`,
   ];
 }
-export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<string[]> {
+export async function finalizeShadowCycle(
+  deps: Deps,
+  input: Input,
+  prior?: Verdict,
+): Promise<string[]> {
   const { repo } = deps;
   const { runId, batchId, candidateSha, prNumbers, bisectDepth } = input;
   const { wal, refSha }: State = state.readWal(repo, REMOTE);
@@ -238,7 +250,7 @@ export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<str
   if (!ours || wal.validationRunId !== runId || !wal.tempBranch.startsWith(SHADOW))
     return [`batch ${batchId} is no longer active; nothing to do`];
   const { infraRetries, pulls } = wal;
-  const { decision, failed, jobUrl, nowMs } = await judge(deps, wal, input);
+  const { decision, failed, jobUrl, nowMs } = prior ?? (await judge(deps, wal, input));
   const earlier = wal.shadowJudged ?? [];
   const judged = [...earlier, ...pulls.map((pull) => judgedKey(wal.baseSha, pull))];
   const name = `batch ${batchId} (${list(pulls)})`;
@@ -296,13 +308,6 @@ export function parseCommand(
   const final = command === "finalize";
   const csv = read("pr-numbers", /^(?:[1-9]\d{0,8}(?:, ?[1-9]\d{0,8})*)?$/u);
   const optionalSha = /^(?:[0-9a-f]{40})?$/u;
-  const result = final ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
-  const results = [
-    ...CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]),
-    ...optional
-      .map((suite) => [suite, read(suite, /^(?:success|failure|cancelled|skipped)?$/u)])
-      .filter(([, value]) => value !== ""),
-  ];
   const engine = {
     sourceHash: read("source-hash", /^(?:[0-9a-f]{64})?$/u),
     artifact: read("prebuilt-artifact", /^(?:[1-9]\d{0,19})?$/u),
@@ -324,7 +329,7 @@ export function parseCommand(
     candidateSha: read("candidate-sha", final ? /^[0-9a-f]{40}$/u : /^$/u),
     expectedBaseSha: read("expected-base-sha", optionalSha),
     expectedProbeTree: read("expected-probe-tree", optionalSha),
-    results: Object.fromEntries(results) as Results,
+    ...parseResults(read, final, optional),
   };
 }
 async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
@@ -356,16 +361,24 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   };
   const plan = mode === "live" ? live.planLiveCycle : planShadowCycle;
-  const finalize = mode === "live" ? live.finalizeLiveCycle : finalizeShadowCycle;
-  const { outputs, lines } =
+  const finalizeCycle = mode === "live" ? live.finalizeLiveCycle : finalizeShadowCycle;
+  const finalize = async () => {
+    const run = (verdict?: Verdict) => finalizeCycle(deps, input, verdict);
+    const red = Object.values(input.results).some((r) => r === "failure" || r === "cancelled");
+    if (!red) return { lines: await run(), cancel: false };
+    const prefix = mode === "live" ? LIVE : SHADOW;
+    return finalizeFailedBatch(state.readWal(deps.repo, REMOTE).wal, input, prefix, deps, run);
+  };
+  const { outputs, lines, cancel } =
     input.command === "plan"
-      ? await plan(deps, input)
-      : { outputs: {}, lines: await finalize(deps, input) };
+      ? { ...(await plan(deps, input)), cancel: false }
+      : { outputs: {}, ...(await finalize()) };
   const report = scrub(`### Land queue ${mode} ${input.command}\n\n${lines.join("\n")}\n`, secrets);
   console.log(report);
   appendFileSync(need("GITHUB_STEP_SUMMARY"), report);
   const rows = Object.entries(outputs).map(([name, value]) => `${name}=${value}\n`);
   appendFileSync(need("GITHUB_OUTPUT"), rows.join(""));
+  if (cancel) await github.cancelRun(runId);
 }
 if (import.meta.main) {
   const { GH_TOKEN: token = "", ACTIONS_TOKEN: actionsToken = "" } = process.env;

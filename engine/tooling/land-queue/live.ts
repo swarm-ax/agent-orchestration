@@ -18,12 +18,10 @@ export const SHADOW = "land/shadow-";
 export const WORKFLOW = "land-queue.yml";
 const LIVE = "land/batch-";
 const MERGE_POLLS = 5;
-
 type Sha = string | null;
 type Turn = { wal: QueueWal | null; refSha: Sha };
 type Reasons = Map<number, string[]>;
 type Numbered = { number: number };
-
 export const keyOf = (p: Numbered & { headSha: string }): string => `${p.number}:${p.headSha}`;
 export const list = (items: readonly Numbered[]): string =>
   items.map((i) => `#${i.number}`).join(", ");
@@ -245,7 +243,6 @@ export function bisectStep(repo: string, wal: ActiveWal, depth: number): Bisecti
   const entries = wal.pulls.map((pull, i) => ({ ...pull, commitSha: merges[i] ?? "" }));
   return { entries, step: planBisect(entries, depth), mainTip };
 }
-
 type ProbeStep = Extract<BisectStep, { kind: "probe" }>;
 async function dispatchStep(cycle: Cycle, baseSha: string, step: ProbeStep, suffixTip?: string) {
   const { repo, steps } = cycle;
@@ -345,7 +342,11 @@ async function reject(
   return ejectBatch(cycle, { ...wal, requeueCounts }, refSha, rejection);
 }
 
-export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<string[]> {
+export async function finalizeLiveCycle(
+  deps: LiveDeps,
+  input: Input,
+  judged?: Verdict,
+): Promise<string[]> {
   const log: string[] = [];
   const { repo, steps } = deps;
   const { runId, batchId, candidateSha } = input;
@@ -357,7 +358,7 @@ export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<s
   if (held === undefined) return [`batch ${batchId} is no longer active; nothing to do`];
   const { wal, own } = held;
   const cycle: Cycle = { ...deps, input, log, own };
-  const verdict = await steps.judge(cycle, wal, input);
+  const verdict = judged ?? (await steps.judge(cycle, wal, input));
   let { nowMs } = verdict;
   let decision: typeof verdict.decision & { rerun?: false } = verdict.decision;
   let unpublished: string | undefined;

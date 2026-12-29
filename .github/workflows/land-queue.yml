@@ -13,8 +13,7 @@ on:
       lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }
   schedule: [{ cron: "2-57/5 * * * *" }]
 
-# Two lanes validate in parallel. Each run has at most one job in ao-land-queue-state, so that group never holds more than
-# one running and one waiting job, and GitHub cancels no waiting job.
+# Two lanes validate in parallel. State writers queue without evicting each other when suites fail together.
 concurrency: { group: "ao-land-queue-lane-${{ inputs.lane == '1' && '1' || '0' }}", cancel-in-progress: false }
 
 permissions: {}
@@ -25,7 +24,7 @@ jobs:
     if: >-
       (vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true') &&
       vars.LAND_QUEUE_PAUSED != 'true' && github.ref == 'refs/heads/main'
-    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
+    concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
@@ -154,12 +153,94 @@ jobs:
       source_hash: ${{ needs.plan.outputs.source_hash }}
       upload: true
 
+  # Classify and record the red verdict before normal cancellation. The always() judges below
+  # remain the fallback when a hook cannot finish, and stay off the hooks' green critical path.
+  on-fail-validate:
+    needs: [plan, validate]
+    if: >-
+      failure() && needs.validate.result == 'failure' &&
+      needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      (needs.plan.outputs.mode == 'live') == (vars.LAND_QUEUE_LIVE == 'true')
+    concurrency: { group: ao-land-queue-state, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read }
+    steps: &early-verdict
+      - *checkout
+      - *node
+      # No *pnpm/*install: early hooks never seal, so the lockfile parser is not loaded here.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          app-id: ${{ vars.LAND_APP_ID }}
+          private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: ${{ needs.plan.outputs.mode == 'live' && 'write' || 'read' }}
+          permission-workflows: ${{ needs.plan.outputs.mode == 'live' && 'write' || '' }}
+      - name: Judge the failed suite and stop sibling jobs
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          BATCH_ID: ${{ needs.plan.outputs.batch_id }}
+          CANDIDATE_SHA: ${{ needs.plan.outputs.candidate_sha }}
+          PR_NUMBERS: ${{ inputs.pr_numbers }}
+          BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
+          LANE: ${{ inputs.lane == '1' && '1' || '0' }}
+          FAILED_JOB: ${{ github.job }}
+        run: >-
+          node engine/tooling/land-queue/coordinator.ts finalize --mode="$MODE" --batch-id="$BATCH_ID"
+          --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
+          --lane="$LANE" --failed-suite="${FAILED_JOB#on-fail-}"
+
+  on-fail-typescript:
+    needs: [plan, typescript]
+    if: >-
+      failure() && needs.typescript.result == 'failure' &&
+      needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      (needs.plan.outputs.mode == 'live') == (vars.LAND_QUEUE_LIVE == 'true')
+    concurrency: { group: ao-land-queue-state, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read }
+    steps: *early-verdict
+
+  on-fail-native-engine:
+    needs: [plan, native-engine]
+    if: >-
+      failure() && needs.native-engine.result == 'failure' &&
+      needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      (needs.plan.outputs.mode == 'live') == (vars.LAND_QUEUE_LIVE == 'true')
+    concurrency: { group: ao-land-queue-state, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read }
+    steps: *early-verdict
+
+  on-fail-engine-build:
+    needs: [plan, engine-build]
+    if: >-
+      failure() && needs.engine-build.result == 'failure' &&
+      needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PAUSED != 'true' &&
+      (needs.plan.outputs.mode == 'live') == (vars.LAND_QUEUE_LIVE == 'true')
+    concurrency: { group: ao-land-queue-state, queue: max }
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read }
+    steps: *early-verdict
+
   finalize:
     needs: [plan, preflight, preflight-base-check, validate, typescript, native-engine]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true' && vars.LAND_QUEUE_PAUSED != 'true'
-    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
+    concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
@@ -201,7 +282,7 @@ jobs:
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true'
-    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
+    concurrency: { group: ao-land-queue-state, queue: max }
     runs-on: ubuntu-latest
     timeout-minutes: 15 # the pre-land engine publication is awaited here
     environment: land-queue-publisher

@@ -13,6 +13,7 @@ setUpModule = isolate_module
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 SUITES = ("validate", "typescript", "native-engine")
 PREFLIGHT = ("preflight", "preflight-base-check")
+EARLY = tuple(f"on-fail-{suite}" for suite in (*SUITES, "engine-build"))
 CONTROL = ("plan", "finalize", "certify-and-land")
 FINAL = CONTROL[1:]
 ENABLED = ("(vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true')", "vars.LAND_QUEUE_PAUSED != 'true'")
@@ -63,22 +64,22 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(self.text.count("cancel-in-progress: true"), 0)
 
     def test_only_control_jobs_share_the_state_group(self):
-        """Two lanes with one control job each never evict a waiting certify-and-land; validation stays parallel."""
-        state = "    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }\n"
+        """Simultaneous failures cannot evict a waiting judge or plan; validation stays parallel."""
+        state = "    concurrency: { group: ao-land-queue-state, queue: max }\n"
         for name, body in self.jobs.items():
             with self.subTest(job=name):
-                self.assertEqual(body.count("concurrency:"), int(name in CONTROL))
-                self.assertEqual(body.count(state), int(name in CONTROL))
+                self.assertEqual(body.count("concurrency:"), int(name in (*CONTROL, *EARLY)))
+                self.assertEqual(body.count(state), int(name in (*CONTROL, *EARLY)))
 
     def test_every_control_job_gets_a_lane_of_zero_or_one(self):
-        self.assertEqual(self.text.count("inputs.lane"), 3)
+        self.assertEqual(self.text.count("inputs.lane"), 4)
         for name in ("plan", "finalize"):
             self.assertIn(f"          LANE: {LANE}\n", self.jobs[name])
         for name in CONTROL:
             self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build"})
+        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY})
         for name in FINAL:
             dependencies = ("plan", *PREFLIGHT, *SUITES)
             if name == "certify-and-land":
@@ -125,6 +126,32 @@ class LandQueueWorkflow(unittest.TestCase):
             script = coordinator(self.jobs[name])
             self.assertIn('--preflight="$PREFLIGHT_RESULT"', script)
             self.assertIn('--preflight-base="$PREFLIGHT_BASE_RESULT"', script)
+
+    def test_early_judges_wait_only_for_their_own_failure_and_skip_green(self):
+        for name, suite in zip(EARLY, (*SUITES, "engine-build")):
+            with self.subTest(suite=suite):
+                body = self.jobs[name]
+                self.assertIn(f"    needs: [plan, {suite}]\n", body)
+                self.assertTrue(condition(body).startswith(f"failure() && needs.{suite}.result == 'failure' && "))
+                self.assertIn("needs.plan.outputs.has_batch == 'true'", condition(body))
+                self.assertIn("vars.LAND_QUEUE_PAUSED != 'true'", condition(body))
+                self.assertIn("    environment: land-queue-publisher\n", body)
+        first, *rest = EARLY
+        self.assertIn("    steps: &early-verdict\n      - *checkout\n      - *node\n", self.jobs[first])
+        for name in rest:
+            self.assertIn("    steps: *early-verdict\n", self.jobs[name])
+        self.assertIn("          FAILED_JOB: ${{ github.job }}\n", self.jobs[first])
+        self.assertIn('--failed-suite="${FAILED_JOB#on-fail-}"', coordinator(self.jobs[first]))
+        self.assertNotIn("permission-statuses", self.jobs[first])
+
+    def test_final_judges_survive_normal_cancellation_and_have_no_hook_dependency(self):
+        for name in FINAL:
+            with self.subTest(job=name):
+                self.assertTrue(condition(self.jobs[name]).startswith("always() && "))
+                self.assertNotIn("on-fail-", self.jobs[name])
+                self.assertNotIn("--failed-suite", coordinator(self.jobs[name]))
+        self.assertIn("--engine-build=", coordinator(self.jobs["certify-and-land"]))
+        self.assertNotIn("force-cancel", self.text)
 
     def test_the_kill_switch_and_the_mode_choose_exactly_one_final_job(self):
         self.assertEqual(condition(self.jobs["plan"]), " && ".join((*ENABLED, "github.ref == 'refs/heads/main'")))
@@ -224,7 +251,7 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(granted, {
             **dict.fromkeys(("plan", *SUITES, "engine-build"), reads),
             **dict.fromkeys(PREFLIGHT, "{ contents: read }"),
-            "finalize": "{ actions: read, checks: read, contents: read }",
+            **dict.fromkeys((*EARLY, "finalize"), "{ actions: read, checks: read, contents: read }"),
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
         })
         self.assertEqual(self.text.count("statuses: write"), 2)
