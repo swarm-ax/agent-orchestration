@@ -21,7 +21,9 @@ const workers = {
     import { existsSync, readdirSync, readFileSync, readlinkSync, readSync, writeSync } from "node:fs";
     import { acquireVerifySlot } from ${JSON.stringify(cli)};
     let said = false;
-    const host = { now: () => 0, memory: () => ({ share: 0, full: 0 }), sleep: () => {
+    const host = { readHostFile: (path) => path === "/proc/meminfo"
+      ? "MemAvailable: " + process.env.TEST_HOST_MEM_KIB + " kB" : "0.01 0 0",
+      now: () => 0, memory: () => ({ share: 0, full: 0 }), sleep: () => {
       if (!said) writeSync(1, "busy\\n");
       said = true;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
@@ -51,7 +53,12 @@ const workers = {
     writeSync(1, "released\\n");`,
   python: `
 import os, subprocess, sys, time
+from tools import local_slot
 from tools.local_slot import verify_slot
+local_slot.read_text = lambda path: (
+    "MemAvailable: " + os.environ.get("TEST_HOST_MEM_KIB", "") + " kB"
+    if path.name == "meminfo" else "0.01 0 0"
+)
 said = False
 def pause(_):
     global said
@@ -102,6 +109,7 @@ function sandbox(t: TestContext, slots: number) {
     ...process.env,
     AO_VERIFY_SLOT_DIR: dir,
     AO_VERIFY_SLOTS: String(slots),
+    AO_NATIVE_BUILD_SLOTS: "1",
     PYTHONDONTWRITEBYTECODE: "1",
   };
   for (const name of [
@@ -179,6 +187,47 @@ void test(
       holding.push(winner);
     }
     assert.deepEqual([holding.length, waiting.length], [0, 0]);
+  },
+);
+
+void test(
+  "Node and Python share native-build headroom while both try to start",
+  { ...limit, skip: process.platform !== "linux" },
+  async (t) => {
+    const { env } = sandbox(t, 1);
+    const base = start(t, env, "python", "native-build");
+    assert.equal(await next(base), "held");
+    const contenders = languages.map((language) =>
+      start(
+        t,
+        { ...env, AO_NATIVE_BUILD_SLOTS: "3", TEST_HOST_MEM_KIB: String(24 * 2 ** 20) },
+        language,
+        "native-build",
+      ),
+    );
+    const ready = contenders.map(async (worker) => {
+      const first = await next(worker);
+      if (first === "busy") assert.equal(await next(worker), "held");
+      else assert.equal(first, "held");
+      return worker;
+    });
+    const winner = await Promise.race(ready);
+    const probe = start(
+      t,
+      { ...env, AO_NATIVE_BUILD_SLOTS: "3", TEST_HOST_MEM_KIB: String(24 * 2 ** 20) },
+      "python",
+      "native-build",
+    );
+    assert.equal(await next(probe), "busy");
+    probe.child.kill("SIGKILL");
+    winner.child.stdin.end();
+    assert.equal(await next(winner), "released");
+    const waiting = (await Promise.all(ready)).find((worker) => worker !== winner);
+    assert.ok(waiting);
+    waiting.child.stdin.end();
+    assert.equal(await next(waiting), "released");
+    base.child.stdin.end();
+    assert.equal(await next(base), "released");
   },
 );
 

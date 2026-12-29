@@ -725,6 +725,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","succes
     HOME: box.root,
     AO_TEST_TMPDIR: scratchBase,
     AO_VERIFY_SLOT_DIR: slotDir,
+    AO_NATIVE_BUILD_SLOTS: "1",
   };
   const lock = tryLock(join(slotDir, "native-build.lock.sqlite"));
   assert.ok(lock !== undefined);
