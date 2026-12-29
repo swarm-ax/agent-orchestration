@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { admit, withAncestors } from "./admission.ts";
@@ -7,10 +8,14 @@ import { createGitHub, type GitHub } from "./github.ts";
 import type { RestPull } from "./rest-reads.ts";
 import { readWal, type ActiveWal, type ProbeSlot, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
-export type CliDeps = {
+import { waitForQueue, type WaitDeps } from "./wait.ts";
+
+export type CliDeps = Omit<WaitDeps, "github"> & {
   github: Pick<
     GitHub,
     | "pullRest"
+    | "pullStatusRest"
+    | "failureCommentsRest"
     | "openPullsRest"
     | "unresolvedThreadCount"
     | "queuedAtRest"
@@ -21,8 +26,9 @@ export type CliDeps = {
   >;
   repo: string;
   readState?: (() => QueueWal | null) | undefined;
-  out: (line: string) => void;
 };
+const USAGE =
+  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]";
 const WORKFLOW = "land-queue.yml";
 const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
 const queueLabels = ({ labels }: RestPull) =>
@@ -147,6 +153,7 @@ async function status({ github, readState, out }: CliDeps, json: boolean) {
   return 0;
 }
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
+  if (argv[0] === "wait") return waitForQueue(argv.slice(1), deps, USAGE);
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
@@ -166,7 +173,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
     deps.out(`withdrawn: #${number}`);
     return wake(deps, () => othersIdle(deps, number));
   }
-  throw new Error("usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json]");
+  throw new Error(USAGE);
 }
 if (import.meta.main) {
   try {
@@ -179,6 +186,8 @@ if (import.meta.main) {
       repo,
       readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
       out: (line) => console.log(line),
+      sleep: setTimeout,
+      now: Date.now,
     });
   } catch (error) {
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);

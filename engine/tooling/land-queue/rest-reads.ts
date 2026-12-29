@@ -2,6 +2,16 @@ import { isSha } from "./git-ops.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 
 export type RestPull = Omit<PullSnapshot, "unresolvedThreadCount" | "requeueCount" | "queuedAt">;
+type RestPullStatus = RestPull &
+  ({ merged: true; mergeCommitSha: string } | { merged: false; mergeCommitSha: null });
+type FailureComment = {
+  pr: number;
+  headSha: string;
+  requestId: string;
+  reason: string;
+  jobUrl: string;
+  details: string[];
+};
 type Json = Record<string, unknown>;
 type Threads = { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean } };
 type Api = {
@@ -54,6 +64,43 @@ function restPull(value: unknown, repo: string): RestPull {
   };
 }
 
+const FAILURE_MARKER = /^<!-- ao-land-failure: ([1-9]\d*):([0-9a-f]{40}):([\w.-]+) -->$/u;
+const REMOVED = "Removed from the land queue: ";
+const JOB = "Job:";
+
+function failureComment(value: unknown): FailureComment[] {
+  const body = text(object(value, "issue comment")["body"], "issue comment body");
+  const lines = body
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const marker = lines.find((line) => FAILURE_MARKER.test(line)) ?? "";
+  const match = FAILURE_MARKER.exec(marker);
+  if (match === null) return [];
+  const [, pr, headSha = "", requestId = ""] = match;
+  const summary = lines.filter((line) => !FAILURE_MARKER.test(line) && !line.startsWith(JOB));
+  const main =
+    summary.find((line) => line.startsWith(REMOVED)) ??
+    summary.find((line) => line.startsWith("FAIL:")) ??
+    summary[0];
+  if (main === undefined) return [];
+  const mainIndex = summary.indexOf(main);
+  return [
+    {
+      pr: Number(pr),
+      headSha,
+      requestId,
+      reason: main.startsWith(REMOVED) ? main.slice(REMOVED.length) : main,
+      jobUrl:
+        lines
+          .find((line) => line.startsWith(JOB))
+          ?.slice(JOB.length)
+          .trim() ?? "",
+      details: summary.filter((_, index) => index !== mainIndex),
+    },
+  ];
+}
+
 function queueTime(value: unknown): number | undefined {
   const event = object(value, "issue event");
   if (event["event"] !== "labeled") return undefined;
@@ -64,6 +111,8 @@ function queueTime(value: unknown): number | undefined {
 
 type RestReads = {
   pullRest(number: number): Promise<RestPull>;
+  pullStatusRest(number: number): Promise<RestPullStatus>;
+  failureCommentsRest(number: number): Promise<FailureComment[]>;
   openPullsRest(): Promise<RestPull[]>;
   queuedAtRest(number: number): Promise<number>;
   unresolvedThreadCount(number: number): Promise<number>;
@@ -85,6 +134,21 @@ export function restReads({ repo, get, threads }: Api): RestReads {
       const pull = restPull(await get(`${api}/pulls/${number}`), repo);
       if (pull.number !== number) throw malformed("pull request number");
       return pull;
+    },
+    async pullStatusRest(number: number): Promise<RestPullStatus> {
+      const raw = object(await get(`${api}/pulls/${number}`), "pull request");
+      const pull = restPull(raw, repo);
+      if (pull.number !== number) throw malformed("pull request number");
+      const { merged, merge_commit_sha: sha } = raw;
+      if (typeof merged !== "boolean" || (merged && pull.state === "OPEN"))
+        throw malformed("pull request merged status");
+      if (!merged) return { ...pull, merged, mergeCommitSha: null };
+      const mergeCommitSha = text(sha, "merge commit sha");
+      if (!isSha(mergeCommitSha)) throw malformed("merge commit sha");
+      return { ...pull, merged, mergeCommitSha };
+    },
+    async failureCommentsRest(number: number): Promise<FailureComment[]> {
+      return (await pages(`${api}/issues/${number}/comments?`)).flatMap(failureComment);
     },
     async openPullsRest(): Promise<RestPull[]> {
       const rows = await pages(`${api}/pulls?state=open&`);

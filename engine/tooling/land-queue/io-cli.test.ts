@@ -327,6 +327,8 @@ function cli(
   const [log, lines]: [string[], string[]] = [[], []];
   const record = (entry: string) => Promise.resolve(log.push(entry));
   const github = {
+    pullStatusRest: () => assert.fail("unexpected status read"),
+    failureCommentsRest: () => assert.fail("unexpected failure comment read"),
     pullRest: () => Promise.resolve(snapshot(pull)),
     openPullsRest: () => Promise.resolve([...others, pull].map(snapshot)),
     unresolvedThreadCount: () => Promise.resolve(pull.threads.filter((done) => !done).length),
