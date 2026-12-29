@@ -496,3 +496,95 @@ await test("review-round exhausts its 30 s budget without Python or ledger write
     db.close();
   }
 });
+
+void test("non-git self-review keeps the native local path", () => {
+  const sb = makeSandbox("non-git-self");
+  writeFileSync(join(sb.home, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+  const result = dispatchSliceB(
+    "review-round",
+    ["--self", "--ref", "topic", "--run-id", "s1", "--repo-dir", sb.home, "--ledger", sb.ledger],
+    {
+      cwd: sb.home,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env: sb.env,
+        nativeAvailable: false,
+        nodeAvailable: true,
+      },
+    },
+  );
+  assert.equal(result.status, "handled", JSON.stringify(result));
+  assert.equal(readRows(sb.ledger).length, 1);
+});
+
+for (const scenario of ["unrelated", "retry", "contended"] as const) {
+  void test(`review-round keeps scoped admission on ${scenario} lock acquisition`, (t) => {
+    const repo = makeRepo(scenario);
+    const sb = makeSandbox(scenario);
+    let locks = 0;
+    let time = 0;
+    const exec = DatabaseSync.prototype.exec;
+    t.mock.method(performance, "now", () => time);
+    t.mock.method(Atomics, "wait", () => ((time += 5000), "timed-out"));
+    const db = new DatabaseSync(sb.ledger + ".reviews.lock.sqlite");
+    chmodSync(sb.ledger + ".reviews.lock.sqlite", 0o600);
+    exec.call(db, "BEGIN IMMEDIATE");
+    const wait = Atomics.wait;
+    t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+      exec.call(db, "ROLLBACK");
+      return wait(...args);
+    });
+    t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+      if (sql === "BEGIN IMMEDIATE" && this.location()?.endsWith(".reviews.lock.sqlite")) {
+        locks++;
+        if (locks === 1 || scenario === "contended") {
+          const row = {
+            event: "select",
+            role: "reviewer",
+            repo: "demo",
+            ref: scenario === "unrelated" ? "PR-99" : "PR-12",
+            run_id: `race-${locks}`,
+          };
+          writeFileSync(sb.ledger, JSON.stringify(row) + "\n", { flag: "a" });
+        }
+      }
+      return exec.call(this, sql);
+    });
+    try {
+      const result = dispatchSliceB(
+        "review-round",
+        [
+          "--self",
+          "--ref",
+          "PR-12",
+          "--run-id",
+          "s1",
+          "--repo-dir",
+          repo.dir,
+          "--ledger",
+          sb.ledger,
+        ],
+        {
+          cwd: repo.dir,
+          route: {
+            assets: { preferences: { runtime: { engine: "ts" } } },
+            env: sb.env,
+            nativeAvailable: false,
+            nodeAvailable: true,
+          },
+        },
+      );
+      if (scenario === "contended") {
+        assert.equal(result.status, "defer", JSON.stringify(result));
+        assert.equal(result.reason, "the ledger changed meanwhile");
+        assert.equal(locks, 3);
+      } else {
+        assert.equal(result.status, "handled", JSON.stringify(result));
+        assert.equal(result.exitCode, 0, result.stdout);
+        assert.equal(locks, scenario === "retry" ? 2 : 1);
+      }
+    } finally {
+      db.close();
+    }
+  });
+}

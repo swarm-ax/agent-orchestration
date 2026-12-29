@@ -452,3 +452,41 @@ void test("review evidence, first-round manifest and CI finish before the short 
   assert.ok(result.kind === "recorded" && result.written);
   assert.ok(heldMs < 20, String(heldMs));
 });
+
+void test("lax review archive reads preserve escaped NUL and skip malformed rows", () => {
+  assert.deepEqual(
+    race(
+      "archive-nul",
+      () => undefined,
+      (path) => {
+        writeFileSync(
+          path + ".archive-0000000000000001",
+          "bad\n" +
+            JSON.stringify({
+              ...self,
+              run_id: "earlier",
+              note: "a\0b",
+            }) +
+            "\n",
+        );
+      },
+    ),
+    { locks: 1, written: true },
+  );
+});
+
+void test("a duplicate key in an archived review still defers", () => {
+  silentDefer("a review row repeats a key", () =>
+    race(
+      "archive-duplicate",
+      () => undefined,
+      (path) => {
+        const row = JSON.stringify({ ...self, run_id: "earlier" });
+        writeFileSync(
+          path + ".archive-0000000000000001",
+          '{"run_id":"duplicate",' + row.slice(1) + "\n",
+        );
+      },
+    ),
+  );
+});
