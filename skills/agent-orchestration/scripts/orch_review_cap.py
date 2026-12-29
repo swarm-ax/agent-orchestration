@@ -658,10 +658,11 @@ def check_cap_rebase(core, a, row, final, rounds, root):
 
 
 def _accepted_update(core, a, preflight, policy, rounds, final, base, head):
+    ref = policy.ref if preflight.item is not None else core._ledger_ref_key(policy.ref)
     for row in reversed(rounds):
         if (row.get("full_rebase") is not True or row.get("cap_decision") != "land"
                 or _reviewed_range(row) != (base, head)
-                or not core._refs.shadow_match(row, (row["ref"] if preflight.item else core._ledger_ref_key(row["ref"])) == policy.ref,
+                or not core._refs.shadow_match(row, (row["ref"] if preflight.item else core._ledger_ref_key(row["ref"])) == ref,
                                                "cap-update", policy.repo, aliases=policy.aliases)
                 or not selected_review(core, policy.ledger_path, policy.aliases, row, final, preflight.repo_dir,
                                        a, policy.assets, policy.options, required=policy.required)):

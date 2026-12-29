@@ -92,6 +92,7 @@ export interface PolicyFacts {
   readonly router: IdentityRouter;
   /** `get_now(--now)`. */
   now(): Now;
+  checkoutRef(ref: string): string;
   /** `_project_options(repo_dir).get("Repo-name")`; null when absent or unreadable. */
   projectRepoName(): string | null;
   /** `git rev-parse --is-inside-work-tree` exited 0 and printed `true`. */

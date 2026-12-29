@@ -320,7 +320,7 @@ def _set_review_recovery(a, exc, cap_recovery):
 
 
 def _landing_rows(core, policy, strict, names, *, legacy, hold_only=False):
-    ref = policy.ref
+    ref = core._ledger_ref_key(policy.ref) if legacy else policy.ref
 
     def included(row):
         return (not hold_only or core._repo_identity.matches_row(core, row, policy.trusted_names, policy.aliases)
@@ -333,7 +333,7 @@ def _landing_rows(core, policy, strict, names, *, legacy, hold_only=False):
         defer_range_diff_validation=True, names=names, row_filter=included,
     )
     core._sibling_module("orch_identity_shadow_router").observe_rows(
-        core, "landing_rows", rows, require_same=not hold_only, path=policy.ledger_path, repo=policy.repo, ref=ref,
+        core, "landing_rows", rows, require_same=not hold_only, path=policy.ledger_path, repo=policy.repo, ref=policy.ref,
     )
     return rows
 

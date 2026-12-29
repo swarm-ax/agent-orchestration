@@ -1,6 +1,6 @@
 // Shared by the review-only-*.process.test.ts files, split to stay well under the per-file CI deadline.
-// `--ref` without `--target` keeps a flattened policy ref. Unrelated host history must not make it
-// defer, and no row that Python could read for the subject may be skipped (#617 C1-B4).
+// Unrelated host history must not make targetless landing defer, and no row Python could read for
+// the subject may be skipped (#617 C1-B4).
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

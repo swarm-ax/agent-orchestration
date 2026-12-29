@@ -128,16 +128,18 @@ export function entryCheck(
   const { ref, signal, approvalAssets } = p;
   const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git);
   const raw = reviewOnlyForgeRef(a, ref);
+  const flat = ledgerRefKey(raw);
   const item = raw === undefined ? undefined : ld.parseForgeItem(raw);
   if (item && git !== undefined && f.checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0)
     defer("review-only forge ref differs from origin");
-  // Foreign-row and identity filters read the forge item, which a review-only ref flattens.
+  // Use the forge spelling for identity filters even when the policy ref is a fallback label.
   const sp = raw === undefined ? p : Object.assign({}, p, { ref: raw });
-  const num = ld.prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
-  const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
+  const lookup = flat === null || flat === ref ? p : Object.assign({}, p, { ref: flat });
+  const num = ld.prNum(ld.parseForgeItem(lookup.ref)?.itemId ?? lookup.ref);
+  const advice = cl === true && ld.parseForgeItem(lookup.ref) !== undefined;
   const links = issues.length ? issues : a["_linked_issues"];
   const apart: Apart = (row) => disjointLedgerRow(row, sp, links, base);
-  const mixed = checkMixedEvidence(p);
+  const mixed = checkMixedEvidence(lookup);
   const checkShort = shortRefGuard(a, p, base, head);
   const checkAlternate = (r: Row): boolean => {
     mixed(r);
@@ -156,14 +158,13 @@ export function entryCheck(
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
-    if (raw !== undefined && r.ref === ref && read && !own)
-      defer("flattened review-only forge ref");
+    if (flat !== null && r.ref === flat && read && !own) defer("flattened review-only forge ref");
     if (foreignNumber(r, sp, tail === true ? undefined : git)) return;
     if (possiblePlan(r, p, base)) defer(localPlan("local plan", r.ref));
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
-      const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
-      checkEntry(row, p, num, apart, base, head);
+      const row = raw !== undefined && r.ref === raw ? { ...r, ref: lookup.ref } : r;
+      checkEntry(row, lookup, num, apart, base, head);
       checkShort(row);
     });
     if (advice && checkAlternate(r)) later?.(check);

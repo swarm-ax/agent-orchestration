@@ -1,7 +1,6 @@
 // The repository a landing records under: `_landing_repo_identity` and the identity steps of
 // `_landing_policy_body` up to the repository identity hold (cases L3.3-L3.9, L3.N1-L3.N5).
 import { strip, type YamlMap } from "../../core/yaml.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Now } from "../../reviewer-selection/quota.ts";
 import { optStr, type LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
@@ -98,7 +97,7 @@ function checkoutNames(input: PolicyInput, ref: string, signal: Signal, expected
 export function repoIdentity(input: PolicyInput, signal: Signal): RepoIdentity | LandingStop {
   const { a, facts } = input;
   const item = input.prepared?.item;
-  const ref = item === undefined ? (cleanRef(optStr(a, "ref") ?? "") ?? "item") : forgeRef(item);
+  const ref = item === undefined ? facts.checkoutRef(optStr(a, "ref") ?? "") : forgeRef(item);
   const now = facts.now();
   const aliases = repoAliases(input.assets);
   const explicit = optStr(a, "repo_name");

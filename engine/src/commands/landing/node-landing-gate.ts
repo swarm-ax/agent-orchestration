@@ -1,0 +1,74 @@
+import * as rh from "../review/node-round-helpers.ts";
+import {
+  forge as f,
+  nodeGatePorts,
+  parseStamp,
+  recordGate,
+  type Gate,
+} from "../review/node-round-io.ts";
+import type { CompositorGate } from "./compositor.ts";
+import { gateKey, repoAliases, type JsonObject } from "./entry.ts";
+import { logRepo, type p9a } from "./node-facts.ts";
+import type { GateLike } from "./node-review-context.ts";
+
+type Env = p9a.NodeLandingEnv;
+type Ns = Record<string, unknown>;
+export type NodeGate = CompositorGate & GateLike & { setCheckoutRef: (ref: string) => string };
+const GATE_RECORD_WARNING =
+  "note: gate telemetry could not be recorded; restore the local ledger and gate index";
+const G0 = {
+  lastReason: null as NodeGate["lastReason"],
+  landingDecision: null as NodeGate["landingDecision"],
+  protocolReminder: null as NodeGate["protocolReminder"],
+};
+
+export function makeLandingGate(
+  o: Env,
+  a: Ns,
+  lp: string,
+  as: rh.RoundAssets,
+  root: () => string,
+  out: Env["out"],
+): { gate: NodeGate; grants: Map<string, f.PyJson> } {
+  const grants = new Map<string, f.PyJson>();
+  const [{ id, ref }, ports] = [gateKey(a), nodeGatePorts(lp, as, o.env, o.cwd, out)];
+  let checkoutRef: string | undefined;
+  // A native review may receive a narrower gate. Update the state used by the recorder.
+  const setCheckoutRef = (label: string) => (checkoutRef = label);
+  const setInputs = (inputs: Ns | undefined) => {
+    if (inputs === undefined) delete gate.inputs;
+    else gate.inputs = inputs;
+  };
+  const record = (result: Parameters<typeof recordGate>[2], rec = true) => {
+    gate.lastReason = result?.reason ?? null;
+    if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
+    const repo = result ? (gate.repo ?? logRepo(o, root(), repoAliases(as.map))) : null;
+    const data: Gate = {
+      gate: id,
+      label: typeof ref === "string" ? ref : null,
+      checkoutRef,
+      repo: () => repo ?? gate.repo ?? logRepo(o, root(), repoAliases(as.map)),
+      now: () => parseStamp(rh.nowIso(a["now"])),
+      inputs: () => (gate.inputs ? f.toPy(gate.inputs as JsonObject) : null),
+      retryAfter: null,
+      grants,
+    };
+    try {
+      recordGate(ports, data, result);
+    } catch (e) {
+      if (!(e instanceof rh.Defer) && rh.deferralReason(e) === undefined) throw e;
+      ports.print(GATE_RECORD_WARNING);
+    }
+  };
+  const hold: GateLike["hold"] = (reason, action, rec = true, emit = out, detail, followups) => {
+    const act = action !== undefined && action !== null && action !== "";
+    const told = { ...(act ? { action } : {}), ...(detail === undefined ? {} : { detail }) };
+    record({ reason, ...told, ...(followups ? { followups } : {}) }, rec);
+    if (act) emit(`action: ${action}`);
+    return 3;
+  };
+  const recordPassed = () => record(null);
+  const deferReminder = () => undefined;
+  const gate: NodeGate = { ...G0, deferReminder, hold, recordPassed, setInputs, setCheckoutRef };
+  return { gate, grants };
+}

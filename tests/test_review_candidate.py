@@ -138,6 +138,17 @@ class CandidateReviewTests(RetroWorkspace):
         self.record()
         self.held(reason="recorded at the landing head")
 
+    def test_dirty_plan_uses_verified_candidate_ref_without_false_advisory(self):
+        ref = "github.com/o/r#1"
+        self.git("remote", "set-url", "origin", "https://github.com/o/r.git")
+        self.review = tuple(ref if arg == "EX-654" else arg for arg in self.review)
+        self.record()
+        rc, out = self.orch("land-check", "--repo", self.root, "--ref", ref, "--risk", "low", "--plan")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(self.tree, out)
+        self.assertIn("git commit", out)
+        self.assertNotIn("(review-round) current=distinct shadow=same", out)
+
     def test_recorded_in_another_checkout(self):
         other = self.root / "other"
         self.git("worktree", "add", "--detach", other, self.base)

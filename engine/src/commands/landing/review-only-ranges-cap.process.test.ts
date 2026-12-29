@@ -75,7 +75,7 @@ void test("a corrected review that closes the change on a later head holds", (t)
   closes(fx, corrected(fx, close, fx.commit("fix")));
 });
 
-void test("a corrected review that lands defers before the lock", (t) => {
+void test("a corrected review with a verified forge ref lands", (t) => {
   const fx = reviewOnly(t, correction);
-  fx.defers(corrected(fx, { cap_decision: "land" }), "cap author scope");
+  fx.parity(corrected(fx, { cap_decision: "land" }), 0, "action: land now");
 });

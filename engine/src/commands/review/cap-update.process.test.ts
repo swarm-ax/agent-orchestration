@@ -105,7 +105,7 @@ const updateRow = reviewRow(C, D).chain((row) =>
     .record({
       full_rebase: often<unknown>(true, 1, false, undefined),
       cap_decision: often<unknown>("land", "ask", undefined),
-      ref: often<unknown>("PR-7", "pr-7", " PR-7 ", "PR-8", 5, undefined),
+      ref: often<unknown>("PR-7", "pr-7", " PR-7 ", "PR-8", "github.com/o/r#1", 5, undefined),
       // Spellings the catalog cannot resolve: the update asks to restore the model.
       implementer: often<unknown>(
         undefined,
@@ -125,7 +125,7 @@ const FIELDS = {
   shadow: flags,
   selected: flags,
   item: fc.constantFrom<unknown>("PR-7", null),
-  ref: often<unknown>("PR-7", "pr-7", null),
+  ref: often<unknown>("PR-7", "pr-7", " PR-7 ", "github.com/o/r#1", null),
   repo: often<unknown>("acme/app", "", null),
   ledger: often<unknown>("/ledger.jsonl", "", null),
   required: fc.constantFrom<unknown>(false, true, true, 1, 0),

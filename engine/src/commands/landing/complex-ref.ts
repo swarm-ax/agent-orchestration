@@ -295,7 +295,9 @@ export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
   if ((target !== undefined && target !== null) || ld.usesLandingForge(a) || raw === undefined)
     return undefined;
   // Other forges can require identity resolution even for exact-range evidence.
-  return raw.startsWith("github.com/") && ld.parseForgeItem(raw) && cleanRef(raw) === ref
+  return raw.startsWith("github.com/") &&
+    ld.parseForgeItem(raw) &&
+    (raw === ref || cleanRef(raw) === ref)
     ? raw
     : undefined;
 }

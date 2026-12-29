@@ -99,7 +99,7 @@ export function repeatedShortClaim(raw: Entry[1], ref: string, namespace: unknow
 // comparison on every exit, including a nested pre-lock probe or a Defer.
 let differences: Mark[] | undefined;
 let reported = false;
-// Python names the supplied claim, which a review-only forge ref flattens in the policy.
+// Python names the supplied claim, even when the policy uses a fallback label.
 let claimed: string | undefined;
 export function withRefShadow<T>(work: () => T): T {
   const [prior, priorReported, priorClaim] = [differences, reported, claimed];

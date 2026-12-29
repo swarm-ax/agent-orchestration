@@ -133,6 +133,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
       ),
     ),
     now: () => stampToNow(nowIso(a["now"])),
+    checkoutRef: (ref) => rev.reviewCheckoutRef(git, ref),
     projectRepoName: () => rev.projectRepoName(d) ?? null,
     isWorkTree: () => git(["rev-parse", "--is-inside-work-tree"]).text.trim() === "true",
     logRepo: (al) => logRepo(o, d, al),
