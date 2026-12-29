@@ -84,7 +84,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         )
         self.assertIn("timeout-minutes: 15\n", queue_process)
         self.assertIn(
-            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]\n',
+            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]\n',
             queue_process,
         )
         self.assertIn("defaults: *engine-defaults\n", queue_process)

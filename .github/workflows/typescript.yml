@@ -572,8 +572,8 @@ jobs:
         uses: *upload-recovery
         with: *recovery-artifact
 
-  # Full 8-shard process tests for merge_group, push, and workflow_dispatch. They start only after
-  # unit/gates succeed, so a broken batch fails fast without spending eight more runners.
+  # Full 12-shard process tests for merge_group, push, and workflow_dispatch. They start only after
+  # unit/gates succeed, so a broken batch fails fast without spending twelve more runners.
   ts-process-queue:
     needs: [ts-selection, ts-unit-and-gates]
     if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' }}
@@ -582,7 +582,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
