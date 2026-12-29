@@ -92,12 +92,33 @@ void test("hasFastTierDefault matches Codex TOML and Claude JSON rules", (t) => 
       'profile = "work"\n[profiles.work]\nservice_tier = "priority"\n',
       true,
     ],
+    [
+      "c-profile-single-quote.toml",
+      "codex",
+      "profile = 'work'\n[profiles.'work']\nservice_tier = 'fast'\n",
+      true,
+    ],
+    [
+      "c-profile-spaced-header.toml",
+      "codex",
+      'profile = "work"\n[ profiles.work ]\nservice_tier = "fast"\n',
+      true,
+    ],
+    ["c-multiline-array.toml", "codex", 'items = [\n  [1],\n]\nservice_tier = "fast"\n', true],
+    [
+      "c-quoted-key.toml",
+      "codex",
+      '"profile" = "work"\n[profiles.work]\nservice_tier = "fast"\n',
+      true,
+    ],
+    ["c-escaped-key.toml", "codex", '"service\\u005ftier" = "fast"\n', true],
     ["c-multiline.toml", "codex", 'note = """hello"""\n', true],
     ["c-dotted.toml", "codex", 'profiles.work.service_tier = "default"\n', true],
     ["j-empty.json", "claude", "{}", false],
     ["j-false.json", "claude", '{"fastMode": false}', false],
     ["j-other.json", "claude", '{"theme": "dark"}', false],
-    ["j-invalid.json", "claude", "{not json", false],
+    ["j-invalid.json", "claude", "{not json", true],
+    ["j-nan.json", "claude", '{"x": NaN, "fastMode": true}', true],
     ["j-fast.json", "claude", '{"fastMode": true}', true],
   ];
   for (const [name, backend, content, expected] of cases) {
@@ -116,7 +137,6 @@ void test("probe --capabilities handles non-fast config.toml and settings.json w
     [".codex/config.toml", '[profiles.fast]\nservice_tier = "fast"\n', "unselected fast profile"],
     [".claude/settings.json", '{"fastMode": false}\n', "claude fastMode false"],
     [".claude/settings.json", '{"theme": "dark"}\n', "claude unrelated settings"],
-    [".claude/settings.json", "{invalid json", "claude invalid json"],
   ];
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   for (const [rel, content, label] of configs) {
@@ -146,8 +166,31 @@ void test("probe --capabilities still defers on active fast-tier or ambiguous TO
       'profile = "fast"\n[profiles.fast]\nservice_tier = "fast"\n',
       "codex selected fast profile",
     ],
+    [
+      ".codex/config.toml",
+      "profile = 'work'\n[profiles.'work']\nservice_tier = 'fast'\n",
+      "R1: codex single-quoted profile header",
+    ],
+    [
+      ".codex/config.toml",
+      'profile = "work"\n[ profiles.work ]\nservice_tier = "fast"\n',
+      "R1: codex spaced profile header",
+    ],
+    [
+      ".codex/config.toml",
+      'items = [\n  [1],\n]\nservice_tier = "fast"\n',
+      "R3: codex multiline array before fast tier",
+    ],
+    [
+      ".codex/config.toml",
+      '"profile" = "work"\n[profiles.work]\nservice_tier = "fast"\n',
+      "R4: codex quoted profile key",
+    ],
+    [".codex/config.toml", '"service\\u005ftier" = "fast"\n', "R4: codex escaped service_tier key"],
     [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".claude/settings.json", '{"fastMode": true}\n', "claude fastMode true"],
+    [".claude/settings.json", '{"x": NaN, "fastMode": true}\n', "R5: claude NaN with fastMode"],
+    [".claude/settings.json", '\uFEFF{"fastMode": true}\n', "R5: claude UTF-8 BOM with fastMode"],
   ];
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
   for (const [rel, content, label] of cases) {
@@ -161,6 +204,43 @@ void test("probe --capabilities still defers on active fast-tier or ambiguous TO
     assert.equal(ts.status, "defer", label);
     assert.deepEqual(snapshotTree(dir), before, label);
   }
+});
+
+void test("R2/R5: defers on catalog.local.yaml quirks and UTF-16 settings.json matching Python", (t) => {
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+
+  // R2: catalog.local.yaml overrides quirks.codex.standard_service_tiers
+  const r2Dir = sandbox(t);
+  writeFileSync(join(r2Dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+  writeFileSync(
+    join(r2Dir, "catalog.local.yaml"),
+    "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+    "utf8",
+  );
+  mkdirSync(join(r2Dir, ".codex"));
+  writeFileSync(join(r2Dir, ".codex/config.toml"), 'service_tier = "auto"\n', "utf8");
+  const r2Before = snapshotTree(r2Dir);
+  const r2Py = runPython(args, r2Dir, baseEnv(r2Dir));
+  assert.equal(r2Py.exitCode, 0, r2Py.stderr);
+  assert.equal(r2Py.stdout.includes("service_tier to default"), true, r2Py.stdout);
+  const r2Ts = runProbeCapabilities(args, { cwd: r2Dir, env: baseEnv(r2Dir), home: r2Dir });
+  assert.equal(r2Ts.status, "defer", "R2: catalog.local.yaml quirks must defer");
+  assert.deepEqual(snapshotTree(r2Dir), r2Before, "R2: zero writes on defer");
+
+  // R5: UTF-16 LE settings.json with fastMode: true
+  const r5Dir = sandbox(t);
+  writeFileSync(join(r5Dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+  mkdirSync(join(r5Dir, ".claude"));
+  const utf16 = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from('{"fastMode": true}\n', "utf16le"),
+  ]);
+  writeFileSync(join(r5Dir, ".claude/settings.json"), utf16);
+  const r5Py = runPython(args, r5Dir, baseEnv(r5Dir));
+  assert.equal(r5Py.exitCode, 0, r5Py.stderr);
+  assert.equal(r5Py.stdout.includes("fastMode to false"), true, r5Py.stdout);
+  const r5Ts = runProbeCapabilities(args, { cwd: r5Dir, env: baseEnv(r5Dir), home: r5Dir });
+  assert.equal(r5Ts.status, "defer", "R5: UTF-16 settings.json must defer");
 });
 
 void test("runLiveProbeCommand handles non-fast config.toml and settings.json with Python parity", (t) => {

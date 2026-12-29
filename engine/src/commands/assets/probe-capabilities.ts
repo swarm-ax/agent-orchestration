@@ -88,6 +88,7 @@ function checkFastTierConfig(
   cwd: string,
   home: string | undefined,
   env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+  assets: string,
 ): void {
   for (const [override, defaultDir, file, backend] of [
     [env.CODEX_HOME, ".codex", "config.toml", "codex"],
@@ -105,7 +106,8 @@ function checkFastTierConfig(
     } catch {
       deferNow("fast-tier config access needs Python");
     }
-    if (present && hasFastTierDefault(path, backend)) deferNow("fast-tier config needs Python");
+    if (present && hasFastTierDefault(path, backend, assets))
+      deferNow("fast-tier config needs Python");
   }
 }
 
@@ -215,8 +217,8 @@ export function runProbeCapabilities(
     const home = nonempty(options?.home ?? env.HOME);
     const givenAssets = flags.get("--assets") ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
     if (givenAssets === undefined && home === undefined) deferNow("default assets need HOME");
-    checkFastTierConfig(cwd, home, env);
     const assets = fileArg(cwd, givenAssets ?? assetsPath(env, home ?? ""));
+    checkFastTierConfig(cwd, home, env, assets);
     const beside = dirname(resolve(assets));
     const notices = checkAssets(assets, env, home);
     const givenLedger = flags.get("--ledger");

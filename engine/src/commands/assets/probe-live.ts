@@ -83,7 +83,7 @@ function checkFastTier(r: Pre, extra: readonly string[]) {
   ];
   for (const [f, backend] of checks) {
     try {
-      if (r.ops.lstat(f) !== undefined && defaults.hasFastTierDefault(f, backend))
+      if (r.ops.lstat(f) !== undefined && defaults.hasFastTierDefault(f, backend, r.raw))
         res.deferNow("fast-tier");
     } catch {
       res.deferNow("fast-tier");

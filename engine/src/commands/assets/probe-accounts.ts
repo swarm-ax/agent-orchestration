@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
 import { loadCatalog, parseTime } from "../../reviewer-selection/entry.ts";
@@ -97,11 +97,57 @@ export function lockMissingAccounts(path: string, result: CommandResult): Comman
 const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-function readFastTierText(path: string): string | undefined {
+function readFastTierBytes(
+  path: string,
+): { kind: "missing" } | { kind: "error" } | { kind: "ok"; bytes: Buffer } {
   try {
-    return UTF8_FATAL.decode(readFileSync(path));
+    return { kind: "ok", bytes: readFileSync(path) };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? { kind: "missing" } : { kind: "error" };
+  }
+}
+
+function hasLocalCatalogQuirks(assetsPath: string | undefined): boolean {
+  if (assetsPath === undefined) return false;
+  const localPath = join(dirname(resolve(assetsPath)), "catalog.local.yaml");
+  if (lstatSync(localPath, { throwIfNoEntry: false }) === undefined) return false;
+  const read = readFastTierBytes(localPath);
+  if (read.kind === "missing") return false;
+  if (read.kind === "error") return true;
+  try {
+    const text = UTF8_FATAL.decode(read.bytes);
+    return text.includes("quirks") || text.includes("standard_service_tiers");
   } catch {
-    return undefined;
+    return true;
+  }
+}
+
+function hasBom(bytes: Buffer): boolean {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return true;
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return true;
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return true;
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x00 &&
+    bytes[2] === 0xfe &&
+    bytes[3] === 0xff
+  );
+}
+
+function hasClaudeFastTier(bytes: Buffer): boolean {
+  if (hasBom(bytes)) return true;
+  try {
+    const parsed: unknown = JSON.parse(UTF8_FATAL.decode(bytes));
+    return (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).fastMode === true
+    );
+  } catch {
+    return true;
   }
 }
 
@@ -118,19 +164,28 @@ type TomlState = {
   readonly profileTiers: Map<string, string>;
 };
 
-function stripTomlComment(line: string): string {
+function scanTomlCode(line: string): { code: string; balanced: boolean } {
   let quote: string | undefined;
+  let depth = 0;
+  let end = line.length;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i] ?? "";
     if (quote !== undefined) {
-      if (ch === quote) quote = undefined;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "#") {
-      return line.slice(0, i);
+      if (ch === "\\" && quote === '"') i++;
+      else if (ch === quote) quote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "#") {
+      end = i;
+      break;
+    } else if (ch === "[" || ch === "{") depth++;
+    else if (ch === "]" || ch === "}") {
+      depth--;
+      if (depth < 0) return { code: line.slice(0, end), balanced: false };
     }
   }
-  return line;
+  return { code: line.slice(0, end).trim(), balanced: quote === undefined && depth === 0 };
 }
 
 function parseTomlStringValue(raw: string): string | undefined {
@@ -142,7 +197,7 @@ function parseTomlStringValue(raw: string): string | undefined {
   return inner.includes(quote) || inner.includes("\\") ? undefined : inner;
 }
 
-function isProfileChar(ch: string): boolean {
+function isIdentChar(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return (
     (c >= 48 && c <= 57) ||
@@ -153,30 +208,47 @@ function isProfileChar(ch: string): boolean {
   );
 }
 
-function parseTomlProfileHeader(code: string): string | undefined {
-  if (!code.startsWith("[profiles.") || !code.endsWith("]")) return undefined;
-  const body = code.slice("[profiles.".length, -1);
-  if (body.startsWith('"') && body.endsWith('"')) return parseTomlStringValue(body);
-  if (!body) return undefined;
-  for (let i = 0; i < body.length; i++) {
-    if (!isProfileChar(body[i] ?? "")) return undefined;
+function isBareIdent(text: string): boolean {
+  if (!text) return false;
+  for (let i = 0; i < text.length; i++) {
+    if (!isIdentChar(text[i] ?? "")) return false;
   }
-  return body;
+  return true;
+}
+
+function parseTomlSection(code: string): TomlSection | undefined {
+  if (!code.startsWith("[") || !code.endsWith("]")) return undefined;
+  const inner = code.slice(1, -1).trim();
+  if (!inner || inner.includes(",")) return undefined;
+  if (inner.startsWith("profiles")) {
+    const after = inner.slice("profiles".length).trimStart();
+    if (!after.startsWith(".")) return after === "" ? "other" : undefined;
+    const rawName = after.slice(1).trim();
+    const quoted = parseTomlStringValue(rawName);
+    const name = quoted ?? (isBareIdent(rawName) ? rawName : undefined);
+    return name === undefined ? undefined : { profile: name };
+  }
+  return inner.includes("profiles") ? undefined : "other";
 }
 
 function applyTomlLine(state: TomlState, line: string): boolean {
-  const code = stripTomlComment(line).trim();
+  const { code, balanced } = scanTomlCode(line);
+  if (!balanced) return false;
   if (!code) return true;
   if (code.startsWith("[")) {
-    const profile = parseTomlProfileHeader(code);
-    state.section = profile === undefined ? "other" : { profile };
+    const section = parseTomlSection(code);
+    if (section === undefined) return false;
+    state.section = section;
     return true;
   }
   const eq = code.indexOf("=");
-  const key = eq < 0 ? "" : code.slice(0, eq).trim();
+  if (eq <= 0) return false;
+  const key = code.slice(0, eq).trim();
+  if (!isBareIdent(key)) return false;
+  const rhs = code.slice(eq + 1).trim();
   const isTarget = key === "service_tier" || (state.section === "root" && key === "profile");
   if (isTarget) {
-    const value = parseTomlStringValue(code.slice(eq + 1));
+    const value = parseTomlStringValue(rhs);
     if (value === undefined) return false;
     if (state.section === "root" && key === "profile") state.selectedProfile = value;
     else if (state.section === "root") state.rootTier = value;
@@ -184,7 +256,7 @@ function applyTomlLine(state: TomlState, line: string): boolean {
       state.profileTiers.set(state.section.profile, value);
     return true;
   }
-  return !code.includes("service_tier") && !code.includes("profiles.");
+  return !rhs.includes("service_tier") && !rhs.includes("profiles.");
 }
 
 // Fail closed (return true) on complex/ambiguous TOML so Python's tomllib handles it.
@@ -207,19 +279,19 @@ function hasCodexFastTier(raw: string): boolean {
 }
 
 /** True when a Codex/Claude config file may set a non-standard fast tier (matches `_fast_provider_defaults`). */
-export function hasFastTierDefault(path: string, backend: "codex" | "claude"): boolean {
-  const raw = readFastTierText(path);
-  if (raw === undefined) return false;
-  if (backend === "codex") return hasCodexFastTier(raw);
+export function hasFastTierDefault(
+  path: string,
+  backend: "codex" | "claude",
+  assetsPath?: string,
+): boolean {
+  if (hasLocalCatalogQuirks(assetsPath)) return true;
+  const read = readFastTierBytes(path);
+  if (read.kind === "missing") return false;
+  if (read.kind === "error") return true;
+  if (backend === "claude") return hasClaudeFastTier(read.bytes);
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      (parsed as Record<string, unknown>).fastMode === true
-    );
+    return hasCodexFastTier(UTF8_FATAL.decode(read.bytes));
   } catch {
-    return false;
+    return true;
   }
 }
