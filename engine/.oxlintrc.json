@@ -159,9 +159,7 @@
         "swarmready/no-file-handoff-by-existence": "off",
         "swarmready/no-long-fixed-sleeps": "off",
         "swarmready/no-real-time-sleeps": "off",
-        "swarmready/no-short-runtime-timeouts": "off",
         "swarmready/no-skipped-node-tests": "off",
-        "swarmready/no-fixed-listen-ports": "off",
         "swarmready/no-unit-child-processes": "off"
       }
     }

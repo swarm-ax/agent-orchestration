@@ -87,7 +87,6 @@ const timingCases = {
     "if (existsSync('fixture')) consume();",
     "while (existsSync('fixture')) {}",
   ),
-  "test-timing/no-fixed-listen-ports": timingCase("server.listen(0);", "server.listen(3000);"),
   "test-timing/no-long-fixed-sleeps": timingCase(
     "queueMicrotask(callback);",
     "setTimeout(callback, 1000);",
@@ -95,10 +94,6 @@ const timingCases = {
   "test-timing/no-real-time-sleeps": timingCase(
     "queueMicrotask(callback);",
     "setTimeout(callback, 10);",
-  ),
-  "test-timing/no-short-runtime-timeouts": timingCase(
-    "import test from 'node:test';\ntest('fixture', { timeout: 5000 }, () => {});",
-    "import test from 'node:test';\ntest('fixture', { timeout: 1000 }, () => {});",
   ),
   "test-timing/no-skipped-node-tests": timingCase(
     "import test from 'node:test';\ntest('fixture', () => {});",
