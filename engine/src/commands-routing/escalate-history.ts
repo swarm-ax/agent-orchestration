@@ -21,12 +21,10 @@ function handbacks(
   key: (row: Row, index: number) => unknown,
 ): number {
   const latest = new Map<unknown, Row>();
-  const now = host.now.ms * 1000;
   for (const [index, row] of rows.entries()) {
-    if (!HANDBACK_OUTCOMES.includes(row.outcome)) continue;
-    const stamp = stampOf(row.ts);
-    if (stamp === undefined || stamp > now || now - stamp > hours * 3600000000) continue;
-    latest.set(key(row, index), row);
+    const age = host.now.ms * 1000 - (stampOf(row.ts) ?? Infinity);
+    if (age >= 0 && age <= hours * 3600000000 && HANDBACK_OUTCOMES.includes(row.outcome))
+      latest.set(key(row, index), row);
   }
   const design = preference(host.assets, "select.count_design_blocks") === true;
   return [...latest.values()].filter((row) => {
@@ -52,18 +50,20 @@ function statusHandback(
   const hours = preferenceNumber(host.assets, "select.early_handback_window_hours", 24);
   if (limit === 0) return { lines: [] };
   const rung = rungOf(host, current.provider, current.model, current.effort);
-  const rows = host.rows.filter(
-    (row) => row.event === "complete" && entryRole(row) === "implementer",
-  );
-  const every = handbacks(rows, host, rung, hours, (row) =>
+  const rows = host.rows.filter((r) => r.event === "complete" && entryRole(r) === "implementer");
+  // The advisory skips a run or repository that is not text; the item's count keys such a run by row.
+  const isText = (value: unknown): boolean => typeof (value ?? "") === "string";
+  const named = rows.filter((row) => isText(row.repo) && isText(row.run_id));
+  const every = handbacks(named, host, rung, hours, (row) =>
     JSON.stringify([row.repo ?? null, ledgerRefKey(row.ref), row.run_id ?? null]),
   );
   const own = rows.filter((row) => HANDBACK_OUTCOMES.includes(row.outcome) && belongs(row, at));
-  const count = handbacks(own, host, rung, hours, (row, index) => row.run_id ?? index);
-  const lines =
-    every < limit
-      ? []
-      : [`advisory: select would demote ${rung} (${every} early handbacks in ${hours}h)`];
+  const count = handbacks(own, host, rung, hours, ({ repo, run_id: run }, index) =>
+    JSON.stringify([repo ?? null, typeof run === "string" && run !== "" ? run : index]),
+  );
+  const lines: string[] = [];
+  if (every >= limit)
+    lines.push(`advisory: select would demote ${rung} (${every} early handbacks in ${hours}h)`);
   if (count === 0 || (count >= limit && pairs.every((other) => other === pair))) return { lines };
   const act =
     count >= limit

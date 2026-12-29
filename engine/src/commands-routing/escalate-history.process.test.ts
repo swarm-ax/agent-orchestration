@@ -364,6 +364,49 @@ const statusCases: Case[] = [
     says: "remove codex:gpt-6-2-sol from --available",
   },
   {
+    name: "one run under two repository spellings keeps both handbacks",
+    edit: all(handback({ repo: "orchard-old" }), handback({ outcome: "blocked-design" })),
+    flags: status,
+    quiet: true,
+    says: "continue (1 of 2)",
+  },
+  {
+    name: "one run under two repository spellings counts twice",
+    edit: all(handback({ repo: "orchard-old" }), handback()),
+    flags: status,
+    quiet: true,
+    says: "remove codex:gpt-6-2-sol from --available",
+  },
+  {
+    name: "handbacks with an empty run each count for the item",
+    edit: all(handback({ run_id: "" }), handback({ run_id: "", note: "again" })),
+    flags: status,
+    quiet: true,
+    says: "remove codex:gpt-6-2-sol from --available",
+  },
+  ...[456, 123].map((run): Case => ({
+    name: `handbacks with the numeric runs 123 and ${run} count for the item without an advisory`,
+    edit: all(handback({ run_id: 123 }), handback({ run_id: run, note: "again" })),
+    flags: status,
+    quiet: true,
+    says: "remove codex:gpt-6-2-sol from --available",
+  })),
+  {
+    name: "another item's numeric runs do not advise",
+    edit: all(handback({ ref: "item-8", run_id: 123 }), handback({ ref: "item-8", run_id: 456 })),
+    flags: status,
+    says: "escalation 1 of 2",
+  },
+  {
+    name: "a numeric repository does not advise",
+    edit: all(
+      handback({ ref: "item-8", repo: 999 }),
+      handback({ ref: "item-8", repo: 999, run_id: "early-2" }),
+    ),
+    flags: status,
+    says: "escalation 1 of 2",
+  },
+  {
     name: "another item's handbacks only advise",
     edit: all(
       handback({ ref: "item-70", ...identity("item-70") }),
