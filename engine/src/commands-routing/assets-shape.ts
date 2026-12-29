@@ -3,6 +3,8 @@ import { lstatSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import {
+  selectApprovalPreferenceRules,
+  selectApprovalProviderRules,
   selectPreferencesRule,
   selectQuotaRules,
   selectRootRules,
@@ -86,6 +88,7 @@ const provider = shaped(
     ["model_efforts", modelEfforts],
     ...selectQuotaRules(false),
     ["groups", listOf(closedGroup)],
+    ...selectApprovalProviderRules(),
   ]),
   ["id", "status"],
 );
@@ -96,6 +99,7 @@ const CLOSED_PREFERENCES = new Map<string, Check>([
   ["pay_per_use", oneOf("never", "ask")],
   ["models", shaped(new Map([["avoid", avoidList]]))],
   ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
+  ...selectApprovalPreferenceRules(),
 ]);
 const ASSETS = shaped(
   new Map([

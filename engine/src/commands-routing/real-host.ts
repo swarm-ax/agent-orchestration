@@ -19,13 +19,13 @@ import { deferNow, ledgerFile, type RoutingEnv } from "./types.ts";
 export function requireRefusalHost(
   env: RoutingEnv,
   pairs: readonly string[],
-  also: { pausedRef?: string; select?: boolean },
+  also: { pausedRef?: string; select?: boolean; approvals?: boolean },
 ): AssetsView {
   requirePlainPath(env);
   try {
     const path = resolve(env.cwd, env.assetsPath);
     const view = openAssets({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env });
-    requireQuietAssets(view.raw, path);
+    requireQuietAssets(view.raw, path, also.approvals === true);
     // An alias that names two pools drops or refuses an offer.
     for (const pair of ["", ...pairs]) view.canonicalProvider(pair.split(":")[0] ?? "");
     if (also.select === true) {
