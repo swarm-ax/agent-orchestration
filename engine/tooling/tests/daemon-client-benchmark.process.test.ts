@@ -210,7 +210,7 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
     writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
     writeFileSync(
       join(engine, "tooling", "parity", "scriptc-map-iter-guard.ts"),
-      "export async function guardMapIterators() {}\n",
+      "export const INTL_ACTION = 'Replace Intl';\nexport async function guardNativeIr() {}\n",
     );
     mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
     symlinkSync(join(engineRoot, "node_modules", "knip"), join(engine, "node_modules", "knip"));

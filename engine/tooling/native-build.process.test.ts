@@ -63,7 +63,7 @@ function checkout(t: TestContext, version: string) {
   // The guard's own test runs the real scriptc; here it only records the entries it was given.
   writeFileSync(
     join(engine, "tooling", "parity", "scriptc-map-iter-guard.ts"),
-    `import { appendFileSync } from "node:fs";\nexport async function guardMapIterators(entries: string[]) {\n  appendFileSync(${JSON.stringify(guards)}, entries.join(" ") + "\\n");\n}\n`,
+    `import { appendFileSync } from "node:fs";\nexport const INTL_ACTION = 'Replace Intl';\nexport async function guardNativeIr(entries: string[]) {\n  appendFileSync(${JSON.stringify(guards)}, entries.join(" ") + "\\n");\n}\n`,
   );
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -499,7 +499,7 @@ await test("a failing scriptc#5798 IR guard stops the build before it writes the
   const box = checkout(t, '  version: "1.2.3"');
   writeFileSync(
     join(box.root, "engine", "tooling", "parity", "scriptc-map-iter-guard.ts"),
-    'export async function guardMapIterators() {\n  throw new Error("1 Map entries-iterator loop(s)");\n}\n',
+    'export const INTL_ACTION = "Replace Intl";\nexport async function guardNativeIr() {\n  throw new Error("1 Map entries-iterator loop(s)");\n}\n',
   );
   const result = box.build();
   assert.equal(result.status, 1);
