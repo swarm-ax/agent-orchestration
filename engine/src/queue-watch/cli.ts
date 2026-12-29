@@ -4,10 +4,11 @@ import { pythonRegex } from "../parity/regex.ts";
 import { healthStatus, RETRY_ACTION } from "./health.ts";
 // `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
 import { heldNoticeLine } from "./held-health.ts";
+import { runServiceInstall } from "./service-install.ts";
 import { addWatch, readRecords, removeWatch, REPO_SLUG, SHA, stateDir, type Env } from "./store.ts";
 
 export const USAGE =
-  "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status | serve [--once] [--interval <seconds>]";
+  "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status | serve [--once] [--interval <seconds>] | install [--apply] | uninstall [--apply]";
 const NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
 const out = (line: string): void => console.log(line);
@@ -92,8 +93,20 @@ function dispatch(args: string[], env: Env): number {
   return 0;
 }
 
-export function runQueueWatch(args: string[], env: Env): number {
+export function runQueueWatch(args: string[], env: Env, platform?: string): number {
   try {
+    const [route, ...rest] = args;
+    if (route === "install" || route === "uninstall") {
+      const { values } = parseArgs({
+        args: rest,
+        options: { apply: { type: "boolean" }, help: OPTIONS.help },
+      });
+      if (values.help === true) {
+        out(USAGE);
+        return 0;
+      }
+      return runServiceInstall(route, values.apply === true, env, platform);
+    }
     return dispatch(args, env);
   } catch (error) {
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);

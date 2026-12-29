@@ -59,13 +59,17 @@ function leaseHeld(lock: string): boolean {
   }
 }
 
+export function hasServiceLease(dir: string): boolean {
+  const lock = serviceLock(dir);
+  return stat(lock)?.isFile() === true && leaseHeld(lock);
+}
+
 /** The marker records install intent. The exclusive service lease establishes liveness. */
 export function inspectService(dir: string, now: number): { active: boolean; status: string } {
   const enabled = stat(join(dir, "enabled"));
   if (enabled !== undefined && !enabled.isFile())
     return { active: false, status: "unhealthy (invalid enabled marker)" };
-  const lock = serviceLock(dir);
-  if (stat(lock)?.isFile() === true && leaseHeld(lock)) {
+  if (hasServiceLease(dir)) {
     const problem = checked(dir, now);
     return { active: true, status: problem === "" ? "running" : `unhealthy (${problem})` };
   }
