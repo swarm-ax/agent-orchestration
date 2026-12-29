@@ -21,16 +21,27 @@ export type LaunchRubric = {
   coordination: number;
 };
 
+export type LaunchWorkspace = {
+  strategy: "root" | "worktree" | "existing_worktree";
+  present: boolean;
+  base?: string;
+  branch?: string;
+  worktreePath?: string;
+  children?: string;
+};
+
 export type ParsedLaunchSpec = {
   harness: string;
   compiled: boolean;
   role: "implementer" | "reviewer" | "orchestrator";
   title: string;
   repo: string | undefined;
+  briefText: string;
   rubric: LaunchRubric;
   ladder: "auto" | readonly string[] | undefined;
   implementer: string | undefined;
   available: readonly string[];
+  workspace: LaunchWorkspace;
   caps: {
     maxEscalations: number | undefined;
     maxChildrenPerPool: number | undefined;
@@ -113,19 +124,24 @@ function headProblems(spec: YamlMap, errors: string[]): void {
   for (const key of ["title", "repo", "harness"]) textProblem(spec.get(key), key, errors);
 }
 
-function briefProblems(spec: YamlMap, directory: string, errors: string[]): void {
+function briefProblems(spec: YamlMap, directory: string, errors: string[]): string {
   const compiled = spec.has("brief_inputs");
   if (compiled && spec.has("brief")) errors.push("use brief_inputs or brief, not both");
   const raw = spec.get(compiled ? "brief_inputs" : "brief");
   if (!isText(raw)) {
     errors.push("brief: required relative path to a non-empty brief file");
-    return;
+    return "";
   }
   const name = strip(raw);
   if (name.includes("\0")) deferNow("path needs Python");
   const path = isAbsolute(name) ? name : `${directory}/${name}`;
-  if (!isFile(path)) errors.push(`brief: file not found: ${name}`);
-  else if (strip(readText(path)) === "") errors.push(`brief: file is empty: ${name}`);
+  if (!isFile(path)) {
+    errors.push(`brief: file not found: ${name}`);
+    return "";
+  }
+  const text = readText(path);
+  if (strip(text) === "") errors.push(`brief: file is empty: ${name}`);
+  return text;
 }
 
 function rubricProblems(spec: YamlMap, errors: string[]): void {
@@ -305,9 +321,28 @@ function readAvailableList(spec: YamlMap, cliAvailable: string | undefined): str
   return parts.filter((pair) => pair !== "");
 }
 
+function readWorkspace(spec: YamlMap): LaunchWorkspace {
+  const raw = spec.get("workspace");
+  if (!(raw instanceof Map)) return { strategy: "root", present: false };
+  const strategy = raw.get("strategy") as LaunchWorkspace["strategy"];
+  const base = raw.get("base");
+  const branch = raw.get("branch");
+  const worktreePath = raw.get("worktree_path");
+  const children = raw.get("children");
+  return {
+    strategy,
+    present: true,
+    ...(isText(base) ? { base: strip(base) } : {}),
+    ...(isText(branch) ? { branch: strip(branch) } : {}),
+    ...(isText(worktreePath) ? { worktreePath: strip(worktreePath) } : {}),
+    ...(isText(children) ? { children: strip(children) } : {}),
+  };
+}
+
 function buildParsedSpec(
   path: string,
   spec: YamlMap,
+  briefText: string,
   cliAvailable: string | undefined,
 ): ParsedLaunchSpec {
   const harness = spec.get("harness");
@@ -330,6 +365,7 @@ function buildParsedSpec(
     role: spec.get("role") as "implementer" | "reviewer" | "orchestrator",
     title: isText(title) ? strip(title) : (path.split("/").at(-1) ?? path),
     repo: isText(repo) ? strip(repo) : undefined,
+    briefText,
     rubric: {
       size: rawRubric.get("size") as number,
       uncertainty: rawRubric.get("uncertainty") as number,
@@ -341,6 +377,7 @@ function buildParsedSpec(
     ladder,
     implementer: isText(rawImpl) ? strip(rawImpl) : undefined,
     available: readAvailableList(spec, cliAvailable),
+    workspace: readWorkspace(spec),
     caps: readCaps(spec),
     plan: isText(rawPlan) ? strip(rawPlan) : undefined,
     multiItem: Boolean(rawMulti),
@@ -362,7 +399,7 @@ export function readLaunchSpec(
     return { errors: [`${path}: must be a non-empty YAML map`] };
   const errors: string[] = [];
   headProblems(spec, errors);
-  briefProblems(spec, dirname(resolve(cwd, path)), errors);
+  const briefText = briefProblems(spec, dirname(resolve(cwd, path)), errors);
   rubricProblems(spec, errors);
   ladderProblems(spec, errors);
   implementerProblems(spec, catalog, errors);
@@ -371,5 +408,5 @@ export function readLaunchSpec(
   capProblems(spec, errors);
   planProblems(spec, errors);
   if (errors.length > 0) return { errors };
-  return buildParsedSpec(path, spec, cliAvailable);
+  return buildParsedSpec(path, spec, briefText, cliAvailable);
 }

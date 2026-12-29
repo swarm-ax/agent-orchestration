@@ -1,11 +1,21 @@
 // Pure payload formatting, ledger row building, CLI output formatting, and atomic private file
 // writing for `orch launch` (parity with `orch_dispatch_launch.py` and `orch_launch_reporting.py`).
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { writeAtomic } from "../commands/board/snapshot.ts";
+import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip, shellQuote } from "./pycompat.ts";
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const PLAIN_PAYLOAD_MARKER = "<!-- orch.py launch payload -->";
 const SPEC_EXTENSIONS = [".launch.yaml", ".launch.yml", ".yaml", ".yml"] as const;
 const MAX_LINE_LENGTH = 350;
@@ -40,6 +50,7 @@ export type LaunchPayload = {
   command?: string;
 };
 export type LaunchCliOutput = { stdout: string[]; stderr: string[] };
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export type PrivateWriteResult =
   | { ok: true; path: string }
   | { ok: false; error: string; code?: string };
@@ -109,7 +120,9 @@ export function t3WorkspaceStrategy(ws: LaunchWorkspace): T3WorkspaceStrategy {
     ? { type: "existing_worktree", worktreePath: ws.worktreePath }
     : { type: "root" };
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const renderPayloadJson = (payload: LaunchPayload): string => pyJsonDumps(payload, 2) + "\n";
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const renderPayloadText = (message: string): string =>
   message.startsWith(`${PLAIN_PAYLOAD_MARKER}\n`) ? message : `${PLAIN_PAYLOAD_MARKER}\n${message}`;
 export const renderLaunchPayload = (payload: LaunchPayload, plain: boolean): string =>
@@ -146,6 +159,7 @@ export function formatCodexCommand(input: {
   const command = `cd ${shellQuote(input.workdir)} && ${[...env, ...argv].map(shellQuote).join(" ")} < /dev/null`;
   return codexHome === undefined ? { argv, command } : { argv, codexHome, command };
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function buildSelectReceiptRow(i: {
   ts: string;
   repo: string;
@@ -194,6 +208,7 @@ export function buildSelectReceiptRow(i: {
   if (i.paths !== undefined) row.paths = [...i.paths];
   return row;
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const renderSelectLedgerLine = (row: Record<string, unknown>): string =>
   pyJsonDumps(row) + "\n";
 type ReportCommon = {
@@ -239,7 +254,7 @@ function formatLogLine(
     hasText(input.defaultAssetsPath) &&
     safeRealPath(input.assetsPath) !== safeRealPath(input.defaultAssetsPath)
   ) {
-    optional.unshift(["--assets", shellQuote(resolve(input.assetsPath))]);
+    optional.unshift(["--assets", shellQuote(pyExpandAbs(input.assetsPath))]);
   }
   const tier = input.serviceTier !== "default" ? ` --service-tier ${input.serviceTier}` : "";
   const req = `--role ${input.role} --complexity ${input.complexity} --risk ${input.risk} --provider ${input.provider} --model ${input.modelId} --effort ${input.effort}${tier} --rubric ${input.rubricStr} --requested ${reqStr} --ref ${input.ref}`;
@@ -303,6 +318,7 @@ type CompiledReportInput = ReportCommon & {
   selectionId?: string | null;
   verifyCommand?: string | null;
 };
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function formatCompiledLaunchOutput(input: CompiledReportInput): LaunchCliOutput {
   const stdout = [
     input.roleHeading,
@@ -335,14 +351,14 @@ export function formatCompiledLaunchOutput(input: CompiledReportInput): LaunchCl
     stderr: [],
   };
 }
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const formatPrepareOutput = (input: CompiledReportInput): LaunchCliOutput =>
   formatCompiledLaunchOutput(input);
-export function isLaunchPayloadFile(path: string): boolean {
+function isLaunchPayloadText(text: string): boolean {
+  const nl = text.indexOf("\n");
+  const first = nl < 0 ? text : text.slice(0, nl);
+  if ((first.endsWith("\r") ? first.slice(0, -1) : first) === PLAIN_PAYLOAD_MARKER) return true;
   try {
-    const text = readFileSync(path, "utf8");
-    const nl = text.indexOf("\n");
-    const first = nl < 0 ? text : text.slice(0, nl);
-    if ((first.endsWith("\r") ? first.slice(0, -1) : first) === PLAIN_PAYLOAD_MARKER) return true;
     const parsed: unknown = JSON.parse(text);
     return (
       typeof parsed === "object" &&
@@ -353,6 +369,20 @@ export function isLaunchPayloadFile(path: string): boolean {
     );
   } catch {
     return false;
+  }
+}
+
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
+export function isLaunchPayloadFile(path: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return false;
+    return isLaunchPayloadText(readFileSync(fd, "utf8"));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 const fsErr = (error: unknown): PrivateWriteResult => {
@@ -372,6 +402,50 @@ function checkPathSymlinks(target: string): PrivateWriteResult | undefined {
     cur = parent;
   }
 }
+/** Remove stale generated payloads for an invalid spec, matching Python `_cleanup_launch_outputs`. */
+export function cleanupStaleLaunchPayloads(specAbs: string, cliHarness?: string): string[] {
+  const notes: string[] = [];
+  const modes = cliHarness !== undefined && cliHarness !== "" ? [cliHarness] : ["t3", "text"];
+  for (const mode of modes) {
+    const outPath = defaultPayloadPath(specAbs, mode);
+    let fd: number | undefined;
+    try {
+      fd = openSync(outPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const st = fstatSync(fd);
+      if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) continue;
+      const cur = lstatSync(outPath);
+      if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) continue;
+      if (removeMarkedFile(outPath)) notes.push(`note: removed stale payload ${outPath}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ELOOP" && isLaunchPayloadFile(outPath)) {
+        notes.push(
+          `warning: stale payload at ${outPath} is a symlink; remove or replace it before dispatch`,
+        );
+      }
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+  return notes;
+}
+
+/** Write a launch payload atomically, preserving existing file mode (new files use 0o666 & ~umask). */
+export function writeLaunchPayloadFile(outPath: string, content: string): void {
+  mkdirSync(dirname(outPath), { recursive: true });
+  let existingMode: number | undefined;
+  try {
+    const st = lstatSync(outPath);
+    if (st.isSymbolicLink()) throw new Error(`refusing to overwrite symlink at ${outPath}`);
+    existingMode = st.mode & 0o777;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  if (!writeAtomic(outPath, content, existingMode ?? 0o666, existingMode !== undefined)) {
+    throw new Error(`cannot write payload to ${outPath}`);
+  }
+}
+
+/** @public Shared with upcoming LN-5 compiled launch and tests. */
 export function writePrivatePayload(outPath: string, content: string): PrivateWriteResult {
   if (outPath === "" || outPath.includes("\0"))
     return { ok: false, error: "payload path must be a non-empty path without NUL bytes" };

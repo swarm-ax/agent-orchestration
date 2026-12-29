@@ -4,6 +4,7 @@ import { rankLadder } from "../commands-routing/ladder-rank.ts";
 import { rankReviewer } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
+import type { RoutingEnv } from "../commands-routing/types.ts";
 import { Defer, resolveImplementer, tierFloors } from "../reviewer-selection/entry.ts";
 import {
   classifyRubric,
@@ -19,7 +20,9 @@ import type { ParsedLaunchSpec } from "./launch-spec.ts";
 import { pyStrip } from "./pycompat.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
-export { classifyRubric, effortOptionKey, resolveLaunchHarness, t3SelectionOptions };
+/** @public Re-exported for launch tests and upcoming LN-5 wiring. */
+export { classifyRubric, effortOptionKey, t3SelectionOptions };
+export { resolveLaunchHarness };
 
 type LaunchResolveInput = {
   spec: ParsedLaunchSpec;
@@ -77,11 +80,12 @@ type ResolveCtx = Pick<LaunchOffer, "harness" | "isCodex" | "preNotes"> & {
 
 const modelOf = (pair: string): string => pyStrip(pair.slice(pair.indexOf(":") + 1));
 const rungText = (p: string, pair: string, e: string): string => `${p}:${modelOf(pair)}@${e}`;
-const toRoutingEnv = (env: DispatchEnv) => ({
+const toRoutingEnv = (env: DispatchEnv): RoutingEnv => ({
   cwd: env.cwd,
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
   env: env.env ?? {},
+  selectCapture: undefined,
 });
 const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
   kind: "no-dispatchable-model",

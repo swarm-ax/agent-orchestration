@@ -137,7 +137,7 @@ const cases: Case[] = [
     defers: true,
     oracleWrites: true,
   },
-  { name: "launch spec", command: "launch", args: ["task.launch.yaml"], defers: true },
+  { name: "launch spec", command: "launch", args: ["task.launch.yaml"] },
   // Repository root: `launch` and `dispatch-check` read AGENTS.md at the checkout top level.
   {
     name: "dispatch-check outside a repository",
