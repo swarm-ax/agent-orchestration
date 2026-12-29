@@ -8,11 +8,11 @@ import { scanPlan } from "../plans/plan-file.ts";
 import {
   holdOf,
   matchingPauseScope,
+  pauseLayout,
   readPauseSnapshot,
   readRecords,
   type PauseSnapshot,
 } from "../plans/records.ts";
-import { itemsLayout } from "../plans/table.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
 
 export function scalarText(value: YamlValue | undefined): string {
@@ -48,8 +48,9 @@ export function planHolds(dir: string, entries: YamlMap[]): Map<YamlMap, string>
     if (plan.span === undefined) return [];
     const records = readRecords(plan).records;
     if (records.size === 0) return [];
-    const layout = itemsLayout(plan);
-    if (layout?.columns.has("id") === false) deferNow("legacy plan items need Python");
+    const layout = pauseLayout(plan);
+    if (layout?.columns.has("id") === false && layout.rows.some((row) => !row.wide))
+      deferNow("legacy plan items need Python");
     let snapshot: PauseSnapshot | undefined;
     return [
       {

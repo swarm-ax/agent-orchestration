@@ -56,6 +56,7 @@ export function readiness(
   available: string[] | undefined,
   now: models.Now,
   poolId: (id: string) => string,
+  includePending: boolean,
 ): (entry: YamlMap) => { matched: boolean; usable: string } {
   checkView(assets);
   const access = followupApprovalAccess(assets, catalog, now, poolId);
@@ -97,7 +98,7 @@ export function readiness(
         const label = usableThrough(scan, pair, need, low);
         if (label !== undefined) labels.add(label);
       }
-      if (!matched) matched = matchesOffer(poolId(provider), mid, need);
+      if (includePending && !matched) matched = matchesOffer(poolId(provider), mid, need);
     }
     return { matched, usable: [...labels].join(", ") };
   };

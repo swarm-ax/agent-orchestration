@@ -298,6 +298,7 @@ function followupsOutsideSection(original: readonly string[], raw: YamlValue[]):
 function validateDocument(
   text: string,
   original: readonly string[],
+  preserveHarnessOverrides: boolean,
 ): { ok: true; assets: YamlMap; lines: string[]; rawFollowups: YamlValue[] } | EditFollowupsResult {
   const reason = deferredShape(text);
   if (reason !== undefined) return { status: "defer", reason };
@@ -314,7 +315,7 @@ function validateDocument(
   if (!(assets instanceof Map))
     return { status: "error", reason: "not-a-mapping", message: "expected a top-level mapping" };
   if (hasDuplicateProviderId(assets)) return { status: "defer", reason: "duplicate provider ID" };
-  if (hasHarnessOverride(assets))
+  if (!preserveHarnessOverrides && hasHarnessOverride(assets))
     return { status: "defer", reason: "harness provider or alias override" };
   const raw = assets.get("followups");
   if (typeof raw === "string" && raw.startsWith("["))
@@ -374,9 +375,10 @@ export function editFollowups(
   text: string,
   nowIso: string,
   mutate: (assets: YamlMap, followups: YamlValue[]) => void,
+  options?: { preserveHarnessOverrides: boolean },
 ): EditFollowupsResult {
   const original = splitLines(text);
-  const validated = validateDocument(text, original);
+  const validated = validateDocument(text, original, options?.preserveHarnessOverrides === true);
   if (!("ok" in validated)) return validated;
   const { assets, lines, rawFollowups } = validated;
   if (lines.length === 0) lines.push("version: 1", `updated: ${nowIso}`);
