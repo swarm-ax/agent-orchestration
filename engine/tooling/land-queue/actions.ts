@@ -8,7 +8,7 @@ import { redact } from "./git-ops.ts";
 import type { StepObservation } from "./types.ts";
 
 const API = "https://api.github.com";
-export const AGGREGATES = [
+const AGGREGATES = [
   "validate / require-behaviour",
   "typescript / typescript",
   "native-engine / Native engine (ubuntu-22.04)",
@@ -144,15 +144,27 @@ export function createActions(slug: string, token: string, transport: Transport 
   };
 }
 
+function jobConclusion(job: Job): StepObservation["conclusion"] {
+  const timedOut =
+    job.conclusion === "timed_out" ||
+    job.notes.some((note) => /maximum execution time/u.test(note));
+  if (timedOut) return job.steps.length === 0 ? "timed_out" : "failure";
+  return job.conclusion === "failure" ? "failure" : "cancelled";
+}
+
+export function failedJobs(jobs: readonly Job[]): Job[] {
+  const failures = jobs.filter((job) => jobConclusion(job) === "failure");
+  const own = failures.filter((job) => !AGGREGATES.includes(job.name));
+  return own.length > 0 ? own : failures;
+}
+
 function observeJob(suite: string, job: Job): StepObservation {
   const noted = (pattern: RegExp) => job.notes.some((note) => pattern.test(note));
   const unknown = job.annotationsUnavailable;
   const { steps } = job;
-  const timedOut = job.conclusion === "timed_out" || noted(/maximum execution time/u);
-  if (timedOut && steps.length === 0)
-    return { suite, role: "suite", conclusion: "timed_out", infrastructure: unknown };
-  if (!timedOut && job.conclusion !== "failure")
-    return { suite, role: "suite", conclusion: "cancelled", infrastructure: unknown };
+  const conclusion = jobConclusion(job);
+  if (conclusion !== "failure")
+    return { suite, role: "suite", conclusion, infrastructure: unknown };
   const upload = steps.length > 0 && steps.every(({ name }) => name.startsWith("Upload "));
   const install = steps.length === 1 && steps.some(isDependencyInstall);
   const diagnosis = install
