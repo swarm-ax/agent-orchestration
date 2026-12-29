@@ -12,10 +12,12 @@ import {
   failedLaunch,
   type Compiled,
   type Offer,
+  type ParsedLaunchSpec,
 } from "./launch-receipt.ts";
-import type { ParsedLaunchSpec } from "./launch-spec.ts";
+import { reviewEvidence } from "./launch-review.ts";
 import { deferNow, type DispatchEnv, type DispatchResult } from "./result.ts";
 export type { Compiled };
+export { reviewExclusions } from "./launch-review.ts";
 export type BriefOptions = {
   paths: readonly string[];
   phase?: string | undefined;
@@ -83,6 +85,19 @@ export function launchRepoBase(
   return launchRepo({ fields, repoDir, env }, repoAliases(assets)) ?? rawBase;
 }
 
+function publicationMode(
+  fields: ReadonlyMap<string, string>,
+  role: ParsedLaunchSpec["role"],
+): string | undefined {
+  const mode = fields.get("Publish-mode");
+  if (
+    (fields.has("Review-options") && role !== "reviewer") ||
+    (mode !== undefined && !["ready+hold", "draft+hold", "queue-on-publish"].includes(mode))
+  )
+    deferNow("compiled launch needs policy validation");
+  return mode;
+}
+
 export function compileLaunch(
   input: LaunchInput,
   header: string[],
@@ -100,16 +115,15 @@ export function compileLaunch(
   if (repo === undefined || repo === "")
     return fail("set Repo-name in repository policy before compiling a dispatch brief");
   const file = selectionLedger(env, ref);
-  const publishMode = fields.get("Publish-mode");
-  if (
-    fields.has("Review-options") ||
-    (publishMode !== undefined &&
-      !["ready+hold", "draft+hold", "queue-on-publish"].includes(publishMode))
-  )
-    deferNow("compiled launch needs policy validation");
+  const publishMode = publicationMode(fields, spec.role);
   const keys = ["Implement", "Review", "PR", "Land", "Evidence", "Checkpoints", "Verification"];
   const policy = Object.fromEntries([...fields].filter(([key]) => keys.includes(key)));
   const acks = fields.get("Report-acks");
+  const evidence =
+    spec.role === "reviewer"
+      ? reviewEvidence({ ...input, repo, ref, cliRef: options.ref, aliases, file })
+      : { review: null };
+  if ("error" in evidence) return fail(evidence.error);
   const request = {
     mode: "compile",
     text: spec.briefText,
@@ -128,6 +142,7 @@ export function compileLaunch(
     selfReview,
     policy,
     publishMode,
+    review: evidence.review,
   };
   const result = briefStream(JSON.stringify(request), {
     paths: options.paths,
