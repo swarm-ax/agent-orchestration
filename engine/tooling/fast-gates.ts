@@ -6,7 +6,6 @@ type Logger = { log(line: string): void; warn(line: string): void; error(line: s
 const defaultGates = new Map([
   ["format:check", "pnpm run format:check"],
   ["lint", "pnpm run lint"],
-  ["typecheck", "pnpm run typecheck"],
   ["knip", "pnpm run knip"],
   ["forge-call-guard", "node tooling/forge-call-guard.ts"],
   ["python-handoffs", "node tooling/parity/python-handoffs/check.ts"],

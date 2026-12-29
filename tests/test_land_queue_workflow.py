@@ -327,8 +327,9 @@ class LandQueuePreflight(unittest.TestCase):
         self.assertEqual(install.strip().splitlines()[:-1], [scrub])
         self.assertIn("name: Check types and lint", after)
         self.assertEqual([line.strip() for line in checks.strip().splitlines()], [
-            scrub, safe + "exec tsrs --noEmit", safe + "exec oxlint --deny-warnings .",
+            scrub, safe + "exec oxlint --type-aware --type-check --deny-warnings .",
         ])
+        self.assertNotIn("tsrs", self.text)
 
     def test_guard_handles_root_nested_and_unusual_names_and_checks_the_base(self):
         guard = textwrap.dedent(scripts(self.text)[0].removeprefix(" |\n"))
