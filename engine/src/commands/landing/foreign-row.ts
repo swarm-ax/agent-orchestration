@@ -35,7 +35,7 @@ function silent(value: f.PyJson | undefined, number: string): boolean {
 function unlinked(row: f.PyObject): boolean {
   if (PARENTS.some((key) => row.has(key))) return false;
   const links = row.get("linked_issues");
-  return links === undefined || (Array.isArray(links) && links.length === 0);
+  return links === undefined || (f.isList(links) && links.length === 0);
 }
 
 // Only reached after `namesNothing`, so a field that is not a string is absent or null.
