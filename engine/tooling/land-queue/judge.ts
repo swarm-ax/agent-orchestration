@@ -1,4 +1,4 @@
-import { failedJobs, observeJobs, type Job, type Results } from "./actions.ts";
+import { failedJobs, jobConclusion, observeJobs, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 import type { Deps, Input } from "./coordinator.ts";
 import { fetchBaseAndHeads } from "./git-ops.ts";
@@ -25,6 +25,26 @@ function candidateCheck(job: Job) {
     job.steps.length === 1 &&
     job.steps[0]?.name === "Check types and lint"
   );
+}
+
+function blameJobs(
+  blocked: boolean,
+  evidence: Job[],
+  jobs: Job[],
+  suites: Record<string, string>,
+): Job[] {
+  return failedJobs(blocked ? evidence : jobs, blocked ? ["preflight"] : Object.keys(suites));
+}
+
+function formatBlamedJob(job: Job, index: number): string {
+  const link = index === 0 ? "" : ` (${job.html_url})`;
+  const detail =
+    job.steps.length > 0
+      ? job.steps.map((step) => step.name).join(", ")
+      : jobConclusion(job) === "timed_out"
+        ? "timed out"
+        : "";
+  return detail ? `- ${job.name}: ${detail}${link}` : `- ${job.name}${link}`;
 }
 
 export async function judge(
@@ -62,11 +82,8 @@ export async function judge(
         steps: observeJobs({ preflight }, preflight === "failure" && !hold ? evidence : []),
         ...(hold && preflight === "failure" && { maxInfraRetries: 0 }),
       });
-  const blamed = failedJobs(blocked ? evidence : jobs);
-  const failed = blamed.map((job, index) => {
-    const link = index === 0 ? "" : ` (${job.html_url})`;
-    return `- ${job.name}: ${job.steps.map((step) => step.name).join(", ")}${link}`;
-  });
+  const blamed = blameJobs(blocked, evidence, jobs, suites);
+  const failed = blamed.map(formatBlamedJob);
   return { decision, failed, jobUrl: blamed[0]?.html_url ?? "", nowMs, jobs: blamed };
 }
 

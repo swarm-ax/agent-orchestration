@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createActions, observeJobs, scrub, type Job, type Results } from "./actions.ts";
+import {
+  createActions,
+  failedJobs,
+  observeJobs,
+  scrub,
+  type Job,
+  type Results,
+} from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
+import { judge } from "./judge.ts";
 
 const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
 const BROKEN = { ...GREEN, typescript: "failure" } as const;
@@ -130,6 +138,120 @@ void test("retries a step-less timeout without blaming a pull request", () => {
       seen.map((step) => step.conclusion),
       ["timed_out"],
     );
+  }
+});
+
+void test("failedJobs and judge keep step-less timed-out shards over aggregates and drop cancelled siblings", async () => {
+  const aggregate = job("typescript / typescript", { html_url: "https://github.test/job/agg" });
+  const cancelled = job("typescript / ts-process (3/8)", {
+    html_url: "https://github.test/job/cancelled",
+    conclusion: "cancelled",
+    steps: [],
+    notes: [],
+  });
+  for (const over of TIMEOUTS) {
+    const timedOut = job("typescript / ts-process (2/8)", {
+      ...over,
+      html_url: "https://github.test/job/timeout",
+      steps: [],
+    });
+    assert.deepEqual(failedJobs([timedOut, cancelled, aggregate]), [timedOut]);
+    assert.deepEqual(failedJobs([timedOut, cancelled]), [timedOut]);
+    const verdict = await judge(
+      {
+        actions: {
+          run: () => Promise.resolve(undefined),
+          badJobs: () => Promise.resolve([timedOut, cancelled, aggregate]),
+        },
+        now: () => 0,
+      },
+      {
+        infraRetries: 0,
+        pulls: [{ number: 1, headSha: "b".repeat(40), originalBase: "main", retargeted: false }],
+      },
+      {
+        command: "finalize",
+        runId: 1,
+        runAttempt: 1,
+        batchId: "b1",
+        candidateSha: "a".repeat(40),
+        expectedBaseSha: "",
+        expectedProbeTree: "",
+        prNumbers: [],
+        lane: 0,
+        bisectDepth: 0,
+        results: BROKEN,
+      },
+    );
+    assert.equal(verdict.jobUrl, timedOut.html_url);
+    assert.deepEqual(verdict.jobs, [timedOut]);
+    assert.deepEqual(verdict.failed, ["- typescript / ts-process (2/8): timed out"]);
+  }
+});
+
+void test("failedJobs(jobs, suites) and judge ignore non-suite coordinator and hook jobs", async () => {
+  const shard = job("typescript / ts-process-queue (1/6)", {
+    id: 704,
+    html_url: "https://github.test/job/704",
+  });
+  const timedOutShard = job("typescript / ts-process-queue (2/8)", {
+    id: 902,
+    html_url: "https://github.test/job/902",
+    conclusion: "timed_out",
+    steps: [],
+    notes: [],
+  });
+  const hookTimeout = job("on-fail-typescript", {
+    id: 905,
+    html_url: "https://github.test/job/905",
+    conclusion: "cancelled",
+    steps: [],
+    notes: [TIMEOUT, "The operation was canceled."],
+  });
+  const hookFailure = job("on-fail-typescript", {
+    id: 906,
+    html_url: "https://github.test/job/906",
+  });
+  const planFailure = job("plan", {
+    id: 907,
+    html_url: "https://github.test/job/907",
+  });
+  assert.deepEqual(failedJobs([hookTimeout, shard], ["typescript"]), [shard]);
+  assert.deepEqual(failedJobs([hookFailure, planFailure, timedOutShard], ["typescript"]), [
+    timedOutShard,
+  ]);
+  for (const [badJobs, expected] of [
+    [[hookTimeout, shard], shard],
+    [[hookFailure, planFailure, timedOutShard], timedOutShard],
+  ] as const) {
+    const verdict = await judge(
+      {
+        actions: {
+          run: () => Promise.resolve(undefined),
+          badJobs: () => Promise.resolve([...badJobs]),
+        },
+        now: () => 0,
+      },
+      {
+        infraRetries: 0,
+        pulls: [{ number: 1, headSha: "b".repeat(40), originalBase: "main", retargeted: false }],
+      },
+      {
+        command: "finalize",
+        runId: 1,
+        runAttempt: 1,
+        batchId: "b1",
+        candidateSha: "a".repeat(40),
+        expectedBaseSha: "",
+        expectedProbeTree: "",
+        prNumbers: [],
+        lane: 0,
+        bisectDepth: 0,
+        results: BROKEN,
+      },
+    );
+    assert.deepEqual(verdict.jobs, [expected]);
+    assert.equal(verdict.jobUrl, expected.html_url);
   }
 });
 
