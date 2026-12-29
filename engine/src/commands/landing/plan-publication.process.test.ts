@@ -182,99 +182,111 @@ for (const [name, arriving] of [
   });
 }
 
-for (const [name, arriving, change, code, text] of [
-  ["nothing new", () => [], "append", 0, "pass the receipt"],
-  ["the same review again", ({ review }) => [review], "append", 0, "pass the receipt"],
-  ["a rewrite with the same rows", ({ start }) => start, "replace", 0, "pass the receipt"],
-  ["a blocking cap", cap, "append", 3, "review-round --cap"],
-  ["two blocking caps", (rows) => [...cap(rows), ...cap(rows)], "append", 3, "review-round --cap"],
-  ["a disqualifying author", author, "append", 3, "obtain an independent review"],
-  ["the removal of the plan", () => [], "replace", 3, "is not the one plan reviewed"],
-  ["a rotation", ({ review }) => [review], "rotate", 0, "pass the receipt"],
-  ["a cap after a rotation", cap, "rotate", 3, "review-round --cap"],
-  [
-    "a second change that changes nothing",
-    ({ review }) => [review, review],
-    "twice",
-    0,
-    "pass the receipt",
-  ],
-  [
-    "a cap in a second change",
-    (rows) => [rows.review, ...cap(rows)],
-    "twice",
-    3,
-    "review-round --cap",
-  ],
-] as const satisfies readonly (readonly [
-  string,
-  Arriving,
-  "append" | "replace" | "rotate" | "twice",
-  number,
-  string,
-])[]) {
-  void test(`a plan decides again after the approval: ${name}`, (t) => {
-    const fx = fixture(t);
-    const rows = arriving(fx.rows);
-    fx.reset(rows);
-    changeBeforeReceipt(fx, change);
-    const late = fx.python();
-    assert.ok(existsSync(fx.done), "the rows did not arrive before Python's receipt");
-    assert.equal(late.exitCode, 0, late.stdout + late.stderr);
-    assert.notEqual(fx.receiptText(), STALE);
-    fx.reset(rows);
-    rmSync(fx.lock);
-    const direct = fx.native();
-    assert.ok(direct.status === "handled" && direct.exitCode === code, JSON.stringify(direct));
-    assert.equal(fx.receiptText() === STALE, code === 3);
-    const first = { calls: fx.forgeCalls(), files: fx.files() };
-    assert.ok(existsSync(fx.done), "the rows did not arrive before the receipt");
-    rmSync(join(fx.bin, "git"));
-    assert.ok(!existsSync(fx.next), "a change did not arrive");
-    fx.reset([], change === "replace" ? rows : [...fx.rows.start, ...rows]);
-    if (change === "rotate") {
+for (const external of [false, true])
+  for (const [name, arriving, change, code, text] of [
+    ["nothing new", () => [], "append", 0, "pass the receipt"],
+    ["the same review again", ({ review }) => [review], "append", 0, "pass the receipt"],
+    ["a rewrite with the same rows", ({ start }) => start, "replace", 0, "pass the receipt"],
+    ["a blocking cap", cap, "append", 3, "review-round --cap"],
+    [
+      "two blocking caps",
+      (rows) => [...cap(rows), ...cap(rows)],
+      "append",
+      3,
+      "review-round --cap",
+    ],
+    ["a disqualifying author", author, "append", 3, "obtain an independent review"],
+    ["the removal of the plan", () => [], "replace", 3, "is not the one plan reviewed"],
+    ["a rotation", ({ review }) => [review], "rotate", 0, "pass the receipt"],
+    ["a cap after a rotation", cap, "rotate", 3, "review-round --cap"],
+    [
+      "a second change that changes nothing",
+      ({ review }) => [review, review],
+      "twice",
+      0,
+      "pass the receipt",
+    ],
+    [
+      "a cap in a second change",
+      (rows) => [rows.review, ...cap(rows)],
+      "twice",
+      3,
+      "review-round --cap",
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    Arriving,
+    "append" | "replace" | "rotate" | "twice",
+    number,
+    string,
+  ])[]) {
+    void test(`a plan decides again after the approval: ${name}${external ? " for an external adapter" : ""}`, (t) => {
+      const fx = fixture(t, "plan-x", external);
+      const rows = arriving(fx.rows);
       fx.reset(rows);
-      renameSync(fx.ledger, fx.ledger + ARCHIVE);
-      renameSync(fx.next, fx.ledger);
-    }
-    const oracle = fx.python();
-    assert.equal(oracle.exitCode, code, oracle.stdout + oracle.stderr);
-    assert.ok(oracle.stdout.includes(text), oracle.stdout);
-    assert.equal(oracle.stderr, "");
-    assert.deepEqual(direct, { status: "handled", ...oracle });
-    assert.deepEqual(first, {
-      calls: fx.forgeCalls().repeat(code === 0 ? 2 : 1),
-      files: fx.files(),
+      changeBeforeReceipt(fx, change);
+      const late = fx.python();
+      assert.ok(existsSync(fx.done), "the rows did not arrive before Python's receipt");
+      assert.equal(late.exitCode, 0, late.stdout + late.stderr);
+      assert.notEqual(fx.receiptText(), STALE);
+      fx.reset(rows);
+      rmSync(fx.lock);
+      const direct = fx.native();
+      assert.ok(direct.status === "handled" && direct.exitCode === code, JSON.stringify(direct));
+      if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
+      assert.equal(fx.receiptText() === STALE, code === 3);
+      const first = { calls: fx.forgeCalls(), files: fx.files() };
+      assert.ok(existsSync(fx.done), "the rows did not arrive before the receipt");
+      rmSync(join(fx.bin, "git"));
+      assert.ok(!existsSync(fx.next), "a change did not arrive");
+      fx.reset([], change === "replace" ? rows : [...fx.rows.start, ...rows]);
+      if (change === "rotate") {
+        fx.reset(rows);
+        renameSync(fx.ledger, fx.ledger + ARCHIVE);
+        renameSync(fx.next, fx.ledger);
+      }
+      const oracle = fx.python();
+      assert.equal(oracle.exitCode, code, oracle.stdout + oracle.stderr);
+      assert.ok(oracle.stdout.includes(text), oracle.stdout);
+      assert.equal(oracle.stderr, "");
+      assert.deepEqual(direct, { status: "handled", ...oracle });
+      assert.deepEqual(first, {
+        calls: fx.forgeCalls().repeat(code === 0 ? 2 : 1),
+        files: fx.files(),
+      });
     });
-  });
-}
+  }
 
-void test("a ledger rewritten with the same bytes before every receipt also stops", (t) => {
-  const fx = fixture(t);
-  fx.reset([]);
-  rmSync(fx.lock);
-  fx.onSecondRead(`echo x >> '${fx.done}'; cp '${fx.ledger}' '${fx.ledger}.new'
+for (const external of [false, true])
+  void test(`a ledger rewritten with the same bytes before every receipt also stops${external ? " for an external adapter" : ""}`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    fx.reset([]);
+    rmSync(fx.lock);
+    fx.onSecondRead(`echo x >> '${fx.done}'; cp '${fx.ledger}' '${fx.ledger}.new'
 [ $(wc -l < '${fx.done}') -gt 12 ] || mv '${fx.ledger}.new' '${fx.ledger}'`);
-  const result = fx.native();
-  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
-  assert.ok(result.stdout.includes("review ledger changed continuously"), result.stdout);
-  assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
-  assert.equal(fx.receiptText(), STALE);
-});
+    const result = fx.native();
+    assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
+    assert.ok(result.stdout.includes("review ledger changed continuously"), result.stdout);
+    assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
+    assert.equal(fx.receiptText(), STALE);
+  });
 
-void test("a ledger that never settles holds after eight decisions", (t) => {
-  const fx = fixture(t);
-  fx.reset([fx.rows.review]);
-  changeBeforeReceipt(fx, "churn");
-  const result = fx.native();
-  assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
-  assert.match(
-    result.stdout,
-    pythonRegex("review ledger changed continuously; rerun orch.py land-check .*--write-receipt"),
-  );
-  assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
-  assert.equal(fx.receiptText(), STALE);
-});
+for (const external of [false, true])
+  void test(`a ledger that never settles holds after eight decisions${external ? " for an external adapter" : ""}`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    fx.reset([fx.rows.review]);
+    changeBeforeReceipt(fx, "churn");
+    const result = fx.native();
+    assert.ok(result.status === "handled" && result.exitCode === 3, JSON.stringify(result));
+    if (external) assert.ok(fx.adapterCalls().length > 0, "external adapter was not invoked");
+    assert.match(
+      result.stdout,
+      pythonRegex("review ledger changed continuously; rerun orch.py land-check .*--write-receipt"),
+    );
+    assert.equal(readFileSync(fx.done, "utf8").split("\n").length - 1, 8);
+    assert.equal(fx.receiptText(), STALE);
+  });
 
 for (const external of [false, true])
   void test(`a busy reviews lock holds as Python does${external ? " for an external adapter" : ""}`, (t) => {
@@ -348,12 +360,13 @@ for (const external of [false, true])
     assert.match(readFileSync(fx.ledger + ".gates.json", "utf8"), HOLD_REASON);
   });
 
-void test("the receipt replaces the old one once, under both locks, with no command or wait between", (t) => {
-  const fx = fixture(t);
-  fx.reset([]);
-  // Every git and forge command reports whether the ledger writer lock was free when it ran.
-  const log = join(fx.work, "../commands");
-  const probe = `import sqlite3, sys
+for (const external of [false, true])
+  void test(`the receipt replaces the old one once, under both locks, with no command or wait between${external ? " for an external adapter" : ""}`, (t) => {
+    const fx = fixture(t, "plan-x", external);
+    fx.reset([]);
+    // Every git and forge command reports whether the ledger writer lock was free when it ran.
+    const log = join(fx.work, "../commands");
+    const probe = `import sqlite3, sys
 try:
     db = sqlite3.connect(sys.argv[1], timeout=0)
     db.execute("BEGIN EXCLUSIVE")
@@ -361,37 +374,63 @@ try:
     print("free")
 except sqlite3.Error:
     print("held")`;
-  const write = fx.ledger + ".write.lock.sqlite";
-  const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' >> '${log}'`;
-  writeFileSync(write, "", { mode: 0o600 });
-  writeFileSync(join(fx.bin, "git"), `#!/bin/sh\n${check}\nPATH="\${PATH#*:}" exec git "$@"\n`, {
-    mode: 0o755,
-  });
-  const gh = join(fx.bin, "gh");
-  writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\n${check}\n`));
-  const { renameSync: rename } = fs;
-  const held = (path: string): boolean => {
-    const lock = tryLockDb(path);
-    lock?.release();
-    return !lock;
-  };
-  const locks: boolean[][] = [];
-  const renamed = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
-    if (args[1] === fx.receipt) locks.push([held(fx.lock), held(write)]);
-    rename(...args);
-  });
-  const wait = t.mock.method(Atomics, "wait", () => "timed-out");
-  syncBuiltinESMExports();
-  try {
-    const result = fx.native();
-    assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
-  } finally {
-    renamed.mock.restore();
+    const write = fx.ledger + ".write.lock.sqlite";
+    const check = `[ ! -e '${write}' ] || python3 -c '${probe}' '${write}' >> '${log}'`;
+    writeFileSync(write, "", { mode: 0o600 });
+    writeFileSync(join(fx.bin, "git"), `#!/bin/sh\n${check}\nPATH="\${PATH#*:}" exec git "$@"\n`, {
+      mode: 0o755,
+    });
+    if (external) {
+      const adapter = join(fx.work, "../adapter");
+      const pyCheck = `if os.path.exists(${JSON.stringify(write)}):
+    import sqlite3
+    try:
+        db = sqlite3.connect(${JSON.stringify(write)}, timeout=0)
+        db.execute("BEGIN EXCLUSIVE")
+        db.rollback()
+        open(${JSON.stringify(log)}, "a").write("adapter:free\\n")
+    except sqlite3.Error:
+        open(${JSON.stringify(log)}, "a").write("adapter:held\\n")\n`;
+      const source = readFileSync(adapter, "utf8");
+      const patched = source.replace(
+        "req = json.load(sys.stdin)\n",
+        `req = json.load(sys.stdin)\n${pyCheck}`,
+      );
+      assert.notEqual(patched, source, "adapter lock probe injection did not match");
+      writeFileSync(adapter, patched);
+    } else {
+      const gh = join(fx.bin, "gh");
+      writeFileSync(gh, readFileSync(gh, "utf8").replace("#!/bin/sh\n", `#!/bin/sh\n${check}\n`));
+    }
+    const { renameSync: rename } = fs;
+    const held = (path: string): boolean => {
+      const lock = tryLockDb(path);
+      lock?.release();
+      return !lock;
+    };
+    const locks: boolean[][] = [];
+    const renamed = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+      if (args[1] === fx.receipt) locks.push([held(fx.lock), held(write)]);
+      rename(...args);
+    });
+    const wait = t.mock.method(Atomics, "wait", () => "timed-out");
     syncBuiltinESMExports();
-  }
-  assert.deepEqual(locks, [[true, true]]);
-  assert.equal(wait.mock.callCount(), 0);
-  const commands = readFileSync(log, "utf8").trim().split("\n");
-  assert.ok(commands.length > 10);
-  assert.ok(commands.every((state) => state === "free"));
-});
+    try {
+      const result = fx.native();
+      assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
+    } finally {
+      renamed.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(locks, [[true, true]]);
+    assert.equal(wait.mock.callCount(), 0);
+    const commands = readFileSync(log, "utf8").trim().split("\n");
+    assert.ok(commands.length > 10);
+    if (external) {
+      assert.ok(
+        commands.some((state) => state.startsWith("adapter:")),
+        "external adapter did not log a lock probe",
+      );
+    }
+    assert.ok(commands.every((state) => state === "free" || state === "adapter:free"));
+  });
