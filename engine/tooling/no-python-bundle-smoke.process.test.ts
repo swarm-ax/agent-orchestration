@@ -7,6 +7,8 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { fakeZig } from "./engine-inputs.fixture.ts";
+
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const script = join(repoRoot, "engine/tooling/no-python-bundle-smoke.ts");
 const defaultLauncher = join(repoRoot, "skills/agent-orchestration/scripts/orch");
@@ -16,6 +18,7 @@ process.on("exit", () => {
 });
 const defaultBundle = join(buildRoot, "engine.mjs");
 const build = spawnSync(process.execPath, ["tooling/build-node-bundle.ts", defaultBundle], {
+  env: { ...process.env, PATH: fakeZig(buildRoot) },
   cwd: join(repoRoot, "engine"),
   encoding: "utf8",
   timeout: 60_000,

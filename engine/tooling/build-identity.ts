@@ -25,6 +25,8 @@ export const ENGINE_INPUT_FILES = [
   "tooling/engine-source-hash.ts",
   "tooling/build-node-bundle.ts",
   "tooling/native-build.ts",
+  "tooling/native-build-exchange.ts",
+  "tooling/cross/exchange.zig",
   "tooling/native-build-cache.ts",
   "tooling/native-build-lowering.ts",
   "tooling/native-build-targets.ts",

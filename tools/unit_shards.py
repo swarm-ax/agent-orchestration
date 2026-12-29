@@ -244,7 +244,10 @@ ENGINE_INPUTS = {
     "tooling/engine-source-hash.ts": MARKER_TESTS,
     "tooling/land-queue/cli.ts": {"test_release_land_queue"},
     "tooling/guard/run.sh": {"test_repo"},
+    "tooling/cross/exchange.zig": {"test_engine_publish_gates", "test_native_cross_job"},
+    "tooling/native-build-exchange.ts": {"test_engine_publish_gates", "test_native_cross_job"},
     "tooling/native-source-selection.ts": {"test_native_cross_job"},
+    "tooling/no-python-bundle-smoke.ts": {"test_no_python_smoke_workflow"},
     "tooling/parity/must-native-host.ts": {"test_native_cross_job"},
     "tooling/projection-parity.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "tooling/projection-queries.ts": {"test_projection_vectors", "test_runtime_evidence"},
@@ -362,6 +365,7 @@ ENGINE_STANDALONE = {
     "knip.config.ts",
     "knip.d/",
     "knip.json",
+    "src/atomic-exchange.ts",
     "tooling/",
     *{f"src/{name}/" for name in (
         "backlog",

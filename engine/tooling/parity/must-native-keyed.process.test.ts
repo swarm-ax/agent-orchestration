@@ -7,6 +7,7 @@ import process from "node:process";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { fakeZig } from "../engine-inputs.fixture.ts";
 import { KEYED_PYTHON, keyedSharesPython, keyedStaysPython } from "./must-native-keyed.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "must-native-keyed-test-"));
@@ -48,6 +49,7 @@ void test("the built Node bundle shares Python's receipt lock and store", linux,
   execFileSync(process.execPath, [build, bundle], {
     env: {
       ...process.env,
+      PATH: fakeZig(dir),
       AO_BUILD_ENGINE_VERSION: "0.0.1",
       AO_BUILD_SOURCE_TREE: "a".repeat(40),
     },

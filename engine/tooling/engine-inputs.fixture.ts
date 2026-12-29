@@ -14,3 +14,13 @@ export function seedEngineInputs(engine: string): void {
     if (!existsSync(path)) writeFileSync(path, "{}");
   }
 }
+
+export { ENGINE_INPUT_FILES, resolveBuildStamp } from "./build-identity.ts";
+export function fakeZig(dir: string): string {
+  writeFileSync(
+    join(dir, "zig"),
+    '#!/bin/sh\nfor arg; do case "$arg" in -femit-bin=*) echo fixture > "${arg#*=}";; esac; done\n',
+    { mode: 0o755 },
+  );
+  return dir + ":" + (process.env.PATH ?? "");
+}

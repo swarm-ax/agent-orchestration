@@ -104,7 +104,7 @@ class NativeCrossJobAndSourceSelection(unittest.TestCase):
         prefix = (
             "native-compiler-ubuntu-22.04-${{ runner.arch }}-${{ env.NATIVE_TARGET }}-ziglang-0.16.0-"
             "${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/pnpm-workspace.yaml', "
-            "'engine/tsconfig.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-"
+            "'engine/tsconfig.json', 'engine/tooling/native-build.ts', 'engine/tooling/native-build-exchange.ts', 'engine/tooling/cross/exchange.zig', '.nvmrc') }}-"
         )
         self.assertIn("key: " + prefix + "${{ hashFiles('engine/src/**', ", restore)
         self.assertIn("restore-keys: |\n            " + prefix + "\n", restore + "\n")

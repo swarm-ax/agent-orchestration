@@ -22,7 +22,7 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
-import { seedEngineInputs, tryLock } from "./engine-inputs.fixture.ts";
+import { fakeZig, seedEngineInputs, tryLock } from "./engine-inputs.fixture.ts";
 
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
 
@@ -42,6 +42,7 @@ function checkout(t: TestContext, version: string) {
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
   for (const file of [
     "native-build.ts",
+    "native-build-exchange.ts",
     "cgroup.ts",
     "local-priority.ts",
     "slot-holders.ts",
@@ -71,6 +72,7 @@ function checkout(t: TestContext, version: string) {
   );
   const bin = join(root, "bin");
   mkdirSync(bin);
+  fakeZig(bin);
   const log = join(root, "defines");
   const buildArgs = join(root, "build-args");
   writeFileSync(
@@ -224,7 +226,11 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
 await test("a source tree outside git is stamped with the input digest", (t) => {
   const box = checkout(t, '  version: "1.2.3"');
   box.build();
-  assert.deepEqual(box.buildArgs().slice(0, 2), ["build", "src/native.ts"]);
+  assert.equal(box.buildArgs()[0], "build");
+  assert.match(
+    box.buildArgs()[1] ?? "",
+    process.platform === "linux" ? /exchange-.*entry\.ts$/u : /src\/native\.ts$/u,
+  );
   assert.ok(box.buildArgs().every((arg) => !arg.startsWith("--optimization")));
   const [version, tree = ""] = box.defines().split("\n");
   assert.equal(version, '--define=process.env.AO_BUILD_ENGINE_VERSION="1.2.3"');

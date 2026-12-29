@@ -17,12 +17,15 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { ENGINE_INPUT_FILES, resolveBuildStamp } from "./build-identity.ts";
+import { fakeZig, ENGINE_INPUT_FILES, resolveBuildStamp } from "./engine-inputs.fixture.ts";
 import { computeSourceHash, snapshotAtCommit } from "./engine-source-hash.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const engineRoot = join(repoRoot, "engine");
 const buildScript = join(engineRoot, "tooling", "build-node-bundle.ts");
+const zigDir = mkdtempSync(join(tmpdir(), "fake-zig-"));
+process.on("exit", () => rmSync(zigDir, { recursive: true, force: true }));
+const zigPath = fakeZig(zigDir);
 
 function sha256(data: Buffer): string {
   return createHash("sha256").update(data).digest("hex");
@@ -32,7 +35,7 @@ function runBuild(output: string, envOverride: NodeJS.ProcessEnv = {}, cwd = eng
   return spawnSync(process.execPath, [buildScript, output], {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, ...envOverride },
+    env: { ...process.env, PATH: zigPath, ...envOverride },
   });
 }
 
@@ -374,7 +377,7 @@ await test("the Node seal follows selected sources across commits and rejects di
     spawnSync(process.execPath, ["tooling/build-node-bundle.ts", output], {
       cwd: engine,
       encoding: "utf8",
-      env: { ...process.env, AO_BUILD_SOURCE_HASH: expected },
+      env: { ...process.env, PATH: zigPath, AO_BUILD_SOURCE_HASH: expected },
     });
   const first = build(hash);
   assert.equal(first.status, 0, first.stderr);

@@ -22,6 +22,7 @@ import {
   type BuildStamp,
 } from "./build-identity.ts";
 import { parseAst } from "./engine-source-hash.ts";
+import { registration } from "./native-build-exchange.ts";
 
 const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
 const USAGE = "Usage: node tooling/build-node-bundle.ts <output>";
@@ -264,13 +265,26 @@ function assertSelfContained(text: string): void {
   }
 }
 
-export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promise<string> {
+export async function bundleSource(
+  engineRoot: string,
+  stamp: BuildStamp,
+  helpers = "",
+): Promise<string> {
   const { output: outputOptions, ...inputOptions } = BUNDLE_OPTIONS;
   const realRoot = realpathSync(engineRoot);
   const bundle = await rolldown({
     ...inputOptions,
     cwd: realRoot,
     plugins: [
+      {
+        name: "ao-exchange",
+        transform: {
+          filter: { id: /atomic-exchange\.ts$/u },
+          handler(code) {
+            return code + "\n" + helpers;
+          },
+        },
+      },
       stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp),
       ...EMBEDS.filter(({ module }) => existsSync(join(realRoot, "src", module))).map((embed) =>
         embedPlugin(realRoot, embed),
@@ -319,7 +333,11 @@ async function buildNodeBundle(
   const normalizedEngine = resolve(engineRoot);
   const before = inputDigest(normalizedEngine);
   const stamp = resolveBuildStamp(before, normalizedEngine, env);
-  const text = await bundleSource(normalizedEngine, stamp);
+  const text = await bundleSource(
+    normalizedEngine,
+    stamp,
+    registration("x64") + registration("arm64"),
+  );
   if (inputDigest(normalizedEngine) !== before) {
     throw new Error("Node bundle build inputs changed; rerun the build.");
   }
