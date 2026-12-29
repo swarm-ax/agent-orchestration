@@ -101,6 +101,10 @@ const WORDS: readonly (readonly [string, PyJson])[] = [
 ];
 // Python's C scanner raises RecursionError, which no caller catches, far past this depth.
 const DEPTH = 200;
+// Python from 3.10.7 refuses int text past PYTHONINTMAXSTRDIGITS digits, never set below 640.
+const DIGITS = 640;
+// Python 3.14 reads about 57,000 levels and 4,300 digits by default.
+const LENIENT = { depth: 50_000, digits: 4300 };
 const isDigit = (char: string | undefined): boolean =>
   char !== undefined && char >= "0" && char <= "9";
 const unitIn = (unit: string | undefined, low: number, high: number): boolean => {
@@ -118,10 +122,12 @@ class Reader {
   readonly text: string;
   readonly unique: boolean;
   readonly exact: boolean;
-  constructor(text: string, unique: boolean, exact: boolean) {
+  readonly lenient: boolean;
+  constructor(text: string, unique: boolean, exact: boolean, lenient = false) {
     this.text = text;
     this.unique = unique;
     this.exact = exact;
+    this.lenient = lenient;
   }
 
   fail(reason: string): never {
@@ -139,8 +145,10 @@ class Reader {
 
   value(depth: number): PyJson {
     const char = this.peek();
-    if ((char === "{" || char === "[") && depth >= DEPTH)
+    if ((char === "{" || char === "[") && depth >= DEPTH) {
+      if (this.lenient) return this.deep();
       throw new Defer("JSON nests too deep to decide Python's RecursionError");
+    }
     if (char === "{") return this.object(depth + 1);
     if (char === "[") return this.array(depth + 1);
     if (char === '"') return this.string();
@@ -174,8 +182,7 @@ class Reader {
     if (float) return new PyFloat(value);
     if (Number.isSafeInteger(value)) return value === 0 ? 0 : value;
     if (!this.exact) throw new Defer("JSON integer beyond 2**53");
-    // Python from 3.10.7 refuses int text past PYTHONINTMAXSTRDIGITS digits, never set below 640.
-    if (text.replace("-", "").length > 640)
+    if (text.replace("-", "").length > (this.lenient ? LENIENT.digits : DIGITS))
       throw new Defer("Python's int digit limit decides this");
     return new PyInt(BigInt(text));
   }
@@ -243,14 +250,53 @@ class Reader {
       return this.build(pairs);
     }
     for (;;) {
-      if (this.peek() !== '"') this.fail("Expecting property name enclosed in double quotes");
-      const key = this.string();
-      this.skip();
-      if (this.peek() !== ":") this.fail("Expecting ':' delimiter");
-      this.at++;
-      this.skip();
+      const key = this.key();
       pairs.push([key, this.value(depth)]);
       if (this.closes("}")) return this.build(pairs);
+    }
+  }
+
+  /** A member's name, its colon and the spaces around it. */
+  key(): string {
+    if (this.peek() !== '"') this.fail("Expecting property name enclosed in double quotes");
+    const key = this.string();
+    this.skip();
+    if (this.peek() !== ":") this.fail("Expecting ':' delimiter");
+    this.at++;
+    this.skip();
+    return key;
+  }
+
+  /** A container past `DEPTH`, read with a list of the open ones instead of the call stack. */
+  deep(): PyJson {
+    const open: { list: boolean; key: string; items: PyJson[]; pairs: [string, PyJson][] }[] = [];
+    for (;;) {
+      const char = this.peek();
+      let value: PyJson;
+      if (char === "{" || char === "[") {
+        if (open.length >= LENIENT.depth) throw new Defer("JSON nests past Python's limit");
+        const list = char === "[";
+        this.at++;
+        this.skip();
+        if (this.peek() !== (list ? "]" : "}")) {
+          open.push({ list, key: list ? "" : this.key(), items: [], pairs: [] });
+          continue;
+        }
+        this.at++;
+        value = list ? [] : this.build([]);
+      } else value = this.value(0);
+      for (;;) {
+        const top = open.at(-1);
+        if (top === undefined) return value;
+        if (top.list) top.items.push(value);
+        else top.pairs.push([top.key, value]);
+        if (!this.closes(top.list ? "]" : "}")) {
+          if (!top.list) top.key = this.key();
+          break;
+        }
+        open.pop();
+        value = top.list ? top.items : this.build(top.pairs);
+      }
     }
   }
 
@@ -299,10 +345,18 @@ export function pyJsonRawDecode(text: string): readonly [PyJson, number] {
  * past 2**53 unless `exact` reads them as `PyInt` (to 640 digits).
  */
 export function pyJsonLoads(text: string, unique = false, exact = false): PyJson {
-  const reader = new Reader(text, unique, exact);
+  return document(new Reader(text, unique, exact));
+}
+
+/** `json.loads(text)` with Python 3.14's default limits, for data whose unread members must not
+ * decide the outcome. Big ints read as `PyInt`. */
+export const pyJsonLoadsLenient = (text: string): PyJson =>
+  document(new Reader(text, false, true, true));
+
+function document(reader: Reader): PyJson {
   reader.skip();
   const value = reader.value(0);
   reader.skip();
-  if (reader.at !== text.length) reader.fail("Extra data");
+  if (reader.at !== reader.text.length) reader.fail("Extra data");
   return value;
 }

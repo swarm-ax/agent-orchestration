@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { PyInt } from "../landing/forge/py-json.ts";
+
 const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 export const ISO = "2026-12-25T00:15:00+02:00";
 export const NOW = { ms: Date.parse(ISO), offsetMinutes: 120 };
@@ -31,7 +33,7 @@ else:
     class Response:
         def __enter__(self): return self
         def __exit__(self, *args): pass
-        def read(self): return json.dumps(body).encode()
+        def read(self): return (body if cmd == "wire" else json.dumps(body)).encode()
     calls = []
     real = urllib.request.urlopen
     def request(req, timeout):
@@ -64,8 +66,28 @@ else:
     result, error = probes.probe_claude(core, cfg, now)
     assert len(calls) == cfg.get("calls", len(calls)) <= 1
     output = {"ok": False, "error": error} if error else {"ok": True, "result": result}
-print(json.dumps(output))
+# JSON.parse rounds an int that no double holds, so it travels as its digits.
+def spelled(value):
+    if isinstance(value, dict): return {k: spelled(v) for k, v in value.items()}
+    if isinstance(value, list): return [spelled(v) for v in value]
+    return {"int": str(value)} if isinstance(value, int) and float(value) != value else value
+sys.setrecursionlimit(1000000)
+print(json.dumps(spelled(output)))
 `;
+
+/** The JSON text of an outcome, with each int no double holds as the oracle spells it. */
+export function spelled(value: unknown): string {
+  if (value instanceof PyInt) {
+    const near = Number(value.value);
+    return BigInt(near) === value.value ? String(near) : `{"int":"${value.toString()}"}`;
+  }
+  if (Array.isArray(value)) return `[${value.map(spelled).join(",")}]`;
+  if (typeof value !== "object" || value === null) return JSON.stringify(value);
+  const fields = Object.entries(value).map(
+    ([key, item]) => `${JSON.stringify(key)}:${spelled(item)}`,
+  );
+  return `{${fields.join(",")}}`;
+}
 
 export function sandbox(t: TestContext): {
   HOME: string;
