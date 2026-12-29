@@ -48,10 +48,14 @@ function sandbox(name: string) {
   git("init", "-q", "-b", "main", "--template=");
   git("add", "AGENTS.md");
   git("commit", "-qm", "base");
-  return { dir, env, ledger };
+  git("commit", "-qm", "change", "--allow-empty");
+  const sha = (rev: string) => String(git("rev-parse", rev)).trim();
+  return { dir, env, ledger, range: ["--base", sha("HEAD~1"), "--head", sha("HEAD")] };
 }
 
 const SELF = ["--self", "--run-id", "s1"];
+/** A reviewer turn over the sandbox's range, which also inspects the target. */
+const RANGED = ["--run-id", "r1", "--result", "clean", "--evidence", "ev1"];
 
 function review(sb: ReturnType<typeof sandbox>, lockMeter?: LockMeter, form = SELF) {
   return dispatchSliceB(
@@ -91,33 +95,52 @@ function contend(t: TestContext, ledger: string, step: number, releaseAt: number
   t.after(() => db.close());
 }
 
-// The self-review writes through `recordReview`, `--cap` through `runCapLock`: each retries with a
-// fresh admission. The first line is not JSON at all; Python reads the second and `JSON.parse` not.
-for (const [name, line] of [
-  ["not-json", "not-json\n"],
-  ["mark", '\uFEFF{"event":"usage"}\n'],
+const roundLine = (extra: string) =>
+  `{"event":"review-round","repo":"demo","ref":"topic",${extra}}\n`;
+const LINES = {
+  "not-json": "not-json\n",
+  // Python reads this one and `JSON.parse` does not.
+  mark: '\uFEFF{"event":"usage"}\n',
+  "non-object": "123\n",
+  "duplicate-key": roundLine('"run_id":"d","run_id":"e"'),
+  adjudicated: roundLine('"run_id":"a","adjudication_ids":["a1"]'),
+};
+const FORMS = { self: SELF, cap: ["--cap"], ranged: RANGED };
+
+// The self-review and the ranged turn write through `recordReview`, `--cap` through `runCapLock`:
+// each retries with a fresh admission, and whatever that admission defers on is a changed input.
+for (const [name, path] of [
+  ["not-json", "self"],
+  ["not-json", "cap"],
+  ["not-json", "ranged"],
+  ["mark", "self"],
+  ["mark", "cap"],
+  ["mark", "ranged"],
+  ["non-object", "self"],
+  ["non-object", "cap"],
+  ["non-object", "ranged"],
+  ["duplicate-key", "cap"],
+  ["adjudicated", "cap"],
 ] as const) {
-  for (const [path, form] of [
-    ["self-review", SELF],
-    ["cap", ["--cap"]],
-  ] as const) {
-    void test(`a ${name} row landing during the ${path} lock wait defers`, (t) => {
-      const sb = sandbox(`${name}-${path}`);
-      contend(t, sb.ledger, 1000, 0);
-      const wait = Atomics.wait;
-      let appended = false;
-      t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
-        if (!appended) fs.appendFileSync(sb.ledger, line);
-        appended = true;
-        return wait(...args);
-      });
-      assert.deepEqual(review(sb, undefined, [...form]), {
+  void test(`one ${name} row landing during the ${path} lock wait defers`, (t) => {
+    const sb = sandbox(`${name}-${path}`);
+    contend(t, sb.ledger, 1000, 0);
+    const wait = Atomics.wait;
+    let appended = false;
+    t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+      if (!appended) fs.appendFileSync(sb.ledger, LINES[name]);
+      appended = true;
+      return wait(...args);
+    });
+    assert.deepEqual(
+      review(sb, undefined, [...FORMS[path], ...(path === "ranged" ? sb.range : [])]),
+      {
         status: "defer",
         reason: "review inputs changed",
-      });
-      assert.equal(readFileSync(sb.ledger, "utf8"), line);
-    });
-  }
+      },
+    );
+    assert.equal(readFileSync(sb.ledger, "utf8"), LINES[name]);
+  });
 }
 
 void test("review-round meters its lock wait apart from its own work", (t) => {

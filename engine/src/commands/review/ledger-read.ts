@@ -141,6 +141,16 @@ function decoded(line: string, options: ReadOptions): PyObject | undefined | nul
   return value;
 }
 
+/** `reviewJson` of a history line; one that is not JSON holds the review as a malformed row. */
+export function historyRow(line: string, segment: string, number: number): PyJson {
+  try {
+    return reviewJson(line);
+  } catch (error) {
+    if (error instanceof JsonDecodeError) rejectMalformed(segment, number);
+    throw error;
+  }
+}
+
 export function rejectMalformed(segment: string, number: number): never {
   const name = Array.from(basename(segment));
   const shown = name.length <= 100 ? name.join("") : `${name.slice(0, 99).join("")}…`;

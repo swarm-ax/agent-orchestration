@@ -91,4 +91,13 @@ export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets
   return loaded.ok ? { map: loaded.assets, text } : defer("assets could not be parsed");
 };
 export class Changed extends Defer {}
+/** `run` over evidence read again after the lock: whatever it defers on means the inputs changed. */
+export function rechecked<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (deferralReason(error) !== undefined) throw new Changed("review inputs changed");
+    throw error;
+  }
+}
 export type { Admission } from "./round-admission.ts";

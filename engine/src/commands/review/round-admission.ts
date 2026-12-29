@@ -73,20 +73,11 @@ function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
   return { map, text };
 }
 
-function reviewRow(text: string, segment: string, line: number) {
-  try {
-    return ad.reviewJson(text);
-  } catch (error) {
-    if (error instanceof ad.JsonDecodeError) ad.rejectMalformed(segment, line);
-    throw error;
-  }
-}
-
 function visitLines(lines: Parameters<PrepareReview>[0], visit: (row: ad.PyObject) => void) {
   for (const { segment, number: line, text } of lines) {
     if (text.startsWith("\ufeff")) ad.rejectMalformed(segment, line);
     if (ad.strip(text) === "") continue;
-    const row = reviewRow(text, segment, line);
+    const row = ad.historyRow(text, segment, line);
     if (!ad.isDict(row)) return h.defer("malformed review ledger");
     visit(row);
   }
@@ -368,8 +359,10 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     lines: Parameters<PrepareReview>[0],
     fresh: () => boolean,
   ): void => {
-    const latest = history(env, path, a, ref, aliases, lines);
-    const held = latest.admissionHold(ad.aliasRepo(repo, aliases) ?? repo, names);
+    const [latest, held] = h.rechecked(() => {
+      const seen = history(env, path, a, ref, aliases, lines);
+      return [seen, seen.admissionHold(ad.aliasRepo(repo, aliases) ?? repo, names)] as const;
+    });
     if (
       held !== undefined ||
       latest.bases?.size !== bases?.size ||

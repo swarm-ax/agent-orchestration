@@ -14,6 +14,7 @@ import {
   type NodeRoundOptions,
 } from "./node-round-ports.ts";
 
+export { withArchiveMemo } from "./entry-e1.ts";
 // The CLI adapter takes the lock budget from here, to stay within its import limit.
 export {
   metered,

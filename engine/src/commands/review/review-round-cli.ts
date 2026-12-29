@@ -8,6 +8,7 @@ import {
   nodeRoundCapPorts,
   reviewsLockBudget,
   ReviewsLockTimeoutError,
+  withArchiveMemo,
   type LockMeter,
 } from "./node-cap-ports.ts";
 import { anchorRepoDir, Defer } from "./report-text.ts";
@@ -37,7 +38,8 @@ export function runReviewRoundCommand(
   if (parsed.status !== "ok") return parsed;
   const [out, err] = [[] as string[], [] as string[]];
   const lockBudget = reviewsLockBudget(ctx.env);
-  return metered(lockBudget, ctx.lockMeter, () => {
+  // The admission, the dry pass and the record read the same archive summaries: parse them once.
+  const run = (): ScopeCommandResult => {
     try {
       if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
       // The brief resolves its own root and names the directory as typed.
@@ -78,5 +80,6 @@ export function runReviewRoundCommand(
       if (why !== undefined) return { status: "defer", reason: why };
       throw error;
     }
-  });
+  };
+  return withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run));
 }
