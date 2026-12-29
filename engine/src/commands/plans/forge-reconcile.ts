@@ -198,21 +198,22 @@ function reconciled(
   return existing;
 }
 
-/** `reconcile_issue_signatures`: every repository is read before one locked write. Returns the
- * notes for what could not be reconciled. The caller has admitted the cache (`admitCache`). */
-export function reconcileIssueSignatures(
+/** What the signature queries saw, before anything is written. */
+export interface SignatureRead {
+  incomplete: Set<string>;
+  seen: [string, Map<string, PyObject>, boolean][];
+}
+
+/** The forge half of `reconcile_issue_signatures`: every defer a query or body raises, no write. */
+export function readIssueSignatures(
   ctx: ForgeContext,
   options: ForgeOptions,
-  now: Instant,
   repos: Iterable<string>,
   oldest?: string,
-): Set<string> {
+): SignatureRead {
   const incomplete = new Set<string>();
-  const sorted = [...new Set(repos)].sort();
-  if (sorted.length === 0) return incomplete;
-  const path = cachePath(ctx);
   const seen: [string, Map<string, PyObject>, boolean][] = [];
-  for (const repo of sorted) {
+  for (const repo of [...new Set(repos)].sort()) {
     const found = openIssues(ctx, options, repo, oldest);
     if (found === undefined) {
       incomplete.add(`forge reconciliation incomplete for ${repo}`);
@@ -224,7 +225,18 @@ export function reconcileIssueSignatures(
       );
     seen.push([repo, found.issues, found.searched]);
   }
+  return { incomplete, seen };
+}
+
+/** One locked write of what was read. Returns the notes for what could not be reconciled. */
+export function writeIssueSignatures(
+  ctx: ForgeContext,
+  { incomplete, seen }: SignatureRead,
+  now: Instant,
+  oldest?: string,
+): Set<string> {
   if (seen.length === 0) return incomplete;
+  const path = cachePath(ctx);
   let unwritten = seen.map(([repo]) => repo);
   const stored = updateCache(
     path,
@@ -248,4 +260,16 @@ export function reconcileIssueSignatures(
   if (!stored)
     for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
   return incomplete;
+}
+
+/** `reconcile_issue_signatures`: every repository is read before one locked write. The caller has
+ * admitted the cache (`admitCache`). */
+export function reconcileIssueSignatures(
+  ctx: ForgeContext,
+  options: ForgeOptions,
+  now: Instant,
+  repos: Iterable<string>,
+  oldest?: string,
+): Set<string> {
+  return writeIssueSignatures(ctx, readIssueSignatures(ctx, options, repos, oldest), now, oldest);
 }

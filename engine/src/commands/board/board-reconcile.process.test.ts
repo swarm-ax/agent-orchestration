@@ -392,3 +392,78 @@ void test("a flow reply only Python reads defers instead of caching a failure", 
     "+0000 in the flow reply",
   );
 });
+
+const signatureIssue = (lines: string): string =>
+  ghStub(`if (q.includes("issueOrPullRequest")) {${openStates("2026-03-01T00:00:00Z")}}
+else if (q.includes("states:OPEN")) {
+  console.log(JSON.stringify({ data: { repository: { issues: {
+    nodes: [{ number: 2, issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z",
+      body: ${JSON.stringify(`<!-- orch:friction-signature board:review:sample -->\n${lines}`)} }],
+    pageInfo: { hasNextPage: false, endCursor: null },
+  }}}}));
+} else process.exit(1);`);
+
+const FORGE_ARGS = ["--reconcile", "--forge-repo", "acme/widgets", "--now", NOW];
+
+void test("a signature body only Python reads defers before any write", () => {
+  assertCleanDefer(
+    FORGE_ARGS,
+    {
+      assets: "version: 1\n",
+      plans: ALPHA,
+      gh: signatureIssue("Pr\u0131ority: P1\nPr\u0131ority: P2"),
+    },
+    "Unicode issue field label",
+  );
+});
+
+void test("an ISO basic cached date defers for blocked and pending rows alike", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": {
+      "1": { state: "open", created_at: "20260301T000000Z", ts: "2026-03-20T11:55:00+00:00" },
+    },
+  });
+  for (const state of ["blocked", "pending"])
+    assertCleanDefer(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        cache,
+        plans: { "a.md": plan("acme/widgets", [row("a1", state, "#1")]) },
+      },
+      state,
+    );
+});
+
+void test("quiet includes issues the reconciliation links by signature", () => {
+  for (const [name, lines, quiet] of [
+    ["filed priority", "Priority: P1", "quiet: acme/widgets#2, acme/widgets#1"],
+    ["no priority", "", "quiet: acme/widgets#1, acme/widgets#2"],
+    ["skill reach", "Reach: skill", "quiet: acme/widgets#2, acme/widgets#1"],
+  ] as const) {
+    const out = assertParity(
+      FORGE_ARGS,
+      { assets: "version: 1\n", plans: ALPHA, gh: signatureIssue(lines) },
+      name,
+    );
+    assert.ok(out.includes(`${quiet}\n`), `${name}: ${out}`);
+  }
+});
+
+void test("quiet leaves out repositories other than --forge-repo", () => {
+  const out = assertParity(
+    FORGE_ARGS,
+    {
+      assets: "version: 1\n",
+      plans: { ...ALPHA, "z.md": plan("zeta/widgets", [row("z1", "pending", "#1")]) },
+      gh: forge(openStates("2026-03-01T00:00:00Z")).replace(
+        "else process.exit(1);",
+        `else if (q.includes("states:OPEN")) console.log(JSON.stringify({ data: { repository: {
+          issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+        else process.exit(1);`,
+      ),
+    },
+    "other repository",
+  );
+  assert.ok(out.includes("quiet: acme/widgets#1\n"), out);
+});

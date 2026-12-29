@@ -169,7 +169,11 @@ export function planBoard(
   children?: Children,
   page?: RenderPage,
   flow?: Flow,
-  reconcile?: (views: readonly BoardStatus[], nowIso: string) => ReconcileResult,
+  reconcile?: (
+    views: readonly BoardStatus[],
+    nowIso: string,
+    all: readonly Plan[],
+  ) => ReconcileResult,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -191,7 +195,7 @@ export function planBoard(
   let flowed: readonly string[];
   if (reconcile !== undefined) {
     preflightReconcile(ctx, all, views);
-    ctx.rec = reconcile(views, nowIso);
+    ctx.rec = reconcile(views, nowIso, all);
     flowed = ctx.rec.flowLines;
   } else {
     flowed =

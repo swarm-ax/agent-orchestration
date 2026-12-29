@@ -1,23 +1,16 @@
 // `orch.py board --reconcile`: plan-ref states, signature reconciliation and live issue flow
 // over `.forge-states.json`. Every defer runs before any forge call, lock or cache write.
 import { spawnUtf8Exec } from "../../core/git-text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { CAP, more, shellQuote, shown } from "../../supervision/text.ts";
-import {
-  admitCache,
-  createdMicros,
-  forgeStates,
-  instantOf,
-  lockedStamp,
-} from "../plans/forge-cache.ts";
-import { cachePath, readCache } from "../plans/forge-file.ts";
-import { reconcileIssueSignatures } from "../plans/forge-reconcile.ts";
+import { admitCache, createdMicros, forgeStates, instantOf } from "../plans/forge-cache.ts";
+import { cachePath } from "../plans/forge-file.ts";
+import { readIssueSignatures, writeIssueSignatures } from "../plans/forge-reconcile.ts";
 import { analyze, collectBoardRows } from "../plans/item-sync-refs.ts";
-import { forgeRefs, forgeRepo } from "../plans/plan-fields.ts";
+import { forgeRepo } from "../plans/plan-fields.ts";
 import * as rf from "./board-reconcile-flow.ts";
+import { admitQuietCandidates, quietLine } from "./board-reconcile-quiet.ts";
 import type { BoardStatus, ReconcileResult } from "./board-view.ts";
 
-const PRIO = pythonRegex(String.raw`^p[0-3]\Z`, "i");
 const NOTE = "forge reconciliation incomplete (unresolved refs or unavailable access)";
 const RES = new Set(["sync", "handoff", "ready", "lifecycle"]);
 const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -32,55 +25,6 @@ const cmd = (flags: Flags, base: readonly string[], keep: readonly string[]): st
   ]
     .map(shellQuote)
     .join(" ");
-
-/** `Backlog.quiet`: an open observation, dated up to now, on an issue older than the window. */
-function isQuiet(entry: ReturnType<typeof rf.map>, now: number, days: number): boolean {
-  if (entry.get("state") !== "open") return false;
-  const created = createdMicros(entry.get("created_at")),
-    read = lockedStamp(entry);
-  if (read === null || read > now || typeof created !== "number") return false;
-  return (now - created) / rf.DAY_MICROS >= days;
-}
-
-function quietLine(
-  file: string,
-  views: readonly BoardStatus[],
-  opts: rf.ForgeOpts,
-  now: number,
-  target: string | undefined,
-) {
-  let cache;
-  try {
-    cache = readCache(file);
-  } catch {
-    return undefined;
-  }
-  const hits: [string, number, string][] = [],
-    seen = new Set<string>();
-  for (const v of views)
-    for (const r of v.rows)
-      if (r.group !== "done")
-        for (const ref of forgeRefs(r.ref, v.plan.repo ?? undefined, opts.batchSize, true).refs) {
-          if (seen.has(ref)) continue;
-          seen.add(ref);
-          const [repo = "", n = ""] = ref.split("#");
-          const e = rf.map(rf.map(cache.get(repo)).get(n));
-          if (target !== undefined && repo !== target) continue;
-          if (!isQuiet(e, now, opts.blockingDays)) continue;
-          const p = rf.map(e.get("priority_fields")).get("priority");
-          hits.push([
-            typeof p === "string" && PRIO.test(p) ? p.toUpperCase() : "P3",
-            Number(n),
-            repo,
-          ]);
-        }
-  if (hits.length === 0) return undefined;
-  hits.sort((a, b) => byCode(a[0], b[0]) || a[1] - b[1] || byCode(a[2], b[2]));
-  return `quiet: ${hits
-    .slice(0, 3)
-    .map(([, n, r]) => `${r}#${n}`)
-    .join(", ")}${hits.length > 3 ? ` (+${hits.length - 3} more)` : ""}`;
-}
 
 function summarizeViews(
   views: readonly BoardStatus[],
@@ -126,9 +70,13 @@ export const makeBoardReconcile = (
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
-): ((views: readonly BoardStatus[], nowIso: string) => ReconcileResult) => {
+): ((
+  views: readonly BoardStatus[],
+  nowIso: string,
+  all: readonly BoardStatus["plan"][],
+) => ReconcileResult) => {
   const opts = rf.forgeOpts(assetsRaw);
-  return (views, nowIso) => {
+  return (views, nowIso, all) => {
     const vars = env.env ?? process.env,
       full = flags.has("--full"),
       raw = flags.get("--forge-repo");
@@ -169,6 +117,10 @@ export const makeBoardReconcile = (
     if (nudgeExists && views.some((v) => v.plan.owner !== null))
       rf.deferNow("nudge state needs Python");
     const flow = rf.planFlow(fctx, pre, flowRecs, explicitRaw, instant.micros, opts);
+    // Every query and date the report reads is admitted before the first write.
+    const signatures =
+      explicitForge === undefined ? undefined : readIssueSignatures(fctx, opts, sigRepos);
+    admitQuietCandidates(assetsRaw, pre, signatures, views, opts.batchSize);
     const out = summarizeViews(
       views,
       byPlan,
@@ -177,11 +129,11 @@ export const makeBoardReconcile = (
       pending,
     );
     const missing =
-      explicitForge !== undefined
-        ? reconcileIssueSignatures(fctx, opts, instant, sigRepos)
-        : new Set<string>();
+      signatures === undefined
+        ? new Set<string>()
+        : writeIssueSignatures(fctx, signatures, instant);
     rf.writeFlow(path, flow.entries, instant.micros);
-    const quiet = quietLine(path, views, opts, instant.micros, explicitForge);
+    const quiet = quietLine(path, views, all, opts, instant.micros, explicitForge);
     const claim = cmd(
       flags,
       ["board", "--nudge", "--reconcile", ...(full ? ["--full"] : [])],
