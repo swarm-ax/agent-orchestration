@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -191,21 +194,94 @@ void test("SQLite refuses a receipt directory, linked or not, and writes nothing
   assert.equal(effects(), 1);
 });
 
-const STORES: Record<string, () => void> = {
-  "a file that is not a database": () =>
-    writeFileSync(root, "not a database, only text\n", { mode: 0o600 }),
-  "a database of another program": () => query(root, (db) => db.exec("CREATE TABLE other(a)")),
-  "a newer schema": () => query(root, (db) => db.exec("PRAGMA user_version=2")),
-  "a file others can read": () => writeFileSync(root, "", { mode: 0o644 }),
+const COLUMNS = "name TEXT PRIMARY KEY, body TEXT NOT NULL, finished INTEGER NOT NULL";
+const sql = (text: string) => () => query(root, (db) => db.exec(text));
+/** A WAL database copied while its writer is open, so its last commit is only in the -wal file. */
+const openWal = () => {
+  const path = join(home, "other.db");
+  query(path, (db) => {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA user_version=1; CREATE TABLE other(a)");
+    for (const suffix of ["", "-wal"]) copyFileSync(path + suffix, root + suffix);
+  });
+  chmodSync(`${root}-wal`, 0o600);
+};
+const STORES: Record<string, () => unknown> = {
+  "a file that is not a database": () => writeFileSync(root, "not a database, only text\n"),
+  "a database of another program": sql("CREATE TABLE other(a)"),
+  "a newer schema": sql("PRAGMA user_version=2"),
+  "a WAL database of another program": sql(
+    "PRAGMA journal_mode=WAL; PRAGMA user_version=2; CREATE TABLE other(a)",
+  ),
+  "a WAL database with commits outside its main file": openWal,
+  "receipts with its columns in another order": sql(
+    "PRAGMA user_version=1; CREATE TABLE receipts(body TEXT, name TEXT PRIMARY KEY, finished INTEGER, written_ms INTEGER) STRICT;",
+  ),
+  "receipts that is not STRICT": sql(
+    `PRAGMA user_version=1; CREATE TABLE receipts(${COLUMNS}, written_ms INTEGER NOT NULL)`,
+  ),
+  "receipts without a primary key": sql(
+    "PRAGMA user_version=1; CREATE TABLE receipts(name TEXT, body TEXT, finished INTEGER, written_ms INTEGER) STRICT",
+  ),
+  "our version without tables": sql("PRAGMA user_version=1"),
   "a dangling link": () => symlinkSync(join(home, "gone"), root),
 };
-for (const [label, build] of Object.entries(STORES))
-  void test(`${label} is refused before the mutation`, async () => {
-    build();
-    const refused = await call(keyed(friction));
+const files = () =>
+  ["", "-wal", "-shm", "-journal"].map((suffix) =>
+    existsSync(root + suffix) ? readFileSync(root + suffix) : undefined,
+  );
+async function refusedStore() {
+  const before = files();
+  for (const k of [key, key, "other"]) {
+    const refused = await call(keyed(friction, k));
     assert.equal(refused.status, 1);
     assert.ok(refused.stdout.startsWith(`action: inspect ${root} before`), refused.stdout);
-    assert.equal(effects(), 0);
+  }
+  assert.equal(effects(), 0);
+  assert.deepEqual(files(), before);
+}
+for (const [label, build] of Object.entries(STORES))
+  void test(`${label} is refused before the mutation and left as it was`, async () => {
+    build();
+    // Private, so that only the content can refuse it.
+    if (existsSync(root)) chmodSync(root, 0o600);
+    await refusedStore();
+  });
+
+void test("a store others can read is refused", async () => {
+  writeFileSync(root, "");
+  chmodSync(root, 0o644);
+  await refusedStore();
+});
+
+void test("a trigger or index added to the store refuses it", async () => {
+  await call(keyed(friction));
+  update("CREATE INDEX extra ON receipts(body)");
+  const before = files();
+  const refused = await call(keyed(friction, "second"));
+  assert.ok(refused.stdout.startsWith(`action: inspect ${root} before`), refused.stdout);
+  assert.deepEqual(files(), before);
+  assert.equal(effects(), 1);
+});
+
+const INCOHERENT: Record<string, (text: string) => [string, number]> = {
+  "a finished flag without a result": (text) => {
+    const { fingerprint, ledger } = parse(text);
+    return [JSON.stringify({ fingerprint, ledger }), 1];
+  },
+  "a result without the finished flag": (text) => [text, 0],
+};
+for (const [label, damage] of Object.entries(INCOHERENT))
+  void test(`a row with ${label} survives cleanup and refuses its key`, async () => {
+    await call(keyed(friction));
+    const [body = ""] = bodies();
+    const row = damage(body);
+    update("UPDATE receipts SET body = ?, finished = ?, written_ms = 1", ...row);
+    assert.equal((await call(keyed(friction, "second"))).status, 0);
+    assert.equal(bodies()[0], row[0]);
+    const retry = await call(keyed(friction));
+    assert.equal(retry.status, 1, retry.stdout);
+    assert.ok(retry.stdout.startsWith("action: inspect the interrupted"), retry.stdout);
+    assert.equal(effects(), 2);
   });
 
 void test("an empty file from a killed first call becomes the store", async () => {

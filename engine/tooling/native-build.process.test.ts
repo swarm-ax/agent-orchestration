@@ -312,7 +312,7 @@ await test("--coverage-only covers the queue's entries and names the line and th
     box.compiler,
     `#!/bin/sh
 printf '%s\\n' "$*" >> '${calls}'
-if [ "$2" = src/index-store/entry.ts ]; then
+if [ "$2" = src/idempotency-sqlite.ts ]; then
   printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":false,"diagnostics":[{"severity":"error","code":"SC1031","message":"100%% unsupported","file":"%s/src/a,b.ts","line":97,"column":16}]}' "$PWD"
   exit 1
 fi
@@ -338,8 +338,10 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
     `coverage src/native.ts ${flags}`,
     `coverage tooling/projection-parity.ts ${flags}`,
     `coverage src/index-store/entry.ts ${flags}`,
+    `coverage src/idempotency-sqlite.ts ${flags}`,
   ]);
-  const entries = "src/native.ts tooling/projection-parity.ts src/index-store/entry.ts";
+  const entries =
+    "src/native.ts tooling/projection-parity.ts src/index-store/entry.ts src/idempotency-sqlite.ts";
   assert.equal(box.guards(), `${entries}\n${entries}\n`);
   assert.match(run.stderr, /\/engine\/src\/a,b\.ts:97:16: SC1031: 100% unsupported\n/u);
   assert.match(
@@ -348,7 +350,7 @@ printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","
   );
   assert.match(
     run.stderr,
-    /in src\/index-store\/entry\.ts; repeat locally: cd engine && pnpm exec node tooling\/native-build\.ts --coverage-only/u,
+    /in src\/idempotency-sqlite\.ts; repeat locally: cd engine && pnpm exec node tooling\/native-build\.ts --coverage-only/u,
   );
 });
 
