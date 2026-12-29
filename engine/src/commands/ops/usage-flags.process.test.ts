@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -66,6 +77,19 @@ function parseRow(path: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+function snapshotTree(dir: string): string[] {
+  const entries = readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
+  return entries.map((name) => {
+    const full = join(dir, name);
+    const info = lstatSync(full);
+    const mode = (info.mode & 0o7777).toString(8);
+    if (info.isSymbolicLink()) return `${name} -> ${readlinkSync(full)}`;
+    if (!info.isFile()) return `${name} ${info.isDirectory() ? "dir" : "special"} ${mode}`;
+    const bytes = readFileSync(full);
+    return `${name} ${mode} ${createHash("sha256").update(bytes).digest("hex")}`;
+  });
+}
+
 function compareParity(
   name: string,
   files: Record<string, string>,
@@ -93,6 +117,8 @@ function compareParity(
           assert.equal(existsSync(join(pyBox.dir, absent)), false, `py created ${absent}`);
           assert.equal(existsSync(join(tsBox.dir, absent)), false, `ts created ${absent}`);
         }
+      } else {
+        assert.deepEqual(snapshotTree(tsBox.dir), snapshotTree(pyBox.dir), "filesystem mismatch");
       }
     } finally {
       rmSync(pyBox.dir, { recursive: true, force: true });
@@ -308,14 +334,15 @@ compareParity("--skip-incomplete on t3 fails cleanly", enabledFiles, [
   "--skip-incomplete",
   ...NOW,
 ]);
-compareParity("--since on manual fails cleanly", enabledFiles, [
+const enabledWithLedger = { ...enabledFiles, [LEDGER]: "" };
+compareParity("--since on manual fails cleanly", enabledWithLedger, [
   "--from",
   "manual",
   "--since",
   "2026-01-01T00:00:00Z",
   ...NOW,
 ]);
-compareParity("--since with invalid timestamp on codex fails cleanly", enabledFiles, [
+compareParity("--since with invalid timestamp on codex fails cleanly", enabledWithLedger, [
   "--from",
   "codex",
   "--sessions",
@@ -324,7 +351,7 @@ compareParity("--since with invalid timestamp on codex fails cleanly", enabledFi
   "not-a-date",
   ...NOW,
 ]);
-compareParity("--since with --run-id hits bulk conflict", { ...enabledFiles, [LEDGER]: "" }, [
+compareParity("--since with --run-id hits bulk conflict", enabledWithLedger, [
   "--from",
   "manual",
   "--run-id",
@@ -333,11 +360,21 @@ compareParity("--since with --run-id hits bulk conflict", { ...enabledFiles, [LE
   "2026-01-01T00:00:00Z",
   ...NOW,
 ]);
-compareParity("--from t3 with --sessions fails cleanly", enabledFiles, [
+compareParity("--from t3 with --sessions fails cleanly", enabledWithLedger, [
   "--from",
   "t3",
   "--sessions",
   ".",
+  ...NOW,
+]);
+compareParity("--from t3 with --sessions and --map-from fails cleanly", enabledWithLedger, [
+  "--from",
+  "t3",
+  "--sessions",
+  ".",
+  "--map-from",
+  "t3",
+  "m.json",
   ...NOW,
 ]);
 compareParity("--from t3 with --run-id and --role without --input fails cleanly", enabledFiles, [
@@ -472,4 +509,51 @@ expectRefDeferMatchesPython(
   disabledFiles,
   U("--ref", "https://u:p@h/x", "--ref", "ok"),
   { code: 0, stderrIncludes: "advisory: removed URL credentials", ledgerAbsent: LEDGER },
+);
+expectRefDeferMatchesPython(
+  "credentialed --ref URL with --refresh clash",
+  enabledFiles,
+  U("--ref", "https://u:p@h/x", "--refresh", "--refresh-from", "manual:r0"),
+  { code: 2, stderrIncludes: "advisory: removed URL credentials", ledgerAbsent: LEDGER },
+);
+expectRefDeferMatchesPython(
+  "credentialed prefix --re= URL",
+  enabledFiles,
+  U("--re=https://u:p@h/x"),
+  { code: 2, stderrIncludes: "advisory: removed URL credentials", ledgerAbsent: LEDGER },
+);
+expectDefer("percent-encoded --refresh-from ID (F2)", enabledFiles, [
+  ...ORCH,
+  "--refresh-from",
+  "manual:a%41",
+]);
+expectDefer("compact ISO --since on codex (F3)", enabledWithLedger, [
+  "--from",
+  "codex",
+  "--sessions",
+  ".",
+  "--since",
+  "20260101T000000Z",
+  ...NOW,
+]);
+expectDefer("ISO week --since on codex (F3)", enabledWithLedger, [
+  "--from",
+  "codex",
+  "--sessions",
+  ".",
+  "--since",
+  "2026-W01-1T00:00:00Z",
+  ...NOW,
+]);
+expectDefer("--since on manual without ledger defers (F5)", enabledFiles, [
+  "--from",
+  "manual",
+  "--since",
+  "2026-01-01T00:00:00Z",
+  ...NOW,
+]);
+expectDefer(
+  "missing --run-id with unreadable --plans-dir defers (F5)",
+  { ...enabledFiles, "work/not-a-dir": "x" },
+  ["--from", "manual", "--role", "reviewer", "--plans-dir", "not-a-dir", ...NOW],
 );

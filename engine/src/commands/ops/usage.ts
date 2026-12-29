@@ -73,7 +73,7 @@ const TOTAL_AND_CACHE: readonly (readonly [string, string])[] = [
 ];
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
 const DIGITS = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
-const ISO_START = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}`);
+const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
 const SAFE = pythonRegex(String.raw`^[A-Za-z0-9._#:-]\Z`);
 const RETRY = "action: restore catalog, plans and ledger access, then retry usage";
@@ -158,6 +158,7 @@ function parseRefreshFrom(
     return handled(1, [
       "action: --refresh-from source must be codex, manual, or t3 (use SOURCE:ID)",
     ]);
+  if (runId.includes("%")) return deferNow("percent-encoded --refresh-from ID needs Python");
   if (!RUN_ID.test(runId))
     return handled(1, ["action: pass --refresh-from SOURCE:ID with a valid preceding turn ID"]);
   const previous = runKeyOf(source, runId);
@@ -298,27 +299,67 @@ function captureMapped(
   );
 }
 
+const KNOWN_R_FLAGS = words("--run-id --role --ref --refresh --refresh-from --repo");
+
+/** Matches `_LazyCommands._safe_ref_args`: defer if any `--ref` (or prefix/glued `--ref*`) holds `://`. */
+function deferUrlRef(argv: readonly string[]): void {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--") break;
+    const eq = token.indexOf("=");
+    const flag = eq < 0 ? token : token.slice(0, eq);
+    if (!flag.startsWith("--r") || (flag !== "--ref" && KNOWN_R_FLAGS.includes(flag))) continue;
+    if (flag !== "--ref") {
+      const matches = KNOWN_R_FLAGS.filter((name) => name.startsWith(flag));
+      if (!matches.includes("--ref") && !(matches.length === 0 && flag.startsWith("--ref")))
+        continue;
+    }
+    const value = eq >= 0 ? token.slice(eq + 1) : (argv[++i] ?? "");
+    if (eq < 0 && value.startsWith("-")) {
+      i--;
+      continue;
+    }
+    if (value.includes("://")) deferNow("Python strips credentials from a URL ref or rejects it");
+  }
+}
+
+function ensureBulkLedger(
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+): void {
+  requirePlainPaths(flags, ctx);
+  const space = workspace(flags, ctx, assetsArg, false);
+  requireExistingSingleLedger(space.ledger, ctx.env);
+}
+
 function checkBulkMode(
   flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
   source: Source | "t3" | "manual",
   mapFrom: readonly string[] | undefined,
 ): SelectionResult | undefined {
   const since = flags.get("--since");
   if (since !== undefined) {
     if (source === "manual" || source === "t3" || !ISO_START.test(since)) {
-      if (flags.get("--now") !== undefined) flagStamp(flags.get("--now") ?? "");
+      ensureBulkLedger(flags, ctx, assetsArg);
       return handled(1, [
         "action: pass an ISO timestamp with a UTC offset to --since for bulk Claude or Codex",
       ]);
     }
     deferNow("session options need Python");
   }
-  if (mapFrom !== undefined && source === "manual")
+  if (mapFrom !== undefined && (source === "manual" || source === "t3")) {
+    ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, ["action: use --map-from only with bulk Claude or Codex session capture"]);
-  if (source === "manual" || (source === "t3" && flags.has("--sessions")))
+  }
+  if (source === "manual" || (source === "t3" && flags.has("--sessions"))) {
+    ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, [
       "action: use --from claude or codex with --sessions DIR, or --from t3 --input FILE for bulk capture",
     ]);
+  }
   return undefined;
 }
 
@@ -344,14 +385,12 @@ function recordSessions(
   if (given.some((name) => BULK_CONFLICT.includes(name))) {
     if (TRUTHY_BULK_CONFLICT.some((name) => flags.get(name) === ""))
       deferNow("empty bulk option needs Python");
-    requirePlainPaths(flags, ctx);
-    const space = workspace(flags, ctx, assetsArg, false);
-    requireExistingSingleLedger(space.ledger, ctx.env);
+    ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, [
       "action: omit --run-id, --role, --ref, --model, --estimate, --quality and refresh flags for bulk capture",
     ]);
   }
-  const refusal = checkBulkMode(flags, source, mapFrom);
+  const refusal = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
   if (refusal !== undefined) return refusal;
   if (source === "manual") deferNow("only a plain bulk session capture is decided here");
   requirePlainPaths(flags, ctx);
@@ -448,6 +487,7 @@ function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): Selec
   const given = [...flags.keys(), ...on];
   if ((from !== "manual" && from !== "t3") || given.some((name) => UNSUPPORTED.includes(name)))
     deferNow("only a manual single-run capture is decided here");
+  const space = workspace(flags, ctx, assetsArg, false);
   const validated = validateSingleRun(parsed, from);
   if ("kind" in validated) return validated;
   if (from === "t3")
@@ -465,7 +505,6 @@ function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): Selec
   }
   const ref = flags.get("--ref") ?? "";
   if (ref.includes("://")) deferNow("Python strips credentials from a URL ref or rejects it");
-  const space = workspace(flags, ctx, assetsArg, false);
   const label = ref === "" ? undefined : cleanRef(ref);
   return written(() => {
     const entry = {
@@ -486,6 +525,7 @@ function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): Selec
 
 export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
   return opsResult((): SelectionResult => {
+    deferUrlRef(argv);
     const { rest, mapFrom } = takeMapFrom(argv);
     const parsed = parseArgs(SPEC, rest);
     const { flags, on } = parsed;
