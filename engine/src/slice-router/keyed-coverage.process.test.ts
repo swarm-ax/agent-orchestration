@@ -196,7 +196,11 @@ void test("keyed Python pins and deferred forms leave no effects with either bri
   for (const [args, runtime, diagnostic] of [
     [log, "engine: python", migration],
     [log, "slice_overrides: {log: python}", migration],
-    [["scope", "--base", ref], "", "error: scope --idempotency-key needs Python\n"],
+    [
+      ["scope", "--base", ref],
+      "",
+      "error: scope --idempotency-key needs Python\naction: this orch scope call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+    ],
   ] as const) {
     for (const allowPython of [false, true]) {
       let stderr = "";

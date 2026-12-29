@@ -6,11 +6,14 @@ import * as fs from "node:fs";
 import { pyRepr } from "../../../core/policy-text.ts";
 import { markWrite } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
+import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
 import { PyOSError } from "./errors.ts";
 import { decode } from "./gh.ts";
 import type { Clock } from "./gh.ts";
 import { pyJsonLoads } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
+
+export { pyJoin, pyNormpath, sharedExpandUser };
 
 export interface StateFiles {
   /** `core._read_json`: `PyOSError`, or a `PyValueError` for bad UTF-8 or JSON. */
@@ -97,10 +100,6 @@ export function pySplit(path: string): [string, string] {
   return [head, path.slice(at)];
 }
 
-/** `posixpath.join(a, b)`. */
-export const pyJoin = (a: string, b: string): string =>
-  b.startsWith("/") ? b : a === "" || a.endsWith("/") ? a + b : `${a}/${b}`;
-
 /** `lock_file_path`: `name` in the real `directory`, or in its nearest ancestor where SQLite can
  * open it (504 bytes: 512 less `-journal`). */
 export function lockFilePath(directory: string, name: string): string {
@@ -126,20 +125,6 @@ export function gatesLockPath(index: string): string {
   if (Buffer.byteLength(lock) <= 504 && Buffer.byteLength(pySplit(lock)[1]) <= 255 - 8) return lock;
   const name = `gates.${createHash("sha256").update(index, "utf8").digest("hex")}.lock.sqlite`;
   return lockFilePath(pySplit(index)[0], name);
-}
-
-/** `posixpath.normpath`: two leading slashes stay, `..` is lexical. */
-export function pyNormpath(path: string): string {
-  const lead =
-    path.startsWith("//") && !path.startsWith("///") ? "//" : path.startsWith("/") ? "/" : "";
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part !== ".." || (lead === "" && (parts.length === 0 || parts.at(-1) === "..")))
-      parts.push(part);
-    else parts.pop();
-  }
-  return lead + parts.join("/") || ".";
 }
 
 /** The symlink `path` points to, or undefined for anything else, as Python's non-strict lstat. */

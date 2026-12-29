@@ -1,0 +1,407 @@
+{
+  "worktrees": {
+    "flags": "!full !retire adapter=github assets branch catalog idempotency-key now repo repo-dir",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "severity": {
+    "flags": "!full assets catalog idempotency-key now",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "hook": {
+    "flags": "",
+    "req": "",
+    "mutex": "",
+    "min": 1,
+    "max": 1,
+    "alias": false,
+    "choices": "probe"
+  },
+  "check": {
+    "flags": "!full assets available catalog idempotency-key lockfile now previous-discovery",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "probe": {
+    "flags": "!capabilities !fresh !full !init assets available catalog exhausted-threshold idempotency-key ledger low-threshold now provider",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "surface": {
+    "flags": "!approved !full !no-conversations !owner-steers !stacked #children #phases assets expected-hours idempotency-key now repo",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "classify": {
+    "flags": "!full #consequences=0|1|2 #coordination=0|1|2 #deps=0|1|2 #size=0|1|2 #uncertainty=0|1|2 #verification=0|1|2 assets idempotency-key",
+    "req": "consequences coordination deps size uncertainty verification",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "select": {
+    "flags": "!fail-on-low !final-review !full !ui #coordination=0|1|2 +paths assets available base below-tier=stage|wait|proceed catalog complexity=trivial|standard|hard|frontier current exclude-provider fallback=proceed|defer|ask head idempotency-key implementer ledger now override phase=plan|review|supervise plan plans-dir prefer-family reason ref repo repo-dir risk=low|medium|high role=implementer|reviewer|orchestrator rubric run-id surface-rule=owner-steers|other-repo|stacked|phases|children|hours|bounded-work|harness",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "dispatch-check": {
+    "flags": "!final-review !full !pay-per-use-approved !resumed assets base catalog complexity=trivial|standard|hard|frontier effort executed-model expected harness head idempotency-key ledger model now observed provider ref repo-dir repo-name risk=low|medium|high role=implementer|reviewer|orchestrator selection service-tier worker-run",
+    "req": "ref",
+    "mutex": "--selection:--expected",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "launch": {
+    "flags": "!doc-review !full !no-doc-review !no-probe !print-brief +paths assets available brief-role=implementer|reviewer|orchestrator catalog check-brief codex-profile conversation-language exclude-provider harness head idempotency-key ledger now out parent phase=prepare|implement plans-dir ref resume review-required=yes|no run-id run-resume",
+    "req": "",
+    "mutex": "--print-brief:--check-brief",
+    "min": 0,
+    "max": 1,
+    "alias": false,
+    "choices": ""
+  },
+  "schedule-codex": {
+    "flags": "!full assets at calendar catalog codex-profile idempotency-key mine now plans-dir prompt publish repo repo-dir session sessions spec",
+    "req": "",
+    "mutex": "",
+    "min": 2,
+    "max": 2,
+    "alias": true,
+    "choices": "resume|board|tick "
+  },
+  "defer": {
+    "flags": "!full !on-recovery !ui !user-hold #coordination=0|1|2 #pool-cap after assets available below-tier=stage|wait|proceed catalog complexity=trivial|standard|hard|frontier idempotency-key implementer ledger needs now plan pool-busy prefer-family ref repo risk=low|medium|high role=implementer|reviewer|orchestrator",
+    "req": "ref",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "followups": {
+    "flags": "!add !due !expire !full !on-recovery !stale after assets available catalog done entry idempotency-key kind=ui-review|preferred-review|resume ledger needs now plans-dir ref rekey restore",
+    "req": "",
+    "mutex": "--add:--done --add:--rekey --add:--stale --add:--expire --add:--restore --done:--rekey --done:--stale --done:--expire --done:--restore --rekey:--stale --rekey:--expire --rekey:--restore --stale:--expire --stale:--restore --expire:--restore",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "log": {
+    "flags": "!full !handback !if-due !provisional !ui !unlinked #findings #unflagged assets catalog category claim closed-issue complexity=trivial|standard|hard|frontier component defer-rows effective effort event=select|complete|friction|retro|revert failure-class=quota|rate-limit|infra|refusal|context-cap|tool|unknown failure-stage=dispatch|delegate idempotency-key issue ledger model note now outcome=ok|failed|quota|stall|rework|incomplete|blocked-design phase=start pr-head provider ref repo repo-dir requested revert-sha reviewer risk=low|medium|high role=implementer|reviewer|orchestrator rubric run-id service-tier severity surface-rule=owner-steers|other-repo|stacked|phases|children|hours|bounded-work|harness surface=subagent|conversation",
+    "req": "",
+    "mutex": "--issue:--unlinked",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "usage": {
+    "flags": "!full !refresh !skip-incomplete +map-from assets catalog estimate from=claude|codex|manual|t3 idempotency-key input ledger model now plans-dir quality ref refresh-from repo repo-dir role=implementer|reviewer|orchestrator run-id sessions since",
+    "req": "from",
+    "mutex": "--refresh:--refresh-from",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "export-sessions": {
+    "flags": "!full assets from=t3 idempotency-key out state-db",
+    "req": "from out",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "history": {
+    "flags": "!all !by-skill-version !calibration !check !context !full !gates !hide-amounts !json !models !no-quality-events !pacing !quality-events !usage #last assets by catalog compare complexity=trivial|standard|hard|frontier idempotency-key ledger now plans-dir ref repo risk=low|medium|high role=implementer|reviewer|orchestrator|unknown since",
+    "req": "",
+    "mutex": "--calibration:--models --calibration:--pacing --calibration:--by-skill-version --calibration:--gates --calibration:--compare --calibration:--usage --calibration:--context --models:--pacing --models:--by-skill-version --models:--gates --models:--compare --models:--usage --models:--context --pacing:--by-skill-version --pacing:--gates --pacing:--compare --pacing:--usage --pacing:--context --by-skill-version:--gates --by-skill-version:--compare --by-skill-version:--usage --by-skill-version:--context --gates:--compare --gates:--usage --gates:--context --compare:--usage --compare:--context --usage:--context",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "escalate": {
+    "flags": "!approved !dry-run !full #coordination=0|1|2 #findings assets available catalog cause=rework|findings|status complexity=trivial|standard|hard|frontier current idempotency-key implementer ledger now ref repo-name risk=low|medium|high role=implementer|reviewer|orchestrator run-id to",
+    "req": "available cause current ref role",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "exhaust": {
+    "flags": "!full !self !ui #coordination=0|1|2 assets available below-tier=stage|wait|proceed catalog complexity=trivial|standard|hard|frontier group idempotency-key implementer ledger model now ref repo risk=low|medium|high role=implementer|reviewer|orchestrator run-id schedule",
+    "req": "",
+    "mutex": "",
+    "min": 2,
+    "max": 2,
+    "alias": false,
+    "choices": ""
+  },
+  "status": {
+    "flags": "!full assets catalog idempotency-key now",
+    "req": "",
+    "mutex": "",
+    "min": 2,
+    "max": 2,
+    "alias": false,
+    "choices": " ok|low"
+  },
+  "failure": {
+    "flags": "!dry-run !full !long-running assets catalog idempotency-key known ledger model now provider ref repo repo-dir role=implementer|reviewer|orchestrator run-id select",
+    "req": "ref",
+    "mutex": "",
+    "min": 1,
+    "max": 1,
+    "alias": true,
+    "choices": ""
+  },
+  "scope": {
+    "flags": "!full #max-files #max-lines +expect assets author author-role=implementer|orchestrator base catalog head idempotency-key ledger now outcome ref repo repo-dir risk=low|medium|high role=implementer|reviewer|orchestrator stop task=implementation|confirmation",
+    "req": "base",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "land-check": {
+    "flags": "!full !plan !status !wait-checks ?retry-removed adapter assets attestation available base catalog clear-followup entry forge-state head idempotency-key ledger merge-method=squash|merge|rebase now operation=queue|merge plan-ref queue-confirmation=pending|not-admitted receipt ref repo repo-dir repo-name risk=low|medium|high target write-receipt",
+    "req": "ref risk",
+    "mutex": "--adapter:--forge-state --write-receipt:--receipt",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "policy": {
+    "flags": "!check !full #context-tokens #context-window assets catalog context-model idempotency-key repo repo-dir review-required=yes|no",
+    "req": "",
+    "mutex": "--check:--review-required --check:--context-tokens --review-required:--context-tokens --context-window:--context-model",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "handback": {
+    "flags": "!design-block !expect-pr !full assets candidates catalog effective idempotency-key ledger now query=errors|summary receipt ref repo repo-dir report run-id",
+    "req": "ref",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "digest": {
+    "flags": "!full assets catalog from=codex|t3 idempotency-key input now run-id state-db",
+    "req": "from",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "item": {
+    "flags": "!abandon-dispatch !apply !check-plan !full !json !multi-item !new !no-needs-owner !pay-per-use-approved !receipt after assets by-ref catalog complete-event complexity=trivial|standard|hard|frontier dispatch effort event-file executed-model expected failure-class=quota|rate-limit|infra|refusal|context-cap|tool|unknown|none fields from idempotency-key ledger limit model needs-owner note now observed only owner-thread plans-dir provider ref replace-thread repo repo-dir risk=low|medium|high role=implementer|reviewer|orchestrator selection service-tier skip snapshot source state thread thread-harness worker-run",
+    "req": "",
+    "mutex": "--needs-owner:--no-needs-owner --event-file:--snapshot --selection:--expected",
+    "min": 1,
+    "max": 2,
+    "alias": true,
+    "choices": ""
+  },
+  "pause": {
+    "flags": "!full assets available catalog idempotency-key item now plan plans-dir reason ref",
+    "req": "plan reason",
+    "mutex": "--item:--ref",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "resume": {
+    "flags": "!full assets catalog idempotency-key item now plan plans-dir ref",
+    "req": "plan",
+    "mutex": "--item:--ref",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "plan": {
+    "flags": "!full assets idempotency-key note now outcome=done|dropped plans-dir repo repo-dir",
+    "req": "",
+    "mutex": "",
+    "min": 2,
+    "max": 2,
+    "alias": true,
+    "choices": "close|reopen "
+  },
+  "plan-check": {
+    "flags": "!full !multi-item #max-kb #max-lines assets idempotency-key plans-dir",
+    "req": "",
+    "mutex": "",
+    "min": 1,
+    "max": 1,
+    "alias": false,
+    "choices": ""
+  },
+  "ledger-check": {
+    "flags": "!full !migrate !repair assets idempotency-key ledger now plans-dir repo repo-dir",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "retro-check": {
+    "flags": "!full !release *paths assets base claim closed-issue deleted-path diff-base dispatch file head idempotency-key issue issue-body landing-lane=direct|reviewed-pr|owner-decision ledger new-path now owner-approved plans-dir repo repo-dir rows severity=P0|P1|P2|P3 signature target-repo upstream upstream-issue",
+    "req": "repo",
+    "mutex": "--dispatch:--file --dispatch:--landing-lane --dispatch:--upstream --file:--landing-lane --file:--upstream --landing-lane:--upstream --rows:--issue --rows:--release --issue:--release",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "backlog": {
+    "flags": "!full assets idempotency-key ledger now plan plans-dir repo repo-dir",
+    "req": "repo",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "snapshot": {
+    "flags": "!full assets from=codex|t3 idempotency-key now out repo repo-dir",
+    "req": "",
+    "mutex": "",
+    "min": 1,
+    "max": null,
+    "alias": true,
+    "choices": ""
+  },
+  "tick": {
+    "flags": "!full !managed assets from=codex|t3 idempotency-key mine now plans-dir repo repo-dir snapshot",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": null,
+    "alias": true,
+    "choices": ""
+  },
+  "rebalance": {
+    "flags": "!full assets available catalog idempotency-key now repo repo-dir",
+    "req": "available",
+    "mutex": "",
+    "min": 1,
+    "max": 1,
+    "alias": true,
+    "choices": ""
+  },
+  "correct-identity": {
+    "flags": "!bulk !dry-run !full assets catalog digest expect idempotency-key ledger now ref repo-dir",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "review-round": {
+    "flags": "!brief !cap !close-and-redesign !dirty !full !land !self !text-only !wait-checks ?adjudicate adapter assets attestation available base catalog delta-from evidence finding-class forge-state from-report head idempotency-key implementer ledger merge-from merge-method=squash|merge|rebase now rebase-from ref repo repo-dir repo-name report resolves result=clean|findings|regression|design-gap reviewer risk=low|medium|high run-id selection target",
+    "req": "ref",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "prod-check": {
+    "flags": "!change-approved !full !landed !plan-exception !window-approved active-incident assets idempotency-key now observation-until remote repo repo-dir revision target",
+    "req": "target",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "report": {
+    "flags": "!full assets available conversation-language event idempotency-key item kind=update|ack|resource-release|no-reply ledger now plan repo repo-dir state",
+    "req": "event kind",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "runtime-evidence": {
+    "flags": "!full assets catalog event-id evidence idempotency-key kind=compiler-gap|upgrade-failed|upgrade-success|target-missing|native-build|slice-missed|slice-success|primary-outage|npm-need ledger now seconds since target version",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": false,
+    "choices": ""
+  },
+  "board": {
+    "flags": "!all !exceptions !full !json !models !nudge !reconcile ack-version assets available cursor fields forge-adapter forge-repo idempotency-key ledger limit mine now plans-dir publish repo repo-dir",
+    "req": "",
+    "mutex": "",
+    "min": 0,
+    "max": 0,
+    "alias": true,
+    "choices": ""
+  },
+  "decide": {
+    "flags": "!full !reject assets idempotency-key now plans-dir repo repo-dir reuse source",
+    "req": "",
+    "mutex": "",
+    "min": 2,
+    "max": 3,
+    "alias": true,
+    "choices": ""
+  },
+  "operator-turn": {
+    "flags": "!full !json #ttl-seconds actor assets fingerprint idempotency-key now operation outcome=ok|failed|aborted owner reason resource state-dir token token-file",
+    "req": "resource",
+    "mutex": "",
+    "min": 1,
+    "max": 1,
+    "alias": false,
+    "choices": "status|acquire|renew|verify|release|break"
+  }
+}
