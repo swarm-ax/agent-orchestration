@@ -276,7 +276,7 @@ void test("history changed after assets commit reports a rerun without deferring
 // Answered: default fixed-clock probes save assets and print the skip note only with samples.
 // Explicit ledger, assets, or assets environment override retain the history write.
 // Unsaved probes print the no-assets note without a history note or persistent writes.
-// Deferred unchanged: invalid assets group values still refuse before sampling or locking.
+// Answered without effects: invalid assets group values still refuse before sampling or locking.
 // Never on a skipped call: inspect or lock quota history, create a ledger, or lose the assets update.
 const DEFAULT_ASSETS = ".config/agent-orchestration/assets.yaml";
 const SKIP_NOTE =
@@ -319,7 +319,7 @@ type HistoryCase = {
   unchanged?: boolean;
   missing?: boolean;
   init?: boolean;
-  deferred?: boolean;
+  repair?: boolean;
 };
 
 const historyCases: readonly HistoryCase[] = [
@@ -333,9 +333,9 @@ const historyCases: readonly HistoryCase[] = [
   { name: "unsaved", missing: true, unchanged: true },
   { name: "init at the default location", missing: true, init: true, skips: true },
   {
-    name: "unsupported assets",
+    name: "invalid group repair",
     yaml: CODEX_ONLY + "    groups:\n      - name: g\n        used_percent: bad\n",
-    deferred: true,
+    repair: true,
   },
 ];
 
@@ -388,8 +388,11 @@ for (const route of historyCases) {
     const before = inventory(start.home);
     const expected = oracle(py);
     const actual = assets.runProbeCommand(ts.args, ts);
-    if (route.deferred === true) {
-      assert.equal(actual.status, "defer");
+    if (route.repair === true) {
+      assert.deepEqual(actual, {
+        ...expected,
+        stdout: expected.stdout.replaceAll(py.home, ts.home),
+      });
       assert.equal(expected.exitCode, 1);
       assert.ok(expected.stdout.includes("action: correct the listed provider group fields"));
       const pyFiles = inventory(py.home);
