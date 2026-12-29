@@ -36,6 +36,8 @@ export type RankCall = {
   coordination?: string;
   taskFloor?: number;
   untracked?: boolean;
+  /** Only ranking-context notes survive replacement of the baseline pick. */
+  overrideBaseline?: boolean;
 };
 
 /**
@@ -369,12 +371,15 @@ function rank(call: RankCall, host: SelectHost): Pick {
       scoreBreakdown,
       provisional: false,
       quotaReasonMask: mask,
-      notes: [
-        ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
-        ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
-        ...sameFamily(stage, native, rt),
-        ...scan.granted,
-      ],
+      notes:
+        call.overrideBaseline === true
+          ? [...scan.granted]
+          : [
+              ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
+              ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
+              ...sameFamily(stage, native, rt),
+              ...scan.granted,
+            ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
     };
