@@ -1,5 +1,5 @@
 // The ledger storage settings the review append reads: `command_settings` (orch_ledger.py) for a
-// single-layout ledger, with `log`'s checks. `preferences.ledger` is a closed list: the keys the
+// single-layout ledger by default, with `log`'s checks. `preferences.ledger` is a closed list: the keys the
 // append never reads are left as they are, `rotate_bytes` sets where the ledger rotates, the layout
 // and index keys must hold the values the port behaves as, and every other key defers.
 import { preference } from "../../core/assets.ts";
@@ -12,6 +12,7 @@ import {
   rotateAt,
   STORAGE_KEYS,
 } from "../ledger/log-assets.ts";
+import { appendStream } from "../ledger/ordered-store.ts";
 import { ROTATE_BYTES } from "../ledger/store.ts";
 import { Defer } from "./report-text.ts";
 
@@ -46,7 +47,11 @@ const READ_ONLY: readonly string[] = [
  *  a scalar, and a float rotation there would read as an integer (rw-r1 F3, rw-r2 R2-1). */
 const HASH_BEFORE = pythonRegex(String.raw`^[^\n]*#[^\n]*rotate_bytes`, "m");
 
-function check(assets: StorageAssets, env: Readonly<Record<string, string | undefined>>): number {
+function check(
+  assets: StorageAssets,
+  env: Readonly<Record<string, string | undefined>>,
+  ordered: boolean,
+): number {
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? ""))
     throw new Defer("AO_LEDGER_INDEX is invalid");
   checkOverlays(assets.map);
@@ -54,11 +59,15 @@ function check(assets: StorageAssets, env: Readonly<Record<string, string | unde
   // _preference_value stops at a non-mapping, so every nested setting uses its default.
   if (!(ledger instanceof Map)) return ROTATE_BYTES;
   for (const key of ledger.keys())
-    if (!READ_ONLY.includes(key) && !STORAGE_KEYS.includes(key))
+    if (
+      !(ordered && key === "usage_rotate_bytes") &&
+      !READ_ONLY.includes(key) &&
+      !STORAGE_KEYS.includes(key)
+    )
       throw new Defer(`ledger.${key} needs Python`);
   if (oddStorageText(assets.text) || HASH_BEFORE.test(assets.text))
     throw new Defer("assets need Python to read");
-  checkStorage(assets.map);
+  checkStorage(assets.map, false, ordered);
   return rotateAt(assets.map);
 }
 
@@ -66,12 +75,31 @@ function check(assets: StorageAssets, env: Readonly<Record<string, string | unde
 export function reviewRotation(
   assets: StorageAssets,
   env: Readonly<Record<string, string | undefined>>,
+  ordered = false,
 ): number {
   try {
-    return check(assets, env);
+    return check(assets, env, ordered);
   } catch (error) {
     if (error instanceof Defer) throw error;
     // `log`'s checks end the command with their own deferral; the round defers the same way.
     throw new Defer("the assets set ledger storage options", { cause: error });
   }
+}
+
+export function appendReviewStream(
+  assets: StorageAssets,
+  real: string,
+  options: Omit<Parameters<typeof appendStream>[1], "split" | "telemetry" | "usageRotateAt">,
+  lines: Parameters<typeof appendStream>[2],
+): void {
+  appendStream(
+    real,
+    {
+      ...options,
+      split: preference(assets.map, "ledger.layout") === "split",
+      telemetry: false,
+      usageRotateAt: 0,
+    },
+    lines,
+  );
 }

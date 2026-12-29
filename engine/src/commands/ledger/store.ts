@@ -19,7 +19,7 @@ import { strip } from "../../core/yaml.ts";
 import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import {
   checkHostIdCreatable,
   ensureDirs,
@@ -75,7 +75,7 @@ function readHostValue(path: string): string | undefined {
 const readExistingHostId = (path: string): string =>
   readHostValue(path) ?? deferNow("host id needs Python");
 
-function writeAllBytes(fd: number, bytes: Buffer): void {
+export function writeAllBytes(fd: number, bytes: Buffer): void {
   for (let at = 0; at < bytes.length;) {
     const done = writeSync(fd, bytes, at);
     if (done <= 0) throw new Error("write returned no progress");
@@ -193,12 +193,12 @@ function requireSingle(real: string): void {
  * Everything Python reads before its first write; any surprise defers while nothing is written. A
  * ledger due to rotate is a surprise unless the caller `rotates`.
  */
-export function ledgerPath(ledger: string, rotates = false): string {
+export function ledgerPath(ledger: string, rotates = false, ordered = false): string {
   const { realDir: folder, missing } = resolveLedgerDir(dirname(ledger));
-  const real = join(folder, basename(ledger));
+  const real = ordered ? realPathOf(ledger) : join(folder, basename(ledger));
   if (missing) return real;
   const found = exists(real, true);
-  requireSingle(real);
+  if (!ordered) requireSingle(real);
   if (!rotates && (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
     deferNow("ledger needs rotation");
   if (found) allow(real, WRITABLE);
@@ -226,16 +226,17 @@ export function appendPreflight(real: string, rotateAt?: number): void {
 }
 
 /** Only ENOENT permits a marked create. Check the returned descriptor in either case. */
-function openPlain(path: string, flags = OPEN): number {
+function openPlain(path: string, flags = OPEN, changed?: () => void): number {
   let fd = -1;
   try {
     fd = openSync(path, flags, 0o666);
+    if (flags !== OPEN) changed?.();
     const info = fstatSync(fd);
     if (info.isFile() && (flags !== OPEN || !needsCreateCheck(path, info.uid))) return fd;
   } catch (error) {
     if (fd < 0 && flags === OPEN && (error as NodeJS.ErrnoException).code === "ENOENT") {
       markWrite(path);
-      return openPlain(path, OPEN | constants.O_CREAT);
+      return openPlain(path, OPEN | constants.O_CREAT, changed);
     }
     if (fd >= 0) release(fd);
     throw new Deferral("ledger path is not a plain file", { cause: error });
@@ -318,13 +319,22 @@ function syncLedgerDir(real: string, durable: boolean): void {
  * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
  * blocks fallback once the rename is attempted.
  */
-function rotate(real: string, fd: number, durable: boolean): number {
+export function archiveLedger(
+  real: string,
+  fd: number,
+  durable: boolean,
+  changed?: () => void,
+): void {
   const archive = nextArchive(real);
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
+  changed?.();
   syncLedgerDir(real, durable);
-  const next = openPlain(real);
+}
+function rotate(real: string, fd: number, durable: boolean, changed?: () => void): number {
+  archiveLedger(real, fd, durable, changed);
+  const next = openPlain(real, OPEN, changed);
   release(fd);
   return next;
 }
@@ -333,9 +343,17 @@ function rotate(real: string, fd: number, durable: boolean): number {
  *  (just created, or left empty by a writer that never synced): sync it before the lock is released. */
 function openLedger(real: string, durable: boolean, rotateAt: number): number {
   requireSingle(real);
-  let fd = openPlain(real);
+  return openStream(real, durable, rotateAt);
+}
+export function openStream(
+  real: string,
+  durable: boolean,
+  rotateAt: number,
+  changed?: () => void,
+): number {
+  let fd = openPlain(real, OPEN, changed);
   try {
-    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
+    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable, changed);
     if (durable) {
       const marked = hasDirSyncMarker(real);
       if (marked) markWrite(real);
@@ -349,7 +367,7 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
 }
 
 /** `_ledger_writer`: repair a missing newline, then one append; from here on a failure is loud. */
-function writeRow(fd: number, line: string, path: string): void {
+export function writeRow(fd: number, line: string, path: string): void {
   const size = fstatSync(fd).size;
   const last = Buffer.alloc(1);
   const broken = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
@@ -391,7 +409,7 @@ function resolveLine(lineOf: string | (() => string)): string {
   }
 }
 
-function syncAndRelease(fd: number, durable: boolean): void {
+export function syncAndRelease(fd: number, durable: boolean): void {
   try {
     if (durable && syncMode() === "none") fsyncSync(fd);
   } catch (error) {
@@ -506,5 +524,26 @@ export function appendBestEffort(real: string, linesOf: () => string[], rotateAt
     } catch {
       // closing the connection dropped the lock
     }
+  }
+}
+
+/** Under the target lock, check the same flags as openPlain without creating a stream. */
+export function validateStream(path: string, limit: number): void {
+  if (!exists(path, true)) {
+    allow(dirname(path), constants.W_OK | constants.X_OK);
+    return;
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, OPEN);
+  } catch (error) {
+    throw new Deferral("ledger destination needs Python", { cause: error });
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || needsCreateCheck(path, info.uid)) deferNow("ledger is not a plain file");
+    if (limit > 0 && info.size >= limit) nextArchive(path);
+  } finally {
+    release(fd);
   }
 }

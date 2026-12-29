@@ -1,6 +1,6 @@
 // The review row a turn appends: _append_review (orch_review_rounds.py), the inherited ref identity
 // (inherited_ref, orch_gate_identity_refs.py), and the store's write of one decision row (_write_rows
-// and _encode_event, orch_store.py and orch_ledger.py) on a single-layout ledger, rotated at the
+// and _encode_event, orch_store.py and orch_ledger.py), rotated at the
 // size the assets set. The identity decoration and the write admission are the caller's ports.
 import { randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -20,7 +20,7 @@ import {
 } from "../ledger/store.ts";
 import { isMap, put, truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
-import { reviewRotation, type StorageAssets } from "./review-storage.ts";
+import { appendReviewStream, reviewRotation, type StorageAssets } from "./review-storage.ts";
 import { indexKey } from "./row-types.ts";
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
@@ -99,6 +99,8 @@ export interface WriterEnv {
   readonly durable?: boolean;
   readonly key?: () => string;
   readonly locks?: LedgerLock;
+  /** Only callers prepared for layout transitions may opt in. */
+  readonly ordered?: boolean;
 }
 
 /** The admission's hold, thrown inside the writers' lock so that nothing is written. */
@@ -115,7 +117,7 @@ export interface ReviewWrite {
     preceding?: readonly Row[],
   ): string | undefined;
   /** Defers when the assets set ledger storage the port does not mirror, the skill version needs
-   *  Python, the host identity is not yet created, the ledger is split or ordered, its path is not a
+   *  Python, the host identity is not yet created, the default writer sees a split or ordered ledger, its path is not a
    *  plain file, or it is due to rotate beside a rollup; a ledger folder not created yet holds no
    *  ledger, and a ledger at the rotation size passes, since the append rotates it. The append
    *  checks them again (a2b-r2 F2, rw-r1 F2). */
@@ -160,13 +162,14 @@ function renamed(seen: Seen | undefined): boolean {
  *  before the first byte, and what it raises is raised as it is. After the rotation's rename or the
  *  first byte, `AppendFailed` (rw-r1 F1). */
 export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv): ReviewWrite {
-  const rotation = () => reviewRotation(assets, env.env);
+  const rotation = () => reviewRotation(assets, env.env, env.ordered);
   const check = () => {
     try {
       const rotateAt = rotation();
       if (!VERSION.test(env.skillVersion)) throw new Defer("the skill version needs Python");
       prepareHostId(env.env);
-      unlocked(ledgerPath(path, true), rotateAt); // only the realpath of its folder fails with ENOENT
+      const real = ledgerPath(path, true, env.ordered);
+      if (env.ordered !== true) unlocked(real, rotateAt); // only the realpath of its folder fails with ENOENT
     } catch (error) {
       if (!missing(error)) throw deferral(error);
     }
@@ -181,20 +184,26 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     const store: { begun: boolean; seen?: Seen } = { begun: false };
     try {
       const rotateAt = rotation();
-      const real = ledgerPath(path, true);
-      const sealed = (id: string, event: Row) => {
-        const key = env.key?.() ?? randomUUID().replaceAll("-", "");
-        const seal = { host: id, key, version: env.skillVersion };
-        return event instanceof Map ? parsedLine(event, seal) : reviewLine(event, seal);
-      };
-      const line = hostLine(
-        env.env,
-        (id) =>
-          (preceding ?? []).map((prev) => sealed(id, prev)).join("") +
-          sealed(id, row) +
-          (companion === undefined ? "" : sealed(id, companion)),
-      );
-      unlocked(real, rotateAt);
+      const real = ledgerPath(path, true, env.ordered);
+      const keys: string[] = [];
+      const lineOf = (ordered = false) =>
+        hostLine(env.env, (id) => {
+          const sealed = (event: Row, index: number) => {
+            const key = keys[index] ?? env.key?.() ?? randomUUID().replaceAll("-", "");
+            keys[index] = key;
+            const seal = { host: id, key, version: env.skillVersion };
+            if (event instanceof Map) return parsedLine(event, seal, ordered);
+            if (!ordered) return reviewLine(event, seal);
+            const copy = { ...event };
+            delete copy._ledger_order;
+            return reviewLine(copy, seal);
+          };
+          return [...(preceding ?? []), row, ...(companion === undefined ? [] : [companion])]
+            .map(sealed)
+            .join("");
+        });
+      const line = env.ordered === true ? undefined : lineOf();
+      if (env.ordered !== true) unlocked(real, rotateAt);
       const admitted = () => {
         const held = admit();
         if (held !== undefined) throw new Held(held);
@@ -205,7 +214,25 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         store.begun = true;
         ready?.();
       };
-      appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
+      if (line === undefined) {
+        let hold: string | undefined;
+        appendReviewStream(
+          assets,
+          real,
+          {
+            rotateAt,
+            durable: env.durable !== false,
+            guard: () => {
+              hold = admit();
+              return hold === undefined;
+            },
+            ready: begin,
+            locks: env.locks,
+          },
+          (ordered) => [lineOf(ordered)],
+        );
+        if (hold !== undefined) return hold;
+      } else appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
       env.written?.();
       return undefined;
     } catch (error) {
