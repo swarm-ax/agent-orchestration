@@ -14,6 +14,8 @@ import {
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { isDict, pyJsonLoads, type PyObject } from "../landing/forge/py-json.ts";
 import { deferNow } from "./types.ts";
 
 export { skillFile } from "../../skill-dir.ts";
@@ -48,7 +50,7 @@ function readOptionalBytes(file: string): Buffer | undefined {
 }
 
 function parseAssets(path: string, reader: (file: string) => Buffer | undefined): YamlMap {
-  const load = loadAssets(path, reader);
+  const load = loadAssets(path, reader, true);
   // Python's own message names the path, which the call record must not hold.
   if (!load.ok)
     return deferNow(
@@ -176,6 +178,17 @@ export function parseJson(raw: string, allowNulValues = false): unknown {
     return JSON.parse(text) as unknown;
   } catch {
     return undefined;
+  }
+}
+
+/** A policy JSON mapping, with numbers kept as their Python types for option validation. */
+export function parsePolicyJsonObject(raw: string): PyObject | undefined {
+  try {
+    const value = pyJsonLoads(raw, false, true);
+    return isDict(value) ? value : undefined;
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return undefined;
+    throw error;
   }
 }
 

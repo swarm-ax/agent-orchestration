@@ -1,6 +1,7 @@
 import { checkDeferWriter, deferGatePorts } from "../../commands-routing/defer-gate-ports.ts";
 import type { Policy } from "../../core/entry.ts";
 import type { HostInput } from "../../host/types.ts";
+import { sortedCompactDigest } from "../landing/forge/markers.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
@@ -11,11 +12,13 @@ import { GATE_RECORD_WARNING, recordGate, type Gate, type Hold } from "./gate-st
 type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   inputs: PyJson;
   omitInputs?: boolean;
+  typedInputs?: boolean;
   now: string;
   root: string;
   hold?: Hold;
   grants?: Gate["grants"];
   repo?: string;
+  resolvedRepo?: string;
   policy?: Policy;
   preciseNow?: string;
 };
@@ -32,7 +35,13 @@ export function prepareCommandGate(
   ledger: string,
   decision: Decision,
 ): (commit?: () => boolean) => string[] {
-  const { assets, env, repo } = gateContext(scope, decision.root, decision.repo, decision.policy);
+  const { assets, env, repo } = gateContext(
+    scope,
+    decision.root,
+    decision.repo,
+    decision.policy,
+    decision.resolvedRepo,
+  );
   const precise = decision.preciseNow;
   const now =
     precise === undefined
@@ -45,7 +54,8 @@ export function prepareCommandGate(
   gateRepoLabel(repo);
   now();
   checkDeferWriter(ledger, assets, env);
-  const inputDigest = decision.omitInputs === true ? undefined : gateDigest(decision.inputs);
+  const digest = decision.typedInputs === true ? sortedCompactDigest : gateDigest;
+  const inputDigest = decision.omitInputs === true ? undefined : digest(decision.inputs);
   return (commit) => {
     const notes: string[] = [];
     const state = { completed: false };

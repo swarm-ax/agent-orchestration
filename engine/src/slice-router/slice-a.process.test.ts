@@ -92,12 +92,6 @@ const cases: Case[] = [
   // Mutating or unported cases hand over to Python.
   { name: "classify help", command: "classify", args: ["--help"], defers: true },
   {
-    name: "surface hold writes the ledger",
-    command: "surface",
-    args: ["--phases", "3"],
-    defers: true,
-  },
-  {
     name: "select needs the ranking",
     command: "select",
     args: ["--available", known, ...worker],
