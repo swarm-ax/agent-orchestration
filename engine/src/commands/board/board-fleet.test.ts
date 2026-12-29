@@ -37,9 +37,9 @@ test("cursor snapshots survive reload and reject corruption", async () => {
     assert.equal(statSync(path).mode & 0o777, 0o600);
     assert.ok(readFileSync(path, "utf8").length > 0);
     assert.deepEqual(loadFleetCursor(directory, first.cursor, "scope"), first.state);
-    assert.equal(loadFleetCursor(directory, first.cursor, "other"), undefined);
+    assert.throws(() => loadFleetCursor(directory, first.cursor, "other"), /action:/);
     writeFileSync(path, "bad");
-    assert.equal(loadFleetCursor(directory, first.cursor, "scope"), undefined);
+    assert.throws(() => loadFleetCursor(directory, first.cursor, "scope"), /action:/);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -60,6 +60,11 @@ test("adapter projects plans, alerts and stored cursor", async () => {
   lanes.push(exceptionPlan);
   const alerts = [{ plan: "issues", item: "c", classification: "quota" }];
   assert.deepEqual(classifyFleetLane(exceptionPlan, alerts).exceptions.map((x) => x.kind), ["needs-owner", "pr-ejected", "quota-held"]);
+  for (const classification of ["stalled", "failed", "interrupted", "cancelled", "finished-unreported", "no-thread", "not open"]) {
+    assert.equal(classifyFleetLane(plan("p", [row({})]), [{plan: "p", item: "x", classification}]).exceptions[0]?.kind, "blocked");
+  }
+  const choices = ["quota", "ejected", "failed"].map((classification) => ({plan: "p", item: "x", classification}));
+  assert.deepEqual(classifyFleetLane(plan("p", [row({})]), choices), classifyFleetLane(plan("p", [row({})]), [...choices].reverse()));
   const directory = mkdtempSync(join(tmpdir(), "fleet-adapter-"));
   try {
     const first = storedFleetDigest(lanes, alerts, "scope", directory);
@@ -70,4 +75,29 @@ test("adapter projects plans, alerts and stored cursor", async () => {
     assert.equal(statSync(join(directory, first.cursor + ".json")).mode & 0o777, 0o600);
     assert.doesNotMatch(storedFleetDigest(lanes, alerts, "scope", directory, first.cursor).text, /issues\//);
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+
+test("oversized exception does not hide a later small exception", () => {
+  const result = formatFleetDigest([{ id: "lane", exceptions: [{...item("a"), action: "x".repeat(2000)}, item("b")] }], "scope", new Map());
+  assert.match(result.text, /lane\/b/);
+  assert.equal(result.state.seen.length, 1);
+  assert.ok(Buffer.byteLength(result.text) < 1024);
+});
+
+test("cursor loader rejects symlinks and oversized files", async () => {
+  const { mkdtempSync, rmSync, symlinkSync, writeFileSync, unlinkSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { loadFleetCursor } = await import("./board-fleet-store.ts");
+  const dir = mkdtempSync(join(tmpdir(), "fleet-safety-"));
+  const token = "f1-" + "a".repeat(64);
+  const path = join(dir, token + ".json");
+  try {
+    symlinkSync(join(dir, "target"), path);
+    assert.throws(() => loadFleetCursor(dir, token, "scope"), /action:/);
+    unlinkSync(path);
+    writeFileSync(path, Buffer.alloc(1024 * 1024 + 1));
+    assert.throws(() => loadFleetCursor(dir, token, "scope"), /action:/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

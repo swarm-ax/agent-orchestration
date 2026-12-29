@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Plan } from "./board-plans.ts";
 
 export type ExceptionKind = "idle-ready" | "blocked" | "needs-owner" | "pr-ejected" | "quota-held";
 export type Exception = { id: string; kind: ExceptionKind; revision: string; action: string };
@@ -38,13 +39,13 @@ export function formatFleetDigest(lanes: readonly Lane[], scope: string, store: 
   for (const entry of pending) {
     const line = `${safe(entry.lane.id)}/${safe(entry.item.id)}: ${entry.item.kind} | action: ${safe(entry.item.action)}`;
     const rest = pending.length - emitted - 1;
-    const overflow = rest ? [`+${rest} more exception(s) | action: orch.py board --full`] : [];
-    if (!classifyFleetException(entry.item.kind) || !safe(entry.item.action) || lines.length + overflow.length + 2 > 25 || size([...lines, line, ...overflow, `cursor: ${encodeFleetCursor(state())}`]) >= 1024) break;
+    const overflow = rest ? [`+${rest} more exception(s) | action: orch board --full`] : [];
+    if (!classifyFleetException(entry.item.kind) || !safe(entry.item.action) || lines.length + overflow.length + 2 > 25 || size([...lines, line, ...overflow, `cursor: ${encodeFleetCursor(state())}`]) >= 1024) continue;
     lines.push(line);
     seen.add(fingerprint(entry));
     emitted++;
   }
-  if (emitted < pending.length) lines.push(`+${pending.length - emitted} more exception(s) | action: orch.py board --full`);
+  if (emitted < pending.length) lines.push(`+${pending.length - emitted} more exception(s) | action: orch board --full`);
   const snapshot = state();
   const cursor = encodeFleetCursor(snapshot);
   lines.push(`cursor: ${cursor}`);
@@ -53,26 +54,27 @@ export function formatFleetDigest(lanes: readonly Lane[], scope: string, store: 
 
 /** Ejection is an exact `ejected` or `pr-ejected` state or alert classification. */
 export function classifyFleetLane(
-  plan: import("./board-plans.ts").Plan,
+  plan: Plan,
   alerts: readonly { plan: string; item: string; classification: string }[] = [],
 ): Lane {
   const exceptions: Exception[] = [];
   for (const row of plan.rows ?? []) {
-    const alert = alerts.find((value) => value.plan === plan.slug && value.item === row.id && ["quota", "ejected", "pr-ejected"].includes(value.classification));
+    const priority = ["quota", "pr-ejected", "ejected", "stalled", "failed", "interrupted", "cancelled", "finished-unreported", "no-thread", "not open"];
+    const alert = alerts.filter((value) => value.plan === plan.slug && value.item === row.id && priority.includes(value.classification)).sort((a, b) => priority.indexOf(a.classification) - priority.indexOf(b.classification))[0];
     const kind: ExceptionKind | undefined = row.needs === true || row.group === "needs-owner"
       ? "needs-owner"
       : alert?.classification === "quota" ? "quota-held"
-      : /^(?:pr-ejected|ejected)$/i.test(row.state.trim()) || alert !== undefined ? "pr-ejected"
-      : row.readiness === "blocked" || plan.held.has(row.id) || plan.paused ? "blocked"
+      : /^(?:pr-ejected|ejected)$/i.test(row.state.trim()) || ["ejected", "pr-ejected"].includes(alert?.classification ?? "") ? "pr-ejected"
+      : alert !== undefined || row.readiness === "blocked" || plan.held.has(row.id) || plan.paused ? "blocked"
       : row.readiness === "ready" && row.threads.length === 0 ? "idle-ready"
       : undefined;
-    if (kind !== undefined) exceptions.push({ id: row.id, kind, action: "orch.py board --full", revision: JSON.stringify([row.state, row.readiness, row.needs, row.blockers, row.threads, row.ref, row.updated, alert]) });
+    if (kind !== undefined) exceptions.push({ id: row.id, kind, action: "orch board --full", revision: JSON.stringify([row.state, row.readiness, row.needs, row.blockers, row.threads, row.ref, row.updated, alert]) });
   }
   return { id: plan.slug, exceptions };
 }
 
 export function buildFleetDigest(
-  plans: readonly import("./board-plans.ts").Plan[],
+  plans: readonly Plan[],
   alerts: readonly { plan: string; item: string; classification: string }[],
   scope: string,
   store: CursorStore,

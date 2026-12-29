@@ -1,27 +1,54 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Plan } from "./board-plans.ts";
 import { buildFleetDigest, decodeFleetCursor, type CursorState } from "./board-fleet.ts";
+
+function realLocation(path: string): string {
+  try { return realpathSync(path); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const parent = dirname(path);
+    if (parent === path) throw error;
+    return join(realLocation(parent), relative(parent, path));
+  }
+}
 
 /** Cursor files are private immutable snapshots and must stay outside the checkout. */
 export function fleetCursorDirectory(stateRoot: string, checkout: string, override?: string): string {
   const directory = resolve(override ?? join(stateRoot, "board-fleet"));
-  const rel = relative(resolve(checkout), directory);
-  if (rel === "" || (!rel.startsWith(".." + "/") && rel !== ".." && !isAbsolute(rel)))
-    throw new Error("cursor directory is inside the checkout; choose a directory outside Git");
+  const rel = relative(realLocation(resolve(checkout)), realLocation(directory));
+  if (rel === "" || (!rel.startsWith(".." + sep) && rel !== ".." && !isAbsolute(rel)))
+    throw new Error("cursor directory is inside the checkout; action: choose a directory outside Git");
   return directory;
 }
 
 export function loadFleetCursor(directory: string, token: string, scope: string): CursorState | undefined {
   if (!/^f1-[a-f0-9]{64}$/.test(token)) return undefined;
+  let fd: number | undefined;
   try {
-    const data: unknown = JSON.parse(readFileSync(join(directory, token + ".json"), "utf8"));
-    if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+    fd = openSync(join(directory, token + ".json"), constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("invalid cursor file");
+    const bytes = Buffer.alloc(1024 * 1024 + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) break;
+      used += count;
+    }
+    if (used > 1024 * 1024) throw new Error("invalid cursor file");
+    const data: unknown = JSON.parse(bytes.subarray(0, used).toString("utf8"));
+    if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error("invalid cursor");
     const state = data as CursorState;
     if (typeof state.scope !== "string" || !Number.isSafeInteger(state.healthy) || state.healthy < 0 ||
-        !Array.isArray(state.seen) || !state.seen.every((item) => typeof item === "string" && /^[a-f0-9]{64}$/.test(item))) return undefined;
-    return decodeFleetCursor(token, scope, new Map([[token, state]]));
-  } catch { return undefined; }
+        !Array.isArray(state.seen) || !state.seen.every((item) => typeof item === "string" && /^[a-f0-9]{64}$/.test(item))) throw new Error("invalid cursor");
+    const decoded = decodeFleetCursor(token, scope, new Map([[token, state]]));
+    if (decoded === undefined) throw new Error("stale cursor");
+    return decoded;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error("cursor unavailable or corrupt; action: rerun orch board --fleet without --since");
+  } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 export function saveFleetCursor(directory: string, token: string, state: CursorState): void {
@@ -37,7 +64,7 @@ export function saveFleetCursor(directory: string, token: string, state: CursorS
 }
 
 export function storedFleetDigest(
-  plans: readonly import("./board-plans.ts").Plan[],
+  plans: readonly Plan[],
   alerts: readonly { plan: string; item: string; classification: string }[],
   scope: string,
   directory: string,
