@@ -23,16 +23,19 @@ import type { Where } from "./log-repo.ts";
 import { rowLine } from "./note.ts";
 
 export type { Attempt, Row, Seen } from "./attempt.ts";
+export { safeRef } from "./attempt.ts";
 
 /** `HANDBACK_OUTCOMES`. */
 const HANDBACK: readonly unknown[] = ["incomplete", "blocked-design"];
 
 /** The forge item a `complete` or `friction` names; any other `--ref` not ported defers. */
 export function refForm(flags: Flags, event: string, ref: string): ForgeRef | undefined {
-  const forge = event === "complete" || event === "friction" ? forgeRef(ref) : undefined;
+  const revertNamed = event === "revert" && flags.has("--repo");
+  const forge =
+    event === "complete" || event === "friction" || revertNamed ? forgeRef(ref) : undefined;
   const blank = event === "friction" && ref.trim() === "";
   // A revert keeps the narrow set.
-  const label = event !== "revert" && plainLabel(ref, cleanLabel(ref));
+  const label = (event !== "revert" || revertNamed) && plainLabel(ref, cleanLabel(ref));
   if (flags.has("--ref") && forge === undefined && !portedRef(ref) && !label && !blank)
     deferNow("--ref needs Python");
   return forge;

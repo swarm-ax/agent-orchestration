@@ -204,9 +204,14 @@ const specs: Spec[] = [
       host: true,
     },
   ),
-  dfr("log --handback with real flags", "flag needs argparse", [["log", ...SELECT, "--handback"]], {
-    host: true,
-  }),
+  dfr(
+    "log --handback with real flags",
+    "handback validation order",
+    [["log", ...SELECT, "--handback"]],
+    {
+      host: true,
+    },
+  ),
   ro("history with rows", [["history"]], { home: LEDGER }),
   mut("ledger-check with rows", [["ledger-check"]], { home: LEDGER }),
   ro("digest of a present input", [["digest", "--from", "codex", "--input", "in.jsonl"]], {
