@@ -12,8 +12,6 @@ export { forgeIdentity, forgeRef } from "../ledger/forge-ref.ts";
 export { rejectMalformed, historyRow } from "./ledger-read.ts";
 export { reviewOptionsField, typed } from "./round-policy.ts";
 export { REVIEW_OPTION_CHECKS } from "./round-options.ts";
-export { highRiskRules } from "./risk-paths.ts";
-export { globRegExp, hasGlobMagic } from "./glob.ts";
 export type { Git } from "./refs.ts";
 export { watchPlainGit } from "./git-watch.ts";
 export { policyAtCommit } from "./policy-at-commit.ts";

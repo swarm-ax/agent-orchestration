@@ -1,58 +1,80 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { catalogModels, loadCatalog, truthy } from "../../reviewer-selection/entry.ts";
 import { repoOf } from "../ledger/log-repo.ts";
-import { Defer, defer } from "../review/node-round-helpers.ts";
-import { catalogFile } from "../review/review-identity.ts";
-import { parseField, splitItems, SURFACE } from "../selection/policy-fields.ts";
-import type { Json } from "./entry.ts";
-import * as f from "./forge/entry.ts";
+import { defer } from "../review/node-round-helpers.ts";
+import { policyFailures } from "../selection/policy-failures.ts";
+import { PLAIN, splitItems } from "../selection/policy-fields.ts";
+import { globCompiles, singleGlob } from "../selection/policy-risk.ts";
+import { typedField } from "../selection/policy-typed.ts";
+import { dropUnknown, type UnknownKeys } from "../selection/policy-version.ts";
+import type { Json, TipPolicy } from "./entry.ts";
 
-export { repoOf, SURFACE };
+export { repoOf };
 
-export function retroField(key: string, raw: string, hasLanes: boolean): Json {
-  if (key === "Retro land" && !hasLanes) return raw;
-  try {
-    if (parseField(key, raw, ".").errors.length) return defer(key);
-    if (key === "Retro land") {
-      // parseField already checks Python printability, backticks and shlex argv.
-      return raw.startsWith("`") && raw.endsWith("`") ? strip(raw.slice(1, -1)) : raw;
-    }
-    const value = f.pyJsonLoads(raw, key === "Retro" || key === "Retro lanes");
-    if (!f.isDict(value)) return defer(key);
-    const result = new Map<string, Json>();
-    for (const name of value.keys()) {
-      const item = value.get(name);
-      if (item instanceof f.PyFloat && Number.isFinite(item.value)) result.set(name, item.value);
-      else if (
-        item === null ||
-        typeof item === "boolean" ||
-        typeof item === "string" ||
-        typeof item === "number"
-      )
-        result.set(name, item);
-      else return defer(key);
-    }
-    return Object.fromEntries(result);
-  } catch (error) {
-    if (error instanceof Defer) throw error;
-    return defer(key);
-  }
+const SOURCE_ERROR = pythonRegex(
+  String.raw`[\\*?\s]|^[/~]|(^|/)\.\.(/|$)|!?\[[^\]]*\]\(\s*<?[^)\s>]+>?(?:\s+"[^"]*")?\s*\)`,
+);
+
+/** `_parse_high_risk_field(check_fs=False)`; a glob Python's `re` refuses defers too. */
+function riskRules(raw: string): Json {
+  return splitItems(raw).map((item) => {
+    const kind = item.startsWith("source:") ? "source" : item.startsWith("class:") ? "class" : "";
+    const value = strip(item.slice(kind === "" ? 0 : kind.length + 1));
+    const valid =
+      kind === "source"
+        ? value !== "" && !SOURCE_ERROR.test(value)
+        : kind === "class"
+          ? value !== ""
+          : singleGlob(value) && globCompiles(value.startsWith("./") ? value.slice(2) : value);
+    return valid ? { kind: kind || "glob", value } : defer("High risk");
+  });
 }
 
-export type TipCatalog = { readonly catalogPath?: string; readonly assetsPath: string };
+/** An option value without the wrapper that marks a Python float. */
+function plain(value: unknown): Json {
+  if (Array.isArray(value)) return value.map(plain);
+  if (typeof value !== "object" || value === null) return value as Json;
+  if ("\0float" in value) return value["\0float"] as number;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, plain(item)]));
+}
 
-export function tipFamilies(options: TipCatalog): ReadonlySet<string> {
-  const families = new Set<string>();
-  for (const model of catalogModels(
-    loadCatalog(catalogFile(options.catalogPath), options.assetsPath),
-  )) {
-    const family = model.get("family");
-    if (!truthy(family)) continue;
-    if (typeof family !== "string") return defer("tip Models");
-    families.add(family.toLowerCase());
-  }
-  return families;
+const skipEntry = (item: string): Json => {
+  const at = item.indexOf("->");
+  return [strip(item.slice(0, at)), strip(item.slice(at + 2))];
+};
+const VALUES: Readonly<Record<string, (raw: string) => Json>> = {
+  "Retro lanes": (raw) => JSON.parse(raw) as Json,
+  "Retro land": (raw) => (raw.startsWith("`") ? strip(raw.slice(1, -1)) : raw),
+  "Merged-result check": (raw) => JSON.parse(raw) as Json,
+  "Merged-result env": (raw) => JSON.parse(raw) as Json,
+  Prod: (raw) => splitItems(raw),
+  "Review-skip": (raw) => splitItems(raw).map(skipEntry),
+  "Report-acks": (raw) => raw === "true",
+};
+
+/** `parsed[key]` of `_load_repo_policy(check_fs=False)`; a value Python reports as invalid defers. */
+export function tipField(key: string, raw: string, hasLanes: boolean, unknown: UnknownKeys): Json {
+  if (PLAIN.includes(key) || (key === "Retro land" && !hasLanes)) return raw;
+  if (key === "Models") return modelsField(raw);
+  if (key === "High risk") return riskRules(raw);
+  const field =
+    key === "Known failures"
+      ? policyFailures(raw)
+      : typedField(key, raw, ".", (name, map) => dropUnknown(name, map, unknown));
+  if (field.errors.length > 0) return defer(`tip ${key}`);
+  if (field.list !== undefined) return field.list[0];
+  if (field.values !== undefined) return plain(field.values);
+  return VALUES[key]?.(raw) ?? raw;
+}
+
+/** `json.dumps(valid)` in `orch_gate_target._policy`: a compiled `Known failures` pattern makes the
+ *  target unreadable, which holds landing. */
+export function serializable(tip: TipPolicy): TipPolicy {
+  const failures = tip.parsed["Known failures"];
+  const kept = !tip.invalidFields.includes("Known failures");
+  if (kept && Array.isArray(failures) && failures.length > 0)
+    throw new TypeError("Object of type Pattern is not JSON serializable");
+  return tip;
 }
 
 const MODEL_ARROW = pythonRegex(String.raw`^(.*?)\s*(?:→|->)\s*(.+)$`);
@@ -67,14 +89,13 @@ function balanced(note: string): boolean {
   return depth === 0;
 }
 
-export function modelsField(raw: string, families: ReadonlySet<string>): Json {
+function modelsField(raw: string): Json {
   return splitItems(raw).map((item) => {
     const arrow = MODEL_ARROW.exec(item);
     const task = strip(arrow?.[1] ?? "");
     const target = MODEL_FAMILY.exec(strip(arrow?.[2] ?? ""));
     const family = target?.[1]?.toLowerCase();
-    if (task === "" || family === undefined || (families.size > 0 && !families.has(family)))
-      return defer("tip Models");
+    if (task === "" || family === undefined) return defer("tip Models");
     const trailing = strip(target?.[2] ?? "");
     if (trailing === "") return { task, family, note: null };
     const note = trailing.slice(1, -1);

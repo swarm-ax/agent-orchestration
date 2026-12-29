@@ -228,7 +228,7 @@ export function repairMinimum(policy: Policy): string {
   return `edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`;
 }
 
-/** `report_compatibility(root, gate=True)`: the hold, else undefined; it prints no warning here. */
+/** The hold of `checkoutDiagnostics` for a caller that cannot print: it defers on a warning. */
 export function compatibility(root: string, env?: NodeJS.ProcessEnv): string | undefined {
   return policyCompatibility(selectedPolicy(root, false, env)[1]);
 }

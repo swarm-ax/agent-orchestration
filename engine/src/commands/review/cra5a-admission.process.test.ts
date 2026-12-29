@@ -103,8 +103,7 @@ for (const kind of [
       p.defer("malformed review ledger");
     } else {
       assert.deepEqual(p.bytes, p.before);
-      if (kind === "skill version") p.defer("an outdated install holds with the update command");
-      else if (kind === "missing directory") p.defer("realpath of a missing directory");
+      if (kind === "missing directory") p.defer("realpath of a missing directory");
       else p.parity();
     }
   });

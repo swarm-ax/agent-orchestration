@@ -11,8 +11,6 @@ import { harnessAliases, optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import * as nf from "./node-forge.ts";
 
-export const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
-export const INVALID_RISK_PATH = pythonRegex(String.raw`^[/~]|[{},\\]|\s|\.\.|\*\*\*|:|\[\]|\]\(`);
 const URL_KEY = pythonRegex(String.raw`\Ahttps?:-`, "i");
 const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +

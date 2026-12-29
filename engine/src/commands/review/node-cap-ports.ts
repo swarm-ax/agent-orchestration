@@ -236,10 +236,9 @@ export function capFlow(
 
 /** Real `RoundPorts<Gate>` with P5 `--cap`, `--resolves` / `#1117`, and linked-issue support. */
 export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
-  const base = nodeRoundPorts(a, o);
+  const base = nodeRoundPorts(a, o, deferCapFlags);
   return {
     ...base,
-    compatibility: (root) => (deferCapFlags(a), rev.compatibility(root)),
     cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),
     record: (inp, ctx) => {
       const repo = h.isStr(inp.record.repo) ? inp.record.repo : "";

@@ -3,9 +3,9 @@
 import { spawnUtf8Exec, type YamlMap } from "../../core/entry.ts";
 import * as ld from "../landing/entry.ts";
 import * as f from "../landing/forge/entry.ts";
-import { nodeCheckoutGit, nodeReadJson, tipFields } from "../landing/node-target.ts";
-import { compatibilityWarnings } from "../selection/policy-version.ts";
+import { nodeCheckoutGit, nodeReadJson, serializable, tipFields } from "../landing/node-target.ts";
 import type { Env, Print } from "./node-round-helpers.ts";
+import { policyDiagnostics } from "./policy-diagnostics.ts";
 import * as ad from "./round-adapters.ts";
 import { repairMinimum, version } from "./round-policy.ts";
 
@@ -65,24 +65,21 @@ export function reviewTargetReader(
       invalidFields.add("Skill-version");
       errors.push(repairMinimum(p));
     }
-    const messages = compatibilityWarnings(root, p, unknown, env.HOME).map((line) =>
-      line.slice("warning: ".length),
-    );
-    const skillHold = invalidFields.has("Skill-version")
-      ? repairMinimum(p)
-      : (messages[unknown.length] ?? null);
-    const rest = tipFields({ ...p, fields, invalidFields: new Set() }, () => new Set());
+    const rest = serializable(tipFields({ ...p, fields, invalidFields: new Set() }, unknown));
+    const order = [...p.fields.keys()];
+    unknown.sort(([a = ""], [b = ""]) => order.indexOf(a) - order.indexOf(b));
+    const { warnings, hold } = policyDiagnostics(root, { ...p, invalidFields }, unknown, env);
     const parsed = { ...rest.parsed };
     if (options) parsed["Review-options"] = options as ld.JsonObject;
     if (skill !== undefined && !invalid) parsed["Skill-version"] = skill;
     return {
       ...rest,
-      warnings: messages.slice(0, unknown.length),
+      warnings,
       parsed,
       fields: Object.fromEntries(p.fields),
       errors,
       invalidFields: [...invalidFields],
-      skillHold,
+      skillHold: hold,
     };
   }
   const ports = { lsRemote, forgeRemotes, tipPolicy, readState: nodeReadJson(env, root) };

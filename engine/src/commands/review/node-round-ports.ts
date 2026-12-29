@@ -8,6 +8,7 @@ import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
+import { checkoutDiagnostics } from "./policy-diagnostics.ts";
 import { attachIdentityEnv } from "./review-identity.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
@@ -24,11 +25,20 @@ export interface NodeRoundOptions {
   readonly precheckLand?: ad.RoundPorts<io.Gate>["precheckLand"];
   readonly landCheck?: ad.RoundPorts<io.Gate>["landCheck"];
 }
-export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
+export function nodeRoundPorts(
+  a: h.Row,
+  opts: NodeRoundOptions,
+  checkFlags = h.deferUnsupportedFlags,
+): ad.RoundPorts<io.Gate> {
   const { env, cwd, print, admission } = opts;
   attachIdentityEnv(a, env);
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const selected = h.named(a.selection) !== undefined;
+  // `_checkout_policy_warnings`: the target does not repeat what the checkout printed.
+  const warned = new Set<string>();
+  const unwarned = (out: h.Print) => (line: string) => {
+    if (!warned.has(line)) out(line);
+  };
   // A selected round logs the identity established by the binding check.
   let boundRepo: string | undefined;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
@@ -64,9 +74,18 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     defaultLedger: ledgerFor,
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
     defaultRepoDir: () => admission?.root ?? h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
-    compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
+    compatibility: (root, out) => {
+      checkFlags(a);
+      const { warnings, hold } = checkoutDiagnostics(root, env);
+      for (const line of warnings.map((text) => `warning: ${text}`)) {
+        unwarned(out)(line);
+        warned.add(line);
+      }
+      return hold ?? undefined;
+    },
     assets: (p) => (last = read(p, false)),
-    target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print, admission?.git),
+    target: (root, s, out) =>
+      io.nodeTarget(a, root, s, env, unwarned(out ?? print), admission?.git),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
       selected
