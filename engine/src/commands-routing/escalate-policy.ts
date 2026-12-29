@@ -20,6 +20,14 @@ function valid(name: string, value: YamlValue): boolean {
   return CAPS.includes(name) ? value >= 0 && value <= 3 : THRESHOLDS.includes(name) && value >= 1;
 }
 
+function copyMapping(source: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  source.forEach((value, key) => {
+    copy.set(key, value);
+  });
+  return copy;
+}
+
 /** Leaves out the values this file validates, so that the assets check reads only the rest. */
 function project(assets: YamlMap): YamlMap {
   const view = new Map(assets);
@@ -27,10 +35,10 @@ function project(assets: YamlMap): YamlMap {
   if (Array.isArray(providers))
     view.set(
       "providers",
-      providers.map((pool) => (pool instanceof Map ? new Map(pool) : pool)),
+      providers.map((pool) => (pool instanceof Map ? copyMapping(pool) : pool)),
     );
   const preferences = assets.get("preferences");
-  if (preferences instanceof Map) view.set("preferences", new Map(preferences));
+  if (preferences instanceof Map) view.set("preferences", copyMapping(preferences));
   const checked = projectSelectionAssets(view);
   // `check` warns about a metered pool that is not avoided; `escalate` only skips its offers.
   const pools = checked.get("providers");
