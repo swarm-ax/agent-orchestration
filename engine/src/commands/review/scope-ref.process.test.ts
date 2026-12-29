@@ -79,6 +79,9 @@ execFileSync("git", ["remote", "add", "upstream", `https://gitlab.com/${twinPath
 
 const mixed = makeRepo("MyRepo", "https://gitlab.com/Org/MyRepo.git");
 
+const deepPath = "Org/mid-length-group-name/mid-length-subgroup/MyRepo";
+const deep = makeRepo("deep", `https://gitlab.com/${deepPath}.git`);
+
 const aliases = join(box, "aliases.yaml");
 writeFileSync(aliases, "preferences:\n  ledger:\n    repo_aliases:\n      old-ghrepo: ghrepo\n");
 
@@ -243,9 +246,9 @@ const oldName = { ...verified, repo_path: "org/old-name" };
 const oldProof = { ...oldName, proof: { fetch: "github.com/org/old-name" } };
 const slashed = { ...verified, authority: "github.com/org", repo_path: "ghrepo" };
 /** A row another project wrote, which may state the subject's item. */
-const elsewhere = (label: string, ref: string, python: number) =>
-  one(`elsewhere ${label} -> ${ref}`, github, ref, {
-    seed: legacyRow(label, "elsewhere"),
+const elsewhere = (label: string, ref: string, python: number, identity?: object) =>
+  one(`elsewhere ${label} -> ${ref} ${JSON.stringify(identity ?? "")}`, github, ref, {
+    seed: legacyRow(label, "elsewhere", identity),
     defers: { reason: IDENTITY, python },
   });
 
@@ -314,6 +317,17 @@ const findings: Case[] = [
   elsewhere("https:-github.com-org-ghrepo-pull-42", "#42", 3),
   elsewhere(longUrl.replace("//", "/").replaceAll("/", "-").slice(0, 64), longUrl, 3),
   elsewhere("#042", "#42", 3),
+  ...cross(deep, "cut input", [`${deepPath}#7`, `GITLAB.COM/${deepPath}#7`]),
+  elsewhere(longUrl, longUrl, 3),
+  elsewhere(longUrl.replace("/pull/42", "/pull/99"), longUrl, 3),
+  elsewhere("item/7", "item-7", 3),
+  elsewhere("item-7", "item-7", 3, { ...verified, item_id: "99" }),
+  elsewhere("#%342", "#42", 3),
+  ...["-42", "99"].map((id) =>
+    one(`same label, identity ${id}`, github, "org/ghrepo#42", {
+      seed: legacyRow("org-ghrepo#42", "ghrepo", { ...verified, item_id: id }),
+    }),
+  ),
   one("authority with a path", github, "org/ghrepo#42", {
     seed: legacyRow("org-ghrepo#42", "ghrepo", slashed),
   }),
