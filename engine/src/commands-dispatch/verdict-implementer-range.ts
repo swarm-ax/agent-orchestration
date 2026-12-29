@@ -14,6 +14,7 @@ import {
 } from "./result.ts";
 import { budgetOptions, capped } from "./verdict-holds.ts";
 import { requireAttempt, scanItem } from "./verdict-state.ts";
+import { ownPolicy } from "./verdict-subject.ts";
 
 type Args = ReturnType<typeof readArgs>;
 const fullSha = pythonRegex(String.raw`^[0-9a-f]{40}\Z`);
@@ -93,6 +94,9 @@ function requireSafeHistory(args: Args, accepted: Accepted, env: DispatchEnv): v
     )
   )
     deferNow("review history needs Python");
+  // Python drops another repository's `Review-options`; this refusal is modelled only for its own.
+  if (!ownPolicy(row.repo, accepted.assets, env, args.flags.has("--repo-dir")))
+    deferNow("the receipt is for another repository");
   // Python validates the rounds, but refuses the range before it reads the cap.
   capped(
     history.rounds,

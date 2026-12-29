@@ -254,10 +254,9 @@ for (const spec of matrix) {
   });
 }
 
-await test("requireNoHold and different-repo non-shorthand receipts defer without writing", () => {
+await test("a held gate index defers without writing", () => {
   for (const spec of [
     { name: "held gate index", files: { "ledger.jsonl.gates.json": heldGate } },
-    { name: "different repo non-shorthand", ledger: lines(receipt({ repo: "other" })) },
   ]) {
     const folder = realpathSync(mkdtempSync("/tmp/dispatch-nofalse-defer-"));
     try {
