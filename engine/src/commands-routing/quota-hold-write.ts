@@ -5,7 +5,7 @@ import { localStamp } from "../commands/ledger/clock.ts";
 import { underReviewsLock } from "../commands/review/reviews-lock.ts";
 import { precheckGate } from "./defer-gate-io.ts";
 import { deferGatePorts, GATE_RECORD_WARNING, recordGate } from "./defer-gate-ports.ts";
-import { recordResumeFollowup } from "./defer-hold-io.ts";
+import { prepareResumeFollowup } from "./defer-hold-io.ts";
 import type { HoldInputs } from "./quota-hold-inputs.ts";
 import type { QuotaHold } from "./quota-hold.ts";
 import { lockBudget, type RoutingEnv } from "./types.ts";
@@ -20,7 +20,9 @@ type Target = HoldInputs & {
   verify: () => void;
 };
 
-type Written = Pick<ReturnType<typeof recordResumeFollowup>, "status" | "line"> & {
+type Written = {
+  status: "in_place" | "recorded";
+  line: string;
   gateNotes: string[];
 };
 
@@ -29,15 +31,23 @@ export function writeQuotaHold(target: Target, hold: QuotaHold, env: RoutingEnv)
   const { ledger, ref, repo, assets, inputDigest } = target;
   const { needs, after } = hold;
   const stamp = localStamp(new Date(target.nowMs));
+  const now = precheckGate({ ledger, assets, env, ref, repo }, stamp);
+  const edit = prepareResumeFollowup(env, assets.map, assets.text, {
+    ref,
+    needs,
+    after,
+    stamp,
+    onRecovery: true,
+    argv: [],
+    poolId: (id) => id,
+  });
   const write = (): Written => {
-    const now = precheckGate({ ledger, assets, env, ref, repo }, stamp);
     target.verify();
-    const { map, text } = assets;
-    const written = recordResumeFollowup(env, map, text, ref, needs, after, true, stamp, []);
+    edit.commit();
     const gateNotes: string[] = [];
     try {
       recordGate(
-        deferGatePorts(ledger, written.assets, env, gateNotes, target.capMarks),
+        deferGatePorts(ledger, edit.assets, env, gateNotes, target.capMarks),
         {
           gate: "select",
           label: ref,
@@ -48,12 +58,12 @@ export function writeQuotaHold(target: Target, hold: QuotaHold, env: RoutingEnv)
           retryAfter: after ?? null,
           grants: new Map(),
         },
-        { reason: "hold", followups: after === undefined ? [] : written.followups },
+        { reason: "hold", followups: after === undefined ? [] : edit.followups },
       );
     } catch {
       gateNotes.push(GATE_RECORD_WARNING);
     }
-    return { status: written.status, line: written.line, gateNotes };
+    return { status: edit.inPlace ? "in_place" : "recorded", line: edit.line, gateNotes };
   };
   // Python holds the reviews lock from the cap check on whenever the call names a run.
   return target.runId === undefined
