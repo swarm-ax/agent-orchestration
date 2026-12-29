@@ -1,5 +1,5 @@
 import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
-import { holdingIdentity, identityHold } from "./identity-holds.ts";
+import { identityHold } from "./identity-holds.ts";
 import { gateCall, keyedGates } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
@@ -24,9 +24,16 @@ function takeKey(argv: readonly string[], isGate: boolean) {
   return { key, rest: argv.filter((_, at) => at !== index && !(separate && at === index + 1)) };
 }
 
-/** The identity hold of a keyed gate, found without its key and without a write. */
-function heldWithoutKey(plain: Dispatch, ...[command, argv, context]: Parameters<Dispatch>) {
-  const taken = keyedGates.has(command) ? takeKey(argv, true) : undefined;
+/**
+ * Without Python, the identity hold of a keyed gate, found without its key and without a write:
+ * the key store writes its directory and lock before the handler runs.
+ */
+export function heldWithoutKey(
+  plain: Dispatch,
+  ...[command, argv, context]: Parameters<Dispatch>
+): ReturnType<Dispatch> | undefined {
+  const holds = context.route.allowPython === false && keyedGates.has(command);
+  const taken = holds ? takeKey(argv, true) : undefined;
   if (taken === undefined) return undefined;
   const refuse = () => {
     throw new Error("an identity hold is looked for without writing");
@@ -41,19 +48,6 @@ function heldWithoutKey(plain: Dispatch, ...[command, argv, context]: Parameters
   } finally {
     resetWrite();
   }
-}
-
-/**
- * The dispatch of a call that carries `--idempotency-key`. Without Python an identity hold is
- * answered first: the key store writes its directory and lock before the handler runs.
- */
-export function keyedDispatch(plain: Dispatch): Dispatch {
-  const keyed = holdingIdentity((command, argv, ctx) => {
-    return runKeyed(command, argv, plain, ctx) ?? plain(command, argv, ctx);
-  });
-  return (command, argv, ctx) =>
-    (ctx.route.allowPython === false ? heldWithoutKey(plain, command, argv, ctx) : undefined) ??
-    keyed(command, argv, ctx);
 }
 
 /**
