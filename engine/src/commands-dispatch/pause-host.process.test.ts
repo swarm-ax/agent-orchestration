@@ -207,13 +207,14 @@ for (const spec of cases) {
         input: "",
         timeout: 60_000,
       });
-      if (spec.handled === true) {
+      if (spec.sidecar === true || spec.name === "generated ID of a table without an ID column") {
+        assert.equal(actual.status, "defer");
+        if (spec.oracle !== undefined) assert.equal(expected.stdout, `action: ${spec.oracle}\n`);
+      } else {
         assert.equal(actual.status, "handled");
         assert.equal(actual.stdout, expected.stdout);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
-      } else {
-        assert.equal(actual.status, "defer");
         if (spec.oracle !== undefined) assert.equal(expected.stdout, `action: ${spec.oracle}\n`);
       }
     } finally {

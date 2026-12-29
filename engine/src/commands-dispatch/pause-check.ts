@@ -12,6 +12,7 @@ import {
 } from "../plan-catalog/pauses.ts";
 import { existsSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
 import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
+import { exactHold } from "./pause-hold.ts";
 import { deferNow } from "./result.ts";
 import { snapshotRefs } from "./thread-snapshot.ts";
 import { PULL, PULL_URL } from "./verdict-subject.ts";
@@ -241,17 +242,16 @@ function clearOfRef(
   }
 }
 
-/** Ref-only checks use Python's ref and row scope. Other callers may supply a number or label
- * derived from context beyond the ref, so their conservative check also searches for those. */
-export function requireNoPause(
+function scanPausePlans(
   folder: string,
   ref: string,
-  number: string | undefined = PULL.exec(ref)?.[2],
-  label?: string,
-  checkedPlan?: string,
-  journal?: ReadJournal,
-  refOnly = false,
-): void {
+  number: string | undefined,
+  label: string | undefined,
+  checkedPlan: string | undefined,
+  journal: ReadJournal | undefined,
+  exact: boolean,
+  refOnly: boolean,
+): string | undefined {
   const named = number === undefined ? undefined : spells(number);
   const spoken = label?.toLowerCase();
   const wanted = spoken !== undefined && GENERATED_ID.test(spoken) ? undefined : spoken;
@@ -263,22 +263,26 @@ export function requireNoPause(
     refOnly ||
     ((number === undefined || number === refNumberOf(ref)) &&
       (label === undefined || label === ref));
-  const check = ({ name, path, text }: ReturnType<typeof planTexts>[number]) => {
-    if (!MARKER_LINE.test(text)) return;
+  const check = ({
+    name,
+    path,
+    text,
+  }: ReturnType<typeof planTexts>[number]): string | undefined => {
+    if (!MARKER_LINE.test(text)) return undefined;
     let keys: string[];
     try {
       keys = pauseView(text).keys;
     } catch {
       return deferNow("invalid pause record");
     }
-    if (keys.length === 0) return;
+    if (keys.length === 0) return undefined;
     // The selected plan's Items table has already resolved these item-only pauses by stable ID.
     if (
       path === checkedPlan &&
       !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
       keys.every((key) => key.startsWith("item ") && key !== "item " + ref)
     )
-      return;
+      return undefined;
     const own = ref === name.slice(0, -".md".length);
     const held = effectiveRefOnly
       ? !clearOfRef(path, text, keys, ref, own, journal)
@@ -286,12 +290,50 @@ export function requireNoPause(
         (unnamed
           ? mayEqual(path, text, keys, ref)
           : mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled));
-    if (held) deferNow("a plan may pause this ref");
+
+
+    if (!held) return undefined;
+    if (exact) {
+      const verdict = exactHold(path, text, ref, own);
+      if (verdict === null) return undefined;
+      if (verdict !== undefined) return verdict;
+    }
+    return deferNow("a plan may pause this ref");
   };
   const watch = journal && watchPlansDir(journal, folder);
-  for (const plan of watch?.plans ?? planTexts(folder)) check(plan);
+  for (const plan of watch?.plans ?? planTexts(folder)) {
+    const hold = check(plan);
+    if (hold !== undefined) return hold;
+  }
   watch?.checks.push((plan, previous) => {
     if (plan.path === checkedPlan) deferNow("plan changed");
-    if (!previous) check(plan);
+    if (!previous && check(plan) !== undefined) deferNow("a plan may pause this ref");
   });
+  return undefined;
+}
+
+/** `number` is the item's, when the ref is not a pull request's but still names one. A ref that
+ * names none is looked for as a `label`; with neither, `mayEqual` decides. */
+export function requireNoPause(
+  folder: string,
+  ref: string,
+  number: string | undefined = PULL.exec(ref)?.[2],
+  label?: string,
+  checkedPlan?: string,
+  journal?: ReadJournal,
+  refOnly = false,
+): void {
+  scanPausePlans(folder, ref, number, label, checkedPlan, journal, false, refOnly);
+}
+
+/** `orch_pause.work_hold(ref=...)` evaluating paused plans without thread snapshots natively. */
+export function findPauseHold(
+  folder: string,
+  ref: string,
+  number: string | undefined = PULL.exec(ref)?.[2],
+  label?: string,
+  checkedPlan?: string,
+  journal?: ReadJournal,
+): string | undefined {
+  return scanPausePlans(folder, ref, number, label, checkedPlan, journal, true, true);
 }
