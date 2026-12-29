@@ -177,7 +177,7 @@ def land_queue_step(root, run, state, pr, active, admitted):
     if is_ancestor(root, run, head, fetch_release_base(root, run, state["branch"])):
         return LANDED
     command = ["env", f"GITHUB_REPOSITORY={state['repo']}", engine_node(root), LAND_CLI, "enqueue", number,
-               "--head", head]
+               "--head", head, "--mechanical-release"]
     detail = queue_detail(pr, number, head)
     if not labelled and (admitted or detail):
         raise LandQueueEjected(f"{url} was ejected from {LAND_QUEUE} at {head}{detail}; "

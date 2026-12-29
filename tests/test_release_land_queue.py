@@ -412,7 +412,7 @@ class QueueStep(unittest.TestCase):
         for node in (str(pinned), "node"):
             self.assertEqual(self.step(root, lambda command, cwd: argv.append(command) or (0, "")), "queued in ao-land-queue")
             self.assertEqual(argv.pop(), ["env", "GITHUB_REPOSITORY=acme/widgets", node, CLI, "enqueue", "42",
-                                          "--head", SHA])
+                                          "--head", SHA, "--mechanical-release"])
             pinned.unlink(missing_ok=True)
 
     def test_hung_queue_cli_stops_at_the_network_timeout(self):

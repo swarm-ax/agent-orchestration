@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { runCli } from "./cli.ts";
+import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
 import { DEFAULT_REQUIRED_PR_CHECKS } from "./pr-checks.ts";
 
@@ -22,13 +22,13 @@ const pull = (number: number, over: Json = {}): Json => ({
   state: "open",
   draft: false,
   head: { sha: HEAD, ref: `branch-${number}`, repo: { full_name: "O/R" } },
-  base: { ref: "main" },
+  base: { ref: "main", sha: "b".repeat(40) },
   labels: [],
   ...over,
 });
 const queued = (number: number, over: Json = {}) =>
   pull(number, { labels: [{ name: "land" }], body: MARKED, ...over });
-const on = (ref: string) => ({ base: { ref } });
+const on = (ref: string) => ({ base: { ref, sha: OTHER } });
 const labeled = (name: string, created_at = LABELLED) => ({
   event: "labeled",
   label: { name },
@@ -36,6 +36,8 @@ const labeled = (name: string, created_at = LABELLED) => ({
 });
 
 type Setup = Partial<{
+  runCheck: CliDeps["runCheck"];
+  failStatus: boolean;
   pulls: Json[];
   comments: Record<number, unknown>;
   threads: Record<number, Thread[]>;
@@ -49,6 +51,7 @@ const LIMIT = { errors: [{ type: "RATE_LIMIT", message: `API rate limit exceeded
 function forge(setup: Setup = {}) {
   const { pulls = [pull(5)], comments = {}, threads = {}, events = {}, replies = {} } = setup;
   const [reads, writes, lines]: [string[], string[], string[]] = [[], [], []];
+  const payloads: unknown[] = [];
   let graphql = 0;
   const reply = (path: string, search: URLSearchParams): unknown => {
     const page = Number(search.get("page") ?? 1);
@@ -83,12 +86,19 @@ function forge(setup: Setup = {}) {
       }
       const path = pathname.replace("/repos/o/r/", "") + search;
       (init.method === "GET" ? reads : writes).push(`${init.method} ${path}`);
+      if (path.startsWith("statuses/")) {
+        payloads.push(JSON.parse(init.body as string));
+        if (setup.failStatus === true)
+          return Promise.resolve(new Response("denied", { status: 403 }));
+      }
       if (init.method !== "GET") return Promise.resolve(Response.json({}));
       const answer = path in replies ? replies[path] : reply(pathname, searchParams);
       return Promise.resolve(answer instanceof Response ? answer : Response.json(answer));
     },
   });
   const deps = {
+    runCheck: (bin: string, args: string[], cwd: string) =>
+      bin === "git" ? OTHER : (setup.runCheck?.(bin, args, cwd) ?? ""),
     github,
     repo: "o/r",
     readState: () => null,
@@ -102,7 +112,7 @@ function forge(setup: Setup = {}) {
     };
     return rows.map(({ number, state }) => [number, state]);
   };
-  return { run, states, reads, writes, lines, github, graphql: () => graphql };
+  return { run, states, reads, writes, lines, github, payloads, graphql: () => graphql };
 }
 
 const enqueue = ["enqueue", "5", "--head", HEAD];
@@ -126,7 +136,7 @@ void test("enqueue lands a clean pull while GraphQL is exhausted", async () => {
     `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
   ]);
   assert.deepEqual(f.reads.slice(0, 2), ["GET pulls/5", "GET pulls/5/comments?per_page=1"]);
-  assert.deepEqual(f.writes, ["PATCH pulls/5", "POST issues/5/labels"]);
+  assert.deepEqual(f.writes, [`POST statuses/${HEAD}`, "PATCH pulls/5", "POST issues/5/labels"]);
   assert.equal(f.graphql(), 0);
 });
 
@@ -175,6 +185,7 @@ void test("malformed or failed REST reads stop enqueue before any write", async 
     { head: { sha: "abc", ref: "x", repo: null } },
     { head: { sha: HEAD, ref: "x", repo: {} } },
     { base: {} },
+    { base: { ref: "main", sha: "bad" } },
     { labels: null },
     { labels: ["hold"] },
     { body: 1 },
@@ -297,4 +308,49 @@ void test("an exhausted GraphQL quota fails once with a clear, redacted error", 
     assert.match(error, /GitHub GraphQL failed \(rate limit exhausted\).*spent \*\*\*/u);
     assert.deepEqual([calls, error.includes(TOKEN)], [1, false]);
   }
+});
+
+void test("public status excludes accounts, providers, models, paths, identifiers and findings", async () => {
+  const secrets =
+    "account=private provider=vendor model=example /home/user host_id=x ledger_id=y run_id=z finding=private";
+  const f = forge({ runCheck: () => `${secrets}\nrounds=3 xfam=1\n${secrets}` });
+  assert.equal(await f.run(...enqueue, "--risk", "high", "--ref", secrets), 0);
+  assert.deepEqual(f.payloads, [
+    {
+      context: "ao/review-gate",
+      state: "success",
+      description: "v1 pr=#5 mode=review risk=h rounds=3 xfam=1 base=bbbbbbbbbbbb",
+    },
+  ]);
+});
+
+void test("failed status POST leaves the marker and labels untouched", async () => {
+  const f = forge({ failStatus: true, pulls: [queued(5, { body: null })] });
+  await assert.rejects(f.run(...enqueue, "--urgent"), /403/u);
+  assert.deepEqual(f.writes, [`POST statuses/${HEAD}`]);
+});
+
+void test("a land-check hold reaches the caller before any write", async () => {
+  const f = forge({
+    runCheck: () => {
+      throw new Error("action: hold landing");
+    },
+  });
+  await assert.rejects(f.run(...enqueue), /action: hold landing/u);
+  assert.deepEqual(f.writes, []);
+});
+
+void test("real review receipt exposes only the cross-family bit and minimum round count", async () => {
+  const f = forge({
+    runCheck: () =>
+      `review receipt: cross-family openai -> google; run private-123; author role implementer; head ${HEAD}\naction: land now`,
+  });
+  assert.equal(await f.run(...enqueue), 0);
+  assert.deepEqual(f.payloads, [
+    {
+      context: "ao/review-gate",
+      state: "success",
+      description: "v1 pr=#5 mode=review risk=m rounds=1 xfam=1 base=bbbbbbbbbbbb",
+    },
+  ]);
 });

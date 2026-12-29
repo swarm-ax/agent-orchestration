@@ -40,7 +40,7 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
     state: "open",
     draft: false,
     head: { sha: HEAD, ref: "branch-5", repo: { full_name: "o/r" } },
-    base: { ref: "main" },
+    base: { ref: "main", sha: "b".repeat(40) },
     labels: [],
     ...pull,
   };
@@ -71,6 +71,7 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
     },
   });
   const deps: CliDeps = {
+    runCheck: () => "b".repeat(40),
     github,
     repo: "o/r",
     requiredPrChecks: required,
@@ -84,6 +85,7 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
 }
 
 const WOKEN = [
+  `POST statuses/${HEAD}`,
   "PATCH pulls/5",
   "POST issues/5/labels",
   "POST actions/workflows/land-queue.yml/dispatches",

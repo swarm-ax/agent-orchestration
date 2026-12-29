@@ -3,7 +3,7 @@
 - Review: Check Generality, Configurability (keys/defaults), Determinism (scripts) against diff. Cross-family for ordinary changes. Mechanical releases use `python3 tools/repo.py check-pr` as the review. [Output tests](../tests/test_output_contract.py), [doc loop](skills/agent-doc-review-loop/SKILL.md).
   For review probes of `orch.py`, set `AGENT_ORCHESTRATION_ASSETS` to an assets file path inside a temporary directory.
 - PR: use the [PR template](../.github/pull_request_template.md), including Verification and Not verified. Two-parent merge commits via ao-land-queue.
-- Land: after checks pass, run `orch.py land-check` (without `--adapter github`) and follow its `action:` line, then enqueue the reviewed head with `node engine/tooling/land-queue/cli.ts enqueue <pr> --head <sha>` (add `--urgent` for urgent fixes). Check queue state in `ao-land-queue` with `node engine/tooling/land-queue/cli.ts status`.
+- Land: after checks pass, run `node engine/tooling/land-queue/cli.ts enqueue <pr> --head <sha>` (add `--urgent` for urgent fixes). Enqueue runs the installed `orch land-check` automatically before publishing `ao/review-gate`. Pass `--risk low|medium|high` (default medium), `--ref <item>` or `--plan-ref <slug>` as needed. On hold, follow its `action:` line. Check queue state with `node engine/tooling/land-queue/cli.ts status`.
 - Merge-queue: on
 - Retro lanes: {"default": "reviewed-pr", ".github/workflows/**": "owner-decision", "tools/pinned-rules.json": "owner-decision", "tools/repo.py": "owner-decision", "skills/agent-orchestration/catalog.yaml": "owner-decision", "skills/agent-orchestration/scripts/orch_dispatch_*.py": "owner-decision", ".agents/orchestration.md": "owner-decision",
   "tools/repo_checks.py": "owner-decision",

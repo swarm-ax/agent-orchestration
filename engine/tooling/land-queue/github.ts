@@ -1,8 +1,13 @@
+import { spawnSync } from "node:child_process";
 import { setTimeout } from "node:timers/promises";
 
 import { redact } from "./git-ops.ts";
 import { restReads, type RestWindow } from "./rest-reads.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
+export const ghToken = (): string => {
+  const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
+  return run.status === 0 ? String(run.stdout) : "";
+};
 type Options = Record<"repo" | "token", string> &
   Partial<{
     transport: (url: string, init: RequestInit) => Promise<Response>;
