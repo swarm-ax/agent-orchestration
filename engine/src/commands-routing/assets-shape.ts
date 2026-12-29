@@ -1,7 +1,8 @@
 // The closed assets.yaml shape, with no ledger, that `select` ranks without Python.
-import { lstatSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, readdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
+import { selectQuotaRules } from "../commands/ops/check-data.ts";
 import {
   parseYaml,
   splitLines,
@@ -11,18 +12,21 @@ import {
   type YamlMap,
   type YamlValue,
 } from "../core/yaml.ts";
-import { openPolicy } from "../host/policy.ts";
 import { HARNESS_ID, PROVIDER_ID, pythonOutputIsUtf8 } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { readRegularFile } from "../regular-file.ts";
 import { unreadableGroups } from "../reviewer-selection/policy.ts";
 import { selectJournal } from "./select-journal.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
+export {
+  requirePlainPolicy,
+  requireReadablePolicy,
+  UnreadableRepositoryPolicy,
+} from "./select-policy.ts";
+
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
 const printable = pythonRegex(String.raw`^[ -~]*\Z`);
 const poolId = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
-const instant = pythonRegex(String.raw`^20\d\d-[01]\d-[0-3]\dT[0-2]\d:[0-5]\d:[0-5]\d\+00:00\Z`);
 
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
@@ -36,16 +40,10 @@ const oneOf =
 const prose: Check = (value) => typeof value === "string" && strip(value) !== "";
 const text: Check = (value) =>
   typeof value === "string" && printable.test(value) && strip(value) !== "";
-const stamp: Check = (value) => typeof value === "string" && instant.test(value);
 const listOf =
   (item: Check): Check =>
   (value) =>
     Array.isArray(value) && value.length > 0 && value.every(item);
-const mapOf =
-  (item: Check): Check =>
-  (value) =>
-    value instanceof Map && [...value].every(([key, v]) => printable.test(key) && item(v));
-
 function shaped(spec: ReadonlyMap<string, Check>, required: readonly string[] = []): Check {
   return (value) => {
     if (!(value instanceof Map) || required.some((key) => !value.has(key))) return false;
@@ -66,8 +64,7 @@ const closedGroup = shaped(
     ["models", listOf(text)],
     ["policy", policy],
     ["status", status],
-    ["exhausted_until", stamp],
-    ["exhausted_models", mapOf(stamp)],
+    ...selectQuotaRules(true),
   ]),
   ["name", "models"],
 );
@@ -83,7 +80,7 @@ const provider = shaped(
     ["pay_per_use", oneOf(true, false)],
     ["efforts", effortList],
     ["model_efforts", modelEfforts],
-    ["exhausted_until", stamp],
+    ...selectQuotaRules(false),
     ["groups", listOf(closedGroup)],
   ]),
   ["id", "status"],
@@ -322,44 +319,6 @@ export function assetsPresent(env: RoutingEnv): boolean {
   }
 }
 
-export class UnreadableRepositoryPolicy extends Error {
-  constructor() {
-    super("repository policy cannot be read");
-  }
-}
-
-function policyFile(path: string): "dangling" | "absent" | "readable" | "unreadable" {
-  let bytes: Buffer;
-  try {
-    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return "absent";
-    const info = statSync(path, { throwIfNoEntry: false });
-    if (info === undefined) return "dangling";
-    if (!info.isFile() || (info.mode & 0o444) === 0) return "unreadable";
-    bytes = readRegularFile(path);
-  } catch {
-    return "unreadable";
-  }
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    // Python parses repository policy with replacement characters.
-    deferNow("repository policy cannot be read");
-  }
-  return "readable";
-}
-
-export function requireReadablePolicy(root: string): void {
-  const primary = policyFile(join(root, ".agents/orchestration.md"));
-  if (primary === "dangling") deferNow("repository policy cannot be read");
-  if (primary === "unreadable") throw new UnreadableRepositoryPolicy();
-  const fallback = policyFile(join(root, "AGENTS.md"));
-  if (fallback === "dangling") deferNow("repository policy cannot be read");
-  if (fallback !== "unreadable") return;
-  // With a primary policy, Python only consults AGENTS.md for a duplicate-policy warning.
-  if (primary === "readable") deferNow("repository policy cannot be read");
-  throw new UnreadableRepositoryPolicy();
-}
-
 /** The active ledger or any file of its history: Python reads them all. */
 export const hasLedger = (dir: string): boolean =>
   readdirSync(dir).some((name) => name.startsWith("ledger"));
@@ -388,17 +347,4 @@ export function plainAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   // A `..` after a symlink makes the textual cwd name another directory than Python's.
   if (env.cwd.split("/").includes("..")) deferNow("working directory form");
   return readAssets(resolve(env.cwd, given));
-}
-
-/** @public Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
- * cannot read stops it, and a `Board` block changes what the plans say. */
-export function requirePlainPolicy(root: string): void {
-  requireReadablePolicy(root);
-  let board: boolean;
-  try {
-    board = openPolicy(root).fields.has("Board");
-  } catch {
-    return deferNow("repository policy cannot be read");
-  }
-  if (board) deferNow("repository policy overrides Board options");
 }

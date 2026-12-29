@@ -1,3 +1,4 @@
+import { selectQuotaProjection } from "../commands/ops/check-data.ts";
 import { stamped } from "../commands/ops/check-followups.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { stampOf } from "../outcomes/dates.ts";
@@ -43,16 +44,13 @@ export function projectFollowups(assets: YamlMap): YamlMap {
   return checked;
 }
 
-function withoutUnparsed(scope: YamlMap): YamlMap {
-  if (typeof scope.get("unparsed") !== "boolean") return scope;
-  const checked = new Map(scope);
-  checked.delete("unparsed");
-  return checked;
+function checkQuota(scope: YamlMap, group: boolean): YamlMap {
+  return selectQuotaProjection(scope, group) ?? deferNow("assets shape");
 }
 
 function checkedProvider(provider: YamlValue, ranged: boolean): YamlValue {
   if (!(provider instanceof Map)) return provider;
-  let checked = withoutUnparsed(provider);
+  let checked = checkQuota(provider, false);
   // The pool family routes offers. Python checks the model family in the catalog.
   if (ranged && typeof provider.get("family") === "string" && provider.get("family") !== "") {
     checked = new Map(checked);
@@ -60,15 +58,12 @@ function checkedProvider(provider: YamlValue, ranged: boolean): YamlValue {
   }
   const groups = provider.get("groups");
   if (!Array.isArray(groups)) return checked;
-  const projected = groups.map((group) => (group instanceof Map ? withoutUnparsed(group) : group));
+  const projected = groups.map((group) => (group instanceof Map ? checkQuota(group, true) : group));
   if (projected.every((group, index) => group === groups[index])) return checked;
   return new Map(checked).set("groups", projected);
 }
 
-/**
- * Python accepts this diagnostic marker without validating it. Ranking uses the original quota
- * readings, and reserveNotes still defers when Python may queue a short reset.
- */
+/** Validate the readings before projecting them into the check-only view. */
 export function projectSelectQuotaMetadata(assets: YamlMap, ranged = false): YamlMap {
   const providers = assets.get("providers");
   if (!Array.isArray(providers)) return assets;
