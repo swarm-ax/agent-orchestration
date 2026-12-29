@@ -11,7 +11,7 @@ import {
   preferenceWarnings,
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
-import { mapping, pinned } from "./check-yaml.ts";
+import { bundledExample, mapping, pinned } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readBounded, skillFile, textOf } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
@@ -23,9 +23,8 @@ const SPEC: Spec = {
   paths: words("--assets --catalog --lockfile --previous-discovery"),
 };
 const MAX_LIST = 1 << 20;
-// Update with the files; the date is the oldest catalog index plus the days before it draws a note.
+// Update with catalog.yaml; the date is the oldest catalog index plus the days before it draws a note.
 const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-const EXAMPLE_SHA = "770c7e61f94f5162c72b0b7ee1d80b2599760d60b812bfac237381ca71b2ae31";
 const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
@@ -50,7 +49,7 @@ export function checkedAssets(
   const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
   const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers);
   const catalog = local?.catalog ?? shipped;
-  const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
+  const example = bundledExample();
   if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
   if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
   return { assets, catalog, local };

@@ -76,6 +76,16 @@ function workerSubject(
     : localSubjectOf(ref, repo, assets, where);
 }
 
+function boundGuard(prior: BoundSelect | undefined): BoundGuard | undefined {
+  if (prior === undefined) return undefined;
+  const worker = typeof prior.row.worker === "string" ? prior.row.worker : undefined;
+  return {
+    workerRun: prior.row.worker_run as string,
+    legacy: prior.row.exact_run !== true,
+    worker,
+  };
+}
+
 /** The receipt, ref and run of a supported dispatch. */
 export function requireAttempt(
   args: ReturnType<typeof readArgs>,
@@ -124,14 +134,7 @@ export function requireAttempt(
     accepted.line !== undefined
       ? (pyJsonLoads(accepted.line) as PyObject)
       : rowToPyObject(accepted.row);
-  const bound =
-    prior === undefined
-      ? undefined
-      : {
-          workerRun: prior.row.worker_run as string,
-          legacy: prior.row.exact_run !== true,
-          worker: typeof prior.row.worker === "string" ? prior.row.worker : undefined,
-        };
+  const bound = boundGuard(prior);
   return {
     role,
     subject: { repo, ref, identity },
@@ -250,12 +253,13 @@ function validBoundRow(
   subject: Subject,
   bound: BoundGuard | undefined,
 ): boolean {
+  const rowWorker = row.worker === null ? undefined : row.worker;
   return (
     bound !== undefined &&
     (row.exact_run !== true) === bound.legacy &&
     row.worker_run === bound.workerRun &&
     row.ref_shadow === undefined &&
-    (row.worker ?? undefined) === bound.worker &&
+    rowWorker === bound.worker &&
     row.repo === subject.repo &&
     row.ref === cleanRef(subject.ref) &&
     sameIdentity(row.ref_identity, subject.identity)

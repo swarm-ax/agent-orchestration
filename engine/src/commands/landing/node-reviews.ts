@@ -21,14 +21,7 @@ import * as p8b from "./entry-p8b.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import {
-  observeClaim,
-  loadCat,
-  nowOf,
-  stopHold,
-  type Catalog,
-  type RC,
-} from "./node-review-context.ts";
+import { observeClaim, loadCat, stopHold, type Catalog, type RC } from "./node-review-context.ts";
 export * from "./node-review-context.ts";
 export { precheckPolicy, reviewOnlyForgeRef } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
@@ -121,7 +114,7 @@ export function entryCheck(
   cl?: boolean,
   issues: readonly string[] = [],
   later?: (check: () => void) => void,
-): (r: Row) => void {
+): (r: Row, tail?: boolean) => void {
   const { ref, signal, approvalAssets } = p;
   const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
   const raw = reviewOnlyForgeRef(a, ref);
@@ -146,13 +139,13 @@ export function entryCheck(
     }
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
-  return (r) => {
+  return (r, tail) => {
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
     if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
-    if (foreignNumber(r, sp, git)) return;
+    if (foreignNumber(r, sp, tail === true ? undefined : git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
@@ -288,7 +281,7 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const { replay, repoDir, clearing, prepared, gateInputs, assets } = pre;
   const [cat, re] = [(ev.catalog as Catalog | null) ?? null, new Set(ev.rebaseErrors.keys())];
   const evidence = { ...ev, catalog: cat, rebaseErrors: re, chain: chainOf(ev) };
-  const policy = { ...p, parsed, assets, now: nowOf(p.now) };
+  const policy = { ...p, parsed, assets };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const entries = rc.entries ?? readLedger(rc.pol.ledgerPath);
   const io1 = {
@@ -325,7 +318,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
   const harness = ld.effectiveHarness(o.env, a["current_harness"]);
   const p0 = { ...p, parsed, assets, harness };
-  const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
+  const policy = { ...p0, ledgerPath: lp, targetPolicy: parsed };
   const { rows, ready, available, disclosureRows } = ev;
   const e1 = { rows, ready, chain, available, disclosureRows };
   const evidence = { ...e1, catalog: ev.catalog ?? null, head: ev.head };

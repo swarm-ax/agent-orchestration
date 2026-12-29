@@ -16,8 +16,8 @@ export interface ReviewOptions {
   readonly max_rounds: number;
   readonly stop_on_regression: boolean;
   readonly after_cap_blocking: readonly string[];
-  readonly block_followups_before_cap?: boolean;
-  readonly round_counting?: string;
+  readonly block_followups_before_cap?: boolean | undefined;
+  readonly round_counting?: string | undefined;
   readonly block_other_in_delta?: unknown;
 }
 
@@ -89,7 +89,7 @@ export function ordinaryBudget(
   rows: readonly Row[],
   options: Pick<ReviewOptions, "max_rounds" | "round_counting">,
 ): OrdinaryBudget {
-  const count = numberedRounds(rows, options).at(-1) ?? 0;
+  const count = numberedRounds(rows, { round_counting: options.round_counting }).at(-1) ?? 0;
   const limit: unknown = options.max_rounds;
   if (typeof limit !== "number" || !Number.isInteger(limit))
     throw new PythonRaises("invalid gate fact: limit");

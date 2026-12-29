@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
+import { pythonRegex } from "../parity/regex.ts";
 import {
   lines,
   NOW,
@@ -141,6 +142,46 @@ const cases = [
     },
   ),
   observed("exact plain spelling blocks alias", {}, { ledger: bound("turn:01", true) }),
+  observed(
+    "legacy adoption includes the bound worker in the T3 advisory",
+    { childThreadId: undefined, serviceTier: null },
+    {
+      ledger: lines(
+        receipt(),
+        receipt({
+          event: "select",
+          worker_run: "turn:01",
+          worker: "worker with spaces",
+          exact_run: false,
+        }),
+      ),
+      oracleOutput: pythonRegex(
+        String.raw`dispatch-check: unverified \(service_tier\)\nadvisory: .*"childRunId": "turn%253A01", "childThreadId": "worker with spaces"\}\nrecorded turn: turn:01;`,
+      ),
+    },
+  ),
+  observed(
+    "legacy adoption accepts an observation with a worker when the bound worker is empty",
+    {},
+    {
+      ledger: lines(
+        receipt(),
+        receipt({ event: "select", worker_run: "turn:01", worker: "", exact_run: false }),
+      ),
+      oracleOutput: pythonRegex(String.raw`dispatch-check: ok\nrecorded turn: turn:01;`),
+    },
+  ),
+  observed(
+    "legacy adoption defers for a non-ASCII bound worker",
+    { childThreadId: undefined },
+    {
+      ledger: lines(
+        receipt(),
+        receipt({ event: "select", worker_run: "turn:01", worker: "équipe", exact_run: false }),
+      ),
+      defers: true,
+    },
+  ),
   observed(
     "no effort on replay",
     { effort: undefined },

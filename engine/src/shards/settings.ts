@@ -2,15 +2,16 @@
 //
 // | Key                 | Default  | Override                                                  |
 // | ------------------- | -------- | --------------------------------------------------------- |
-// | `layout`            | `split`  | `sharded` opts in to per-host/per-repository shards.     |
+// | `layout`            | `single` | `sharded` opts in to per-host/per-repository shards.     |
 // | `durability`        | `off`    | `on` fsyncs each append (and a new file's directory).     |
 // | `lock_timeout_ms`   | `5000`   | Positive integer: wait for a busy shard lock this long.  |
 // | `lock_retry_min_ms` | `1`      | Integer 1..9007199254740: shortest pause between attempts. |
 // | `lock_retry_max_ms` | `10`     | Integer min..9007199254740: longest pause between attempts. |
 // | `max_drift_ms`      | `86400000` | Positive integer: reject peer stamps this far ahead.    |
 //
-// `layout: split` is the kill switch: it keeps today's single-host ledger files.
-export type StorageLayout = "split" | "sharded";
+// `layout: single` is the kill switch: it keeps today's single-host ledger files
+// (avoids colliding with the retired `ledger.layout: split` name).
+export type StorageLayout = "single" | "sharded";
 export type ShardSettings = {
   readonly layout: StorageLayout;
   readonly durable: boolean;
@@ -21,7 +22,7 @@ export type ShardSettings = {
 };
 
 export const SHARD_DEFAULTS: ShardSettings = {
-  layout: "split",
+  layout: "single",
   durable: false,
   lockTimeoutMs: 5000,
   lockRetryMinMs: 1,
@@ -62,7 +63,7 @@ export function resolveShardSettings(storage: unknown): ShardSettings {
     throw new TypeError("Invalid storage; action: set preferences.storage to a mapping");
   const raw = storage as Record<string, unknown>;
   const settings: ShardSettings = {
-    layout: choice(raw.layout ?? SHARD_DEFAULTS.layout, ["split", "sharded"], "layout"),
+    layout: choice(raw.layout ?? SHARD_DEFAULTS.layout, ["single", "sharded"], "layout"),
     durable: choice(raw.durability ?? "off", ["off", "on"], "durability") === "on",
     lockTimeoutMs: field(raw, "lock_timeout_ms", SHARD_DEFAULTS.lockTimeoutMs),
     lockRetryMinMs: field(raw, "lock_retry_min_ms", SHARD_DEFAULTS.lockRetryMinMs, RETRY_MAX_MS),

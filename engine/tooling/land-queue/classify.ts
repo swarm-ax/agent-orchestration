@@ -9,7 +9,8 @@ function stepClass(step: T.StepObservation): T.FailureClass {
   const intermittent = step.intermittentTests ?? [];
   const named = failed.length + intermittent.length > 0;
   if (step.infrastructure === true || step.conclusion === "cancelled") return "infrastructure";
-  if (!named && (step.oom === true || step.exitCode === 137)) return "environment";
+  const starved = step.conclusion === "timed_out" || step.oom === true || step.exitCode === 137;
+  if (!named && starved) return "environment";
   const known = named && failed.every((test) => intermittent.includes(test));
   return known ? "intermittent-test" : "functional-defect";
 }

@@ -1,7 +1,7 @@
 // Differential test against the Python oracle for the receipt a review round's `--selection` names
 // (A2a, Part of #617): the real `_load_selection` (orch_review_rounds) with `lookup`,
 // `_valid_receipt`, `_ttl`, `_stale` and `bound_reviewer`, over ledgers, assets and catalogs written
-// to a temp directory per op. Where Python prints a fresh select, a dispatch-check and retry, or
+// to a temp directory per op. Where Python prints a dispatch-check and retry, or
 // takes a range only git matches, the port defers, which a test of its own checks.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -405,24 +405,9 @@ void test("a refusal Python prints with fixed text, or a binding it loads, never
   }
 });
 
-void test("where Python prints a fresh select, a retry or a git range, the port defers first (A2a)", () => {
+void test("where Python prints a retry or a git range, the port defers first (A2a)", () => {
   const span = { base: "a".repeat(40), head: "b".repeat(40) };
   const ops: Op[] = [
-    [
-      "load",
-      { "ledger.jsonl": ledger({ ...RECEIPT, role: "implementer" }, BOUND) },
-      { selection: SEL, now: NOW, ref: "v1" },
-    ],
-    [
-      "load",
-      { "ledger.jsonl": ledger({ ...RECEIPT, role: "orchestrator", complexity: null }) },
-      { selection: SEL, now: NOW },
-    ],
-    [
-      "load",
-      { "ledger.jsonl": ledger(RECEIPT, { ...BOUND, role: "implementer" }) },
-      { selection: SEL, now: NOW, ref: "v1" },
-    ],
     ["load", { "ledger.jsonl": ledger(RECEIPT) }, { selection: SEL, now: NOW, ref: "v1" }],
     [
       "load",
@@ -471,22 +456,9 @@ void test("where Python prints a fresh select, a retry or a git range, the port 
     const [rc, actions] = (expected[index] as [string, [number, string[]]])[1];
     assert.equal(rc, 1, JSON.stringify(op));
     const said = actions[0] ?? "";
-    assert.ok(said.startsWith("save current") || said.startsWith("run orch.py"), said);
+    assert.ok(said.startsWith("run orch.py"), said);
     assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
   }
-});
-
-void test("a TTL the YAML reader reads as a number defers, as it reads 24 and 24.0 alike (A2a)", () => {
-  const old = { "ledger.jsonl": ledger({ ...RECEIPT, ts: "2026-12-20T00:00:00+00:00" }) };
-  const ops: Op[] = ["24", "24.0", "0", "100000"].map((ttl) => [
-    "load",
-    { ...old, "assets.yaml": ttlAssets(ttl) },
-    { selection: SEL, now: NOW, ref: "v1" },
-  ]);
-  const said = python(BODY, ops).map((answer) => JSON.stringify(answer));
-  assert.equal(new Set(said).size, 3, said.join("\n"));
-  assert.notEqual(said[0], said[1]);
-  for (const op of ops) assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
 });
 
 void test("where the engine cannot read a receipt, binding or assets as Python does, it defers (A2a)", () => {

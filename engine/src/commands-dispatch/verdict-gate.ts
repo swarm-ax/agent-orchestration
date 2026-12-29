@@ -6,6 +6,8 @@ import {
   parseGateStamp,
   recordGate,
 } from "../commands-routing/defer-gate-io.ts";
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
+import type { Gate } from "../commands/ledger/gate-state.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { precheckDispatchGate, requireNoHold } from "./verdict-holds.ts";
@@ -42,18 +44,21 @@ export function commitDispatchGate(
     },
   };
   const state = { bound: false };
+  const gate: Gate = {
+    gate: "dispatch-check",
+    label: ref,
+    repo: () => repo,
+    now: () => now,
+    inputs: () => null,
+    inputDigest: undefined,
+    retryAfter: null,
+    grants: new Map<string, PyJson>(),
+    manual: undefined,
+  };
   try {
     recordGate(
       { ...ports, checkIndex: (index) => requireNoHold(index, repo, ref) },
-      {
-        gate: "dispatch-check",
-        label: ref,
-        repo: () => repo,
-        now: () => now,
-        inputs: () => null,
-        retryAfter: null,
-        grants: new Map(),
-      },
+      gate,
       null,
       () => (state.bound = bind()),
     );

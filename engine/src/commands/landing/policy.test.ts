@@ -20,7 +20,7 @@ const yaml = (value: unknown): YamlValue =>
     : typeof value === "object" && value !== null
       ? new Map(Object.entries(value).map(([key, entry]) => [key, yaml(entry)]))
       : (value as YamlValue);
-const NOW = new Date("2026-12-21T10:00:00Z");
+const NOW = { ms: Date.parse("2026-12-21T10:00:00Z"), offsetMinutes: 0 };
 const ITEM = { repo: "github.com/o/r", itemId: "12" };
 const STATE = {
   repo: ITEM.repo,
@@ -131,7 +131,7 @@ void test("L3.3-L3.9 decide the repository identity", () => {
   const map =
     "ask the owner to decide whether to map repo-z to repo-a in preferences.ledger.repo_aliases";
   assert.deepEqual(held(other), [3, "repo-identity", map]);
-  assert.deepEqual("rc" in other && other.gate, { repo: "repo-a", now: NOW, grants: {} });
+  assert.deepEqual("rc" in other && other.gate, { repo: "repo-a", now: NOW.ms, grants: {} });
   const aliased = { preferences: { ledger: { repo_aliases: { "repo-z": "repo-a" } } } };
   const policy = passed(decide({ a: { repo_name: "repo-z" }, view: aliased }));
   assert.deepEqual(

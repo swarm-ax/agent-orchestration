@@ -290,6 +290,10 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   return assets;
 }
 
+export function plainLabel(ref: string): string | undefined {
+  return SIMPLE_LABEL.test(ref) && !GENERATED_ID.test(ref) ? ref : undefined;
+}
+
 export function readReceipt(
   input: Selection,
   prepared: ReturnType<typeof prepareReceiptInput>,
@@ -301,9 +305,7 @@ export function readReceipt(
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
   const urlNumber = PULL_URL.exec(input.ref)?.[1] ?? BARE_REF.exec(input.ref)?.[1];
-  const plain = SIMPLE_LABEL.test(input.ref) && !GENERATED_ID.test(input.ref);
-  const label = plain ? input.ref : undefined;
-  requireNoPause(`${home}/plans`, input.ref, urlNumber, label, undefined, journal);
+  requireNoPause(`${home}/plans`, input.ref, urlNumber, plainLabel(input.ref), undefined, journal);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

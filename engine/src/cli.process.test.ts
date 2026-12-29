@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -225,4 +237,78 @@ await test("synchronous spawn failure returns one RPC error", () => {
     id: null,
     error: { code: -32603, message: "Cannot start Python dispatcher" },
   });
+});
+
+function withPythonStub(fn: (env: NodeJS.ProcessEnv, logPath: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "ao-allow-python-"));
+  const binDir = join(dir, "bin");
+  const homeDir = join(dir, "home");
+  const logPath = join(dir, "python-invoked.log");
+  try {
+    mkdirSync(binDir);
+    mkdirSync(homeDir);
+    const script = `#!/bin/sh\nprintf '%s %s\\n' "$0" "$*" >> ${JSON.stringify(logPath)}\nexit 99\n`;
+    for (const name of ["python3", "python"]) {
+      const target = join(binDir, name);
+      writeFileSync(target, script, "utf8");
+      chmodSync(target, 0o755);
+    }
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: homeDir,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    };
+    delete env.AO_ENGINE;
+    delete env.AO_ALLOW_PYTHON;
+    delete env.AO_ASSETS_PATH;
+    fn(env, logPath);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+await test("AO_ALLOW_PYTHON=0 refuses deferred and unported commands without invoking python", () => {
+  withPythonStub((baseEnv, logPath) => {
+    const env = { ...baseEnv, AO_ALLOW_PYTHON: "0" };
+
+    const deferred = spawnSync(
+      process.execPath,
+      [fileURLToPath(cli), "review-round", "--definitely-not-a-flag"],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(deferred.status, 1, deferred.stderr);
+    assert.equal(deferred.stderr, "error: flag needs argparse\n");
+    assert.equal(existsSync(logPath), false, "python stub must not run on defer");
+
+    const unported = spawnSync(process.execPath, [fileURLToPath(cli), "not-a-ported-command"], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(unported.status, 1, unported.stderr);
+    assert.equal(unported.stderr, "error: command not ported\n");
+    assert.equal(existsSync(logPath), false, "python stub must not run on unported command");
+
+    const forcedPython = spawnSync(
+      process.execPath,
+      [fileURLToPath(cli), "classify", "--size", "1"],
+      { env: { ...env, AO_ENGINE: "python" }, encoding: "utf8" },
+    );
+    assert.equal(forcedPython.status, 1, forcedPython.stderr);
+    assert.equal(forcedPython.stderr, "error: Python is unavailable in this release\n");
+    assert.equal(existsSync(logPath), false, "python stub must not run when AO_ENGINE=python");
+  });
+});
+
+await test("unset AO_ALLOW_PYTHON and AO_ALLOW_PYTHON=1 preserve Python fallback", () => {
+  for (const label of ["unset", "1"] as const) {
+    withPythonStub((baseEnv, logPath) => {
+      const env = label === "unset" ? baseEnv : { ...baseEnv, AO_ALLOW_PYTHON: "1" };
+      const result = spawnSync(process.execPath, [fileURLToPath(cli), "not-a-ported-command"], {
+        env,
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 99, `${label}: ${result.stderr}`);
+      assert.equal(existsSync(logPath), true, `${label}: python stub should have been invoked`);
+    });
+  }
 });

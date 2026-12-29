@@ -15,7 +15,7 @@ import {
   type readArgs,
 } from "./result.ts";
 import { finalSlot, mismatchedImplementerRange, otherRef, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate } from "./verdict-holds.ts";
+import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
@@ -48,7 +48,7 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
-): ReturnType<typeof shadowOf> {
+): ReturnType<typeof shadowOf> | DispatchResult {
   const { assets, row, view, journal } = accepted;
   const retro = (): void => {
     if (checked.role === "implementer")
@@ -58,17 +58,30 @@ function checkDispatchHistory(
     retro();
     return { shadowed: false, rounds: [] };
   }
+  const options = budgetOptions(assets, env);
   const history = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
     checked.workerScope,
-    budgetOptions(assets, env),
+    options,
     slot,
     now,
     checked.bound,
   );
   journal.addCheck(checked.ancestry.unchanged);
   requireUnshadowed(args, checked.bound, history.shadowed);
+  if (slot === undefined) {
+    const { repo, ref } = checked.subject;
+    const advice = adviceOf({
+      shadow: history.shadowed ? "cap" : undefined,
+      subject: checked.subject,
+    });
+    const hold = reviewCapHold(args, history.rounds, { repo, ref }, options, env, advice);
+    if (hold !== undefined) {
+      if (!checked.ancestry.unchanged()) deferNow("Git ancestry changed during dispatch-check");
+      return hold;
+    }
+  }
   retro();
   return history;
 }
@@ -102,6 +115,31 @@ function observedFlags(args: Args) {
   };
 }
 
+function boundWorkerMismatch(
+  bound: ReturnType<typeof requireAttempt>["bound"],
+  file: FileObservation | undefined,
+  advice: string[],
+): DispatchResult | undefined {
+  const boundWorker = bound?.worker ?? "";
+  const fileWorker = file?.worker ?? "";
+  return boundWorker !== "" && fileWorker !== "" && fileWorker !== boundWorker
+    ? handled(1, [...advice, action("use an observation for the recorded worker and run")])
+    : undefined;
+}
+
+function advisoryFor(
+  harness: string,
+  settings: ReturnType<typeof verified>,
+  run: string,
+  boundWorker: string | undefined,
+  fileWorker: string | undefined,
+): string | undefined {
+  if (harness !== "t3" || settings.missing.length === 0) return undefined;
+  const worker =
+    fileWorker !== undefined && fileWorker !== "" ? fileWorker : (boundWorker ?? fileWorker);
+  return observationAdvisory(settings, run, worker);
+}
+
 function decide(
   args: Args,
   accepted: Accepted,
@@ -132,21 +170,22 @@ function decide(
   });
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, claim } = checkDispatchHistory(args, accepted, checked, env, now, slot);
+  const history = checkDispatchHistory(args, accepted, checked, env, now, slot);
+  if ("status" in history) return history;
+  const { shadowed, rounds, claim } = history;
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const mismatch = contextMismatch(args, row);
   // Python reports identity differences before comparing the context flags.
   if (mismatch !== undefined)
     return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(mismatch)]);
+  const refusalAdvice = adviceOf({ shadow, subject: checked.subject });
+  const workerMismatch = boundWorkerMismatch(checked.bound, file, refusalAdvice);
+  if (workerMismatch !== undefined) return workerMismatch;
   const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
-  if (refusal !== undefined)
-    return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(refusal)]);
-  const worker = file?.worker ?? checked.bound?.worker;
-  const advisory =
-    harness === "t3" && settings.missing.length > 0
-      ? observationAdvisory(settings, checked.run, worker)
-      : undefined;
+  if (refusal !== undefined) return handled(1, [...refusalAdvice, action(refusal)]);
+  const worker = file?.worker;
+  const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,

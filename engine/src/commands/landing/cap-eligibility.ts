@@ -245,7 +245,7 @@ function validateSelection(rc: RC, spend: Row, slot: Row, row: Row) {
   if (slot.cycle === undefined) throw new Defer("missing cap selection cycle");
   const decode = (r: rev.Entry[1]) => rev.reviewRow(r, { allowFloat: true });
   const selection = String(slot.selection);
-  const now = lp.now.getTime() * 1000;
+  const now = lp.now.ms * 1000;
   const { receipt, bound } = lookup(selection, lp.approvalAssets, ledgerPath, now);
   if (!rev.truthy(row.implementer))
     throw new PyValueError(

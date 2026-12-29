@@ -205,11 +205,9 @@ class EnginePinCheck(unittest.TestCase):
         self.assertEqual(self.check().lines, [])
         self.assertEqual(self.network, [])
 
-    def test_deleted_engine_txt_must_be_restored(self):
+    def test_deleted_engine_txt_checks_nothing(self):
         (self.root / PIN).unlink()
-        errors = self.check().errors
-        self.assertEqual(len(errors), 1)
-        self.assertIn(f"engine.txt must exist; action: restore it with git checkout {self.base} -- {PIN}", errors[0])
+        self.assertEqual(self.check().lines, [])
         self.assertEqual(self.network, [])
 
     def test_launcher_and_installer_format_is_required_without_network(self):

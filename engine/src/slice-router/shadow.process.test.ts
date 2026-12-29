@@ -191,10 +191,36 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
   }
   assert.deepEqual(tree(host), before);
   const state = join(recorded, "agent-orchestration/engine-calls");
-  // One day file of rows and no file of differences.
-  const [day = "", ...more] = readdirSync(state).toSorted();
-  assert.deepEqual(more, []);
-  const rows = readFileSync(join(state, day), "utf8").trim().split("\n");
+  const isDayFile = (name: string): boolean => {
+    if (!name.startsWith("engine-calls-") || !name.endsWith(".jsonl") || name.length !== 29)
+      return false;
+    const day = name.slice(13, 23);
+    const digits = [0, 1, 2, 3, 5, 6, 8, 9];
+    const isDigit = (ch: string | undefined): boolean => ch !== undefined && ch >= "0" && ch <= "9";
+    if (day[4] !== "-" || day[7] !== "-" || !digits.every((i) => isDigit(day[i]))) return false;
+    const [year, month, date] = day.split("-").map(Number);
+    if (year === undefined || month === undefined || date === undefined) return false;
+    const parsed = new Date(0);
+    parsed.setUTCFullYear(year, month - 1, date);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+  };
+  assert.equal(isDayFile("engine-calls-2026-12-29.jsonl"), true);
+  assert.equal(isDayFile("engine-calls-0099-12-29.jsonl"), true);
+  assert.equal(isDayFile("engine-calls-2026-02-30.jsonl"), false);
+  assert.equal(isDayFile("engine-calls-2026-13-01.jsonl"), false);
+  assert.equal(isDayFile("engine-calls-2026--1-29.jsonl"), false);
+  const entries = readdirSync(state).toSorted();
+  const days = entries.filter(isDayFile);
+  assert.deepEqual(
+    entries.filter((name) => !isDayFile(name)),
+    [],
+  );
+  assert.ok(days.length >= 1);
+  const rows = days.flatMap((day) => {
+    const content = readFileSync(join(state, day), "utf8");
+    assert.ok(content.endsWith("\n") && content.length > 1, `empty or unterminated ${day}`);
+    return content.slice(0, -1).split("\n");
+  });
   assert.deepEqual(
     rows.map((line) => (JSON.parse(line) as { shadow?: string }).shadow),
     forms.map(() => "same"),

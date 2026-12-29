@@ -1,13 +1,5 @@
-/**
- * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
- * settings opt in, and returns `undefined` to hand work to an enabled Python bridge. The default
- * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
- * nothing past the assets file is read, no handler module is loaded and nothing is written. A
- * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
- * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
- * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`);
- * an uncompared call gets the engine's answer only for a proven form (`stages.ts`).
- */
+// The CLI router loads TypeScript handlers only when the settings opt in. Python is the default.
+// Hybrid samples write-free forms for comparison and uses the engine answer for proven forms.
 import { writeSync } from "node:fs";
 
 import type { ReadBytes } from "../core/entry.ts";
@@ -229,6 +221,9 @@ function healthAdvice(options: WireOptions, env: Env, command: string): void {
   if (advice !== "") write(options.stderr, process.stderr, advice);
 }
 
+const canCompare = (call: Call): boolean =>
+  call.shadow && call.route.landingLock?.timedOut !== true;
+
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
 async function answer(
   argv: readonly string[],
@@ -273,7 +268,7 @@ async function answer(
       });
       return undefined;
     }
-    if (call.shadow) {
+    if (canCompare(call)) {
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done !== undefined) {
@@ -301,10 +296,7 @@ async function answer(
   }
 }
 
-/**
- * Whether the engine may answer this call, whether it is compared, and how it is recorded. Only
- * `hybrid` records, and there only proven forms of an approved stage are answered.
- */
+/** The answer, comparison, and recording policy for one call. */
 function gate(
   argv: readonly string[],
   options: WireOptions,

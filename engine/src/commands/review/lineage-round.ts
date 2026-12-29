@@ -231,7 +231,19 @@ function record(input: CertifyInput, ports: CertifyPorts, store: StateStore, at:
   const { repo, prRef } = input;
   const closed = store.tx((db) => {
     const view = joined(store, db);
-    if (listRecentPrLineage(view, repo, 0).some((entry) => entry.prRef === prRef)) return true;
+    if (
+      listRecentPrLineage(
+        {
+          db: view.db,
+          path: view.path,
+          read: (fn) => view.read(fn),
+          close: () => view.close(),
+        },
+        repo,
+        0,
+      ).some((entry) => entry.prRef === prRef)
+    )
+      return true;
     for (const blob of blobs)
       recordCertifiedBlob(view, { repo, prRef, ...blob, verifiedHeadSha: head, createdAtMs });
     return false;

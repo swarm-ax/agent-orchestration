@@ -1,3 +1,4 @@
+import { pythonRegex } from "../parity/regex.ts";
 import {
   type Case,
   type Fields,
@@ -116,17 +117,26 @@ await runCases([
       conflict("a receipt-repository row from another checkout", {
         ledger: lines(selection(role, { repo: "other" }), row("complete", { repo: "other" })),
       }),
-      conflict("another repository's row under a wrong ref", {
-        ledger: lines(
-          selection(role),
+      native(
+        role,
+        "refuses a wrong ref beside an unrelated repository's row",
+        [
           row("complete", {
             repo: "old",
             ref: "#13",
             ref_identity: { ...identity, item_id: "13" },
           }),
-        ),
-        args: flags({ "--ref": "#13" }),
-      }),
+        ],
+        {
+          args: flags({ "--ref": "#13" }),
+          strictState: true,
+          oracleOnlyCache: "selection",
+          oracleExitCode: 1,
+          oracleOutput: pythonRegex(
+            String.raw`^action: pass the same --ref and repository used for select\n\Z`,
+          ),
+        },
+      ),
     ];
   }),
   left("a review round", [row("review-round", { round: 1, outcome: "findings" })]),

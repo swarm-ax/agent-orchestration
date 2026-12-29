@@ -12,10 +12,6 @@ type Ns = Record<string, unknown>;
 type JO = ld.JsonObject;
 type Str = string | null;
 type Assets = p7a.ApprovalPolicy["assets"];
-export const nowOf = (d: Date): { ms: number; offsetMinutes: number } => ({
-  ms: d.getTime(),
-  offsetMinutes: -d.getTimezoneOffset(),
-});
 export function loadCat<P extends PreSlice>(p: P, exists?: (path: string) => boolean): Catalog {
   const path = rev.catalogFile(p.catalogPath);
   return exists && !exists(path) ? new Map() : loadCatalog(path, p.assetsPath);

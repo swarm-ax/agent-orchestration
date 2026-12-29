@@ -246,7 +246,7 @@ function recordTurn<G>(
   if (built.kind === "invalid") {
     if (built.example !== undefined)
       ports.print(
-        ["Corrected headers (example counts; use actual counts):", ...built.example].join("\n"),
+        `Corrected headers (example counts; use actual counts):\n${built.example[0]}\n${built.example[1]}`,
       );
     return action(ports, 1, built.message);
   }
@@ -324,7 +324,14 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const verification = truthy(recorded.unexecuted)
     ? (taken.rendered ?? taken.render(recorded))
     : undefined;
-  lineage.after(turn, options);
+  lineage.after(turn, {
+    max_rounds: options.max_rounds,
+    stop_on_regression: options.stop_on_regression,
+    after_cap_blocking: options.after_cap_blocking,
+    block_followups_before_cap: options.block_followups_before_cap,
+    round_counting: options.round_counting,
+    block_other_in_delta: options.block_other_in_delta,
+  });
   if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
     return action(ports, 0, "candidate already recorded for this reviewer run");
   if (verification !== undefined) {

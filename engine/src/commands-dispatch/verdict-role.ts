@@ -1,4 +1,5 @@
 import { cleanRef } from "../projection/clean-ref.ts";
+import { isPrintable } from "./pycompat.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow } from "./result.ts";
 import type { finalRange } from "./verdict-range.ts";
@@ -60,7 +61,7 @@ export function boundCandidate(
   if (
     bound.row.worker !== undefined &&
     bound.row.worker !== null &&
-    (!observed || typeof bound.row.worker !== "string" || !isRunId(bound.row.worker))
+    (typeof bound.row.worker !== "string" || !isPrintable(bound.row.worker))
   )
     deferNow("bound receipt carries worker");
   if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)

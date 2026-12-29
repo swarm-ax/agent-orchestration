@@ -52,6 +52,7 @@ class EnginePins(unittest.TestCase):
         self.trusted = True
         self.node_trusted = True
         self.has_node_asset = True
+        self.incomplete = {}  # by tag: the asset to change and its digest, or None to leave the asset out
         self.node_bytes = NODE_BYTES
         self.node_digest = "sha256:" + hashlib.sha256(self.node_bytes).hexdigest()
         self.content = pins("1.0.1")
@@ -83,8 +84,12 @@ class EnginePins(unittest.TestCase):
                 {"name": "agent-orchestration-" + target, "digest": "sha256:" + str(index) * 64}
                 for index, target in enumerate(TARGETS)
             ]
+            assets.append({"name": "engine.txt", "digest": "sha256:" + "e" * 64})
             if self.has_node_asset:
                 assets.append({"name": NODE_ASSET, "digest": self.node_digest})
+            name, digest = self.incomplete.get(argv[3], (None, None))
+            assets = [dict(asset, digest=digest) if asset["name"] == name else asset
+                      for asset in assets if digest or asset["name"] != name]
             return 0, json.dumps({"isDraft": False, "assets": assets})
         if argv[1:3] == ["release", "download"]:
             pattern = argv[argv.index("--pattern") + 1]
@@ -331,6 +336,81 @@ class EnginePins(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release version changed"):
             self.publish()
         self.assertFalse(self.queued)
+
+    def drop_pin(self):
+        git(self.root, "rm", "-q", PIN)
+        git(self.root, "commit", "-qm", "drop the pin")
+        git(self.root, "push", "-q", "origin", "trunk")
+        self.sha = git(self.root, "rev-parse", "HEAD").strip()
+
+    def preview(self):
+        lines = []
+        repo.repo_release.preview_engine(self.root, self.run_command,
+                                         dict(self.state, candidate_commit=self.sha, plan=None, version="1.0.1"), lines.append)
+        return "\n".join(lines)
+
+    def test_without_engine_txt_the_published_release_is_the_previous_engine(self):
+        self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")
+        self.drop_pin()
+        git(self.root, "push", "origin", "HEAD:refs/tags/engine-v1.0.2", "HEAD:refs/tags/engine-v1.0.1-rc")
+        output = self.preview()
+        self.assertIn(f"push {TAG} on the landed release", output)
+        self.assertNotIn(PIN, output)
+        self.assertIn("agent-orchestration-darwin-arm64: 1.0.0 SHA-256 " + "4" * 64 + " -> 1.0.1 SHA-256 pending", output)
+        lines = []
+        self.state["out"] = lines.append
+        for _ in range(2):  # a rerun verifies again and pushes nothing
+            self.publish()
+        self.assertEqual(git(self.remote, "rev-parse", "refs/tags/" + TAG).strip(), self.sha)
+        self.assertEqual(sum(c[:2] == ["git", "push"] for c in self.calls), 1)
+        self.assertEqual(sum(c[:3] == ["gh", "attestation", "verify"] for c in self.calls), 4)
+        self.assertIn("verified " + TAG, lines[-1])
+        self.assertFalse(any(c[:2] == ["gh", "pr"] for c in self.calls))
+        self.assertFalse(self.has_remote_branch("pin/" + TAG))
+
+    def test_without_engine_txt_an_untrusted_build_still_stops_the_release(self):
+        self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")
+        self.drop_pin()
+        self.trusted = False
+        with self.assertRaisesRegex(ValueError, "attestation"):
+            self.publish()
+
+    def test_without_engine_txt_an_unchanged_engine_gets_no_tag(self):
+        self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")
+        self.commit("engine/a", "first")
+        self.drop_pin()
+        self.assertIn("unchanged engine tree: keep engine-v1.0.0", self.preview())
+        self.publish()
+        self.assertFalse(any(c[:2] == ["git", "push"] for c in self.calls))
+
+    def test_without_engine_txt_a_release_without_every_asset_is_not_the_previous_engine(self):
+        self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")
+        self.commit("engine/a", "first")
+        self.drop_pin()
+        git(self.root, "tag", "engine-v0.9.0", "engine-v1.0.0")
+        git(self.root, "push", "origin", "refs/tags/engine-v0.9.0")
+        self.assertIn("keep engine-v1.0.0", self.preview())
+        for name, digest in (("engine.txt", None), (NODE_ASSET, None), (NODE_ASSET, "sha256:bad"),
+                             ("agent-orchestration-darwin-arm64", None), ("agent-orchestration-darwin-arm64", "4" * 64)):
+            with self.subTest(name, digest=digest):
+                self.incomplete = {"engine-v1.0.0": (name, digest)}
+                self.assertIn("unchanged engine tree: keep engine-v0.9.0", self.preview())
+
+    def test_without_engine_txt_or_a_published_engine_the_first_one_is_built(self):
+        self.commit(".github/workflows/engine-release.yml", "name: Engine release\n")
+        self.drop_pin()
+        self.ready = False
+        self.assertIn("agent-orchestration-darwin-arm64: no published engine -> 1.0.1 SHA-256 pending", self.preview())
+        with self.assertRaisesRegex(repo.repo_release.EnginePending, TAG):
+            self.publish()
+
+    def test_a_pin_dropped_from_the_branch_during_the_build_is_not_restored(self):
+        cut = self.sha
+        self.drop_pin()
+        self.sha = cut
+        self.publish()
+        self.assertFalse(self.has_remote_branch("pin/" + TAG))
+        self.assertFalse(any(c[:2] == ["gh", "pr"] for c in self.calls))
 
     def test_queued_release_publishes_engine_before_skill_tag(self):
         release = repo.repo_release

@@ -33,7 +33,12 @@ def __getattr__(name):
 
 
 def run_orch_in_process(script, *args, cwd, env=None, **_capture_options):
-    return run_in_process(__getattr__("orch"), script, *args, cwd=cwd, env=env)
+    module = (
+        None
+        if os.environ.get("ORCH_BIN") and os.path.basename(os.fspath(script)) == "orch.py"
+        else __getattr__("orch")
+    )
+    return run_in_process(module, script, *args, cwd=cwd, env=env)
 
 
 def smoke_each_command():

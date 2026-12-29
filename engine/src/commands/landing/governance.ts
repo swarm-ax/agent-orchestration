@@ -4,7 +4,7 @@ import { strip } from "../../core/yaml.ts";
 import { streamLedgerLines } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
 import { capRefKey, historical, roundEvidence, runKey } from "../review/entry.ts";
-import { defer, wrapDefer } from "../review/node-round-helpers.ts";
+import { Defer, defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewRow } from "../review/row-types.ts";
 import { reviewOnlyForgeRef } from "./complex-ref.ts";
 import { aliasRepo, type LandingPolicy } from "./entry.ts";
@@ -93,7 +93,7 @@ function readGovernanceLedger(scan: guard.LedgerScan, env: Env): Batch {
   return { entries, pending: batch.pending };
 }
 
-type CheckRow = (row: guard.TailRow) => void;
+type CheckRow = (row: guard.TailRow, tail?: boolean) => void;
 type Scope = {
   a: Ns;
   p: LandingPolicy;
@@ -167,7 +167,13 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     if (!guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
       const value = projectedValue(row);
       if (!f.isDict(value)) return true;
-      check(reviewRow(value, { allowFloat: true }));
+      // A row needing Git or deeper validation is checked after releasing the lock.
+      try {
+        check(reviewRow(value, { allowFloat: true }), true);
+      } catch (error) {
+        if (error instanceof Defer) return true;
+        throw error;
+      }
     }
     return false;
   };
@@ -267,8 +273,9 @@ export function watchInputs(
     wrapDefer(() => journal.readFile(path));
   try {
     // Local landings resolve mutable branch and remote refs during preflight.
-    if (forgeTarget) guard.watchPlainGit(journal, root, env, { mode: "identity" });
-    else guard.watchPlainGit(journal, root, env);
+    const semantic = { semanticConfig: true };
+    if (forgeTarget) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
+    else guard.watchPlainGit(journal, root, env, semantic);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");

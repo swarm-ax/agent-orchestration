@@ -82,7 +82,13 @@ const cases: Case[] = [
   },
   { name: "cap decision defers", ledger: lines(imp(), cap), args: args(), defers: true },
   {
-    name: "at the review cap defers",
+    name: "at a cap of one round the range refusal still comes first",
+    policy: 'Review-options: {"max_rounds": 1}',
+    ledger: lines(imp(), round({ provider: "claude" })),
+    args: args(),
+  },
+  {
+    name: "at the review cap with contradictory rounds defers",
     ledger: lines(imp(), ...rounds(3)),
     args: args(),
     defers: true,
