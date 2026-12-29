@@ -12,7 +12,7 @@ import { itemTarget } from "./item-threads.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { itemsLayout, render, stateKind, type Layout, type Row } from "./table.ts";
 
-export { save, dump, receipts, transition };
+export { save, receipts, transition };
 export type { Receipt };
 
 export type TerminalEvent = {
@@ -46,18 +46,17 @@ export function applyTerminal(
 ): {
   lines?: string[] | undefined;
   before?: string | undefined;
-  receiptDirty: boolean;
+  after: string[];
   refusal?: string | undefined;
 } {
   const target = event.state ?? "";
   let record = book[event.key];
   if (record !== undefined && record.target !== target)
-    return { receiptDirty: false, refusal: "reuse the state already recorded for this completion" };
+    return { after: [], refusal: "reuse the state already recorded for this completion" };
   let before: string | undefined;
-  let receiptDirty = false;
   if (record === undefined) {
     if (!m.afterIds(m.cellOf(row, extra, "threads")).includes(event.worker))
-      return { receiptDirty: false, refusal: "use a child assigned to this item" };
+      return { after: [], refusal: "use a child assigned to this item" };
     record = {
       item: row.id,
       thread: event.worker,
@@ -76,7 +75,6 @@ export function applyTerminal(
     };
     book[event.key] = record;
     before = dump(book);
-    receiptDirty = true;
   }
   const done = (s: string) => stateKind(s, host.folded) === "done";
   const changes =
@@ -91,12 +89,14 @@ export function applyTerminal(
         unblocks: host.unblocks,
       })
     : undefined;
+  const after: string[] = [];
   if (record.applied !== true) {
     record.applied = true;
-    receiptDirty = true;
+    after.push(dump(book));
   }
-  if (done(changes ? target : row.state) && retireOpenDispatches(book, row.id)) receiptDirty = true;
-  return { lines, before, receiptDirty };
+  if (done(changes ? target : row.state) && retireOpenDispatches(book, row.id))
+    after.push(dump(book));
+  return { lines, before, after };
 }
 
 function harnessOwner(env: Readonly<Record<string, string | undefined>>): string | undefined {
@@ -105,7 +105,7 @@ function harnessOwner(env: Readonly<Record<string, string | undefined>>): string
   const codex = m.pyStrip(env.CODEX_THREAD_ID ?? "");
   const harness = explicit !== "" ? explicit : t3 !== "" ? "t3" : codex !== "" ? "codex" : "";
   const value = harness === "t3" ? t3 : harness === "codex" ? codex : "";
-  return value !== "" && m.isThreadId(value) ? value : undefined;
+  return value !== "" && m.isThreadIdWithin(value, 200) ? value : undefined;
 }
 
 function ownerAction(plan: Plan, env: PlansEnv, written: boolean, decision: string): string {

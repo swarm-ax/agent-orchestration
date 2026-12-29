@@ -528,10 +528,11 @@ function request(key: string, record: unknown): Request | undefined {
   const optional = ["thread", "harness", "run", "repo"].filter((name) => fields.has(name));
   const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
   const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
-  const badMilestone =
-    key.startsWith("milestone-") &&
-    (typeof fields.get("report") !== "boolean" ||
-      !["event", "before", "changes"].every((name) => isStringMap(fields.get(name))));
+  const milestoneFields = ["event", "before", "changes", "report"];
+  const badMilestone = key.startsWith("milestone-")
+    ? typeof fields.get("report") !== "boolean" ||
+      !["event", "before", "changes"].every((name) => isStringMap(fields.get(name)))
+    : milestoneFields.some((name) => fields.has(name));
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||

@@ -14,7 +14,6 @@ import * as m from "./item-meta.ts";
 import { storedTags } from "./item-threads.ts";
 import {
   applyTerminal,
-  dump,
   formatTerminalOutput,
   receipts,
   save,
@@ -25,7 +24,9 @@ import {
   editPlan,
   locateNamed,
   plainName,
+  saveEdit,
   scanPlanText,
+  viewPlan,
   type Edit,
   type Plan,
   type PlansEnv,
@@ -304,12 +305,16 @@ function workerMatches(
   );
 }
 
+type WriteStep = {
+  before?: string | undefined;
+  lines?: string[] | undefined;
+  after: string[];
+};
+
 type DecideState = {
   current: Plan;
-  latestLines?: string[] | undefined;
   written: boolean;
-  receiptBefore?: string | undefined;
-  receiptDirty: boolean;
+  steps: WriteStep[];
   retro?: string | undefined;
   completed: Set<string>;
   reports: string[];
@@ -339,11 +344,9 @@ function stepTerminal(
   if (event.kind !== "terminal") deferNow("lifecycle event application needs Python");
   const res = applyTerminal(state.current, layout, extra, hit.row, event, book, host, stamp);
   if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
-  if (state.receiptBefore === undefined && res.before !== undefined)
-    state.receiptBefore = res.before;
-  state.receiptDirty ||= res.receiptDirty;
+  if (res.before !== undefined || res.lines !== undefined || res.after.length > 0)
+    state.steps.push({ before: res.before, lines: res.lines, after: res.after });
   if (res.lines !== undefined) {
-    state.latestLines = res.lines;
     state.current = { ...state.current, ...scanPlanText(res.lines.join("")) };
     state.written = true;
     const becameDone =
@@ -355,6 +358,30 @@ function stepTerminal(
   state.completed.add(event.item);
   state.reports.push(event.key);
   return undefined;
+}
+
+function commitSteps(
+  env: PlansEnv,
+  planPath: string,
+  steps: readonly WriteStep[],
+  output: string[],
+  write: () => CommandResult,
+): CommandResult {
+  const receiptPath = planPath + ".dispatch.json";
+  if (steps.length <= 1) {
+    const only = steps[0];
+    return save(receiptPath, only?.before, only?.after ?? [], write);
+  }
+  for (const step of steps) {
+    const stepWrite =
+      step.lines === undefined
+        ? () => handled(0, [])
+        : () =>
+            saveEdit(viewPlan(planPath, env.env), { lines: step.lines, result: handled(0, []) });
+    const res = save(receiptPath, step.before, step.after, stepWrite);
+    if (res.status !== "handled" || res.exitCode !== 0) return res;
+  }
+  return handled(0, output);
 }
 
 function decide(
@@ -372,15 +399,14 @@ function decide(
   const state: DecideState = {
     current: plan,
     written: false,
-    receiptDirty: false,
+    steps: [],
     completed: new Set(),
     reports: [],
   };
   for (const event of events) {
     const refusal = stepTerminal(state, event, env, host, stamp, book, plan.path);
     if (refusal !== undefined) {
-      if (state.written || state.receiptDirty)
-        deferNow("lifecycle multi-event partial write needs Python");
+      if (state.steps.length > 0) deferNow("lifecycle multi-event partial write needs Python");
       return { result: refusal };
     }
   }
@@ -397,15 +423,9 @@ function decide(
   );
   if (output === undefined) deferNow("unsupported Items table");
   return {
-    lines: state.latestLines,
+    lines: state.steps.length === 1 ? state.steps[0]?.lines : undefined,
     result: handled(0, output),
-    commit: (write) =>
-      save(
-        plan.path + ".dispatch.json",
-        state.receiptBefore,
-        state.receiptDirty ? [dump(book)] : [],
-        write,
-      ),
+    commit: (write) => commitSteps(env, plan.path, state.steps, output, write),
   };
 }
 

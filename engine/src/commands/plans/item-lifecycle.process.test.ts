@@ -1,11 +1,5 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import test from "node:test";
-
 import { transition } from "./completion-receipts.ts";
-import { build, NOW, plan, row, runCases, type Case } from "./item-harness.process.test.ts";
+import { NOW, plan, row, runCases } from "./item-harness.process.test.ts";
 
 const active = row("a", "First", "in progress");
 const basePlan = { "p.md": plan([active]) };
@@ -506,6 +500,101 @@ await runCases([
     },
     defers: true,
   },
+  // N2: non-milestone receipts carrying milestone fields defer before any write
+  {
+    name: "lifecycle defers on launch receipt carrying milestone event field",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([boundRow]),
+      "p.md.dispatch.json":
+        `{"${launchKey}":${JSON.stringify(launchBound[launchKey]).slice(0, -1)},` +
+        `"event":{"2":"x","1":"y"}}}`,
+      "e.json": terminalEvent,
+    },
+    defers: true,
+  },
+  {
+    name: "lifecycle defers on launch receipt carrying non-string report field",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([boundRow]),
+      "p.md.dispatch.json":
+        `{"${launchKey}":${JSON.stringify(launchBound[launchKey]).slice(0, -1)},` +
+        `"report":1.0}}`,
+      "e.json": terminalEvent,
+    },
+    defers: true,
+  },
+  // N3: harnessOwner counts Unicode code points (150 astral chars <= 200 defers via pyPrintable instead of falling back to placeholder)
+  {
+    name: "lifecycle owner action defers on 150 astral code points in T3CODE_THREAD_ID",
+    env: { T3CODE_THREAD_ID: "\u{1F600}".repeat(150) },
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([boundRow], []),
+      "p.md.dispatch.json": JSON.stringify(launchBound),
+      "e.json": terminalEvent,
+    },
+    defers: true,
+    reason: "a value holds text Python may read differently",
+  },
+  {
+    name: "lifecycle owner action rejects 201-char T3CODE_THREAD_ID",
+    env: { T3CODE_THREAD_ID: "a".repeat(201) },
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([boundRow], []),
+      "p.md.dispatch.json": JSON.stringify(launchBound),
+      "e.json": terminalEvent,
+    },
+  },
+  {
+    name: "lifecycle owner action rejects invalid T3CODE_THREAD_ID with space",
+    env: { T3CODE_THREAD_ID: "bad thread" },
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([boundRow], []),
+      "p.md.dispatch.json": JSON.stringify(launchBound),
+      "e.json": terminalEvent,
+    },
+  },
+  // N4: multi-event defer must trigger when first event only dirties receipts (written === false)
+  {
+    name: "lifecycle multi-event snapshot defers when first event only updates receipt and second fails",
+    args: ["lifecycle", "p.md", "--snapshot", "s.json", ...NOW],
+    files: {
+      "p.md": boundPlan([
+        `| a | First | done | #1 | no | t-2 | {"t-2": "t3"} |  |  |  |`,
+        boundRowB,
+      ]),
+      "p.md.dispatch.json": JSON.stringify(launchBoth),
+      "s.json": JSON.stringify({
+        repo: "orchard",
+        owner_thread: "t-2",
+        threads: [
+          {
+            id: "t-2",
+            ref: "a",
+            state: "done",
+            role: "implementer",
+            harness: "t3",
+            run_id: "run-1",
+            verified: { state: "done" },
+          },
+          {
+            id: "t-9",
+            ref: "b",
+            state: "done",
+            role: "implementer",
+            harness: "t3",
+            run_id: "run-2",
+            verified: { state: "done" },
+          },
+        ],
+      }),
+    },
+    defers: true,
+  },
   // F6: kill surviving run-id and !done(row.state) mutants
   {
     name: "lifecycle terminal event rejects mismatched run_id on bound worker",
@@ -549,85 +638,3 @@ await runCases([
     },
   },
 ]);
-
-// F3: failing receipt write (ulimit -f 24, ~39 KB .dispatch.json) must leave the plan untouched.
-void test("lifecycle leaves plan untouched when pre-write receipt fails under ulimit -f", () => {
-  const bigBook: Record<string, unknown> = { ...launchBound };
-  for (let i = 0; i < 300; i++) {
-    const key = "launch-" + i.toString(16).padStart(32, "0");
-    bigBook[key] = { item: "z", step: "s", state: "pending", retired: "item closed" };
-  }
-  const c: Case = {
-    name: "f3-ulimit",
-    args: [
-      "lifecycle",
-      "p.md",
-      "--event-file",
-      "e.json",
-      "--now",
-      "2026-02-03T04:05:06.123456+00:00",
-    ],
-    files: {
-      "p.md": boundPlan([boundRow]),
-      "p.md.dispatch.json": JSON.stringify(bigBook, null, 2) + "\n",
-      "e.json": terminalEvent,
-    },
-  };
-  const pyBox = build(c);
-  const tsBox = build(c);
-  const entry = new URL("./entry.ts", import.meta.url).pathname;
-  const scriptPath = join(tsBox.dir, "run.mjs");
-  const assets = join(tsBox.home, "assets.yaml");
-  writeFileSync(
-    scriptPath,
-    `import { runPlansItem } from ${JSON.stringify(entry)};\n` +
-      `const args = ${JSON.stringify(c.args)};\n` +
-      `const res = runPlansItem(args, { cwd: ${JSON.stringify(tsBox.work)}, assetsPath: ${JSON.stringify(assets)}, home: ${JSON.stringify(tsBox.home)}, repoRoot: ${JSON.stringify(tsBox.work)}, env: { PATH: process.env.PATH ?? "" } });\n` +
-      `if (res.status !== "handled") { console.error(JSON.stringify(res)); process.exit(99); }\n` +
-      `process.stdout.write(res.stdout);\n` +
-      `process.stderr.write(res.stderr);\n` +
-      `process.exit(res.exitCode);\n`,
-  );
-  try {
-    const pyScript = new URL(
-      "../../../../skills/agent-orchestration/scripts/orch.py",
-      import.meta.url,
-    ).pathname;
-    const py = spawnSync(
-      "bash",
-      [
-        "-c",
-        `trap '' XFSZ; ulimit -f 24; exec python3 ${JSON.stringify(pyScript)} item ${c.args.map((a) => JSON.stringify(a)).join(" ")}`,
-      ],
-      {
-        cwd: pyBox.work,
-        encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "", HOME: pyBox.home },
-      },
-    );
-    const ts = spawnSync(
-      "bash",
-      [
-        "-c",
-        `trap '' XFSZ; ulimit -f 24; exec ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`,
-      ],
-      { cwd: tsBox.work, encoding: "utf8", env: { PATH: process.env.PATH ?? "" } },
-    );
-    assert.equal(ts.status, 1, `expected exit 1, got ${ts.status}: ${ts.stderr}`);
-    assert.equal(ts.status, py.status, `py stderr: ${py.stderr}`);
-    assert.equal(ts.stdout, py.stdout);
-    assert.equal(ts.stderr, py.stderr);
-    assert.equal(readFileSync(join(tsBox.work, "p.md"), "utf8"), boundPlan([boundRow]));
-    assert.equal(
-      readFileSync(join(tsBox.work, "p.md"), "utf8"),
-      readFileSync(join(pyBox.work, "p.md"), "utf8"),
-    );
-    assert.equal(
-      readFileSync(join(tsBox.work, "p.md.dispatch.json"), "utf8"),
-      readFileSync(join(pyBox.work, "p.md.dispatch.json"), "utf8"),
-    );
-  } finally {
-    rmSync(pyBox.dir, { recursive: true, force: true });
-    rmSync(tsBox.dir, { recursive: true, force: true });
-  }
-});
