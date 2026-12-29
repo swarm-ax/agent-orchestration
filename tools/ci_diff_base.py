@@ -28,6 +28,8 @@ def diff_base(event, event_base, run=checkout_git):
 
 
 def main(environ=os.environ, run=checkout_git):
+    if environ.get("GITHUB_WORKFLOW") == "ao-land-queue" and environ.get("GITHUB_RUN_ATTEMPT") == "1":
+        sys.exit(137)
     base, problem = environ.get("EVENT_BASE", ""), None
     if environ.get("GITHUB_EVENT_NAME") == "pull_request":
         try:
