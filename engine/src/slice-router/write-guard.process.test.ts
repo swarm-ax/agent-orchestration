@@ -416,6 +416,12 @@ await test("handler failed prints a once-a-day note on stderr, atomic across par
       throwHook,
       `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+// Keep all subprocesses on the same UTC day, including when the test crosses midnight.
+globalThis.Date = new Proxy(Date, {
+  construct(target, args, newTarget) {
+    return Reflect.construct(target, args.length ? args : ["2026-01-15T12:00:00Z"], newTarget);
+  },
+});
 const realpath = fs.realpathSync;
 fs.realpathSync = function (...args) {
   if (String(args[0]).endsWith("p.md")) throw new Error("boom before write");
