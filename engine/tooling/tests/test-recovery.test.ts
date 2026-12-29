@@ -516,6 +516,109 @@ test("always slow", { timeout: 1_150 }, async () => {
         assert.equal(existsSync(result.artifact), false);
       },
     ),
+    ...(
+      [
+        [
+          "uncaughtException",
+          `setTimeout(() => { throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" }); }, 10);`,
+        ],
+        [
+          "unhandledRejection",
+          `setTimeout(() => { void Promise.reject(new Error("late boom")); }, 10);`,
+        ],
+      ] as const
+    ).map(([event, trigger]) =>
+      suite.test(
+        `unit group late ${event} alongside high-pressure timeout does not recover`,
+        { skip: process.platform !== "linux" },
+        async (t) => {
+          const fixture = `
+import { test } from "node:test";
+import { existsSync, writeFileSync } from "node:fs";
+test("passes then fails late", () => {
+  const marker = import.meta.filename + ".late";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  ${trigger}
+});
+test("slow operation", { timeout: 1_150 }, async () => {
+  const marker = import.meta.filename + ".attempted";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  await new Promise((done) => setTimeout(done, 1_250));
+});
+`;
+          const result = await inject(t, [fixture], "high", "unit");
+          assert.equal(result.status, 1, result.stdout + result.stderr);
+          assert.match(result.stderr, /functional/u);
+          assert.doesNotMatch(result.stdout, /Retrying|SWARMREADY_INTERMITTENT_TEST/u);
+          assert.equal(existsSync(result.artifact), false);
+        },
+      ),
+    ),
+    suite.test(
+      "unit group benign diagnostic alongside high-pressure timeout still recovers",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const fixture = `
+import { test } from "node:test";
+import { existsSync, writeFileSync } from "node:fs";
+test("emits diagnostic", (t) => {
+  t.diagnostic("info message");
+});
+test("slow operation", { timeout: 1_150 }, async () => {
+  const marker = import.meta.filename + ".attempted";
+  if (existsSync(marker)) return;
+  writeFileSync(marker, "");
+  await new Promise((done) => setTimeout(done, 1_250));
+});
+`;
+        const result = await inject(t, [fixture], "high", "unit");
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /Retrying 1 files in isolation \(concurrency 1\)/u);
+        assert.match(
+          result.stdout,
+          /SWARMREADY_INTERMITTENT_TEST fixture-0\.test\.ts::slow operation/u,
+        );
+        assert.equal(existsSync(result.artifact), true);
+      },
+    ),
+    suite.test(
+      "unit group runs test files directly without --test while process group uses isolated --test",
+      { skip: process.platform !== "linux" },
+      async (t) => {
+        const probeFixture = `
+import assert from "node:assert/strict";
+import { test } from "node:test";
+test("isolation check", () => {
+  console.log("ISOLATION=" + JSON.stringify({
+    execArgv: process.execArgv,
+    context: process.env.NODE_TEST_CONTEXT ?? null,
+  }));
+  assert.ok(true);
+});
+`;
+        const unitResult = await inject(t, [probeFixture], "high", "unit");
+        assert.equal(unitResult.status, 0, unitResult.stdout + unitResult.stderr);
+        const unitMatch = /^ISOLATION=(.+)$/mu.exec(unitResult.stdout);
+        assert.ok(unitMatch?.[1] !== undefined, unitResult.stdout + unitResult.stderr);
+        const unitInfo = JSON.parse(unitMatch[1]) as { execArgv: string[]; context: string | null };
+        assert.equal(unitInfo.context, null);
+        assert.equal(unitInfo.execArgv.includes("--test"), false);
+        assert.equal(unitInfo.execArgv.includes("--test-isolation=process"), false);
+
+        const processResult = await inject(t, [probeFixture], "high", "process");
+        assert.equal(processResult.status, 0, processResult.stdout + processResult.stderr);
+        const processMatch = /^ISOLATION=(.+)$/mu.exec(processResult.stdout);
+        assert.ok(processMatch?.[1] !== undefined, processResult.stdout + processResult.stderr);
+        const processInfo = JSON.parse(processMatch[1]) as {
+          execArgv: string[];
+          context: string | null;
+        };
+        assert.equal(processInfo.context, "child-v8");
+        assert.equal(processInfo.execArgv.includes("--test-isolation=process"), true);
+      },
+    ),
   ]);
 });
 

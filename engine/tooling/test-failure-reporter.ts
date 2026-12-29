@@ -50,54 +50,77 @@ function isTopLevelHookFailure(data: Extract<TestEvent, { type: "test:fail" }>["
   return data.name === data.file && "failureType" in error && error.failureType === "hookFailed";
 }
 
+const ASYNC_ACTIVITY_ERROR =
+  /^Error: Test "(?<name>.*)" at .+ generated asynchronous activity after the test ended\. This activity created the error .+ triggered an (?:uncaughtException|unhandledRejection) event\.$/su;
+
 function isTestEvent(data: { entryFile?: string; file?: string; name?: string }): boolean {
   return data.entryFile !== undefined || (data.file !== undefined && data.name !== data.file);
+}
+
+function toDiagnosticFailure(
+  data: Extract<TestEvent, { type: "test:diagnostic" }>["data"],
+): FailureEvent | undefined {
+  const match = ASYNC_ACTIVITY_ERROR.exec(data.message);
+  if (match === null) return undefined;
+  return {
+    kind: "failure",
+    name: match.groups?.name ?? data.file ?? "asynchronous activity",
+    finishedAt: Date.now(),
+    duration: 0,
+    timeout: false,
+  };
+}
+
+function toCompleteFailure(
+  data: Extract<TestEvent, { type: "test:complete" }>["data"],
+): FailureEvent | undefined {
+  const { error, duration_ms: duration } = data.details;
+  // This rollup duplicates failures already emitted by the children.
+  if (
+    error &&
+    "failureType" in error &&
+    error.failureType === "subtestsFailed" &&
+    (isTestEvent(data) ||
+      ("exitCode" in error && error.exitCode === 1 && "signal" in error && error.signal === null))
+  )
+    return undefined;
+  return {
+    kind: "failure",
+    name: data.name,
+    finishedAt: Date.now(),
+    duration,
+    timeout: isTestEvent(data) && isExplicitTimeout(error),
+  };
+}
+
+function toFailureEvent({ type, data }: TestEvent): FailureEvent | undefined {
+  if (type === "test:diagnostic") return toDiagnosticFailure(data);
+  if (type === "test:dequeue" && isTestEvent(data)) return { kind: "started", name: data.name };
+  if (type === "test:summary" && data.file !== undefined)
+    return {
+      kind: "summary",
+      file: data.file,
+      tests: data.counts.tests,
+      skipped: data.counts.skipped,
+    };
+  // Node emits top-level hook failures separately, without a test:complete event.
+  if (type === "test:fail" && isTopLevelHookFailure(data))
+    return {
+      kind: "failure",
+      name: data.name,
+      finishedAt: Date.now(),
+      duration: data.details.duration_ms,
+      timeout: false,
+    };
+  if (type === "test:complete" && !data.details.passed) return toCompleteFailure(data);
+  return undefined;
 }
 
 export default async function* failureReporter(
   source: AsyncIterable<TestEvent>,
 ): AsyncGenerator<string> {
-  for await (const { type, data } of source) {
-    let event: FailureEvent | undefined;
-    if (type === "test:dequeue" && isTestEvent(data)) event = { kind: "started", name: data.name };
-    if (type === "test:summary" && data.file !== undefined)
-      event = {
-        kind: "summary",
-        file: data.file,
-        tests: data.counts.tests,
-        skipped: data.counts.skipped,
-      };
-    // Node emits top-level hook failures separately, without a test:complete event.
-    if (type === "test:fail" && isTopLevelHookFailure(data))
-      event = {
-        kind: "failure",
-        name: data.name,
-        finishedAt: Date.now(),
-        duration: data.details.duration_ms,
-        timeout: false,
-      };
-    if (type === "test:complete" && !data.details.passed) {
-      const { error, duration_ms: duration } = data.details;
-      // This rollup duplicates failures already emitted by the children.
-      if (
-        error &&
-        "failureType" in error &&
-        error.failureType === "subtestsFailed" &&
-        (isTestEvent(data) ||
-          ("exitCode" in error &&
-            error.exitCode === 1 &&
-            "signal" in error &&
-            error.signal === null))
-      )
-        continue;
-      event = {
-        kind: "failure",
-        name: data.name,
-        finishedAt: Date.now(),
-        duration,
-        timeout: isTestEvent(data) && isExplicitTimeout(error),
-      };
-    }
+  for await (const raw of source) {
+    const event = toFailureEvent(raw);
     if (event) yield JSON.stringify(event) + "\n";
   }
 }
