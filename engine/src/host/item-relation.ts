@@ -1,4 +1,5 @@
 // Shared row-to-item relation predicates for `dispatch-check` and `scope`.
+import { isAscii, isPrintable } from "../commands-dispatch/pycompat.ts";
 import { aliasRepo, type Aliases } from "../commands/landing/identity.ts";
 import { preference, strip, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -7,9 +8,13 @@ import {
   ambiguousPath,
   CONTROLS,
   hasParentLink,
+  isPlainUnverifiedReceipt,
   isRecord,
+  parseGithubForge,
   parseGithubRemote,
   plainLocal,
+  refMatchesForge,
+  ROUTE_SEG,
   safeShortLabel,
   sameIdentity,
 } from "./other-identity.ts";
@@ -26,9 +31,52 @@ export {
   isRecord,
   otherItems,
   parseGithubRemote,
+  ROUTE_SEG,
   safeShortLabel,
   type OtherItemEvidence,
 };
+
+/** Non-empty printable ASCII ref label without the 64-character truncation cap. */
+export const safeAsciiLabel = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && isAscii(value) && isPrintable(value);
+
+/** Whether `row` is a non-implementation, non-cap row verified as the same GitHub PR. */
+export function ownVerifiedPrRow(
+  row: Record<string, unknown>,
+  subject: { repo: string; ref: string; path: string; number: string },
+): boolean {
+  if (row.event === "implementation" || row.event === "review-cap") return false;
+  if (row.repo !== subject.repo || hasParentLink(row)) return false;
+  if (CONTROLS.some((field) => Boolean(row[field]))) return false;
+  const links = row.linked_issues;
+  if (links !== undefined && links !== null && (!Array.isArray(links) || links.length > 0))
+    return false;
+  if (!safeShortLabel(row.ref) || subject.ref.length >= 64) return false;
+  const fact = parseGithubForge(row.ref_identity);
+  if (
+    fact === undefined ||
+    fact.kind !== "pr" ||
+    fact.repoPath !== subject.path ||
+    fact.itemId !== subject.number
+  )
+    return false;
+  return refMatchesForge(row.ref, subject.ref, subject.path, fact);
+}
+
+/** Unlinked, range-free, non-blocking `select-receipt` under an unverified spelling of the PR. */
+export function isUnlinkedUnverifiedReceipt(
+  row: Record<string, unknown>,
+  subject: { repo: string; ref: string; number: string },
+): boolean {
+  return (
+    isPlainUnverifiedReceipt(row, subject) &&
+    (row.blocking ?? false) === false &&
+    (row.linked_issues === undefined ||
+      row.linked_issues === null ||
+      (Array.isArray(row.linked_issues) && row.linked_issues.length === 0)) &&
+    RANGE_FIELDS.every((field) => (row[field] ?? null) === null)
+  );
+}
 
 // Not `review-round` or `review-cap`, which count, nor the authorship and retro events.
 const OLD_WORK = new Set<unknown>([

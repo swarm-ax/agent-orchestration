@@ -7,12 +7,16 @@ import {
   hasParentLink,
   isCleanPlainLocal,
   isRecord,
+  isUnlinkedUnverifiedReceipt,
   numbered,
   oldRowsSettled,
   oldShorthandRows,
   otherItems,
+  ownVerifiedPrRow,
   parseGithubRemote,
+  ROUTE_SEG,
   rowRelation,
+  safeAsciiLabel,
   safeShortLabel,
   UNPROVEN_LOCAL,
   type ItemRelationMatcher,
@@ -26,7 +30,12 @@ import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
 import { POS_INT, reviewGit, type Git, type ResolvedScopeRef } from "./scope-ref.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
-type ScopeTarget = { readonly repo: string; readonly ref: string };
+type ScopeTarget = {
+  readonly repo: string;
+  readonly ref: string;
+  readonly base?: string | undefined;
+  readonly head?: string | undefined;
+};
 
 export interface ScopeRelation {
   observe(entry: PyObject): void;
@@ -42,10 +51,11 @@ export interface ScopeRelationContext {
 }
 
 const PARENT_KEYS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
-const PLAN_EVENTS = new Set<unknown>(["implementation", "review-round", "review-cap"]);
 const LEGACY_SELECTION_EVENTS = new Set<unknown>(["select", "complete"]);
+const PLAN_SHA = pythonRegex(String.raw`\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const SHORT_CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const ITEM_TOKEN = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+const normSha = (v: unknown): string => (typeof v === "string" ? strip(v).toLowerCase() : "");
 const SCOPE_LEGACY_POLICY: LegacyRowPolicy = {
   events: LEGACY_SELECTION_EVENTS,
   reflessEvents: LEGACY_SELECTION_EVENTS,
@@ -116,6 +126,26 @@ function collidesWithTarget(label: string, id: unknown, raw: string, row: ScopeT
   );
 }
 
+function safeUnrelatedOther(
+  plain: Record<string, unknown>,
+  raw: string,
+  row: ScopeTarget,
+): boolean {
+  if (hasParentLink(plain)) return false;
+  const links = plain.linked_issues;
+  if (links !== undefined && links !== null && (!Array.isArray(links) || links.length > 0))
+    return false;
+  const repo = plain.repo;
+  if (repo !== undefined && repo !== null && typeof repo !== "string") return false;
+  const label = plain.ref;
+  if (label !== undefined && label !== null) {
+    if (typeof label !== "string") return false;
+    if (strip(label) !== "" && (!safeAsciiLabel(label) || label.toLowerCase() === "item"))
+      return false;
+  }
+  return !collidesWithTarget(typeof label === "string" ? label : "", plain.ref_identity, raw, row);
+}
+
 function safeScopeOther(plain: Record<string, unknown>, raw: string, row: ScopeTarget): boolean {
   const label = plain.ref;
   if (!safeShortLabel(label) || strip(label) === "" || label.toLowerCase() === "item") return false;
@@ -128,22 +158,43 @@ function safeScopeOther(plain: Record<string, unknown>, raw: string, row: ScopeT
   return !collidesWithTarget(label, id, raw, row);
 }
 
-function canSkipUnrelated(plain: Record<string, unknown>): boolean {
-  if (!PLAN_EVENTS.has(plain.event)) return true;
-  if (Object.hasOwn(plain, "ref_identity"))
-    return isRecord(plain.ref_identity) && plain.ref_identity.kind !== "local";
-  // Python upgrades legacy rows without `ref_identity` to local plans unless `_claim` parses them.
-  return typeof plain.ref === "string" && legacyClaimRef(plain.ref);
+function canSkipUnrelated(plain: Record<string, unknown>, row: ScopeTarget): boolean {
+  // Python's `index_plan_scopes` only indexes `implementation` and `review-round` rows.
+  if (plain.event !== "implementation" && plain.event !== "review-round") return true;
+  if (Object.hasOwn(plain, "ref_identity")) {
+    const id = plain.ref_identity;
+    if (!isRecord(id) || id.kind !== "local" || id.external === "unverified") return true;
+  } else {
+    // Python upgrades legacy rows without `ref_identity` to local plans unless `_claim` parses them
+    // or their ref/repo cannot decode as a legacy local identity.
+    const label = plain.ref;
+    if (
+      typeof label !== "string" ||
+      strip(label) === "" ||
+      label.length === 64 ||
+      legacyClaimRef(label) ||
+      typeof plain.repo !== "string" ||
+      strip(plain.repo) === ""
+    )
+      return true;
+  }
+  // `evaluate_plan_refsw` skips invalid/equal commit ranges and any plan whose base != target base.
+  const base = normSha(plain.base);
+  const head = normSha(plain.head);
+  if (!PLAN_SHA.test(base) || !PLAN_SHA.test(head) || base === head) return true;
+  const targetBase = normSha(row.base);
+  return PLAN_SHA.test(targetBase) && base !== targetBase;
 }
 
 function eligibleScopeTarget(row: ScopeTarget, raw: string, r: ResolvedScopeRef): boolean {
   return (
     r.hasClaim &&
     POS_INT.test(r.itemId) &&
-    row.ref.length < 64 &&
-    raw.length < 64 &&
+    safeShortLabel(row.ref) &&
+    safeShortLabel(raw) &&
     !raw.includes("%") &&
-    !row.ref.includes("%")
+    !row.ref.includes("%") &&
+    (raw.includes("://") || !ROUTE_SEG.test(raw))
   );
 }
 
@@ -188,14 +239,23 @@ export function createScopeRelation(
   const aliases = repoAliases(effective);
   const ghPath = githubPrPath(row, r, aliases);
   const canonical = ghPath === undefined ? "" : `github.com/${ghPath}#${r.itemId}`;
-  const oldRow =
-    ghPath !== undefined
+  const ghSubject =
+    ghPath === undefined
+      ? undefined
+      : { repo: row.repo, ref: canonical, path: ghPath, number: r.itemId };
+  const baseOldRow =
+    ghSubject !== undefined
       ? oldShorthandRows(
           { ref: canonical, repo: row.repo, identity: r.identity },
           effective,
           false,
           (id) => typeof id === "string" && isRunId(id),
         )
+      : undefined;
+  const oldRow =
+    baseOldRow !== undefined && ghSubject !== undefined
+      ? (candidate: Record<string, unknown>) =>
+          baseOldRow(candidate) || isUnlinkedUnverifiedReceipt(candidate, ghSubject)
       : undefined;
   let elsewhereFn: ReturnType<typeof otherItems> | undefined;
   const elsewhere = (candidate: Record<string, unknown>) => {
@@ -229,6 +289,16 @@ export function createScopeRelation(
     ignoreOther(entry) {
       try {
         const plain = pyToPlain(entry) as Record<string, unknown>;
+        if (ghSubject !== undefined && ownVerifiedPrRow(plain, ghSubject)) return true;
+        if (
+          oldRow !== undefined &&
+          ghSubject !== undefined &&
+          isUnlinkedUnverifiedReceipt(plain, ghSubject)
+        ) {
+          sawOld = true;
+          observed.push({ row: plain });
+          return true;
+        }
         const relation = rowRelation(plain, matcher);
         if (relation === "legacy-unrelated") {
           const label = plain.ref;
@@ -240,8 +310,9 @@ export function createScopeRelation(
               cleanRef(label) !== cleanRef(raw))
           );
         }
+        if (relation === "unrelated")
+          return safeUnrelatedOther(plain, raw, row) && canSkipUnrelated(plain, row);
         if (!safeScopeOther(plain, raw, row)) return false;
-        if (relation === "unrelated") return canSkipUnrelated(plain);
         if (relation === "elsewhere") return true;
         // Python's `_scope_receipts` only inspects `implementation` rows, so non-implementation
         // rows from another repository produce no advisory or `ref_shadow` under `scope`.

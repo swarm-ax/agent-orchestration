@@ -7,8 +7,11 @@ import { skillFile } from "../skill-dir.ts";
 import {
   isCleanPlainLocal,
   isPlainLegacyRow,
+  isUnlinkedUnverifiedReceipt,
   numbered,
+  ownVerifiedPrRow,
   rowRelation,
+  safeAsciiLabel,
   type LegacyRowPolicy,
 } from "./item-relation.ts";
 
@@ -121,4 +124,122 @@ await test("rowRelation separates advised elsewhere rows so dispatch-check and s
   );
   assert.equal(rowRelation({ event: "select", repo: "widget", ref: "#99" }, matcher), "unrelated");
   assert.equal(rowRelation({ event: "select", repo: "widget", ref: "%2312" }, matcher), "related");
+});
+
+await test("safeAsciiLabel, ownVerifiedPrRow, and isUnlinkedUnverifiedReceipt enforce scope boundaries", () => {
+  assert.equal(safeAsciiLabel("a".repeat(80)), true);
+  assert.equal(safeAsciiLabel(""), false);
+  assert.equal(safeAsciiLabel("bad\nline"), false);
+  assert.equal(safeAsciiLabel("caf\u00e9"), false);
+  assert.equal(safeAsciiLabel(null), false);
+
+  const subject = {
+    repo: "widget",
+    ref: "github.com/acme/widget#12",
+    path: "acme/widget",
+    number: "12",
+  };
+  const prId = {
+    version: 1,
+    authority: "github.com",
+    repo_path: "acme/widget",
+    kind: "pr",
+    item_id: "12",
+    proof: { fetch: "github.com/acme/widget" },
+  };
+  assert.equal(
+    ownVerifiedPrRow(
+      {
+        event: "select-receipt",
+        repo: "widget",
+        ref: "github.com-acme-widget#12",
+        ref_identity: prId,
+      },
+      subject,
+    ),
+    true,
+  );
+  assert.equal(
+    ownVerifiedPrRow(
+      {
+        event: "implementation",
+        repo: "widget",
+        ref: "github.com-acme-widget#12",
+        ref_identity: prId,
+      },
+      subject,
+    ),
+    false,
+  );
+  assert.equal(
+    ownVerifiedPrRow(
+      {
+        event: "review-cap",
+        repo: "widget",
+        ref: "github.com-acme-widget#12",
+        ref_identity: prId,
+      },
+      subject,
+    ),
+    false,
+  );
+  assert.equal(
+    ownVerifiedPrRow(
+      {
+        event: "select-receipt",
+        repo: "widget",
+        ref: "github.com-acme-widget#12",
+        pinned: true,
+        ref_identity: prId,
+      },
+      subject,
+    ),
+    false,
+  );
+
+  const unv12 = {
+    version: 1,
+    kind: "unverified",
+    item_kind: "unknown",
+    item_id: "12",
+    claim: "",
+  };
+  assert.equal(
+    isUnlinkedUnverifiedReceipt(
+      {
+        event: "select-receipt",
+        repo: "widget",
+        ref: "github.com-acme-widget#12",
+        ref_identity: unv12,
+      },
+      subject,
+    ),
+    true,
+  );
+  assert.equal(
+    isUnlinkedUnverifiedReceipt(
+      {
+        event: "select-receipt",
+        repo: "widget",
+        ref: "#12",
+        blocking: true,
+        ref_identity: unv12,
+      },
+      subject,
+    ),
+    false,
+  );
+  assert.equal(
+    isUnlinkedUnverifiedReceipt(
+      {
+        event: "select-receipt",
+        repo: "widget",
+        ref: "#12",
+        base: "a".repeat(40),
+        ref_identity: unv12,
+      },
+      subject,
+    ),
+    false,
+  );
 });
