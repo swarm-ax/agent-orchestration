@@ -5,7 +5,7 @@ import { realPathOf } from "../shared/sandbox.ts";
 import * as h from "./node-round-helpers.ts";
 import type { Git } from "./refs.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
-import { reviewsLockBudget, ReviewsLockTimeoutError, type ReviewsLock } from "./reviews-lock.ts";
+import { ReviewsLockTimeoutError, scopeLocks, type ReviewsLock } from "./reviews-lock.ts";
 import * as pre from "./scope-preflight.ts";
 import {
   createScopeRelation,
@@ -50,7 +50,7 @@ export function recordScope(
   typed: Receipt,
   now: unknown,
   lines: string[],
-  locks: ReviewsLock = reviewsLockBudget(where.env),
+  locks: ReviewsLock = scopeLocks(where.env),
   options?: RecordScopeOptions,
 ): CommandResult {
   const raw = typed.ref;

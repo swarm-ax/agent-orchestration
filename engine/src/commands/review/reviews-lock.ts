@@ -121,6 +121,26 @@ export class ReviewsLockBudget implements ReviewsLock, LockWait {
   }
 }
 
+function configuredLockTimeout(
+  env: Readonly<Record<string, string | undefined>>,
+  fallback: number,
+) {
+  const set = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
+  return POSITIVE_MS.test(set) ? Number(set) : fallback;
+}
+
+/** Python scope allows 60 s for each reviews lock and 30 s for a ledger write lock. */
+export function scopeLocks(env: Readonly<Record<string, string | undefined>>): ReviewsLock {
+  const reviews = configuredLockTimeout(env, 60_000);
+  const writer = configuredLockTimeout(env, LOCK_TIMEOUT_MS);
+  return {
+    lock(path, work) {
+      const limit = path.endsWith(".write.lock.sqlite") ? writer : reviews;
+      return new ReviewsLockBudget(limit).lock(path, work);
+    },
+  };
+}
+
 /** A command's budget: 30 s, or `AO_REVIEWS_LOCK_TIMEOUT_MS` when it is a positive integer, and at
  * most `maxMs` (a caller's own remaining deadline). */
 export function reviewsLockBudget(
@@ -128,10 +148,9 @@ export function reviewsLockBudget(
   maxMs: number = Number.POSITIVE_INFINITY,
   acquisition?: Acquisition,
 ): ReviewsLockBudget {
-  const set = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
   return new ReviewsLockBudget(
     Math.min(
-      POSITIVE_MS.test(set) ? Number(set) : LOCK_TIMEOUT_MS,
+      configuredLockTimeout(env, LOCK_TIMEOUT_MS),
       Number.isNaN(maxMs) ? 0 : Math.max(0, maxMs),
     ),
     acquisition,
