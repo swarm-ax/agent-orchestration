@@ -9,6 +9,7 @@ import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, openSegment, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { capabilityAssets, lockMissingAccounts } from "./probe-accounts.ts";
+import { hasFastTierDefault } from "./probe-caller.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;
@@ -89,9 +90,9 @@ function checkFastTierConfig(
   home: string | undefined,
   env: NonNullable<ProbeCapabilitiesOptions["env"]>,
 ): void {
-  for (const [override, defaultDir, file] of [
-    [env.CODEX_HOME, ".codex", "config.toml"],
-    [env.CLAUDE_CONFIG_DIR, ".claude", "settings.json"],
+  for (const [override, defaultDir, file, backend] of [
+    [env.CODEX_HOME, ".codex", "config.toml", "codex"],
+    [env.CLAUDE_CONFIG_DIR, ".claude", "settings.json", "claude"],
   ] as const) {
     const configured = nonempty(override);
     if (configured === undefined && home === undefined) deferNow("fast-tier config needs HOME");
@@ -105,7 +106,7 @@ function checkFastTierConfig(
     } catch {
       deferNow("fast-tier config access needs Python");
     }
-    if (present) deferNow("fast-tier config needs Python");
+    if (present && hasFastTierDefault(path, backend)) deferNow("fast-tier config needs Python");
   }
 }
 

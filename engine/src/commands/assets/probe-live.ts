@@ -57,7 +57,7 @@ function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean
       if (h.isMap(c) && c.has("config_dir")) res.deferNow("probe home");
       if (h.isMap(c) && c.has("codex_home")) {
         const dir = c.get("codex_home");
-        if (!r.targeted || typeof dir !== "string") res.deferNow("probe home");
+        if (typeof dir !== "string") res.deferNow("probe home");
         if (h.has(dir))
           extra.push(join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), "config.toml"));
       }
@@ -76,13 +76,15 @@ function checkFastTier(r: Pre, extra: readonly string[]) {
     h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
     r.home,
   );
-  for (const f of [
-    join(h.callerPath(r.cwd, cx), "config.toml"),
-    join(h.callerPath(r.cwd, cl), "settings.json"),
-    ...extra,
-  ]) {
+  const checks: readonly (readonly [string, "codex" | "claude"])[] = [
+    [join(h.callerPath(r.cwd, cx), "config.toml"), "codex"],
+    [join(h.callerPath(r.cwd, cl), "settings.json"), "claude"],
+    ...extra.map((f): readonly [string, "codex"] => [f, "codex"]),
+  ];
+  for (const [f, backend] of checks) {
     try {
-      if (r.ops.lstat(f) !== undefined) res.deferNow("fast-tier");
+      if (r.ops.lstat(f) !== undefined && h.hasFastTierDefault(f, backend))
+        res.deferNow("fast-tier");
     } catch {
       res.deferNow("fast-tier");
     }
@@ -285,7 +287,6 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const cwd = o?.cwd ?? process.cwd();
   const targeted = p.init || p.provider !== undefined || p.available !== undefined;
   if (!targeted && cwd !== process.cwd()) res.deferNow("live probe cwd");
-  if (!targeted && harness === "codex") res.deferNow("codex");
   const { iso: nowIso, now } = h.parseLiveProbeNow(p.now, env);
   const ops: tx.AssetsFileOps = { ...tx.nodeAssetsFileOps(), ...o?.ops };
   const given = p.assets ?? assetsPath(env, home);
