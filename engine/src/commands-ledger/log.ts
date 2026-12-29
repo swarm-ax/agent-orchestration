@@ -1,4 +1,5 @@
 import { helpText } from "../commands/shared/help.ts";
+import { usageBeforeConfig } from "../commands/shared/usage-order.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { isMissingPath } from "./sandbox.ts";
 import {
@@ -39,6 +40,18 @@ const NEEDS: Readonly<Record<string, readonly string[]>> = {
 export function runLog(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   const help = helpText("log", argv, env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  if (argv.includes("--full") && (argv.includes("--help") || argv.includes("-h"))) {
+    const pre = usageBeforeConfig(
+      "log",
+      argv,
+      env.env ?? {},
+      env.cwd,
+      env.assetsPath,
+      undefined,
+      true,
+    );
+    if (pre !== undefined) return pre;
+  }
   return guarded(() => {
     const flags = parseFlags(LOG, argv);
     const event = text(flags, "--event") || "select";

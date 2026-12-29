@@ -5,7 +5,7 @@ import { strip } from "../core/yaml.ts";
 import { pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { shown } from "../supervision/text.ts";
-import { flagText, parseArgs, type ArgsSpec } from "./argv.ts";
+import { flagText, parseArgs, usageBeforeConfig, type ArgsSpec } from "./argv.ts";
 import {
   checkRepoDir,
   requireEmptySandbox,
@@ -194,6 +194,16 @@ function checkLedgerMode(get: (name: string) => string | undefined, release: boo
 export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const help = helpText("retro-check", argv, env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  const pre = usageBeforeConfig(
+    "retro-check",
+    argv,
+    env.env ?? {},
+    env.cwd,
+    env.assetsPath,
+    undefined,
+    true,
+  );
+  if (pre !== undefined) return pre;
   return guarded(() => {
     const { rest, hasPaths } = stripPathsOption(argv);
     const { flags, repeated } = parseArgs(RETRO_CHECK, rest);

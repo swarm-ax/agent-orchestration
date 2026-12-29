@@ -2,8 +2,8 @@
 // Hybrid samples write-free forms for comparison and uses the engine answer for proven forms.
 import { writeSync } from "node:fs";
 
-import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
+import { splitLeadingHarness } from "./bridge-discovery.ts";
 import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
   LockMeter,
@@ -32,7 +32,9 @@ import {
   optedIn,
   readFile,
   routeContext,
+  usageBeforeConfig,
   wireAssets,
+  type ReadBytes,
 } from "./wire-assets.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
@@ -401,7 +403,17 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
     return 0;
   }
   const path = knownAssetsPath(env);
-  const loaded = wireAssets(path, options.read ?? readFile);
+  const read = options.read ?? readFile;
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  const usageEnv =
+    globalHarness === undefined ? env : { ...env, AGENT_ORCHESTRATION_HARNESS: globalHarness };
+  const pre = usageBeforeConfig(cmd ?? "", subArgv, usageEnv, cwd, path ?? "", read);
+  if (pre?.status === "handled") {
+    write(options.stdout, process.stdout, pre.stdout);
+    write(options.stderr, process.stderr, pre.stderr);
+    return pre.exitCode;
+  }
+  const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
   const chosen = routeCommand(argv[0] ?? "", route);
