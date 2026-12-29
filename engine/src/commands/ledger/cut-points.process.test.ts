@@ -68,9 +68,10 @@ function assertRotateLinearOrDefer(
     outcome: CutPointOutcome<string[]>;
   }[],
 ): void {
+  assert.ok(runs.length > 0, `${label}: no cut points ran`);
   const failures: string[] = [];
   for (const run of runs) {
-    if (!run.fired) continue;
+    assert.equal(run.fired, true, `${label}: cut #${run.cutPoint.index} did not fire`);
     if (!run.outcome.ok) {
       if (!run.outcome.message.includes("ledger rotated while reading")) {
         failures.push(`cut #${run.cutPoint.index} (${run.cutPoint.op}): ${run.outcome.message}`);
@@ -141,7 +142,7 @@ void test("ledgerLines terminates cleanly under persistent M2 rotation", () => {
         `{"event":"note","id":"rot-${iteration}"}\n`,
         iteration,
       ),
-    8,
+    16,
   );
   assert.equal(result.outcome.ok, false);
   assert.ok(result.outcome.message.includes("ledger rotated while reading"));
@@ -158,13 +159,53 @@ void test("requireNoFastRuns is live and linearizable under M1 first creation wi
   );
   assert.ok(report.cutPoints.length >= 3);
   for (const run of report.runs) {
-    if (!run.fired) continue;
+    assert.equal(run.fired, true, `cut #${run.cutPoint.index} did not fire`);
     assert.ok(
       !(!run.outcome.ok && run.outcome.message.includes("ledger rotated while reading")),
       `cut #${run.cutPoint.index} (${run.cutPoint.op} ${run.cutPoint.target}): spurious defer: ${run.outcome.ok ? "" : run.outcome.message}`,
     );
   }
   assertLinearizable(report);
+});
+
+void test("requireNoFastRuns defers when both active ledger and archive appear from empty (R1)", () => {
+  const report = runCutPointMatrix(
+    tickSandbox,
+    ({ ledger, env }) => {
+      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
+      return "ok";
+    },
+    ({ ledger }) => mutateLedgerRotate(ledger, ARCHIVE_ROW, ACTIVE_ROW, 1),
+  );
+  assert.ok(report.cutPoints.length >= 3);
+  const preNamed = report.runs.find((r) => r.cutPoint.op === "lstatSync");
+  assert.ok(preNamed !== undefined, "expected pre-named lstatSync cut point");
+  assert.equal(preNamed.fired, true);
+  assert.equal(preNamed.outcome.ok, false);
+  assert.ok(preNamed.outcome.message.includes("ledger rotated while reading"));
+  for (const run of report.runs) {
+    assert.equal(run.fired, true);
+    if (!run.outcome.ok) {
+      assert.ok(run.outcome.message.includes("ledger rotated while reading"));
+    }
+  }
+});
+
+void test("requireNoFastRuns calls afterRead at most once across first-creation retry (R2)", () => {
+  const box = tickSandbox();
+  try {
+    let calls = 0;
+    requireNoFastRuns(undefined, new Map(), box.state.ledger, new Set(["t-1"]), {
+      env: box.state.env,
+      afterRead: () => {
+        calls++;
+        mutateLedgerFirstCreate(box.state.ledger, FIRST_ROW);
+      },
+    });
+    assert.equal(calls, 1);
+  } finally {
+    box.cleanup();
+  }
 });
 
 void test("requireNoFastRuns terminates cleanly under persistent M1/M2 churn", () => {
@@ -178,7 +219,7 @@ void test("requireNoFastRuns terminates cleanly under persistent M1/M2 churn", (
       if (iteration === 1) mutateLedgerFirstCreate(ledger, '{"event":"note","id":"init"}\n');
       else mutateLedgerRotate(ledger, ARCHIVE_ROW, '{"event":"note","id":"next"}\n', iteration);
     },
-    8,
+    16,
   );
   assert.equal(result.outcome.ok, false);
   assert.ok(result.outcome.message.includes("ledger rotated while reading"));

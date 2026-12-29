@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import childProcess from "node:child_process";
-import fs, { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { mock } from "node:test";
-import { fileURLToPath } from "node:url";
+import { basename, dirname, join } from "node:path";
 
-export type CutPoint = { readonly index: number; readonly op: string; readonly target: string };
+import { installInterceptors, type CutPoint } from "./cut-point-hooks.ts";
+
+export type { CutPoint };
 export type CutPointOutcome<T> =
   | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: unknown; readonly message: string };
@@ -29,20 +26,16 @@ export type PersistentResult<T> = {
   readonly outcome: CutPointOutcome<T>;
 };
 export type SandboxSetup<S> = () => TempDir & { readonly state: S };
-type RestoreHandle = { mock: { restore: () => void } };
-type Hook = (cut: CutPoint) => void;
+export type AssertCutOptions = { readonly allowUnfired?: boolean };
 
-const FS_PATH_OPS = [
-  "openSync",
-  "statSync",
-  "lstatSync",
-  "readdirSync",
-  "readFileSync",
-  "writeFileSync",
-  "renameSync",
-  "mkdirSync",
-] as const;
-const BEGIN_IMMEDIATE_RE = /\bBEGIN\s+IMMEDIATE\b/iu;
+export class MutationBudgetExceededError extends Error {
+  readonly maxMutations: number;
+  constructor(maxMutations: number) {
+    super(`Persistent mutation budget exceeded (${maxMutations})`);
+    this.name = "MutationBudgetExceededError";
+    this.maxMutations = maxMutations;
+  }
+}
 
 export const TRANSIENT_DEFER_RE =
   /rotated while reading|changed while being read|inputs changed|plan changed/iu;
@@ -51,6 +44,9 @@ const errMsg = (e: unknown): string => (e instanceof Error ? e.message : String(
 const formatCut = (c: CutPoint): string => `cut #${c.index} (${c.op} ${c.target})`;
 const show = <T>(o: CutPointOutcome<T>): string =>
   o.ok ? JSON.stringify(o.value) : `ERROR: ${o.message}`;
+
+let activeOwner: "none" | "sync" | "async" = "none";
+let asyncTail: Promise<void> = Promise.resolve();
 
 function captureSync<T>(fn: () => T): CutPointOutcome<T> {
   try {
@@ -68,137 +64,24 @@ async function captureAsync<T>(fn: () => Promise<T>): Promise<CutPointOutcome<T>
   }
 }
 
-const insideRoot = (raw: unknown, root: string, realRoot: string): string | undefined => {
-  const text =
-    typeof raw === "string"
-      ? raw
-      : Buffer.isBuffer(raw)
-        ? raw.toString("utf8")
-        : raw instanceof URL
-          ? fileURLToPath(raw)
-          : undefined;
-  if (text === undefined) return undefined;
-  const abs = resolve(text);
-  if (abs === root || abs.startsWith(`${root}/`)) return abs.slice(root.length) || ".";
-  let probe = abs;
-  const suffix: string[] = [];
-  for (;;) {
-    try {
-      const base = fs.realpathSync(probe);
-      const real = suffix.length === 0 ? base : join(base, ...suffix.reverse());
-      return real === realRoot || real.startsWith(`${realRoot}/`)
-        ? real.slice(realRoot.length) || "."
-        : undefined;
-    } catch {
-      const parent = dirname(probe);
-      if (parent === probe) return undefined;
-      suffix.push(basename(probe));
-      probe = parent;
-    }
-  }
-};
-
-function patch(
-  list: RestoreHandle[],
-  target: object,
-  key: string,
-  impl: (...a: unknown[]) => unknown,
-): void {
-  list.push(mock.method(target as Record<string, (...a: unknown[]) => unknown>, key, impl));
-}
-
-function installInterceptors(sandboxRoot: string, beforeCut: Hook): () => void {
-  const restored: RestoreHandle[] = [];
-  const openFds = new Map<number, string>();
-  const realRoot = fs.realpathSync(sandboxRoot);
-  let index = 0;
-  let lastReadFd: number | undefined;
-  let inHook = false;
-  const guard = <T>(fn: () => T): T => {
-    inHook = true;
-    try {
-      return fn();
-    } finally {
-      inHook = false;
-    }
-  };
-  const fire = (op: string, target: string): void => {
-    lastReadFd = op === "readSync" ? lastReadFd : undefined;
-    beforeCut({ index: index++, op, target });
-  };
-  for (const op of FS_PATH_OPS) {
-    const orig = fs[op] as (...a: unknown[]) => unknown;
-    patch(restored, fs, op, (...a: unknown[]) => {
-      if (inHook) return orig(...a);
-      const rel = guard(() => insideRoot(a[0], sandboxRoot, realRoot));
-      if (rel !== undefined) guard(() => fire(op, rel));
-      const result = orig(...a);
-      if (op === "openSync" && rel !== undefined && typeof result === "number")
-        openFds.set(result, rel);
-      return result;
-    });
-  }
-  const origFstat = fs.fstatSync as (...a: unknown[]) => unknown;
-  patch(restored, fs, "fstatSync", (...a: unknown[]) => {
-    const rel = !inHook && typeof a[0] === "number" ? openFds.get(a[0]) : undefined;
-    if (rel !== undefined) guard(() => fire("fstatSync", rel));
-    return origFstat(...a);
-  });
-  const origRead = fs.readSync as (...a: unknown[]) => unknown;
-  patch(restored, fs, "readSync", (...a: unknown[]) => {
-    const fd = typeof a[0] === "number" ? a[0] : undefined;
-    const rel = !inHook && fd !== undefined ? openFds.get(fd) : undefined;
-    if (rel !== undefined && lastReadFd !== fd)
-      guard(() => {
-        lastReadFd = fd;
-        fire("readSync", rel);
-      });
-    return origRead(...a);
-  });
-  const origClose = fs.closeSync as (...a: unknown[]) => unknown;
-  patch(restored, fs, "closeSync", (...a: unknown[]) => {
-    if (typeof a[0] === "number") {
-      openFds.delete(a[0]);
-      if (lastReadFd === a[0]) lastReadFd = undefined;
-    }
-    return origClose(...a);
-  });
-  for (const op of ["spawnSync", "execFileSync"] as const) {
-    const orig = childProcess[op] as (...a: unknown[]) => unknown;
-    patch(restored, childProcess, op, (...a: unknown[]) => {
-      const args = Array.isArray(a[1]) ? a[1].map(String) : [];
-      if (!inHook) guard(() => fire(op, `${String(a[0])} ${args.join(" ")}`.trim().slice(0, 120)));
-      return orig(...a);
-    });
-  }
-  const origExec = Reflect.get<object, string>(DatabaseSync.prototype, "exec") as (
-    this: DatabaseSync,
-    sql: string,
-  ) => void;
-  patch(restored, DatabaseSync.prototype, "exec", function (this: DatabaseSync, ...a: unknown[]) {
-    if (!inHook && typeof a[0] === "string" && BEGIN_IMMEDIATE_RE.test(a[0]))
-      guard(() => fire("sqlite.exec", "BEGIN IMMEDIATE"));
-    return origExec.apply(this, a as [string]);
-  });
-  syncBuiltinESMExports();
-  return () => {
-    for (let i = restored.length - 1; i >= 0; i--) restored[i]?.mock.restore();
-    syncBuiltinESMExports();
-  };
-}
-
 function withBox<S, T>(
   setup: SandboxSetup<S>,
   hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
   fn: (b: ReturnType<SandboxSetup<S>>) => T,
 ): T {
+  if (activeOwner !== "none") throw new Error("Concurrent cut-point interceptor already active");
   const box = setup();
+  activeOwner = "sync";
   const off = installInterceptors(box.root, (cut) => hook(box, cut));
   try {
     return fn(box);
   } finally {
-    off();
-    box.cleanup();
+    try {
+      off();
+    } finally {
+      activeOwner = "none";
+      box.cleanup();
+    }
   }
 }
 
@@ -213,13 +96,26 @@ async function execAsyncHook<S, T>(
   run: (s: S, r: string) => Promise<T>,
   hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
 ): Promise<CutPointOutcome<T>> {
+  if (activeOwner === "sync") throw new Error("Concurrent cut-point interceptor already active");
+  const prev = asyncTail;
+  let release: (() => void) | undefined;
+  asyncTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
   const box = setup();
+  activeOwner = "async";
   const off = installInterceptors(box.root, (cut) => hook(box, cut));
   try {
     return await captureAsync(() => run(box.state, box.root));
   } finally {
-    off();
-    box.cleanup();
+    try {
+      off();
+    } finally {
+      activeOwner = "none";
+      box.cleanup();
+      release?.();
+    }
   }
 }
 
@@ -234,14 +130,14 @@ export function discoverCutPoints<S, T>(
   return { cutPoints, outcome };
 }
 
-function shot<S>(index: number, mutate: (s: S, r: string) => void) {
+function shot<S>(index: number, mutate: (s: S, r: string, cut?: CutPoint) => void) {
   let fired = false;
   return {
     didFire: () => fired,
     hook: (box: ReturnType<SandboxSetup<S>>, cur: CutPoint) => {
       if (!fired && cur.index === index) {
         fired = true;
-        mutate(box.state, box.root);
+        mutate(box.state, box.root, cur);
       }
     },
   };
@@ -250,7 +146,7 @@ function shot<S>(index: number, mutate: (s: S, r: string) => void) {
 export function runCutPointMatrix<S, T>(
   setup: SandboxSetup<S>,
   run: (state: S, root: string) => T,
-  mutate: (state: S, root: string) => void,
+  mutate: (state: S, root: string, cut?: CutPoint) => void,
 ): CutPointReport<T> {
   const { cutPoints, outcome: before } = discoverCutPoints(setup, run);
   const after = withBox(
@@ -263,7 +159,8 @@ export function runCutPointMatrix<S, T>(
   );
   const runs = cutPoints.map((cutPoint) => {
     const s = shot(cutPoint.index, mutate);
-    return { cutPoint, outcome: execSyncHook(setup, run, s.hook), fired: s.didFire() };
+    const outcome = execSyncHook(setup, run, s.hook);
+    return { cutPoint, outcome, fired: s.didFire() };
   });
   return { cutPoints, before, after, runs };
 }
@@ -300,7 +197,8 @@ export function runPersistentMutation<S, T>(
 ): PersistentResult<T> {
   let mutations = 0;
   const outcome = execSyncHook(setup, run, (box) => {
-    if (mutations < maxMutations) mutate(box.state, box.root, ++mutations);
+    if (mutations >= maxMutations) throw new MutationBudgetExceededError(maxMutations);
+    mutate(box.state, box.root, ++mutations);
   });
   return { mutations, outcome };
 }
@@ -313,7 +211,8 @@ export async function runPersistentMutationAsync<S, T>(
 ): Promise<PersistentResult<T>> {
   let mutations = 0;
   const outcome = await execAsyncHook(setup, run, (box) => {
-    if (mutations < maxMutations) mutate(box.state, box.root, ++mutations);
+    if (mutations >= maxMutations) throw new MutationBudgetExceededError(maxMutations);
+    mutate(box.state, box.root, ++mutations);
   });
   return { mutations, outcome };
 }
@@ -350,7 +249,20 @@ export function makeCutPointTempDir(prefix = "ao-cut-point-"): TempDir {
   return { root, cleanup: (): void => rmSync(root, { recursive: true, force: true }) };
 }
 
-export function assertLiveness<T>(report: CutPointReport<T>): void {
+function assertReportPopulated<T>(
+  report: CutPointReport<T>,
+  label: string,
+  options: AssertCutOptions,
+): void {
+  assert.ok(report.cutPoints.length > 0, `${label}: discovered 0 cut points`);
+  assert.ok(report.runs.length > 0, `${label}: executed 0 cut-point runs`);
+  if (options.allowUnfired === true) return;
+  const unfired = report.runs.filter((r) => !r.fired).map((r) => formatCut(r.cutPoint));
+  assert.equal(unfired.length, 0, `${label}: cut point(s) did not fire:\n${unfired.join("\n")}`);
+}
+
+export function assertLiveness<T>(report: CutPointReport<T>, options: AssertCutOptions = {}): void {
+  assertReportPopulated(report, "Liveness", options);
   const failures = report.runs
     .filter((r) => r.fired && !r.outcome.ok)
     .map((r) => {
@@ -372,25 +284,25 @@ function outcomesEqual<T>(left: CutPointOutcome<T>, right: CutPointOutcome<T>): 
   }
 }
 
-export function assertLinearizable<T>(report: CutPointReport<T>): void {
-  const failures = report.runs
-    .filter(
-      (r) =>
-        r.fired &&
-        !outcomesEqual(r.outcome, report.before) &&
-        !outcomesEqual(r.outcome, report.after),
-    )
-    .map(
-      (r) =>
-        `${formatCut(r.cutPoint)}: got ${show(r.outcome)}; expected ${show(report.before)} OR ${show(report.after)}`,
-    );
+export function assertLinearizable<T>(
+  report: CutPointReport<T>,
+  options: AssertCutOptions = {},
+): void {
+  assertReportPopulated(report, "Linearizability", options);
+  const bad = (r: CutPointRunResult<T>) =>
+    r.fired && !outcomesEqual(r.outcome, report.before) && !outcomesEqual(r.outcome, report.after);
+  const line = (r: CutPointRunResult<T>) =>
+    `${formatCut(r.cutPoint)}: got ${show(r.outcome)}; expected ${show(report.before)} OR ${show(report.after)}`;
+  const failures = report.runs.filter(bad).map(line);
   assert.equal(failures.length, 0, `Linearizability failed:\n${failures.join("\n")}`);
 }
 
 export function assertSafety<T>(
   report: CutPointReport<T>,
   isStaleApproval: (outcome: CutPointOutcome<T>, before: CutPointOutcome<T>) => boolean,
+  options: AssertCutOptions = {},
 ): void {
+  assertReportPopulated(report, "Safety", options);
   const failures = report.runs
     .filter((r) => r.fired && isStaleApproval(r.outcome, report.before))
     .map((r) => `${formatCut(r.cutPoint)}: stale approval returned: ${show(r.outcome)}`);

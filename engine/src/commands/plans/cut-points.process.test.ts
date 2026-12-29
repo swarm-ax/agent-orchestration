@@ -15,9 +15,9 @@ import {
   runPersistentMutationAsync,
 } from "../../../tooling/concurrency/cut-points.ts";
 import { planLookupCommand, planReadyCommand, readPlanTable } from "../../ctx-cli-plan.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { emptyItem, nextClock, PlanCatalog } from "../../plan-catalog/entry.ts";
 import { digest } from "../../plan-catalog/projection.ts";
+import { tryLockDb } from "../shared/lock-db.ts";
 import { scanPlan, viewPlan } from "./plan-file.ts";
 
 const PLAN_V1 = [
@@ -102,7 +102,7 @@ void test("viewPlan defers cleanly under persistent M3 atomic rewrites", () => {
     32,
   );
   assert.equal(result.outcome.ok, false);
-  assert.match(result.outcome.message, pythonRegex("plan changed"));
+  assert.ok(result.outcome.message.includes("plan changed"));
 });
 
 void test("readPlanTable, planLookupCommand, and planReadyCommand are live and linearizable under M3", async () => {
@@ -155,7 +155,7 @@ void test("readPlanTable, planLookupCommand, and planReadyCommand are live and l
     32,
   );
   assert.equal(persist.outcome.ok, false);
-  assert.match(persist.outcome.message, pythonRegex("Markdown changed while being read"));
+  assert.ok(persist.outcome.message.includes("Markdown changed while being read"));
 });
 
 void test("PlanCatalog scan and sync are live and linearizable under M3 atomic rewrite", () => {
@@ -177,41 +177,68 @@ void test("PlanCatalog scan and sync are live and linearizable under M3 atomic r
   assertLiveness(syncReport);
   assertLinearizable(syncReport);
   for (const run of syncReport.runs) {
-    if (!run.fired) continue;
+    assert.equal(run.fired, true);
     assert.equal(run.outcome.ok && run.outcome.value.status, "synced");
   }
 });
 
-void test("PlanCatalog update and enterMarkdownRollback never emit transient read errors under M3", () => {
+void test("PlanCatalog update preserves linearizable cell/SQLite state and enterMarkdownRollback retries cleanly (F2)", () => {
   const clock = nextClock("agent-cut", 50);
-  const delta = {
-    a: {
-      ...emptyItem(),
-      fields: { state: { value: "ready", clock } },
-    },
-  };
+  const delta = { a: { ...emptyItem(), fields: { state: { value: "ready", clock } } } };
   const updateReport = runCutPointMatrix(
     () => catalogBox(PLAN_V1, true),
     (state) => {
       const status = withCatalog(state, (catalog) => catalog.update("plan.md", delta));
-      return { status, hasProseV2: readFileSync(state.plan, "utf8").includes("Prose v2") };
+      const disk = readFileSync(state.plan, "utf8");
+      const persisted = withCatalog(
+        state,
+        (catalog) => catalog.state("plan.md")?.a?.fields.state?.value,
+      );
+      return { status, disk, persisted };
     },
     ({ plan }) => mutatePlanAtomicRewrite(plan, PLAN_V2_PROSE),
   );
   assert.ok(updateReport.cutPoints.length >= 2);
   const firstStageIdx = updateReport.cutPoints.findIndex((c) => c.target.includes(".orch-plan-"));
+  const renameIdx = updateReport.cutPoints.findIndex(
+    (c) => c.op === "renameSync" && c.target.includes(".orch-plan-"),
+  );
+  const afterUpdateReadIdx = updateReport.cutPoints.findIndex(
+    (c, i) =>
+      i > renameIdx &&
+      c.op === "readFileSync" &&
+      c.target.endsWith("/plan.md") &&
+      i === updateReport.cutPoints.findLastIndex((x) => x.op === "readFileSync"),
+  );
   assert.ok(firstStageIdx > 0);
+  assert.ok(renameIdx > firstStageIdx);
+  assert.ok(afterUpdateReadIdx > renameIdx);
   for (const run of updateReport.runs) {
-    if (!run.fired) continue;
+    assert.equal(run.fired, true);
     assert.equal(run.outcome.ok, true);
-    if (run.cutPoint.index < firstStageIdx) {
-      assert.doesNotMatch(
-        run.outcome.value.status.status === "deferred" ? run.outcome.value.status.reason : "",
-        pythonRegex("Markdown changed while being read"),
-      );
+    const { status, disk, persisted } = run.outcome.value;
+    const inReplaceCheckedRead =
+      run.cutPoint.index >= firstStageIdx && run.cutPoint.index < renameIdx;
+    if (!inReplaceCheckedRead && status.status === "deferred") {
+      assert.ok(!status.reason.includes("Markdown changed while being read"), status.reason);
     }
-    if (run.outcome.value.status.status === "deferred") {
-      assert.equal(run.outcome.value.hasProseV2, true);
+    if (run.cutPoint.index === afterUpdateReadIdx) {
+      assert.equal(status.status, "synced");
+      assert.equal(persisted, "ready");
+      assert.equal(disk, PLAN_V2_PROSE);
+    } else if (run.cutPoint.index > afterUpdateReadIdx) {
+      assert.equal(status.status, "synced");
+      assert.equal(persisted, "ready");
+      assert.equal(disk, PLAN_V1.replace("| pending |", "| ready |"));
+    } else if (run.cutPoint.index === renameIdx) {
+      assert.equal(persisted, "ready");
+    } else if (status.status === "synced") {
+      assert.equal(persisted, "ready");
+      assert.ok(disk.includes("| a | First title | ready | no | #101 |"));
+      assert.ok(disk.includes("Prose v2 from sibling."));
+    } else {
+      assert.equal(disk, PLAN_V2_PROSE);
+      assert.equal(persisted, "ready");
     }
   }
 
@@ -222,14 +249,17 @@ void test("PlanCatalog update and enterMarkdownRollback never emit transient rea
   );
   assert.ok(rollbackReport.cutPoints.length >= 2);
   for (const run of rollbackReport.runs) {
-    if (!run.fired) continue;
+    assert.equal(run.fired, true);
     assert.equal(run.outcome.ok, true);
     assert.equal(run.outcome.value.status, "deferred");
-    assert.doesNotMatch(run.outcome.value.reason, pythonRegex("Markdown changed while being read"));
+    assert.ok(
+      !run.outcome.value.reason.includes("Markdown changed while being read"),
+      run.outcome.value.reason,
+    );
   }
 });
 
-void test("PlanCatalog commit fails closed under concurrent M3 edit and never overwrites it", () => {
+void test("PlanCatalog commit holds cooperative lock at renameSync and fails closed on all other M3 cuts (F1)", () => {
   const baseDigest = digest(Buffer.from(PLAN_V1, "utf8"));
   const report = runCutPointMatrix(
     () => catalogBox(PLAN_V1, true),
@@ -239,31 +269,75 @@ void test("PlanCatalog commit fails closed under concurrent M3 edit and never ov
       );
       return { status, disk: readFileSync(state.plan, "utf8") };
     },
-    ({ plan }) => mutatePlanAtomicRewrite(plan, PLAN_V2_TABLE),
+    ({ plan }) => {
+      mutatePlanAtomicRewrite(plan, PLAN_V2_TABLE);
+    },
   );
-  assert.ok(report.cutPoints.length >= 2);
-  const lockedReport = {
-    ...report,
-    runs: report.runs.filter((run) => run.cutPoint.op !== "renameSync"),
-  };
-  assertSafety(lockedReport, (outcome) => {
+  const renameIdx = report.cutPoints.findIndex(
+    (c) => c.op === "renameSync" && c.target.includes(".orch-plan-"),
+  );
+  const commitStageIdx = report.cutPoints.findIndex((c) => c.target.includes(".orch-plan-"));
+  assert.ok(commitStageIdx > 0);
+  assert.ok(renameIdx > commitStageIdx);
+
+  let heldAtRename: boolean | undefined;
+  const lockCheck = runCutPointMatrix(
+    () => catalogBox(PLAN_V1, true),
+    (state) => withCatalog(state, (catalog) => catalog.commit("plan.md", baseDigest, PLAN_COMMIT)),
+    ({ plan }, _root, cut) => {
+      if (cut?.index !== renameIdx) return;
+      const probe = tryLockDb(`${plan}.items.lock.sqlite`);
+      if (probe !== undefined) {
+        probe.release();
+        heldAtRename = false;
+      } else {
+        heldAtRename = true;
+      }
+    },
+  );
+  const renameRun = lockCheck.runs.find((r) => r.cutPoint.index === renameIdx);
+  assert.ok(renameRun !== undefined && renameRun.fired);
+  assert.equal(heldAtRename, true);
+
+  const afterCommitReadIdx = report.cutPoints.length - 1;
+  assert.equal(report.cutPoints[afterCommitReadIdx]?.op, "readFileSync");
+  const checkedRuns = report.runs.filter(
+    (r) => r.cutPoint.index !== renameIdx && r.cutPoint.index !== afterCommitReadIdx,
+  );
+  const checkedReport = { ...report, runs: checkedRuns };
+  assertSafety(checkedReport, (outcome) => {
     if (!outcome.ok) return false;
     const { status, disk } = outcome.value;
     if (status.status === "synced" && disk.includes("First title")) return true;
     return disk.includes("| done |") && !disk.includes("Sibling title");
   });
-  const commitStageIdx = report.cutPoints.findIndex((c) => c.target.includes(".orch-plan-"));
-  assert.ok(commitStageIdx > 0);
-  for (const run of lockedReport.runs) {
-    if (!run.fired || !run.outcome.ok) continue;
+  for (const run of checkedRuns) {
+    assert.equal(run.fired, true);
+    assert.equal(run.outcome.ok, true);
     const { status, disk } = run.outcome.value;
-    if (status.status === "deferred") {
-      const pattern =
-        run.cutPoint.index < commitStageIdx
-          ? pythonRegex("Markdown changed (?:before|after) (?:commit|projection)")
-          : pythonRegex("Markdown changed (?:before|after|while) (?:commit|projection|being read)");
-      assert.match(status.reason, pattern);
-      assert.equal(disk, PLAN_V2_TABLE);
-    }
+    assert.equal(status.status, "deferred");
+    const inReplaceCheckedRead =
+      run.cutPoint.index >= commitStageIdx && run.cutPoint.index < renameIdx;
+    const allowed = inReplaceCheckedRead
+      ? [
+          "Markdown changed before commit",
+          "Markdown changed before projection",
+          "Markdown changed while being read",
+        ]
+      : [
+          "Markdown changed before commit",
+          "Markdown changed before projection",
+          "Markdown changed after commit",
+          "Markdown changed after projection",
+        ];
+    assert.ok(
+      allowed.some((text) => status.reason.includes(text)),
+      `unexpected reason: ${status.reason}`,
+    );
+    assert.equal(disk, PLAN_V2_TABLE);
   }
+  const postReturnRun = report.runs[afterCommitReadIdx];
+  assert.ok(postReturnRun !== undefined && postReturnRun.fired && postReturnRun.outcome.ok);
+  assert.equal(postReturnRun.outcome.value.status.status, "synced");
+  assert.equal(postReturnRun.outcome.value.disk, PLAN_V2_TABLE);
 });
