@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
+import { runSurface } from "./surface.ts";
+
+const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
+const now = "2026-10-01T12:00:00+00:00";
+
+function fixture(name = "checkout") {
+  const dir = mkdtempSync(join(tmpdir(), "surface-parity-"));
+  const cwd = join(dir, name);
+  mkdirSync(cwd);
+  const env = {
+    PATH: process.env.PATH,
+    HOME: dir,
+    LANG: "C.UTF-8",
+    AO_HOST_ID: "surface-test",
+    _AO_HANDED_OFF: "1",
+    PYTHONDONTWRITEBYTECODE: "1",
+  };
+  const nodeAssets = join(dir, "node", "assets.yaml");
+  const pythonAssets = join(dir, "oracle", "assets.yaml");
+  const paths = [nodeAssets, pythonAssets];
+  const ledgers = paths.map((path) => join(path, "..", "ledger.jsonl"));
+  const indexes = ledgers.map((path) => path + ".gates.json");
+  function assets(source: string): void {
+    for (const path of paths) {
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, source);
+    }
+  }
+  function run(...args: string[]) {
+    const flags = [...args, "--now", now];
+    resetWrite();
+    const actual = runSurface(flags, { cwd, env, assetsPath: nodeAssets });
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
+    const expected = spawnSync("python3", ["-S", oracle, "surface", ...flags], {
+      cwd,
+      env: { ...env, AGENT_ORCHESTRATION_ASSETS: pythonAssets },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.ifError(expected.error);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    const [ledger, oracleLedger] = ledgers.map((path) =>
+      existsSync(path)
+        ? readFileSync(path, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => {
+              const row = JSON.parse(line) as Record<string, unknown>;
+              delete row.idempotency_key;
+              return row;
+            })
+        : [],
+    );
+    assert.deepEqual(ledger, oracleLedger);
+    const [index, oracleIndex] = indexes.map((path) =>
+      existsSync(path) ? readFileSync(path, "utf8") : null,
+    );
+    assert.equal(index, oracleIndex);
+    return { actual, ledger, index };
+  }
+  return {
+    assets,
+    cwd,
+    env,
+    run,
+    policy: (lines: string) => writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n" + lines),
+    cleanup: () => {
+      resetWrite();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+await test("surface creates, deduplicates and resolves an approval hold with typed inputs", () => {
+  const box = fixture();
+  try {
+    box.policy("- Repo-name: orchard\n");
+    box.assets("preferences:\n  new_conversations: [true, 1.0, {rate: 1.5}, null]\n");
+    const first = box.run("--owner-steers");
+    assert.equal(first.actual.exitCode, 3);
+    assert.equal(first.ledger?.length, 1);
+    assert.equal(writeGuard(["surface"])?.includes("ledger.jsonl"), true);
+    assert.equal(box.run("--owner-steers").ledger?.length, 1);
+    box.assets("preferences:\n  new_conversations: 2.0\n");
+    assert.equal(box.run("--owner-steers").ledger?.length, 2);
+    const resolved = box.run("--owner-steers", "--approved");
+    assert.equal(resolved.ledger?.at(-1)?.reason, "resolved-override");
+    assert.equal(resolved.index, null);
+  } finally {
+    box.cleanup();
+  }
+});
+
+await test("surface derives its repository from origin, then from the checkout", () => {
+  const box = fixture("orchard");
+  try {
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", args, { cwd: box.cwd, env: box.env, timeout: 5000 });
+      assert.equal(result.status, 0, result.stderr.toString());
+    };
+    git("init", "-q");
+    git("remote", "add", "origin", "https://example.invalid/acme/Peach.git");
+    box.assets("preferences:\n  ledger:\n    repo_aliases:\n      peach: stone-fruit\n");
+    assert.ok(box.run("--repo", "stone-fruit").actual.stdout.includes("rule: bounded-work"));
+    const hold = box.run("--repo", "orchard");
+    assert.ok(hold.actual.stdout.includes("rule: other-repo"));
+    assert.ok((hold.index ?? "").includes("surface:Peach/item-"));
+    box.run("--repo", "orchard", "--approved");
+    git("remote", "remove", "origin");
+    box.policy("- Repo-name: invalid name\n");
+    assert.ok(box.run("--repo", "orchard").actual.stdout.includes("rule: bounded-work"));
+  } finally {
+    box.cleanup();
+  }
+});
+
+await test("surface reports unknown checkout identity and rejects float Surface options", () => {
+  const box = fixture("wt-unknown");
+  try {
+    assert.ok(
+      box
+        .run("--repo", "orchard")
+        .actual.stdout.startsWith("note: current repository name is unknown"),
+    );
+    assert.ok((box.run("--owner-steers").index ?? "").includes("surface:wt-unknown/unreferenced"));
+    for (const value of ["2.0", '{"orchestrator_min_hours": 2.0}', "NaN", "1e400"]) {
+      box.policy(`- Surface: ${value}\n`);
+      assert.equal(box.run().actual.exitCode, 1);
+    }
+    box.policy('- Surface: {"future_option": 1e400}\n');
+    assert.equal(box.run().actual.exitCode, 0);
+  } finally {
+    box.cleanup();
+  }
+});

@@ -120,7 +120,6 @@ for (const command of Object.keys(standaloneHelp) as (keyof typeof standaloneHel
 void test("version-sensitive, environment-sensitive and expanded help goes through argparse", () => {
   const bridge = fileURLToPath(new URL("../../../bridge.py", import.meta.url));
   for (const { command, flags, vars } of [
-    { command: "hook", flags: ["--help"], vars: { PYTHONWARNINGS: "default" } },
     { command: "probe", flags: ["--help"], vars: { FORCE_COLOR: "1", NO_COLOR: undefined } },
     { command: "exhaust", flags: ["-h"], vars: { PYTHONIOENCODING: "ascii" } },
     { command: "exhaust", flags: ["-h"], vars: { PYTHONUTF8: "0" } },

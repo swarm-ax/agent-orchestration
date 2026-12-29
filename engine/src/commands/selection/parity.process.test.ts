@@ -25,8 +25,8 @@ import {
 } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
-// same files. `handled` cases must match stdout, stderr and exit code byte for byte and leave the
-// sandbox untouched; `defer` cases must hand over to Python (the port refuses to guess).
+// same fixtures. `handled` cases must match stdout, stderr, exit code and expected ledger writes;
+// `defer` cases must hand over to Python before writing.
 const root = new URL("../../../../", import.meta.url).pathname;
 const skill = join(root, "skills/agent-orchestration");
 const oracle = process.env.ORCH_BIN ?? "";
@@ -50,6 +50,8 @@ type Case = {
   /** Symbolic links below the working directory: path -> target. */
   links?: Record<string, string>;
   defers?: boolean;
+  /** A surface approval hold writes one ledger row and its gate index. */
+  writesHold?: boolean;
   /** The exit code Python ends a deferred call with. */
   exits?: number;
   /** The harness the oracle runs under. */
@@ -328,7 +330,7 @@ const cases: Case[] = [
   surface("non-ASCII policy text", ["--phases", "3", "--approved"], {
     files: policy("- Implement: héllo → wörld"),
   }),
-  surface("hold records a ledger row", ["--phases", "3"], { defers: true }),
+  surface("hold records a ledger row", ["--phases", "3"], { writesHold: true }),
   surface("declared same repo", ["--repo", "demo"], { files: policy("- Repo-name: demo") }),
   surface("declared other repo", ["--repo=other", "--approved"], {
     files: policy("- Repo-name: demo"),
@@ -418,9 +420,9 @@ const cases: Case[] = [
     assets: prefs("ledger:", "  repo_aliases:", "    café: demo"),
     defers: true,
   }),
-  surface("repo hold defers", ["--repo", "other"], {
+  surface("repo hold records a ledger row", ["--repo", "other"], {
     files: policy("- Repo-name: demo"),
-    defers: true,
+    writesHold: true,
   }),
   surface("repo ledger symlink defers", ["--repo", "demo"], {
     files: policy("- Repo-name: demo"),
@@ -428,7 +430,7 @@ const cases: Case[] = [
     home: { "other-ledger.gates.json": "{}" },
     defers: true,
   }),
-  surface("repo comparison", ["--repo", "other", "--approved"], { defers: true }),
+  surface("repo comparison", ["--repo", "other", "--approved"]),
   surface("conversations denied by policy", ["--phases", "3", "--approved"], {
     files: policy("- Conversations: ask"),
     assets: prefs("new_conversations: allow"),
@@ -557,7 +559,6 @@ const cases: Case[] = [
   ...["NaN", "-Infinity", "-NaN", "Infinity", '{"orchestrator_min_phases": Infinity}'].map((raw) =>
     surface("F3 non-finite " + raw, ["--stacked", "--approved"], {
       files: policy("- Surface: " + raw),
-      defers: true,
     }),
   ),
   ...["-inf", "invalid"].map((bad) =>
@@ -629,7 +630,6 @@ const cases: Case[] = [
   ...["2.0", "1e0", "0.0"].map((raw) =>
     surface("F3 float Surface root " + raw, ["--stacked", "--approved"], {
       files: policy("- Surface: " + raw),
-      defers: true,
     }),
   ),
   ...[
@@ -668,7 +668,7 @@ const cases: Case[] = [
   surface("duplicate Conversations denies", ["--phases", "3"], {
     assets: prefs("new_conversations: allow"),
     files: policy("- Conversations: allow", "- Conversations: allow"),
-    defers: true,
+    writesHold: true,
   }),
   surface("float threshold forms", ["--phases", "3", "--approved"], {
     assets: prefs(
@@ -795,13 +795,35 @@ function lay(dir: string, files: Record<string, string | Uint8Array>): void {
   }
 }
 
-function run(spec: Case, work: string, assets: string): SelectionResult {
+function takeHold(home: string): { row: Record<string, unknown>; index: string } {
+  const ledger = join(home, "ledger.jsonl");
+  const indexPath = ledger + ".gates.json";
+  const row = JSON.parse(readFileSync(ledger, "utf8")) as Record<string, unknown>;
+  assert.equal(row.reason, "conversation-approval");
+  // Each execution generates its own idempotency key.
+  assert.equal(typeof row.idempotency_key, "string");
+  delete row.idempotency_key;
+  const index = readFileSync(indexPath, "utf8");
+  rmSync(ledger);
+  rmSync(indexPath);
+  // Clear the SQLite locks along with the ledger so the oracle starts from the same state.
+  rmSync(indexPath + ".lock.sqlite", { force: true });
+  rmSync(ledger + ".write.lock.sqlite", { force: true });
+  return { row, index };
+}
+
+function run(
+  spec: Case,
+  argv: string[],
+  work: string,
+  assets: string,
+  processEnv: NodeJS.ProcessEnv,
+): SelectionResult {
   const env: SelectionEnv = { cwd: work, assetsPath: assets };
-  const argv = spec.args;
   return spec.kind === "classify"
     ? runClassify(argv, env)
     : spec.kind === "surface"
-      ? runSurface(argv, env)
+      ? runSurface(argv, { ...env, env: processEnv })
       : runPolicy(argv, env);
 }
 
@@ -827,24 +849,29 @@ for (const spec of cases) {
         mkdirSync(dirname(join(work, path)), { recursive: true });
         symlinkSync(target, join(work, path));
       }
-      const state = () => [home, work].map((dir) => snapshot(dir, spec.kind === "policy"));
+      const env = {
+        PATH: process.env.PATH,
+        HOME: home,
+        AGENT_ORCHESTRATION_ASSETS: assets,
+        AO_HOST_ID: "selection-parity",
+        LANG: "C.UTF-8",
+        PYTHONDONTWRITEBYTECODE: "1",
+        AGENT_ORCHESTRATION_HARNESS: spec.harness,
+      };
+      const writesHold = spec.writesHold === true;
+      const args = writesHold ? [...spec.args, "--now", "2026-10-01T12:00:00+00:00"] : spec.args;
+      const state = () => [home, work].map((dir) => snapshot(dir, spec.kind !== "classify"));
       const before = state();
-      // The port is pure, so it runs first: the oracle may rewrite files such as a gate index.
-      const actual = guardDefer([spec.kind, ...spec.args], () => run(spec, work, assets));
-      if (spec.kind === "policy") assert.deepEqual(state(), before, "policy must not write");
-      const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...spec.args], {
+      const actual = guardDefer([spec.kind, ...args], () => run(spec, args, work, assets, env));
+      const actualHold = writesHold ? takeHold(home) : undefined;
+      if (spec.kind !== "classify")
+        assert.deepEqual(state(), before, "native command made unexpected writes");
+      const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...args], {
         cwd: work,
         encoding: "utf8",
-        env: {
-          PATH: process.env.PATH,
-          HOME: home,
-          AGENT_ORCHESTRATION_ASSETS: assets,
-          LANG: "C.UTF-8",
-          PYTHONDONTWRITEBYTECODE: "1",
-          AGENT_ORCHESTRATION_HARNESS: spec.harness,
-        },
+        env,
       });
-      const after = state();
+      assert.ifError(expected.error);
       if (spec.exits !== undefined) assert.equal(expected.status, spec.exits, expected.stderr);
       if (spec.says !== undefined) assert.ok(expected.stdout.includes(spec.says), expected.stdout);
       if (spec.defers === true) {
@@ -852,10 +879,11 @@ for (const spec of cases) {
         return;
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));
-      assert.deepEqual(after, before, "the oracle must not write for a handled case");
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
+      if (writesHold) assert.deepEqual(actualHold, takeHold(home), "surface hold differs");
+      assert.deepEqual(state(), before, "oracle made unexpected writes");
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }

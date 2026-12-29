@@ -225,17 +225,18 @@ export function logCheckoutRepo(
   where: Where,
   alias: (name: string) => string,
   policy = policyAt(where.cwd),
+  bounded = true,
 ): string | undefined {
   const named = policy.fields.get("Repo-name");
   if (named !== undefined && !(policy.typed && !validRepoName(named)))
-    return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
+    return !bounded || REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
   const lookup: LookupAlias = (name) => {
     const mapped = alias(name);
     return mapped === name ? undefined : mapped;
   };
   const path =
     remoteRepo(where, lookup) ?? derivedName(commonRepoPath(where, where.cwd) ?? where.cwd, lookup);
-  return path === undefined || REPO.test(path) ? path : deferNow(DERIVE);
+  return !bounded || path === undefined || REPO.test(path) ? path : deferNow(DERIVE);
 }
 
 /**
