@@ -1,82 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { test, type TestContext } from "node:test";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
 
 // Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.13.0.
-type Snapshot = {
-  repo: string;
-  complete: boolean;
-  valid_until: string;
-  observed_at: string;
-  sources: { id: string; status: string }[];
-  claims: object[];
-};
-
-function fixture(t: TestContext) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "orch-ownership-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = join(root, "repo");
-  const plans = join(root, "plans");
-  const ledger = join(root, "ledger.jsonl");
-  const sessions = join(root, "sessions.json");
-  const env = {
-    HOME: root,
-    XDG_CONFIG_HOME: join(root, "config"),
-    XDG_STATE_HOME: join(root, "state"),
-    AO_ENGINE: "node",
-    PATH: dirname(process.execPath) + ":" + (process.env.PATH ?? ""),
-    AGENT_ORCHESTRATION_ASSETS: join(root, "assets.yaml"),
-    GIT_CONFIG_NOSYSTEM: "1",
-  };
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: repo, env, encoding: "utf8", stdio: "pipe" }).trim();
-  mkdirSync(repo);
-  mkdirSync(plans);
-  git("init", "-b", "main");
-  git(
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.test",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "init",
-  );
-  writeFileSync(ledger, "");
-  const exportSessions = (rows: object[], overrides: object = {}) =>
-    writeFileSync(
-      sessions,
-      JSON.stringify({
-        repo,
-        observed_at: new Date().toISOString(),
-        complete: true,
-        sessions: rows,
-        ...overrides,
-      }),
-    );
-  const orch = (...args: string[]) =>
-    execFileSync(
-      resolve(import.meta.dirname, "../../../../bin/orch"),
-      ["worktrees", "ownership", "--repo-dir", repo, "--json", ...args],
-      { env, encoding: "utf8", stdio: "pipe" },
-    );
-  return { root, repo, plans, ledger, sessions, env, git, orch, exportSessions };
-}
-
 void test("ownership combines the three sources using exact ownership.v1 keys and one locator per claim", (t) => {
   const fx = fixture(t);
   fx.git("remote", "add", "origin", "ssh://git@example.test/owner/repo.git");
@@ -175,11 +106,6 @@ for (const [label, damage, source] of [
         "## Current state\n| ID | State |\n| --- | --- |\n| only-id |\n",
       ),
     "plans",
-  ],
-  [
-    "open ledger attempt without a checkout locator",
-    (fx) => writeFileSync(fx.ledger, '{"event":"select-receipt","repo":"repo","run_id":"open"}\n'),
-    "ledger",
   ],
   ["partial ledger", (fx) => writeFileSync(fx.ledger, '{"event":'), "ledger"],
   ["partial sessions", (fx) => fx.exportSessions([], { complete: false }), "sessions"],

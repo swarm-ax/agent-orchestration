@@ -58,16 +58,19 @@ function emit(dir: string, sessions: string | undefined): void {
     try {
       claims.push(...read());
       sources.push({ id, status: "ok" });
-    } catch {
+    } catch (error) {
       sources.push({ id, status: "failed" });
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`ownership: ${id}: ${message}\n`);
     }
   };
   const file = resolve(assetsPath(process.env, homedir()));
   const config = ownershipAssets(file);
-  collect("plans", () => planClaims(file, repo, config));
-  collect("ledger", () => ledgerClaims(file, repo, config));
+  // Read first: plans depend on whether live sessions are covered. It is still reported last.
+  let live: Claim[] | undefined;
+  let failure: unknown;
   if (sessions !== undefined)
-    collect("sessions", () => {
+    try {
       const snapshot = object(
         JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes(sessions))),
       );
@@ -80,7 +83,16 @@ function emit(dir: string, sessions: string | undefined): void {
         throw new Error("invalid sessions observation");
       observed = at;
       if (now >= at + lifetime) throw new Error("stale sessions export");
-      return sessionClaims(snapshot, repo);
+      live = sessionClaims(snapshot, repo);
+    } catch (error) {
+      failure = error;
+    }
+  collect("plans", () => planClaims(file, repo, config, live !== undefined));
+  collect("ledger", () => ledgerClaims(file, repo, config));
+  if (sessions !== undefined)
+    collect("sessions", () => {
+      if (live === undefined) throw failure;
+      return live;
     });
   process.stdout.write(
     JSON.stringify({
@@ -106,7 +118,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. Active plan items without a locator need the sessions export. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;
