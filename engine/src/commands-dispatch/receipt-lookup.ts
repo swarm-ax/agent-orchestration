@@ -19,6 +19,7 @@ import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } fr
 import { deferNow, type DispatchEnv, type DispatchHooks, transfersSet } from "./result.ts";
 
 export { withArchiveMemo };
+export { rereadOnce } from "../commands/review/entry-e1.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const complexities = ["trivial", "standard", "hard", "frontier"];
@@ -251,7 +252,7 @@ export type Selection = {
 };
 
 export function prepareReceiptInput(
-  input: Selection,
+  input: Omit<Selection, "selection"> & { selection?: string },
   env: DispatchEnv,
 ): { assetsPath: string; home: string; ledger: string; now: number } {
   const assetsPath = literal(env.cwd, env.assetsPath);
@@ -259,7 +260,11 @@ export function prepareReceiptInput(
   const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
-  if (!(pyStrip(input.ref) === "" || !isPrintable(input.ref)) && !isAscii(input.selection))
+  if (
+    !(pyStrip(input.ref) === "" || !isPrintable(input.ref)) &&
+    input.selection !== undefined &&
+    !isAscii(input.selection)
+  )
     deferNow("non-ASCII run ID");
   return { assetsPath, home, ledger, now };
 }
@@ -294,6 +299,16 @@ export function plainLabel(ref: string): string | undefined {
   return SIMPLE_LABEL.test(ref) && !GENERATED_ID.test(ref) ? ref : undefined;
 }
 
+export function checkDispatchPause(
+  home: string,
+  ref: string,
+  journal: ReadJournal,
+  refOnly = false,
+): void {
+  const urlNumber = PULL_URL.exec(ref)?.[1] ?? BARE_REF.exec(ref)?.[1];
+  requireNoPause(`${home}/plans`, ref, urlNumber, plainLabel(ref), undefined, journal, refOnly);
+}
+
 export function readReceipt(
   input: Selection,
   prepared: ReturnType<typeof prepareReceiptInput>,
@@ -304,16 +319,7 @@ export function readReceipt(
   hooks?: DispatchHooks,
 ): string | Accepted {
   const { assetsPath, home, ledger, now } = prepared;
-  const urlNumber = PULL_URL.exec(input.ref)?.[1] ?? BARE_REF.exec(input.ref)?.[1];
-  requireNoPause(
-    `${home}/plans`,
-    input.ref,
-    urlNumber,
-    plainLabel(input.ref),
-    undefined,
-    journal,
-    true,
-  );
+  checkDispatchPause(home, input.ref, journal, true);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;

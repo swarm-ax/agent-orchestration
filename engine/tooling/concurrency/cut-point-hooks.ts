@@ -3,11 +3,10 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { mock } from "node:test";
 import { fileURLToPath } from "node:url";
 
 export type CutPoint = { readonly index: number; readonly op: string; readonly target: string };
-type RestoreHandle = { mock: { restore: () => void } };
+type RestoreHandle = () => void;
 type Hook = (cut: CutPoint) => void;
 
 const FS_PATH_OPS = [
@@ -118,7 +117,10 @@ function patch(
   key: string,
   impl: (...a: unknown[]) => unknown,
 ): void {
-  list.push(mock.method(target as Record<string, (...a: unknown[]) => unknown>, key, impl));
+  const original = Object.getOwnPropertyDescriptor(target, key);
+  if (original === undefined) throw new Error(`cannot intercept ${key}`);
+  Object.defineProperty(target, key, { ...original, value: impl });
+  list.push(() => void Object.defineProperty(target, key, original));
 }
 
 function installFsHooks(
@@ -228,7 +230,7 @@ export function installInterceptors(sandboxRoot: string, beforeCut: Hook): () =>
   installChildAndSqliteHooks(restored, realRoot, guard, fire, () => inHook);
   syncBuiltinESMExports();
   return () => {
-    for (let i = restored.length - 1; i >= 0; i--) restored[i]?.mock.restore();
+    for (let i = restored.length - 1; i >= 0; i--) restored[i]?.();
     syncBuiltinESMExports();
   };
 }

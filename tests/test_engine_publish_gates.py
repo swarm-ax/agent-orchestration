@@ -50,6 +50,7 @@ class EnginePublishGates(EnginePublishCase):
             "prebuilt": read,
             "publish-release": {"contents": "write", **sign},
             "attest-identity": {"contents": "read", **sign},
+            "complete": {},
         })
         builder = yaml.safe_load(self.builder)
         self.assertEqual(builder["permissions"], {"contents": "read"})
@@ -118,6 +119,37 @@ class EnginePublishGates(EnginePublishCase):
                 self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context(result, **options)), expected)
 
     @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_a_publication_before_landing_succeeds_only_when_complete(self):
+        job = yaml.safe_load(self.workflow)["jobs"]["complete"]
+        self.assertEqual(job["needs"], ["verify", "publish-release", "attest-identity"])
+        step, = job["steps"]
+
+        def concludes(live, published="false", attested="false"):
+            """Whether a dispatch before landing can succeed, given what the write jobs' gates let run."""
+            context = self.context(live=live, event="workflow_dispatch", publish=True, built="skipped",
+                                   prebuilt="success", already_published=published, already_attested=attested)
+            context["inputs"]["land_run_id"] = "7"
+            jobs = yaml.safe_load(self.workflow)["jobs"]
+            context["needs"]["publish-release"]["result"] = (
+                "success" if self.condition(jobs["publish-release"]["if"], context) else "skipped")
+            attest = "success" if self.condition(jobs["attest-identity"]["if"], context) else "skipped"
+            context["needs"]["attest-identity"] = {"result": attest}
+            self.assertTrue(self.condition(job["if"], context))
+            env = {name: self.expand(value, context) for name, value in step["env"].items()}
+            with tempfile.TemporaryDirectory() as tmp:
+                return self.execute(step["run"], Path(tmp), **env).returncode == 0
+
+        for live, published, attested, expected in (
+            ("true", "false", "false", True), ("true", "true", "false", True), ("true", "true", "true", True),
+            ("", "false", "false", False), ("", "true", "false", False), ("", "true", "true", True),
+        ):
+            with self.subTest(live=live, published=published, attested=attested):
+                self.assertEqual(concludes(live, published, attested), expected)
+        context = self.context(event="push")
+        context["inputs"]["land_run_id"] = ""
+        self.assertFalse(self.condition(job["if"], context))
+
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
     def test_run_groups(self):
         def group(ref=None, publish=None, sha="b" * 40):
             event = "push" if publish is None else "workflow_dispatch"
@@ -125,7 +157,8 @@ class EnginePublishGates(EnginePublishCase):
             context["github"]["sha"], context["inputs"]["ref"] = sha, ref
             return self.expand(yaml.safe_load(self.workflow)["concurrency"]["group"], context)
 
-        self.assertEqual({group(), group(sha="c" * 40)}, {"engine-publish-main"})
+        self.assertEqual([group(), group(sha="c" * 40)],
+                         ["engine-publish-push-" + "b" * 40, "engine-publish-push-" + "c" * 40])
         self.assertEqual(group("d" * 40, True), "deploy-live-" + "d" * 40)
         self.assertEqual(group("main", False), "deploy-dry-run-main")
         self.assertEqual(group("", False), "deploy-dry-run-" + "b" * 40)

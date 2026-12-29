@@ -202,7 +202,7 @@ function buildPayload(
   const lang = isLangTag(prefLang)
     ? prefLang
     : (policyFields.get("Owner-language") ?? "the owner's message language");
-  const now = new Date();
+  const now = options.clock !== undefined ? new Date(options.clock.ms) : new Date();
   const clientRequestId = `launch-${slug}-${r.provider}-${r.model}-${r.effort}-${utcStamp(now)}`;
   const rawBase = basename(trimEdge(repoDir, (c) => c === "/" || c === "\\")) || "unknown";
   const repoBase = briefs.launchRepoBase(rawBase, spec, assets, policyFields, repoDir, env);
@@ -367,6 +367,7 @@ export function dispatchLaunch(
     excludeProviders,
     noProbe: true,
     briefOutput: false,
+    clock: options.clock,
   });
   if (r.kind !== "resolved")
     return roles.formatResolveFailure(r, specAbs, cliHarness, spec.harness);

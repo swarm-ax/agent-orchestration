@@ -32,9 +32,10 @@ on:
 
 permissions: { contents: read }
 
-# While a push run builds, only the newest push waits for it. A dispatch never waits for a push.
+# Each push has its own group, so no push drops the pending publication of another. A dispatch never
+# waits for a push.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-{0}-{1}', inputs.publish && 'live' || 'dry-run', inputs.ref || github.sha) || 'engine-publish-main' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-{0}-{1}', inputs.publish && 'live' || 'dry-run', inputs.ref || github.sha) || format('engine-publish-push-{0}', github.sha) }}
   cancel-in-progress: false
 
 jobs:
@@ -627,3 +628,25 @@ jobs:
           subject-digest: sha256:${{ needs.verify.outputs.skill_identity }}
           predicate-type: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
           predicate-path: ${{ steps.manifest.outputs.path }}
+
+  # A land queue run moves main when this run succeeds, and the two jobs above are skipped when live
+  # publishing is off. So a publication before landing succeeds only with a release and an attestation.
+  complete:
+    needs: [verify, publish-release, attest-identity]
+    if: ${{ !cancelled() && inputs.land_run_id != '' && inputs.publish }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the release and the identity attestation
+        shell: bash
+        env:
+          ALREADY_PUBLISHED: ${{ needs.verify.outputs.already_published }}
+          RELEASE_RESULT: ${{ needs.publish-release.result }}
+          ALREADY_ATTESTED: ${{ needs.verify.outputs.already_attested }}
+          ATTEST_RESULT: ${{ needs.attest-identity.result }}
+        run: |
+          [[ "$ALREADY_PUBLISHED" == true || "$RELEASE_RESULT" == success ]] ||
+            { echo "::error::Nothing was released, so nothing may land" >&2; exit 1; }
+          [[ "$ALREADY_ATTESTED" == true || "$ATTEST_RESULT" == success ]] ||
+            { echo "::error::The skill identity is not attested, so nothing may land" >&2; exit 1; }

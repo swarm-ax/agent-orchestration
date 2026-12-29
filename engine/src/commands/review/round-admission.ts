@@ -5,6 +5,7 @@ import {
   ALWAYS_IRRELEVANT_EVENTS,
   captureLedgerRevision,
   createReadJournal,
+  rereadOnce,
   unaffectedTail,
   type ReadJournal,
 } from "./entry-e1.ts";
@@ -17,6 +18,7 @@ import { checkoutPath, isAscii } from "./report-text.ts";
 import * as ad from "./round-adapters.ts";
 
 type Git = ReturnType<typeof ad.checkoutGit>;
+const ROUND_GIT = { mode: "refs", requireFullHistory: true, semanticConfig: true } as const;
 const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const routes = "(?:pull-requests|pulls?|issues|merge_requests)";
 const excluded = ad.pythonRegex(String.raw`[@?]|-${routes}-|/${routes}(?:/|\Z)`, "i");
@@ -330,7 +332,9 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     h.defer("missing review ledger directory");
   const parent = realpathSync.native(dirname(path));
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases, verifyLedger } = history(env, path, a, ref, aliases);
+  const { hold, admissionHold, bases, verifyLedger } = rereadOnce(() =>
+    history(env, path, a, ref, aliases),
+  );
   const root = h.isStr(a.repo_dir)
     ? checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
@@ -357,7 +361,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (hold !== undefined || (!ref.forge && a.self_review === true)) return undefined;
     const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
     if (top === undefined) return h.defer("unsupported review inputs");
-    ad.watchPlainGit(journal, top, env, { mode: "refs", requireFullHistory: true });
+    ad.watchPlainGit(journal, top, env, ROUND_GIT);
     if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(git, root, bases);
     return ref.forge ? verifyForge(ref.forge, git) : undefined;
   }

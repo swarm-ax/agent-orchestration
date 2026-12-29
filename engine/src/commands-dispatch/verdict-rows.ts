@@ -13,7 +13,7 @@ export type Plan = {
   role: DispatchRole;
   now: string;
   subject: Pick<Subject, "repo" | "ref" | "identity">;
-  receipt: PyObject;
+  receipt: PyObject | null;
   settings: ReturnType<typeof verified>;
   run: string;
   worker?: string | undefined;
@@ -57,6 +57,7 @@ export function markShadow(
 
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan): Row {
+  if (receipt === null) throw new Error("no receipt to bind");
   const { provider, model, effort, executed, requested, missing } = settings;
   const isOk = missing.length === 0;
   const writtenProvider = isOk ? provider : requested.provider;
@@ -87,7 +88,7 @@ export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan):
       shadow === "dispatch" && !receipt.has("ref_identity")
         ? rowToPyObject(unverified(""))
         : receipt.get("ref_identity"),
-    ...(isOk
+    ...(isOk && run !== ""
       ? { effective: `${provider}:${model}@${effort}`, effective_service_tier: "default" }
       : {}),
     ...(worker === undefined ? {} : { worker }),
@@ -111,12 +112,12 @@ export function checkRow(plan: Plan): Row {
     result: isOk ? "ok" : "unverified",
     mismatches: [],
     missing: [...missing],
-    ...(isOk
+    ...(isOk && run !== ""
       ? {
           run_id: run,
           effective: `${provider}:${model}@${effort}`,
           ...(plan.bound?.legacy === true ? {} : { exact_run: true }),
-          ...(executed === null ? {} : { executed_model: executed }),
+          ...(executed === null || plan.receipt === null ? {} : { executed_model: executed }),
         }
       : {}),
     ...(["unknown", "unverified"].includes(harness.toLowerCase()) ? {} : { harness }),

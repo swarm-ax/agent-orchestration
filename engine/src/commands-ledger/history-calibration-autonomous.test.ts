@@ -13,6 +13,7 @@ import {
   type Row,
   type Sample,
 } from "../outcomes/entry.ts";
+import { Evidence } from "../outcomes/fit.ts";
 import { asYaml } from "../outcomes/synthetic.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkCalibration } from "./history-calibration-check.ts";
@@ -424,23 +425,39 @@ void test("out-of-order replay receipts and skipped inputs match a quadratic ref
     ),
   );
 });
-void test("walk-forward evaluates 5000 attempts within one second", { timeout: 1000 }, async () => {
+void test("walk-forward evaluates 5000 attempts with linear evidence updates", () => {
   const rows = rowsFor(551, 5000).map((row) =>
     row.risk === "high" ? { ...row, risk: "low" } : row,
   );
   const data = inputs(),
     set = dataset(rows);
-  const result = checkCalibration(
-    data,
-    set,
-    rows,
-    NOW,
-    calibrationFit(set, data.catalog, data.settings, NOW).covered,
-    [],
-  );
+  const covered = calibrationFit(set, data.catalog, data.settings, NOW).covered;
+  const addDescriptor = Object.getOwnPropertyDescriptor(Evidence.prototype, "add");
+  const replaceDescriptor = Object.getOwnPropertyDescriptor(Evidence.prototype, "replace");
+  assert.ok(addDescriptor && replaceDescriptor);
+  const origAdd = addDescriptor.value as Evidence["add"];
+  const origReplace = replaceDescriptor.value as Evidence["replace"];
+  let addCount = 0;
+  let replaceCount = 0;
+  Evidence.prototype.add = function (...args: Parameters<Evidence["add"]>) {
+    addCount++;
+    return origAdd.apply(this, args);
+  };
+  Evidence.prototype.replace = function (...args: Parameters<Evidence["replace"]>) {
+    replaceCount++;
+    return origReplace.apply(this, args);
+  };
+  let result: ReturnType<typeof checkCalibration>;
+  try {
+    result = checkCalibration(data, set, rows, NOW, covered, []);
+  } finally {
+    Object.defineProperty(Evidence.prototype, "add", addDescriptor);
+    Object.defineProperty(Evidence.prototype, "replace", replaceDescriptor);
+  }
   assert.equal(result.status, "handled");
   assert.equal(result.exitCode, 0);
   assert.match(result.stdout, pythonRegex("walk-forward: 5000 predictions"));
   assert.match(result.stdout, pythonRegex("invariant violations: 0"));
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.ok(addCount > 0 && addCount <= set.samples.length);
+  assert.ok(replaceCount <= 2 * set.samples.length);
 });

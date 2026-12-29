@@ -435,8 +435,9 @@ void test("the next turn settles a landed probe and a crashed one", async (t) =>
   const { f, right } = await split(t);
   const tip = f.active(1).candidateSha;
   let reads = 0;
+  // Two reads come before the push; the crash comes after it.
   f.before.set("openPulls", () => {
-    if (++reads > 1) throw new Error("crash");
+    if (++reads > 2) throw new Error("crash");
   });
   await assert.rejects(f.finalize(12, undefined, right), /crash/u);
   f.before.clear();

@@ -15,6 +15,7 @@ type Target = HoldInputs & {
   ref: string;
   runId: string | undefined;
   nowMs: number;
+  capMarks: readonly string[] | undefined;
   /** Raises when the host changed since it was read. */
   verify: () => void;
 };
@@ -36,7 +37,7 @@ export function writeQuotaHold(target: Target, hold: QuotaHold, env: RoutingEnv)
     const gateNotes: string[] = [];
     try {
       recordGate(
-        deferGatePorts(ledger, written.assets, env, gateNotes),
+        deferGatePorts(ledger, written.assets, env, gateNotes, target.capMarks),
         {
           gate: "select",
           label: ref,

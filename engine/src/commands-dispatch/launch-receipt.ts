@@ -36,10 +36,11 @@ export function receipt(
   env: DispatchEnv,
   file: string,
   specAbs: string,
+  ts: string = localStamp(now),
 ): Compiled["record"] {
   const runId = randomUUID().replaceAll("-", "");
   const row = buildSelectReceiptRow({
-    ts: localStamp(now),
+    ts,
     repo,
     ref,
     runId,
