@@ -37,7 +37,7 @@ const rows = (path: string) =>
   readFileSync(path, "utf8")
     .trim()
     .split("\n")
-    .map((line) => JSON.parse(line));
+    .map((line): Record<string, unknown> => JSON.parse(line) as Record<string, unknown>);
 
 void test("throttle compares the last written reading, reset, and expiry", (t) => {
   const b = box(t);
@@ -160,7 +160,7 @@ void test("samples do not create audit gaps or alter daily counts or retro outpu
     });
   const before = audit();
   const retroBefore = retro();
-  assert.match(before.join("\n"), /daily total drop/);
+  assert.ok(before.join("\n").includes("daily total drop"));
   assert.equal(retroBefore.status, "handled", JSON.stringify(retroBefore));
   appendQuotaSamples(b.ledger, [reading(20)], stamp(0), 15, b.env);
   assert.deepEqual(audit(), before);

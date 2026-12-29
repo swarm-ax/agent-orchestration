@@ -37,14 +37,17 @@ void test("revert stores the same redacted note as friction", (t) => {
     const result = runLogMutation(args, env);
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, 0, JSON.stringify(result));
-    assert.match(result.stdout, /note: --note redacted/);
+    assert.ok(result.stdout.includes("note: --note redacted"));
   }
   const [friction, revert] = readFileSync(ledger, "utf8")
     .trim()
     .split("\n")
-    .map((line) => JSON.parse(line));
+    .map((line): Record<string, unknown> => JSON.parse(line) as Record<string, unknown>);
+  assert.ok(friction && revert);
   assert.equal(revert.note, friction.note);
-  assert.doesNotMatch(revert.note, /fake-account|fake-value|fake prompt/);
+  assert.ok(typeof revert.note === "string");
+  for (const secret of ["fake-account", "fake-value", "fake prompt"])
+    assert.equal(revert.note.includes(secret), false);
   assert.equal(revert.pr_head, "a".repeat(40));
   assert.equal(revert.revert_sha, "b".repeat(40));
 });
