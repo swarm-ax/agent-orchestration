@@ -14,6 +14,8 @@ import {
   MAX_QUEUE_SHARDS,
   MIN_QUEUE_SHARDS,
   MAX_TWO_LANE_SHARDS,
+  POST_SELECTION_FIXED_JOBS,
+  PRE_SELECTION_FIXED_JOBS,
   readQueueShardBudget,
 } from "./runner-pool-budget.ts";
 import { selectQueueProcessShards } from "./select-process-tests.ts";
@@ -74,34 +76,36 @@ async function captured(
 }
 
 void test("two busy lanes with a busy peer stay inside the fair share", () => {
-  const bothSelecting = budget(2 * FIXED_LANE_JOBS, 40);
+  assert.equal(FIXED_LANE_JOBS, PRE_SELECTION_FIXED_JOBS + POST_SELECTION_FIXED_JOBS);
+
+  const bothSelecting = budget(2 * PRE_SELECTION_FIXED_JOBS + 1, 40);
   assert.equal(bothSelecting, MAX_TWO_LANE_SHARDS);
   assert.ok(2 * (bothSelecting + FIXED_LANE_JOBS) <= FAIR_SHARE);
 
-  const first = selectQueueProcessShards(QUEUE_WEIGHT, budget(FIXED_LANE_JOBS, 40));
+  const first = selectQueueProcessShards(QUEUE_WEIGHT, budget(PRE_SELECTION_FIXED_JOBS, 40));
   assert.equal(first, 9);
-  const second = budget(first + 2 * FIXED_LANE_JOBS, 40);
-  assert.equal(second, 5);
+  const second = budget(first + FIXED_LANE_JOBS + PRE_SELECTION_FIXED_JOBS, 40);
+  assert.equal(second, 4);
   assert.ok(first + second + 2 * FIXED_LANE_JOBS <= FAIR_SHARE);
 });
 
 void test("fixed jobs that have not started are reserved once", () => {
-  assert.equal(budget(0, 40), budget(FIXED_LANE_JOBS, 40));
-  assert.equal(budget(FIXED_LANE_JOBS, 40), MAX_QUEUE_SHARDS);
+  assert.equal(budget(0, 40), budget(PRE_SELECTION_FIXED_JOBS, 40));
+  assert.equal(budget(PRE_SELECTION_FIXED_JOBS, 40), 10);
 });
 
 void test("a second lane that is still starting keeps this lane at six shards", () => {
   assert.equal(budget(9, 40), MAX_TWO_LANE_SHARDS);
   // Above six, the free slots must cover both lanes in full.
-  assert.equal(budget(9, 14), 9);
+  assert.equal(budget(9, 14), 7);
   assert.equal(budget(9, 5), MAX_QUEUE_SHARDS);
 });
 
 void test("the budget never takes the lane past the fair share", () => {
-  for (let own = FIXED_LANE_JOBS; own <= FAIR_SHARE - 2; own++) {
+  for (let own = PRE_SELECTION_FIXED_JOBS; own <= FAIR_SHARE - 2; own++) {
     const shards = selectQueueProcessShards(QUEUE_WEIGHT, budget(own, 40));
     assert.ok(
-      own + shards <= FAIR_SHARE || shards === MIN_QUEUE_SHARDS,
+      own + POST_SELECTION_FIXED_JOBS + shards <= FAIR_SHARE || shards === MIN_QUEUE_SHARDS,
       `own=${own} shards=${shards}`,
     );
   }
@@ -110,14 +114,19 @@ void test("the budget never takes the lane past the fair share", () => {
 });
 
 void test("two simultaneous selectors stay inside the pool share for any peer demand", () => {
+  assert.equal(budget(17 + 1, 40), 4);
+  assert.ok(17 + 2 * (budget(17 + 1, 40) + POST_SELECTION_FIXED_JOBS) <= FAIR_SHARE);
   for (const [otherJobs, expected] of [
-    [17, 6],
-    [19, 5],
-    [20, 5],
+    [13, 6],
+    [14, 6],
+    [15, 5],
+    [16, 5],
+    [17, 4],
+    [18, 4],
     [24, 4],
     [26, 4],
   ] as const) {
-    assert.equal(budget(otherJobs + 1, 40), expected);
+    assert.equal(budget(otherJobs + 1, 40), expected, `otherJobs=${otherJobs}`);
   }
   const usable = config.poolCapacity - config.burstReserve;
   for (let peerDemand = 0; peerDemand <= 40; peerDemand++) {
@@ -126,12 +135,14 @@ void test("two simultaneous selectors stay inside the pool share for any peer de
       // Each selector excludes its own job and sees the other one.
       const shards = budget(otherJobs + 1, peerDemand);
       assert.ok(
-        otherJobs + 2 * shards <= share || shards === MIN_QUEUE_SHARDS,
+        otherJobs + 2 * (shards + POST_SELECTION_FIXED_JOBS) <= share ||
+          shards === MIN_QUEUE_SHARDS,
         `peerDemand=${peerDemand} otherJobs=${otherJobs} shards=${shards}`,
       );
     }
   }
-  assert.equal(budget(40, 0), 5);
+  assert.equal(budget(40, 0), 4);
+  assert.equal(budget(36, 0), 5);
   assert.equal(budget(2 * FIXED_LANE_JOBS, 0), MAX_QUEUE_SHARDS);
   assert.equal(budget(20, 0), MAX_QUEUE_SHARDS);
 });
@@ -145,11 +156,11 @@ void test("a saturated pool keeps only the shard minimum", () => {
 
 void test("an idle peer allows twelve shards outside the burst reserve", () => {
   const usable = config.poolCapacity - config.burstReserve;
-  assert.equal(budget(FIXED_LANE_JOBS, 0), MAX_QUEUE_SHARDS);
-  const beside = MAX_QUEUE_SHARDS + 2 * FIXED_LANE_JOBS;
+  assert.equal(budget(PRE_SELECTION_FIXED_JOBS, 0), MAX_QUEUE_SHARDS);
+  const beside = MAX_QUEUE_SHARDS + FIXED_LANE_JOBS + PRE_SELECTION_FIXED_JOBS;
   const second = budget(beside, 0);
-  assert.equal(second, MAX_QUEUE_SHARDS);
-  assert.ok(beside + second <= usable);
+  assert.equal(second, 11);
+  assert.ok(beside + POST_SELECTION_FIXED_JOBS + second <= usable);
 });
 
 void test("the pool read excludes the selecting job and counts queued jobs", async (t) => {

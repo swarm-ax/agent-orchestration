@@ -38,20 +38,44 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         }
         return subprocess.run(["bash", "-e", "-c", self.check_script], env=env, capture_output=True, timeout=5)
 
-    def test_green_land_weights_are_best_effort_and_shared_by_queue_shards(self):
+    def test_queue_selection_runs_in_ts_selection_without_synchronous_weight_refresh(self):
+        selection = self.jobs["ts-selection"]
         unit = self.jobs["ts-unit-and-gates"]
-        refresh = unit.split("- name: Refresh weights from green land runs", 1)[1].split("- name:", 1)[0]
-        self.assertIn("github.workflow == 'ao-land-queue'", refresh)
-        self.assertIn("continue-on-error: true", refresh)
-        self.assertIn("timeout-minutes: 1", refresh)
-        self.assertIn("--status success", refresh)
-        self.assertIn("--limit 3", refresh)
-        step_output = "AO_PROCESS_WEIGHT_OVERRIDES: ${{ steps.process-weights.outputs.weights }}"
-        self.assertIn(step_output, unit.split("- name: Select process test shards", 1)[1])
-        self.assertIn("land_process_weights: ${{ steps.process-weights.outputs.weights }}", unit)
-        job_output = "AO_PROCESS_WEIGHT_OVERRIDES: ${{ needs.ts-unit-and-gates.outputs.land_process_weights }}"
-        self.assertIn(job_output, self.jobs["ts-process-queue"])
-        self.assertNotIn("AO_PROCESS_WEIGHT_OVERRIDES:", self.jobs["ts-process"])
+        queue_process = self.jobs["ts-process-queue"]
+        for removed in (
+            "Refresh weights from green land runs",
+            "actions/runs/$id/logs",
+            "land_process_weights",
+            "AO_PROCESS_WEIGHT_OVERRIDES",
+        ):
+            self.assertNotIn(removed, self.workflow_text)
+        guard = "if: github.event_name != 'pull_request' && steps.changes.outputs.run_suite != 'false'"
+        queue_steps = selection.split("- name: Check whether the candidate changes suite paths\n", 1)[1]
+        for marker in (
+            "uses: actions/setup-node@",
+            "uses: pnpm/action-setup@",
+            "id: pnpm-paths",
+            "uses: actions/cache/restore@",
+            "run: bash ../scripts/worktree-setup.sh",
+            "id: queue-process-selection",
+        ):
+            step = next(part for part in queue_steps.split("\n      - ") if marker in part)
+            self.assertIn(guard, step, marker)
+        for output in (
+            "queue_shards: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.shards || '' }}",
+            "queue_process_full: ${{ github.event_name != 'pull_request' && steps.queue-process-selection.outputs.full || '' }}",
+            "RUNNER_POOL_CONFIG: .github/runner-pool.json",
+            "GH_TOKEN: ${{ github.token }}",
+        ):
+            self.assertIn(output, selection)
+        self.assertIn(
+            'run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" '
+            '--base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"',
+            selection,
+        )
+        self.assertNotIn("RUNNER_POOL_CONFIG", unit)
+        self.assertNotIn("queue_shards:", unit)
+        self.assertNotIn("AO_PROCESS_WEIGHT_OVERRIDES", queue_process)
 
     def test_typescript_shards_and_marker_contract(self):
         jobs = self.jobs
@@ -62,15 +86,14 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "diff_base: ${{ steps.diff-base.outputs.sha }}",
             "process_shards: ${{ steps.process-selection.outputs.shards }}",
             "process_full: ${{ steps.process-selection.outputs.full }}",
-            "queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}",
-            "RUNNER_POOL_CONFIG: .github/runner-pool.json",
-            "GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}",
         ):
             self.assertIn(output, unit_job)
+        pr_select = unit_job.split("- name: Select process test shards\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request'", pr_select)
         self.assertIn(
             'run: pnpm exec node tooling/select-process-tests.ts --event "$EVENT_NAME" '
             '--base "$CANDIDATE_BASE" --github-output "$GITHUB_OUTPUT"',
-            unit_job,
+            pr_select,
         )
         self.assertCountEqual(re.search(r"needs: \[(.+)\]", process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"])
         self.assertIn(
@@ -93,18 +116,16 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
         self.assertIn("ts-process-queue", jobs)
         queue_process = jobs["ts-process-queue"]
-        self.assertEqual(
-            re.search(r"needs: \[(.+)\]", queue_process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"]
-        )
+        self.assertIn("    needs: ts-selection\n", queue_process)
+        self.assertNotIn("ts-unit-and-gates", queue_process)
         self.assertIn(
-            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false'"
-            " && needs.ts-unit-and-gates.result == 'success' }}",
+            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}",
             queue_process,
         )
         self.assertIn("timeout-minutes: 35\n", queue_process)
         self.assertIn(
             "    strategy:\n      fail-fast: true\n      matrix:\n"
-            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.queue_shards || '"
+            "        shard: ${{ fromJSON(needs.ts-selection.outputs.queue_shards || '"
             + json.dumps([f"{i}/12" for i in range(1, 13)], separators=(",", ":")) + "') }}\n",
             queue_process,
         )
@@ -145,8 +166,15 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             self.assertIn(f"- name: {step}\n", unit_job)
         marker_checkout, marker_compute = aggregate.split("- name: Compute validation marker", 1)
         self.assertIn("needs.ts-unit-and-gates.outputs.process_full == 'true'", marker_checkout.rsplit("uses: actions/checkout@", 1)[1])
+        self.assertIn("needs.ts-selection.outputs.queue_process_full == 'true'", marker_checkout.rsplit("uses: actions/checkout@", 1)[1])
         self.assertIn("needs.ts-unit-and-gates.outputs.process_full == 'true'", marker_compute.split("- name: Upload validation marker", 1)[0])
-        self.assertIn("QUEUE_SHARDS: ${{ needs.ts-unit-and-gates.outputs.queue_shards }}", aggregate)
+        self.assertIn("needs.ts-selection.outputs.queue_process_full == 'true'", marker_compute.split("- name: Upload validation marker", 1)[0])
+        self.assertIn("QUEUE_SHARDS: ${{ needs.ts-selection.outputs.queue_shards }}", aggregate)
+        self.assertIn(
+            "PROCESS_FULL: ${{ github.event_name == 'pull_request' && needs.ts-unit-and-gates.outputs.process_full"
+            " || needs.ts-selection.outputs.queue_process_full }}",
+            aggregate,
+        )
         self.assertIn("steps.tests.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
 
     @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")

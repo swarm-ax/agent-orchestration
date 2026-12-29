@@ -12,8 +12,9 @@ export const MIN_QUEUE_SHARDS = 4;
 export const MAX_QUEUE_SHARDS = 12;
 /** Shards per lane while two lanes share the pool; also the budget when the pool cannot be read. */
 export const MAX_TWO_LANE_SHARDS = 6;
-/** Batch jobs that run beside the shards: three engine builds, validate, native host and bridge. */
-export const FIXED_LANE_JOBS = 6;
+export const POST_SELECTION_FIXED_JOBS = 2;
+export const PRE_SELECTION_FIXED_JOBS = 5;
+export const FIXED_LANE_JOBS = PRE_SELECTION_FIXED_JOBS + POST_SELECTION_FIXED_JOBS;
 const SECOND_LANE_COST = MAX_TWO_LANE_SHARDS + FIXED_LANE_JOBS;
 
 export type QueueShardBudget = { maxShards: number; degradedReason: string | null };
@@ -22,8 +23,8 @@ export function decideQueueShards(
   config: RunnerPoolConfig,
   snapshot: PoolSnapshot,
 ): QueueShardBudget {
-  // This lane's fixed jobs already run at selection time, so ownDemand includes them.
-  const fixedLaneJobs = Math.max(0, FIXED_LANE_JOBS - snapshot.ownDemand);
+  const fixedLaneJobs =
+    POST_SELECTION_FIXED_JOBS + Math.max(0, PRE_SELECTION_FIXED_JOBS - snapshot.ownDemand);
   const decision = decidePoolBudget(config, snapshot, {
     idealShards: MAX_QUEUE_SHARDS,
     minShards: MIN_QUEUE_SHARDS,
@@ -38,13 +39,16 @@ export function decideQueueShards(
   }
   // maxTwoLaneShards only informs allowSecondLane. Shards above it must leave room for another lane.
   // Extra own demand can be a lane still starting its fixed jobs, so a shared pool reserves both lanes in full.
-  const sharedPool = snapshot.ownDemand > FIXED_LANE_JOBS && snapshot.peerDemand > 0;
+  const sharedPool = snapshot.ownDemand > PRE_SELECTION_FIXED_JOBS && snapshot.peerDemand > 0;
   const besideSecondLane =
     decision.availableSlots - (sharedPool ? FIXED_LANE_JOBS : fixedLaneJobs) - SECOND_LANE_COST;
   // The other lane may be selecting now and see the same free slots; its selector's own slot is reused.
   const simultaneousCap =
-    snapshot.ownDemand > FIXED_LANE_JOBS
-      ? Math.max(MIN_QUEUE_SHARDS, Math.floor((decision.availableSlots + 1) / 2))
+    snapshot.ownDemand > PRE_SELECTION_FIXED_JOBS
+      ? Math.max(
+          MIN_QUEUE_SHARDS,
+          Math.floor((decision.availableSlots + 1) / 2) - POST_SELECTION_FIXED_JOBS,
+        )
       : MAX_QUEUE_SHARDS;
   return {
     maxShards: Math.min(

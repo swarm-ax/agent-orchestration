@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import textwrap
@@ -260,7 +261,9 @@ class Batch(unittest.TestCase):
         """Run the real TypeScript selection step in the fixture and return its outputs."""
         workflow = (ROOT / ".github/workflows/typescript.yml").read_text(encoding="utf-8")
         step = workflow.split("- name: Check whether the candidate changes suite paths\n", 1)[1]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n\n  ", 1)[0])
+        script = textwrap.dedent(
+            re.split(r"\n      - |\n\n  ", step.split("        run: |\n", 1)[1], maxsplit=1)[0]
+        )
         output = Path(self.root, ".git/selection")
         output.unlink(missing_ok=True)
         env = {**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output), "PRIOR": "",

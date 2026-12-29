@@ -24,6 +24,7 @@ PLACES = (
     ("validate", "validate", "Check required sections in skill PR bodies", "PR_BASE", PR_OR_MG),
     ("validate", "validate", "rules", "PR_BASE", PR_OR_MG),
     ("typescript", "ts-selection", "changes", "CANDIDATE_BASE", FULL),
+    ("typescript", "ts-selection", "queue-process-selection", "CANDIDATE_BASE", FULL),
     ("typescript", "ts-unit-and-gates", "oxlint", "CANDIDATE_BASE", FULL),
     ("typescript", "ts-bridge", "Check native compiler coverage", "CANDIDATE_BASE", PR_ONLY),
     ("native-engine", "native-selection", "changes", "CANDIDATE_BASE", FULL),

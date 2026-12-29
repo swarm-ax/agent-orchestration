@@ -174,7 +174,7 @@ class Contract(unittest.TestCase):
     def test_batch_takes_the_merge_group_route_and_other_events_keep_theirs(self):
         places = (
             ("validate", "validate", "selection", "AO_EVENT"),
-            ("typescript", "ts-unit-and-gates", "process-selection", "EVENT_NAME"),
+            ("typescript", "ts-selection", "queue-process-selection", "EVENT_NAME"),
             ("typescript", "typescript", "tests", "EVENT_NAME"),
         )
         for name, job_name, step, variable in places:
@@ -188,6 +188,7 @@ class Contract(unittest.TestCase):
         """`None` marks steps that stay off even when the caller's own event would run them."""
         on = {"steps.diff-base.outputs.sha": BASE, "steps.changes.outputs.run_suite": "true",
               "steps.probe-python.outcome": "success", "needs.ts-selection.outputs.run_suite": "true",
+              "needs.ts-selection.outputs.queue_process_full": "true",
               "needs.ts-unit-and-gates.outputs.process_full": "true", "needs.native-selection.outputs.run_suite": "true",
               "needs.native-selection.outputs.run_host": "true", "steps.marker-checkout.outcome": "success",
               "steps.marker-python.outcome": "success"}
@@ -196,6 +197,7 @@ class Contract(unittest.TestCase):
             ("validate", "validate", "gate-reuse", {"merge_group"}, None),
             ("validate", "validate", "validation-key", {"pull_request"}, False),
             ("typescript", "ts-selection", "validation-source", {"merge_group"}, None),
+            ("typescript", "ts-selection", "queue-process-selection", {"merge_group", "push", "workflow_dispatch", "schedule"}, True),
             ("typescript", "typescript", "validation-key", {"pull_request", "merge_group"}, None),
             ("native-engine", "native-selection", "validation-source", {"merge_group", "push"}, None),
             ("native-engine", "native-selection", "prior-host", {"merge_group"}, False),
@@ -247,7 +249,7 @@ class Contract(unittest.TestCase):
     def test_batch_runs_queue_process_shards(self):
         _, jobs_text = text("typescript").split("\njobs:\n", 1)
         guards = dict(re.findall(r"(?ms)^  ([\w-]+):\n(?:(?!^  [\w-]+:\n).)*?^    if: ([^\n]+)$", jobs_text))
-        needs = {"needs.ts-selection.outputs.run_suite": "true", "needs.ts-unit-and-gates.result": "success"}
+        needs = {"needs.ts-selection.outputs.run_suite": "true"}
         for event in BATCH_CALLERS:
             started = {name for name, guard in guards.items()
                        if expression(guard, context("typescript", event, batch=True, **needs))}
