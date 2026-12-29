@@ -65,7 +65,7 @@ function preview(run: Run, bulk: boolean): Answer {
 
 /**
  * A call that may retire. Once it started, an answer outside the contract says nothing about what
- * was removed, so it is indeterminate; the rows it did give stay.
+ * was removed, so it is indeterminate; only the retirements it confirms stay.
  */
 function mutate(run: Run, args: string[]): Answer {
   const unknown = (cause: string) =>
@@ -73,7 +73,8 @@ function mutate(run: Run, args: string[]): Answer {
   try {
     const answer = call(run, "retire", args);
     if (answer.unanswered !== true) return answer;
-    return { rows: answer.rows, failure: unknown(String(answer.failure)), unanswered: true };
+    const confirmed = answer.rows.filter(isRetired);
+    return { rows: confirmed, failure: unknown(String(answer.failure)), unanswered: true };
   } catch (error) {
     return { rows: [], failure: unknown(messageOf(error)), unanswered: true };
   }

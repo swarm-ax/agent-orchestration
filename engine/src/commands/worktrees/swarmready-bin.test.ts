@@ -240,10 +240,31 @@ void test("a host without a pinned binary is unsupported", async (t) => {
   assert.equal(await reasonOf(found), "unsupported");
 });
 
-/** A host described by the interpreter of its programs and the files that exist. */
-function libcOf(heads: Record<string, string>, files: string[] = [], arch = "x64") {
+/** A little-endian ELF64 with a `PT_NOTE` and, unless static, a `PT_INTERP` segment. */
+function elf(interpreter?: string, note = ""): Buffer {
+  const segments: [number, string][] = [[4, note]];
+  if (interpreter !== undefined) segments.push([3, `${interpreter}\0`]);
+  const table = 64 + 56 * segments.length;
+  const head = Buffer.alloc(table);
+  head.write("\x7fELF\x02\x01", "latin1");
+  head.writeBigUInt64LE(64n, 32);
+  head.writeUInt16LE(56, 54);
+  head.writeUInt16LE(segments.length, 56);
+  let offset = table;
+  segments.forEach(([type, text], index) => {
+    const at = 64 + 56 * index;
+    head.writeUInt32LE(type, at);
+    head.writeBigUInt64LE(BigInt(offset), at + 8);
+    head.writeBigUInt64LE(BigInt(text.length), at + 32);
+    offset += text.length;
+  });
+  return Buffer.concat([head, Buffer.from(segments.map(([, text]) => text).join(""), "latin1")]);
+}
+
+/** A host described by the bytes of its programs and the files that exist. */
+function libcOf(programs: Record<string, Buffer>, files: string[] = [], arch = "x64") {
   const probe = {
-    head: (path: string) => heads[path],
+    read: (path: string) => programs[path],
     exists: (path: string) => files.includes(path),
   };
   return swarmreadyHost("linux", arch, probe).glibc === undefined ? "musl" : "gnu";
@@ -251,15 +272,33 @@ function libcOf(heads: Record<string, string>, files: string[] = [], arch = "x64
 
 void test("the libc is the one the system's programs ask for", () => {
   const fhs = "/lib64/ld-linux-x86-64.so.2";
+  const musl = "/lib/ld-musl-x86_64.so.1";
   // Non-FHS glibc: no loader at the usual path.
-  assert.equal(libcOf({ "/bin/sh": "\x7fELF /nix/store/x-glibc/lib/ld-linux-x86-64.so.2" }), "gnu");
+  assert.equal(libcOf({ "/bin/sh": elf("/nix/store/x-glibc/lib/ld-linux-x86-64.so.2") }), "gnu");
   // musl beside a compatibility glibc loader, without the Alpine marker.
-  assert.equal(libcOf({ "/bin/sh": "\x7fELF /lib/ld-musl-x86_64.so.1" }, [fhs]), "musl");
+  assert.equal(libcOf({ "/bin/sh": elf(musl) }, [fhs]), "musl");
+  // Only the interpreter counts, not a loader name elsewhere in the file.
+  assert.equal(libcOf({ "/bin/sh": elf(fhs, musl) }), "gnu");
   // A static shell names none: the next program does.
-  assert.equal(libcOf({ "/usr/bin/env": "/lib/ld-musl-aarch64.so.1" }, [], "arm64"), "musl");
+  const next = elf("/lib/ld-musl-aarch64.so.1");
+  assert.equal(
+    libcOf({ "/bin/sh": elf(undefined, fhs), "/usr/bin/env": next }, [], "arm64"),
+    "musl",
+  );
+  assert.equal(libcOf({ "/bin/sh": Buffer.from(`#!${musl}\n`) }, [fhs]), "gnu");
+  assert.equal(libcOf({ "/bin/sh": elf(fhs).subarray(0, 80) }), "musl");
   assert.equal(libcOf({}, [fhs]), "gnu");
   assert.equal(libcOf({}, [fhs, "/etc/alpine-release"]), "musl");
   assert.equal(libcOf({}), "musl");
+});
+
+void test("a wrong AO_SWARMREADY_TARGET is refused before any local binary", async (t) => {
+  const { dir, env } = scratch(t);
+  const chosen = executable(join(dir, "chosen"));
+  const PATH = npmInstall(dir, PIN.version);
+  const wrong = { ...env, AO_SWARMREADY_TARGET: "darwin-arm64" };
+  for (const local of [{ PATH }, { AO_SWARMREADY_BIN: chosen }])
+    assert.equal(await reasonOf(locate({ ...wrong, ...local })), "unsupported");
 });
 
 void test("AO_SWARMREADY_TARGET picks a pinned target of this platform", async (t) => {
