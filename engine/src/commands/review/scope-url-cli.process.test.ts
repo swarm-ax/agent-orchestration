@@ -49,7 +49,9 @@ function makeRepo(name: string, remote: string): Repo {
   mkdirSync(dir);
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env: baseEnv, encoding: "utf8" }).trim();
-  git("init", "-q", "-b", "main", "--template=");
+  git("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+  git("config", "--local", "maintenance.auto", "false");
+  git("config", "--local", "gc.auto", "0");
   git("commit", "-q", "--allow-empty", "-m", "base");
   const base = git("rev-parse", "HEAD");
   git("commit", "-q", "--allow-empty", "-m", "head");

@@ -4,6 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { hermeticGitEnv, initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
+
 const ROOT = resolve(import.meta.dirname, "../../../..");
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
 const GIT_ENV = {
@@ -19,7 +21,7 @@ export function git(cwd: string, args: readonly string[]): string {
   const res = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, ...GIT_ENV },
+    env: hermeticGitEnv({ ...process.env, ...GIT_ENV }),
   });
   assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
   return res.stdout.trim();
@@ -41,8 +43,11 @@ export function makeRepoFixture(policyMd?: string): RepoFixture {
   const bare = join(dir, "origin.git");
   const state = join(dir, "state");
   for (const d of [home, repo, bare, state]) mkdirSync(d, { recursive: true });
-  git(bare, ["init", "--bare", "-b", "main"]);
-  git(repo, ["init", "-b", "main"]);
+  initHermeticGit(bare, { args: ["--bare", "-b", "main"], env: { ...process.env, ...GIT_ENV } });
+  initHermeticGit(repo, { args: ["-b", "main"], env: { ...process.env, ...GIT_ENV } });
+  // Preserve empty hooks/ and info/ dirs omitted by --template= for callers installing local hooks/attributes.
+  mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+  mkdirSync(join(repo, ".git", "info"), { recursive: true });
   writeFileSync(join(repo, "README.md"), "hello\n");
   if (policyMd !== undefined) writeFileSync(join(repo, "AGENTS.md"), policyMd);
   git(repo, ["add", "."]);

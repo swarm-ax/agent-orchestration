@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { initHermeticGit } from "../../tooling/git-hermetic.fixture.ts";
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { SLICE_A_COMMANDS, dispatchSliceA, type SliceACommand } from "./entry.ts";
 
@@ -226,8 +227,7 @@ for (const spec of cases) {
         HOME: home,
         AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
       };
-      if (spec.git === true)
-        assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
+      if (spec.git === true) initHermeticGit(work, { env });
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may record state.
       const actual = guardDefer([spec.command, ...spec.args], () =>

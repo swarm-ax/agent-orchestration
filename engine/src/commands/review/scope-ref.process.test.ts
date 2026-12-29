@@ -41,7 +41,9 @@ const env = {
 };
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
-git("init", "-q", "-b", "main", "--template=");
+git("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+git("config", "--local", "maintenance.auto", "false");
+git("config", "--local", "gc.auto", "0");
 git("commit", "-q", "--allow-empty", "-m", "base");
 const base = git("rev-parse", "HEAD");
 git("commit", "-q", "--allow-empty", "-m", "head");
@@ -597,7 +599,9 @@ void test("non-local remote with +443 port and alternate verified spellings matc
   mkdirSync(plusDir);
   const pg = (...args: string[]) =>
     execFileSync("git", args, { cwd: plusDir, env, encoding: "utf8" }).trim();
-  pg("init", "-q", "-b", "main", "--template=");
+  pg("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+  pg("config", "--local", "maintenance.auto", "false");
+  pg("config", "--local", "gc.auto", "0");
   pg("commit", "-q", "--allow-empty", "-m", "base");
   const pb = pg("rev-parse", "HEAD");
   pg("commit", "-q", "--allow-empty", "-m", "head");
@@ -799,7 +803,9 @@ void test("F1 independent boundary: different-range PR impls and F2 invalid plan
   mkdirSync(dir);
   const g = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
-  g("init", "-q", "-b", "main", "--template=");
+  g("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+  g("config", "--local", "maintenance.auto", "false");
+  g("config", "--local", "gc.auto", "0");
   const cs: string[] = [];
   for (let i = 0; i < 4; i++) {
     g("commit", "-q", "--allow-empty", "-m", `c${String(i)}`);
@@ -911,7 +917,9 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
   mkdirSync(dir);
   const g = (...args: string[]) =>
     execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
-  g("init", "-q", "-b", "main", "--template=");
+  g("-c", "maintenance.auto=false", "-c", "gc.auto=0", "init", "-q", "-b", "main", "--template=");
+  g("config", "--local", "maintenance.auto", "false");
+  g("config", "--local", "gc.auto", "0");
   const cs: string[] = [];
   for (let i = 0; i < 4; i++) {
     g("commit", "-q", "--allow-empty", "-m", `c${String(i)}`);

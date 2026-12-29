@@ -66,13 +66,41 @@ for (const [name, real] of [
   );
   chmodSync(join(bin, name), 0o755);
 }
-execFileSync(git, ["init", "-q", "-b", "main", work], {
-  env: { PATH: process.env.PATH ?? "", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+const gitSetupEnv: NodeJS.ProcessEnv = {
+  PATH: process.env.PATH ?? "",
+  HOME: home,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
+};
+execFileSync(
+  git,
+  [
+    "-c",
+    "maintenance.auto=false",
+    "-c",
+    "gc.auto=0",
+    "init",
+    "-q",
+    "-b",
+    "main",
+    "--template=",
+    work,
+  ],
+  { env: gitSetupEnv },
+);
+execFileSync(git, ["-C", work, "config", "--local", "maintenance.auto", "false"], {
+  env: gitSetupEnv,
 });
+execFileSync(git, ["-C", work, "config", "--local", "gc.auto", "0"], { env: gitSetupEnv });
 writeFileSync(join(work, "README.md"), "seed\n");
 execFileSync(git, ["add", "README.md"], {
   cwd: work,
-  env: { PATH: process.env.PATH ?? "", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+  env: gitSetupEnv,
 });
 execFileSync(
   git,
@@ -80,9 +108,7 @@ execFileSync(
   {
     cwd: work,
     env: {
-      PATH: process.env.PATH ?? "",
-      HOME: home,
-      GIT_CONFIG_NOSYSTEM: "1",
+      ...gitSetupEnv,
       GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z",
       GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z",
     },
@@ -289,4 +315,24 @@ await test("an argument naming a pipe, a device or stdin is never compared", () 
     assert.equal(compared(value), false, value);
   assert.equal(compared("plain"), true);
   rmSync(dir, { recursive: true, force: true });
+});
+
+await test("shadow fixture repo persists maintenance.auto=false and gc.auto=0", () => {
+  const cleanEnv: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    LANG: "C.UTF-8",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+  for (const [key, expected] of [
+    ["maintenance.auto", "false"],
+    ["gc.auto", "0"],
+  ] as const) {
+    const res = spawnSync(git, ["-C", work, "config", "--local", "--get", key], {
+      env: cleanEnv,
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, `${key}: ${res.stderr}`);
+    assert.equal(res.stdout.trim(), expected, key);
+  }
 });

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { initHermeticGit } from "../../tooling/git-hermetic.fixture.ts";
 import { skillFile } from "../skill-dir.ts";
 import { runLaunch } from "./launch.ts";
 
@@ -294,8 +295,7 @@ await test("deterministic execution defers leave the complete tree intact", (t) 
 
 await test("manual launch from a subdirectory inherits Review-skip and Owner-language", (t) => {
   const root = box(t, REVIEW_SPEC, REVIEW_ASSETS);
-  const git = spawnSync("git", ["init", "-q"], { cwd: root.cwd, env: root.env, encoding: "utf8" });
-  assert.equal(git.status, 0, git.stderr);
+  initHermeticGit(root.cwd, { env: root.env });
   mkdirSync(join(root.cwd, ".agents"));
   writeFileSync(
     join(root.cwd, ".agents/orchestration.md"),

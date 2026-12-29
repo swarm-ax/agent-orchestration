@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansItem, type PlansEnv } from "./entry.ts";
@@ -100,7 +101,7 @@ function build(c: Case): Box {
     writeFileSync(join(home, name), body);
   }
   if (c.git !== undefined) {
-    execFileSync("git", ["init", "-q", work]);
+    initHermeticGit(work);
     if (c.git !== "") execFileSync("git", ["-C", work, "remote", "add", "origin", c.git]);
   }
   const at = c.inside === undefined ? work : join(work, c.inside);

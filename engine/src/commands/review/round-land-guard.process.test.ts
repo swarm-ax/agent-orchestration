@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { initHermeticGit } from "../../../tooling/git-hermetic.fixture.ts";
+
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
 const NATIVE = fileURLToPath(new URL("../../native.ts", import.meta.url));
 const ORCH = join(ROOT, "skills/agent-orchestration/scripts/orch.py");
@@ -47,7 +49,7 @@ function makeFixture(name: string, extraPrefs = "") {
     assert.equal(res.status, 0, res.stderr);
     return res.stdout.trim();
   };
-  git("init", "-b", "main");
+  initHermeticGit(repo, { args: ["-b", "main"], env: COMMIT_ENV });
   git("remote", "add", "origin", "https://github.com/org/demo.git");
   writeFileSync(
     join(repo, "AGENTS.md"),
