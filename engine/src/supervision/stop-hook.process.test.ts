@@ -3,7 +3,16 @@
 // via S1 snapshot contract + waiting-external logic, fail-open behavior, counters, and privacy.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -410,4 +419,133 @@ void test("snapshot_command receives --thread <id> argument", (t) => {
   const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
   assert.equal(res.status, 0);
   assert.deepEqual(JSON.parse(readFileSync(argsFile, "utf8")), ["--thread", "t-owner-1"]);
+});
+
+void test("non-monitor or childThreadId tasks, blockedOnWait, waitingForInput, and non-terminal children stay quiet", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cases: Record<string, unknown>[] = [
+    { pendingTasks: [{ id: "m-1", kind: "agent", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "workflow", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "background-agent", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "delegate", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "command", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "monitor", childThreadId: "t-child", awaited: true }] },
+    { blockedOnWait: true },
+    { waitingForInput: true },
+    { children: [{ id: "c-1", status: "starting" }] },
+    { children: [{ id: "c-1", status: "active" }] },
+  ];
+  for (const [index, override] of cases.entries()) {
+    const cmd = writeStubSnapshot(
+      tmp,
+      `process.stdout.write(${JSON.stringify(contractJson("t-owner-1", override))});`,
+    );
+    const { env } = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
+    const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
+    assert.equal(res.status, 0, `case ${index}`);
+    assert.equal(res.stdout, "{}\n", `case ${index}: ${JSON.stringify(override)}`);
+  }
+  const cmdTerminal = writeStubSnapshot(
+    tmp,
+    `process.stdout.write(${JSON.stringify(contractJson("t-owner-1", { children: [{ id: "c-1", status: "completed" }] }))});`,
+  );
+  const { env: termEnv } = makeEnv(t, { snapshotCmd: cmdTerminal, plan: OWN_PLAN_READY });
+  const termRes = runHook(termEnv, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(termRes.status, 0);
+  assert.equal(
+    (JSON.parse(termRes.stdout) as { decision: string }).decision,
+    "block",
+    "completed child should allow continuation",
+  );
+});
+
+void test("fresh plans dir is unchanged (no .supervision.index.json written) on continuation and quiet runs", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cmd = writeStubSnapshot(
+    tmp,
+    `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
+  );
+  const cont = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
+  const r1 = runHook(cont.env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(r1.status, 0);
+  assert.equal((JSON.parse(r1.stdout) as { decision: string }).decision, "block");
+  assert.deepEqual(readdirSync(cont.plansDir), ["p-one.md"]);
+
+  const quietPlan = OWN_PLAN_READY.replace("| I2 | pending | no | | |\n", "");
+  const quiet = makeEnv(t, { snapshotCmd: cmd, plan: quietPlan });
+  const r2 = runHook(quiet.env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(r2.status, 0);
+  assert.equal(r2.stdout, "{}\n");
+  assert.deepEqual(readdirSync(quiet.plansDir), ["p-one.md"]);
+});
+
+void test("unsafe first ready item id suppresses continuation instead of emitting unsanitized text", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cmd = writeStubSnapshot(
+    tmp,
+    `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
+  );
+  const longId = "I".repeat(65);
+  const unsafePlan = `# Plan one
+
+## Current state
+
+- Owner thread: t-owner-1
+
+### Items
+
+| ID | State | Needs owner | Threads | After |
+| --- | --- | --- | --- | --- |
+| I1 | in progress | no | t-owner-1 | |
+| ${longId} | pending | no | | |
+| D1 | pending | no | | |
+`;
+  const { env } = makeEnv(t, { snapshotCmd: cmd, plan: unsafePlan });
+  const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout, "{}\n");
+});
+
+void test("FIFO or /dev/zero symlink at counters path does not hang hook or --status", (t) => {
+  const { stateDir, env } = makeEnv(t, { plan: OWN_PLAN_READY });
+  const counterDir = join(stateDir, "agent-orchestration");
+  const counterFile = join(counterDir, "hook-stop-counters.json");
+  mkdirSync(counterDir, { recursive: true });
+  const fifo = spawnSync("mkfifo", [counterFile]);
+  assert.equal(fifo.status, 0);
+
+  const statusFifo = runHook(env, "", ["--status"]);
+  assert.equal(statusFifo.status, 0);
+  assert.equal(statusFifo.stdout.startsWith("invocations: 0\n"), true);
+
+  const hookFifo = runHook(env, JSON.stringify({ stop_hook_active: true }));
+  assert.equal(hookFifo.status, 0);
+  assert.equal(hookFifo.stdout, "{}\n");
+
+  rmSync(counterFile, { force: true });
+  symlinkSync("/dev/zero", counterFile);
+  const statusZero = runHook(env, "", ["--status"]);
+  assert.equal(statusZero.status, 0);
+  assert.equal(statusZero.stdout.startsWith("invocations: 0\n"), true);
+
+  const hookZero = runHook(env, JSON.stringify({ stop_hook_active: true }));
+  assert.equal(hookZero.status, 0);
+  assert.equal(hookZero.stdout, "{}\n");
+});
+
+void test("hanging snapshot times out fail-open and records snapshot_failures", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cmd = writeStubSnapshot(tmp, `setTimeout(() => {}, 30_000);`);
+  const { env } = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
+  const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout, "{}\n");
+  const status = runHook(env, "", ["--status"]);
+  assert.equal(status.status, 0);
+  assert.equal(status.stdout.includes("snapshot_failures: 1\n"), true, status.stdout);
 });

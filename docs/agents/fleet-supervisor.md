@@ -137,7 +137,7 @@ never repeat its output.
 | `delivery_command` | Gets one envelope JSON on stdin; non-zero exit or 30 s timeout means not delivered |
 | `snapshot_command` | Prints the snapshot contract on stdout within 20 s; `takenAt` within 300 s of now |
 
-`snapshot_command` is validated only: no run calls it yet (#1580).
+`orch hook stop` calls `snapshot_command` with `--thread <id>` (8 s deadline); no supervisor tick calls it yet (#1580).
 
 **Single thread.** A caller that only needs one thread runs the same argv with
 `--thread <id>` appended. The command prints the same contract with at most that
@@ -157,9 +157,14 @@ the next run continues.
 **Snapshot contract:** `{"schema": 1, "takenAt": <ISO with offset>, "source":
 {"kind", "version", "complete": true}, "threads": [{"id", "status",
 "updatedAt"?, "parentId"?, "blockedOnWait"?, "waitingForInput"?,
-"pendingTasks"?: [{"id", "awaited"?}], "children"?: [{"id", "status"}]}]}`. A
-null or absent flag is unknown and reads as false. This is not the
-`.conversations.snapshot.json` format that `tick` reads.
+"pendingTasks"?: [{"id", "awaited"?, "kind"?, "childThreadId"?}],
+"children"?: [{"id", "status"}]}]}`. A null or absent flag is unknown and reads
+as false. `orch hook stop` treats a thread as waiting only on external work
+when every pending task has `"kind": "monitor"` and no non-empty
+`"childThreadId"`, and every child has a terminal status (`idle`, `completed`,
+`failed`, `interrupted`, `cancelled`, `rolled_back`); absent or unknown `kind`
+or child `status` stays quiet. This is not the `.conversations.snapshot.json`
+format that `tick` reads.
 
 | Code | Meaning |
 | --- | --- |
@@ -297,20 +302,46 @@ Antigravity `fullyIdle === false`) print `{}` without calling the snapshot.
 
 Otherwise it invokes `preferences.supervision.snapshot_command` with
 `--thread <id>` (8 s hard budget) and reuses the `waiting-external` evaluator
-logic for that single thread. When the thread has no active children or
-subagents, waits only on external tasks, a non-exhausted provider exists, and
+logic for that single thread (reading plans with `write: false`, so it never
+writes `.supervision.index.json`). When every child has a terminal status
+(`idle`, `completed`, `failed`, `interrupted`, `cancelled`, `rolled_back`),
+every pending task has `"kind": "monitor"` and no non-empty `"childThreadId"`
+(matching `commands/board/listing.ts`), a non-exhausted provider exists, and
 independent ready work exists, it asks the harness to continue once:
 
-- Claude Code and Codex: `{"decision":"block","reason":"Ready work remains: <ids>. Continue with it before waiting."}`
-- Antigravity: `{"decision":"continue","reason":"Ready work remains: <ids>. Continue with it before waiting."}`
+- Claude Code and Codex: `{"decision":"block","reason":"Ready work remains: <id>. Continue with it before waiting."}`
+- Antigravity: `{"decision":"continue","reason":"Ready work remains: <id>. Continue with it before waiting."}`
 
-The `reason` contains only sanitized ready item IDs—never message text, paths,
-or thread IDs. Optional flag `--harness claude|codex|antigravity` overrides
-payload-key detection.
+The `reason` names only the sanitized first ready item ID—never message text,
+paths, or thread IDs. Optional flag `--harness claude|codex|antigravity`
+overrides payload-key detection.
+
+### Entry point and support check
+
+`hook stop` is served **only by the native engine executable**
+(`<cache>/current/orch`, built from a version newer than `0.151.0` containing
+this change) or by `node <repo>/engine/src/native.ts`.
+
+Do **not** install `skills/agent-orchestration/scripts/orch` (the shell
+launcher) or `python3 -S orch.py`: `hook` is not in the launcher's `RELEASED`
+set, so both hand `hook stop` to Python, which prints `hook probe` usage and
+exits `2`—ignoring `stop_hook_active` and `AO_HOOK_STOP=off`. In Claude Code,
+exit `2` blocks the Stop hook on every turn.
+
+Before installing, run the support check (same pattern as `hook lifecycle`):
+
+```sh
+<orch-native> hook stop --status
+```
+
+It must exit `0` and print the 5 counter lines (`invocations: ...`). Exit `2`
+(from the launcher, Python, or an older native `orch` without `hook stop`)
+means `hook stop` is **not supported—do not install**.
 
 ### Install snippets
 
-Replace `<orch>` with the absolute path to your installed `orch` binary/launcher.
+Replace `<orch-native>` with the verified native engine path that passed the
+support check above (never the shell launcher or `orch.py`).
 
 - **Claude Code** (`~/.claude/settings.json` under `hooks.Stop`):
 
@@ -318,7 +349,7 @@ Replace `<orch>` with the absolute path to your installed `orch` binary/launcher
   {
     "hooks": {
       "Stop": [
-        { "hooks": [{ "type": "command", "command": "<orch> hook stop --harness claude" }] }
+        { "hooks": [{ "type": "command", "command": "<orch-native> hook stop --harness claude" }] }
       ]
     }
   }
@@ -330,7 +361,7 @@ Replace `<orch>` with the absolute path to your installed `orch` binary/launcher
   {
     "hooks": {
       "Stop": [
-        { "hooks": [{ "type": "command", "command": "<orch> hook stop --harness codex" }] }
+        { "hooks": [{ "type": "command", "command": "<orch-native> hook stop --harness codex" }] }
       ]
     }
   }
@@ -341,14 +372,14 @@ Replace `<orch>` with the absolute path to your installed `orch` binary/launcher
   ```json
   {
     "Stop": [
-      { "command": "<orch> hook stop --harness antigravity" }
+      { "command": "<orch-native> hook stop --harness antigravity" }
     ]
   }
   ```
 
 ### Verify and disable
 
-- **Verify it ran:** `<orch> hook stop --status` prints integer counts
+- **Verify it ran:** `<orch-native> hook stop --status` prints integer counts
   (`invocations`, `fast_exits`, `snapshot_failures`, `continuations_emitted`)
   and `last_invocation_at` (ISO timestamp or `none`) without calling the
   snapshot command.

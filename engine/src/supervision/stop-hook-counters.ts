@@ -11,7 +11,10 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { readRegular } from "./plans.ts";
 import { parseInstant } from "./text.ts";
+
+const MAX_COUNTERS_BYTES = 64 * 1024;
 
 interface Counters {
   invocations: number;
@@ -56,7 +59,9 @@ function safeCount(value: unknown): number {
 
 function readCounters(path: string): Counters {
   try {
-    const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const got = readRegular(path, MAX_COUNTERS_BYTES);
+    if ("skip" in got) return emptyCounters();
+    const raw: unknown = JSON.parse(got.bytes.toString("utf8"));
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return emptyCounters();
     const row = raw as Record<string, unknown>;
     return {
@@ -82,7 +87,7 @@ function writeCounters(path: string, counters: Counters): void {
     mkdirSync(dirname(path), { recursive: true });
     const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
     try {
-      writeSync(fd, JSON.stringify(counters) + "\n", undefined, "utf8");
+      writeSync(fd, JSON.stringify(counters) + "\n");
     } finally {
       closeSync(fd);
     }

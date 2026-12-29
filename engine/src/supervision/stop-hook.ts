@@ -23,9 +23,15 @@ import { countersPath, formatStatus, readBytes, recordOutcome } from "./stop-hoo
 
 const MAX_PAYLOAD_BYTES = 256 * 1024;
 const SNAPSHOT_TIMEOUT_SECONDS = 8;
-const MAX_REASON_ITEMS = 5;
 const BYPASS_WAIT_MS = 25 * 60_000;
-const ACTIVE_CHILD_STATUSES = new Set(["running", "queued", "waiting"]);
+const TERMINAL_CHILD_STATUSES = new Set([
+  "idle",
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
 const STOP_TERMS = ["error", "cancel", "interrupt", "fail", "timeout", "abort"];
 
 type Harness = "claude" | "codex" | "antigravity";
@@ -96,13 +102,14 @@ function isFastExitPayload(payload: Record<string, unknown>): boolean {
 
 function isExternalOnlyWaiting(row: SnapshotThread): boolean {
   if (row.status !== "waiting" || row.blockedOnWait || row.waitingForInput) return false;
-  if (row.children.some((child) => ACTIVE_CHILD_STATUSES.has(String(child.status)))) return false;
+  if (!row.children.every((child) => TERMINAL_CHILD_STATUSES.has(String(child.status))))
+    return false;
   if (row.pendingTasks.length === 0) return false;
+  // Mirror commands/board/listing.ts:112: only all-`monitor` tasks with no childThreadId are external.
   return row.pendingTasks.every((task) => {
-    const kind = task.kind;
     const child = task.childThreadId;
     const hasChild = typeof child === "string" && child !== "";
-    return typeof kind === "string" && kind.length > 0 && kind !== "subagent" && !hasChild;
+    return task.kind === "monitor" && !hasChild;
   });
 }
 
@@ -121,7 +128,7 @@ function loadPlans(
   const plans: PlanList = [];
   for (const dir of dirs) {
     try {
-      plans.push(...indexPlans(dir, { maxChars, home, rebuild: false }).plans);
+      plans.push(...indexPlans(dir, { maxChars, home, rebuild: false, write: false }).plans);
     } catch {
       // Skip unreadable dirs; fail-open.
     }
@@ -147,7 +154,7 @@ async function readHookPayload(): Promise<Record<string, unknown> | undefined> {
   return raw as Record<string, unknown>;
 }
 
-function readyItemIdsForThread(
+function readyItemIdForThread(
   file: string,
   assets: Parameters<typeof tickSettings>[0],
   env: Env,
@@ -155,7 +162,7 @@ function readyItemIdsForThread(
   threadId: string,
   nowMs: number,
   nowIso: string,
-): string[] {
+): string | undefined {
   const settings = tickSettings(assets);
   const plans = loadPlans(file, assets, env, home, settings.maxChars);
   const conv: ConversationRow = {
@@ -181,13 +188,10 @@ function readyItemIdsForThread(
     prefixes: settings.statePrefixes,
     now: { iso: nowIso, micros: nowMs * 1000, offset: true },
   });
-  const itemIds: string[] = [];
-  for (const obs of observations) {
-    if (obs.classification !== "waiting-external" || obs.thread !== threadId) continue;
-    if (isSafeItemId(obs.item) && !itemIds.includes(obs.item)) itemIds.push(obs.item);
-    if (itemIds.length >= MAX_REASON_ITEMS) break;
-  }
-  return itemIds;
+  const obs = observations.find(
+    (entry) => entry.classification === "waiting-external" && entry.thread === threadId,
+  );
+  return obs !== undefined && isSafeItemId(obs.item) ? obs.item : undefined;
 }
 
 function loadEligibleConfig(env: Env, home: string, nowMs: number) {
@@ -238,7 +242,7 @@ export async function runStopHookCli(
   if (row === undefined) return finish("snapshot_failure");
   if (!isExternalOnlyWaiting(row)) return finish("quiet");
 
-  const itemIds = readyItemIdsForThread(
+  const itemId = readyItemIdForThread(
     config.file,
     config.assets,
     env,
@@ -247,10 +251,10 @@ export async function runStopHookCli(
     nowMs,
     nowIso,
   );
-  if (itemIds.length === 0) return finish("quiet");
+  if (itemId === undefined) return finish("quiet");
 
   recordOutcome(cPath, nowIso, "continuation");
   const decision = harness === "antigravity" ? "continue" : "block";
-  const reason = `Ready work remains: ${itemIds.join(", ")}. Continue with it before waiting.`;
+  const reason = `Ready work remains: ${itemId}. Continue with it before waiting.`;
   return emit(stdout, JSON.stringify({ decision, reason }) + "\n");
 }
