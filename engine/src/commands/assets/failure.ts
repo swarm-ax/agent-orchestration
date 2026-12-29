@@ -158,7 +158,9 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           full: p.full,
           unreadable: bad,
           assetsPath: dispAssets,
-          ...(readOriginalSelect === undefined ? {} : { readOriginalSelect }),
+          ...(readOriginalSelect === undefined
+            ? {}
+            : { readOriginalSelect: () => readOriginalSelect(env.env) }),
         }),
         skipNote,
       );
