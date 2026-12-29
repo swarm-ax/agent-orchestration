@@ -1,7 +1,7 @@
 import { isSha } from "./git-ops.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 
-export type RestPull = Omit<PullSnapshot, "unresolvedThreadCount" | "requeueCount" | "queuedAt">;
+type RestPull = Omit<PullSnapshot, "unresolvedThreadCount" | "requeueCount" | "queuedAt">;
 type RestPullStatus = RestPull &
   ({ merged: true; mergeCommitSha: string } | { merged: false; mergeCommitSha: null });
 type FailureComment = {
@@ -15,6 +15,14 @@ type FailureComment = {
 };
 type Json = Record<string, unknown>;
 type Threads = { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean } };
+export type CheckRunSnapshot = {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  completedAt: string | null;
+  htmlUrl: string | null;
+};
 export type RestWindow = { deadline: number; signal: AbortSignal };
 type Api = {
   repo: string;
@@ -127,6 +135,31 @@ function queueTime(value: unknown): number | undefined {
   return Date.parse(date);
 }
 
+function filled(value: unknown, what: string): string {
+  const found = text(value, what);
+  if (found === "") throw malformed(what);
+  return found;
+}
+
+function checkRun(value: unknown, headSha: string): CheckRunSnapshot {
+  const run = object(value, "check run");
+  const { id, conclusion, completed_at: completedAt, head_sha: sha } = run;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
+    throw malformed("check run id");
+  if (sha !== undefined && sha !== headSha) throw malformed("check run head sha");
+  if (completedAt !== null && !isoTime(completedAt)) throw malformed("check run completion time");
+  const links = [run["html_url"], run["details_url"]];
+  const url = links.map((link) => text(link ?? "", "check run url")).find(Boolean) ?? "";
+  return {
+    id,
+    name: filled(run["name"], "check run name"),
+    status: filled(run["status"], "check run status"),
+    conclusion: conclusion === null ? null : filled(conclusion, "check run conclusion"),
+    completedAt,
+    htmlUrl: /^https?:\/\/[^\s\p{Cc}]+$/u.test(url) ? url : null,
+  };
+}
+
 type RestReads = {
   pullRest(number: number): Promise<RestPull>;
   pullStatusRest(number: number, window?: RestWindow): Promise<RestPullStatus>;
@@ -134,6 +167,7 @@ type RestReads = {
   openPullsRest(): Promise<RestPull[]>;
   queuedAtRest(number: number, window?: RestWindow): Promise<number>;
   unresolvedThreadCount(number: number): Promise<number>;
+  checkRunsRest(headSha: string): Promise<CheckRunSnapshot[]>;
 };
 
 function nextPage(link: string | null): string | undefined {
@@ -199,6 +233,23 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
       const { nodes, pageInfo } = await threads(number);
       const open = nodes.filter((thread) => !thread.isResolved).length;
       return open + Number(pageInfo.hasNextPage);
+    },
+    async checkRunsRest(headSha: string): Promise<CheckRunSnapshot[]> {
+      if (!isSha(headSha)) throw malformed("check run head sha");
+      const path = `${api}/commits/${headSha}/check-runs?per_page=100&page=`;
+      const runs = new Map<number, CheckRunSnapshot>();
+      let seen = 0;
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const data = object(await get(`${path}${page}`), "check run page");
+        const { total_count: total } = data;
+        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0)
+          throw malformed("check run count");
+        const found = list(data["check_runs"], "check runs");
+        for (const run of found.map((row) => checkRun(row, headSha))) runs.set(run.id, run);
+        seen += found.length;
+        if (found.length < 100 || seen >= total) return [...runs.values()];
+      }
+      throw new Error(`GitHub GET ${path} exceeded ${MAX_PAGES} pages`);
     },
   };
 }
