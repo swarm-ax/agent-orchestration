@@ -78,13 +78,26 @@ export function ejectionNext(
   jobUrl: string,
 ): string {
   const cli = `node engine/tooling/land-queue/cli.ts enqueue ${pr} --head`;
+  const url = jobUrl.trim();
+  const see = url === "" ? "" : ` (see ${url})`;
+  if (/conflicts-with-batch/iu.test(reason))
+    return `wait for the competing batch to land, resolve any conflicts with updated base, re-verify CI and review, then re-enqueue with ${cli} <new-head>`;
   if (/conflict|retarget/iu.test(reason))
     return `resolve conflicts against the base branch, re-verify CI and review, then re-enqueue with ${cli} <new-head>`;
   if (/unresolved-threads/iu.test(reason))
     return `resolve open review threads, then re-enqueue with ${cli} ${head}`;
-  if (/functional-defect|failed check|fail:/iu.test(reason))
-    return `inspect ${jobUrl}, fix the defect, pass CI and review, then re-enqueue with ${cli} <new-head>`;
-  return `fix ${reason} (see ${jobUrl}), verify checks, then re-enqueue with ${cli} ${head}`;
+  if (/hold-label/iu.test(reason))
+    return `wait for the hold label to be removed, then re-enqueue with ${cli} ${head}`;
+  if (/max-requeues/iu.test(reason))
+    return `inspect previous failures${see}, push a new commit to reset the requeue limit, pass CI and review, then re-enqueue with ${cli} <new-head>`;
+  const ancestor = /^(?:ancestor-ejected|waiting-for-base):#(\d+)$/iu.exec(reason)?.[1];
+  if (ancestor !== undefined)
+    return `resolve or land ancestor PR #${ancestor} first, then re-enqueue with ${cli} <head>`;
+  if (/functional-defect|failed check|fail:/iu.test(reason)) {
+    const inspect = url === "" ? "inspect the failed job" : `inspect ${url}`;
+    return `${inspect}, fix the defect, pass CI and review, then re-enqueue with ${cli} <new-head>`;
+  }
+  return `fix ${reason}${see}, verify checks, then re-enqueue with ${cli} ${head}`;
 }
 
 function describe(result: Result): string {

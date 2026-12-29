@@ -334,6 +334,11 @@ void test("ejected output bounds details to 5 lines and tailors next step by rea
       match: /resolve conflicts against the base branch.*enqueue 5 --head <new-head>/u,
     },
     {
+      reason: "conflicts-with-batch",
+      match:
+        /wait for the competing batch to land, resolve any conflicts with updated base.*enqueue 5 --head <new-head>/u,
+    },
+    {
       reason: "unresolved-threads",
       match: new RegExp(`resolve open review threads.*enqueue 5 --head ${HEAD}`, "u"),
     },
@@ -343,7 +348,31 @@ void test("ejected output bounds details to 5 lines and tailors next step by rea
     },
     {
       reason: "hold-label",
-      match: new RegExp(`fix hold-label \\(see ${JOB}\\).*enqueue 5 --head ${HEAD}`, "u"),
+      match: new RegExp(
+        `wait for the hold label to be removed, then re-enqueue with .*enqueue 5 --head ${HEAD}`,
+        "u",
+      ),
+    },
+    {
+      reason: "max-requeues",
+      match: new RegExp(
+        `inspect previous failures \\(see ${JOB}\\), push a new commit to reset the requeue limit.*enqueue 5 --head <new-head>`,
+        "u",
+      ),
+    },
+    {
+      reason: "ancestor-ejected:#12",
+      match:
+        /resolve or land ancestor PR #12 first, then re-enqueue with .*enqueue 5 --head <head>/u,
+    },
+    {
+      reason: "waiting-for-base:#12",
+      match:
+        /resolve or land ancestor PR #12 first, then re-enqueue with .*enqueue 5 --head <head>/u,
+    },
+    {
+      reason: "draft",
+      match: new RegExp(`fix draft \\(see ${JOB}\\), verify checks.*enqueue 5 --head ${HEAD}`, "u"),
     },
   ];
   for (const { reason, match } of reasons) {
@@ -372,5 +401,22 @@ void test("ejected output bounds details to 5 lines and tailors next step by rea
     const parsed = JSON.parse(json.lines[0] ?? "") as { outcome: string; next: string };
     assert.equal(parsed.outcome, "ejected");
     assert.match(parsed.next, match);
+  }
+});
+
+void test("ejectionNext omits empty or whitespace jobUrl cleanly", () => {
+  for (const empty of ["", "   "]) {
+    assert.equal(
+      ejectionNext(5, HEAD, "functional-defect in batch b1 (#5)", empty),
+      "inspect the failed job, fix the defect, pass CI and review, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue 5 --head <new-head>",
+    );
+    assert.equal(
+      ejectionNext(5, HEAD, "max-requeues", empty),
+      "inspect previous failures, push a new commit to reset the requeue limit, pass CI and review, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue 5 --head <new-head>",
+    );
+    assert.equal(
+      ejectionNext(5, HEAD, "draft", empty),
+      `fix draft, verify checks, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue 5 --head ${HEAD}`,
+    );
   }
 });
