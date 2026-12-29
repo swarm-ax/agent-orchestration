@@ -96,14 +96,12 @@ export function decorateLocal(
   shadow?: readonly unknown[],
 ): h.Row {
   const [label, repo] = [row.ref, row.repo];
-  if (
-    h.isTelemetry(row.event) ||
-    row.component === "skill:agent-orchestration" ||
-    Object.hasOwn(row, "ref_identity")
-  )
-    return row;
-  if (!h.isStr(label) || !h.isStr(repo)) return row;
+  if (h.isTelemetry(row.event) || row.component === "skill:agent-orchestration") return row;
   const extra = shadow && shadow.length > 0 ? { ref_shadow: [...shadow] } : {};
+  // Python's decorate adds ref_shadow to an inherited identity too.
+  if (Object.hasOwn(row, "ref_identity"))
+    return h.isStr(label) && label !== "" ? { ...row, ...extra } : row;
+  if (!h.isStr(label) || !h.isStr(repo)) return row;
   if (identity)
     return {
       ...row,

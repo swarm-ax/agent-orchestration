@@ -130,7 +130,9 @@ for (const length of [63, 64, 65, 128]) {
     ];
     for (const ref of [forge, "PR-1"])
       for (const mode of [self, ["--cap"]]) {
-        const py = compare(rows, ref, mode, length !== 64, ref === forge);
+        // A numbered cap reads the target tip before it defers on a plan.
+        const reads = ref === forge || mode.includes("--cap");
+        const py = compare(rows, ref, mode, length !== 64, reads);
         if (length !== 64) {
           assert.equal(py.rc, 3);
           assert.ok(py.stdout.includes("local plan "), py.stdout);

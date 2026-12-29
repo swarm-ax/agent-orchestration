@@ -283,15 +283,6 @@ export function runCapLock<T>(
 }
 
 export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
-  // Raw rows bound spend from above before deduplication. Only the early cap query is read-only.
-  const shadow = admission?.capShadow;
-  const limit = t.options.max_rounds;
-  if (
-    shadow &&
-    (shadow.decision ||
-      (shadow.rounds > 0 && (typeof limit !== "number" || shadow.rounds >= limit)))
-  )
-    h.defer("unported review history");
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(
     t.path,
