@@ -96,6 +96,60 @@ const P = ["--plan", "p.md"];
 const withReason = (...reason: string[]): string[] => [...P, ...reason];
 
 const cases: Case[] = [
+  pause(
+    "finds a slug via a custom plans directory",
+    ["--plan", "slug", "--plans-dir", "d", "--assets", "settings.yaml", "--reason", "wait"],
+    {
+      files: { "d/slug.md": plain, "settings.yaml": "{}\n" },
+    },
+  ),
+  pause(
+    "reports a missing slug under the requested directory",
+    ["--plan", "absent", "--plans-dir", "d", "--assets", "settings.yaml", "--reason", "wait"],
+    { files: {} },
+  ),
+  resume("includes explicit paths in an unmatched scope retry", [
+    ...P,
+    "--ref",
+    "other",
+    "--plans-dir",
+    "d",
+    "--assets",
+    "settings.yaml",
+  ]),
+  resume("prints long scope retries with --full", [...P, "--ref", "other", "--full"], {
+    files: {
+      "p.md": state([
+        mark(
+          JSON.stringify(
+            Object.fromEntries(
+              Array.from({ length: 12 }, (_, i) => [`ref scope-${i}-long-label`, "waiting"]),
+            ),
+          ),
+        ),
+      ]),
+    },
+  }),
+  pause("lists more than ten children with --full", [...P, "--reason", "wait", "--full"], {
+    files: {
+      "p.md": plain
+        .replaceAll("| Needs owner |", "| Needs owner | Threads |")
+        .replace("| --- | --- | --- | --- |", "| --- | --- | --- | --- | --- |")
+        .replace(
+          "| pending | no |",
+          `| pending | no | ${Array.from({ length: 12 }, (_, i) => `child-${i}`).join(", ")} |`,
+        ),
+    },
+  }),
+  reopen(
+    "finds a slug via a custom plans directory",
+    ["p", "--plans-dir", "d", "--assets", "settings.yaml"],
+    {
+      files: { "d/p.md": state([closed]), "settings.yaml": "{}\n" },
+    },
+  ),
+
+  pause("uses the last repeated plan flag", [...P, "--plan", "q", "--reason", "r"]),
   pause("a plan", withReason("--reason", "because")),
   pause("flags in any order with =", ["--reason=because", "--plan=p.md"]),
   pause("a plan named without .md", ["--plan", "p", "--reason", "x"], { files: { p: plain } }),
@@ -203,7 +257,7 @@ const cases: Case[] = [
   reopen("a plan without Current state", ["p.md"], { files: { "p.md": "# Plan\n" } }),
   reopen("a missing plan", ["q"], { files: {} }),
   reopen("a missing plan path", ["q.md"], { files: {} }),
-  reopen("with a note", ["p.md", "--note", "x"], { defers: true }),
+  reopen("with a note", ["p.md", "--note", "x"], { preflightRefusal: true }),
   {
     ...reopen("close", ["p.md"]),
     name: "plan close defers",
@@ -305,30 +359,21 @@ cases.push(
   resume("reverse conflict", [...P, "--ref=b", "--item=a"]),
 );
 for (const args of [
-  [...P, "--reason", "r", "--plans-dir", "d"],
-  [...P, "--reason", "r", "--assets", "x"],
-  [...P, "--reason", "r", "--now", "2026-01-01"],
-  [...P, "--reason", "r", "--full"],
   [...P, "--reason", "r", "--available", "x"],
   [...P, "--reason", "r", "--harness", "codex"],
   ["--pla", "p.md", "--reason", "r"],
   [...P, "--reason", "r", "extra"],
   [...P, "--reason", "-r"],
-  [...P, "--plan", "q", "--reason", "r"],
   ["--plan"],
   ["--help"],
 ])
   cases.push(pause(`flags ${JSON.stringify(args)}`, args, { defers: true }));
-for (const args of [
-  [...P, "--reason", "r"],
-  [...P, "--plans-dir", "d"],
-])
+for (const args of [[...P, "--reason", "r"]])
   cases.push(resume(`flags ${JSON.stringify(args)}`, args, { defers: true }));
 for (const args of [
   ["reopen"],
   ["reopen", "p.md", "x"],
   ["reopen", "-x"],
-  ["reopen", "p.md", "--outcome", "done"],
   ["reopen", "~/p.md"],
   ["close", "p.md", "--note", "done"],
   [],
@@ -470,10 +515,17 @@ function content(path: string): string {
   }
 }
 
+function descendants(dir: string, parent = ""): string[] {
+  return readdirSync(join(dir, parent)).flatMap((name) => {
+    const path = join(parent, name);
+    return lstatSync(join(dir, path)).isDirectory() ? [path, ...descendants(dir, path)] : [path];
+  });
+}
+
 /** Every entry below `dir`: kind, mode and content (or link target), so any stray write shows. */
 function tree(dir: string): Tree {
   const taken: Tree = {};
-  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
+  for (const name of descendants(dir).sort()) {
     const info = lstatSync(join(dir, name));
     const mode = (info.mode & 0o7777).toString(8);
     if (info.isSymbolicLink()) taken[name] = `link ${readlinkSync(join(dir, name))}`;
@@ -505,7 +557,7 @@ function build(spec: Case): { dir: string; home: string; work: string } {
 }
 
 function release(dir: string): void {
-  for (const name of [...readdirSync(dir, { recursive: true }).map(String), ""]) {
+  for (const name of [...descendants(dir), ""]) {
     try {
       chmodSync(join(dir, name), 0o755);
     } catch {

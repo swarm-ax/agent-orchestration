@@ -1,12 +1,12 @@
 import { runPlan } from "../../commands-plans/entry.ts";
-import { pyStrip } from "../../commands-plans/types.ts";
-import { opaqueArgument, pyPrintable, utf8Io } from "../../host/text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import { utf8Io } from "../../host/text.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
-import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { guarded, handled, type CommandResult } from "../shared/result.ts";
 import { cachedOpenRefs, checkEvidence, closeOptions, retireDispatches } from "./close-host.ts";
-import { quoted } from "./hold.ts";
+import { holdRules, quoted } from "./hold-args.ts";
+import { parseNow, pyPrintable, pyStrip } from "./item-meta.ts";
 import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import { flagText, planPathRules, withAssets } from "./plan-options.ts";
 import {
   isClosed,
   itemsLayout,
@@ -17,54 +17,19 @@ import {
   type Row,
 } from "./table.ts";
 
-const SAFE = pythonRegex(String.raw`^[\x21-\x7e]+\Z`);
 const SPEC: Spec = {
   command: "plan",
-  valued: { "--note": null, "--outcome": ["done", "dropped"], "--now": null },
-  switches: [],
+  valued: {
+    "--note": null,
+    "--outcome": ["done", "dropped"],
+    "--now": null,
+    "--assets": null,
+    "--plans-dir": null,
+  },
+  switches: ["--full"],
   required: [],
-  lastWins: ["--note", "--outcome", "--now"],
+  lastWins: ["--note", "--outcome", "--now", "--assets", "--plans-dir", "--full"],
 };
-const NOW = pythonRegex(
-  String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:Z|([+-])(\d\d):(\d\d))\Z`,
-);
-
-const num = (text: string | undefined): number => Number(text ?? 0);
-
-/** The calendar time of a `--now`, or nothing when a field overflows (February 30th, hour 24, year < 1000; an overflowing day always moves the month). */
-function exactTime(found: RegExpExecArray): Date | undefined {
-  const [year, month, day] = [num(found[1]), num(found[2]), num(found[3])];
-  const [hour, minute, second] = [num(found[4]), num(found[5]), num(found[6])];
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  const exact =
-    year >= 1000 &&
-    date.getUTCMonth() + 1 === month &&
-    date.getUTCHours() === hour &&
-    date.getUTCMinutes() === minute &&
-    date.getUTCSeconds() === second;
-  return exact ? date : undefined;
-}
-
-/**
- * The UTC second the plan is stamped with, as `now.astimezone(utc).isoformat(timespec="seconds")`.
- * Only an explicit offset is read (a naive `--now` takes the local zone) and an unreadable one
- * defers, since the oracle then falls back to its clock. The result never depends on `TZ`.
- */
-function stampOf(text: string | true | undefined): string {
-  if (text === undefined) return `${new Date().toISOString().slice(0, 19)}+00:00`;
-  const found = typeof text === "string" ? NOW.exec(text) : null;
-  if (found === null) return deferNow("--now needs the oracle");
-  const date = exactTime(found);
-  const [hours, minutes] = [num(found[8]), num(found[9])];
-  if (date === undefined || hours > 23 || minutes > 59)
-    return deferNow("--now is not a valid time");
-  const shift = (found[7] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
-  const utc = new Date(date.getTime() - shift);
-  if (utc.getUTCFullYear() < 1000 || utc.getUTCFullYear() > 9999)
-    return deferNow("--now UTC year out of range");
-  return `${utc.toISOString().slice(0, 19)}+00:00`;
-}
-
 const list = (ids: readonly string[]): string =>
   ids.slice(0, 3).join(", ") + (ids.length > 3 ? ` (+${ids.length - 3} more)` : "");
 
@@ -169,29 +134,23 @@ function closing(
  * other flags, an executable evidence store on PATH, a table that needs new columns or an unblock
  * marker rewrite, or dispatch receipts with shapes outside the plain launch/complete schema.
  */
-export function runPlansClose(argv: readonly string[], env: PlansEnv): CommandResult {
+export function runPlansClose(argv: readonly string[], inputEnv: PlansEnv): CommandResult {
   return guarded(() => {
     const [, name, ...rest] = argv;
-    if (name === undefined || name.startsWith("-") || !SAFE.test(name)) return runPlan(argv, env);
-    utf8Io(env.env);
-    const flags = parseFlagsWith(
-      {
-        token: (token) => opaqueArgument(token, env.env),
-        value: (value) => {
-          opaqueArgument(value, env.env);
-          return true;
-        },
-      },
-      SPEC,
-      rest,
-    );
+    if (name === undefined || name.startsWith("-")) return runPlan(argv, inputEnv);
+    utf8Io(inputEnv.env);
+    const flags = parseFlagsWith(planPathRules(holdRules(inputEnv)), SPEC, rest);
+    const env = withAssets(inputEnv, flags);
     const note = pyStrip(String(flags.get("--note") ?? ""));
     const outcome = String(flags.get("--outcome") ?? "done");
-    const stamp = stampOf(flags.get("--now"));
+    const stamp =
+      flagText(flags, "--now") === undefined
+        ? new Date().toISOString().slice(0, 19) + "+00:00"
+        : parseNow(flags.get("--now"), env).stamp;
     const options = closeOptions(env);
     if (note === "" || !pyPrintable(note))
       return handled(1, ["action: give --note a single-line closing reason"]);
-    const path = locateNamed(env, name);
+    const path = locateNamed(env, name, true, flagText(flags, "--plans-dir"));
     if (path === undefined) return runPlan(argv, env);
     try {
       return editPlan(env, path, closing(env, options, name, note, outcome, stamp));

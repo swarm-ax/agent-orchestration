@@ -453,7 +453,37 @@ const cases: Case[] = [
   }),
   decide("--repo defers", ["p.md", "b", "go", "--repo", ".", ...NOW], { defers: true }),
   decide("--repo-dir defers", ["p.md", "b", "go", "--repo-dir", ".", ...NOW], { defers: true }),
-  decide("--reuse defers", ["p.md", "b", "go", "--reuse", "k", ...NOW], { defers: true }),
+  decide(
+    "reuses the matching newest answer",
+    [
+      "p.md",
+      "b",
+      "go",
+      "--reuse",
+      "8551e2c9008a5d26727058d8c7516e0d9be16d9cc6f74a69c12ced54b996c81f",
+      "--plans-dir",
+      "alt",
+      ...NOW,
+    ],
+    {
+      files: {
+        "p.md": base.replace("#2", "acme/app#2"),
+      },
+      setup: (w) => {
+        mkdirSync(join(w, "alt"));
+        writeFileSync(
+          join(w, "alt", "answer.md"),
+          plan(
+            [
+              `| b | Second | pending | acme/app#2 | no |  |  |  |  | [{"at": "2026-01-02T03:04:05.000000+00:00", "text": "go", "source": null, "question": "pick one"}] |`,
+            ],
+            { head: HEAD10, sep: SEP10 },
+          ),
+        );
+      },
+    },
+  ),
+  decide("--reuse rejects a stale suggestion", ["p.md", "b", "go", "--reuse", "k", ...NOW]),
   decide("--reject with --full matches Python", ["--reject", "--full", "slug", "b"], {
     files: {},
     home: { "assets.yaml": "version: 1\n" },
@@ -474,15 +504,42 @@ const cases: Case[] = [
     },
   ),
   decide(
-    "--reject with --plans-dir scans that dir for Decisions candidates",
-    ["--reject", "--plans-dir", "alt", "slug", "b"],
+    "--reject records matching candidates and preserves an earlier rejection",
+    ["--reject", "--plans-dir", "alt", "--assets", "settings.yaml", "slug", "b", ...NOW],
     {
-      defers: true,
-      files: {},
+      files: { "settings.yaml": "{}\n" },
       setup: (w) => {
         mkdirSync(join(w, "alt"));
-        writeFileSync(join(w, "alt", "slug.md"), base);
-        writeFileSync(join(w, "alt", "other.md"), base10);
+        writeFileSync(
+          join(w, "alt", "slug.md"),
+          base
+            .replaceAll("| Updated |", "| Updated | Rejected decisions |")
+            .replace(SEP9, SEP9 + " --- |")
+            .split("\n")
+            .map((line) =>
+              ["a", "b", "c", "d"].some((id) => line.startsWith(`| ${id} |`))
+                ? line + ' ["existing"] |'
+                : line,
+            )
+            .join("\n")
+            .replace("#2", "acme/app#2"),
+        );
+        writeFileSync(join(w, "alt", "other.md"), base10.replace("#1", "acme/app#2"));
+      },
+    },
+  ),
+  decide(
+    "defers before writing when a matched candidate is unmodelled",
+    ["p.md", "b", "--reject", "--plans-dir", "alt", ...NOW],
+    {
+      defers: true,
+      files: { "p.md": base.replace("#2", "acme/app#2") },
+      setup: (w) => {
+        mkdirSync(join(w, "alt"));
+        writeFileSync(
+          join(w, "alt", "other.md"),
+          base10.replace("#1", "acme/app#2").replace(decEntry, "[bad]"),
+        );
       },
     },
   ),

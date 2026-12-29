@@ -167,7 +167,12 @@ export function formatScopeList(scopes: readonly string[]): string {
   return shown(scopes.join(", "), 100);
 }
 
-export function pauseOutput(plan: Plan, key: string, due: readonly YamlMap[]): string[] {
+export function pauseOutput(
+  plan: Plan,
+  key: string,
+  due: readonly YamlMap[],
+  full: boolean,
+): string[] {
   const layout = pauseLayout(plan);
   const only: Records = new Map([[key, ""]]);
   const snapshot = readPauseSnapshot(plan.path);
@@ -176,7 +181,7 @@ export function pauseOutput(plan: Plan, key: string, due: readonly YamlMap[]): s
     ...(due.length === 0 ? [] : followupTargets(plan, layout, only, snapshot.threads, due)),
   ];
   if (targets.length === 0) return [`action: ${holdOf(plan.path, key)}`];
-  if (targets.length <= 10) return [...targets, `action: ${CANCEL}`];
+  if (full || targets.length <= 10) return [...targets, `action: ${CANCEL}`];
   return [
     ...targets.slice(0, 10),
     `… ${targets.length - 10} more (rerun with --full)`,

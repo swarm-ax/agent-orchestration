@@ -23,13 +23,13 @@ import { readStableRetry, replaceChecked, type readStable } from "../../plan-cat
 import { checkLockPath, holdPlanLock } from "../../plan-catalog/lock.ts";
 import { expandUser, pyJoin } from "../shared/paths.ts";
 import { Deferral, deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
+import { isAbsent, planTarget, realPathOf, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 import { planOf, scanPlanBody, type PlansBase } from "./plan-text.ts";
 
 /** The caller's `env` supplies `PATH` and the `AO_PLAN_LOCK_FD` of a parent that holds the plan's lock. */
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
 
-export const MAX_PLAN_BYTES = 4 * 1024 * 1024;
+const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 // A bare or relative path of plain segments: no `~`, `.`, `..` or empty segment, so `realpath`
 // and `expanduser` cannot read the name any other way than the port does. A hidden segment
 // (`.config`, `..d`) is a plain name to both.
@@ -77,15 +77,40 @@ export const plainName = (name: string): boolean => SPELLING.test(name);
  * `_item_path`: a bare name that names nothing in the working directory is `plans/<name>.md`
  * beside assets.yaml. Only callers that use the path literally can opt into opaque characters.
  */
-export function locateNamed(env: PlansEnv, name: string, opaque = false): string | undefined {
+function namedPlanPath(
+  env: PlansEnv,
+  name: string,
+  opaque: boolean,
+  plansDir?: string,
+): string | undefined {
   if (opaque) opaqueArgument(name, env.env);
   const spelling = opaque ? name.replace(NON_ASCII, "x") : name;
   if (!SPELLING.test(spelling)) return undefined;
   const here = resolve(env.cwd, name);
-  const opaqueEnv = opaque ? env.env : undefined;
-  if (name.includes("/") || !isAbsent(here)) return planAt(here, opaqueEnv);
+  if (name.includes("/") || !isAbsent(here)) return here;
   const file = name.endsWith(".md") ? name : `${name}.md`;
-  return planAt(resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file), opaqueEnv);
+  return resolve(plansDirectory(env, plansDir), file);
+}
+
+export function locateNamed(
+  env: PlansEnv,
+  name: string,
+  opaque = false,
+  plansDir?: string,
+): string | undefined {
+  const target = namedPlanPath(env, name, opaque, plansDir);
+  return target === undefined ? undefined : planAt(target, opaque ? env.env : undefined);
+}
+
+export function missingNamed(env: PlansEnv, name: string, plansDir?: string): string {
+  const target = namedPlanPath(env, name, true, plansDir) ?? deferNow("plan path needs Python");
+  return printable(realPathOf(target), env.env);
+}
+
+export function plansDirectory(env: PlansEnv, plansDir?: string): string {
+  return plansDir === undefined
+    ? resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans")
+    : resolve(env.cwd, plansDir);
 }
 
 /** Resolve links before applying parent segments, even when a link target is missing. */
