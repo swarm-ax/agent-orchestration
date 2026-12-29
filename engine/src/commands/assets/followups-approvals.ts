@@ -45,14 +45,14 @@ function readingScopes(pool: YamlMap, model: YamlMap | undefined): YamlMap[] {
   return !split && (!family || family === model.get("family")) ? [pool] : [];
 }
 
-function windowKey(raw: string): string | number {
+export function windowKey(raw: string): string | number {
   const folded = strip(raw).toLowerCase();
   const label = aliases.get(folded) ?? folded;
   const match = duration.exec(label);
   return match ? Number(match[1]) * (seconds[match[2] ?? ""] ?? 0) : label;
 }
 
-function scopeKeys(pool: YamlMap, scope: YamlMap): string[] {
+export function scopeKeys(pool: YamlMap, scope: YamlMap): string[] {
   const group = scope === pool ? undefined : scope.get("name");
   const prefix = `(${pyRepr(scalarText(pool.get("id")))}, ${group === undefined || group === null ? "None" : pyRepr(scalarText(group))}, `;
   const raw = scopeSamples(scope).map((s) =>
@@ -88,15 +88,19 @@ function canonicalScopeLiteral(literal: string): boolean {
   });
 }
 
-function validBoundRow(row: YamlValue): boolean {
-  if (!(row instanceof Map) || row.size < 2) return false;
-  const scope = row.get("scope");
+export function canonicalBoundScope(scope: YamlValue | undefined): scope is string {
   if (typeof scope !== "string" || Array.from(scope).length > 4096) return false;
   const match = scopeShape.exec(scope);
   return (
-    match !== null &&
-    canonicalScopeLiteral(match[1] ?? "") &&
-    canonicalScopeLiteral(match[2] ?? "") &&
+    match !== null && canonicalScopeLiteral(match[1] ?? "") && canonicalScopeLiteral(match[2] ?? "")
+  );
+}
+
+function validBoundRow(row: YamlValue): boolean {
+  return (
+    row instanceof Map &&
+    row.size >= 2 &&
+    canonicalBoundScope(row.get("scope")) &&
     [...row.keys()].every((key) => ["scope", "resets_at", "used_percent"].includes(key)) &&
     (!row.has("resets_at") || fixedTime(row.get("resets_at")) !== undefined) &&
     (!row.has("used_percent") || percent(row.get("used_percent")))
