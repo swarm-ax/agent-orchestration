@@ -60,6 +60,7 @@ export function strictFolds(
     modelsById(data.catalog),
   );
   let ref: number | undefined;
+  let previous: number | undefined;
   const elapsed = (a: number, b: number) => (a - b) / 1_000_000 / 86400 / data.settings.halfLife;
   const pending = new Set<Entry>();
   const update = (entry: Entry, revert: boolean) => {
@@ -79,6 +80,10 @@ export function strictFolds(
     entry.weight = weight;
   };
   return (stamp) => {
+    if (previous !== undefined && stamp < previous)
+      throw new Error("IncrementalFold.advance requires non-decreasing timestamps");
+    if (stamp === previous) return evidence;
+    previous = stamp;
     ref ??= stamp;
     if (elapsed(stamp, ref) > 256) {
       const factor = 2 ** -elapsed(stamp, ref);
