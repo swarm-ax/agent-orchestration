@@ -198,18 +198,34 @@ export const sameProject = (row: Row, repo: string, aliases: Aliases): boolean =
   return typeof named === "string" && (aliasRepo(named, aliases) ?? named) === repo;
 };
 
+/** The ref and identity facts a row states, then the issues it links. */
+function statedLabels(row: Row): string[] {
+  const id = row.get("ref_identity");
+  const facts: unknown[] =
+    id instanceof Map ? [id.get("item_id"), id.get("local_id"), id.get("claim")] : [];
+  const links = row.get("linked_issues");
+  const listed: readonly unknown[] = Array.isArray(links) ? links : [];
+  const values: unknown[] = [row.get("ref"), ...facts, ...listed];
+  return values.filter((value) => typeof value === "string");
+}
+
 /** A row that may state this subject's item, which Python weighs when another project wrote it. */
 export function sharesItem(row: Row, subject: Subject): boolean {
   const { claim, raw } = subject;
+  const cleaned = cleanRef(raw);
+  const label = text(row, "ref");
   if (claim === undefined) {
     const fact = row.get("ref_identity");
-    const stated =
-      candidateNumber(row) ?? (fact instanceof Map ? text(fact, "local_id") : text(row, "ref"));
-    return stated === raw;
+    const facts =
+      fact instanceof Map ? [text(fact, "local_id"), text(fact, "claim")] : ([] as string[]);
+    const wanted = new Set([raw, cleaned ?? raw]);
+    const stated = [label, ...facts].flatMap((value) => [value, cleanRef(value) ?? value]);
+    return wanted.has(candidateNumber(row) ?? "") || stated.some((value) => wanted.has(value));
   }
-  // A label the ledger cut at 64 characters states no number, and one may pad it with zeros.
-  const label = text(row, "ref");
-  if (label.length === 64 && cleanRef(raw)?.startsWith(label) === true) return true;
+  // A label the ledger cut at 64 characters states no number, and one may pad or encode it.
+  if (label.length === 64 && cleaned?.startsWith(label) === true) return true;
+  if (cleaned?.length === 64 && cleanRef(label) === cleaned) return true;
+  if (statedLabels(row).some((value) => value.includes("%"))) return true;
   let first = 0;
   while (claim.item[first] === "0" && first < claim.item.length - 1) first += 1;
   return mentions(row, `0*${claim.item.slice(first)}`);
@@ -277,6 +293,7 @@ function exactLabel(row: Row, subject: Subject): boolean {
   // A row with no identity states its number only in the label, even one cleaning mangled.
   return (
     candidateNumber(row) === item ||
+    claimOf(text(row, "ref"))?.item === item ||
     (!row.has("ref_identity") && text(row, "ref").endsWith(`-${item}`))
   );
 }
@@ -292,7 +309,11 @@ function spells(row: Row, raw: string, key: Key): boolean {
     .map((form) => cleanRef(form) ?? "")
     .filter((form) => form !== "" && form.length < 64);
   const accepted = new Set([...forms, ...cleaned]);
-  return [text(row, "ref"), raw].every((label) => accepted.has(label));
+  // An input the ledger cuts at 64 characters is read with its host folded.
+  const slash = raw.indexOf("/");
+  const input =
+    cleanRef(raw)?.length === 64 ? raw.slice(0, slash).toLowerCase() + raw.slice(slash) : raw;
+  return [text(row, "ref"), input].every((label) => accepted.has(label));
 }
 
 const equal = (a: Key | undefined, b: Key | undefined): boolean =>
@@ -324,11 +345,5 @@ export function advisoryLine(subject: Subject, diff: Diff): string {
 /** Whether any stored label of a row states the number `item`. */
 export function mentions(row: Row, item: string): boolean {
   const number = pythonRegex(String.raw`(?<![0-9])` + item + String.raw`(?![0-9])`);
-  const id = row.get("ref_identity");
-  const facts: unknown[] =
-    id instanceof Map ? [id.get("item_id"), id.get("local_id"), id.get("claim")] : [];
-  const links = row.get("linked_issues");
-  const listed: readonly unknown[] = Array.isArray(links) ? links : [];
-  const values: unknown[] = [row.get("ref"), ...facts, ...listed];
-  return values.some((value) => typeof value === "string" && number.test(value));
+  return statedLabels(row).some((value) => number.test(value));
 }
