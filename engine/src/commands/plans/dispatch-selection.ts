@@ -46,6 +46,11 @@ export type PreparedSelection = {
  * receipt using the existing read-only dispatch-check helpers. Defers on any mismatch, missing
  * setting, scope issue, retro reservation, or unported case so Python handles it with zero writes.
  */
+function deferOnOtherWorker(bound: { worker?: unknown } | undefined, thread: string): void {
+  if (typeof bound?.worker === "string" && bound.worker !== "" && bound.worker !== thread)
+    deferNow("bound receipt carries a different worker");
+}
+
 export function checkSelectionDispatch(
   env: DispatchEnv & { env: Readonly<Record<string, string | undefined>> },
   item: string,
@@ -91,12 +96,7 @@ export function checkSelectionDispatch(
   if (shorthandScope(item, found, dEnv).status !== "allow")
     deferNow("selection scope needs Python");
   const checked = requireAttempt(args, found, dEnv);
-  if (
-    typeof checked.bound?.worker === "string" &&
-    checked.bound.worker !== "" &&
-    checked.bound.worker !== thread
-  )
-    deferNow("bound receipt carries a different worker");
+  deferOnOtherWorker(checked.bound, thread);
   if (file?.worker !== undefined && file.worker !== thread)
     return handled(1, ["action: use an observation for the recorded worker and run"]);
   if (contextMismatch(args, found.row) !== undefined) deferNow("selection context mismatch");
