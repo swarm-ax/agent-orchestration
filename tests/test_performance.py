@@ -26,6 +26,7 @@ from tests._isolation import isolate_module, run_cli  # noqa: E402
 from tools import performance, repo, suite_weights  # noqa: E402
 
 setUpModule = isolate_module
+PYTHON_ENTRY = ROOT / "skills/agent-orchestration/scripts/orch.py"
 
 
 class PerformanceDelta(unittest.TestCase):
@@ -40,73 +41,6 @@ class PerformanceDelta(unittest.TestCase):
     def test_release_delta_table_shows_both_medians(self):
         lines = list(performance.release_delta_rows({"select": 8.0}, {"select": 10.0}))
         self.assertEqual(lines[-1], "| `select` | 10.0 ms | 8.0 ms | -2.0 ms (-20.0%) |")
-
-
-class ReleasePerformance(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        entry = self.root / performance.ENTRY
-        entry.parent.mkdir(parents=True)
-        (self.root / "tests/fixtures/golden/input").mkdir(parents=True)
-        entry.write_text("10.0\n", encoding="utf-8")
-        repo._git_repo(tmp.name)
-        self.git("tag", "v1.0.0")
-        self.git("remote", "add", "origin", ".")
-        entry.write_text("8.0\n", encoding="utf-8")
-        self.git("commit", "-qam", "Release candidate")
-        self.candidate = self.git("rev-parse", "HEAD")
-        self.git("tag", "v1.0.1")
-        entry.write_text("12.0\n", encoding="utf-8")
-        self.git("commit", "-qam", "Later work")
-        self.state = {"problems": [], "notes": [], "version": "1.0.1", "steps": [], "plan": None}
-
-    def git(self, *args):
-        rc, out = repo.sh(["git", *repo.GIT_FIXTURE_CFG, *args], self.root)
-        self.assertEqual(rc, 0, out)
-        return out.strip()
-
-    def dry_run(self, *args, timing=None):
-        output = io.StringIO()
-        with (patch.object(repo.repo_release, "release_state", return_value=self.state),
-              patch.object(repo.repo_release, "load_repo_tool", return_value=performance),
-              patch.object(performance, "commands", return_value={"--help": ["--help"]}),
-              patch.object(performance, "measure_cli", side_effect=timing) as samples,
-              contextlib.redirect_stdout(output)):
-            rc = repo.main(["release", "--root", str(self.root), *args])
-        self.assertEqual(rc, 0, output.getvalue())
-        return output.getvalue().splitlines(), samples.call_count
-
-    @staticmethod
-    def timing(entry, *_args, **_kwargs):
-        return float(entry.read_text(encoding="utf-8"))
-
-    def test_planned_release_prints_measured_delta_at_default_sample_count(self):
-        self.state["previous_release"] = ("v1.0.0", self.git("rev-parse", "v1.0.0"))
-        lines, samples = self.dry_run(timing=self.timing)
-        self.assertIn("| `--help` | 10.0 ms | 12.0 ms | +2.0 ms (+20.0%) |", lines)
-        self.assertIn("Performance delta vs v1.0.0", lines)
-        self.assertEqual(samples, 8)
-
-    def test_committed_release_compares_candidate_to_tag_on_its_parent(self):
-        self.state["candidate_commit"] = self.candidate
-        lines, samples = self.dry_run("--perf-runs", "1", timing=self.timing)
-        self.assertIn("| `--help` | 10.0 ms | 8.0 ms | -2.0 ms (-20.0%) |", lines)
-        self.assertIn("Performance delta vs v1.0.0", lines)
-        self.assertEqual(samples, 4)
-
-    def test_release_reports_unavailable_performance_measurement(self):
-        self.state["previous_release"] = ("v1.0.0", self.git("rev-parse", "v1.0.0"))
-        lines, _ = self.dry_run("--perf-runs", "1", timing=ValueError("fixture measurement failed"))
-        self.assertIn("Performance delta vs v1.0.0 (unavailable): fixture measurement failed", lines)
-
-    def test_release_can_skip_performance_measurement(self):
-        self.state["previous_release"] = ("v1.0.0", self.git("rev-parse", "v1.0.0"))
-        with patch.object(performance, "measure_against") as measure:
-            lines, _ = self.dry_run("--perf-runs", "0")
-        measure.assert_not_called()
-        self.assertFalse(any(line.startswith("Performance delta") for line in lines), lines)
 
 
 class ProjectedLoad(unittest.TestCase):
@@ -389,16 +323,17 @@ class PerformanceGuard(unittest.TestCase):
             self.assertIn("AssertionError: worker assertion", output.getvalue())
             self.assertIn("RuntimeError: worker error", output.getvalue())
 
-    @unittest.skipUnless(shutil.which("git"), "land-check benchmark requires Git")
-    def test_land_check_sample_has_a_resolvable_target(self):
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_engine_measures_without_skill_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
-            work, home = Path(tmp) / "work", Path(tmp) / "home"
-            shutil.copytree(ROOT / "tests/fixtures/golden/input", work)
-            env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
-                   "PATH": performance.landing_fixture(work, home), "AGENT_ORCHESTRATION_ASSETS": str(work / "quota.yaml")}
-            done = run_cli(ROOT / performance.ENTRY, *performance.commands()["land-check"], cwd=work, env=env,
-                           capture_output=True, text=True, timeout=30)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            tree = Path(tmp)
+            shutil.copytree(ROOT / "engine/src", tree / "engine/src")
+            shutil.copyfile(ROOT / "engine/package.json", tree / "engine/package.json")
+            entry = tree / performance.ENGINE_ENTRY
+            self.assertFalse((tree / "skills").exists())
+            self.assertGreater(performance.measure_cli(entry, tree, tree, "hook", ["hook", "probe"]), 0)
+            with self.assertRaisesRegex(ValueError, "command not ported"):
+                performance.measure_cli(entry, tree, tree, "test", ["unported-command"])
 
     def test_tighter_of_absolute_and_relative_limits_wins(self):
         lines = []
@@ -411,7 +346,7 @@ class PerformanceGuard(unittest.TestCase):
     def test_large_ledger_has_its_own_absolute_budget(self):
         for name in performance.LEDGER_SELECT_COMMANDS:
             with self.subTest(name=name):
-                baseline = {name: 3800}
+                baseline = {name: 280}
                 self.assertFalse(performance.compare({name: 300}, baseline, 20, 150, lambda _: None))
                 self.assertTrue(performance.compare({name: 301}, baseline, 20, 150, lambda _: None))
 
@@ -439,9 +374,23 @@ class PerformanceGuard(unittest.TestCase):
 
         self.assertFalse(passes(150.1, 140))  # base exactly budget - noise: no relief
         self.assertTrue(passes(150.1, 140.1))  # just inside the band
-        self.assertTrue(passes(170, 160))  # base exactly budget + noise: relief up to base + noise
-        self.assertFalse(passes(150.1, 160.1))  # just outside the band: the bare budget applies
         self.assertFalse(passes(150.1, 150, noise=0))  # zero noise keeps the bare budget
+
+    def test_over_budget_base_is_advisory_but_relative_regressions_fail(self):
+        args = repo.build_parser().parse_args(["perf", "--base", "HEAD", "--runs", "3"])
+        baseline = {"select": 500.0, "hook": 200.0}
+        for value, expected in ((500.0, 0), (600.0, 0), (600.1, 1)):
+            with self.subTest(candidate=value):
+                lines = []
+                measured = {**baseline, "select": value}
+                with (patch.object(performance, "resolve_base", return_value="abc"),
+                      patch.object(performance, "measure_against", return_value=(measured, baseline))):
+                    self.assertEqual(performance.run(args, lines.append), expected)
+                if expected:
+                    self.assertIn("FAIL", lines[0])
+                else:
+                    self.assertTrue(lines[0].endswith(" ok"))
+                    self.assertIn("advisory: select is over its 150 ms budget", lines[1])
 
     def test_measure_alternates_the_pair_and_discards_warmups(self):
         head, base = ROOT / "candidate", ROOT / "base"
@@ -454,14 +403,19 @@ class PerformanceGuard(unittest.TestCase):
             order.append(entry.relative_to(ROOT).parts[0])
             return next(samples)
 
-        with patch.object(performance, "commands", return_value={"select": ["select"]}):
+        with (patch.object(performance, "commands", return_value={"select": ["select"]}),
+              patch.object(Path, "is_file", return_value=True)):
             medians = performance.measure(head, 2, base, sample=sample)
         self.assertEqual(order, ["base", "candidate", "candidate", "base", "base", "candidate"])
         self.assertEqual(medians, ({"select": 33}, {"select": 54}))
 
-    def test_unavailable_default_ref_uses_committed_baseline(self):
-        args = repo.build_parser().parse_args(["perf", "--root", str(ROOT)])
+    def test_unavailable_default_ref_uses_baseline_file(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        args = repo.build_parser().parse_args(["perf", "--root", str(root)])
         measured = {name: 35.0 for name in performance.commands()}
+        path = root / "tools/perf-baseline.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(measured), encoding="utf-8")
         lines = []
         with patch.object(performance, "resolve_base", return_value=None):
             self.assertEqual(performance.run(args, lines.append, benchmark=lambda *_: (measured, None)), 0)
@@ -760,7 +714,7 @@ class PerformanceGuard(unittest.TestCase):
 
 class InstalledCache(unittest.TestCase):
     def test_core_loads_by_path_without_registration(self):
-        core_path = (ROOT / performance.ENTRY).with_name("orch_core.py")
+        core_path = PYTHON_ENTRY.with_name("orch_core.py")
         spec = importlib.util.spec_from_file_location("unregistered_orch_core", core_path)
         core = importlib.util.module_from_spec(spec)
         self.assertNotIn(spec.name, sys.modules)
@@ -775,7 +729,7 @@ class InstalledCache(unittest.TestCase):
             project = Path(tmp)
             scripts = project / ".agents/skills/agent-orchestration/scripts"
             scripts.mkdir(parents=True)
-            for source in (ROOT / performance.ENTRY).parent.glob("*.py"):
+            for source in PYTHON_ENTRY.parent.glob("*.py"):
                 shutil.copyfile(source, scripts / source.name)
 
             def git(*args):

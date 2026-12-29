@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
-from tests.test_capacity_performance import write_a5
+from tests.test_capacity_performance import PYTHON_SELECT, write_a5
 from tools import performance, repo_hot_path
 
 setUpModule = isolate_module
@@ -52,7 +52,7 @@ def _measure(invoke):
 
 
 def _commands(work):
-    select = performance.commands()[performance.LARGE_LEDGER_SELECT]
+    select = PYTHON_SELECT
     (work / "brief.md").write_text("Summarize the fixture.\n", encoding="utf-8")
     (work / "task.launch.yaml").write_text(
         "role: implementer\nbrief: brief.md\n"

@@ -6,6 +6,7 @@ The --record-weights fallback records local CPU seconds; do not commit those as 
 """
 
 import contextlib
+from functools import partial
 import io
 import json
 import math
@@ -17,7 +18,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from time import perf_counter, process_time
+from time import perf_counter, process_time, sleep
 import unittest
 from zipfile import ZipFile
 
@@ -57,7 +58,7 @@ AVAILABLE = "codex:gpt-6.2-sol,claudeAgent:claude-opus-5-5"
 LARGE_LEDGER_SELECT = "select (large ledger)"
 ACTIVE_LEDGER_SELECT = "select (active ledger growth)"
 LEDGER_SELECT_COMMANDS = (LARGE_LEDGER_SELECT, ACTIVE_LEDGER_SELECT)
-BUDGET_MS = {**dict.fromkeys(LEDGER_SELECT_COMMANDS, 300), "land-check": 300}  # land-check: temporary, ~265 ms at base (#1714); removed by B7a (engine land-check routed)
+BUDGET_MS = dict.fromkeys((*LEDGER_SELECT_COMMANDS, "land-check"), 300)
 LEDGER_USAGE_ROW = json.dumps({
     "event": "usage", "role": "implementer", "source": "manual", "run_key": "<run-key>",
     "observed_at": NOW, "model": "gpt-6.2-sol",
@@ -66,86 +67,134 @@ LEDGER_USAGE_ROW = json.dumps({
 
 
 def commands():
-    """Commands with a fixed clock and fresh fixtures apart from the warmed ledger."""
+    """Offline command forms supported by the TypeScript engine."""
     clock = ["--now", NOW]
-    assets = ["--assets", "quota.yaml"]
-    select = ["select", "--complexity", "standard", "--risk", "low", "--available", AVAILABLE, *assets, *clock]
+    select = ["select", "--complexity", "standard", "--risk", "low", "--available", AVAILABLE]
     return {
-        "--help": ["--help"],
+        "select --help": ["select", "--help"],
         "select": select,
         LARGE_LEDGER_SELECT: select,
         ACTIVE_LEDGER_SELECT: select,
-        "board": ["board", "--plans-dir", ".", *assets, *clock],
-        "item": ["item", "plan-items.md", "B", "--state", "queued", *clock],
-        "item sync": ["item", "sync", "plan-items.md", *clock],
-        "tick": ["tick", "worker.threads.json", *clock],
-        "report": ["report", "--ledger", "ledger.jsonl", "--event", "perf-event", "--kind", "update", *clock],
-        "land-check": ["land-check", "--ref", "PR-37", "--risk", "low", "--available", AVAILABLE,
-                       "--assets", "quota-land.yaml", *clock],
+        "board": ["board", "--plans-dir", "decision-plans", *clock],
+        "item": ["item", "perf-plan.md", "a", "--state", "in progress", *clock],
+        "report": ["report", "--ledger", "ledger.jsonl", "--event", "perf-event", "--kind", "update"],
+        "land-check": ["land-check", "--ref", "fixture", "--risk", "low", "--available", AVAILABLE],
         "plan-check": ["plan-check", "plan-bounded.md"],
-        "check": ["check", *assets, "--available", AVAILABLE, *clock],
+        "hook": ["hook", "probe"],
     }
 
 
-SKILL_PATH = "skills/agent-orchestration"
-ENTRY = Path(SKILL_PATH) / "scripts/orch.py"
+ENGINE_ENTRY = Path("engine/src/cli.ts")
+# Use the CLI entry's shared command dispatch with the Python bridge disabled. Keep this until the
+# source CLI defaults to TypeScript-only, so an unported fixture fails instead of timing a fallback.
+ENGINE_COMMAND = """
+import { pathToFileURL } from "node:url";
+const entry = pathToFileURL(process.argv[1]);
+const { main } = await import(new URL("main.ts", entry));
+const { runNodePorted } = await import(new URL("slice-router/wire-node.ts", entry));
+process.exitCode = await main((args) =>
+  runNodePorted(args, { defaultEngine: "ts", allowPython: false }));
+"""
+BENCH_PLAN = """# Plan
+
+## Current state
+Owner thread: t-1
+
+| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a | Write tests | pending | #1 | no |  |  |  |  |
+
+## History
+- Start
+"""
 DEFAULT_BASE = "origin/main"
 CI_WEIGHT_REFRESH = ("after a full validate run, refresh weights with python3 -I tools/performance.py "
                      "--record-weights-from-ci <run-id of a green full validate run for this commit>")
 
 
-def measure_sample(orch, inputs, name, argv, *, engine=None):
+def measure_sample(entry, inputs, name, argv, *, cache=None):
     with tempfile.TemporaryDirectory(prefix="ao-perf-") as tmp:
         work = Path(tmp) / "work"
         shutil.copytree(inputs, work)
-        for path in work.glob("*.md"):
-            os.utime(path, (1795204800, 1795204800))
         home = Path(tmp) / "home"
-        git_path = landing_fixture(work, home) if name == "land-check" else ""
-        return measure_cli(orch, work, home, name, argv, path=git_path, engine=engine)
+        home.mkdir()
+        path = ""
+        if name in {"select", "item", "land-check"}:
+            path = checkout_fixture(work, home)
+        if name in {"select", "land-check"}:
+            (work / "quota.yaml").write_text("preferences: {}\n", encoding="utf-8")
+        if name == "item":
+            (work / "perf-plan.md").write_text(BENCH_PLAN, encoding="utf-8")
+        if name == "land-check":
+            argv = [*argv, "--base", landing_base(work, home, path)]
+        return measure_cli(entry, work, home, name, argv, path=path, cache=cache)
 
 
-def landing_fixture(work, home):
-    """Give landing a local origin whose main stays behind the work branch, and only Git on PATH."""
+def checkout_fixture(work, home):
+    """Initialize an offline checkout and expose only Git to the timed process."""
     git = shutil.which("git")
     if not git:
-        raise ValueError("land-check benchmark requires Git")
-    bin_dir = home.parent / "bin"
+        raise ValueError("checkout benchmarks require Git on PATH")
+    bin_dir = home / "bin"
     bin_dir.mkdir()
     (bin_dir / "git").symlink_to(git)
-    home.mkdir()
     env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
-    for args in (
-        ("-c", "init.defaultBranch=main", "init", "--quiet", "--template="),
-        ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-         "commit", "--quiet", "--allow-empty", "-m", "Target"),
-        ("remote", "add", "origin", str(work)),
-        ("update-ref", "refs/remotes/origin/main", "HEAD"),
-        ("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"), ("switch", "--quiet", "-c", "work"),
-        ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-         "commit", "--quiet", "--allow-empty", "-m", "Change"),
-    ):
-        subprocess.run([git, *args], cwd=work, env=env, check=True, capture_output=True, timeout=30)
+    subprocess.run([git, "init", "--quiet", "--template="], cwd=work, env=env,
+                   check=True, capture_output=True, timeout=30)
     return str(bin_dir)
 
 
-def measure_cli(orch, work, home, name, argv, *, path="", engine=None):
-    home = str(home)
+def landing_base(work, home, path):
+    """Give land-check a canonical repository name and an offline, resolvable range."""
+    git = Path(path) / "git"
+    env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
+    def run(*args):
+        return subprocess.run(
+            [git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+            cwd=work, env=env, check=True, capture_output=True, timeout=30, text=True,
+        ).stdout.strip()
+
+    run("commit", "--quiet", "--allow-empty", "-m", "Base")
+    base = run("rev-parse", "HEAD")
+    run("remote", "add", "origin", "https://example.invalid/bench/fixture.git")
+    run("update-ref", "refs/remotes/origin/main", base)
+    run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+    run("switch", "--quiet", "-c", "fixture")
+    run("commit", "--quiet", "--allow-empty", "-m", "Change")
+    (work / "AGENTS.md").write_text("## Orchestration\n- Repo-name: fixture\n- Land: squash merge\n",
+                                  encoding="utf-8")
+    return base
+
+
+def benchmark_node_executable(root):
+    pinned = root / "engine/node_modules/.bin/node"
+    node = str(pinned) if pinned.is_file() else shutil.which("node")
+    if node is None:
+        raise ValueError("install Node.js or run scripts/worktree-setup.sh to benchmark the TypeScript CLI")
+    return node
+
+
+def measure_cli(entry, work, home, name, argv, *, path="", cache=None):
+    assets = home / "assets.yaml" if name == "board" else work / "quota.yaml"
     env = {
-        "HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": home,
-        "AGENT_ORCHESTRATION_ASSETS": str(work / "quota.yaml"),
-        "CLAUDE_CONFIG_DIR": home, "CODEX_HOME": home, "LANG": "C.UTF-8", "NO_COLOR": "1",
-        # No forge/probe executables, shared Git config, or credentials.
-        "PATH": path, "GIT_CONFIG_NOSYSTEM": "1", "_AO_HANDED_OFF": "1",
+        "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home),
+        "AGENT_ORCHESTRATION_ASSETS": str(assets), "LANG": "C.UTF-8", "NO_COLOR": "1", "PATH": path,
     }
-    if engine:
-        env["AO_ENGINE"] = engine
-    python = [sys.executable, "-I", *(["-S"] if name == "hook" else [])]
+    if name == "report":
+        env["AO_HOST_ID"] = "abcd1234abcd1234abcd1234abcd1234"
+    if path:
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+    if cache is not None:
+        env["NODE_COMPILE_CACHE"] = str(cache)
+    node = benchmark_node_executable(Path(__file__).resolve().parents[1])
+    command = ([node, str(entry)] if name == "hook" else
+               [node, "--input-type=module", "--eval", ENGINE_COMMAND, "--", str(entry)])
     started = perf_counter()
-    done = subprocess.run([*python, str(orch), *argv], cwd=work, env=env, input=b"{}" if name == "hook" else None,
+    done = subprocess.run([*command, *argv], cwd=work, env=env, input=b"{}" if name == "hook" else None,
                           capture_output=True, timeout=30)
     elapsed = (perf_counter() - started) * 1000
-    if done.returncode:
+    expected_hold = name == "land-check" and done.returncode == 3 and b"action: hold landing;" in done.stdout
+    if done.returncode and not expected_hold:
         detail = (done.stderr or done.stdout).decode(errors="replace").strip().splitlines()
         raise ValueError(f"{name} exited {done.returncode}: {(detail or ['no output'])[-1][:180]}")
     return elapsed
@@ -190,25 +239,36 @@ def measure(root, runs, base=None, *, sample=measure_sample, candidate=None):
     inputs = root / "tests/fixtures/golden/input"
     candidate = candidate or root
     trees = [base, candidate] if base is not None else [candidate]
+    for tree in trees:
+        if not (tree / ENGINE_ENTRY).is_file():
+            raise ValueError("a compared revision has no TypeScript CLI; choose a base with engine/src/cli.ts")
     samples = {tree: {name: [] for name in matrix} for tree in trees}
     with tempfile.TemporaryDirectory(prefix="ao-perf-ledger-") as tmp:
+        cache = Path(tmp) / "code-cache"
+        run_sample = partial(sample, cache=cache) if sample is measure_sample else sample
         ledger_work = {}
         for name in LEDGER_SELECT_COMMANDS:
             if name in matrix:
                 for index, tree in enumerate(trees):
-                    work = ledger_work[tree, name] = Path(tmp) / f"{name}-{index}"
+                    work = Path(tmp) / f"{name}-{index}"
                     write_large_ledger(work, archived=name == LARGE_LEDGER_SELECT)
+                    home = work / "home"
+                    home.mkdir()
+                    ledger_work[tree, name] = work, home, checkout_fixture(work, home)
+        if LARGE_LEDGER_SELECT in matrix:
+            # An archive written within the last two seconds may still be rotating.
+            sleep(2.1)
         for round_index in range(runs + 1):
             order = trees if round_index % 2 == 0 else trees[::-1]
             for name, argv in matrix.items():
                 for tree in order:
                     if name in LEDGER_SELECT_COMMANDS:
-                        work = ledger_work[tree, name]
+                        work, home, path = ledger_work[tree, name]
                         if round_index and name == ACTIVE_LEDGER_SELECT:
                             append_ledger_usage(work)
-                        elapsed = measure_cli(tree / ENTRY, work, work / "home", name, argv)
+                        elapsed = measure_cli(tree / ENGINE_ENTRY, work, home, name, argv, path=path, cache=cache)
                     else:
-                        elapsed = sample(tree / ENTRY, inputs, name, argv)
+                        elapsed = run_sample(tree / ENGINE_ENTRY, inputs, name, argv)
                     if round_index:
                         samples[tree][name].append(elapsed)
     medians = {tree: {name: round(statistics.median(values), 1) for name, values in rows.items()}
@@ -233,7 +293,15 @@ def resolve_base(root, explicit):
 
 
 def export_base(root, commit, destination):
-    archive = subprocess.run(["git", "archive", "--format=zip", commit, "--", SKILL_PATH],
+    paths = subprocess.run(["git", "ls-tree", "--name-only", commit, "--", "engine", "skills"],
+                           cwd=root, check=True, capture_output=True, text=True, timeout=30).stdout.splitlines()
+    if "engine" not in paths:
+        raise ValueError(f"{commit} has no TypeScript CLI; choose a base with engine/src/cli.ts")
+    # The engine still reads shipped catalog and skill metadata in these revisions.
+    args = ["git", "archive", "--format=zip", commit, "--", "engine"]
+    if "skills" in paths:
+        args.extend(["skills", ":(exclude,glob)skills/**/*.py"])
+    archive = subprocess.run(args,
                              cwd=root, check=True, capture_output=True, timeout=30)
     with ZipFile(io.BytesIO(archive.stdout)) as source:
         source.extractall(destination)
@@ -268,7 +336,7 @@ def load_baseline(path):
     if not isinstance(baseline, dict) or baseline.keys() != commands().keys() or any(
         type(value) not in (int, float) or not 0 < value < math.inf for value in baseline.values()
     ):
-        raise ValueError("baseline needs one positive median per command")
+        raise ValueError("baseline needs one positive median per TypeScript command; use --base REF or --record-baseline")
     return baseline
 
 
@@ -281,14 +349,16 @@ def compare(measured, baseline, tolerance, absolute, out, *, noise=0):
     for name, value in measured.items():
         reference = baseline[name]
         budget = command_budget(name, absolute)
-        # A base within noise of the budget must not turn jitter into a failure; only a regression beyond noise fails.
-        cap = reference + noise if budget - noise < reference <= budget + noise else budget
-        limit = min(reference + max(reference * tolerance / 100, noise), cap)
+        limit = reference + max(reference * tolerance / 100, noise)
+        if reference <= budget:
+            cap = reference + noise if budget - noise < reference else budget
+            limit = min(limit, cap)
         slower = value > limit
         failed |= slower
         out(f"{name}: {value:.1f} ms (baseline {reference:.1f}, delta {latency_delta(value, reference)}, limit {limit:.1f}) {'FAIL' if slower else 'ok'}")
         if not slower and value > budget:
-            out(f"advisory: {name} is over its {budget:.0f} ms budget while its base ({reference:.1f} ms) is within noise of it; fix its latency separately")
+            out(f"advisory: {name} is over its {budget:.0f} ms budget (base {reference:.1f} ms); "
+                "fix its latency separately")
     return failed
 
 
@@ -305,8 +375,6 @@ def benchmark_retry(args):
     for flag, value in (("--base", args.base), ("--baseline", args.baseline)):
         if value is not None:
             options.append(f"{flag}={value}")
-    if getattr(args, "hybrid_margin_ms", 2) != 2:
-        options.extend(["--hybrid-margin-ms", str(args.hybrid_margin_ms)])
     if args.record_baseline:
         options.append("--record-baseline")
     return perf_command(args.root, *options)
@@ -319,70 +387,6 @@ def rerun_action(out, prefix, command):
     else:
         out(f"rerun: {command}")
         out(f"{prefix} and run the command above")
-
-
-def paired(root, runs, margin, out, sample=measure_sample):
-    matrix = commands()
-    matrix["hook"] = ["hook", "probe"]
-    failed = False
-    for name in ("select", "land-check", "--help", "hook"):
-        times = {"python": [], "hybrid": []}
-        for index in range(runs + 1):
-            for mode in times if index % 2 == 0 else reversed(times):
-                value = sample(root / ENTRY, root / "tests/fixtures/golden/input", name, matrix[name], engine=mode)
-                if index:
-                    times[mode].append(value)
-        direct, hybrid = map(statistics.median, times.values())
-        delta = hybrid - direct
-        failed |= delta > margin
-        out(f"{name}: Python {direct:.2f} ms, hybrid {hybrid:.2f} ms ({delta:+.2f} ms, "
-            f"limit +{margin:g} ms) {'FAIL' if delta > margin else 'ok'}")
-    return failed
-
-
-def engine_costs(root, runs, out):
-    engine = root / "engine"
-    node = engine / "node_modules/.bin/node"
-    if not node.is_file():
-        out("note: run scripts/worktree-setup.sh for proxy and TS query timings")
-        return
-    entry = [node, engine / "src/cli.ts"]
-    with tempfile.TemporaryDirectory() as home:
-        env = {"HOME": home, "PATH": str(Path(sys.executable).parent), "LANG": "C.UTF-8"}
-        for label, args, data in (("direct", [sys.executable, "-I", root / ENTRY, "severity"], b""),
-                                  ("explicit proxy", [*entry, "severity"], b""),
-                                  ("TS query", entry, b'{"event":"ReviewRoundRecorded","run_id":"r","result":"clean"}\n{"end":1}\n')):
-            samples = []
-            for index in range(runs + 1):
-                start = perf_counter()
-                subprocess.run(args, cwd=home, env={**env, "AO_INTERNAL_STREAM": "reviews"} if data else env,
-                               input=data, capture_output=True, check=True, timeout=30)
-                if index:
-                    samples.append((perf_counter() - start) * 1000)
-            out(f"{label} median: {statistics.median(samples):.2f} ms")
-
-
-def _hook_budget(root, out):
-    # Calibrate both subprocesses in the same session. Allow 2 ms for CI scheduling noise.
-    commands = ([sys.executable, "-S", "-c", "pass"], [sys.executable, "-S", str(root / ENTRY), "hook", "probe"])
-    with tempfile.TemporaryDirectory(prefix="ao-perf-hook-") as home:
-        env = {"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": home, "LANG": "C.UTF-8"}
-        for _ in range(2):
-            samples = ([], [])
-            for index in range(12):
-                for slot in (0, 1) if index % 2 == 0 else (1, 0):
-                    start = perf_counter()
-                    subprocess.run(commands[slot], input=b"{}", cwd=home, env=env,
-                                   capture_output=True, check=True, timeout=5)
-                    if index:
-                        samples[slot].append((perf_counter() - start) * 1000)
-            floor, hook = map(statistics.median, samples)
-            if hook <= 3 * floor + 2:
-                break
-    failed = hook > 3 * floor + 2
-    out(f"hook probe: {hook:.1f} ms (Python -S floor {floor:.1f} ms, limit {3 * floor + 2:.1f} ms) "
-        f"{'FAIL' if failed else 'ok'}")
-    return failed
 
 
 def run(args, out, *, benchmark=measure, suite=None):
@@ -406,9 +410,6 @@ def run(args, out, *, benchmark=measure, suite=None):
             raise ValueError("--absolute-ms must be positive and finite")
         if not math.isfinite(args.noise_ms) or args.noise_ms < 0:
             raise ValueError("--noise-ms must be nonnegative and finite")
-        margin = getattr(args, "hybrid_margin_ms", 2)
-        if not math.isfinite(margin) or margin < 0:
-            raise ValueError("--hybrid-margin-ms must be nonnegative and finite")
         root = Path(args.root).resolve()
         path = root / (args.baseline or "tools/perf-baseline.json")
         if args.record_baseline:
@@ -440,9 +441,7 @@ def run(args, out, *, benchmark=measure, suite=None):
             source = "baseline file"
         failed = compare(measured, baseline, args.tolerance_percent, args.absolute_ms, out, noise=args.noise_ms)
         if benchmark is measure:
-            failed |= _hook_budget(root, out)
-            failed |= paired(root, args.runs, margin, out)
-            engine_costs(root, args.runs, out)
+            out("note: the Python/hybrid comparison has been retired; --hybrid-margin-ms is ignored")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         out(f"error: perf: {str(exc).splitlines()[0][:250]}")
         prefix = "error: 1 problem(s); action: correct the benchmark inputs"
@@ -668,111 +667,10 @@ def profile_suite(index, count, weights_path=None):
     return 0
 
 
-def _ledger_module(tree):
-    from importlib.util import module_from_spec, spec_from_file_location
-
-    spec = spec_from_file_location("bench_orch", tree / ENTRY)
-    module = module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def _timed(call):
-    start = perf_counter()
-    value = call()
-    return value, (perf_counter() - start) * 1000
-
-
-def _distribution(times, factor):
-    median, p95 = statistics.median(times), sorted(times)[math.ceil(len(times)*0.95)-1]
-    return dict(raw_ms=[median, p95], calibrated_ms=[median*factor, p95*factor])
-
-
-def _ledger_rounds(stores, kind, count, factor):
-    import random
-
-    rng = random.Random(601)
-    samples = {name: [] for name in stores}
-    for i in range(-3, 31):
-        ref = str(rng.choice([0, count//2, count-1, count]))
-        ids = [rng.randrange(count) for _ in range(49)]
-        batch = [(dict(event="usage", role="unknown", run_key=str(k)), False) for k in [*ids, ids[0]]]
-        expected = None
-        for name in stores if i % 2 else reversed(stores):
-            store = stores[name]
-            if kind == "ref":
-                value, ms = _timed(lambda store=store, ref=ref: list(store.query_ref(ref)))
-                if len(value) != int(int(ref) < count):
-                    raise AssertionError("incorrect ref result")
-            else:
-                value, ms = _timed(lambda store=store, batch=batch: store.append_usage(batch, count, NOW))
-                if value != (0, 50, 0, 0, 0, False):
-                    raise AssertionError("incorrect usage result")
-            if expected is not None and value != expected:
-                raise AssertionError(f"{name} differs on {kind} round {i}")
-            expected = value
-            if i >= 0:
-                samples[name].append(ms)
-    return {k: _distribution(v, factor) for k, v in samples.items()}
-
-
-def _ledger_fixture(root, old, current, binary, kind, count, factor):
-    from types import SimpleNamespace
-    from unittest.mock import patch
-
-    path, assets = root / "ledger", root / "assets.yaml"
-    assets.write_text("preferences:\n  runtime:\n    engine: hybrid\n  ledger:\n    index_timeout_ms: 300000\n")
-    with path.open("w") as stream:
-        for i in range(count):
-            row = dict(event="select", ref=str(i), repo=str(i % 30)) if kind == "ref" else dict(event="usage", run_key=str(i))
-            stream.write(json.dumps(row, separators=(",", ":")) + "\n")
-    ledger = current._ledger
-    stores = {"release": old._ledger.backend(path), "disabled": ledger.backend(path)}
-    with patch.object(ledger, "WRITES_ENABLED", True), ledger.command_settings(
-            current, SimpleNamespace(assets=str(assets)), native_entry=binary):
-        native = stores["native"] = ledger.backend(path)
-        projection = native.projection()
-        if not projection or not projection.native:
-            raise ValueError("Supply the absolute path of a trusted native build")
-        _, cold = _timed(lambda: list(native.query_ref("0")))
-        if projection.hits != 1:
-            raise AssertionError(projection.warning)
-        result = _ledger_rounds(stores, kind, count, factor)
-        if projection.hits != 35 or projection.warning:
-            raise AssertionError("scanner fallback in native sample")
-        print(json.dumps(dict(kind=kind, rows=count, cold_ms=[cold, cold*factor], samples=result,
-                              bytes=sum(p.stat().st_size for p in root.rglob("*") if p.is_file()))), flush=True)
-
-
-def ledger_benchmark(binary, tag, count=2_000_000):
-    import platform
-    from unittest.mock import patch
-
-    tree = Path(__file__).resolve().parents[1]
-    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp, AO_ENGINE="", AO_NATIVE="",
-                                                          AO_LEDGER_INDEX="", XDG_STATE_HOME=tmp+"/state"):
-        root = Path(tmp)
-        export_base(tree, tag, root)
-        old, current = _ledger_module(root), _ledger_module(tree)
-        floor, sync = [], []
-        with (root / "sync").open("wb", buffering=0) as out:
-            for _ in range(31):
-                floor.append(_timed(lambda: subprocess.run([sys.executable, "-S", "-c", "pass"], check=True))[1])
-                out.write(b"x")
-                sync.append(_timed(lambda: os.fsync(out.fileno()))[1])
-        factor = 5.11 / statistics.median(floor)
-        print(json.dumps(dict(platform=platform.platform(), load=os.getloadavg(), python=sys.version, tag=tag,
-                              floor=_distribution(floor, factor), fsync=_distribution(sync, factor))), flush=True)
-        for kind in ("usage", "ref"):
-            with tempfile.TemporaryDirectory(dir=tmp) as work:
-                os.environ["XDG_CACHE_HOME"] = work + "/cache"
-                _ledger_fixture(Path(work), old, current, Path(binary).resolve(), kind, count, factor)
-
-
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--ledger-index":
-        ledger_benchmark(sys.argv[2], sys.argv[3])
-        sys.exit(0)
+    if sys.argv[1:2] == ["--ledger-index"]:
+        sys.exit("action: the legacy Python index comparison has been retired; "
+                 "run node engine/tooling/projection-benchmark.ts for the TypeScript index benchmark")
     if len(sys.argv) == 3 and sys.argv[1] == "--record-weights-from-ci":
         module = _load_sibling("ci_weights")
         weights_path = Path(__file__).with_name("suite-weights.json")

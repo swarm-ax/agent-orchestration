@@ -1,20 +1,98 @@
 """Exercise pinned release plans against local Git history and a simulated forge."""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from tests import test_repo, test_repo_release_queue
 from tests._isolation import isolate_module
 from tests.test_repo import git, repo, write
+from tools import performance
 
 setUpModule = isolate_module
 LATER_FRAGMENT = "changes/later.md"
 RELEASE_BRANCH = "release/v1.0.1"
 RELEASE_REF = f"refs/heads/{RELEASE_BRANCH}"
+
+
+class ReleasePerformance(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        entry = self.root / performance.ENGINE_ENTRY
+        entry.parent.mkdir(parents=True)
+        (self.root / "tests/fixtures/golden/input").mkdir(parents=True)
+        entry.write_text("10.0\n", encoding="utf-8")
+        legacy = self.root / "skills/legacy/scripts/orch.py"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("raise AssertionError('Python CLI must not run')\n", encoding="utf-8")
+        repo._git_repo(tmp.name)
+        self.git("tag", "v1.0.0")
+        self.git("rm", "-q", "--", str(legacy))
+        self.git("remote", "add", "origin", ".")
+        entry.write_text("8.0\n", encoding="utf-8")
+        self.git("commit", "-qam", "Release candidate")
+        self.candidate = self.git("rev-parse", "HEAD")
+        self.git("tag", "v1.0.1")
+        entry.write_text("12.0\n", encoding="utf-8")
+        self.git("commit", "-qam", "Later work")
+        self.state = {"problems": [], "notes": [], "version": "1.0.1", "steps": [], "plan": None}
+
+    def git(self, *args):
+        rc, out = repo.sh(["git", *repo.GIT_FIXTURE_CFG, *args], self.root)
+        self.assertEqual(rc, 0, out)
+        return out.strip()
+
+    def dry_run(self, *args, timing=None):
+        output = io.StringIO()
+        with (patch.object(repo.repo_release, "release_state", return_value=self.state),
+              patch.object(repo.repo_release, "load_repo_tool", return_value=performance),
+              patch.object(performance, "commands", return_value={"--help": ["--help"]}),
+              patch.object(performance, "measure_cli", side_effect=timing) as samples,
+              contextlib.redirect_stdout(output)):
+            rc = repo.main(["release", "--root", str(self.root), *args])
+        self.assertEqual(rc, 0, output.getvalue())
+        return output.getvalue().splitlines(), samples.call_count
+
+    @staticmethod
+    def timing(entry, *_args, **_kwargs):
+        tree = entry.parents[2]
+        if list(tree.glob("skills/**/*.py")):
+            raise AssertionError("unexpected skill Python in the benchmark tree")
+        return float(entry.read_text(encoding="utf-8"))
+
+    def test_planned_release_prints_measured_delta_at_default_sample_count(self):
+        self.state["previous_release"] = ("v1.0.0", self.git("rev-parse", "v1.0.0"))
+        lines, samples = self.dry_run(timing=self.timing)
+        self.assertIn("| `--help` | 10.0 ms | 12.0 ms | +2.0 ms (+20.0%) |", lines)
+        self.assertIn("Performance delta vs v1.0.0", lines)
+        self.assertEqual(samples, 8)
+
+    def test_committed_release_compares_candidate_to_tag_on_its_parent(self):
+        self.state["candidate_commit"] = self.candidate
+        lines, samples = self.dry_run("--perf-runs", "1", timing=self.timing)
+        self.assertIn("| `--help` | 10.0 ms | 8.0 ms | -2.0 ms (-20.0%) |", lines)
+        self.assertIn("Performance delta vs v1.0.0", lines)
+        self.assertEqual(samples, 4)
+
+    def test_release_reports_unavailable_performance_measurement(self):
+        self.state["previous_release"] = ("v1.0.0", self.git("rev-parse", "v1.0.0"))
+        lines, _ = self.dry_run("--perf-runs", "1", timing=ValueError("fixture measurement failed"))
+        self.assertIn("Performance delta vs v1.0.0 (unavailable): fixture measurement failed", lines)
+
+    def test_release_can_skip_performance_measurement(self):
+        self.state["previous_release"] = ("v1.0.0", self.git("rev-parse", "v1.0.0"))
+        with patch.object(performance, "measure_against") as measure:
+            lines, _ = self.dry_run("--perf-runs", "0")
+        measure.assert_not_called()
+        self.assertFalse(any(line.startswith("Performance delta") for line in lines), lines)
 
 
 class TestReleaseCut(unittest.TestCase):
@@ -83,6 +161,24 @@ class TestReleaseCut(unittest.TestCase):
         self.assertEqual(git(remote, "rev-parse", "v1.0.1^{commit}").strip(), merged)
         self.assertTrue(Path(root, LATER_FRAGMENT).is_file())
         self.assertEqual(repo.release_plan(root, "HEAD")[2], [LATER_FRAGMENT])
+
+    def test_cut_without_python_skips_golden_regeneration(self):
+        root, remote = self.prepare("pr")
+        entry = Path(root, repo.ORCH_ENTRY)
+        original = entry.read_text(encoding="utf-8")
+        git(root, "rm", "--", repo.ORCH_ENTRY)
+        cut = self.advance(root, repo.FIX_FRAGMENT_PATH, repo.FIX_FRAGMENT)
+        self.advance(root, repo.ORCH_ENTRY, original)
+
+        rc, lines, _ = self.run_release(root, False, cut=cut, perf_runs=0)
+        self.assertEqual(rc, 0, lines)
+        self.assertIn("  consume 1 fragment(s), commit and push to release/v1.0.1", lines)
+
+        rc, lines, calls = self.run_release(root, True, cut=cut)
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(git(remote, "rev-parse", f"{RELEASE_REF}^").strip(), cut)
+        self.assertFalse(any(call[:2] == ("env", "GOLDEN_UPDATE=1") for call in calls))
+        self.assertTrue(entry.is_file())
 
     def test_shipped_drift_is_reported_and_publication_finishes(self):
         for queued in (False, True):

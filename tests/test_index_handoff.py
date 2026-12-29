@@ -13,16 +13,17 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from tests._isolation import isolate_module
 from tests._orch_test_support import orch, REPO_ROOT
-from tools.performance import export_base, ENTRY
 
 setUpModule = isolate_module
 ledger = orch._ledger
 index = orch._sibling_module("orch_projection")
 BINARY = os.environ.get("ORCH_BIN")
 BASE = "84bf832b1691a8b70328ddc67e1972a7232c2dac"
+SKILL = Path("skills/agent-orchestration")
 
 
 def decision(key):
@@ -259,7 +260,10 @@ class NativeWrites(Fixture):
             if BINARY:
                 self.fail(f"mixed-process gate requires base commit {BASE}; fetch it and rerun")
             self.skipTest("requires base history")
-        export_base(REPO_ROOT, BASE, self.root)
+        archive = subprocess.check_output(["git", "archive", "--format=zip", BASE, "--", str(SKILL)],
+                                          cwd=REPO_ROOT, timeout=30)
+        with ZipFile(io.BytesIO(archive)) as source:
+            source.extractall(self.root)
         alias = self.root / "alias"
         alias.symlink_to(self.path)
         script = """
@@ -277,7 +281,7 @@ if len(sys.argv) == 5:
     sys.setprofile(barrier)
 print(s.append_decision(dict(event="select", ref=sys.argv[3], idempotency_key=sys.argv[3])))
 """
-        command = [sys.executable, "-I", "-c", script, (self.root / ENTRY).parent, alias]
+        command = [sys.executable, "-I", "-c", script, self.root / SKILL / "scripts", alias]
 
         def old(key):
             result = subprocess.run([*command, key],
