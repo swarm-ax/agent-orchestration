@@ -17,6 +17,8 @@ export type YamlOptions = {
   number?: (raw: string) => void;
   /** Identifies a slot written as a decimal literal whose numeric value is an integer. */
   wholeDecimal?: (parent: object, key: string, decimal: boolean) => void;
+  /** Sees the raw literal for each numeric slot before returning it. */
+  numberSlot?: (parent: object, key: string, raw: string) => void;
   /** A repeated key overwrites a value, or the root ended before the last line. */
   discarded?: () => void;
   /** Every nested or root block: its first line, the line below and its indentation. */
@@ -118,15 +120,10 @@ function scalar(raw: string, options: YamlOptions): YamlValue {
   const first = text[0] ?? "";
   if (`"'`.includes(first) && text.endsWith(first) && text.length > 1) return text.slice(1, -1);
   if (text === "true" || text === "false") return text === "true";
-  if (options.pythonNumerals === true) {
-    if (unicodeInteger.test(text)) {
-      options.number?.(text);
-      return unicodeNumber(text) || 0;
-    }
-    if (unicodeDecimal.test(text)) {
-      options.number?.(text);
-      return unicodeNumber(text);
-    }
+  if (options.pythonNumerals === true && (unicodeInteger.test(text) || unicodeDecimal.test(text))) {
+    options.number?.(text);
+    const n = unicodeNumber(text);
+    return text.includes(".") ? n : n || 0;
   }
   if (integer.test(text) || decimal.test(text)) {
     options.number?.(text);
@@ -181,14 +178,14 @@ function flowPair(raw: string, options: YamlOptions): [string, string] | undefin
 
 function slotted(raw: string, options: YamlOptions, parent: object, key: string): YamlValue {
   const item = value(raw, options);
-  if (options.wholeDecimal) {
-    const pattern = options.pythonNumerals === true ? unicodeDecimal : decimal;
-    options.wholeDecimal(
-      parent,
-      key,
-      typeof item === "number" && Number.isInteger(item) && pattern.test(strip(raw)),
-    );
-  }
+  if (typeof item === "number") {
+    const text = strip(raw);
+    options.numberSlot?.(parent, key, text);
+    if (options.wholeDecimal) {
+      const pattern = options.pythonNumerals === true ? unicodeDecimal : decimal;
+      options.wholeDecimal(parent, key, Number.isInteger(item) && pattern.test(text));
+    }
+  } else options.wholeDecimal?.(parent, key, false);
   return item;
 }
 

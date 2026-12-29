@@ -1,18 +1,20 @@
 import { statSync } from "node:fs";
 
-import { runGit, spawnTextExec } from "../../core/entry.ts";
+import { pyRepr, runGit, spawnTextExec } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
+import { floatRepr, PyFloat, PyInt } from "../landing/forge/py-json.ts";
 import { mayColourUsage } from "../shared/help.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 
+export { createNumberSnapshot, prodRemoteValue } from "./remote-value.ts";
+
 type Env = Readonly<Record<string, string | undefined>>;
+type Git = (...args: string[]) => string | undefined;
 export type LandedProof = { ok: true; line: string } | { ok: false; line: string; action: string };
 const sha = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
-const remoteName = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
-const fail = (): never => deferNow("prod-check landed verification may write gate telemetry");
 
 export function ledgerRefusal(unknown: readonly string[], env: Env): CommandResult {
   if (mayColourUsage(env)) deferNow("prod-check --ledger needs argparse");
@@ -40,21 +42,73 @@ export function rootOf(cwd: string, env: Env): string {
   return root;
 }
 
+function pyScalar(value: unknown): string {
+  if (typeof value === "string") return pyRepr(value);
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (value instanceof PyFloat) return floatRepr(value.value);
+  if (value instanceof PyInt) return String(value);
+  if (typeof value === "number") {
+    if (Number.isSafeInteger(value)) return String(value);
+    if (!Number.isInteger(value)) return floatRepr(value);
+    return deferNow("prod-check unsafe integer needs exact digits");
+  }
+  if (value === null) return "None";
+  if (Array.isArray(value)) return `[${value.map(pyScalar).join(", ")}]`;
+  if (value instanceof Map) {
+    const entries: string[] = [];
+    value.forEach((v, k) => {
+      entries.push(`${pyScalar(k)}: ${pyScalar(v)}`);
+    });
+    return `{${entries.join(", ")}}`;
+  }
+  return deferNow("prod-check landed verification may write gate telemetry");
+}
+
 function landedRemote(
   cliRemote: string | undefined,
   policyRemote: string | undefined,
   preferenceRemote: unknown,
-): { remote: string; source: string } {
+): { remote: unknown; line: string } {
   const remote = cliRemote ?? policyRemote ?? preferenceRemote ?? "origin";
-  if (typeof remote !== "string" || !remoteName.test(remote)) return fail();
-  if (cliRemote !== undefined) return { remote, source: "--remote" };
-  if (policyRemote !== undefined) return { remote, source: "Prod-remote" };
-  if (preferenceRemote !== undefined && preferenceRemote !== null)
-    return { remote, source: "preferences.prod_remote" };
-  return { remote, source: "default" };
+  const source =
+    cliRemote !== undefined
+      ? "--remote"
+      : policyRemote !== undefined
+        ? "Prod-remote"
+        : preferenceRemote !== undefined && preferenceRemote !== null
+          ? "preferences.prod_remote"
+          : "default";
+  const label = typeof remote === "string" ? remote : pyScalar(remote);
+  return { remote, line: `remote: ${label} (source: ${source})` };
 }
 
-/** These probes use fetched objects only. A failed proof is a Python hold with telemetry. */
+function missingDefaultAction(git: Git, remote: string, remoteList: string): string {
+  const shown = shellQuote(remote);
+  const fetchSpecs = git("config", "--get-all", `remote.${remote}.fetch`);
+  const singleBranch =
+    fetchSpecs !== undefined &&
+    strip(fetchSpecs) !== "" &&
+    !splitLines(fetchSpecs).some((spec) => spec.split(":", 1)[0]?.includes("*") === true);
+  if (singleBranch)
+    return `remotes: ${remoteList}; run git remote set-branches --add ${shown} '*' && git fetch ${shown}, then git remote set-head ${shown} --auto; rerun the same prod-check with --remote ${shown}`;
+  return `remotes: ${remoteList}; run git remote set-head ${shown} --auto; rerun the same prod-check with --remote ${shown}`;
+}
+
+function reviewCommit(git: Git, revision: string): string | undefined {
+  const rev = revision === "HEAD" ? revision : revision.toLowerCase();
+  if (rev !== "HEAD" && !sha.test(rev)) return undefined;
+  const out = git(
+    "--no-replace-objects",
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    rev + "^{commit}",
+  );
+  const commit = strip(out ?? "");
+  return sha.test(commit) && (rev === "HEAD" || rev === commit) ? commit : undefined;
+}
+
+/** These probes use fetched objects only. Every failure holds as `landed-unverified` with telemetry. */
 export function verifiedRemote(
   cwd: string,
   env: Env,
@@ -63,11 +117,9 @@ export function verifiedRemote(
   policyRemote: string | undefined,
   preferenceRemote: unknown,
 ): LandedProof {
-  const { remote, source } = landedRemote(cliRemote, policyRemote, preferenceRemote);
-  const rev = revision === "HEAD" ? revision : revision.toLowerCase();
-  if (rev !== "HEAD" && !sha.test(rev)) return fail();
-
-  const git = (...args: string[]): string | undefined => {
+  const { remote, line } = landedRemote(cliRemote, policyRemote, preferenceRemote);
+  const fail = (action: string): LandedProof => ({ ok: false, line, action });
+  const git: Git = (...args) => {
     const result = runGit(spawnTextExec, args, {
       cwd,
       env: { ...env, GIT_NO_LAZY_FETCH: "1" },
@@ -75,30 +127,36 @@ export function verifiedRemote(
     });
     return result.code === 0 ? result.stdout : undefined;
   };
-  if (strip(git("rev-parse", "--is-inside-work-tree") ?? "") !== "true") return fail();
-  if (!splitLines(git("remote") ?? "").includes(remote)) return fail();
-
+  if (strip(git("rev-parse", "--is-inside-work-tree") ?? "") !== "true")
+    return fail("pass a Git checkout containing the landed commit with --repo");
+  const remotes = splitLines(git("remote") ?? "");
+  if (remotes.length === 0)
+    return fail(
+      `remote ${pyScalar(remote)} unavailable; run git remote -v, then add it with git remote add <name> <url> or rerun the same prod-check with --remote <name>`,
+    );
+  const remoteList = remotes.map(shellQuote).join(", ");
+  if (typeof remote !== "string" || !remotes.includes(remote))
+    return fail(
+      `remote ${pyScalar(remote)} unavailable; remotes: ${remoteList}; run git remote -v, then rerun the same prod-check with --remote <name>`,
+    );
   const prefix = `refs/remotes/${remote}/`;
   const head = prefix + "HEAD";
   const tipRef = strip(git("symbolic-ref", "--quiet", head) ?? "");
-  if (!tipRef.startsWith(prefix) || tipRef === head) return fail();
-
-  const tip = strip(
-    git("--no-replace-objects", "rev-parse", "--verify", tipRef + "^{commit}") ?? "",
+  const tip =
+    tipRef.startsWith(prefix) && tipRef !== head
+      ? strip(git("--no-replace-objects", "rev-parse", "--verify", tipRef + "^{commit}") ?? "")
+      : "";
+  if (!sha.test(tip)) return fail(missingDefaultAction(git, remote, remoteList));
+  const commit = reviewCommit(git, revision);
+  if (
+    commit !== undefined &&
+    git("--no-replace-objects", "merge-base", "--is-ancestor", commit, tip) !== undefined
+  )
+    return { ok: true, line };
+  const shallow = strip(git("rev-parse", "--is-shallow-repository") ?? "");
+  return fail(
+    shallow === "true"
+      ? "run git fetch --unshallow (or deepen the clone), then rerun with --revision set to the commit that landed on the default branch"
+      : `run git fetch ${shellQuote(remote)}, then rerun with --revision set to the commit that landed on the default branch`,
   );
-  const commit = strip(
-    git("--no-replace-objects", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}") ??
-      "",
-  );
-  if (!sha.test(tip) || !sha.test(commit) || (rev !== "HEAD" && rev !== commit)) return fail();
-  const line = `remote: ${remote} (source: ${source})`;
-  if (git("--no-replace-objects", "merge-base", "--is-ancestor", commit, tip) === undefined) {
-    const shallow = strip(git("rev-parse", "--is-shallow-repository") ?? "");
-    const action =
-      shallow === "true"
-        ? "run git fetch --unshallow (or deepen the clone), then rerun with --revision set to the commit that landed on the default branch"
-        : `run git fetch ${shellQuote(remote)}, then rerun with --revision set to the commit that landed on the default branch`;
-    return { ok: false, line, action };
-  }
-  return { ok: true, line };
 }

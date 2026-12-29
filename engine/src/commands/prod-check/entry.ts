@@ -12,12 +12,18 @@ import {
   patterns,
   policyAt,
   printable,
-  productionAssets,
+  productionAssetsSnapshot,
   targetMatches,
   workingDirectory,
   type Scope,
 } from "./host.ts";
-import { ledgerRefusal, rootOf, verifiedRemote } from "./landed.ts";
+import {
+  createNumberSnapshot,
+  ledgerRefusal,
+  prodRemoteValue,
+  rootOf,
+  verifiedRemote,
+} from "./landed.ts";
 
 const spec = {
   command: "prod-check",
@@ -56,14 +62,16 @@ function production(
   incident: string,
   until: Instant | undefined,
 ): CommandResult {
-  const assets = productionAssets(scope.assetsPath, scope);
+  const numbers = createNumberSnapshot();
+  const snapshot = productionAssetsSnapshot(scope.assetsPath, scope, numbers.hooks);
+  const assets = snapshot.map;
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
   const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
   const clock = gateClock(flags);
   const proof: string[] = [];
   const finish = (code: number, action: string, held?: { reason: string; policy: Policy }) => {
-    const inputs = { mode, windowMode, incident, until };
+    const inputs = { mode, windowMode, incident, until, assets: snapshot };
     const notes = gatePass(flags, scope, repo, prod, clock, inputs, held);
     return handled(code, [...proof, ...notes, `action: ${action}`]);
   };
@@ -75,13 +83,17 @@ function production(
       "wait for the carrying PR to land or record an explicit plan exception",
     );
   if (flags.has("--landed")) {
+    const cliRemote = text(flags, "--remote");
+    const policyRemote = policy.fields.get("Prod-remote");
     const landed = verifiedRemote(
       repo,
       scope.env,
       text(flags, "--revision") ?? "HEAD",
-      text(flags, "--remote"),
-      policy.fields.get("Prod-remote"),
-      preference(assets, "prod_remote"),
+      cliRemote,
+      policyRemote,
+      cliRemote === undefined && policyRemote === undefined
+        ? prodRemoteValue(assets, numbers)
+        : undefined,
     );
     proof.push(landed.line);
     if (!landed.ok) return hold("landed-unverified", landed.action);

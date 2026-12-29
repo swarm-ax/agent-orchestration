@@ -27,7 +27,8 @@ export function indexedLedger(scope: Scope): string | undefined {
   return ledger;
 }
 
-type Context = { assets: { map: YamlMap; text: string }; env: RoutingEnv; repo: string };
+export type GateAssets = { map: YamlMap; text: string };
+type Context = { assets: GateAssets; env: RoutingEnv; repo: string };
 
 type GateScope = {
   gate: string;
@@ -35,19 +36,25 @@ type GateScope = {
   repo?: string;
   policy?: Parameters<typeof logCheckoutRepo>[2];
   resolvedRepo?: string;
+  assets?: GateAssets;
 };
 
 export function gateContext(
   scope: Scope,
-  { gate, root, repo: named, policy, resolvedRepo }: GateScope,
+  { gate, root, repo: named, policy, resolvedRepo, assets: loaded }: GateScope,
 ): Context {
-  const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
-  // Surface uses Python's empty alias map for a non-mapping preference.
-  const input = { ...scope, allowMalformedRepoAliases: gate === "surface" };
-  const assets = {
-    map: missing ? new Map<string, YamlValue>() : openAssets(input).raw,
-    text: missing ? "" : readRegularFile(scope.assetsPath, "utf8"),
-  };
+  let assets: { map: YamlMap; text: string };
+  if (loaded !== undefined) {
+    assets = loaded;
+  } else {
+    const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
+    // Surface uses Python's empty alias map for a non-mapping preference.
+    const input = { ...scope, allowMalformedRepoAliases: gate === "surface" };
+    assets = {
+      map: missing ? new Map<string, YamlValue>() : openAssets(input).raw,
+      text: missing ? "" : readRegularFile(scope.assetsPath, "utf8"),
+    };
+  }
   const aliases = repoAliases(assets.map);
   // The checkout helper supplies the alias key. Applying repoKey again could change the scope.
   const lookup = (name: string) => aliases.get(name) ?? name;

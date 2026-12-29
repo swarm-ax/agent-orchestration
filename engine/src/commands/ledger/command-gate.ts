@@ -5,7 +5,7 @@ import { sortedCompactDigest } from "../landing/forge/markers.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
-import { gateContext } from "./gate-context.ts";
+import { gateContext, type GateAssets } from "./gate-context.ts";
 import { gateDigest, gateLabel, gateRepoLabel, instant } from "./gate-rows.ts";
 import { GATE_RECORD_WARNING, recordGate, type Gate, type Hold } from "./gate-state.ts";
 
@@ -21,6 +21,7 @@ type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   resolvedRepo?: string;
   policy?: Policy;
   preciseNow?: string;
+  assets?: GateAssets;
 };
 
 function gateTime(explicit: string): { stamp: string; micros: number } {

@@ -8,7 +8,7 @@ import { prepareCommandGate } from "../ledger/command-gate.ts";
 import { indexedLedger } from "../ledger/gate-context.ts";
 import type { Flags } from "../shared/argv.ts";
 import { deferNow } from "../shared/result.ts";
-import type { policyAt, Scope } from "./host.ts";
+import type { policyAt, ProductionAssets, Scope } from "./host.ts";
 
 const isoPattern = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`,
@@ -55,6 +55,7 @@ type Production = {
   windowMode: unknown;
   incident: string;
   until: Instant | undefined;
+  assets?: ProductionAssets;
 };
 
 function productionGateInputs(
@@ -109,6 +110,7 @@ export function gatePass(
     ...(time === undefined ? {} : { preciseNow: time.iso }),
     ...(hold === undefined ? {} : { hold: { reason: hold.reason } }),
     ...(hold?.policy === undefined ? {} : { policy: hold.policy }),
+    ...(prod?.assets === undefined ? {} : { assets: prod.assets }),
     ...(patterns === undefined ? { omitInputs: true } : {}),
     inputs,
     grants,
