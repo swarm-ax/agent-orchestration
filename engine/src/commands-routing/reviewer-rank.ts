@@ -62,6 +62,7 @@ export type Pick = {
   notes: string[];
   action: string;
   hasCooldown?: boolean;
+  hasSkipNotes?: boolean;
 };
 
 /** `selection_exclusions` lists every reason, counted or not. */
@@ -382,6 +383,11 @@ function rank(call: RankCall, host: SelectHost): Pick {
             ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
+      ...(scan.notes.some(
+        ([, why]) => !why.startsWith("over pace: ") && !why.startsWith("no non-emergency effort"),
+      )
+        ? { hasSkipNotes: true }
+        : {}),
     };
   }
   return deferNow("no reviewer meets the tier");

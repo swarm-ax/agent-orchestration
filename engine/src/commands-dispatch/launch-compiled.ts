@@ -49,6 +49,7 @@ export type LaunchInput = {
   assets: YamlMap;
   fields: ReadonlyMap<string, string>;
   slug: string;
+  phaseRef?: string | undefined;
   repoDir: string;
   env: DispatchEnv;
   options: BriefOptions;
@@ -77,7 +78,7 @@ export function compileLaunch(
   now: Date,
 ): Compiled | DispatchResult {
   const { spec, r, assets, fields, env, options, specAbs } = input;
-  const ref = options.ref ?? input.slug;
+  const ref = options.ref ?? input.phaseRef ?? input.slug;
   if (!["t3", "codex"].includes(r.harness)) deferNow("compiled text harness needs Python");
   if ((env.env?.T3CODE_THREAD_ID ?? "") !== "" || (env.env?.CODEX_THREAD_ID ?? "") !== "")
     deferNow("compiled launch needs coordinator identity");

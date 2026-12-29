@@ -1,11 +1,19 @@
 // Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
 // Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import { rankLadder } from "../commands-routing/ladder-rank.ts";
+import { candRef } from "../commands-routing/rank.ts";
+import { sameFamily } from "../commands-routing/reviewer-identity.ts";
 import { rankReviewer } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
 import type { RoutingEnv } from "../commands-routing/types.ts";
-import { Defer, resolveImplementer, tierFloors } from "../reviewer-selection/entry.ts";
+import {
+  Defer,
+  exposedModels,
+  families,
+  resolveImplementer,
+  tierFloors,
+} from "../reviewer-selection/entry.ts";
 import {
   classifyRubric,
   COMPLEXITIES,
@@ -47,6 +55,8 @@ type OfferFields = {
   sameRungs?: readonly string[];
   switchRung?: string | undefined;
   reviewerStage?: 1 | 2 | 3;
+  reviewerTier?: string | undefined;
+  nativeReview?: boolean | undefined;
 };
 type LaunchOffer = OfferFields &
   Omit<RubricInfo, "total"> & {
@@ -170,72 +180,58 @@ function resolveOrchestrator(
   const chosen = ladder.rungs[0] ?? deferNow("missing orchestrator rung");
   const sameRungs = ladder.rungs
     .filter((r) => r.row.provider === chosen.row.provider)
-    .map((r) => rungText(r.row.provider, r.row.pair, r.effort));
+    .map((r) => candRef(r.row, r.effort));
   const sw = ladder.rungs.find((r) => r.row.provider !== chosen.row.provider);
   return ctx.finish({
     provider: chosen.row.provider,
     model: modelOf(chosen.row.pair),
     catalogId: chosen.row.id,
+    capability: chosen.score,
     effort: chosen.effort,
     poolId: chosen.row.pool,
     roleHeading: `role: orchestrator · ${complexity}/${risk} · tier ${orchTier} (coordination ${coord})`,
     sameRungs,
-    switchRung: sw ? rungText(sw.row.provider, sw.row.pair, sw.effort) : undefined,
-    notes: ladder.lines,
+    switchRung: sw ? candRef(sw.row, sw.effort) : undefined,
+    notes: ladder.notes,
     candidates: sameRungs,
   });
 }
 
-function resolveWorker(
+function resolveReviewer(
   spec: ParsedLaunchSpec,
   avail: readonly string[],
   ctx: ResolveCtx,
+  cliAvailable: string | undefined,
 ): LaunchResolveResult {
   const { complexity, risk } = ctx.info;
   const bump = risk === "high" ? 1 : 0;
-  if (spec.role === "implementer") {
-    const ranked =
-      avail.length === 0
-        ? undefined
-        : rankImplementer(
-            { available: avail, implementer: "", complexity, risk, untracked: true },
-            ctx.host,
-            ctx.harness,
-          );
-    if (ranked === undefined)
-      return noDispatch(
-        `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
-        ctx.preNotes,
-      );
-    const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
-    if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");
-    const { row } = ranked;
-    return ctx.finish({
-      provider: row.provider,
-      model: modelOf(row.pair),
-      catalogId: row.id,
-      capability: row.key[11] as number,
-      measuredCost: ranked.measured.get(row),
-      effort: row.effort,
-      poolId: ranked.poolId(row.provider),
-      roleHeading: `role: implementer · ${complexity}/${risk} · tier ${tier}`,
-      notes: ranked.notes,
-      candidates: ranked.rows.map((r) => rungText(r.provider, r.pair, r.effort)),
-    });
-  }
   if (spec.compiled) deferNow("compiled reviewer path filtering");
   if (spec.implementer === undefined) deferNow("missing reviewer implementer");
   const implModel = resolveImplementer(ctx.host.catalog, spec.implementer);
   if (implModel === undefined) deferNow("unknown implementer");
+  const cliList =
+    cliAvailable === undefined
+      ? undefined
+      : cliAvailable
+          .split(",")
+          .map(pyStrip)
+          .filter((pair) => pair !== "");
+  const exposed =
+    cliList === undefined ? undefined : exposedModels(ctx.host.catalog, ctx.host.assets, cliList);
+  const nativeReview = exposed !== undefined && families(exposed).size === 1;
+  const known = exposed === undefined || exposed.includes(implModel);
+  const implId = implModel.get("id") as string;
+  const implArg =
+    cliList === undefined ? spec.implementer : known ? implId : "<implementing-model>";
   if (avail.length === 0)
     return noDispatch(
-      `select --role reviewer --complexity ${complexity} --risk ${risk} --implementer ${spec.implementer} --available ${ctx.availArg}`,
+      `select --role reviewer --complexity ${complexity} --risk ${risk} --implementer ${implArg} --available ${ctx.availArg}`,
       ctx.preNotes,
     );
   const pick = rankReviewer(
     {
       available: avail,
-      discovery: avail,
+      discovery: cliList ?? avail,
       implementer: spec.implementer,
       complexity,
       risk,
@@ -243,21 +239,67 @@ function resolveWorker(
     },
     ctx.host,
   );
-  if (pick.stage !== 1) deferNow("below-tier or same-family reviewer fallback");
+  if (pick.hasSkipNotes === true) deferNow("reviewer skip notes need Python");
   const at = pick.rung.lastIndexOf("@");
   const colon = at > 0 ? pick.rung.slice(0, at).indexOf(":") : -1;
   if (at <= 0 || colon <= 0) deferNow("malformed resolved rung");
   const rt = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump + bump)}`;
+  const dropped = new Set([
+    ...sameFamily(pick.stage, false, rt),
+    ...sameFamily(pick.stage, true, rt),
+  ]);
+  const implLabel = known ? implId : "previous implementation";
   return ctx.finish({
     provider: pick.rung.slice(0, colon),
     model: pick.rung.slice(colon + 1, at),
     catalogId: pick.catalogId,
     effort: pick.effort,
     poolId: pick.poolId,
-    roleHeading: `role: reviewer · ${complexity}/${risk} · tier ${rt} (implementer ${implModel.get("id") as string})`,
-    notes: pick.notes,
+    roleHeading: `role: reviewer · ${complexity}/${risk} · tier ${rt} (implementer ${implLabel})`,
+    notes: pick.notes.filter((note) => !dropped.has(note)),
     reviewerStage: pick.stage,
+    reviewerTier: rt,
+    nativeReview,
     candidates: pick.candidates,
+  });
+}
+
+function resolveWorker(
+  spec: ParsedLaunchSpec,
+  avail: readonly string[],
+  ctx: ResolveCtx,
+  cliAvailable: string | undefined,
+): LaunchResolveResult {
+  const { complexity, risk } = ctx.info;
+  const bump = risk === "high" ? 1 : 0;
+  if (spec.role !== "implementer") return resolveReviewer(spec, avail, ctx, cliAvailable);
+  const ranked =
+    avail.length === 0
+      ? undefined
+      : rankImplementer(
+          { available: avail, implementer: "", complexity, risk, untracked: true },
+          ctx.host,
+          ctx.harness,
+        );
+  if (ranked === undefined)
+    return noDispatch(
+      `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
+      ctx.preNotes,
+    );
+  const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
+  if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");
+  const { row } = ranked;
+  return ctx.finish({
+    provider: row.provider,
+    model: modelOf(row.pair),
+    catalogId: row.id,
+    capability: row.key[11] as number,
+    measuredCost: ranked.measured.get(row),
+    effort: row.effort,
+    poolId: ranked.poolId(row.provider),
+    roleHeading: `role: implementer · ${complexity}/${risk} · tier ${tier}`,
+    notes: ranked.notes,
+    candidates: ranked.rows.map((r) => rungText(r.provider, r.pair, r.effort)),
   });
 }
 
@@ -305,7 +347,7 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
     ];
     if (ignored.length > 0)
       preNotes.push(`note: ignored for role ${spec.role}: ${ignored.join(", ")}`);
-    return resolveWorker(spec, avail, ctx);
+    return resolveWorker(spec, avail, ctx, cliAvailable);
   } catch (error) {
     if (error instanceof Defer) return deferNow(error.message);
     throw error;
