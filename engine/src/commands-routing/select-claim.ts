@@ -16,8 +16,10 @@ type SelectRef = { identity: Record<string, unknown>; claimItem?: string };
 export function selectRef(ref: string, repo: string, where: Where): SelectRef {
   if (portedRef(ref)) return { identity: refIdentity(repo, ref) };
   const [, name, item] = CLAIM.exec(ref) ?? [];
+  // Ledger keys strip trailing hyphens, so a saved round may spell a different item.
   if (
     item === undefined ||
+    item.endsWith("-") ||
     NUMBER.test(item) ||
     (name !== undefined && !name.toLowerCase().startsWith("github.com/"))
   )

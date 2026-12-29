@@ -111,7 +111,14 @@ function snapshot(root: string) {
     });
 }
 
-function defers(ref: string, reason: string, ledger = "", oracle = false) {
+type Oracle = ReturnType<typeof pythonSelect>;
+
+function defers(
+  ref: string,
+  reason: string,
+  ledger = "",
+  oracle?: (result: Oracle, box: Box) => void,
+) {
   fixture((b) => {
     writeFileSync(b.ledger, ledger);
     const argv = args(ref);
@@ -120,12 +127,12 @@ function defers(ref: string, reason: string, ledger = "", oracle = false) {
     assert.deepEqual(runSelect(argv, b.env), { kind: "defer", reason });
     assert.deepEqual(snapshot(b.root), before);
     assert.equal(writeGuard(["select", ...argv]), undefined);
-    if (oracle) {
-      const result = pythonSelect(b, argv);
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-    }
+    if (oracle !== undefined) oracle(pythonSelect(b, argv), b);
   });
 }
+
+const expectSuccess = (result: Oracle) =>
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 
 for (const ref of [
   "github.com-swarm-ax-agent-orchestration#2632",
@@ -137,10 +144,10 @@ for (const ref of [
   "r#7",
 ]) {
   await test(`select defers without writes for ${ref}`, () =>
-    defers(ref, "ref form needs the claim rules", "", true));
+    defers(ref, "ref form needs the claim rules", "", expectSuccess));
 }
 await test("select defers without writes for #0", () =>
-  defers("#0", "a ref Python reads another way", "", true));
+  defers("#0", "a ref Python reads another way", "", expectSuccess));
 
 for (const event of ["select-receipt", "select", "dispatch-check"]) {
   await test(`a flattened ${event} beside a proven round still defers`, () => {
@@ -164,4 +171,42 @@ for (const ref of ["#fc-2", `${repo}#fc-2`]) {
     });
     defers(ref, "other rows name the pull request", jsonLine(round));
   });
+}
+
+function legacyRounds(label: string, count: number): string {
+  return Array.from({ length: count }, (_, i) =>
+    jsonLine(provenRound(i, 7, `prior-${i}`, { ref: label, ref_identity: undefined })),
+  ).join("");
+}
+
+const trailingHyphenCases = [
+  { ref: "#fc-2-", ledger: legacyRounds("#fc-2", 3), status: 3, label: "three rounds" },
+  {
+    ref: "#fc-2-",
+    ledger: jsonLine({ event: "review-cap", repo: "orchard", ref: "#fc-2", decision: "ask" }),
+    status: 3,
+    label: "a saved cap",
+  },
+  { ref: "#fc-2-", ledger: legacyRounds("#fc-2", 1), status: 0, label: "one round" },
+  {
+    ref: `${repo}#fc-2-`,
+    ledger: legacyRounds("github.com-swarm-ax-agent-orchestration#fc-2", 3),
+    status: 3,
+    label: "three flattened rounds",
+  },
+  { ref: "#foo--", ledger: legacyRounds("#foo", 3), status: 3, label: "three rounds" },
+];
+
+for (const { ref, ledger, status, label } of trailingHyphenCases) {
+  await test(`select defers without writes for ${ref} beside ${label}`, () =>
+    defers(ref, "ref form needs the claim rules", ledger, (result, b) => {
+      assert.equal(result.status, status, result.stdout + result.stderr);
+      assert.ok(result.stdout.startsWith(status === 3 ? "action: " : "advisory: "), result.stdout);
+      if (status === 0) assert.ok(readFileSync(b.ledger, "utf8").includes('"ref_shadow"'));
+    }));
+}
+
+for (const item of ["fc-2.", "fc-2:"]) {
+  await test(`select preserves punctuation in #${item}`, () =>
+    answers(`#${item}`, unverified("", "")));
 }
