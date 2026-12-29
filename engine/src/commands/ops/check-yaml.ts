@@ -4,6 +4,7 @@ import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../selection/types.ts";
+import { ASSETS_EXAMPLE_YAML } from "./check-example.ts";
 import { readIfPresent } from "./files.ts";
 
 const quoted = pythonRegex(String.raw`(?<![^\s[{,:])("(?:\\.|[^"\\])*"|'(?:''|[^'])*')`);
@@ -176,3 +177,5 @@ export function pinned(name: string, sha256: string, max: number): YamlMap {
   if (createHash("sha256").update(text).digest("hex") !== sha256) deferNow(`${name} is not pinned`);
   return parseYaml(text) as YamlMap;
 }
+
+export const bundledExample = (): YamlMap => parseYaml(ASSETS_EXAMPLE_YAML) as YamlMap;

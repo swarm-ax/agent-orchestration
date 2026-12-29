@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -252,7 +253,8 @@ await test("F1 every numeric rule requires a finite value", () => {
   }
 });
 
-// The handler reads the distributed files beside itself, so tampering needs a copy of the tree.
+// The handler reads catalog.yaml beside itself, so tampering needs a copy of the tree.
+// assets/assets.example.yaml is bundled and must not defer when changed, missing, or unreadable.
 for (const file of [undefined, "catalog.yaml", "assets/assets.example.yaml"]) {
   await test(`F6 a distributed ${file ?? "tree left intact"} is pinned`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "check-pin-"));
@@ -272,12 +274,80 @@ for (const file of [undefined, "catalog.yaml", "assets/assets.example.yaml"]) {
       const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");
       const env = { HOME: dir, PATH: process.env.PATH ?? "" };
       const port = copied("check", ["--assets", example], { cwd: dir, env });
-      assert.equal(port.status, file === undefined ? "handled" : "defer", JSON.stringify(port));
+      assert.equal(
+        port.status,
+        file === "catalog.yaml" ? "defer" : "handled",
+        JSON.stringify(port),
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 }
+
+for (const mode of ["changed", "missing", "unreadable", "directory"] as const) {
+  await test(`check answers natively when checkout assets.example.yaml is ${mode}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "check-example-"));
+    const skillExample = join(dir, "skills/agent-orchestration/assets/assets.example.yaml");
+    try {
+      for (const path of ["engine/src", "engine/package.json", "skills/agent-orchestration"])
+        cpSync(join(root, path), join(dir, path), { recursive: true });
+      if (mode === "changed") appendFileSync(skillExample, "# local edit\n");
+      else if (mode === "missing") unlinkSync(skillExample);
+      else if (mode === "unreadable") chmodSync(skillExample, 0o000);
+      else {
+        unlinkSync(skillExample);
+        mkdirSync(skillExample);
+      }
+      const entry = join(dir, "engine/src/commands/ops/entry.ts");
+      const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");
+      const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+      const copiedOrch = join(dir, "skills/agent-orchestration/scripts/orch.py");
+      const assetsWithRetired = join(dir, "retired.yaml");
+      writeFileSync(
+        assetsWithRetired,
+        "preferences:\n  rebalance: off\n  ledger:\n    usage_rotate_bytes: 33554432\n",
+      );
+      const retiredWarning =
+        "warning: retired keys will stop applying; remove from the assets YAML " +
+        "(and any mapping left empty): preferences.ledger.usage_rotate_bytes, preferences.rebalance\n";
+      for (const [label, target, extra] of [
+        ["clean example copy", example, ""],
+        ["retired keys", assetsWithRetired, retiredWarning],
+      ] as const) {
+        const port = copied("check", ["--assets", target], { cwd: dir, env });
+        const run = spawnSync("python3", ["-I", copiedOrch, "check", "--assets", target], {
+          cwd: dir,
+          env: { ...env, _AO_HANDED_OFF: "1" },
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        assert.deepEqual(
+          port,
+          {
+            status: "handled",
+            exitCode: run.status,
+            stdout: run.stdout.replace(OK, `${extra}${OK}`),
+            stderr: run.stderr,
+          },
+          `${mode}: ${label}`,
+        );
+      }
+    } finally {
+      if (mode === "unreadable") chmodSync(skillExample, 0o644);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("bundled ASSETS_EXAMPLE_YAML matches skills/agent-orchestration/assets/assets.example.yaml", async () => {
+  const { ASSETS_EXAMPLE_YAML } = await import("./check-example.ts");
+  assert.equal(
+    ASSETS_EXAMPLE_YAML,
+    shipped,
+    "check-example.ts is out of date with skills/agent-orchestration/assets/assets.example.yaml; regenerate it",
+  );
+});
 
 await test("F6 the pinned freshness date follows the oldest catalog index", () => {
   const catalog = readFileSync(join(root, "skills/agent-orchestration/catalog.yaml"), "utf8");
