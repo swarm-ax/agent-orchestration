@@ -14,6 +14,7 @@ type Inputs = {
   path: string;
   canonical: Canonical;
   aliases: ReturnType<typeof repoAliases>;
+  continuationHours: number;
 };
 
 export function compareInputs({ cwd, assetsPath, env }: LedgerEnv): Inputs {
@@ -21,8 +22,13 @@ export function compareInputs({ cwd, assetsPath, env }: LedgerEnv): Inputs {
   const assetsFile = namedLedger(assetsPath, cwd) ?? deferNow("assets path needs Python");
   const path = join(dirname(assetsFile), "ledger.jsonl");
   const { assets, text: source } = logAssets(cwd, assetsFile, env, true, true);
-  if (preference(assets, "history.continuation_hours") !== undefined)
-    deferNow("comparison preferences need Python");
+  const rawHours = preference(assets, "history.continuation_hours");
+  const continuationHours =
+    typeof rawHours === "number" && Number.isSafeInteger(rawHours) && rawHours >= 1
+      ? rawHours > 2 ** 31 - 1
+        ? 24
+        : rawHours
+      : 24;
   requirePlainProviders(assets, source, aliased(assets));
   const lookup = resolver(openCatalog({ cwd, assetsPath: assetsFile, env }));
   const canonical: Canonical = (raw) => {
@@ -30,5 +36,5 @@ export function compareInputs({ cwd, assetsPath, env }: LedgerEnv): Inputs {
     const id = lookup(raw, true, true)[0]?.get("id");
     return typeof id === "string" ? id : norm(raw) || null;
   };
-  return { path, canonical, aliases: repoAliases(assets) };
+  return { path, canonical, aliases: repoAliases(assets), continuationHours };
 }

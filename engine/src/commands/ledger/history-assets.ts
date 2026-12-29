@@ -32,6 +32,13 @@ export type HistoryAssets = {
   checkTiers(): void;
 };
 
+function pyScalarStr(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  return undefined;
+}
+
 function followupsOf(assets: YamlMap): HistoryAssets["followups"] {
   const list = assets.get("followups") ?? [];
   if (!Array.isArray(list)) return deferNow("followups need Python");
@@ -39,10 +46,12 @@ function followupsOf(assets: YamlMap): HistoryAssets["followups"] {
     if (!(entry instanceof Map)) return [];
     const ref = entry.get("ref");
     if (ref === undefined || ref === null) return [];
-    if (typeof ref !== "string") return deferNow("followup ref needs Python's str()");
+    const refText = pyScalarStr(ref);
+    if (refText === undefined) return deferNow("followup ref needs Python's str()");
     const kind = entry.has("kind") ? entry.get("kind") : "review";
-    if (typeof kind !== "string") return deferNow("followup kind needs Python");
-    return [{ ref: cleanRef(ref) ?? "item", kind }];
+    const kindText = pyScalarStr(kind);
+    if (kindText === undefined) return deferNow("followup kind needs Python");
+    return [{ ref: cleanRef(refText) ?? "item", kind: kindText }];
   });
 }
 

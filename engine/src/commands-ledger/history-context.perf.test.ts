@@ -468,8 +468,8 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
     base,
     "defer",
   );
-  // Refresh row defers
-  checkParity({ files: { "ledger.jsonl": usageRow({ refresh: true }) } }, base, "defer");
+  // Refresh row is handled natively with matched-pair comparison parity
+  checkParity({ files: { "ledger.jsonl": usageRow({ refresh: true }) } }, base, "handled");
   // Fast service tier defers
   checkParity(
     {
@@ -480,7 +480,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
     base,
     "defer",
   );
-  // Configured quality preference defers
+  // Configured quality preference is handled natively with parity
   checkParity(
     {
       files: {
@@ -489,7 +489,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
       },
     },
     base,
-    "defer",
+    "handled",
   );
   // Thread-less repo event beside plans/ defers
   checkParity(
