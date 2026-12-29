@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fixture, GREEN, job, OOM, RED, T0 } from "./coordinator-harness.process.test.ts";
 import { GitHubError } from "./github.ts";
 import { idleWal, readWal, writeWalCas } from "./state.ts";
+import { DEFAULT_CONFIG } from "./types.ts";
 
 void test("exits without touching any ref when nothing is queued", async (t) => {
   const f = fixture(t);
@@ -363,42 +364,49 @@ void test("does not certify a pull request whose base left the batch", async (t)
 void test("judged pull requests free the batch cap but stay below new stacked ones", async (t) => {
   const f = fixture(t);
   const labels = ["land-urgent"];
-  for (const number of [1, 2, 3, 4]) f.open(number, { labels });
+  const cap = DEFAULT_CONFIG.urgentMaxBatch;
+  const firstBatch = Array.from({ length: cap }, (_, i) => i + 1);
+  for (const number of [...firstBatch, cap + 1]) f.open(number, { labels });
   await f.plan(10);
-  assert.deepEqual(f.numbers(), [1, 2, 3]);
+  assert.deepEqual(f.numbers(), firstBatch);
   await f.finalize(10, GREEN);
   assert.equal((await f.plan(11)).outputs["has_batch"], "true");
-  assert.deepEqual(f.numbers(), [4]);
+  assert.deepEqual(f.numbers(), [cap + 1]);
   await f.finalize(11, GREEN);
-  f.open(5, { labels, baseRef: "b1" });
+  f.open(cap + 2, { labels, baseRef: "b1" });
   await f.plan(12);
-  assert.deepEqual(f.numbers(), [1, 5]);
+  assert.deepEqual(f.numbers(), [1, cap + 2]);
 });
 
 void test("pull requests that cannot merge do not hold the cap", async (t) => {
   const f = fixture(t);
   const labels = ["land-urgent"];
-  for (const number of [1, 2, 3]) f.open(number, { labels, file: "taken" });
-  f.open(4, { labels });
+  const cap = DEFAULT_CONFIG.urgentMaxBatch;
+  const conflicting = Array.from({ length: cap }, (_, i) => i + 1);
+  for (const number of conflicting) f.open(number, { labels, file: "taken" });
+  f.open(cap + 1, { labels });
   f.moveMain("taken");
   const { lines } = await f.plan(10);
-  assert.deepEqual(f.numbers(), [4]);
-  for (const number of [1, 2, 3])
+  assert.deepEqual(f.numbers(), [cap + 1]);
+  for (const number of conflicting)
     assert.ok(lines.includes(`- #${number} eject: conflicts-with-base ["taken"]`), lines.join());
 });
 
 void test("a stack deeper than the cap does not block the next pull request", async (t) => {
   const f = fixture(t);
   const labels = ["land-urgent"];
+  const cap = DEFAULT_CONFIG.urgentMaxBatch;
+  const firstBatch = Array.from({ length: cap }, (_, i) => i + 1);
   f.open(1, { labels });
-  for (const number of [2, 3, 4]) f.open(number, { labels, baseRef: `b${number - 1}` });
-  f.open(5, { labels });
+  for (let number = 2; number <= cap + 1; number += 1)
+    f.open(number, { labels, baseRef: `b${number - 1}` });
+  f.open(cap + 2, { labels });
   await f.plan(10);
-  assert.deepEqual(f.numbers(), [1, 2, 3]);
+  assert.deepEqual(f.numbers(), firstBatch);
   await f.finalize(10, GREEN);
   const { lines } = await f.plan(11);
-  assert.deepEqual(f.numbers(), [5]);
-  assert.match(lines.join(), /#4 defer: stack-over-batch-cap/u);
+  assert.deepEqual(f.numbers(), [cap + 2]);
+  assert.match(lines.join(), new RegExp(`#${cap + 1} defer: stack-over-batch-cap`, "u"));
 });
 
 void test("a batch planned by a later run attempt still gets its one retry", async (t) => {
