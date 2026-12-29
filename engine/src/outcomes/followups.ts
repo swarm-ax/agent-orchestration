@@ -2,13 +2,13 @@
 // `_expired_followup` of orch_followups.py. Emergency approvals and an undated entry, which Python
 // stamps on the assets, raise Defer.
 import { isWholeDecimal, preference } from "../core/assets.ts";
-import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import type { YamlMap } from "../core/yaml.ts";
 import { truthy, type Catalog } from "../reviewer-selection/catalog.ts";
 import { checkView } from "../reviewer-selection/exposed.ts";
 import { parseTime, type Now } from "../reviewer-selection/quota.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
 import { Defer } from "../reviewer-selection/text.ts";
-import { parseInstant } from "../supervision/text.ts";
+import { stampOf } from "./dates.ts";
 import { textOf } from "./need-match.ts";
 import { poolNeed, usableThrough, type GrantAccess } from "./need-offer.ts";
 
@@ -24,21 +24,11 @@ function defer(what: string): never {
 export function followupEntries(assets: YamlMap): YamlMap[] {
   const list = assets.get("followups");
   if (!truthy(list)) return [];
-  if (!Array.isArray(list)) return defer("followups is not a list");
+  if (!Array.isArray(list))
+    throw new Error(
+      "invalid followups value\naction: make followups a list in assets.yaml and rerun",
+    );
   return list.filter((entry): entry is YamlMap => entry instanceof Map);
-}
-
-/**
- * `_ts` in microseconds. `rows.ts` reads the same, but it pulls in ledger code the native build
- * cannot compile.
- */
-function dated(value: YamlValue | undefined): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") return defer("a date is not text");
-  const read = parseInstant(value.replaceAll("Z", "+00:00"));
-  if (read === undefined && value.includes("W")) return defer("a week date, which Python reads");
-  // Python has no year 0.
-  return value.startsWith("0000") ? undefined : read?.micros;
 }
 
 /** `_expired_followup`: older than `followups.expire_after_days` by its newest date. */
@@ -51,7 +41,7 @@ export function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
   const days = whole ? own : 7;
   let stamp: number | undefined;
   for (const key of ["recorded_at", "after", "seen_at"]) {
-    const at = dated(entry.get(key));
+    const at = stampOf(entry.get(key));
     if (at !== undefined && (stamp === undefined || at > stamp)) stamp = at;
   }
   if (stamp === undefined) return defer("an undated entry, which Python stamps");

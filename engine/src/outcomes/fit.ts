@@ -1,4 +1,3 @@
-import { deferNow } from "../commands/shared/result.ts";
 import { strip } from "../core/yaml.ts";
 // `Dataset.fit`, `Fit` and `Counts` of orch_calibration.py: how often a rung's work passes review,
 // measured against its tier and shrunk towards it.
@@ -122,11 +121,17 @@ export function roundHalfEven(value: number): number {
   return rest > 0.5 || (rest === 0.5 && low % 2 !== 0) ? low + 1 : low;
 }
 
-export function modelsById(catalog: Catalog): Map<string, CatalogModel> {
-  const models = new Map<string, CatalogModel>();
+type ModelId = string | number | null;
+
+export function modelsById(catalog: Catalog): Map<ModelId, CatalogModel> {
+  const models = new Map<ModelId, CatalogModel>();
   for (const model of catalogModels(catalog)) {
     const id = model.get("id");
-    models.set(typeof id === "string" ? id : deferNow("a catalog model without a text id"), model);
+    if (id === undefined || (id !== null && typeof id === "object"))
+      throw new Error(
+        "invalid model ID\naction: give every model in the catalog a text id and rerun",
+      );
+    models.set(typeof id === "boolean" ? Number(id) : id, model);
   }
   return models;
 }
@@ -153,7 +158,7 @@ export class Evidence {
   private readonly total = new Counts();
   private readonly strata: Cells = new Map();
   readonly rungs = new Map<string, Cells>();
-  private readonly models: Map<string, CatalogModel>;
+  private readonly models: Map<ModelId, CatalogModel>;
   private readonly settings: Settings;
   readonly coverage = { complexity: 0, risk: 0, effort: 0, quality: 0 };
   scale = 1;
