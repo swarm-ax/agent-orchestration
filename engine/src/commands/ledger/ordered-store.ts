@@ -10,6 +10,7 @@ import {
   readFileSync,
   readSync,
 } from "node:fs";
+import { dirname } from "node:path";
 
 import { markWrite, syncMode } from "../../slice-router/wrote.ts";
 import { deferNow } from "../shared/result.ts";
@@ -20,6 +21,7 @@ import {
   openStream,
   validateStream,
   prepareLedgerDir,
+  resolveLine,
   syncAndRelease,
   withLedgerLock,
   writeRow,
@@ -168,9 +170,11 @@ function commit(
   const write = (ordered: boolean, both: boolean) => {
     if (options.guard?.() === false) return;
     validateStream(target, limit);
-    const rows = (ordered ? numberedRows : plain).map((row) =>
-      typeof row === "string" ? row : row(),
-    );
+    const rows = (ordered ? numberedRows : plain).map((row) => {
+      // Creating the host id is a write: from here a failure is loud.
+      if (typeof row !== "string") state.changed = true;
+      return resolveLine(row);
+    });
     const order = ordered ? reserve(state, both) : undefined;
     let first = true;
     for (const row of rows) {
@@ -223,7 +227,10 @@ export function appendStream(real: string, options: Batch, lines: Lines): void {
   };
   const numberedRows = lines(true);
   const plain = options.split ? numberedRows : lines(false);
-  prepareLedgerDir(real);
+  if (isAbsent(dirname(real))) {
+    if (options.guard?.() === false) return;
+    prepareLedgerDir(real);
+  }
   try {
     commit(state, plain, numberedRows);
   } catch (error) {

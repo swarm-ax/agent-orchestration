@@ -5,9 +5,10 @@ import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import {
-  GATE_RECORD_WARNING,
   lockCapHold,
+  lockedInputs,
   recordSelection,
+  requireLockedInputs,
   runInputs,
 } from "./record-selection.ts";
 import {
@@ -24,7 +25,7 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
-import { trackedQuotaHold } from "./select-quota-hold.ts";
+import { gateDigest, requireAnswerableHold, trackedQuotaHold } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
@@ -144,6 +145,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     return capHoldResult(held, host, prepared, env);
   }
   const call = prepared.filter();
+  requireLockedInputs(call, host, env, held.advisories);
   runInputs(call, host);
   const onEmpty: RankCall["onEmpty"] = (offers) => {
     const hold = trackedQuotaHold(offers, call, host, env, held);
@@ -158,7 +160,10 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
-    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
+    if (c6Hold !== undefined) {
+      requireAnswerableHold(env);
+      return handled(1, [...held.advisories, ...c6Hold]);
+    }
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
@@ -189,18 +194,18 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
     attempt,
+    digest: gateDigest(call, host, env),
   });
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   saveArchiveCache(host.pending, env.env);
   const contract = call.explicit && !call.trackedImplementer ? REPORT_CONTRACT : [];
-  const gateNote = recorded.gateWarning === true ? [GATE_RECORD_WARNING] : [];
   return handled(0, [
     ...held.advisories,
     ...contract,
     ...surfaceLines(call.surfaceRule),
     ...pick.notes,
     ...selection,
-    ...gateNote,
+    ...(recorded.gateNotes ?? []),
     action(recorded.action),
   ]);
 }
@@ -208,10 +213,15 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
 export function selectReviewer(
   call: ReviewerCall,
   env: RoutingEnv,
-  refresh?: () => { call: ReviewerCall } | { done: RoutingResult },
+  refresh: () => { call: ReviewerCall } | { done: RoutingResult },
 ): RoutingResult {
   return withArchiveMemo(() => {
     let current = call;
+    if (env.queryFiles?.recorded !== undefined)
+      env.queryFiles.locked = lockedInputs(() => {
+        const next = refresh();
+        return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS);
+      });
     for (let attempt = 0; ; attempt++) {
       try {
         return attemptSelect(current, env, attempt);
@@ -219,9 +229,9 @@ export function selectReviewer(
         if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
       }
       env.selectHooks?.onReload?.();
-      const next = refresh?.();
-      if (next !== undefined && "done" in next) return next.done;
-      current = next?.call ?? current;
+      const next = refresh();
+      if ("done" in next) return next.done;
+      current = next.call;
     }
   });
 }

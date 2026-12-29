@@ -3,13 +3,19 @@
 import { resolve } from "node:path";
 import process from "node:process";
 
-import { localStamp } from "../commands/ledger/clock.ts";
 import { GATE_RECORD_WARNING, planGate } from "./plan-gate.ts";
-export { GATE_RECORD_WARNING, runInputs };
-import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
-import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
+export { lockedInputs, requireLockedInputs, runInputs, type Recorded };
+import { identityOf, repoNamer, requireRoot, stampText } from "./record-identity.ts";
+import { lockedInputs, recordLocked, type Recorded } from "./record-locked.ts";
+import { boundAction, floorRow, receiptRow, reservationRow, shadowMarks } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
-import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
+import {
+  ledgerOf,
+  requireNoPendingGate,
+  requireLockedInputs,
+  runInputs,
+  type SelectHost,
+} from "./record-state.ts";
 import {
   append,
   finishLedgerFailure,
@@ -22,15 +28,10 @@ import {
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
 import { conflictDefer, deferNow, lockBudget, mustSurface, type RoutingEnv } from "./types.ts";
 
-/** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
-export type Recorded = { action: string; failed?: true; gateWarning?: true };
-
-const recordedOutcome = (action: string, gateWarning: boolean): Recorded =>
-  gateWarning ? { action, gateWarning: true } : { action };
-
-/** The `ts` of the rows, in the offset of an explicit `--now`. */
-const stampText = (host: SelectHost, env: RoutingEnv): string =>
-  env.clock?.stamp ?? localStamp(new Date(host.now.ms));
+const recordedOutcome = (action: string, gateWarning: boolean): Recorded => ({
+  action,
+  gateNotes: gateWarning ? [GATE_RECORD_WARNING] : [],
+});
 
 function write(
   call: RecordedCall,
@@ -73,7 +74,7 @@ function write(
   }
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
   const stamp = {
-    now: stampText(host, env),
+    now: stampText(host.now.ms, env),
     repo,
     identity,
     shadowed: pick.shadowed === true,
@@ -82,12 +83,14 @@ function write(
     scopeShadowed: call.range?.scopeShadowed === true,
   };
   const real = writableLedger(ledger);
+  const { cwd, queryFiles } = env;
   const gatesIndex = requireNoPendingGate(
     host.journal,
     ledger,
     call.ref,
     () => named(""),
     real + ".gates.json",
+    queryFiles,
   );
   const row =
     runId === undefined
@@ -110,9 +113,23 @@ function write(
     attempt: c?.attempt,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
-  const written = append(target, row, runId);
-  if (!written.ok) return { action: RESTORE_LEDGER, failed: true };
-  return recordedOutcome(action, written.gateWarning);
+  const gate = { label: call.ref, repo: () => named(""), stamp: stamp.now };
+  const receipt = { row, action, gate, digest: c?.digest, marks: shadowMarks(stamp), cwd };
+  return writeRow(target, receipt, runId, queryFiles);
+}
+
+function writeRow(
+  target: Parameters<typeof recordLocked>[0],
+  receipt: Omit<Parameters<typeof recordLocked>[1], "run" | "locked">,
+  run: string | undefined,
+  files: RoutingEnv["queryFiles"],
+): Recorded {
+  const locked = files?.locked;
+  if (locked !== undefined && run !== undefined)
+    return recordLocked(target, { ...receipt, run, locked });
+  const { ok, gateWarning } = append(target, receipt.row, run);
+  if (!ok) return { action: RESTORE_LEDGER, failed: true };
+  return recordedOutcome(receipt.action, gateWarning);
 }
 
 function observed(context: SelectTailContext | undefined, run: string | undefined): string[] {
@@ -123,8 +140,10 @@ function observed(context: SelectTailContext | undefined, run: string | undefine
 
 /** Python acquires `.reviews.lock.sqlite` before `_selection_hold` whenever `--ref` and `--run-id` are set. */
 export function lockCapHold(host: SelectHost, env: RoutingEnv): void {
+  const locked = env.queryFiles?.locked;
+  if (locked?.held === true) return;
   try {
-    verifyUnderReviewsLock(ledgerOf(host), host.journal, lockBudget(env));
+    verifyUnderReviewsLock(ledgerOf(host), host.journal, lockBudget(env), locked?.again);
   } catch (error) {
     if (mustSurface(error)) throw error;
     if (ledgerAccessFailed(error)) finishLedgerFailure();

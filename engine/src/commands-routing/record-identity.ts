@@ -6,10 +6,15 @@ import { rowToPyObject } from "../commands-dispatch/dispatch-ledger.ts";
 import { PULL, subjectOf } from "../commands-dispatch/verdict-subject.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { repoAliases } from "../commands/landing/identity.ts";
+import { localStamp } from "../commands/ledger/clock.ts";
 import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { selectRef } from "./select-claim.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
+
+/** The `ts` of the rows, in the offset of an explicit `--now`. */
+export const stampText = (nowMs: number, env: RoutingEnv): string =>
+  env.clock?.stamp ?? localStamp(new Date(nowMs));
 
 /** Python reads the policy of the `--repo-dir` itself, this port the one at the checkout's root. */
 export function requireRoot(where: { cwd: string; env: RoutingEnv["env"] }): string {

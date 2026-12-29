@@ -137,7 +137,8 @@ for (const [finding, option] of [
         },
       };
       for (const tracked of [
-        item,
+        // A ref and a run ID record with --catalog: select-catalog-record covers them.
+        ...(option === "--catalog" ? [] : [item]),
         ["--ref", "task"],
         ["--run-id", "turn"],
         ["--plan", "plan.md"],
