@@ -138,6 +138,14 @@ void test("scope answers natively over Python-written select/check ref_shadow an
       [leg("select", { repo: "other", ref: "#12" })],
     ],
     [
+      "foreign #12 review-cap without locality",
+      [leg("review-cap", { repo: "other", ref: "#12", decision: "close-and-redesign" })],
+    ],
+    [
+      "legacy number-naming select with non-string host_id (NO_CANDIDATE)",
+      [leg("select", { ref: "docs-12", host_id: 42 })],
+    ],
+    [
       "same item select with 2 own review-rounds below cap",
       [select12Plain, fx.ownRound(1), fx.ownRound(2)],
     ],
@@ -299,10 +307,6 @@ void test("scope still defers without writing on cap, parent, foreign-impl, lega
       3,
     ],
     [
-      "foreign #12 review-cap",
-      [leg("review-cap", { repo: "other", ref: "#12", decision: "close-and-redesign" })],
-    ],
-    [
       "legacy local plan overlapping range",
       [
         leg("implementation", { ref: "topic", base: fx.mainRepo.base, head: fx.mainRepo.head }),
@@ -314,10 +318,6 @@ void test("scope still defers without writing on cap, parent, foreign-impl, lega
         }),
       ],
       3,
-    ],
-    [
-      "legacy number-naming select with non-string host_id",
-      [leg("select", { ref: "docs-12", host_id: 42 })],
     ],
     ["row with ref='item'", [leg("select", { ref: "item" })]],
     ["percent-encoded ref", [{ ...select99, ref: "%2312" }]],
