@@ -138,6 +138,8 @@ jobs:
       head_sha: ${{ needs.plan.outputs.base_sha }}
 
   # The explicit status check lets the suites run when the preflight switch skips the job.
+  # The reusable workflow includes the required behaviour verdict; its overall
+  # result goes to finalize before the candidate can be certified.
   validate:
     needs: [plan, preflight]
     if: >-
@@ -295,7 +297,7 @@ jobs:
           CANDIDATE_SHA: ${{ needs.plan.outputs.candidate_sha }}
           PR_NUMBERS: ${{ inputs.pr_numbers }}
           BISECT_DEPTH: ${{ inputs.bisect_depth || '0' }}
-          VALIDATE_RESULT: ${{ needs.validate.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result == 'success' && needs.validate.outputs.behaviour_verified != 'true' && 'failure' || needs.validate.result }}
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
           NATIVE_ENGINE_RESULT: ${{ needs.native-engine.result }}
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}

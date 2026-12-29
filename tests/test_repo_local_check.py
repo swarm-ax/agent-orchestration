@@ -167,6 +167,36 @@ class LocalCheck(unittest.TestCase):
         _git(self.root, "remote", "remove", "origin")
         self.assertEqual(self.verify()[1], (1, 1))
 
+    def test_ci_behaviour_selection_reuses_local_inputs_and_includes_ci_runtime(self):
+        for path, expected in (
+            ("docs/cli-api.md", "skip"),
+            ("tools/repo.py", "run"),
+            ("skills/agent-orchestration/references/repo-policy.md", "run"),
+            ("tests/fixtures/behaviour/sample.json", "run"),
+            (".github/swarmready/ci-recovery/contract.test.mjs", "run"),
+            ("engine/src/brief.ts", "run"),
+            (".nvmrc", "run"),
+            (".github/workflows/validate.yml", "run"),
+            ("scripts/worktree-setup.sh", "run"),
+        ):
+            with self.subTest(path=path):
+                _git(self.root, "reset", "--hard", "origin/main")
+                self.change(path)
+                output = StringIO()
+                with patch.dict(os.environ, {"CI": "true"}), redirect_stdout(output), \
+                     patch.object(repo, "cmd_behaviour") as replay:
+                    rc = repo.main(["behaviour", "--root", str(self.root), "--select-base", "origin/main"])
+                self.assertEqual((rc, output.getvalue().strip()), (0, expected))
+                replay.assert_not_called()
+
+    def test_ci_behaviour_selection_runs_replay_when_diff_is_unknown(self):
+        for base in ("", "missing-ref"):
+            with self.subTest(base=base):
+                output = StringIO()
+                with patch.dict(os.environ, {"CI": "true"}), redirect_stdout(output):
+                    rc = repo.main(["behaviour", "--root", str(self.root), "--select-base", base])
+                self.assertEqual((rc, output.getvalue().strip()), (0, "run"))
+
     def test_ci_and_plain_check_keep_the_previous_output(self):
         self.change("tools/behaviour.py")
         cases = ({"ci": "true"}, {"ci": "0"}, {"base": None})

@@ -150,7 +150,7 @@ class MergeRefBase(unittest.TestCase):
     def test_check_pr_uses_diff_base_computed_before_it(self):
         text = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
         body = re.split(r"\n  [\w-]+:\n", text.split("\n  validate:\n", 1)[1], maxsplit=1)[0]
-        diff_pos = body.index("      - name: Find the diff base\n")
+        diff_pos = body.index("        id: diff-base\n")
         check_pr_pos = body.index("      - name: Check required sections in skill PR bodies\n")
         self.assertLess(diff_pos, check_pr_pos)
         steps, _ = job("validate", "validate")

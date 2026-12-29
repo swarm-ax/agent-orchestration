@@ -20,13 +20,58 @@ def workflow(name):
 
 
 class ValidateRouting(unittest.TestCase):
-    def test_single_validate_job_uses_full_checkout_and_validation_key(self):
+    def test_repo_rules_keep_full_checkout_and_validation_key(self):
         _, jobs, _ = job_guards("validate")
-        self.assertEqual(set(jobs), {"validate"})
+        self.assertEqual(set(jobs), {"validate", "behaviour", "require-behaviour"})
         body = jobs["validate"]
         self.assertRegex(body, r"fetch-depth: 0\b")
         self.assertIn("tools/validation_key.py probe validate", body)
         self.assertIn("tools/validation_key.py compute validate", body)
+
+    def test_behaviour_runs_in_parallel_and_requires_a_successful_result(self):
+        _, jobs, guards = job_guards("validate")
+        replay = jobs["behaviour"]
+        self.assertNotIn("    needs:", replay)
+        self.assertNotIn("    needs:", jobs["validate"])
+        for reuse in ("edited-metadata", "gate-reuse", "validation-key", "continue-on-error"):
+            self.assertNotIn(reuse, replay)
+        gate = jobs["require-behaviour"]
+        for event in ("pull_request", "merge_group", "workflow_dispatch", "schedule"):
+            env = {"github.event_name": event, "github.event.pull_request.draft": False, "cancelled()": False}
+            self.assertTrue(eval_actions_if(guards["behaviour"], env))
+            self.assertTrue(eval_actions_if(guards["require-behaviour"], env))
+        self.assertIn("    needs: behaviour", gate)
+        self.assertIn("BEHAVIOUR_RESULT: ${{ needs.behaviour.result }}", gate)
+        command = dedent(gate.split("        run: |\n", 1)[1])
+        for result in ("success", "failure", "skipped", "cancelled", ""):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as scratch:
+                output = Path(scratch) / "output"
+                output.touch()
+                run = subprocess.run(["bash", "-e", "-c", command],
+                                     env={**os.environ, "BEHAVIOUR_RESULT": result, "GITHUB_OUTPUT": str(output)},
+                                     text=True, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode == 0, result == "success", run.stdout + run.stderr)
+                self.assertEqual(output.read_text(), "verified=true\n" if result == "success" else "")
+
+    def test_behaviour_workflow_replays_only_for_a_valid_selection(self):
+        _, jobs, _ = job_guards("validate")
+        replay = jobs["behaviour"]
+        self.assertIn('python3 -I tools/repo.py behaviour --select-base "$DIFF_BASE"', replay)
+        self.assertIn("DIFF_BASE: ${{ steps.diff-base.outputs.sha }}", replay)
+        execution = replay.split("      - name: Replay behaviour\n", 1)[1]
+        self.assertIn("SELECTION: ${{ steps.behaviour-selection.outputs.selection }}", execution)
+        command = dedent(execution.split("        run: |\n", 1)[1])
+        for selection, replay_rc, succeeds, calls in (
+            ("run", 0, True, 1), ("run", 7, False, 1),
+            ("skip", 0, True, 0), ("", 0, False, 0), ("unknown", 0, False, 0),
+        ):
+            with self.subTest(selection=selection, replay_rc=replay_rc):
+                fake = 'python3() { echo invoked; return "$REPLAY_RC"; }\n'
+                run = subprocess.run(["bash", "-e", "-c", fake + command],
+                                     env={**os.environ, "SELECTION": selection, "REPLAY_RC": str(replay_rc)},
+                                     text=True, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode == 0, succeeds, run.stdout + run.stderr)
+                self.assertEqual(run.stdout.splitlines().count("invoked"), calls)
 
     def test_validate_caches_only_verified_ruff_wheels(self):
         body = workflow("validate").split("\n  validate:\n", 1)[1]
@@ -218,7 +263,7 @@ class PullRequestLifecycle(unittest.TestCase):
 
     def test_drafts_start_no_jobs_and_ready_runs_required_checks(self):
         expected_ready_pr = {
-            "validate": {"validate"},
+            "validate": {"validate", "behaviour", "require-behaviour"},
             "typescript": {"ts-selection", "ts-unit-and-gates", "ts-bridge", "ts-process", "typescript"},
             "native-engine": {"native-selection", "native-linux-host", "native-linux-tests",
                               "native-linux-must-answer", "native"},
