@@ -156,6 +156,15 @@ export function classifyOwnRow(
   return refMatchesForge(row.ref, subject.ref, subject.path, fact);
 }
 
+export function selectPullLabel(ref: string, path: string, item: string): boolean {
+  const prefix = `https:-${cleanRef(`github.com/${path}`)}-pull-${item}`;
+  return (
+    ref.startsWith(prefix) &&
+    ref.lastIndexOf("-pull-") === prefix.lastIndexOf("-pull-") &&
+    PULL_LABEL.exec(ref)?.[1] === item
+  );
+}
+
 export function isPlainUnverifiedReceipt(
   row: PlainObject,
   subject: { repo: string; ref: string; number: string },

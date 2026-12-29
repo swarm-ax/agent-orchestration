@@ -137,7 +137,8 @@ export function requireAttempt(
     ? undefined
     : (suffixed ?? workerSubject(ref, repo, assets, where, ancestry));
   // A final review and `--repo-name` read those rows for more than this verdict models.
-  const workerScope = withOldRows(found, assets, row.run_id, [unclaimable, args.flags]);
+  const otherTurn = (id: unknown): boolean => typeof id === "string" && id !== run && isRunId(id);
+  const workerScope = withOldRows(found, assets, row.run_id, [unclaimable, args.flags, otherTurn]);
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
   if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))

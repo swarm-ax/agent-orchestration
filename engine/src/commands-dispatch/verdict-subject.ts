@@ -11,7 +11,12 @@ import {
   parseGithubRemote,
   sameIdentity,
 } from "../host/other-identity.ts";
-import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
+import {
+  otherItems,
+  unverifiedCheck,
+  unverifiedSelect,
+  type OtherItemEvidence,
+} from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Accepted } from "./receipt-lookup.ts";
@@ -70,7 +75,7 @@ export type Subject = {
     selecting?: boolean,
   ) => boolean | "tentative" | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
-  /** A work row of this item that an old `orch.py` stored as `#N`, which no reader admits by. */
+  /** A legacy work row subject to the host cap and parent-link checks. */
   oldRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
   numberedReview?: { path: string; number: string };
@@ -263,6 +268,7 @@ function oldShorthandRows(
   { ref, repo, identity }: Subject,
   assets: YamlMap,
   run: unknown,
+  otherTurn: (id: unknown) => boolean,
 ): Subject["oldRow"] {
   const { authority, item_id: item, repo_path: path } = identity;
   if (
@@ -274,13 +280,18 @@ function oldShorthandRows(
     preference(assets, "review.legacy_item_refs") !== undefined
   )
     return undefined;
+  const oldCheck = (row: Record<string, unknown>): boolean =>
+    unverifiedCheck(row, item) && (row.run_id === undefined || otherTurn(row.run_id));
   return (row) =>
     OLD_WORK.has(row.event) &&
     row.repo === repo &&
-    row.ref === `#${item}` &&
     row.run_id !== run &&
-    !Object.hasOwn(row, "ref_identity") &&
-    !Object.hasOwn(row, "ref_shadow") &&
+    ((row.ref === `#${item}` &&
+      !Object.hasOwn(row, "ref_identity") &&
+      !Object.hasOwn(row, "ref_shadow")) ||
+      (identity.kind === "pr" &&
+        typeof path === "string" &&
+        (oldCheck(row) || unverifiedSelect(row, { repo, path, item })))) &&
     !hasParentLink(row) &&
     !CONTROLS.some((field) => Boolean(row[field])) &&
     (row.blocking ?? false) === false &&
@@ -293,10 +304,14 @@ export function withOldRows(
   subject: Subject | undefined,
   assets: YamlMap,
   run: unknown,
-  [unclaimable, flags]: readonly [boolean, ReadonlyMap<string, string | boolean>],
+  [unclaimable, flags, otherTurn]: readonly [
+    boolean,
+    ReadonlyMap<string, string | boolean>,
+    (id: unknown) => boolean,
+  ],
 ): Subject | undefined {
   if (subject === undefined || unclaimable || flags.has("--final-review")) return subject;
-  const oldRow = oldShorthandRows(subject, assets, run);
+  const oldRow = oldShorthandRows(subject, assets, run, otherTurn);
   return oldRow === undefined ? subject : { ...subject, oldRow };
 }
 
