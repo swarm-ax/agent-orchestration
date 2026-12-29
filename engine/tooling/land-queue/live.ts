@@ -1,5 +1,5 @@
 import { admit, cascadeDescendants } from "./admission.ts";
-import { planBisect } from "./bisect.ts";
+import { planBisect, withoutSeal } from "./bisect.ts";
 import { certify, MAIN, publicationFailure, REMOTE } from "./certify.ts";
 import type { Cycle, Input, LiveDeps, Ops, Plan, Rejection } from "./certify.ts";
 import { formatFailureSummary } from "./classify.ts";
@@ -179,10 +179,10 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   if (expectedBaseSha !== "" && baseSha !== expectedBaseSha)
     return none(`bisect probe invalidated: main advanced from ${expectedBaseSha} to ${baseSha}`);
   const batch = steps.planUnjudged(repo, baseSha, pulls, []);
-  const { entries, tipSha, conflicts, ejected } = batch;
+  const { entries, mergeTipSha, conflicts, ejected } = batch;
   log.push(...steps.explain(batch, queued));
   const same = entries.length === prNumbers.length;
-  if (expectedProbeTree !== "" && !(same && steps.treeOf(repo, tipSha) === expectedProbeTree))
+  if (expectedProbeTree !== "" && !(same && steps.treeOf(repo, mergeTipSha) === expectedProbeTree))
     return none(`bisect probe invalidated: [${list(entries)}] is not the probed tree`);
   if (!probing) {
     const refused: (Numbered & { reason: string; files?: string[] })[] = [
@@ -223,7 +223,8 @@ type Bisection = { entries: BatchEntry[]; step: BisectStep; mainTip: string };
 export function bisectStep(repo: string, wal: ActiveWal, depth: number): Bisection {
   const mainTip = fetchBaseAndHeads(repo, REMOTE, MAIN, [wal.candidateSha]);
   const range = `${wal.baseSha}..${wal.candidateSha}`;
-  const merges = git(repo, ["rev-list", "--first-parent", "--reverse", range]).split("\n");
+  const commits = git(repo, ["rev-list", "--first-parent", "--reverse", range]).split("\n");
+  const merges = withoutSeal(repo, commits, wal.pulls.length);
   if (merges.length !== wal.pulls.length) throw new Error("candidate does not match its batch");
   const entries = wal.pulls.map((pull, i) => ({ ...pull, commitSha: merges[i] ?? "" }));
   return { entries, step: planBisect(entries, depth), mainTip };
@@ -266,11 +267,11 @@ async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], d
   if (admitted.length === 0) return false;
   const heads = admitted.map(({ pull }) => pull.headSha);
   const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
-  const { entries, tipSha } = steps.planUnjudged(repo, baseSha, pulls, []);
+  const { entries, mergeTipSha } = steps.planUnjudged(repo, baseSha, pulls, []);
   if (entries.length === 1) {
-    log.push(`bisect: probe ${tipSha} isolates ${list(entries)} on ${baseSha}`);
+    log.push(`bisect: probe ${mergeTipSha} isolates ${list(entries)} on ${baseSha}`);
     const next = Math.min(depth + 1, CONFIG.maxBisectDepth);
-    const half = { entries, tree: steps.treeOf(repo, tipSha), depth: next };
+    const half = { entries, tree: steps.treeOf(repo, mergeTipSha), depth: next };
     await dispatchNext(cycle, probes.probeInputs(0, baseSha, half));
     return true;
   }
