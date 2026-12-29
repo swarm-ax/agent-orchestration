@@ -219,7 +219,7 @@ const capacity: Case[] = [
   {
     name: "the current model is cooling",
     edit: cooling({ provider: "codex", model: "gpt-6-2-sol" }),
-    reason: "restricted by pool policy",
+    says: "-> claude/claude-opus-5-5 @ xhigh",
   },
   {
     name: "a cooling current model below the threshold",

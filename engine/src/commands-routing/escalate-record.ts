@@ -30,7 +30,9 @@ type RecordCall = {
 function rows(given: RecordCall, now: string, run: string) {
   const { call, repo, from, to, pool, score } = given;
   const { role, ref, complexity, risk, cause, findings } = call;
-  if (typeof score !== "number" && !(score instanceof PyFloat)) deferNow("escalation score");
+  // An approved rung may be unrated: its score is null, as Python records it.
+  if (score !== null && typeof score !== "number" && !(score instanceof PyFloat))
+    deferNow("escalation score");
   const capability =
     typeof score === "number" && !Number.isInteger(score) ? new PyFloat(score) : score;
   const identity = new Map<string, PyJson>([
