@@ -44,19 +44,27 @@ export function evaluatePrChecks(
   return { status: failed.length > 0 ? "failed" : unfinished, passed, pending, failed };
 }
 
-const oneLine = (text: string) => redact(text.replaceAll(/\s+/gu, " "));
+const ESCAPES =
+  // oxlint-disable-next-line no-control-regex -- terminal escapes are matched by their control bytes
+  /(?:\u001B\]|\u009D)[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)?|(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu;
+const oneLine = (line: string) => {
+  const plain = line.replaceAll(ESCAPES, "").replaceAll(/[^\P{Cc}\s]/gu, "");
+  return redact(plain.replaceAll(/\s+/gu, " "));
+};
 const didNotRun = ({ conclusion }: FailedCheck) => ["skipped", "neutral"].includes(conclusion);
 
-function actionsRunId({ htmlUrl }: FailedCheck): string | undefined {
+function actionsRunId({ htmlUrl }: FailedCheck, repo: string): string | undefined {
   const url = URL.parse(htmlUrl ?? "");
-  if (url?.hostname !== "github.com") return undefined;
-  return /\/actions\/runs\/(\d+)(?:\/|$)/u.exec(url.pathname)?.[1];
+  if (url?.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com") return undefined;
+  const prefix = `/${repo}/actions/runs/`.toLowerCase();
+  if (!url.pathname.toLowerCase().startsWith(prefix)) return undefined;
+  return /^([1-9]\d*)(?:\/|$)/u.exec(url.pathname.slice(prefix.length))?.[1];
 }
 
 function rerunHint(failed: readonly FailedCheck[], repo: string): string {
-  const ids = [...new Set(failed.flatMap((check) => actionsRunId(check) ?? []))];
+  const ids = [...new Set(failed.flatMap((check) => actionsRunId(check, repo) ?? []))];
   const commands = ids.map((id) => `gh run rerun ${id} --failed --repo ${repo}`);
-  const command = commands.join(" && ") || "gh run rerun --failed";
+  const command = commands.join(" && ") || `gh run rerun <run-id> --failed --repo ${repo}`;
   return `if flaky, run ${command}; if already fixed on main, merge or rebase origin/main`;
 }
 

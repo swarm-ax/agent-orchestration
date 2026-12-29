@@ -148,15 +148,15 @@ function checkRun(value: unknown, headSha: string): CheckRunSnapshot {
     throw malformed("check run id");
   if (sha !== undefined && sha !== headSha) throw malformed("check run head sha");
   if (completedAt !== null && !isoTime(completedAt)) throw malformed("check run completion time");
-  const link = run["html_url"] ?? run["details_url"] ?? null;
-  const url = link === null ? "" : text(link, "check run url");
+  const links = [run["html_url"], run["details_url"]];
+  const url = links.map((link) => text(link ?? "", "check run url")).find(Boolean) ?? "";
   return {
     id,
     name: filled(run["name"], "check run name"),
     status: filled(run["status"], "check run status"),
     conclusion: conclusion === null ? null : filled(conclusion, "check run conclusion"),
     completedAt,
-    htmlUrl: /^https?:\/\/\S+$/u.test(url) ? url : null,
+    htmlUrl: /^https?:\/\/[^\s\p{Cc}]+$/u.test(url) ? url : null,
   };
 }
 
@@ -242,7 +242,8 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
       for (let page = 1; page <= MAX_PAGES; page++) {
         const data = object(await get(`${path}${page}`), "check run page");
         const { total_count: total } = data;
-        if (typeof total !== "number") throw malformed("check run count");
+        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0)
+          throw malformed("check run count");
         const found = list(data["check_runs"], "check runs");
         for (const run of found.map((row) => checkRun(row, headSha))) runs.set(run.id, run);
         seen += found.length;

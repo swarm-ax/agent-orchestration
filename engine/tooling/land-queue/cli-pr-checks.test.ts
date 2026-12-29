@@ -212,6 +212,24 @@ void test("check run links are web links or nothing", async () => {
   });
 });
 
+void test("an empty web link falls back and control characters drop a link", async () => {
+  const fallback = "https://ci.example/1";
+  const dirty = ["https://x.example/\u001B[31mINJECTED\u001B[0m", "https://x.example/\u009B31m"];
+  const f = forge({
+    checks: [
+      check(1, "a", { html_url: "", details_url: fallback }),
+      check(2, "b", { html_url: "", details_url: "" }),
+      ...dirty.map((html_url, index) => check(index + 3, "c", { html_url })),
+      ...dirty.map((url, index) => check(index + 5, "d", { html_url: null, details_url: url })),
+    ],
+  });
+  const runs = await f.github.checkRunsRest(HEAD);
+  assert.deepEqual(
+    runs.map((run) => run.htmlUrl),
+    [fallback, null, null, null, null, null],
+  );
+});
+
 void test("malformed check runs stop enqueue before any write", async () => {
   const fields: Json[] = [
     { id: 0 },
@@ -226,12 +244,16 @@ void test("malformed check runs stop enqueue before any write", async () => {
     { completed_at: undefined },
     { html_url: 1 },
     { head_sha: "b".repeat(40) },
+    { details_url: 1 },
   ];
   const answers: unknown[] = [
     [],
     {},
     { total_count: 1, check_runs: null },
     { total_count: "1", check_runs: [] },
+    { total_count: -1, check_runs: [] },
+    { total_count: 1.5, check_runs: [] },
+    { total_count: -1, check_runs: others(100) },
     { total_count: 1, check_runs: [null] },
     ...fields.map((over) => ({ total_count: 1, check_runs: [check(1, "validate", over)] })),
   ];

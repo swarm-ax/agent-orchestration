@@ -132,15 +132,30 @@ void test("a rejection names each failure and reruns each Actions run once", () 
   );
 });
 
-void test("a rejection without an Actions run id falls back to a bare rerun", () => {
-  for (const htmlUrl of [
+void test("only an Actions run of this repository gives a run id", () => {
+  const foreign = [
     null,
-    "https://ci.example/actions/runs/9",
+    "https://ci.example/o/r/actions/runs/9",
     "https://github.com/o/r/runs/9",
-  ]) {
+    "https://github.com/other/evil/actions/runs/999/job/1",
+    "http://github.com/o/r/actions/runs/999",
+    "https://github.com/o/r/issues/1/actions/runs/999",
+    "https://github.com/issues/1/actions/runs/999",
+    "https://github.com/o/r/actions/runs/0",
+    "https://github.com/o/r/actions/runs/012",
+    "https://github.com/o/r/actions/runs/9x",
+  ];
+  for (const htmlUrl of foreign) {
     const [, next] = lines({ name: "validate", conclusion: "failure", htmlUrl });
-    assert.match(next, /run gh run rerun --failed; .*merge or rebase origin\/main/u);
+    assert.equal(
+      next,
+      `next: if flaky, run gh run rerun <run-id> --failed --repo o/r; if already fixed on main, merge or rebase origin/main; ${reenqueue} <head-sha>`,
+      String(htmlUrl),
+    );
   }
+  const htmlUrl = "https://GitHub.com/O/R/actions/runs/9";
+  const [, next] = lines({ name: "validate", conclusion: "failure", htmlUrl });
+  assert.ok(next.includes("gh run rerun 9 --failed --repo o/r;"), next);
 });
 
 void test("skipped and neutral checks ask for a PR CI run, not a rerun", () => {
@@ -172,4 +187,27 @@ void test("output stays on one line and hides tokens", () => {
     ]),
     "note: #5 required PR checks pending (validate=missing, typescript=queued); queue will wait for green checks",
   );
+});
+
+void test("terminal escapes and control characters never reach the output", () => {
+  const dirty = [
+    "\u001B[31mINJECTED\u001B[0m",
+    "\u009B31mINJECTED",
+    "\u001B]8;;https://evil.test\u0007INJECTED\u001B]8;;\u001B\\",
+    "\u009D0;title\u009CINJECTED",
+    "\u0000\u0008INJ\u007FECTED\u0085",
+  ];
+  for (const text of dirty) {
+    const [rejected, next] = lines({ name: text, conclusion: text, htmlUrl: text });
+    const note = formatPrChecksPendingNote(5, [{ name: text, state: text }]);
+    for (const line of [rejected, next, note]) assert.doesNotMatch(line, /\p{Cc}/u);
+    assert.match(rejected, /\(INJECTED ?=INJECTED ?INJECTED ?\)$/u);
+    assert.match(note, /\(INJECTED ?=INJECTED ?\)/u);
+  }
+  const [split] = lines({
+    name: "ghs_\u001B[0msecret_token",
+    conclusion: "failure",
+    htmlUrl: null,
+  });
+  assert.ok(!split.includes("secret"), split);
 });
