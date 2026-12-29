@@ -103,3 +103,21 @@ void test("only ordinary implementations remain exempt, verified candidates defe
     message: "verified landing project",
   });
 });
+
+void test("only a read-only plan admits a numbered forge ref, and only without related rows", () => {
+  const forge = "github.com/org/demo#7";
+  const admit = (a: Record<string, unknown>, ...refs: string[]) => {
+    const rows = refs.map((r) => [0, new Map(Object.entries({ ...local, ref: r }))] as const);
+    return unnamedAdmission(a, rows, 3, () => undefined);
+  };
+  const refused = { message: "unnamed landing ref" };
+  assert.equal(admit({ ref: forge, plan: true }, "item-7"), null);
+  assert.throws(() => admit({ ref: forge }), refused);
+  assert.throws(() => admit({ ref: forge, plan: true, plan_ref: "item-7" }), refused);
+  for (const other of ["#7", "PR-7", "demo#7", " " + forge])
+    assert.throws(() => admit({ ref: other, plan: true }), refused, other);
+  for (const spelled of [forge, "PR-7", "#7"])
+    assert.throws(() => admit({ ref: forge, plan: true }, spelled), {
+      message: "unnamed landing ref spelling",
+    });
+});
