@@ -1,37 +1,26 @@
 import type { YamlMap } from "../../core/yaml.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { truthy } from "../../reviewer-selection/catalog.ts";
 import { shown } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
-import { findMatch, findPlanOwner, missingItem } from "./item-meta.ts";
+import { findMatch, findPlanOwner, isThreadIdWithin, missingItem } from "./item-meta.ts";
 import {
+  CLOSED_STATES,
   holdOf,
   matchingPauseScope,
+  pauseLayout,
   pauseScope,
   readPauseSnapshot,
   threadsOf,
+  type PauseSnapshot,
   type Records,
   type SnapshotThread,
 } from "./records.ts";
-import { itemsLayout, unescape, type Layout } from "./table.ts";
+import { unescape, type Layout } from "./table.ts";
+import { storedTags } from "./thread-tags.ts";
 
 export { pauseHost, type PauseInput } from "./pause-host.ts";
 
 type Plan = Parameters<typeof findPlanOwner>[0];
-
-const HARNESS_TAG = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
-
-const CLOSED_STATES = new Set([
-  "closed",
-  "complete",
-  "completed",
-  "done",
-  "landed",
-  "merged",
-  "cancelled",
-  "canceled",
-  "aborted",
-]);
 
 export function pauseItem(plan: Plan, selector: string, home: string): string {
   const layout = pauseLayout(plan);
@@ -43,13 +32,6 @@ export function pauseItem(plan: Plan, selector: string, home: string): string {
   return `item ${match.row.id}`;
 }
 
-function pauseLayout(plan: Plan): Layout | undefined {
-  const layout = itemsLayout(plan);
-  if (layout !== undefined && !layout.columns.has("id"))
-    deferNow("a paused plan has legacy item rows");
-  return layout;
-}
-
 const CANCEL =
   "cancel the listed active children and due wakeups through their harness or scheduler adapter; confirm they stopped (references/harnesses.md)";
 
@@ -58,24 +40,6 @@ function followupField(entry: YamlMap, field: string): string {
   if (typeof value === "string") return value;
   if (field === "kind" || truthy(value)) deferNow(`followup ${field} needs Python`);
   return "";
-}
-
-function rowThreadTags(raw: string, threads: readonly string[]): Map<string, string> {
-  const tags = new Map<string, string>();
-  if (raw === "") return tags;
-  let stored: unknown;
-  try {
-    stored = JSON.parse(raw);
-  } catch {
-    return deferNow("invalid Thread harnesses cell");
-  }
-  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return tags;
-  const held = new Map<string, unknown>(Object.entries(stored));
-  for (const id of threads) {
-    const tag = held.get(id);
-    if (typeof tag === "string" && HARNESS_TAG.test(tag)) tags.set(id, tag);
-  }
-  return tags;
 }
 
 function collectChildren(
@@ -97,37 +61,58 @@ function collectChildren(
     const tags =
       harnessCol < 0
         ? new Map<string, string>()
-        : rowThreadTags(unescape(row.cells[harnessCol] ?? ""), assigned);
+        : storedTags(unescape(row.cells[harnessCol] ?? ""), assigned);
     for (const thread of assigned) children.set(thread, tags.get(thread));
   }
-  for (const [thread, detail] of snapshot) {
+  snapshot.forEach((detail, thread) => {
     if (pauseScope(plan, layout, only, detail.ref, thread) !== undefined && !children.has(thread)) {
       children.set(thread, detail.harness);
     }
-  }
+  });
   return children;
+}
+
+function owningThread(plan: Plan, snapshot: PauseSnapshot, maxLen: number): string | undefined {
+  const fromPlan = findPlanOwner(plan, maxLen);
+  if (fromPlan !== undefined) return fromPlan;
+  const open: SnapshotThread[] = [];
+  snapshot.threads.forEach((t) => {
+    if (!CLOSED_STATES.has(t.state) && isThreadIdWithin(t.id, maxLen)) open.push(t);
+  });
+  const explicit = snapshot.ownerThread;
+  if (explicit !== undefined && explicit !== "")
+    return open.some((t) => t.id === explicit) ? explicit : undefined;
+  const owners = open.filter((t) => t.role === "orchestrator").map((t) => t.id);
+  return owners.length === 1 ? owners[0] : undefined;
 }
 
 function childTargets(
   plan: Plan,
   layout: Layout | undefined,
   only: Records,
-  snapshot: ReadonlyMap<string, SnapshotThread>,
+  snapshot: PauseSnapshot,
 ): string[] {
-  let maxLen = 200;
-  for (const id of snapshot.keys()) {
-    if (id.length > maxLen) maxLen = id.length;
-  }
-  const owner = findPlanOwner(plan, maxLen);
-  const children = collectChildren(plan, layout, only, snapshot);
+  let maxLen = 0;
+  snapshot.threads.forEach((_detail, id) => {
+    const len = Array.from(id).length;
+    if (len > maxLen) maxLen = len;
+  });
+  if (snapshot.threads.size === 0) maxLen = 200;
+  const owner = owningThread(plan, snapshot, maxLen);
+  const children = collectChildren(plan, layout, only, snapshot.threads);
   const targets: string[] = [];
-  for (const [thread, harness] of children) {
-    const detail = snapshot.get(thread);
-    if (thread === owner || CLOSED_STATES.has(detail?.state ?? "")) continue;
-    const tag = harness ?? detail?.harness ?? "harness unknown";
+  children.forEach((harness, thread) => {
+    const detail = snapshot.threads.get(thread);
+    if (thread === owner || CLOSED_STATES.has(detail?.state ?? "")) return;
+    const tag =
+      harness !== undefined && harness !== ""
+        ? harness
+        : detail?.harness !== undefined && detail.harness !== ""
+          ? detail.harness
+          : "harness unknown";
     const status = detail?.state ?? "verify status";
     targets.push(`child: ${shown(thread, 100)} (${tag}; ${status})`);
-  }
+  });
   return targets;
 }
 
@@ -162,7 +147,7 @@ export function pauseOutput(plan: Plan, key: string, due: readonly YamlMap[]): s
   const snapshot = readPauseSnapshot(plan.path);
   const targets = [
     ...childTargets(plan, layout, only, snapshot),
-    ...(due.length === 0 ? [] : followupTargets(plan, layout, only, snapshot, due)),
+    ...(due.length === 0 ? [] : followupTargets(plan, layout, only, snapshot.threads, due)),
   ];
   if (targets.length === 0) return [`action: ${holdOf(plan.path, key)}`];
   if (targets.length <= 10) return [...targets, `action: ${CANCEL}`];

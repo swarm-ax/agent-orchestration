@@ -105,7 +105,9 @@ function unmatchedResume(
   records: Records,
 ): Edit {
   const shownName = pyRepr(name);
-  const shownTarget = pyRepr(ref ?? item ?? key);
+  const targetText =
+    ref !== undefined && ref !== "" ? ref : item !== undefined && item !== "" ? item : key;
+  const shownTarget = pyRepr(targetText);
   const board = `orch.py board --full --plans-dir ${quoted(dirname(path))}`;
   const error = `error: ${shownName} has no unique active pause matching ${shownTarget}`;
   if (records.size === 0) return { result: handled(1, [error, `action: ${board}`]) };

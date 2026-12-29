@@ -41,8 +41,74 @@ export type SnapshotThread = {
   id: string;
   ref: string;
   harness: string | undefined;
-  state: string | undefined;
+  state: string;
+  role: string;
 };
+
+export type PauseSnapshot = {
+  ownerThread: string | undefined;
+  threads: Map<string, SnapshotThread>;
+};
+
+export const CLOSED_STATES = new Set([
+  "closed",
+  "complete",
+  "completed",
+  "done",
+  "landed",
+  "merged",
+  "cancelled",
+  "canceled",
+  "aborted",
+]);
+const OPEN_STATES = new Set(["queued", "running", "waiting", "idle", "held", "quota"]);
+const VALID_ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
+const STALL_WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
+const WORK_TYPE_FULL = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const SIGNAL_NAME = pythonRegex(String.raw`^[\w.-]+\Z`);
+const SUSPICIOUS_REPO = pythonRegex(
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
+  "i",
+);
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && pyStrip(v) !== "";
+const hasKey = (o: Record<string, unknown>, k: string): boolean => Object.hasOwn(o, k);
+
+function parseSnapshotThread(entry: unknown): SnapshotThread | undefined {
+  if (
+    !isPlainObject(entry) ||
+    !nonEmptyStr(entry.id) ||
+    !nonEmptyStr(entry.ref) ||
+    !nonEmptyStr(entry.state)
+  )
+    return undefined;
+  if (!OPEN_STATES.has(entry.state) && !CLOSED_STATES.has(entry.state)) return undefined;
+  if (typeof entry.role !== "string" || !VALID_ROLES.has(entry.role)) return undefined;
+  if (
+    hasKey(entry, "work_type") &&
+    (typeof entry.work_type !== "string" || !WORK_TYPE_FULL.test(entry.work_type))
+  )
+    return undefined;
+  if (
+    hasKey(entry, "wait_kind") &&
+    (typeof entry.wait_kind !== "string" || !STALL_WAIT_KINDS.has(entry.wait_kind))
+  )
+    return undefined;
+  for (const key of ["notifies", "pending_work"]) {
+    if (hasKey(entry, key) && typeof entry[key] !== "boolean") return undefined;
+  }
+  const harness = typeof entry.harness === "string" ? entry.harness : undefined;
+  return { id: entry.id, ref: entry.ref, harness, state: entry.state, role: entry.role };
+}
+
+export function pauseLayout(plan: Plan): Layout | undefined {
+  const layout = itemsLayout(plan);
+  if (layout !== undefined && !layout.columns.has("id"))
+    deferNow("a paused plan has legacy item rows");
+  return layout;
+}
 
 /**
  * `orch_pause._records`: the one `<!-- orch:paused {...} -->` line inside Current state. A broken
@@ -108,10 +174,10 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
   };
 }
 
-/** Reads `<plan>.threads.json` if present; empty map when absent. */
-export function readPauseSnapshot(planPath: string): Map<string, SnapshotThread> {
+/** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
+export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
-  if (isAbsent(path)) return new Map();
+  if (isAbsent(path)) return { ownerThread: undefined, threads: new Map() };
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
   let parsed: unknown;
@@ -120,24 +186,37 @@ export function readPauseSnapshot(planPath: string): Map<string, SnapshotThread>
   } catch {
     return deferNow("a pause lists child threads");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    return deferNow("a pause lists child threads");
-  const obj = parsed as Record<string, unknown>;
-  const raw = obj.threads;
-  if (typeof obj.repo !== "string" || obj.repo === "" || !Array.isArray(raw))
+  if (!isPlainObject(parsed)) return deferNow("a pause lists child threads");
+  const raw = parsed.threads;
+  if (
+    typeof parsed.repo !== "string" ||
+    parsed.repo === "" ||
+    parsed.repo === "unknown" ||
+    SUSPICIOUS_REPO.test(parsed.repo) ||
+    !Array.isArray(raw)
+  )
     return deferNow("a pause lists child threads");
   const known = new Map<string, SnapshotThread>();
   for (const entry of raw) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+    const thread = parseSnapshotThread(entry);
+    if (thread === undefined || known.has(thread.id))
       return deferNow("a pause lists child threads");
-    const rec = entry as Record<string, unknown>;
-    if (typeof rec.id !== "string" || rec.id === "" || typeof rec.ref !== "string")
-      return deferNow("a pause lists child threads");
-    const harness = typeof rec.harness === "string" ? rec.harness : undefined;
-    const state = typeof rec.state === "string" ? rec.state : undefined;
-    known.set(rec.id, { id: rec.id, ref: rec.ref, harness, state });
+    known.set(thread.id, thread);
   }
-  return known;
+  let ownerThread: string | undefined;
+  if (hasKey(parsed, "owner_thread")) {
+    if (typeof parsed.owner_thread !== "string" || !known.has(parsed.owner_thread))
+      return deferNow("a pause lists child threads");
+    ownerThread = parsed.owner_thread;
+  }
+  if (hasKey(parsed, "signals")) {
+    if (
+      !Array.isArray(parsed.signals) ||
+      !parsed.signals.every((name) => typeof name === "string" && SIGNAL_NAME.test(name))
+    )
+      return deferNow("a pause lists child threads");
+  }
+  return { ownerThread, threads: known };
 }
 
 export function displayKey(key: string): string {
@@ -352,7 +431,7 @@ export function normalizedRefKey(plan: Plan, trimmed: string): string {
 
 export function remainingPauseHold(plan: Plan, records: Records, target: string): string {
   const space = target.indexOf(" ");
-  const remaining = pauseScope(plan, itemsLayout(plan), records, target.slice(space + 1));
+  const remaining = pauseScope(plan, pauseLayout(plan), records, target.slice(space + 1));
   return remaining === undefined ? "none" : holdOf(plan.path, remaining);
 }
 

@@ -36,6 +36,19 @@ const planWith = (extra: string[] = [], rows: string[] = []): string =>
     "",
   ].join("\n");
 
+const planNoOwner = (extra: string[] = [], rows: string[] = []): string =>
+  [
+    "# Plan",
+    "",
+    "## Current state",
+    ...extra,
+    "",
+    "| ID | Title | PR/Issue | State | Needs owner | Threads | Thread harnesses |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+  ].join("\n");
+
 type Case = {
   name: string;
   command: "pause" | "resume";
@@ -156,6 +169,162 @@ const cases: Case[] = [
     args: ["--plan", "p.md", "--item", "a"],
     files: { "p.md": "# Plan\n\nno state\n" },
   },
+  {
+    name: "pause omits snapshot owner_thread when plan omits Owner thread",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planNoOwner([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "myrepo",
+        owner_thread: "t-orch",
+        threads: [
+          {
+            id: "t-orch",
+            ref: "org/repo#1",
+            role: "implementer",
+            state: "running",
+            harness: "claude",
+          },
+          {
+            id: "t-child",
+            ref: "org/repo#1",
+            role: "implementer",
+            state: "waiting",
+            harness: "codex",
+          },
+        ],
+      }),
+    },
+  },
+  {
+    name: "pause omits unique open orchestrator role when plan omits Owner thread",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planNoOwner([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "myrepo",
+        threads: [
+          {
+            id: "t-orch",
+            ref: "org/repo#1",
+            role: "orchestrator",
+            state: "running",
+            harness: "claude",
+          },
+          {
+            id: "t-child",
+            ref: "org/repo#1",
+            role: "implementer",
+            state: "waiting",
+            harness: "codex",
+          },
+        ],
+      }),
+    },
+  },
+  {
+    name: "pause prints harness unknown when snapshot harness is empty string",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planWith([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "myrepo",
+        threads: [
+          {
+            id: "t-child",
+            ref: "org/repo#1",
+            role: "implementer",
+            state: "waiting",
+            harness: "",
+          },
+        ],
+      }),
+    },
+  },
+  {
+    name: "resume empty item reports matching 'item '",
+    command: "resume",
+    args: ["--plan", "p.md", "--item", ""],
+    files: {
+      "p.md": planWith([mark('{"item a": "x"}')]),
+    },
+  },
+];
+
+const deferCases: Case[] = [
+  {
+    name: "pause defers on snapshot with bogus state",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planWith([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "myrepo",
+        threads: [{ id: "t-1", ref: "org/repo#1", role: "implementer", state: "bogus" }],
+      }),
+    },
+  },
+  {
+    name: "pause defers on snapshot with missing role",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planWith([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "myrepo",
+        threads: [{ id: "t-1", ref: "org/repo#1", state: "waiting" }],
+      }),
+    },
+  },
+  {
+    name: "pause defers on snapshot with suspicious repo org/repo",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planWith([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "org/repo",
+        threads: [{ id: "t-1", ref: "org/repo#1", role: "implementer", state: "waiting" }],
+      }),
+    },
+  },
+  {
+    name: "pause defers on snapshot with duplicate thread IDs",
+    command: "pause",
+    args: ["--plan", "p.md", "--reason", "hold"],
+    files: {
+      "p.md": planWith([], ["| a | Task A | org/repo#1 | in progress | - | | |"]),
+      "p.threads.json": JSON.stringify({
+        repo: "myrepo",
+        threads: [
+          { id: "t-dup", ref: "org/repo#1", role: "implementer", state: "running" },
+          { id: "t-dup", ref: "org/repo#1", role: "implementer", state: "merged" },
+        ],
+      }),
+    },
+  },
+  {
+    name: "resume item defers on legacy table without ID column",
+    command: "resume",
+    args: ["--plan", "p.md", "--item", "i-4bb48e76"],
+    files: {
+      "p.md": [
+        "# Plan",
+        "",
+        "## Current state",
+        "- Owner thread: t-owner",
+        mark('{"item i-4bb48e76": "item hold", "ref #1": "ref hold"}'),
+        "",
+        "| Item | What | PR/Issue | State | Needs owner |",
+        "| --- | --- | --- | --- | --- |",
+        "| W1 | Legacy | #1 | in progress | - |",
+        "",
+      ].join("\n"),
+    },
+  },
 ];
 
 function snapshot(root: string): Record<string, string> {
@@ -198,6 +367,30 @@ for (const c of cases) {
       assert.equal(ts.stdout.replaceAll(tsWork, "<work>"), py.stdout.replaceAll(pyWork, "<work>"));
       assert.equal(ts.stderr.replaceAll(tsWork, "<work>"), py.stderr.replaceAll(pyWork, "<work>"));
       assert.deepEqual(snapshot(tsWork), snapshot(pyWork));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const c of deferCases) {
+  void test(c.name, () => {
+    const base = mkdtempSync(join(tmpdir(), "ao-o12b-defer-"));
+    try {
+      const tsHome = join(base, "ts-home");
+      const tsWork = join(base, "ts-work");
+      for (const dir of [tsHome, tsWork]) mkdirSync(dir, { recursive: true });
+      for (const [name, content] of Object.entries(c.files)) {
+        writeFileSync(join(tsWork, name), content);
+      }
+      const ts = runPlansHold(c.command, c.args, {
+        cwd: tsWork,
+        home: tsHome,
+        repoRoot: tsWork,
+        assetsPath: join(tsHome, ".config/agent-orchestration/assets.yaml"),
+        env: { PATH: process.env.PATH ?? "", HOME: tsHome, LC_ALL: "C.UTF-8" },
+      });
+      assert.equal(ts.status, "defer", JSON.stringify(ts));
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
