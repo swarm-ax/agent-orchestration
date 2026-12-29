@@ -9,6 +9,7 @@ import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseStatePrefixes, type StatePrefixes } from "../plan-catalog/states.ts";
+import { isArgv, type CommandSettings } from "./adapter-command.ts";
 import type { StallLimits } from "./model.ts";
 import { consultsLocal, tickSources, type TickSources } from "./sources.ts";
 
@@ -58,6 +59,28 @@ function prefixes(assets: YamlMap): StatePrefixes {
 }
 
 const OUTBOX_BYTES = 1024 * 1024;
+
+function commandSetting(assets: YamlMap, kind: "snapshot" | "delivery"): CommandSettings {
+  const value = preference(assets, `supervision.${kind}_command`);
+  if (value === undefined || value === null) return { command: undefined, invalid: undefined };
+  if (Array.isArray(value) && isArgv(value))
+    return { command: value.filter((arg) => typeof arg === "string"), invalid: undefined };
+  const reason = `set preferences.supervision.${kind}_command to a list of 1 to 32 non-empty printable strings; no shell is used`;
+  return { command: undefined, invalid: { code: `${kind}-command-invalid`, reason } };
+}
+
+export interface SupervisionSettings {
+  snapshot: CommandSettings;
+  delivery: CommandSettings;
+}
+
+/** Every `preferences.supervision.*` key the engine reads for the supervisor, in one place. */
+export function supervisionSettings(assets: YamlMap): SupervisionSettings {
+  return {
+    snapshot: commandSetting(assets, "snapshot"),
+    delivery: commandSetting(assets, "delivery"),
+  };
+}
 
 function outboxBytes(assets: YamlMap): number | undefined {
   const value = preference(assets, "tick.outbox_max_bytes") ?? OUTBOX_BYTES;
