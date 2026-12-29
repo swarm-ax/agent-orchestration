@@ -29,7 +29,7 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--model": null,
   "--effort": null,
   "--reviewer": null,
-  "--outcome": ["ok", "rework", "failed", "quota", "stall"],
+  "--outcome": ["ok", "rework", "failed", "quota", "stall", "incomplete", "blocked-design"],
   "--findings": null,
   "--unflagged": null,
   "--role": ["implementer", "reviewer", "orchestrator"],

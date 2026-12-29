@@ -6,6 +6,8 @@ import { pyRepr } from "../../core/entry.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 
+export { handbackCheck } from "./log-handback.ts";
+
 export type Receipt = {
   rubric: object | undefined;
   tier: string;
@@ -26,7 +28,10 @@ export function receiptOf(flags: Flags, event: string): Receipt {
   const role = text(flags, "--role") || "implementer";
   // Only an implementer select stores `--run-id`; a handback outcome never gets here.
   const run = text(flags, "--run-id");
-  const stored = event === "select" && role === "implementer" && runKey(run) !== undefined;
+  const outcome = text(flags, "--outcome");
+  const handback = outcome === "incomplete" || outcome === "blocked-design";
+  const stored =
+    (event === "select" || handback) && role === "implementer" && runKey(run) !== undefined;
   const badRun = flags.has("--run-id") && !stored ? run : undefined;
 
   const rubric = text(flags, "--rubric");
