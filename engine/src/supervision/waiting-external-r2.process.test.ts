@@ -195,6 +195,28 @@ void test("r2 #2: canonicalRef handles markdown links, query/fragment, trailing 
     evalWith("https://github.com/o/r/pull/4", "https://github.com/o/r/pull/42").length,
     1,
   );
+  // Multi-link cell: match ANY link, regardless of order; notify if none matches.
+  assert.deepEqual(
+    evalWith(
+      "[#17](https://github.com/o/r/pull/17) [#42](https://github.com/o/r/pull/42)",
+      "https://github.com/o/r/pull/42",
+    ),
+    [],
+  );
+  assert.deepEqual(
+    evalWith(
+      "[#42](https://github.com/o/r/pull/42) [#17](https://github.com/o/r/pull/17)",
+      "https://github.com/o/r/pull/42",
+    ),
+    [],
+  );
+  assert.equal(
+    evalWith(
+      "[#17](https://github.com/o/r/pull/17) [#18](https://github.com/o/r/pull/18)",
+      "https://github.com/o/r/pull/42",
+    ).length,
+    1,
+  );
 });
 
 void test("r2 #3: empty, corrupt, or non-object dispatch.json fails closed; item-only receipt suppresses like orch.py", () => {

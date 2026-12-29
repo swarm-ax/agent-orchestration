@@ -76,8 +76,12 @@ function hasResumeFollowup(
   }
   for (const raw of candidates) {
     if (raw === undefined || raw === "") continue;
-    const md = MD_LINK_URL.exec(raw);
-    const tokens = md !== null && md[1] !== undefined ? [md[1]] : raw.split(REF_SPLIT);
+    const tokens: string[] = raw.split(REF_SPLIT);
+    let rest = raw;
+    for (let match = MD_LINK_URL.exec(rest); match !== null; match = MD_LINK_URL.exec(rest)) {
+      if (match[1] !== undefined) tokens.push(match[1]);
+      rest = rest.slice(match.index + Math.max(1, match[0].length));
+    }
     for (const part of tokens) {
       const c = canonicalRef(part, repo);
       if (c !== "" && canonical.has(c)) return true;
