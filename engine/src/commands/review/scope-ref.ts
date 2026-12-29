@@ -10,6 +10,8 @@ import { repository } from "../ledger/forge-ref.ts";
 import { reviewGit, type Git } from "./refs.ts";
 import { Defer } from "./report-text.ts";
 
+export { reviewGit, type Git };
+
 type Claim = {
   readonly name: string;
   readonly kind?: "pr" | "issue";

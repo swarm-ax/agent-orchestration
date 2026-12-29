@@ -69,6 +69,11 @@ await runCases([
     defers: true,
     refused: true,
   },
+  {
+    name: "a single-element event list matches dispatch history string coercion",
+    ledger: lines(receipt(base), { event: ["select"], repo: "r", ref: "abc" }),
+    refused: true,
+  },
 ]);
 
 await test("the native refusal does not write any files", () => {
