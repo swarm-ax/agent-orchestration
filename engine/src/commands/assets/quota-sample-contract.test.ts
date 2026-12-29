@@ -151,7 +151,7 @@ void test("samples do not create audit gaps or alter daily counts or retro outpu
       }) +
       "\n",
   );
-  const audit = () => auditLines(b.home, new Date(stamp(5)), false);
+  const audit = () => auditLines(b.ledger, new Date(stamp(5)), false);
   const retro = () =>
     runDeferredRetroCheck(["--repo", "example"], {
       cwd: b.home,
