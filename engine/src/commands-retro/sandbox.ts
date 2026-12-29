@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -69,6 +69,46 @@ export function requireNoPathOverrides(
     if (hasParentSegment(plansDir)) deferNow("plans path contains parent segment");
     if (!isAbsent(resolve(cwd, plansDir))) deferNow("plans directory present or unreadable");
   }
+}
+
+/**
+ * Check an explicit `--repo-dir`: missing/non-directory refuses, an empty directory passes, and
+ * symlinks to directories, unreadable paths, checkouts, or `~` paths defer.
+ */
+export function checkRepoDir(cwd: string, repoDir: string): "missing" | "empty" {
+  if (repoDir === "" || repoDir.startsWith("~")) deferNow("repo-dir needs expansion");
+  if (repoDir.split("/").includes("..")) deferNow("repo-dir has parent traversal");
+  const full = resolve(cwd, repoDir);
+  let lstat: ReturnType<typeof lstatSync>;
+  try {
+    lstat = lstatSync(full);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    return deferNow("repo-dir unreadable");
+  }
+  if (lstat.isSymbolicLink()) {
+    try {
+      if (!statSync(full).isDirectory()) return "missing";
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+      return deferNow("repo-dir unreadable");
+    }
+    return deferNow("repo-dir is a symlink");
+  }
+  if (!lstat.isDirectory()) return "missing";
+  let actual: string;
+  let expected: string;
+  try {
+    actual = realpathSync.native(full);
+    expected = isAbsolute(repoDir) ? full : join(realpathSync.native(cwd), relative(cwd, full));
+  } catch {
+    return deferNow("repo-dir unreadable");
+  }
+  if (actual !== expected) deferNow("repo-dir traverses a symlink");
+  if (full !== resolve(cwd)) requireNoCheckout(full);
+  return "empty";
 }
 
 /** No git work tree, bare repository or checkout policy: the oracle then names the repo by directory. */
