@@ -62,6 +62,12 @@ function makeRepo(name: string) {
     assert.equal(res.status, 0, res.stderr);
     return res.stdout.trim();
   };
+  const commitFile = (file: string, content: string, msg: string) => {
+    writeFileSync(join(cwd, file), content);
+    git("add", file);
+    git("commit", "-m", msg);
+    return git("rev-parse", "HEAD");
+  };
   git("init", "-b", "main");
   writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
   writeFileSync(join(cwd, "app.ts"), "export const v = 1;\n");
@@ -69,51 +75,42 @@ function makeRepo(name: string) {
   git("add", ".");
   git("commit", "-m", "base");
   const base = git("rev-parse", "HEAD");
-  writeFileSync(join(cwd, "app.ts"), "export const v = 2;\n");
-  git("add", ".");
-  git("commit", "-m", "c1");
-  const head1 = git("rev-parse", "HEAD");
-  writeFileSync(join(cwd, "app.ts"), "export const v = 3;\n");
-  git("add", ".");
-  git("commit", "-m", "c2");
-  const head2 = git("rev-parse", "HEAD");
+  const head1 = commitFile("app.ts", "export const v = 2;\n", "c1");
+  const head2 = commitFile("app.ts", "export const v = 3;\n", "c2");
 
   git("checkout", "-b", "empty-delta", head1);
   git("commit", "--allow-empty", "-m", "noop");
   const emptyHead = git("rev-parse", "HEAD");
 
   git("checkout", "-b", "side-branch", base);
-  writeFileSync(join(cwd, "other.ts"), "export const o = 99;\n");
-  git("add", "other.ts");
-  git("commit", "-m", "side-commit");
-  const sideSha = git("rev-parse", "HEAD");
+  const sideSha = commitFile("other.ts", "export const o = 99;\n", "side-commit");
   git("checkout", "-b", "merge-delta", head1);
   git("merge", "--no-ff", "-m", "merge-side", sideSha);
   const mergeSha = git("rev-parse", "HEAD");
   // Pre-delta merge followed by whitespace-only edit (rejected) vs substantive edit (accepted)
-  writeFileSync(join(cwd, "app.ts"), "export const v = 2;   \n");
-  git("add", "app.ts");
-  git("commit", "-m", "ws-only");
-  const wsOnlyHead = git("rev-parse", "HEAD");
+  const wsOnlyHead = commitFile("app.ts", "export const v = 2;   \n", "ws-only");
   git("checkout", "-b", "subst-after-merge", mergeSha);
-  writeFileSync(join(cwd, "app.ts"), "export const v = 42;\n");
-  git("add", "app.ts");
-  git("commit", "-m", "real-fix");
-  const substHead = git("rev-parse", "HEAD");
+  const substHead = commitFile("app.ts", "export const v = 42;\n", "real-fix");
+  git("checkout", "-b", "bom-after-merge", mergeSha);
+  const bomHead = commitFile("app.ts", "\uFEFFexport const v = 2;\n", "bom-only");
 
   git("checkout", "-b", "main-move", base);
-  writeFileSync(join(cwd, "other.ts"), "export const o = 2;\n");
-  git("add", "other.ts");
-  git("commit", "-m", "main-advance");
-  const newBase = git("rev-parse", "HEAD");
-  writeFileSync(join(cwd, "app.ts"), "export const v = 2;\n");
-  git("add", "app.ts");
-  git("commit", "-m", "c1-rebased");
-  const rebasedHead = git("rev-parse", "HEAD");
-  writeFileSync(join(cwd, "app.ts"), "export const v = 20;\n");
-  git("add", "app.ts");
-  git("commit", "-m", "c1-fix-after-rebase");
-  const rebasedFix = git("rev-parse", "HEAD");
+  const newBase = commitFile("other.ts", "export const o = 2;\n", "main-advance");
+  const rebasedHead = commitFile("app.ts", "export const v = 2;\n", "c1-rebased");
+  const rebasedFix = commitFile("app.ts", "export const v = 20;\n", "c1-fix-after-rebase");
+
+  // Rebased pair for 2-commit range (base..head2 -> newBase..rebasedH2) for F1
+  git("checkout", "-b", "rebased-h2", newBase);
+  commitFile("app.ts", "export const v = 2;\n", "c1-r");
+  const rebasedH2 = commitFile("app.ts", "export const v = 3;\n", "c2-r");
+
+  // Automatic merge of newBase into head1 (am), then rebased onto base2 (F3)
+  git("checkout", "-b", "auto-merge", head1);
+  git("merge", "--no-edit", newBase);
+  const autoMerge = git("rev-parse", "HEAD");
+  git("checkout", "-b", "main-move-2", newBase);
+  const base2 = commitFile("other.ts", "export const o = 3;\n", "main-advance-2");
+  const rebasedFromAm = commitFile("app.ts", "export const v = 2;\n", "c1-rebased-2");
 
   return {
     cwd,
@@ -124,9 +121,14 @@ function makeRepo(name: string) {
     mergeSha,
     wsOnlyHead,
     substHead,
+    bomHead,
     newBase,
     rebasedHead,
     rebasedFix,
+    rebasedH2,
+    autoMerge,
+    base2,
+    rebasedFromAm,
   };
 }
 
@@ -189,7 +191,13 @@ const revRow = (ref: string, runId: string, base: string, head: string, extra: R
   ...extra,
 });
 
-function compareCase(label: string, cwd: string, seedText: string, argv: readonly string[]) {
+function compareCase(
+  label: string,
+  cwd: string,
+  seedText: string,
+  argv: readonly string[],
+  expectRc?: number,
+) {
   const [sbTs, sbPy] = [makeSandbox(`${label}-ts`, seedText), makeSandbox(`${label}-py`, seedText)];
   const tail = (sb: ReturnType<typeof makeSandbox>) => [
     ...argv,
@@ -228,6 +236,7 @@ function compareCase(label: string, cwd: string, seedText: string, argv: readonl
     [py.status ?? 1, pyStdout],
     `${label}: stdout/rc mismatch (stderr=${py.stderr})`,
   );
+  if (expectRc !== undefined) assert.equal(tsRc, expectRc, `${label}: expected rc=${expectRc}`);
   assert.deepEqual(readRows(sbTs.ledger), readRows(sbPy.ledger), `${label}: ledger rows mismatch`);
 }
 
@@ -396,13 +405,90 @@ void test("NP-1c-2 differential parity against AO_ENGINE=python across rebase-fr
   compareCase(
     "pre-merge-ws-only-rejected",
     r.cwd,
-    seed([revRow(ref, "r1", r.base, r.head1, finding), revRow(ref, "r-m", r.base, r.mergeSha)]),
+    seed([
+      revRow(ref, "r1", r.base, r.head1, finding),
+      revRow(ref, "r-m", r.base, r.mergeSha, { delta_from: r.head1 }),
+    ]),
     deltaBase(r.wsOnlyHead, ["--delta-from", r.mergeSha, "--resolves", "r1"]),
+    1,
   );
   compareCase(
     "pre-merge-substantive-ok",
     r.cwd,
-    seed([revRow(ref, "r1", r.base, r.head1, finding), revRow(ref, "r-m", r.base, r.mergeSha)]),
+    seed([
+      revRow(ref, "r1", r.base, r.head1, finding),
+      revRow(ref, "r-m", r.base, r.mergeSha, { delta_from: r.head1 }),
+    ]),
     deltaBase(r.substHead, ["--delta-from", r.mergeSha, "--resolves", "r1"]),
+    0,
+  );
+  // F5: BOM-only change after pre-delta merge is substantive (TextDecoder ignoreBOM: true)
+  compareCase(
+    "f5-pre-merge-bom-only-ok",
+    r.cwd,
+    seed([
+      revRow(ref, "r1", r.base, r.head1, finding),
+      revRow(ref, "r-m", r.base, r.mergeSha, { delta_from: r.head1 }),
+    ]),
+    deltaBase(r.bomHead, ["--delta-from", r.mergeSha, "--resolves", "r1"]),
+    0,
+  );
+  // F1: unresolved finding on delta predecessor must block --rebase-from (amend/re-review advice)
+  compareCase(
+    "f1-unresolved-delta-finding",
+    r.cwd,
+    seed([
+      implRow(ref, r.base, r.head2),
+      revRow(ref, "r1", r.base, r.head1, finding),
+      revRow(ref, "r2", r.base, r.head2, { delta_from: r.head1 }),
+      implRow(ref, r.newBase, r.rebasedH2),
+    ]),
+    rebaseBase("rx", r.newBase, r.rebasedH2, `${r.base}..${r.head2}`),
+    1,
+  );
+  // F1: late finding on delta predecessor after clean delta must block --rebase-from
+  compareCase(
+    "f1-late-delta-finding",
+    r.cwd,
+    seed([
+      implRow(ref, r.base, r.head2),
+      revRow(ref, "r1", r.base, r.head1, finding),
+      revRow(ref, "r2", r.base, r.head2, { delta_from: r.head1, resolves: ["r1"] }),
+      revRow(ref, "r3", r.base, r.head1, finding),
+      implRow(ref, r.newBase, r.rebasedH2),
+    ]),
+    rebaseBase("rx", r.newBase, r.rebasedH2, `${r.base}..${r.head2}`),
+    1,
+  );
+  // F3: rebase after automatic merge under default chain_automatic_merges=True reads author from b0..h1
+  compareCase(
+    "f3-rebase-after-auto-merge",
+    r.cwd,
+    seed([
+      implRow(ref, r.base, r.head1),
+      revRow(ref, "r1", r.base, r.head1),
+      implRow(ref, r.base2, r.rebasedFromAm),
+    ]),
+    rebaseBase("rx", r.base2, r.rebasedFromAm, `${r.newBase}..${r.autoMerge}`),
+    0,
+  );
+  // F4: conflicting historical scope receipt on an earlier range-diff does not crash checkedRangeDiffs
+  compareCase(
+    "f4-conflicting-historical-scope",
+    r.cwd,
+    seed([
+      implRow(ref, r.base, r.head1),
+      revRow(ref, "r1", r.base, r.head1),
+      implRow(ref, r.newBase, r.rebasedHead),
+      { ...implRow(ref, r.newBase, r.rebasedHead), effort: "medium" },
+      revRow(ref, "r-bad", r.newBase, r.rebasedHead, {
+        scope: "range-diff",
+        old_base: r.base,
+        old_head: r.head1,
+      }),
+      implRow(ref, r.base2, r.rebasedFromAm),
+    ]),
+    rebaseBase("rx", r.base2, r.rebasedFromAm, `${r.base}..${r.head1}`),
+    0,
   );
 });

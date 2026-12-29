@@ -1,11 +1,12 @@
 // NP-1c-2: validate_review_evidence, _checked_range_diffs, _check_range_diff, and _delta_resolution_issues.
 import { family, type Catalog } from "../../reviewer-selection/entry.ts";
 import type { LandArgs } from "../landing/command.ts";
-import { strict, VersionObservation } from "../landing/version-observation.ts";
+import { strict } from "../landing/version-observation.ts";
 import { numberedRounds } from "./outcome.ts";
 import { qualifyingReview, receiptModel } from "./qualifying.ts";
 import * as g from "./range-delta-git.ts";
 import * as rd from "./range-diff-git.ts";
+import { findOldReady } from "./range-old-history.ts";
 import { Defer } from "./report-text.ts";
 import { checkResolutions, resolutionTarget, runKey, type Retry } from "./resolutions.ts";
 
@@ -59,39 +60,6 @@ function readScopeAuthor(
   return { author: { ...raw, model: typeof id === "string" ? id : "" }, fam };
 }
 
-function findOldReady(
-  ctx: RangeEvidenceContext,
-  row: Row,
-  earlier: readonly NumRow[],
-  old: Range,
-  options: Options,
-): { ready: readonly NumRow[]; ref: string } {
-  const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
-  const matchOld = earlier.filter(
-    ([, p]) =>
-      p.dirty === false &&
-      ((p.base === old[0] && p.head === old[1]) ||
-        (g.isSha(p.base) && g.isSha(p.head) && obs.preserves([p.base, p.head], old))),
-  );
-  const resolved = new Set(
-    matchOld.flatMap(([, p]) => (!g.hasRangeDiff(p) || g.truthy(p.delta_from) ? g.resList(p) : [])),
-  );
-  const active = matchOld.filter(([, p]) => !resolved.has(String(p.run_id)));
-  if (active.some(([m, p]) => g.blocks(p, m, options)))
-    g.fail(`resolve all findings on ${old[0]}..${old[1]} before using --rebase-from`);
-  const ready = active.filter(
-    ([m, p]) => !g.blocks(p, m, options) && !g.truthy(p._implementer_run),
-  );
-  if (matchOld.length === 0 && ready.length === 0) {
-    const kind = g.truthy(ctx.crossFamilyHighRisk) ? "cross-family" : "independent";
-    const cmd = rd.sourceCmd(ctx, strOr(ctx.commandArgs.ref, "ITEM"), old);
-    g.fail(
-      `record a clean ${kind} review of ${old[0]}..${old[1]} before using --rebase-from: ${cmd}`,
-    );
-  }
-  return { ready, ref: strOr(matchOld[0]?.[1].ref ?? earlier[0]?.[1].ref, "ITEM") };
-}
-
 function checkRangeDiff(
   ctx: RangeEvidenceContext,
   row: Row,
@@ -100,12 +68,12 @@ function checkRangeDiff(
   retryCommand?: string,
 ): void {
   const [old, cur] = rd.checkRangeDiffShape(ctx, row);
-  const [models, { ready, ref: oldRef }] = [
+  const [models, { ready, ref: oldRef, reviewed }] = [
     ctx.catalog(),
     findOldReady(ctx, row, earlier, old, options),
   ];
   const retry = retryCommand ?? rd.rebaseCmd(ctx, row, old, cur, rd.authorObj(row));
-  const oldAuth = readScopeAuthor(ctx, models, row, old, retry);
+  const oldAuth = readScopeAuthor(ctx, models, row, reviewed, retry);
   const qual = ready.filter(([, p]) => !ctx.rangeAuthorRuns.has(runKey(p.run_id) ?? ""));
   const oldSame = ctx.allowSameFamily(oldAuth.fam);
   const oldOk = qualifyingReview(
@@ -115,7 +83,9 @@ function checkRangeDiff(
     oldAuth.author,
     oldAuth.fam,
     {
-      sameFamilyRange: oldSame ? ([old[0], old[1]] as readonly [unknown, unknown]) : undefined,
+      sameFamilyRange: oldSame
+        ? ([reviewed[0], reviewed[1]] as readonly [unknown, unknown])
+        : undefined,
       verifiedTransitions: true,
     },
   );
@@ -200,7 +170,7 @@ function checkedRangeDiffs(
       verified.push([num, r]);
       if (r.dirty === false) ver.add(exKey);
     } catch (err) {
-      if (!(err instanceof g.EvidenceError)) throw err;
+      if (!(err instanceof g.EvidenceError) && !(err instanceof g.PyValueError)) throw err;
       if (r.dirty === false && typeof r.base === "string" && typeof r.head === "string")
         rej.add(exKey);
     }
@@ -277,7 +247,7 @@ export function validateRangeEvidence(
     rd.validateResolutionRanges(ctx, e, c.resolutions, options, history);
     return undefined;
   } catch (err) {
-    if (err instanceof g.EvidenceError) return err.message;
+    if (err instanceof g.EvidenceError || err instanceof g.PyValueError) return err.message;
     throw err;
   }
 }

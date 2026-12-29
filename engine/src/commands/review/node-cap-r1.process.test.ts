@@ -302,24 +302,18 @@ void test("F2: linkedIssues with --rebase-from + --resolves or range-diff/merge-
   );
 });
 
-void test("F3: Check #62/#64 --delta-from/--rebase-from defer before makedirs/lockfile and patch_id compare runs natively", () => {
+void test("F3: Check #62/#64 unported flags and deferred --rebase-from defer before makedirs/lockfile and patch_id compare runs natively", () => {
   const [repo, sb] = [makeRepo("f3"), makeSandbox("f3")];
   const uncreatedCases: readonly [string, readonly string[]][] = [
     [
-      "delta",
-      `--ref PR-3 --run-id r1 --result clean --base ${repo.base} --head ${repo.head2} --delta-from ${repo.head} --evidence ev1`.split(
+      "merge-from",
+      `--ref PR-3 --run-id r1 --result clean --base ${repo.base} --head ${repo.head2} --merge-from ${repo.base}..${repo.head} --evidence ev1`.split(
         " ",
       ),
     ],
     [
-      "delta-final",
-      `--ref PR-3 --run-id final-1 --reviewer openai:claude-opus-5-5@high --implementer gemini-4-neon --result clean --base ${repo.base} --head ${repo.head2} --delta-from ${repo.head} --evidence ev1`.split(
-        " ",
-      ),
-    ],
-    [
-      "rebase",
-      `--ref PR-3 --run-id r1 --result clean --base ${repo.base} --head ${repo.head2} --rebase-from ${repo.base}..${repo.head} --evidence ev1`.split(
+      "adjudicate",
+      `--ref PR-3 --run-id r1 --result clean --base ${repo.base} --head ${repo.head2} --adjudicate --evidence ev1`.split(
         " ",
       ),
     ],
@@ -344,6 +338,54 @@ void test("F3: Check #62/#64 --delta-from/--rebase-from defer before makedirs/lo
       label,
     );
   }
+  // Deferred --rebase-from with merge-resolution history leaves 0 output/writes/lockfiles (#3000)
+  const mergeSb = makeSandbox("f3-rebase-merge-defer");
+  const mergeSeed = `${JSON.stringify({
+    event: "review-round",
+    repo: "demo",
+    ref: "PR-3",
+    run_id: "rm1",
+    role: "reviewer",
+    result: "clean",
+    scope: "merge-resolution",
+    old_base: repo.base,
+    old_head: repo.head,
+    base: repo.head,
+    head: repo.head2,
+    dirty: false,
+    ts: "2026-12-25T09:00:00+00:00",
+    ref_identity: refIdentity("demo", "PR-3"),
+  })}\n`;
+  writeFileSync(mergeSb.ledger, mergeSeed);
+  const rbOut: string[] = [];
+  const rbNs = parseNs(
+    `--ref PR-3 --run-id r2 --result clean --base ${repo.base} --head ${repo.head2} --rebase-from ${repo.base}..${repo.head} --evidence ev1 --repo-dir ${repo.cwd} --ledger ${mergeSb.ledger}`.split(
+      " ",
+    ),
+    repo.cwd,
+    mergeSb.home,
+  );
+  assert.throws(
+    () =>
+      runReviewRound(
+        rbNs,
+        p5.nodeRoundCapPorts(rbNs, {
+          env: mergeSb.env,
+          cwd: repo.cwd,
+          print: (l) => rbOut.push(l),
+        }),
+      ),
+    Defer,
+    "rebase-from over merge-resolution history defers silently",
+  );
+  assert.deepEqual(
+    [
+      rbOut.length,
+      readFileSync(mergeSb.ledger, "utf8") === mergeSeed,
+      existsSync(`${mergeSb.ledger}.reviews.lock.sqlite`),
+    ],
+    [0, true, false],
+  );
 
   const patchSb = makeSandbox("f3-patch");
   const prior = `${JSON.stringify({

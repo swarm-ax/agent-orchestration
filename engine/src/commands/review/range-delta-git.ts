@@ -1,6 +1,7 @@
 // NP-1c-2: pure Git checks for delta resolution issues, coverage, and merge ancestry.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { PyValueError } from "../landing/forge/errors.ts";
 import { reviewOutcome, type ReviewOptions } from "./outcome.ts";
 import { truthy, type Row } from "./projection.ts";
 import { isCommitSha, reviewCommit, type Git } from "./refs.ts";
@@ -10,6 +11,7 @@ import { committedScopeCommand, rebaseReviewCommand, reviewFixCommand } from "./
 
 export {
   committedScopeCommand,
+  PyValueError,
   rebaseReviewCommand,
   reviewCommit,
   reviewFixCommand,
@@ -28,7 +30,7 @@ export function fail(msg: string): never {
 
 const WS = pythonRegex(String.raw`\s+`, "g");
 const ZERO_OID = pythonRegex(String.raw`^0+\Z`);
-const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const NON_CLEAN = new Set<unknown>(REVIEW_RESULTS.slice(1));
 const REMERGE_FLAGS = (
   "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary " +
