@@ -321,19 +321,49 @@ void test("record prepared dispatch with --selection and --observed binds ledger
       pyLines.slice(-2).map((l) => normalizeLedgerRow(l.replaceAll(pyKey, "<KEY>"))),
     );
 
-    // Idempotent replay with --selection safely defers with zero writes via verdict-state.ts
-    const beforeReplay = snapshot(tsSetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]);
-    const ledgerBeforeReplay = readFileSync(join(tsSetup.box.home, "ledger.jsonl"), "utf8");
+    // Idempotent replay with --selection matches Python verbatim (answered natively since #2782)
+    const pyBeforeReplay = snapshot(pySetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]);
+    const pyLedgerBeforeReplay = readFileSync(join(pySetup.box.home, "ledger.jsonl"), "utf8");
+    const tsBeforeReplay = snapshot(tsSetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]);
+    const tsLedgerBeforeReplay = readFileSync(join(tsSetup.box.home, "ledger.jsonl"), "utf8");
+    const pyReplay = oracleRun(pyCase, pySetup.box);
     const tsReplay = guardDefer(["item", ...recArgs], () =>
       runPlansItem(recArgs, envOf(tsSetup.box, tsCase)),
     );
-    assert.equal(tsReplay.status, "defer");
-    assert.equal(tsReplay.reason, "bound receipt carries worker");
+    assert.equal(tsReplay.status, "handled", tsReplay.status === "defer" ? tsReplay.reason : "");
+    assert.equal(tsReplay.exitCode, pyReplay.status);
+    assert.equal(tsReplay.stdout, pyReplay.stdout);
+    assert.equal(tsReplay.stderr, pyReplay.stderr);
     assert.deepEqual(
       snapshot(tsSetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]),
-      beforeReplay,
+      tsBeforeReplay,
     );
-    assert.equal(readFileSync(join(tsSetup.box.home, "ledger.jsonl"), "utf8"), ledgerBeforeReplay);
+    assert.deepEqual(
+      snapshot(pySetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]),
+      pyBeforeReplay,
+    );
+    assert.equal(
+      readFileSync(join(tsSetup.box.home, "ledger.jsonl"), "utf8"),
+      tsLedgerBeforeReplay,
+    );
+    assert.equal(
+      readFileSync(join(pySetup.box.home, "ledger.jsonl"), "utf8"),
+      pyLedgerBeforeReplay,
+    );
+    assert.equal(
+      readFileSync(join(tsSetup.box.work, "harvest.md"), "utf8"),
+      readFileSync(join(pySetup.box.work, "harvest.md"), "utf8"),
+    );
+    assert.equal(
+      readFileSync(join(tsSetup.box.work, "harvest.md.dispatch.json"), "utf8").replaceAll(
+        tsKey,
+        "<KEY>",
+      ),
+      readFileSync(join(pySetup.box.work, "harvest.md.dispatch.json"), "utf8").replaceAll(
+        pyKey,
+        "<KEY>",
+      ),
+    );
   } finally {
     rmSync(pySetup.box.dir, { recursive: true, force: true });
     rmSync(tsSetup.box.dir, { recursive: true, force: true });
