@@ -400,6 +400,10 @@ function checkBulkMode(
       "action: use --from claude or codex with --sessions DIR, or --from t3 --input FILE for bulk capture",
     ]);
   }
+  if (source === "codex" && !flags.has("--sessions")) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, ["action: pass a readable sessions directory with --sessions"]);
+  }
   return { source, since: cutoff, mapFrom };
 }
 

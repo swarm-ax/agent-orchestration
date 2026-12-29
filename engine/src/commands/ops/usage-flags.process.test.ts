@@ -335,6 +335,27 @@ compareParity("--skip-incomplete on t3 fails cleanly", enabledFiles, [
   ...NOW,
 ]);
 const enabledWithLedger = { ...enabledFiles, [LEDGER]: "" };
+const since = ["--since", "2026-01-01T00:00:00Z"];
+const mapping = ["--map-from", "t3", "thread.json"];
+for (const args of [
+  since,
+  mapping,
+  [...mapping, ...since],
+  [...mapping, "--skip-incomplete"],
+  [...mapping, "--skip-incomplete", ...since],
+]) {
+  compareParity(
+    `Codex requires --sessions even with Claude projects present (${args.join(" ")})`,
+    {
+      ...enabledWithLedger,
+      "home/.claude/projects/project/session.jsonl": "",
+      "work/thread.json": JSON.stringify({
+        threads: [{ threadId: "thread-a", providerThreadId: "session-a" }],
+      }),
+    },
+    ["--from", "codex", ...NOW, ...args],
+  );
+}
 compareParity("--since on manual fails cleanly", enabledWithLedger, [
   "--from",
   "manual",
