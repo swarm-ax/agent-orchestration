@@ -1,15 +1,7 @@
 // Differential red-first tests for Row A5 failure-1 real-host config/policy blockers (#618).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -36,7 +28,6 @@ type Box = {
 type BoxOpts = {
   assets?: string;
   localCatalog?: string;
-  catalog?: string;
   policy?: string;
   extraEnv?: Record<string, string>;
   seed?: Record<string, unknown>[];
@@ -54,13 +45,6 @@ function makeBox(t: TestContext, opts?: BoxOpts): Box {
   writeFileSync(assetsPath, opts?.assets ?? BASE_ASSETS);
   if (opts?.localCatalog !== undefined) {
     writeFileSync(join(home, "catalog.local.yaml"), opts.localCatalog);
-  }
-  if (opts?.catalog !== undefined) {
-    writeFileSync(join(repo, "café.yaml"), opts.catalog);
-    const nested = join(home, "catalogs", "nested");
-    mkdirSync(nested, { recursive: true });
-    writeFileSync(join(home, "catalogs", "catalog.yaml"), opts.catalog);
-    symlinkSync(nested, join(repo, "linked"));
   }
   const policyText = opts?.policy ?? "# Orchestration\n\n- Repo-name: sample-repo\n";
   writeFileSync(join(repo, ".agents/orchestration.md"), policyText);
@@ -148,49 +132,6 @@ function assertMatchesPy(t: TestContext, argv: string[], opts?: BoxOpts, rawLedg
   }
   return { tsBox, pyBox };
 }
-
-await test("custom catalog and its local overlay classify refusals ahead of --known", (t) => {
-  const opts = {
-    catalog: "models: []\nrefusal_patterns:\n  '*': [custom_block]\n",
-    localCatalog: "models: []\nrefusal_patterns:\n  '*': [local_block]\n",
-  };
-  for (const [code, catalog] of [
-    ["custom_block", "café.yaml"],
-    ["local_block", "linked/../catalog.yaml"],
-  ]) {
-    const { tsBox } = assertMatchesPy(
-      t,
-      [
-        "finish_reason=" + code,
-        "--ref",
-        "custom-catalog",
-        "--role",
-        "implementer",
-        "--provider",
-        "claude",
-        "--now",
-        NOW,
-        "--catalog=" + catalog,
-        "--known",
-        "block=>rerun",
-      ],
-      opts,
-    );
-    assert.equal(readRows(tsBox.ledger)[0]?.failure_class, "refusal");
-  }
-});
-
-await test("repo Known failures honors leading Python flags and keeps the first match", (t) => {
-  const { tsBox } = assertMatchesPy(
-    t,
-    ["out of tokens", "--ref", "known", "--role", "implementer", "--now", NOW],
-    {
-      policy:
-        "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)(?s)OUT OF TOKENS/ => `retry-cache`; /tokens/ => rerun\n",
-    },
-  );
-  assert.equal(readRows(tsBox.ledger)[0]?.failure_class, "infra");
-});
 
 await test("catalog.local.yaml refusal_patterns match Python and refusal_text_patterns are ignored", (t) => {
   const localCatalog = [

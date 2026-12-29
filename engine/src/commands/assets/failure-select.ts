@@ -130,6 +130,13 @@ function lastPathIndex(words: readonly string[], at: number): number {
   return end - 1;
 }
 
+function validSwitch(name: string, word: string, attached: boolean): boolean {
+  // Argparse treats a short help cluster (like -hx) as help, even if its tail contains '='.
+  if (attached && (!word.startsWith("-h") || word.startsWith("-h="))) return false;
+  if (name === "--help") deferNow("--select help needs Python");
+  return true;
+}
+
 function validSelection(words: readonly string[]): boolean {
   let available = false;
   let extras = false;
@@ -144,8 +151,7 @@ function validSelection(words: readonly string[]): boolean {
       continue;
     }
     if (SWITCHES.includes(name)) {
-      if (cut >= 0 && (!word.startsWith("-h") || word.startsWith("-h="))) return false;
-      if (name === "--help") deferNow("--select help needs Python");
+      if (!validSwitch(name, word, cut >= 0)) return false;
       continue;
     }
     const next = words[at + 1];

@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,6 +72,7 @@ function fixture(root: string) {
 
 type Case = {
   args: string[];
+  prepare?: (box: ReturnType<typeof fixture>) => void;
   result: RegExp;
   message?: string;
   repoFlag?: string;
@@ -100,6 +102,8 @@ function compare(t: TestContext, c: Case): void {
   const root = mkdtempSync(join(tmpdir(), "ao-failure-select-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const [py, ts] = [fixture(join(root, "py")), fixture(join(root, "ts"))];
+  c.prepare?.(py);
+  c.prepare?.(ts);
   const args = (box: typeof py, message: string) => [
     message,
     "--ref",
@@ -315,3 +319,42 @@ const regressionCases: Record<string, Case> = {
 };
 
 for (const [name, c] of Object.entries(regressionCases)) await test(name, (t) => compare(t, c));
+
+function writeCatalog(box: ReturnType<typeof fixture>): void {
+  const catalog = "models: []\nrefusal_patterns:\n  '*': [custom_block]\n";
+  const local = "models: []\nrefusal_patterns:\n  '*': [local_block]\n";
+  writeFileSync(join(box.env.cwd, "café.yaml"), catalog);
+  writeFileSync(join(box.home, "catalog.local.yaml"), local);
+  const nested = join(box.home, "catalogs", "nested");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(box.home, "catalogs", "catalog.yaml"), catalog);
+  symlinkSync(nested, join(box.env.cwd, "linked"));
+}
+
+await test("an explicit Unicode catalog supplies refusal patterns before --known", (t) =>
+  compare(t, {
+    args: ["--catalog", "café.yaml", "--known", "block=>rerun", "--select=" + SELECT],
+    message: "finish_reason=custom_block",
+    result: pythonRegex("--failure-class refusal"),
+    prepare: writeCatalog,
+  }));
+
+await test("relative catalog paths follow symlinks and load the overlay beside assets", (t) =>
+  compare(t, {
+    args: ["--catalog=linked/../catalog.yaml", "--known", "block=>rerun", "--select=" + SELECT],
+    message: "finish_reason=local_block",
+    result: pythonRegex("--failure-class refusal"),
+    prepare: writeCatalog,
+  }));
+
+await test("repo Known failures honors leading Python flags and keeps the first match", (t) =>
+  compare(t, {
+    args: [],
+    message: "out of tokens",
+    result: pythonRegex("action: retry-cache"),
+    prepare: (box) =>
+      writeFileSync(
+        join(box.env.cwd, ".agents/orchestration.md"),
+        "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)(?s)OUT OF TOKENS/ => `retry-cache`; /tokens/ => rerun\n",
+      ),
+  }));
