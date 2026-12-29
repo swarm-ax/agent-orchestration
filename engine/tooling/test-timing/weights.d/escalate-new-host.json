@@ -1,4 +1,10 @@
 {
-  "src/commands-routing/escalate-advisories.process.test.ts": 64,
+  "src/commands-routing/escalate-advisories-exhausted.process.test.ts": 15.9,
+  "src/commands-routing/escalate-advisories-flags.process.test.ts": 21.2,
+  "src/commands-routing/escalate-advisories-local-cap.process.test.ts": 16.1,
+  "src/commands-routing/escalate-advisories-local.process.test.ts": 17.7,
+  "src/commands-routing/escalate-advisories-resembling-foreign.process.test.ts": 16.7,
+  "src/commands-routing/escalate-advisories-resembling.process.test.ts": 16.8,
+  "src/commands-routing/escalate-advisories.process.test.ts": 21.7,
   "src/commands-routing/escalate-new-host.process.test.ts": 8.6
 }
