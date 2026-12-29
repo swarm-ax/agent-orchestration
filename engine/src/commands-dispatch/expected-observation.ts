@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs";
-
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { appendPreflight } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter } from "../commands/review/review-append.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { unboundScope } from "./expected-scope.ts";
 import {
   action,
@@ -71,7 +70,7 @@ function prepare(args: Args, ref: string, rung: string, env: DispatchEnv) {
   };
   const write = reviewWriter(
     view.real,
-    { map: assets, text: readFileSync(assetsPath, "utf8") },
+    { map: assets, text: readRegularFile(assetsPath, "utf8") },
     { env: vars, skillVersion: skillVersion() },
   );
   appendPreflight(view.real);

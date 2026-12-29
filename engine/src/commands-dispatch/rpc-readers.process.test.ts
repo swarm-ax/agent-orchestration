@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 
+import { bindSelection } from "../commands/plans/dispatch-bind.ts";
 import { setRpcNoStdin } from "../stdin-handover.ts";
 import { planTexts } from "./pause-check.ts";
 import { commitDispatchGate } from "./verdict-gate.ts";
@@ -65,4 +66,13 @@ void test("the dispatch gate refuses special assets", () => {
       ),
     { code: "EINVAL" },
   );
+});
+
+void test("the dispatch binding refuses special assets", () => {
+  const sel = {
+    accepted: { assets: new Map(), assetsPath: special("bind.yaml"), view: { real: work } },
+    plan: {},
+    env: { env: {} },
+  } as unknown as Parameters<typeof bindSelection>[0];
+  assert.throws(() => bindSelection(sel, "key"), { code: "EINVAL" });
 });

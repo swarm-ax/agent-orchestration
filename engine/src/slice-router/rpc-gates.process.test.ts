@@ -195,27 +195,33 @@ for (const [command, args] of Object.entries(gates)) {
   });
 }
 
-void test(
-  "dispatch-check keeps the frame pipe when its assets become a link to it",
-  { skip: process.platform !== "linux" },
-  () => {
-    const req = request("dispatch-check", dispatchArgs(), "swapped");
-    const frames = [0, 1, 2].map(
-      (id) =>
-        JSON.stringify(context) +
-        "\t" +
-        JSON.stringify(
-          id === 1 ? req : { jsonrpc: "2.0", id, method: "query", params: { command: "severity" } },
-        ) +
-        "\n",
-    );
-    // subprocess.PIPE creates a POSIX pipe. Node's spawn would use a socket pair.
-    const result = spawnSync(
-      "python3",
-      [
-        "-I",
-        "-c",
-        `
+for (const [name, args] of [
+  ["a selection", dispatchArgs],
+  ["an expected rung", () => gates["dispatch-check"]],
+] as const)
+  void test(
+    "dispatch-check with " + name + " keeps the frame pipe when its assets become a link to it",
+    { skip: process.platform !== "linux" },
+    () => {
+      const req = request("dispatch-check", args(), "swapped");
+      const frames = [0, 1, 2].map(
+        (id) =>
+          JSON.stringify(context) +
+          "\t" +
+          JSON.stringify(
+            id === 1
+              ? req
+              : { jsonrpc: "2.0", id, method: "query", params: { command: "severity" } },
+          ) +
+          "\n",
+      );
+      // subprocess.PIPE creates a POSIX pipe. Node's spawn would use a socket pair.
+      const result = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          `
 import json, select, subprocess, sys
 worker = subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 try:
@@ -229,25 +235,25 @@ finally:
     worker.kill()
     worker.wait(timeout=4)
 `,
-        process.execPath,
-        "--import",
-        join(import.meta.dirname, "../../tooling/tests/rpc-key-preload.ts"),
-        cli,
-        "--rpc-worker",
-      ],
-      {
-        encoding: "utf8",
-        timeout: 40000,
-        env: { ...env, PATH: fx.env.PATH, TEST_SWAP: fx.assets },
-        input: frames.join(""),
-      },
-    );
-    assert.equal(result.status, 0, result.stderr);
-    assert.ok(existsSync(fx.assets + ".swapped"), "the swap never happened");
-    rmSync(fx.assets);
-    rmSync(fx.assets + ".swapped");
-  },
-);
+          process.execPath,
+          "--import",
+          join(import.meta.dirname, "../../tooling/tests/rpc-key-preload.ts"),
+          cli,
+          "--rpc-worker",
+        ],
+        {
+          encoding: "utf8",
+          timeout: 40000,
+          env: { ...env, PATH: fx.env.PATH, TEST_SWAP: fx.assets },
+          input: frames.join(""),
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(existsSync(fx.assets + ".swapped"), "the swap never happened");
+      rmSync(fx.assets);
+      rmSync(fx.assets + ".swapped");
+    },
+  );
 
 void test("SIGKILL at RPC reservation leaves the key blocked on every transport", async () => {
   const req = request("review-round", gates["review-round"]);

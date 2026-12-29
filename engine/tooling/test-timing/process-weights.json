@@ -713,8 +713,6 @@
   "src/slice-router/record-native.process.test.ts": 2.1,
   "src/slice-router/record.process.test.ts": 6.7,
   "src/slice-router/review-round-activation.process.test.ts": 3.9,
-  "src/slice-router/rpc-files.process.test.ts": 5,
-  "src/slice-router/rpc-gates.process.test.ts": 24,
   "src/slice-router/rpc-scope.process.test.ts": 243,
   "src/slice-router/shadow.process.test.ts": 14.1,
   "src/slice-router/slice-a.process.test.ts": 5.2,
