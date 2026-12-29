@@ -61,7 +61,12 @@ export function strict(git: Git): Git {
   return (args, input) => {
     const res = git(args, input);
     try {
-      UTF8.decode(res.stdoutBytes);
+      // The overlap probe compares these payloads as bytes. Paths, object IDs,
+      // front matter and diagnostics still require unambiguous text.
+      const bytes =
+        (args[0] === "merge-file" && args.includes("--stdout")) ||
+        (args[0] === "cat-file" && args[1] === "blob" && args[2]?.includes(":"));
+      if (bytes !== true) UTF8.decode(res.stdoutBytes);
     } catch {
       return defer("non-utf8 git output");
     }

@@ -17,6 +17,7 @@ type NodePol = p8.CompositorPolicy &
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
+  locked: () => void;
   lockMeter: f.LockMeter | undefined;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
@@ -42,7 +43,11 @@ export function nodeCompositorPorts(
     opts.lockMeter,
   );
   const recheck: f.RecheckPorts = {
-    lock: (dl, work) => locks.lock(dl ?? gitDl ?? undefined, work),
+    lock: (dl, work) =>
+      locks.lock(dl ?? gitDl ?? undefined, () => {
+        opts.locked?.();
+        return work();
+      }),
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
     advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
@@ -304,7 +309,8 @@ export function nodeCompositorPorts(
           if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
             rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
-          if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
+          if (!p8.checkCap(rc, alternate))
+            nr.checkRanges(() => ({ ...rc, git: nf.rangeSnapshot(rc.git), catalog }), rows, a);
         },
       });
       const { followups, decidedAssets } = pre;

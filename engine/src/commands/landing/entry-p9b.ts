@@ -1,5 +1,5 @@
 // Slice B7a P9b public entrypoint: real Node land-check compositor ports & CLI wiring (Part of #617).
-import { spawnUtf8Exec } from "../../core/entry.ts";
+import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import { helpText } from "../shared/help.ts";
 import { parseLandCheck } from "../shared/namespace.ts";
@@ -117,6 +117,39 @@ export function precheckLandBeforeWrite(
   precheckPriorLedgerRows(path, ref, record);
 }
 
+// Cleanup is part of the answer. A router may retry an uncaught handler error in Python.
+function withReplay<T>(
+  opts: LandCheckCmdOptions,
+  co: NodeCompositorOptions,
+  run: (exec: Exec) => T,
+  fail: (message: string) => T,
+): T {
+  const effects = { locked: false };
+  co.locked = () => {
+    effects.locked = true;
+  };
+  const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
+  let result: T;
+  try {
+    result = run(replay.exec);
+  } catch (error) {
+    try {
+      replay.close();
+    } catch (cleanup) {
+      return fail(String(cleanup));
+    }
+    if (effects.locked && rh.deferralReason(error) !== undefined)
+      return fail("landing could not finish after locking; check the ledger and rerun land-check");
+    throw error;
+  }
+  try {
+    replay.close();
+  } catch (cleanup) {
+    return fail(String(cleanup));
+  }
+  return result;
+}
+
 /** Runs `land-check` in-process over a pre-built namespace (used by `review-round --land`). */
 export function landCheckNamespace(
   landArgs: Record<string, unknown>,
@@ -127,23 +160,28 @@ export function landCheckNamespace(
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };
   if (opts.closing) co.closing = opts.closing;
   const env: Env = Object.assign({}, opts, { out: print });
-  const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
-  const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
-  try {
-    rh.checkInlineAvailable(ld.optStr(landArgs, "available") ?? "");
-    const invalid = nf.offersAssetsError(landArgs, env);
-    if (invalid !== undefined) {
-      for (const line of invalid.stdout.split("\n")) if (line !== "") print(line);
-      return { rc: invalid.exitCode, lastReason: undefined };
-    }
-    const rc = p8.landCheckCmd(landArgs, ports, (a) =>
-      p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
-    );
-    const reason = landArgs["_last_hold_reason"];
-    return { rc, lastReason: typeof reason === "string" && reason !== "" ? reason : undefined };
-  } finally {
-    replay.close();
-  }
+  return withReplay(
+    opts,
+    co,
+    (exec) => {
+      const ports = nodeCompositorPorts(Object.assign(env, { exec }), co);
+      rh.checkInlineAvailable(ld.optStr(landArgs, "available") ?? "");
+      const invalid = nf.offersAssetsError(landArgs, env);
+      if (invalid !== undefined) {
+        for (const line of invalid.stdout.split("\n")) if (line !== "") print(line);
+        return { rc: invalid.exitCode, lastReason: undefined };
+      }
+      const rc = p8.landCheckCmd(landArgs, ports, (a) =>
+        p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
+      );
+      const reason = landArgs["_last_hold_reason"];
+      return { rc, lastReason: typeof reason === "string" && reason !== "" ? reason : undefined };
+    },
+    (message) => {
+      print("action: " + message);
+      return { rc: 1, lastReason: "landing-check" };
+    },
+  );
 }
 
 export function landCheckCmd(
@@ -164,19 +202,38 @@ export function landCheckCmd(
   const lines: string[] = [];
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };
   if (opts.closing) co.closing = opts.closing;
-  const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
   try {
-    const offered = ld.expandAvailable(p.namespace, "land-check", { cwd: opts.cwd, env: opts.env });
-    if ("status" in offered) return offered;
-    const out = (l: string) => void lines.push(l);
-    const env: Env = Object.assign({}, opts, { env: offered.env, out, exec: replay.exec });
-    const ports = nodeCompositorPorts(env, co);
-    const invalid = nf.offersAssetsError(p.namespace, env);
-    if (invalid !== undefined) return invalid;
-    const exitCode = p8.landCheckCmd({ ...p.namespace, ...opts.private }, ports, (a) =>
-      p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
+    return withReplay<Exclude<ReturnType<typeof parseLandCheck>, { status: "ok" }>>(
+      opts,
+      co,
+      (exec) => {
+        const offered = ld.expandAvailable(p.namespace, "land-check", {
+          cwd: opts.cwd,
+          env: opts.env,
+        });
+        if ("status" in offered) return offered;
+        const out = (l: string) => void lines.push(l);
+        const env: Env = Object.assign({}, opts, { env: offered.env, out, exec });
+        const ports = nodeCompositorPorts(env, co);
+        const invalid = nf.offersAssetsError(p.namespace, env);
+        if (invalid !== undefined) return invalid;
+        const exitCode = p8.landCheckCmd({ ...p.namespace, ...opts.private }, ports, (a) =>
+          p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
+        );
+        return {
+          status: "handled",
+          exitCode,
+          stdout: lines.map((l) => `${l}\n`).join(""),
+          stderr: "",
+        };
+      },
+      (message) => ({
+        status: "handled",
+        exitCode: 1,
+        stdout: "action: " + message + "\n",
+        stderr: "",
+      }),
     );
-    return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {
     const timeout = f.reviewsLockTimeoutResult(e);
     if (timeout !== undefined) {
@@ -186,7 +243,5 @@ export function landCheckCmd(
     const why = e instanceof rh.Defer ? e.message : rh.deferralReason(e);
     if (why !== undefined) return { status: "defer", reason: why };
     throw e;
-  } finally {
-    replay.close();
   }
 }

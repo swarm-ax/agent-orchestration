@@ -11,6 +11,12 @@ import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import { recheckLedger } from "./forge/entry.ts";
 
 const json = (r: unknown) => JSON.stringify(r) + "\n";
+const afterLock = {
+  status: "handled",
+  exitCode: 1,
+  stdout: "action: landing could not finish after locking; check the ledger and rerun land-check\n",
+  stderr: "",
+};
 const usage = json({ event: "usage" });
 const archive = (p: string) => p + ".archive-0000000000000001";
 function scratch(t: TestContext) {
@@ -309,7 +315,14 @@ void test("landCheckCmd: concurrent tail equals a cold read, including actions a
     };
     const fast = attempt(true);
     const fresh = attempt(false);
-    assert.deepEqual(fast.out, fresh.out, name);
+    // A cold read may defer. The same event arriving at lock acquisition must
+    // leave the ledger unchanged and stop here without a second engine.
+    if (name === "scope")
+      assert.deepEqual(fresh.out.result, { status: "defer", reason: "scope event" });
+    if (fresh.out.result.status === "defer") {
+      assert.deepEqual(fast.out.ledger, fresh.out.ledger);
+      assert.deepEqual(fast.out.result, afterLock);
+    } else assert.deepEqual(fast.out, fresh.out, name);
     if (name === "usage")
       assert.equal(fast.out.result.status === "handled" && fast.out.result.exitCode, 0);
     if (reload) assert.ok(fast.count > fresh.count, name);
@@ -432,7 +445,7 @@ for (const linked of [false, true]) {
         assert.equal(fs.existsSync(receipt), mutation === "state-stable", JSON.stringify(result));
       if (mutation === "none" || mutation.endsWith("-stable"))
         assert.ok(result.status === "handled" && result.exitCode === 0, JSON.stringify(result));
-      else assert.deepEqual(result, { status: "defer", reason: "landing inputs changed" });
+      else assert.deepEqual(result, afterLock);
     });
   }
 }
