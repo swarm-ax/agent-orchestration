@@ -1,3 +1,7 @@
+import { lstatSync } from "node:fs";
+
+import { precheckStrictGateIndex } from "../ledger/gate-state.ts";
+import { deferNow } from "../shared/result.ts";
 import {
   save,
   dump,
@@ -14,6 +18,26 @@ import { itemsLayout, render, stateKind, type Layout, type Row } from "./table.t
 
 export { save, receipts, transition };
 export type { Receipt };
+
+/** Read-only check matching `gate.passed()` when `<ledger>.gates.json` exists. */
+export function requireCleanGateIndex(gateLedger: string | undefined): void {
+  if (gateLedger === undefined) return;
+  const index = gateLedger + ".gates.json";
+  const lock = lstatSync(index + ".lock.sqlite", { throwIfNoEntry: false });
+  if (lock === undefined || !lock.isFile() || (lock.mode & 0o677) !== 0o600)
+    deferNow("gate index lock missing or unsafe");
+  try {
+    precheckStrictGateIndex(index, (state) => {
+      if (state.size === 0) deferNow("gate index is empty");
+      state.forEach((_entry, key) => {
+        if (key.startsWith("item-lifecycle:")) deferNow("gate index holds an item-lifecycle entry");
+      });
+    });
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code !== "string") throw error;
+    deferNow("gate index is not a readable plain file");
+  }
+}
 
 export type TerminalEvent = {
   item: string;

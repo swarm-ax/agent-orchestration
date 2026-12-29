@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { runPlansItem } from "./entry.ts";
 import { build, NOW, plan, type Case } from "./item-harness.process.test.ts";
 
 const BOUND_HEAD =
@@ -220,4 +230,173 @@ void test("lifecycle keeps applied:true when pending launch retirement write fai
   assert.ok(
     !ts.includes('"step": "extra",\n    "state": "in progress",\n    "retired": "item closed"'),
   );
+});
+
+const VALID_GATE = JSON.stringify({
+  "review-round:r/#5": {
+    gate: "review-round",
+    ref: "r/#5",
+    reason: "r",
+    inputs: null,
+    grants: {},
+    retry_after: null,
+    followups: [],
+  },
+});
+
+function snapshotTree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
+    const info = lstatSync(join(dir, name));
+    if (info.isFile())
+      out[name] =
+        `${(info.mode & 0o7777).toString(8)} ${readFileSync(join(dir, name)).toString("latin1")}`;
+  }
+  return out;
+}
+
+function makeGateLock(home: string, mode = 0o600): void {
+  const lock = join(home, "ledger.jsonl.gates.json.lock.sqlite");
+  spawnSync("python3", [
+    "-c",
+    "import sqlite3, sys; c=sqlite3.connect(sys.argv[1]); c.close()",
+    lock,
+  ]);
+  chmodSync(lock, mode);
+}
+
+function checkGateIndexCase(
+  label: string,
+  indexText: string,
+  lockMode: number | undefined,
+  expectDefer: boolean,
+  verifyPy?: (pyOut: string, pyHome: string) => void,
+): void {
+  const c: Case = {
+    name: label,
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([boundRow]),
+      "p.md.dispatch.json": JSON.stringify(launchBound),
+      "e.json": terminalEvent,
+    },
+    home: { "ledger.jsonl.gates.json": indexText },
+  };
+  const pyBox = build(c);
+  const tsBox = build(c);
+  const pyScript = new URL(
+    "../../../../skills/agent-orchestration/scripts/orch.py",
+    import.meta.url,
+  ).pathname;
+  if (lockMode !== undefined) {
+    makeGateLock(pyBox.home, lockMode);
+    makeGateLock(tsBox.home, lockMode);
+  }
+  try {
+    const before = [snapshotTree(tsBox.home), snapshotTree(tsBox.work)];
+    const py = spawnSync("python3", [pyScript, "item", ...c.args], {
+      cwd: pyBox.work,
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: pyBox.home,
+        AGENT_ORCHESTRATION_ASSETS: join(pyBox.home, "assets.yaml"),
+        _AO_HANDED_OFF: "1",
+      },
+    });
+    const ts = guardDefer(["item", ...c.args], () =>
+      runPlansItem(c.args, {
+        cwd: tsBox.work,
+        assetsPath: join(tsBox.home, "assets.yaml"),
+        home: tsBox.home,
+        repoRoot: tsBox.work,
+        env: { PATH: process.env.PATH ?? "" },
+      }),
+    );
+    if (expectDefer) {
+      assert.equal(ts.status, "defer", JSON.stringify(ts));
+      assert.deepEqual([snapshotTree(tsBox.home), snapshotTree(tsBox.work)], before, "defer wrote");
+      if (verifyPy !== undefined) verifyPy(py.stdout, pyBox.home);
+      return;
+    }
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, py.status, py.stderr);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.equal(
+      readFileSync(join(tsBox.work, "p.md"), "utf8"),
+      readFileSync(join(pyBox.work, "p.md"), "utf8"),
+    );
+    assert.equal(
+      readFileSync(join(tsBox.work, "p.md.dispatch.json"), "utf8"),
+      readFileSync(join(pyBox.work, "p.md.dispatch.json"), "utf8"),
+    );
+    assert.equal(
+      readFileSync(join(tsBox.home, "ledger.jsonl.gates.json"), "utf8"),
+      readFileSync(join(pyBox.home, "ledger.jsonl.gates.json"), "utf8"),
+    );
+  } finally {
+    rmSync(pyBox.dir, { recursive: true, force: true });
+    rmSync(tsBox.dir, { recursive: true, force: true });
+  }
+}
+
+void test("G1: invalid entry in gate index defers with zero writes while Python rewrites it", () => {
+  const mixed = VALID_GATE.slice(0, -1) + ',"bad":1}';
+  checkGateIndexCase("g1-mixed", mixed, 0o600, true, (out, home) => {
+    assert.ok(out.startsWith("note: invalid gate index entries ignored\n"), out);
+    const rewritten = JSON.parse(
+      readFileSync(join(home, "ledger.jsonl.gates.json"), "utf8"),
+    ) as Record<string, unknown>;
+    assert.ok(!Object.hasOwn(rewritten, "bad"));
+  });
+});
+
+void test("G1: truncated JSON gate index defers with zero writes while Python deletes it", () => {
+  checkGateIndexCase("g1-truncated", '{"review-round:', 0o600, true, (out, home) => {
+    assert.ok(out.startsWith("note: invalid gate index entries ignored\n"), out);
+    assert.equal(existsSync(join(home, "ledger.jsonl.gates.json")), false);
+  });
+});
+
+void test("G1: array gate index defers with zero writes while Python deletes it", () => {
+  checkGateIndexCase("g1-array", "[]", 0o600, true, (out, home) => {
+    assert.ok(out.startsWith("note: invalid gate index entries ignored\n"), out);
+    assert.equal(existsSync(join(home, "ledger.jsonl.gates.json")), false);
+  });
+});
+
+void test("G1: empty object gate index defers with zero writes while Python deletes it", () => {
+  checkGateIndexCase("g1-empty", "{}", 0o600, true, (_out, home) => {
+    assert.equal(existsSync(join(home, "ledger.jsonl.gates.json")), false);
+  });
+});
+
+void test("G1: item-lifecycle entry in gate index defers with zero writes", () => {
+  const held = JSON.stringify({
+    "item-lifecycle:work/item-0123456789abcdef01234567": {
+      gate: "item-lifecycle",
+      ref: "work/item-0123456789abcdef01234567",
+      reason: "milestone-conflict",
+      inputs: null,
+      grants: {},
+      retry_after: null,
+      followups: [],
+    },
+  });
+  checkGateIndexCase("g1-item-lifecycle", held, 0o600, true);
+});
+
+void test("G1: valid gate index without lock file defers with zero writes while Python creates lock", () => {
+  checkGateIndexCase("g1-no-lock", VALID_GATE, undefined, true, (_out, home) => {
+    assert.equal(existsSync(join(home, "ledger.jsonl.gates.json.lock.sqlite")), true);
+  });
+});
+
+void test("G1: valid gate index with unsafe lock mode defers with zero writes", () => {
+  checkGateIndexCase("g1-unsafe-lock", VALID_GATE, 0o644, true);
+});
+
+void test("G1: valid gate index with private lock file runs natively matching Python", () => {
+  checkGateIndexCase("g1-valid-with-lock", VALID_GATE, 0o600, false);
 });

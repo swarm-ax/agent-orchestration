@@ -16,6 +16,7 @@ import {
   applyTerminal,
   formatTerminalOutput,
   receipts,
+  requireCleanGateIndex,
   save,
   transition,
   type Receipt,
@@ -388,7 +389,7 @@ function decide(
   plan: Plan,
   events: readonly LifecycleEvent[],
   env: PlansEnv,
-  host: m.Host,
+  host: ReturnType<typeof m.itemHost>,
   stamp: string,
 ): Edit {
   if (plan.span === undefined)
@@ -422,6 +423,7 @@ function decide(
     state.written,
   );
   if (output === undefined) deferNow("unsupported Items table");
+  requireCleanGateIndex(host.gateLedger);
   return {
     lines: state.steps.length === 1 ? state.steps[0]?.lines : undefined,
     result: handled(0, output),
