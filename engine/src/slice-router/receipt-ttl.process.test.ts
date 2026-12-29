@@ -65,18 +65,21 @@ function port(): SliceCResult {
   }
 }
 
+const huge = "9".repeat(400);
 const INVALID = [
-  ...["1.5", "0.5", "24.0", "0.0", "0", "-0", "-1", "-1.5", "2147483648"],
-  ...[".nan", ".inf", "-.inf", "NaN", "Infinity", "1e3", "'24'", "x", "true", "false", "null", ""],
-  "9".repeat(400),
-  `${"9".repeat(400)}.0`,
-];
+  "1.5 0.5 24.0 0.0 0 -0 -1 -1.5 2147483648 .nan .inf -.inf NaN Infinity 1e3 '24' x true false null",
+  `"" ${huge} ${huge}.0`,
+]
+  .join(" ")
+  .split(" ");
 const CASES: readonly [string, string][] = [
-  ...["876000", "2147483647"].map((ttl): [string, string] => [ttl, "run orch.py select"]),
+  ["876000", "run orch.py select"],
+  ["2147483647", "run orch.py select"],
   ["1", "receipt expired"],
   ["0024", "receipt expired"],
-  ...INVALID.map((ttl): [string, string] => [ttl, "to a positive integer"]),
+  ["", "to a positive integer"],
 ];
+for (const ttl of INVALID) CASES.push([ttl, "to a positive integer"]);
 
 for (const [ttl, says] of CASES)
   void test(`receipt_ttl_hours: ${ttl.slice(0, 20)} (${ttl.length})`, () => {
