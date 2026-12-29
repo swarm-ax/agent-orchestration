@@ -143,7 +143,7 @@ function codepointOrder(a: string, b: string): number {
  */
 export function heldGroups(
   events: readonly Row[],
-  recent: ReadonlyMap<string, unknown>,
+  recent: Recent,
   now: number,
   closed: ReadonlySet<string> = new Set(),
   full = false,
@@ -158,10 +158,10 @@ export function heldGroups(
       latest.set(row.ref, row);
   }
   const held: (readonly [string, string])[] = [];
-  for (const [ref, row] of latest) {
+  latest.forEach((row, ref) => {
     if (row.event === "dispatch-hold" && !recent.has(`ref\0${ref}`) && !closed.has(ref))
       held.push([rowPriority(row), ref]);
-  }
+  });
   if (held.length <= 1) return "";
   held.sort(
     (a, b) => SEVERITIES.indexOf(a[0]) - SEVERITIES.indexOf(b[0]) || codepointOrder(a[1], b[1]),

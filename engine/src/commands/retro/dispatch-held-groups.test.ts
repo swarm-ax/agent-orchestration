@@ -91,11 +91,11 @@ void test("randomized held lists include base across the rolling window", () => 
         continue;
       }
       recordHold(retained, row, now, pick(WINDOWS));
-      const recent = new Map<string, Row>();
+      const recent = new Map<string, { ms: number; ts: unknown }>();
       for (const e of base) {
         const stamp = Date.parse(e.ts);
         if (e.event === "dispatch" && stamp > now - DAY && stamp <= now)
-          recent.set(`ref\0${e.ref}`, e);
+          recent.set(`ref\0${e.ref}`, { ms: stamp, ts: e.ts });
       }
       const expected = new Map<string, string>();
       for (const [key, item] of baseLatest(base, now)) {
@@ -123,4 +123,32 @@ void test("randomized held lists include base across the rolling window", () => 
   }
   assert.ok(crossed >= 1500, `crossed=${crossed}`);
   assert.ok(suppressed >= 1500, `suppressed=${suppressed}`);
+});
+
+void test("heldGroups orders by severity then ref, excludes closed refs, and caps at 10", () => {
+  const ts = new Date(START).toISOString();
+  const rows: Row[] = [
+    { event: "dispatch-hold", ref: "r-z", ts, severity: "P2" },
+    { event: "dispatch-hold", ref: "r-a", ts, severity: "P3" },
+    { event: "dispatch-hold", ref: "r-c", ts, severity: "P1" },
+    { event: "dispatch-hold", ref: "r-closed", ts, severity: "P0" },
+    ...Array.from({ length: 9 }, (_, i) => ({
+      event: "dispatch-hold",
+      ref: `r-${i}`,
+      ts,
+      severity: i % 2 === 0 ? "P2" : "P3",
+    })),
+  ];
+  const empty = new Map<string, { ms: number; ts: unknown }>();
+  const closed = new Set(["r-closed"]);
+  const capped = heldGroups(rows, empty, START, closed, false);
+  assert.equal(
+    capped,
+    "r-c (P1), r-0 (P2), r-2 (P2), r-4 (P2), r-6 (P2), r-8 (P2), r-z (P2), r-1 (P3), r-3 (P3), r-5 (P3), … 2 more (rerun with --full)",
+  );
+  const full = heldGroups(rows, empty, START, closed, true);
+  assert.equal(
+    full,
+    "r-c (P1), r-0 (P2), r-2 (P2), r-4 (P2), r-6 (P2), r-8 (P2), r-z (P2), r-1 (P3), r-3 (P3), r-5 (P3), r-7 (P3), r-a (P3)",
+  );
 });
