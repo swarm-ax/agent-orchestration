@@ -54,6 +54,19 @@ function landingView(text: string): { view: string; numbers: boolean } | undefin
   return { view, numbers: numbers.seen };
 }
 
+const withoutUpdated = (source: string): string =>
+  source
+    .split("\n")
+    .filter((line) => !line.startsWith("updated:"))
+    .join("\n");
+
+export function sameLandingAssets(decided: string, now: string): boolean {
+  if (decided === now) return true;
+  const [before, after] = [landingView(decided), landingView(now)];
+  if (before === undefined || before.view !== after?.view) return false;
+  return !after.numbers || withoutUpdated(decided) === withoutUpdated(now);
+}
+
 const text = (a: LandArgs, name: string): string => optStr(a, name) ?? "";
 
 /** `validate_effect(core, live=live)` for the land-check run parsed as `a`, read once as `Change`

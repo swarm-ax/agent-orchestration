@@ -19,6 +19,7 @@ import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } fr
 import { deferNow, type DispatchEnv, type DispatchHooks } from "./result.ts";
 
 export { withArchiveMemo };
+export { rereadOnce } from "../commands/review/entry-e1.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const complexities = ["trivial", "standard", "hard", "frontier"];
