@@ -103,7 +103,8 @@ function readFastRuns(
     options.afterRead?.();
     const after = archivesOf(real, fail);
     if (!current() || after.join("\n") !== listed.join("\n")) {
-      if (!firstWrite() || after.length > 0) deferNow("ledger rotated while reading");
+      if (!firstWrite() || after.length > 0 || archivesOf(real, fail).length > 0)
+        deferNow("ledger rotated while reading");
       const { afterRead: _afterRead, ...retryOptions } = options;
       readFastRuns(view, catalog, ledger, active, retryOptions, false);
       return;
