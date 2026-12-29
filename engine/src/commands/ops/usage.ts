@@ -23,6 +23,7 @@ import {
   mappedSessionRows,
   sessionRows,
   sessionsRoot,
+  validRunId,
   tryStampOf,
   type SessionRow,
   type Source,
@@ -74,7 +75,6 @@ const TOTAL_AND_CACHE: readonly (readonly [string, string])[] = [
   ["input_tokens", "cached_input_tokens"],
   ["context_input_tokens", "context_cached_input_tokens"],
 ];
-const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
 const DIGITS = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
 const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
@@ -161,8 +161,7 @@ function parseRefreshFrom(
     return handled(1, [
       "action: --refresh-from source must be codex, manual, or t3 (use SOURCE:ID)",
     ]);
-  if (runId.includes("%")) return deferNow("percent-encoded --refresh-from ID needs Python");
-  if (!RUN_ID.test(runId))
+  if (!validRunId(runId))
     return handled(1, ["action: pass --refresh-from SOURCE:ID with a valid preceding turn ID"]);
   const previous = runKeyOf(source, runId);
   if (previous === usageKey) return handled(1, ["action: link the refresh to a different run"]);
@@ -483,7 +482,10 @@ function validateSingleRun(parsed: Parsed, source: string): SingleRunArgs | Sele
     return handled(1, [
       "action: pass --run-id and --role for a single run, --sessions for bulk Claude or Codex, or --input without --run-id for bulk T3",
     ]);
-  if (!RUN_ID.test(runId)) deferNow("the run identity needs Python");
+  if (!validRunId(runId))
+    return handled(1, [
+      "action: pass --run-id with a turn ID of 1–200 characters matching [A-Za-z0-9._:/-]+ after up to four percent decodes (%XX)",
+    ]);
   const key = runKeyOf(source, runId);
   const previous = parseRefreshFrom(flags.get("--refresh-from"), key);
   if (typeof previous === "object") return previous;

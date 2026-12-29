@@ -60,6 +60,10 @@ const local = (text: string): Files => ({
   [`${CFG}catalog.local.yaml`]: text,
 });
 const handled: Scenario[] = [
+  {
+    name: "Claude CRLF and blank lines",
+    files: session("\r\n" + request("a").replaceAll("\n", "\r\n")),
+  },
   ...["providers: []\n", "harnesses: {}\n"].map((section) => ({
     name: `empty provider or harness layout (${section.trim()})`,
     files: { ...session(request("a")), [`${CFG}assets.yaml`]: ENABLED + section },
@@ -283,7 +287,6 @@ const deferred: Scenario[] = [
   })),
   ...[
     ["a torn line", request("a") + '{"type":'],
-    ["a carriage return", request("a").replace("\n", "\r\n")],
     ["a byte order mark", "\ufeff" + request("a")],
     ["a naive timestamp", request("a", { timestamp: "2026-12-20T09:00:00" })],
     ["an impossible date", request("a", { timestamp: "2026-02-30T09:00:00Z" })],

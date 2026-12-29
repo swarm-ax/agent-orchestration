@@ -522,11 +522,12 @@ expectRefDeferMatchesPython(
   U("--re=https://u:p@h/x"),
   { code: 2, stderrIncludes: "advisory: removed URL credentials", ledgerAbsent: LEDGER },
 );
-expectDefer("percent-encoded --refresh-from ID (F2)", enabledFiles, [
-  ...ORCH,
-  "--refresh-from",
-  "manual:a%41",
-]);
+compareParity(
+  "percent-encoded --refresh-from ID",
+  enabledFiles,
+  [...ORCH, "--refresh-from", "manual:a%41"],
+  { path: LEDGER },
+);
 expectDefer("compact ISO --since on codex (F3)", enabledWithLedger, [
   "--from",
   "codex",
@@ -557,3 +558,23 @@ expectDefer(
   { ...enabledFiles, "work/not-a-dir": "x" },
   ["--from", "manual", "--role", "reviewer", "--plans-dir", "not-a-dir", ...NOW],
 );
+
+for (const id of ["a b", "%2525252541", "%20", "%ff", "%", "x".repeat(201), "a\\b"]) {
+  compareParity(`invalid run id ${id.slice(0, 20)}`, enabledFiles, [
+    "--from",
+    "manual",
+    "--run-id",
+    id,
+    "--role",
+    "reviewer",
+    ...NOW,
+  ]);
+}
+compareParity("invalid encoded refresh", enabledFiles, [...ORCH, "--refresh-from", "manual:%20"]);
+compareParity("encoded refresh cannot point to itself", enabledFiles, [
+  ...ORCH,
+  "--run-id",
+  "%41",
+  "--refresh-from",
+  "manual:%41",
+]);

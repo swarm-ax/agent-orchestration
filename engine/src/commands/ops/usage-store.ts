@@ -129,6 +129,12 @@ export function requireQuietPlans(dir: string, attributes = true): void {
   if (attributes && names.some(plan)) deferNow("plan files attribute threads");
 }
 
+// Python opens active and archived ledgers in universal newline mode.
+// Keep the original byte length for rotation and the final LF check for partial writes.
+function ledgerLines(text: string): string[] {
+  return text.split(pythonRegex(String.raw`\r\n?|\n`));
+}
+
 function isRecorded(line: string, key: string): boolean {
   let row: unknown;
   try {
@@ -157,8 +163,8 @@ function scan(path: string, key: string): { found: boolean; fresh: boolean } | u
   } catch {
     return deferNow("the ledger is not UTF-8");
   }
-  const lines = text.split("\n");
-  if (text.includes("\r") || lines.length > MAX_LINES) return deferNow("the ledger needs Python");
+  const lines = ledgerLines(text);
+  if (lines.length > MAX_LINES) return deferNow("the ledger needs Python");
   return { found: lines.some((line) => isRecorded(line, key)), fresh: false };
 }
 
@@ -205,8 +211,8 @@ function archiveLines(archives: readonly string[]): string[] {
     const bytes = readPlain(archive, remaining) ?? deferNow("archive disappeared");
     remaining -= bytes.length;
     const text = textOf(bytes, bytes.length) ?? deferNow("archive is not UTF-8");
-    if (text.includes("\r") || !text.endsWith("\n")) deferNow("archive lines need Python");
-    lines.push(text.slice(0, -1).split("\n"));
+    if (!text.endsWith("\n")) deferNow("archive lines need Python");
+    lines.push(ledgerLines(text).slice(0, -1));
   }
   return lines.flat();
 }
@@ -753,10 +759,9 @@ function batch(
   if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
   // `textOf` keeps a leading BOM: Python skips such a row as invalid JSON.
   const text = textOf(bytes, bytes.length) ?? deferNow("the ledger is not UTF-8");
-  if (text.includes("\r")) return deferNow("the ledger needs Python");
   const recorded = new Set<unknown>();
   let count = 0;
-  for (const line of [...archiveLines(archives), ...text.split("\n")].filter(
+  for (const line of [...archiveLines(archives), ...ledgerLines(text)].filter(
     (each) => each !== "",
   )) {
     const row = parseJson(line);

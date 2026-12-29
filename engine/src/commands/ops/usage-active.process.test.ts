@@ -87,6 +87,16 @@ const ok = (name: string, steps: string[][], more: Partial<Scenario> = {}): Scen
 const each = <T>(items: T[], make: (item: T) => Scenario): Scenario[] => items.map(make);
 
 const handled: Scenario[] = [
+  ok("encoded spellings remain distinct", [run("A"), run("%41"), run("%41"), run("%25252541")]),
+  ok(
+    "mixed ledger endings",
+    [U()],
+    ledger(row("usage", "x").replace("\n", "\r") + row("usage", "r1").replace("\n", "\r\n")),
+  ),
+  ok("CRLF archive", [U()], {
+    read: `${LEDGER}.archive-0000000000000001`,
+    files: { [`${LEDGER}.archive-0000000000000001`]: row("usage", "r1").replace("\n", "\r\n") },
+  }),
   ok("a first capture", [U()]),
   ok("the same capture twice is recorded once", [U(), U()]),
   ok("two runs, then the first again", [U(), run("r2"), run("r1")]),
@@ -444,6 +454,31 @@ await test("a manual run already recorded in an archive reports already recorded
       stdout: "ok: usage already recorded\n",
       stderr: "",
     });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("encoded IDs preserve raw keys and invalid IDs leave no state", () => {
+  const spec: Scenario = { name: "encoded", steps: [] };
+  const dir = sandbox(spec);
+  try {
+    const before = snapshot(dir, false);
+    const invalid = port(dir, spec, run("%2525252541"));
+    assert.equal(invalid.status, "handled");
+    assert.equal(invalid.exitCode, 1);
+    assert.deepEqual(snapshot(dir, false), before);
+    const ids = ["A", "%41", "%25252541", "x".repeat(197) + "%41"];
+    for (const id of [...ids, "%41"]) {
+      const result = port(dir, spec, run(id));
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 0);
+    }
+    const lines = readFileSync(join(dir, LEDGER), "utf8").trimEnd().split("\n");
+    assert.deepEqual(
+      lines.map((line) => (JSON.parse(line) as { run_key: string }).run_key),
+      ids.map(keyOf),
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
