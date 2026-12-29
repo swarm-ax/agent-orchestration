@@ -483,3 +483,35 @@ void test("assets tilde expansion (~/) and missing/unexpandable explicit --asset
     }
   });
 });
+
+void test("ACP discovers the T3 capture and the bridge holds on differing local offers", async () => {
+  await withFixtures(async ({ dir, noSib }) => {
+    const env = isoEnv(dir, noSib, {
+      AO_ENGINE: "ts",
+      T3CODE_THREAD_ID: undefined,
+      T3_ACP_MCP_ENDPOINT: "http://localhost",
+      T3_ACP_MCP_NODE: "fixture",
+      CODEX_THREAD_ID: "local-thread",
+      AO_DISCOVERY_FILE: undefined,
+    });
+    const argv = ["select", "--ref", URL_REF, "--complexity", "standard", "--risk", "low"];
+    const cache = writeFreshCache(env.XDG_STATE_HOME ?? "", NO_SIB_ASSETS);
+    assertInjects(argv, dir, env, cache, "hosted Codex");
+
+    const local = discoveryCachePath({ harness: "codex", env });
+    writeDiscoveryCache(
+      local,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "file",
+        assets: parseYaml(NO_SIB_ASSETS) as YamlMap,
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+    const result = await runEntry(CLI, argv, dir, env);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stdout.includes(cache), result.stdout);
+    assert.ok(result.stdout.includes(local), result.stdout);
+    assert.ok(result.stdout.includes("AGENT_ORCHESTRATION_HARNESS=t3 scripts/orch select"));
+  });
+});
