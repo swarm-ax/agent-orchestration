@@ -1,6 +1,7 @@
 // Evidence only. The caller owns acquisition, live issue links and admission.
+import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { derive, type SameItem, type SourceRow } from "../shared/identity-sources.ts";
+import { complete, derive, type SameItem, type SourceRow } from "../shared/identity-sources.ts";
 import { recordedCommits } from "./foreign-rows.ts";
 import type { Entry } from "./ledger-read.ts";
 import { isDict, pyTruthy, type Aliases, type PyObject } from "./round-adapters.ts";
@@ -225,6 +226,13 @@ function shorthand(s: SourceRow) {
   );
 }
 
+const numeric = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const prRoutes = new Set(["pull", "pulls", "pull-requests", "merge_requests"]);
+const isLocal = (s: SourceRow) =>
+  s.derivation.kind.ok && s.derivation.kind.value === "local" && complete(s.derivation);
+const routeKind = (r: string) =>
+  r.toLowerCase() === "issues" ? "issue" : prRoutes.has(r.toLowerCase()) ? "pr" : undefined;
+
 function failure(s: SourceRow) {
   const d = s.derivation;
   if (d.kind.ok && d.kind.value === "local") return undefined;
@@ -253,39 +261,51 @@ function decide(q: SubjectSnapshot, req: SourceRow, r: Observation, parent: bool
   if (!r.direct && !parent) return distinct("no_candidate");
   const other = req.project !== undefined && r.project !== undefined && req.project !== r.project;
   if (other && !r.local) return distinct("outside_no_locality");
-  if (req.project === undefined || r.project === undefined) return unresolved("project");
+  if (req.project === undefined) return unresolved("project");
   const separated = comparePaths(q, req, r);
   if (separated?.relation === "distinct") return separated;
   if (other) return unresolved("project", "label_conflict");
   if (separated) return separated;
   if (r.prefix) return unresolved("prefix");
+  if (r.project === undefined) return unresolved("project");
   return compareProof(q, req, r);
 }
+const itemOf = (s: SourceRow) => (s.derivation.item.ok ? s.derivation.item.value : undefined);
 function compareProof(q: SubjectSnapshot, req: SourceRow, r: Observation) {
+  const [reqLocal, rowLocal] = [isLocal(req), isLocal(r.source)];
+  if (reqLocal !== rowLocal) {
+    const other = reqLocal ? r.source : req;
+    const failed =
+      cohortFailure(other) === undefined && other.derivation.route.ok ? undefined : failure(other);
+    if (failed !== undefined) return unresolved(failed);
+    const [left, right] = [itemOf(req), itemOf(r.source)];
+    return left !== undefined && right !== undefined && left !== right
+      ? distinct("different_identity")
+      : unresolved("kind");
+  }
   const failed = failure(req) ?? failure(r.source);
   if (failed !== undefined) return unresolved(failed);
   const answer = scope.provenMatch(req, r.source, q.aliases);
   if (answer === "distinct") return distinct("different_identity");
   if (r.denyOnly) return unresolved("project");
-  if (answer === "same" || (shorthand(req) && shorthand(r.source))) return same;
+  const sameForge = shorthand(req) && shorthand(r.source);
+  if (answer === "same" || sameForge || scope.epOf(req)[0] === "github.com") return same;
   return unresolved("kind");
 }
 
 function comparePaths(q: SubjectSnapshot, req: SourceRow, r: Observation) {
-  const source = r.source;
-  const [a, b] = [endpoint(req), endpoint(source)];
-  if (a === undefined || b === undefined) return undefined;
-  const left = req.derivation.item;
-  const right = source.derivation.item;
-  const differentHost = scope.epOf(req)[0] !== scope.epOf(source)[0];
-  const complete = failure(req) === undefined && failure(source) === undefined;
-  if (complete && left.ok && right.ok && (differentHost || left.value !== right.value))
-    return distinct("different_identity");
-  if (a === b || differentHost) return undefined;
-  return complete &&
-    (req.project === r.project || r.witnesses.includes("commit")) &&
-    q.fetched.has(a) &&
-    q.fetched.has(b)
+  const [a, b] = [endpoint(req), endpoint(r.source)];
+  const [left, right] = [itemOf(req), itemOf(r.source)];
+  if (a === undefined || b === undefined || left === undefined || right === undefined)
+    return undefined;
+  const differentHost = scope.epOf(req)[0] !== scope.epOf(r.source)[0];
+  const ready = r.project !== undefined && (failure(req) ?? failure(r.source)) === undefined;
+  if (ready && (differentHost || left !== right)) return distinct("different_identity");
+  if (a === b || differentHost || left !== right) return undefined;
+  if (req.project !== r.project && !r.witnesses.includes("commit")) return undefined;
+  if ([req, r.source].some((s) => cohortFailure(s) === "contradictory"))
+    return unresolved("path", "contradictory");
+  return ready && q.fetched.has(a) && q.fetched.has(b)
     ? distinct("independent_remotes")
     : unresolved("path", "move");
 }
@@ -301,15 +321,24 @@ function cohortMember(req: SourceRow, r: Observation) {
     (!d.authority.ok || d.authority.value === host) && (!d.item.ok || d.item.value === item.value)
   );
 }
-// An explicit route survives incomplete proof. Without one, only a proven kind
-// (including a live PR target) can contribute to a non-shared cohort.
+// First failure in Python's classify_row order so an early failure cannot taint the cohort.
+function cohortFailure(source: SourceRow) {
+  const d = source.derivation;
+  if (isLocal(source)) return undefined;
+  if (!d.project.ok) return d.project.code;
+  if (!d.authority.ok) return d.authority.code;
+  if (!d.path.ok) return d.path.code;
+  if (!d.item.ok) return d.item.code;
+  if (!numeric.test(d.item.value)) return "unverified";
+  if (!d.route.ok && d.route.code !== "missing") return d.route.code;
+  if (!d.kind.ok && d.kind.code !== "unverified") return d.kind.code;
+  if (d.route.ok && routeKind(d.route.value) === undefined) return "malformed";
+  return scope.routeBad(source) ? "contradictory" : undefined;
+}
+// An explicit route survives incomplete proof; otherwise only a proven kind joins a non-shared cohort.
 function cohortRoute(source: SourceRow) {
   const d = source.derivation;
-  if (d.route.ok) {
-    const route = d.route.value.toLowerCase();
-    if (route === "issues") return "issue";
-    return ["pull", "pulls", "pull-requests", "merge_requests"].includes(route) ? "pr" : undefined;
-  }
+  if (d.route.ok) return routeKind(d.route.value);
   if (!d.project.ok || !d.authority.ok || !d.path.ok || !d.item.ok || !d.kind.ok) return undefined;
   return d.kind.value === "pr" || d.kind.value === "issue" ? d.kind.value : undefined;
 }
@@ -320,31 +349,30 @@ function contradiction(req: SourceRow, rows: Observation[]) {
   for (const r of rows) {
     if (!cohortMember(req, r)) continue;
     const d = r.source.derivation;
-    const facts = [d.authority, d.path, d.item, d.route, d.kind];
-    if (
-      scope.routeBad(r.source) ||
-      facts.some((f) => !f.ok && (f.code === "contradictory" || f.code === "ambiguous"))
-    )
-      return true;
-    if (d.authority.ok && d.path.ok && facts.some((f) => !f.ok && f.code === "malformed"))
-      return true;
+    const code = cohortFailure(r.source);
+    if (code === "contradictory" || code === "ambiguous") return true;
+    if (code === "malformed" && d.authority.ok && d.path.ok) return true;
     const route = cohortRoute(r.source);
     if (route !== undefined) routes.add(route);
   }
   return !shared && routes.size > 1;
 }
 
-/** Keep original positions, digests and rows for exact-run and amendment accounting. */
-export function classifySubject(
-  q: SubjectSnapshot,
-  entries: readonly Entry[],
-): {
+type SubjectClassification = {
+  raw: string;
+  aliases: Aliases;
   request: SourceRow;
   project: string | undefined;
   verified: string | undefined;
   base: Base | undefined;
   rows: readonly (Observation & Decision)[];
-} {
+};
+
+/** Keep original positions, digests and rows for exact-run and amendment accounting. */
+export function classifySubject(
+  q: SubjectSnapshot,
+  entries: readonly Entry[],
+): SubjectClassification {
   const verified = q.base?.current === true ? scope.canonProj(q.base.name, q.aliases) : undefined;
   const project = scope.canonProj(q.requested, q.aliases) ?? verified;
   const input = scope.asPyRow({ repo: project, ref: cleanRef(q.raw), ref_identity: q.identity });
@@ -367,5 +395,5 @@ export function classifySubject(
     const conflict = cohort && comparable;
     return { ...r, ...(conflict ? unresolved("cohort", "contradictory") : decision) };
   });
-  return { request, project, verified, base: q.base, rows };
+  return { raw: q.raw, aliases: q.aliases, request, project, verified, base: q.base, rows };
 }

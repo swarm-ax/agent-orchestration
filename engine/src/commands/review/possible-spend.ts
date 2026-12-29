@@ -1,6 +1,10 @@
+import { strip } from "../../core/yaml.ts";
+import { cleanRef } from "../../projection/clean-ref.ts";
 import { isList } from "../landing/forge/py-json.ts";
 import { pyEq, pyTruthy } from "../landing/forge/py-value.ts";
+import { aliasRepo } from "../landing/identity.ts";
 import { runKey } from "../shared/run-id.ts";
+import { capRefKey } from "./review-rows.ts";
 import type { classifySubject } from "./subject-identity.ts";
 
 type Subject = ReturnType<typeof classifySubject>;
@@ -56,11 +60,27 @@ function duplicateConflicts(rows: readonly Candidate[]) {
   return conflicts;
 }
 
-function round(row: Candidate, conflicts: ReadonlySet<string>) {
+function isLegacyHit(subject: Subject, refKey: string | undefined, item: Item) {
+  const rawProject = item.row.get("repo");
+  const entryProject =
+    typeof rawProject === "string" && strip(rawProject) !== "" ? rawProject : null;
+  const rowProject =
+    entryProject === null ? undefined : (aliasRepo(entryProject, subject.aliases) ?? undefined);
+  return rowProject === subject.project && capRefKey(item.row.get("ref")) === refKey;
+}
+
+function round(
+  row: Candidate,
+  conflicts: ReadonlySet<string>,
+  subject: Subject,
+  refKey: string | undefined,
+) {
   const raw = row.item.row;
+  const unresolved = row.relation === "unresolved" || conflicts.has(row.item.digest);
   return {
     ...row,
-    unresolved: row.relation === "unresolved" || conflicts.has(row.item.digest),
+    unresolved,
+    legacyHit: unresolved ? isLegacyHit(subject, refKey, row.item) : false,
     run: runKey(raw.get("run_id")),
     amendment: nonempty(raw.get("amendment_of")) ?? nonempty(raw.get("amends")),
     patchId: nonempty(raw.get("patch_id")) ?? nonempty(raw.get("budget_key")),
@@ -140,9 +160,13 @@ function slotView({ first, latest, members }: Slot) {
   const digests = new Set<string>();
   const uncertainDigests = new Set<string>();
   let ordinary = false;
+  let legacyHit = false;
   for (const row of members) {
     digests.add(row.item.digest);
-    if (row.unresolved) uncertainDigests.add(row.item.digest);
+    if (row.unresolved) {
+      uncertainDigests.add(row.item.digest);
+      legacyHit ||= row.legacyHit;
+    }
     ordinary ||= !row.cap;
   }
   return {
@@ -155,17 +179,23 @@ function slotView({ first, latest, members }: Slot) {
     uncertainDigests: [...uncertainDigests],
     ordinary,
     unresolved: uncertainDigests.size > 0,
+    legacyHit,
   };
 }
 
 type SpendSlot = ReturnType<typeof slotView>;
-function count(slots: readonly SpendSlot[], mode: CountMode, possible: boolean) {
+function count(
+  slots: readonly SpendSlot[],
+  mode: CountMode,
+  include: (slot: SpendSlot) => boolean,
+  breakUncertain: boolean,
+) {
   let spend = 0;
   let previous: string | undefined;
   for (const slot of slots) {
-    if (!slot.ordinary || (slot.unresolved && !possible)) continue;
+    if (!slot.ordinary || (slot.unresolved && !include(slot))) continue;
     // Force the charge and clear patch adjacency even when an uncertain row records a patch.
-    const patch = slot.unresolved ? undefined : slot.patchId;
+    const patch = breakUncertain && slot.unresolved ? undefined : slot.patchId;
     const adjacent =
       previous !== undefined && (patch === previous || slot.preservedFrom === previous);
     if (mode === "review" || slot.charge || patch === undefined || !adjacent) spend++;
@@ -201,10 +231,13 @@ type SpendReason =
 type PossibleSpend = {
   possibleSpend: number;
   provenSpend: number;
+  lowerDisplayCount: number;
   spendLimit: number;
   controllingReasons: readonly SpendReason[];
   slots: readonly SpendSlot[];
   provenDigests: readonly string[];
+  unresolvedSlotDigests: ReadonlySet<string>;
+  conflictingDigests: ReadonlySet<string>;
 };
 
 /** Project spend from one acquired snapshot. Proven digests still require review qualification. */
@@ -216,13 +249,15 @@ export function possibleReviewSpend(subject: Subject, options: Options = {}): Po
   } = options;
   const rows = subject.rows.map((item, order) => candidate(item, order, subject.project));
   const conflicts = duplicateConflicts(rows);
+  const refKey = capRefKey(cleanRef(subject.raw) ?? "item");
   const rounds = rows
     .filter((r) => r.event === "review-round" && r.relation !== "distinct" && !r.linked)
-    .map((r) => round(r, conflicts));
+    .map((r) => round(r, conflicts, subject, refKey));
   const { slots: groups, conflictingLinks } = reviewSlots(rounds);
   const slots = groups.map(slotView);
-  const possibleSpend = count(slots, roundCounting, true);
-  const provenSpend = count(slots, roundCounting, false);
+  const possibleSpend = count(slots, roundCounting, () => true, true);
+  const provenSpend = count(slots, roundCounting, () => false, false);
+  const lowerDisplayCount = count(slots, roundCounting, (slot) => slot.legacyHit, false);
   const linkedBlocker =
     linkedIssueHasPossibleBlockers || rows.some((r) => r.item.linked !== undefined && r.blocking);
   const signals = [
@@ -234,5 +269,18 @@ export function possibleReviewSpend(subject: Subject, options: Options = {}): Po
   ] as const;
   const controllingReasons = [...new Set(signals.filter((reason) => reason !== undefined))];
   const provenDigests = slots.flatMap((slot) => (slot.unresolved ? [] : slot.digests));
-  return { possibleSpend, provenSpend, spendLimit, controllingReasons, slots, provenDigests };
+  const unresolvedSlotDigests = new Set(
+    slots.flatMap((slot) => (slot.unresolved ? slot.digests : [])),
+  );
+  return {
+    possibleSpend,
+    provenSpend,
+    lowerDisplayCount,
+    spendLimit,
+    controllingReasons,
+    slots,
+    provenDigests,
+    unresolvedSlotDigests,
+    conflictingDigests: conflicts,
+  };
 }

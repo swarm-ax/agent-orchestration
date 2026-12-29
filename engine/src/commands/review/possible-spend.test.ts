@@ -253,6 +253,142 @@ for (const example of cases) {
         ],
       );
       assert.deepEqual(spend.provenDigests, []);
+      assert.deepEqual(spend.unresolvedSlotDigests, new Set([first, last, bridge]));
+      assert.deepEqual(spend.conflictingDigests, new Set());
     }
   });
 }
+
+function evaluate(
+  rows: Fields[],
+  opts: {
+    raw?: string;
+    unnamed?: boolean;
+    aliases?: [string, string][];
+    linked?: [number, "same" | "unresolved"][];
+    roundCounting?: "patch" | "review";
+    spendLimit?: number;
+  } = {},
+) {
+  const {
+    raw = target,
+    unnamed,
+    aliases = [],
+    linked,
+    roundCounting = "patch",
+    spendLimit = 2,
+  } = opts;
+  const subject = classifySubject(
+    {
+      raw,
+      ...(unnamed === true ? {} : { requested: project }),
+      identity: asPyRow(raw === issue ? identity("8", "issue") : identity("7", "pr")),
+      aliases: new Map(aliases),
+      fetched: new Set([endpoint]),
+      present: new Set(),
+      history: ["old"],
+      linked: new Map(linked),
+    },
+    rows.map((row, i) => [i, asPyRow(row)]),
+  );
+  return { subject, spend: possibleReviewSpend(subject, { roundCounting, spendLimit }) };
+}
+
+void test("lowerDisplayCount and slot legacyHit respect aliases, capRefKey, merging, and ordinary patch rules", () => {
+  // Proven + legacy-hit aliased uncertain + proven with same patch: ordinary counting keeps adjacency.
+  const samePatch = evaluate(
+    [proven, uncertain("u1", { repo: "old", ref: "PR-007" }), review("last")],
+    { aliases: [["old", project]], spendLimit: 3 },
+  );
+  assert.equal(samePatch.spend.possibleSpend, 3);
+  assert.equal(samePatch.spend.provenSpend, 1);
+  assert.equal(samePatch.spend.lowerDisplayCount, 1);
+  assert.deepEqual(
+    samePatch.spend.slots.map((s) => [s.unresolved, s.legacyHit]),
+    [
+      [false, false],
+      [true, true],
+      [false, false],
+    ],
+  );
+
+  // Preserved patch chain bridged through a legacy-hit uncertain slot.
+  const preserved = evaluate(
+    [
+      proven,
+      uncertain("u1", { patch_id: "q", preserved_from: "p" }),
+      review("last", { patch_id: "q" }),
+    ],
+    { spendLimit: 3 },
+  );
+  assert.equal(preserved.spend.possibleSpend, 3);
+  assert.equal(preserved.spend.provenSpend, 2);
+  assert.equal(preserved.spend.lowerDisplayCount, 1);
+
+  // charge_v1 and review mode still charge legacy-hit uncertain slots.
+  const charged = evaluate([proven, uncertain("u1", { charge_v1: 1 }), review("last")], {
+    spendLimit: 3,
+  });
+  assert.equal(charged.spend.lowerDisplayCount, 2);
+  const reviewMode = evaluate([proven, uncertain("u1"), review("last")], {
+    roundCounting: "review",
+    spendLimit: 3,
+  });
+  assert.equal(reviewMode.spend.lowerDisplayCount, 3);
+});
+
+void test("legacyHit ORs across merged uncertain members and ignores proven taint targets", () => {
+  // Merging a non-matching and matching uncertain row in the same run preserves legacyHit = true.
+  const merged = evaluate([
+    uncertain("u1", { repo: "old", ref: "PR-7" }),
+    uncertain("u1", { ref: "PR-7" }),
+  ]);
+  assert.deepEqual(
+    merged.spend.slots.map((s) => [s.unresolved, s.legacyHit]),
+    [[true, true]],
+  );
+  assert.equal(merged.spend.lowerDisplayCount, 1);
+
+  // A proven slot tainted by a foreign-project uncertain amendment stays legacyHit = false.
+  const tainted = evaluate([
+    proven,
+    uncertain("u1", { repo: "old", ref: "PR-7", amendment_of: amendment(proven) }),
+  ]);
+  assert.deepEqual(
+    tainted.spend.slots.map((s) => [s.unresolved, s.legacyHit]),
+    [[true, false]],
+  );
+  assert.equal(tainted.spend.possibleSpend, 1);
+  assert.equal(tainted.spend.provenSpend, 0);
+  assert.equal(tainted.spend.lowerDisplayCount, 0);
+
+  // Unnamed request matches unnamed uncertain row (None == None) but not a named row.
+  const unnamed = evaluate([uncertain("u1", { repo: null }), uncertain("u2")], { unnamed: true });
+  assert.deepEqual(
+    unnamed.spend.slots.map((s) => [s.unresolved, s.legacyHit]),
+    [
+      [true, true],
+      [true, false],
+    ],
+  );
+  assert.equal(unnamed.spend.lowerDisplayCount, 1);
+});
+
+void test("conflictingDigests exposes duplicate digest conflicts even outside review slots", () => {
+  // Byte-identical implementation rows with conflicting linked vs unlinked outcomes.
+  const impl = evaluate([linkedImpl, linkedImpl], { linked: [[0, "same"]] });
+  const implDigest = impl.subject.rows[0]?.digest;
+  assert.notEqual(implDigest, undefined);
+  assert.deepEqual(impl.spend.slots, []);
+  assert.deepEqual(impl.spend.unresolvedSlotDigests, new Set());
+  assert.deepEqual(impl.spend.conflictingDigests, new Set([implDigest]));
+  assert.ok(impl.spend.controllingReasons.includes("duplicate_digest_conflict"));
+
+  // Byte-identical review-round rows with conflicting outcomes taint both sets.
+  const rev = evaluate([proven, proven], { linked: [[0, "unresolved"]] });
+  const revDigest = rev.subject.rows[0]?.digest;
+  assert.notEqual(revDigest, undefined);
+  assert.deepEqual(rev.spend.provenDigests, []);
+  assert.deepEqual(rev.spend.conflictingDigests, new Set([revDigest]));
+  assert.deepEqual(rev.spend.unresolvedSlotDigests, new Set([revDigest]));
+});
