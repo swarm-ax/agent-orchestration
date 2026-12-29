@@ -16,7 +16,7 @@ const reviewers: [string, object[]][] = [
     "select-receipt and dispatch-check",
     [
       { event: "select-receipt", role: "reviewer", run_id: "r", head, ref_identity: prRef },
-      { event: "dispatch-check", run_id: "r", ref_identity: prRef },
+      { event: "dispatch-check", result: "ok", run_id: "r", ref_identity: prRef },
     ],
   ],
   ["review-cap", [{ event: "review-cap", worker_run: "r", head, ref_identity: prRef }]],
@@ -63,7 +63,7 @@ const lifecycles: [string, object[]][] = [
     "one ID",
     [
       { ...receiptRow, run_id: "w" },
-      { event: "dispatch-check", run_id: "w", ref_identity: prRef },
+      { event: "dispatch-check", result: "ok", run_id: "w", ref_identity: prRef },
     ],
   ],
   [
@@ -71,12 +71,12 @@ const lifecycles: [string, object[]][] = [
     [
       { ...receiptRow, run_id: "s" },
       { event: "select", run_id: "s", worker_run: "w", role: "reviewer", ref_identity: prRef },
-      { event: "dispatch-check", run_id: "w", ref_identity: prRef },
+      { event: "dispatch-check", result: "ok", run_id: "w", ref_identity: prRef },
     ],
   ],
   [
     "a role recorded only on complete",
-    [{ event: "dispatch-check", run_id: "w", head, ref_identity: prRef }],
+    [{ event: "dispatch-check", result: "ok", run_id: "w", head, ref_identity: prRef }],
   ],
 ];
 for (const [label, opening] of lifecycles) {
@@ -111,7 +111,7 @@ for (const outcome of ["ok", "rework", "quota", "failed", "cancelled", "closed",
   void test(`ownership closes an implementer run completed as ${outcome}`, (t) => {
     const fx = fixture(t);
     writeLedger(fx.ledger, [
-      { event: "dispatch-check", repo: "repo", run_id: "r", path: fx.repo },
+      { event: "dispatch-check", result: "ok", repo: "repo", run_id: "r", path: fx.repo },
       { event: "complete", repo: "repo", run_id: "r", outcome },
     ]);
     const output = JSON.parse(fx.orch()) as Snapshot;
@@ -120,57 +120,124 @@ for (const outcome of ["ok", "rework", "quota", "failed", "cancelled", "closed",
   });
 }
 
-void test("ownership stays incomplete for a live dispatch without a locator", (t) => {
+const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+const dispatch = { event: "dispatch-check", result: "ok", repo: "repo", run_id: "w" };
+const completeness = (fx: ReturnType<typeof fixture>, ...args: string[]) =>
+  (JSON.parse(fx.orch(...args)) as Snapshot).complete;
+
+void test("ownership opens nothing for an offer or a check that did not pass", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [
-    { event: "select-receipt", repo: "repo", run_id: "s" },
-    { event: "select", repo: "repo", run_id: "s", worker_run: "w", role: "implementer" },
-    { event: "dispatch-check", repo: "repo", run_id: "w" },
+    { event: "select-receipt", repo: "repo", run_id: "offer", path: fx.repo, ts: ago(0) },
+    { ...dispatch, run_id: "u", result: "unverified", path: fx.repo, ts: ago(0) },
+    { ...dispatch, run_id: "m", result: "mismatch", ts: ago(0) },
   ]);
+  const output = JSON.parse(fx.orch()) as Snapshot;
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.claims, []);
+});
+
+void test("ownership claims a located run or receipt worker and stays complete", (t) => {
+  const fx = fixture(t);
+  writeLedger(fx.ledger, [
+    { ...dispatch, path: fx.repo, ts: ago(0) },
+    {
+      event: "select-receipt",
+      repo: "repo",
+      run_id: "s",
+      worker_run: "v",
+      branch: "owned",
+      ts: ago(0),
+    },
+  ]);
+  const output = JSON.parse(fx.orch()) as Snapshot;
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.claims, [
+    { owner_ref: "w", state: "active", path: fx.repo },
+    { owner_ref: "s", state: "active", branch: "refs/heads/owned" },
+  ]);
+});
+
+void test("ownership leaves unlocated runs to a valid export, never to a stale or partial one", (t) => {
+  const fx = fixture(t);
+  writeLedger(fx.ledger, [{ ...dispatch, role: "reviewer", ts: ago(0) }]);
+  fx.exportSessions([]);
+  const run = spawnOrch(fx, "--sessions-file", fx.sessions);
+  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, true);
+  assert.ok(run.stderr.includes("unlocated_omitted=1 "), run.stderr);
+  for (const invalid of [{ observed_at: ago(1) }, { complete: false }]) {
+    writeLedger(fx.ledger, []);
+    fx.exportSessions([], invalid);
+    assert.equal(completeness(fx, "--sessions-file", fx.sessions), false);
+  }
+});
+
+void test("ownership keeps a quota-paused reviewer's worktree claimed, with or without an export", (t) => {
+  const fx = fixture(t);
+  writeLedger(fx.ledger, [
+    { ...dispatch, role: "reviewer", path: fx.repo, ts: ago(48) },
+    { event: "complete", repo: "repo", run_id: "w", outcome: "quota", ts: ago(47) },
+  ]);
+  const claim = { owner_ref: "w", state: "active", path: fx.repo };
+  assert.deepEqual((JSON.parse(fx.orch()) as Snapshot).claims, [claim]);
+  fx.exportSessions([{ id: "w", state: "quota-blocked", path: fx.repo }]);
+  const output = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
+  assert.equal(output.complete, true);
+  assert.deepEqual(output.claims[0], claim);
+});
+
+void test("ownership without an export blocks only on unlocated runs under 24 h", (t) => {
+  const fx = fixture(t);
+  writeLedger(fx.ledger, [{ ...dispatch, ts: ago(23) }]);
   const run = spawnOrch(fx);
   assert.equal((JSON.parse(run.stdout) as Snapshot).complete, false);
   assert.ok(run.stderr.includes(`ledger: ${fx.ledger}:1: open attempt w has no`), run.stderr);
-  fx.exportSessions([]);
-  const empty = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
-  assert.equal(empty.complete, false);
+  writeLedger(fx.ledger, [{ ...dispatch, ts: ago(24.1) }]);
+  assert.equal(completeness(fx), true);
 });
 
-void test("ownership omits an unlocated attempt only when the sessions export covers it", (t) => {
+void test("ownership lifts an implementer's block on a later completion of its ref", (t) => {
   const fx = fixture(t);
-  writeLedger(fx.ledger, [
-    { event: "dispatch-check", repo: "repo", run_id: "w" },
-    { event: "review-round", repo: "repo", run_id: "recorded-only", path: fx.repo },
-    { event: "review-cap", repo: "repo", head },
-    { event: "dispatch-check", repo: "repo", run_id: "live", path: fx.repo },
-  ]);
-  fx.exportSessions([{ id: "w", state: "waiting", path: fx.repo }]);
-  const run = spawnOrch(fx, "--sessions-file", fx.sessions);
-  const output = JSON.parse(run.stdout) as Snapshot;
-  assert.equal(output.complete, true);
-  assert.deepEqual(output.claims, [
-    { owner_ref: "live", state: "active", path: fx.repo },
-    { owner_ref: "w", state: "active", path: fx.repo },
-  ]);
-  assert.ok(run.stderr.includes("unlocated_omitted=1 "), run.stderr);
+  const done = { event: "complete", repo: "repo", ref: "#1", role: "implementer", outcome: "ok" };
+  const opened = { ...dispatch, ref: "#1", ts: ago(0) };
+  writeLedger(fx.ledger, [opened, done]);
+  assert.equal(completeness(fx), true);
+  for (const rows of [
+    [done, opened],
+    [{ ...opened, role: "reviewer" }, done],
+    [opened, { ...done, ref: "#2" }],
+    [opened, { ...done, outcome: "quota" }],
+  ]) {
+    writeLedger(fx.ledger, rows);
+    assert.equal(completeness(fx), false);
+  }
 });
 
-void test("ownership does not let a finished session cover an unlocated reviewer", (t) => {
+void test("ownership closes reviewers by ref and head, never through a selection ID", (t) => {
   const fx = fixture(t);
-  fx.exportSessions([{ id: "w", state: "completed", settled: true }]);
-  const covered = () => (JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot).complete;
-  writeLedger(fx.ledger, [{ event: "dispatch-check", repo: "repo", run_id: "w" }]);
-  assert.equal(covered(), true);
-  writeLedger(fx.ledger, [
-    { event: "dispatch-check", repo: "repo", run_id: "w", role: "reviewer" },
-  ]);
-  assert.equal(covered(), false);
+  const opening = [
+    { event: "select-receipt", repo: "repo", run_id: "s", ref: "#1", head, path: fx.repo },
+    { event: "select", repo: "repo", run_id: "s", worker_run: "w", role: "reviewer", ref: "#1" },
+  ];
+  const verdict = { event: "review-round", repo: "repo", ref: "#1", role: "reviewer" };
+  const owners = (rows: object[]) => {
+    writeLedger(fx.ledger, rows);
+    return (JSON.parse(fx.orch()) as Snapshot).claims.length;
+  };
+  assert.equal(owners([...opening, { ...verdict, run_id: "manual", head }]), 0);
+  const other = { ...verdict, run_id: "manual", head: "d".repeat(40) };
+  assert.equal(owners([...opening, other]), 1);
+  assert.equal(owners([...opening, { ...verdict, run_id: "manual", head, ref: "#2" }]), 1);
+  assert.equal(owners([...opening, { ...verdict, run_id: "s" }]), 1);
+  const pause = { event: "complete", repo: "repo", run_id: "w", outcome: "quota" };
+  assert.equal(owners([...opening, pause, { ...verdict, run_id: "s", head }]), 1);
 });
 
 void test("ownership names the ledger line of an attempt it cannot verify", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [
     { event: "select-receipt", repo: "repo", run_id: "a" },
-    { event: "dispatch-check", repo: "repo", run_id: "b", path: "relative" },
+    { event: "dispatch-check", result: "ok", repo: "repo", run_id: "b", path: "relative" },
   ]);
   const run = spawnOrch(fx);
   assert.equal((JSON.parse(run.stdout) as Snapshot).complete, false);
@@ -180,8 +247,8 @@ void test("ownership names the ledger line of an attempt it cannot verify", (t) 
 void test("ownership names the ledger line carrying the invalid locator", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [
-    { event: "dispatch-check", repo: "repo", run_id: "b", path: fx.repo },
-    { event: "dispatch-check", repo: "repo", run_id: "b", path: "relative" },
+    { event: "dispatch-check", result: "ok", repo: "repo", run_id: "b", path: fx.repo },
+    { event: "dispatch-check", result: "ok", repo: "repo", run_id: "b", path: "relative" },
   ]);
   const run = spawnOrch(fx);
   assert.ok(run.stderr.includes(`ledger: ${fx.ledger}:2: invalid ownership path`), run.stderr);
@@ -303,5 +370,23 @@ void test("ownership follows this user's plan symlinks and rejects unsafe ones",
   rmSync(target);
   assert.equal((JSON.parse(fx.orch()) as Snapshot).complete, false);
   mkdirSync(target);
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).complete, false);
+});
+
+void test("ownership is unaffected by another repository's plans", (t) => {
+  const fx = fixture(t);
+  fx.git("remote", "add", "origin", "https://example.test/owner/repo.git");
+  const broken = table("| a | in progress | |\n");
+  writeFileSync(join(fx.plans, "bare.md"), broken.replace("| ID", "Repo: shop\n| ID"));
+  writeFileSync(join(fx.plans, "late.md"), `${broken}\n- Repo: other/shop\n`);
+  writeFileSync(
+    join(fx.plans, "linked.md"),
+    `See https://example.test/other/shop/pull/4\n${broken}`,
+  );
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).complete, true);
+  writeFileSync(
+    join(fx.plans, "own.md"),
+    `See https://example.test/owner/repo/issues/4\n${broken}`,
+  );
   assert.equal((JSON.parse(fx.orch()) as Snapshot).complete, false);
 });

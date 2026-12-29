@@ -38,7 +38,13 @@ void test("ownership combines the three sources using exact ownership.v1 keys an
   writeFileSync(
     fx.ledger,
     [
-      { event: "dispatch-check", repo: "owner/repo", run_id: "run", cwd: fx.repo },
+      {
+        event: "dispatch-check",
+        result: "ok",
+        repo: "owner/repo",
+        run_id: "run",
+        cwd: fx.repo,
+      },
       { event: "select-receipt", repo: "owner/repo", run_id: "finished" },
       { event: "complete", repo: "owner/repo", run_id: "finished", outcome: "ok" },
     ]
@@ -197,6 +203,7 @@ void test("ownership applies configured plan states and ledger repo aliases", (t
     fx.ledger,
     JSON.stringify({
       event: "dispatch-check",
+      result: "ok",
       repo: "t3-alias-123",
       run_id: "alias",
       path: fx.repo,
@@ -354,6 +361,7 @@ void test("ownership retains ledger claims when origin still uses the aliased na
     fx.ledger,
     JSON.stringify({
       event: "dispatch-check",
+      result: "ok",
       repo: "swarmlint",
       run_id: "legacy",
       path: fx.repo,

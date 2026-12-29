@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { loadAssets, type AssetsLoad } from "../../core/assets.ts";
+import type { AssetsLoad } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   cells as tableCells,
@@ -16,16 +16,7 @@ import {
 import { readReceipts } from "../../plan-catalog/receipts.ts";
 import { stateKind, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { aliasRepo, repoAliases, type Aliases } from "../landing/identity.ts";
-import { ledgerLines } from "../ledger/reader.ts";
-import {
-  bytes,
-  locators,
-  object,
-  planPrefixes,
-  text,
-  type Claim,
-  type Row,
-} from "./ownership-source.ts";
+import { bytes, locators, planPrefixes, text, type Claim, type Row } from "./ownership-source.ts";
 
 const repoHeader = pythonRegex(
   String.raw`^[ \t]*(?:[-*] )?(?:repo|repository|forge repo):[ \t]*(.*)$`,
@@ -33,6 +24,10 @@ const repoHeader = pythonRegex(
 );
 const pullUrl = pythonRegex(
   String.raw`https?://([^/]+)/(.+?)/(?:pull|-/merge_requests)/([1-9]\d*)\b`,
+);
+const forgeUrl = pythonRegex(
+  String.raw`https?://([^/\s]+)/([^\s)\]|,]+?)/(?:pull|issues|-/issues|-/merge_requests)/[1-9]\d*`,
+  "g",
 );
 const receiptSuffix = ".dispatch.json";
 // A marker comment on its own line, even a malformed one; prose quotes and code blocks are not.
@@ -46,7 +41,7 @@ function belongs(value: unknown, repo: string): boolean {
   return [repo.toLowerCase(), parts.slice(1).join("/"), parts.at(-1)].includes(name);
 }
 const repoSuffix = pythonRegex(String.raw`(?:\.git)?/+\Z|\.git\Z`);
-function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => boolean {
+export function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => boolean {
   const repo = repository.replace(repoSuffix, "");
   const target = aliasRepo(repo, aliases) ?? repo;
   return (value) => {
@@ -59,14 +54,15 @@ function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => 
     );
   };
 }
-const located = (rows: Row[]): Row[] =>
+export const located = (rows: Row[]): Row[] =>
   rows.filter(({ path, admin_dir, branch, pr }) =>
     [path, admin_dir, branch, pr].some((value) => value !== undefined),
   );
-const activeClaims = (rows: Row[], id: string, repo: string): Claim[] =>
+export const activeClaims = (rows: Row[], id: string, repo: string): Claim[] =>
   rows.flatMap((row) => locators(row, id, "active", repo));
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const note = (message: string) => process.stderr.write(`ownership: ${message}\n`);
+export const reason = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+export const note = (message: string): boolean => process.stderr.write(`ownership: ${message}\n`);
 const repoToken = pythonRegex(
   String.raw`^(?:(?:https?|ssh|git)://(?:[^/@\s]+@)?|[^@/\s]+@)?([a-z0-9._-]+(?:(?:/|:)[a-z0-9][a-z0-9._-]*)*)/?\Z`,
   "i",
@@ -80,12 +76,32 @@ function planRepoMatches(raw: string, matches: (named: string) => boolean): bool
     if (!text(name)) throw new Error("invalid plan repository");
     return unquoted.includes("://") ? name : name.replace(":", "/");
   });
-  return names.some((name) => !name.includes("/") || matches(name));
+  return names.some(matches);
 }
-export function ownershipAssets(file: string): AssetsLoad {
-  return loadAssets(file, (path) =>
-    lstatSync(path, { throwIfNoEntry: false }) === undefined ? undefined : bytes(path),
-  );
+/** Whether the plan's `Repo:` lines name this repository; `undefined` without any such line. */
+function namesThisRepo(
+  visible: string[],
+  matches: (named: string) => boolean,
+): boolean | undefined {
+  const table = visible.findIndex((line) => line.trimStart().startsWith("|"));
+  const headers = (lines: string[]) =>
+    [...lines.join("\n").matchAll(repoHeader)].map((found) => found[1] ?? "");
+  const top = headers(table < 0 ? visible : visible.slice(0, table));
+  if (top.length > 0) {
+    const named = top.map((raw) => planRepoMatches(raw, matches));
+    if (!named.includes(true)) return false;
+    if (top.length > 1) throw new Error("ambiguous plan repository");
+    return true;
+  }
+  // A late line may be prose: one that names no repository says nothing.
+  const late = headers(visible).flatMap((raw) => {
+    try {
+      return [planRepoMatches(raw, matches)];
+    } catch {
+      return [];
+    }
+  });
+  return late.length === 0 ? undefined : late.includes(true);
 }
 /**
  * A plan's bytes; a link is followed only between this user's own entries.
@@ -121,10 +137,10 @@ function readTable(path: string, input: Buffer): Table | undefined {
     throw new Error(`${path}:${line}: ${reason(error)}`);
   }
 }
-/** The 1-based line of an item's row, searched from the Items table itself. */
+/** The 1-based line of an item's row, searched from the Items table's first data row. */
 function itemLine({ source, start, columns }: Table, id: string): number {
   const at = columns.findIndex(({ key }) => key === "id");
-  const first = source.slice(0, start).split("\n").length - 1;
+  const first = source.slice(0, start).split("\n").length + 1;
   const found = source
     .split("\n")
     .findIndex((row, i) => i >= first && decode(tableCells(row)[at] ?? "") === id);
@@ -138,26 +154,33 @@ type PlanContext = {
 // Open work that nobody is running yet: it has no checkout to protect.
 const idle = new Set(["pending", "blocked", "needs-owner"]);
 function planFile(path: string, context: PlanContext): Claim[] {
-  const { repo, prefixes, matches } = context;
+  const { matches } = context;
   const input = planBytes(path);
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
   const plan = new TextDecoder("utf-8", { fatal: true }).decode(input);
   const visible = visiblePlanLines(plan);
   const current = visible.some((line) => currentHeading.test(line));
-  if (current || receipt !== undefined) {
-    const items = visible.findIndex((line) => line.trimStart().startsWith("|"));
-    const header = (items < 0 ? visible : visible.slice(0, items)).join("\n");
-    const names = [...header.matchAll(repoHeader)];
-    if (names.length > 1) throw new Error("ambiguous plan repository");
-    if (names[0] !== undefined && !planRepoMatches(names[0][1] ?? "", matches)) return [];
-  } else if (
-    !visible.some(
+  const marked = () =>
+    visible.some(
       (line) => standaloneMarker.test(line) || [startMarker, endMarker].includes(line.trim()),
-    )
-  ) {
-    // A note or report: without the section or a marker line it cannot hold an Items table.
+    );
+  // A note or report: without the section or a marker line it cannot hold an Items table.
+  if (!current && receipt === undefined && !marked()) return [];
+  const named = namesThisRepo(visible, matches);
+  if (named === false) return [];
+  try {
+    return itemClaims(path, input, current, context);
+  } catch (error) {
+    // Without a `Repo:` line, links that all point elsewhere place a broken plan in another repo.
+    const links = [...plan.matchAll(forgeUrl)].map(([, host, project]) => `${host}/${project}`);
+    if (named === true || links.length === 0 || links.some(matches)) throw error;
+    note(`plans: skipped another repository's plan ${path}: ${reason(error)}`);
     return [];
   }
+}
+function itemClaims(path: string, input: Buffer, current: boolean, context: PlanContext): Claim[] {
+  const { repo, prefixes, matches } = context;
+  const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
   const table = readTable(path, input);
   if (table === undefined) {
     if (receipt !== undefined || current) throw new Error("missing Items table");
@@ -218,148 +241,5 @@ export function planClaims(file: string, repo: string, config: AssetsLoad): Clai
       }
     });
   if (failures.length > 0) throw new Error(failures.join("\nownership: plans: "));
-  return claims;
-}
-
-function ledgerLocator(row: Row, ref: Row, repo: string): Row {
-  const head_sha = row.head_sha ?? row.head;
-  const pr =
-    ref.kind === "pr" && text(head_sha)
-      ? { forge: ref.authority, repo, id: ref.item_id, head_sha }
-      : undefined;
-  return {
-    path: row.path ?? row.worktree_path ?? row.cwd,
-    admin_dir: row.admin_dir,
-    branch: row.branch,
-    pr: row.pr ?? pr,
-  };
-}
-const events = new Set([
-  "select-receipt",
-  "select",
-  "dispatch-check",
-  "review-cap",
-  "review-round",
-  "complete",
-]);
-// A reviewer stopped by one of these is paused, not finished: only its verdict closes it.
-const paused = new Set<unknown>(["quota", "incomplete"]);
-type Located = { at: string; row: Row };
-type Attempt = { at: string; reviewer: boolean; rows: Located[] };
-type Ledger = {
-  attempts: Map<string, Attempt>;
-  /** A selection's ID, to the worker's run that `select` bound it to. */
-  links: Map<string, string>;
-};
-type LedgerContext = { repo: string; matches: (named: unknown) => boolean };
-/** A verdict or completion ends a run, unless it only paused a reviewer. */
-function closeRun(attempts: Map<string, Attempt>, id: string, row: Row): void {
-  const attempt = attempts.get(id);
-  if (attempt === undefined) return;
-  if (row.event === "complete" && paused.has(row.outcome)) {
-    attempt.reviewer ||= row.role === "reviewer";
-    if (attempt.reviewer) return;
-  }
-  attempts.delete(id);
-}
-/** `select` names the worker apart from the selection: one attempt, under the worker's ID. */
-function linkWorker({ attempts, links }: Ledger, selection: string, worker: string): void {
-  if (selection === worker) return;
-  links.set(selection, worker);
-  const from = attempts.get(selection);
-  if (from === undefined) return;
-  attempts.delete(selection);
-  const to = attempts.get(worker);
-  if (to === undefined) attempts.set(worker, from);
-  else {
-    to.reviewer ||= from.reviewer;
-    to.rows.push(...from.rows);
-  }
-}
-/** The ID of the attempt a row is about, linking the worker a `select` names. */
-function attemptId(ledger: Ledger, row: Row): string | undefined {
-  // A final review's cap decision names the reviewer's run apart.
-  const run = row.event === "review-cap" ? row.worker_run : row.run_id;
-  if (row.event === "select" && text(run) && text(row.worker_run)) {
-    linkWorker(ledger, run, row.worker_run);
-    return row.worker_run;
-  }
-  return text(run) ? (ledger.links.get(run) ?? run) : undefined;
-}
-/** Apply one ledger row to the open attempts. */
-function applyRow(
-  ledger: Ledger,
-  row: Row,
-  { repo, matches }: LedgerContext,
-  { at, pos }: { at: string; pos: number },
-): void {
-  if (!text(row.event)) throw new Error("bad ledger event");
-  if (!events.has(row.event)) return;
-  const ref = row.ref_identity === undefined ? {} : object(row.ref_identity);
-  const { authority, repo_path } = ref;
-  const named = text(authority) && text(repo_path) ? `${authority}/${repo_path}` : row.repo;
-  if (!matches(named)) return;
-  const id = attemptId(ledger, row);
-  // A cap decision without a worker's run opens nothing.
-  const cap = row.event === "review-cap";
-  if (cap && id === undefined) return;
-  if (row.event === "review-round" || row.event === "complete") {
-    if (id !== undefined && text(named)) closeRun(ledger.attempts, id, row);
-    return;
-  }
-  const key = id ?? `ledger:${pos}`;
-  const attempt = ledger.attempts.get(key) ?? { at, reviewer: false, rows: [] };
-  attempt.reviewer ||= cap || row.role === "reviewer";
-  attempt.rows.push({ at, row: ledgerLocator(row, ref, repo) });
-  ledger.attempts.set(key, attempt);
-}
-/** Run `read`, naming the ledger line it failed on. */
-function atLine<T>(at: string, read: () => T): T {
-  try {
-    return read();
-  } catch (error) {
-    throw new Error(`${at}: ${reason(error)}`);
-  }
-}
-/** The export's session IDs: whether each one is still protected by it. */
-export type Sessions = ReadonlyMap<string, Claim["state"]>;
-/** An unlocated attempt is protected by a live session; a finished one only ends an implementer. */
-function covered(id: string, { reviewer }: Attempt, sessions: Sessions): boolean {
-  const state = sessions.get(id);
-  return state === "active" || (state === "clear" && !reviewer);
-}
-export function ledgerClaims(
-  assets: string,
-  repo: string,
-  config: AssetsLoad,
-  sessions: Sessions = new Map(),
-): Claim[] {
-  if (!config.ok) throw new Error("unreadable assets");
-  const context = { repo, matches: repoMatcher(repo, repoAliases(config.assets)) };
-  const file = join(dirname(assets), "ledger.jsonl");
-  if (!lstatSync(file).isFile()) throw new Error("unreadable ledger");
-  const ledger: Ledger = { attempts: new Map(), links: new Map() };
-  for (const { text: line, pos, segment, number } of ledgerLines(file, { stable: true })) {
-    if (line.trim() === "") continue;
-    const at = `${segment}:${number}`;
-    atLine(at, () => applyRow(ledger, object(JSON.parse(line)), context, { at, pos }));
-  }
-  let omitted = 0;
-  const exposed: string[] = [];
-  const claims = [...ledger.attempts].flatMap(([id, attempt]) => {
-    const usable = attempt.rows.filter(({ row }) => located([row]).length > 0);
-    if (usable.length === 0) {
-      if (covered(id, attempt, sessions)) omitted += 1;
-      else exposed.push(`${attempt.at}: open attempt ${id}`);
-    }
-    return usable.flatMap(({ at, row }) => atLine(at, () => activeClaims([row], id, repo)));
-  });
-  const [first] = exposed;
-  if (first !== undefined)
-    throw new Error(
-      `${first} has no ownership locator (${exposed.length} uncovered); ` +
-        "pass --sessions-file listing its live session, or record its review-round or complete",
-    );
-  if (omitted > 0) note(`ledger: unlocated_omitted=${omitted} (covered by the sessions export)`);
   return claims;
 }
