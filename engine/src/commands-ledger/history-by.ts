@@ -36,10 +36,39 @@ function floatNumber(value: unknown): number | undefined {
   return typeof raw === "number" ? raw : undefined;
 }
 
-function pyRepr(value: unknown): string {
+function isPrintableAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+function checkFloat(n: number): void {
+  if (!Number.isFinite(n) || (n !== 0 && Math.abs(n) < 1e-4) || Math.abs(n) >= 1e16) {
+    deferNow("grouping needs Python");
+  }
+}
+
+function formatFloat(n: number): string {
+  checkFloat(n);
+  return Number.isInteger(n) ? `${n}.0` : String(n);
+}
+
+function pyNumber(value: number): string {
+  if (Number.isInteger(value)) {
+    if (!Number.isSafeInteger(value)) deferNow("grouping needs Python");
+    return String(value);
+  }
+  checkFloat(value);
+  return String(value);
+}
+
+function pyRepr(value: unknown, inCost = false): string {
   if (value === undefined || value === null) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
   if (typeof value === "string") {
+    if (!isPrintableAscii(value)) deferNow("grouping needs Python");
     const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
     const escaped = value
       .replaceAll("\\", "\\\\")
@@ -50,9 +79,16 @@ function pyRepr(value: unknown): string {
     return `${quote}${escaped}${quote}`;
   }
   const f = floatNumber(value);
-  if (f !== undefined) return Number.isInteger(f) && Number.isFinite(f) ? `${f}.0` : String(f);
-  if (typeof value === "number") return String(value);
-  if (Array.isArray(value)) return `[${value.map(pyRepr).join(", ")}]`;
+  if (f !== undefined) {
+    if (Object.is(f, -0)) deferNow("grouping needs Python");
+    return formatFloat(f);
+  }
+  if (typeof value === "number") {
+    if (Object.is(value, -0) || (inCost && Number.isInteger(value)))
+      deferNow("grouping needs Python");
+    return pyNumber(value);
+  }
+  if (Array.isArray(value)) return `[${value.map((item) => pyRepr(item, inCost)).join(", ")}]`;
   deferNow("grouping needs Python");
 }
 
@@ -62,12 +98,10 @@ function pyPart(value: unknown): string {
   if (value === true) return "True";
   if (typeof value === "string") return value;
   const f = floatNumber(value);
-  if (f !== undefined) {
-    if (f === 0) return "?";
-    return Number.isInteger(f) && Number.isFinite(f) ? `${f}.0` : String(f);
-  }
-  if (typeof value === "number") return String(value);
-  if (Array.isArray(value)) return value.length === 0 ? "?" : `[${value.map(pyRepr).join(", ")}]`;
+  if (f !== undefined) return f === 0 ? "?" : formatFloat(f);
+  if (typeof value === "number") return pyNumber(value);
+  if (Array.isArray(value))
+    return value.length === 0 ? "?" : `[${value.map((item) => pyRepr(item)).join(", ")}]`;
   deferNow("grouping needs Python");
 }
 
@@ -118,13 +152,9 @@ function canonPme(raw: string, lookup: Resolve): [string, string, string] | unde
       Array.isArray(aliases) &&
       aliases.some((alias) => typeof alias === "string" && lowered === alias.toLowerCase());
     keyMid = norm(id);
-    if (
-      (rawModel.includes("/") || rawModel.includes(":")) &&
-      declaredAlias &&
-      isAscii(id) &&
-      lowered !== id.toLowerCase()
-    ) {
-      dispMid = rawModel;
+    if ((rawModel.includes("/") || rawModel.includes(":")) && declaredAlias) {
+      if (!isAscii(id)) deferNow("grouping needs Python");
+      dispMid = lowered !== id.toLowerCase() ? rawModel : id;
     } else {
       dispMid = id;
     }
@@ -201,8 +231,11 @@ function pyCost(rawCost: unknown): string {
   if (rawCost === true) return "True";
   if (typeof rawCost === "string") return rawCost;
   if (Array.isArray(rawCost))
-    return rawCost.length === 0 ? "?" : `[${rawCost.map(pyRepr).join(", ")}]`;
-  if (typeof rawCost === "number" && !Number.isInteger(rawCost)) return String(rawCost);
+    return rawCost.length === 0 ? "?" : `[${rawCost.map((item) => pyRepr(item, true)).join(", ")}]`;
+  if (typeof rawCost === "number" && !Number.isInteger(rawCost)) {
+    checkFloat(rawCost);
+    return String(rawCost);
+  }
   deferNow("grouping needs Python");
 }
 
@@ -277,7 +310,9 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
     if (ref === null) continue;
     if (row.event === "escalate" && typeof row.from === "string") {
       retain(line.length);
-      groupOf(groups, row.from, lookup).escalations++;
+      if (row.from !== "" && !isAscii(row.from)) deferNow("grouping needs Python");
+      const from = row.from === "" ? rowRung(row) : row.from;
+      groupOf(groups, from, lookup).escalations++;
     }
     if (row.event !== "select" && row.event !== "complete") continue;
     retain(line.length);

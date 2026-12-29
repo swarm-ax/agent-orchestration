@@ -376,6 +376,21 @@ const handled: [string, string[], Setup][] = [
       },
     },
   ],
+  [
+    "grouping escalates empty from to row rung and keeps whitespace",
+    BY_MODEL,
+    ledger(
+      line({ event: "escalate", ref: "a", from: "", provider: "q", model: "w", effort: "low" }) +
+        line({
+          event: "escalate",
+          ref: "a",
+          from: "   ",
+          provider: "q",
+          model: "w",
+          effort: "low",
+        }),
+    ),
+  ],
   ["positive limits", [], pool("tpm_limit: 5\n    max_concurrent: 2 # two")],
   ["over the rotation size", [], ledger(select("a").repeat(16_000))],
   ["archives only", [], { home: { [`${ARCHIVE}1`]: RICH } }],
@@ -433,6 +448,49 @@ const deferred: [string, string[], Setup][] = [
         "assets.yaml": "providers: []\n",
         "catalog.local.yaml": "models:\n  - id: float-cost\n    cost: 2.0\n",
         "ledger.jsonl": select("c", { provider: "p", model: "float-cost", effort: "high" }),
+      },
+    },
+  ],
+  [
+    "grouping with integer-valued number in cost list",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: list-cost\n    cost: [2.0]\n",
+        "ledger.jsonl": select("c", { provider: "p", model: "list-cost", effort: "high" }),
+      },
+    },
+  ],
+  ...[
+    ["small scientific float", "1e-5"],
+    ["tiny float", "1e-7"],
+    ["decimal small float", "0.00001"],
+    ["large scientific float 1e16", "1e16"],
+    ["large scientific float 1e22", "1e22"],
+    ["negative zero in list", "[-0.0]"],
+    ["unsafe integer", "99999999999999999999"],
+    ["control char in list", JSON.stringify(["\u0001"])],
+    ["del char in list", JSON.stringify(["\u007f"])],
+    ["non-ascii string in list", JSON.stringify(["a\u00a0b"])],
+  ].map(([label, effort]): [string, string[], Setup] => [
+    `grouping with ${label}`,
+    BY_MODEL,
+    ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+  ]),
+  [
+    "grouping with non-ascii escalate from",
+    BY_MODEL,
+    ledger(line({ event: "escalate", ref: "a", from: "p:Vend/módelo@high" })),
+  ],
+  [
+    "grouping with slash alias of non-ascii model id",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: módelo-ñ\n    aliases: [v/trial]\n",
+        "ledger.jsonl": line({ event: "escalate", ref: "a", from: "p:v/trial@high" }),
       },
     },
   ],
