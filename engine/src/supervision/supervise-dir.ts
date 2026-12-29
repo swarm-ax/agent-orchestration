@@ -100,7 +100,7 @@ function tickDir(dir: string, ctx: Context): string | null {
     run.notes.push(`clock moved back from ${from}; skipping until it catches up`);
     return after;
   }
-  const result = evaluateDir(read, settings, now);
+  const result = evaluateDir(read, settings, now, ready.assets);
   if (result === undefined) return after;
   run.notes.push(...read.snapshot.notes, ...read.notes);
   const done = record(dir, read, result, settings, now, (envelope) => envelope.recipient !== null);

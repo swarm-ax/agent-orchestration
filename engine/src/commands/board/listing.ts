@@ -23,6 +23,7 @@ const OUTCOMES = new Map([
 const CONVERSATION_STATUSES = new Set([...new Set(STATUSES.values()), "unknown"]);
 const CONVERSATION_OUTCOMES = new Set([...new Set(OUTCOMES.values()), "unknown", "quota"]);
 const WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
+const WAITING_ON = new Set(["work", "external"]);
 const workType = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
 const unicode = pythonRegex(String.raw`[^\x00-\x7f]`);
 // Python 3.10 requires extended dates, colon offsets and three or six fractional digits.
@@ -81,8 +82,9 @@ function adapt(thread: Json): Json {
   const status = typeof raw === "string" ? raw : "unknown";
   const outcome = OUTCOMES.get(status) ?? "unknown";
   const tasks = own(thread, "pendingBackgroundTasks");
+  const blockedWait = own(thread, "blockedOnThreadWait") === true;
   const waiting =
-    own(thread, "blockedOnThreadWait") === true ||
+    blockedWait ||
     (Array.isArray(tasks) && tasks.some((task) => own(map(task), "awaited") === true));
   const row: Json = {
     id: own(thread, "threadId") ?? null,
@@ -92,7 +94,25 @@ function adapt(thread: Json): Json {
     last_activity_at: own(thread, "updatedAt") ?? null,
     last_run_outcome: outcome,
   };
-  if (Array.isArray(tasks)) row.pending_background_work = tasks.length > 0;
+  if (Array.isArray(tasks)) {
+    row.pending_background_work = tasks.length > 0;
+    if (row.status === "waiting" && !blockedWait && tasks.length > 0) {
+      const hasChild = tasks.some((task) => {
+        const entry = map(task);
+        const child = own(entry, "childThreadId");
+        return own(entry, "kind") === "subagent" || (typeof child === "string" && child !== "");
+      });
+      if (hasChild) row.waiting_on = "work";
+      else if (
+        tasks.every((task) => {
+          if (!isMap(task)) return false;
+          const k = own(task, "kind");
+          return typeof k === "string" && k.length > 0;
+        })
+      )
+        row.waiting_on = "external";
+    }
+  }
   return { ...row, harness: "t3" };
 }
 
@@ -155,6 +175,7 @@ function validRow(row: Json, t3Snapshot: boolean): boolean {
     return value === null || value === undefined || stamped(value, t3Snapshot) !== undefined;
   };
   const kind = own(row, "wait_kind");
+  const waitingOn = own(row, "waiting_on");
   const pending = own(row, "pending_background_work");
   const type = own(row, "work_type");
   return (
@@ -164,6 +185,7 @@ function validRow(row: Json, t3Snapshot: boolean): boolean {
     optional("last_activity_at") &&
     optional("reset_at") &&
     (kind === null || kind === undefined || WAIT_KINDS.has(kind as string)) &&
+    (waitingOn === undefined || WAITING_ON.has(waitingOn as string)) &&
     (pending === undefined || typeof pending === "boolean") &&
     (!Object.hasOwn(row, "work_type") || (typeof type === "string" && workType.test(type)))
   );

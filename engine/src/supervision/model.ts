@@ -3,7 +3,7 @@
 // (`.conversations.tick.json`) and replays compare without translation.
 import type { StatePrefixes } from "../plan-catalog/states.ts";
 
-/** Python `_CONVERSATION_ALERTS`, plus `self-assigned` (#498). */
+/** Python `_CONVERSATION_ALERTS`, plus `self-assigned` (#498) and `waiting-external`. */
 const ALERT_KINDS = [
   "stalled",
   "failed",
@@ -14,6 +14,7 @@ const ALERT_KINDS = [
   "self-assigned",
   "no-thread",
   "not open",
+  "waiting-external",
 ] as const;
 
 export type Classification = (typeof ALERT_KINDS)[number] | "healthy" | "slow" | "unobserved";
@@ -30,6 +31,8 @@ export interface ConversationRow {
   last_activity_at: string | null;
   wait_kind?: string | null;
   pending_background_work?: boolean;
+  /** Optional harness distinction for `status === "waiting"` (omitted when unknown). */
+  waiting_on?: "work" | "external";
   work_type?: string;
   harness?: string;
   reset_at?: string | null;
@@ -45,6 +48,8 @@ export interface PlanItemInput {
   thread_harnesses?: Readonly<Record<string, string>>;
   /** A pause record holds this item. */
   held?: boolean;
+  /** Prerequisite item IDs from the `After` column. */
+  after?: readonly string[];
 }
 
 export interface PlanInput {
@@ -85,6 +90,10 @@ export interface EvaluatorInput {
   statePrefixes?: StatePrefixes;
   /** Slugs of plans the reader could not parse; any makes the tick defer to the LLM. */
   unparsed?: readonly string[];
+  /** `preferences.supervision.external_wait_minutes` (default 15, 0 disables). */
+  externalWaitMinutes?: number;
+  /** False when every configured provider in `assets.yaml` is exhausted. */
+  hasAvailableProvider?: boolean;
 }
 
 export interface Observation {

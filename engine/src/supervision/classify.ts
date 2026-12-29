@@ -16,6 +16,90 @@ import { append, filled, own, parseInstant, type Instant } from "./text.ts";
 
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const MINUTE_MICROS = 60_000_000;
+const DEFAULT_EXTERNAL_WAIT_MINUTES = 15;
+const SINGLE_ROW_EXTERNAL_WAIT_MINUTES = 20;
+const RESUME_HOLD = pythonRegex(String.raw`\bresume\b`, "i");
+
+function isPlanHold(holds: readonly string[] | undefined): boolean {
+  return (holds ?? []).some((text) => text.startsWith("hold plan ") || RESUME_HOLD.test(text));
+}
+
+function readyItems(plan: PlanInput, prefixes: StatePrefixes): PlanItemInput[] {
+  const byId = new Map(plan.items.map((item) => [item.id, item]));
+  return plan.items.filter((item) => {
+    if (item.held === true || item.needs || stateKind(item.state, prefixes) !== "pending")
+      return false;
+    return (item.after ?? []).every((depId) => {
+      const dep = byId.get(depId);
+      return dep !== undefined && stateKind(dep.state, prefixes) === "done";
+    });
+  });
+}
+
+function isWaitingExternal(row: ConversationRow | undefined, now: Instant, minutes: number) {
+  if (row === undefined || row.status !== "waiting" || row.waiting_on !== "external") return false;
+  const activity = parseInstant(row.last_activity_at);
+  return activity !== undefined && now.micros >= activity.micros &&
+    now.micros - activity.micros >= minutes * MINUTE_MICROS;
+}
+
+/** Advisory `waiting-external` observations for both own plans and coordinator-linked threads. */
+function waitingExternalObservations(context: Context, plans: readonly PlanInput[]): Observation[] {
+  const baseMinutes = context.input.externalWaitMinutes ?? DEFAULT_EXTERNAL_WAIT_MINUTES;
+  if (baseMinutes <= 0 || context.input.hasAvailableProvider === false) return [];
+  const observations: Observation[] = [];
+  const seen = new Set<string>();
+  const owned = new Set<string>();
+  for (const plan of plans) {
+    if (!filled(plan.owner)) continue;
+    owned.add(plan.owner);
+    if (isPlanHold(plan.holds) || seen.has(plan.owner)) continue;
+    const row = context.threads.get(plan.owner);
+    if (!isWaitingExternal(row, context.now, baseMinutes)) continue;
+    const ready = readyItems(plan, context.prefixes);
+    if (ready.length === 0) continue;
+    seen.add(plan.owner);
+    observations.push({
+      plan: plan.slug,
+      item: ready[0]!.id,
+      thread: plan.owner,
+      owning_thread: plan.owner,
+      classification: "waiting-external",
+      last_activity_at: row!.last_activity_at,
+      stall_minutes: baseMinutes,
+    });
+  }
+  const linked = new Map<string, { plan: PlanInput; item: PlanItemInput }[]>();
+  for (const plan of plans) {
+    if (isPlanHold(plan.holds)) continue;
+    for (const item of activeItems(plan, context.prefixes)) {
+      if (item.held === true) continue;
+      for (const tid of new Set(item.threads)) {
+        if (owned.has(tid)) continue;
+        append(linked, tid, [{ plan, item }]);
+      }
+    }
+  }
+  for (const [tid, rows] of linked) {
+    if (seen.has(tid) || rows.length === 0) continue;
+    const threshold =
+      rows.length === 1 ? Math.max(baseMinutes, SINGLE_ROW_EXTERNAL_WAIT_MINUTES) : baseMinutes;
+    const row = context.threads.get(tid);
+    if (!isWaitingExternal(row, context.now, threshold)) continue;
+    seen.add(tid);
+    const first = rows[0]!;
+    observations.push({
+      plan: first.plan.slug,
+      item: first.item.id,
+      thread: tid,
+      owning_thread: first.plan.owner,
+      classification: "waiting-external",
+      last_activity_at: row!.last_activity_at,
+      stall_minutes: threshold,
+    });
+  }
+  return observations;
+}
 
 export function stallLimit(stall: StallLimits, workType: string | undefined): number {
   return own(stall.byWorkType, workType ?? "implementer") ?? stall.minutes;
@@ -132,6 +216,7 @@ export function observe(context: Context): {
       for (const tid of tids) observations.push(assignment(context, plan, item, tid));
     }
   }
+  observations.push(...waitingExternalObservations(context, plans));
   return { observations, holds };
 }
 

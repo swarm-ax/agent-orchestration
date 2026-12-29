@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
+import { scopeState, type Scope } from "../circuit/quota-status.ts";
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -24,6 +25,8 @@ export interface TickSettings {
   statePrefixes: StatePrefixes;
   /** `tick.outbox_max_bytes`: the outbox rotates to `.1` once it holds this many bytes. */
   outboxBytes: number;
+  /** `preferences.supervision.external_wait_minutes` (default 15, 0 disables). */
+  externalWaitMinutes: number;
 }
 
 const plain = (value: YamlValue | undefined): unknown =>
@@ -58,6 +61,58 @@ function prefixes(assets: YamlMap): StatePrefixes {
 }
 
 const OUTBOX_BYTES = 1024 * 1024;
+const EXTERNAL_WAIT_MINUTES = 15;
+
+function externalWaitMinutes(assets: YamlMap, notes: string[]): number {
+  const value = preference(assets, "supervision.external_wait_minutes");
+  if (value === undefined || value === null) return EXTERNAL_WAIT_MINUTES;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+  notes.push(
+    `supervision.external_wait_minutes must be a non-negative integer; using ${EXTERNAL_WAIT_MINUTES}`,
+  );
+  return EXTERNAL_WAIT_MINUTES;
+}
+
+function toScope(entry: YamlMap): Scope {
+  const str = (key: string) => {
+    const val = entry.get(key);
+    return typeof val === "string" ? val : undefined;
+  };
+  const rawWindows = entry.get("windows");
+  const windows = Array.isArray(rawWindows)
+    ? rawWindows
+        .filter((w): w is YamlMap => w instanceof Map)
+        .map((w) => ({
+          status: typeof w.get("status") === "string" ? (w.get("status") as string) : undefined,
+          resets_at:
+            typeof w.get("resets_at") === "string" ? (w.get("resets_at") as string) : undefined,
+        }))
+    : undefined;
+  return {
+    status: str("status"),
+    exhausted_until: str("exhausted_until"),
+    resets_at: str("resets_at"),
+    ...(windows === undefined ? {} : { windows }),
+  };
+}
+
+/** True when no providers are configured or at least one configured provider is not exhausted. */
+export function hasAvailableProvider(assets: YamlMap, nowMs: number): boolean {
+  const providers = assets.get("providers");
+  if (!Array.isArray(providers) || providers.length === 0) return true;
+  for (const raw of providers) {
+    if (!(raw instanceof Map)) continue;
+    if (scopeState(toScope(raw), nowMs).status === "exhausted") continue;
+    const groups = raw.get("groups");
+    if (Array.isArray(groups) && groups.length > 0) {
+      if (groups.some((g) => g instanceof Map && scopeState(toScope(g), nowMs).status !== "exhausted"))
+        return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 function outboxBytes(assets: YamlMap): number | undefined {
   const value = preference(assets, "tick.outbox_max_bytes") ?? OUTBOX_BYTES;
@@ -82,6 +137,7 @@ export function tickSettings(assets: YamlMap): TickSettings {
     maxChars: preferenceNumber(assets, "board.thread_id_max_chars", 200),
     statePrefixes: prefixes(assets),
     outboxBytes: outbox ?? OUTBOX_BYTES,
+    externalWaitMinutes: externalWaitMinutes(assets, notes),
   };
 }
 

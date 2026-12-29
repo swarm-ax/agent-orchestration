@@ -72,9 +72,10 @@ const nullable = (value: unknown): value is string | null =>
 
 function storedItem(item: unknown): PlanItemInput | undefined {
   if (!isRecord(item)) return undefined;
-  const { id, state, needs, threads, thread_harnesses: tags, held } = item;
+  const { id, state, needs, threads, thread_harnesses: tags, held, after } = item;
   const valid = typeof id === "string" && typeof state === "string" && typeof needs === "boolean";
   if (!valid || typeof held !== "boolean" || !strings(threads)) return undefined;
+  if (after !== undefined && !strings(after)) return undefined;
   if (!isRecord(tags)) return undefined;
   const pairs = Object.entries(tags);
   if (!pairs.every((pair): pair is [string, string] => typeof pair[1] === "string"))
@@ -86,6 +87,7 @@ function storedItem(item: unknown): PlanItemInput | undefined {
     threads,
     thread_harnesses: Object.fromEntries(pairs),
     held,
+    ...(after === undefined ? {} : { after }),
   };
 }
 

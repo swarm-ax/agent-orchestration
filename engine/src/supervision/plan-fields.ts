@@ -55,9 +55,13 @@ export function hold(slug: string, key: string): string {
 
 export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] {
   const column = (key: string) => table.columns.findIndex((entry) => entry.key === key);
-  const [state, needs, threads, harnesses] = ["state", "needsOwner", "threads", "harnesses"].map(
-    column,
-  );
+  const [state, needs, threads, harnesses, after] = [
+    "state",
+    "needsOwner",
+    "threads",
+    "harnesses",
+    "after",
+  ].map(column);
   return [...table.rows].map(([id, row]): PlanItemInput => {
     const cell = (index: number | undefined) => decode(row[index ?? -1] ?? "");
     const list = cell(threads);
@@ -78,6 +82,9 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
         return typeof tag === "string" && HARNESS.test(tag) ? [[tid, tag]] : [];
       }),
     );
+    const afterCell = cell(after);
+    const afterIds =
+      afterCell === "" ? [] : afterCell.split(",").map(trimNoBom).filter((id) => id !== "");
     const owned = NEEDS.exec(cell(needs));
     return {
       id,
@@ -86,6 +93,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
       threads: tids,
       thread_harnesses,
       held: held.has(id),
+      ...(afterIds.length === 0 ? {} : { after: afterIds }),
     };
   });
 }

@@ -37,6 +37,7 @@ const ACTIONS = {
   "not open": "reopen the thread or update the item's Threads column",
   "no-thread": "assign a thread to the in-progress item",
   "self-assigned": "reconcile the item with its next milestone; no child result to collect",
+  "waiting-external": "check ready work or other independent items; only external waits are pending",
   "owner-missing": "set Owner thread: in the plan",
   "snapshot-stale": "refresh the conversation snapshot",
   "repo-unavailable": "restore the plans dir or remove it from fleet.supervisor_plans_dirs",
