@@ -25,6 +25,7 @@ export interface TwinCase {
   readonly ledgerLocks?: boolean;
   readonly ledgerCache?: false;
   readonly forge?: string;
+  readonly inspect?: (python: Pair, candidate: Pair) => void;
 }
 
 interface Engine {
@@ -209,6 +210,7 @@ export function runCases(
         const python = runSide(dir, setup, "python", sides.python);
         const old = runSide(dir, setup, "base", sides.base);
         const candidate = runSide(dir, setup, "candidate", sides.candidate);
+        row.inspect?.(python, candidate);
         return { name: row.name, phases: compareRuns(row.expected, python, old, candidate) };
       });
       return { base, results };

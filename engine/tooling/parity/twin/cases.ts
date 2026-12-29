@@ -24,9 +24,9 @@ async function main() {
     throw new Error("no cases selected; check the case names in the rows module");
   const { results, base } = runCases(selected, values.base);
   for (const { name, phases } of results) {
-    for (const { phase, base: baseReport, failure } of phases)
+    for (const { phase, base: baseReport, failure, difference } of phases)
       process.stdout.write(
-        `${failure !== undefined ? "FAIL" : "PASS"} ${name} (${phase}): base: ${baseReport}; candidate: ${failure ?? "as expected"}\n`,
+        `${failure !== undefined ? "FAIL" : "PASS"} ${name} (${phase}): base: ${baseReport}; candidate: ${failure ?? difference ?? "as expected"}\n`,
       );
     if (phases.some(({ failure }) => failure !== undefined)) {
       const args = ["--rows", values.rows, "--base", base, "--case", name];

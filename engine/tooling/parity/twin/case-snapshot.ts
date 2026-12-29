@@ -12,7 +12,22 @@ export type Snapshot = Readonly<Ran> & {
   readonly bridge: boolean;
 };
 
-export type Expected = "answer" | { readonly exit: number; readonly reason: string };
+interface Reply {
+  readonly exit: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly ledger: string | RegExp | undefined;
+  readonly writes: readonly string[];
+}
+
+type DeliberateDifference = {
+  readonly difference: "D-3391-short-ref";
+  readonly python: readonly [Reply, Reply];
+  readonly candidate: Pick<Snapshot, "stdout" | "ledger">;
+};
+
+type Ordinary = "answer" | { readonly exit: number; readonly reason: string };
+export type Expected = Ordinary | DeliberateDifference;
 export type Pair = readonly [Snapshot, Snapshot];
 
 function invalid(run: Snapshot): string | undefined {
@@ -58,7 +73,7 @@ const deferReason = (run: Snapshot): string | undefined =>
   )?.[1];
 
 function candidateDiff(
-  expected: Expected,
+  expected: Ordinary,
   python: Snapshot,
   base: Snapshot,
   candidate: Snapshot,
@@ -89,6 +104,31 @@ export interface PhaseResult {
   readonly phase: "first" | "retry";
   readonly base: string;
   readonly failure: string | undefined;
+  readonly difference?: DeliberateDifference["difference"];
+}
+
+export function exactReply(want: Reply, run: Snapshot): string | undefined {
+  if (run.exit !== want.exit) return `exit ${run.exit}, expected ${want.exit}`;
+  if (run.stdout !== want.stdout) return "stdout differs from the declared reply";
+  if (run.stderr !== want.stderr) return "stderr differs from the declared reply";
+  const ledgerMatches =
+    want.ledger instanceof RegExp
+      ? run.ledger !== undefined && want.ledger.exec(run.ledger)?.[0] === run.ledger
+      : run.ledger === want.ledger;
+  if (!ledgerMatches) return "ledger bytes differ from the declared reply";
+  if (run.forge !== "") return "called the forge";
+  const writes = new Set(touched(run.before, run.after));
+  for (const [path, entry] of run.after)
+    if (entry.ctime !== run.before.get(path)?.ctime) writes.add(path);
+  if (!isDeepStrictEqual([...writes].sort(), [...want.writes].sort()))
+    return `written paths differ from the declared reply (got ${[...writes].sort().join(", ")})`;
+  for (const path of writes) {
+    const before = run.before.get(path);
+    const after = run.after.get(path);
+    if (before?.kind !== after?.kind || before?.mode !== after?.mode)
+      return `file ${path} changed kind or mode`;
+  }
+  return undefined;
 }
 
 export function compareRuns(
@@ -102,15 +142,20 @@ export function compareRuns(
     const pyFault = invalid(py);
     const baseFault = invalid(old);
     const baseDiff = baseFault ?? differs(py, old);
-    return {
+    const phase = {
       phase: index === 0 ? "first" : "retry",
       base: baseDiff ?? "matches Python",
-      failure:
-        pyFault !== undefined
-          ? `Python: ${pyFault}`
-          : baseFault !== undefined
-            ? `base: ${baseFault}`
-            : candidateDiff(expected, py, old, next, baseDiff),
-    };
+    } as const;
+    if (pyFault !== undefined) return { ...phase, failure: `Python: ${pyFault}` };
+    if (baseFault !== undefined) return { ...phase, failure: `base: ${baseFault}` };
+    if (expected === "answer" || !("difference" in expected))
+      return { ...phase, failure: candidateDiff(expected, py, old, next, baseDiff) };
+    const oracle = exactReply(expected.python[index], py);
+    if (oracle !== undefined) return { ...phase, failure: `Python: ${oracle}` };
+    const failure =
+      invalid(next) ?? exactReply({ ...expected.candidate, exit: 3, stderr: "", writes: [] }, next);
+    return failure === undefined
+      ? { ...phase, failure, difference: expected.difference }
+      : { ...phase, failure };
   });
 }
