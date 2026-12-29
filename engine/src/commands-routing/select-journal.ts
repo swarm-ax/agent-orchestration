@@ -1,11 +1,11 @@
 import { join } from "node:path";
 
 import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
-import { deferOnUnsafeSidecars } from "../commands/landing/forge/node-locks.ts";
 import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { textOf } from "../commands/ops/files.ts";
 import { createReadJournal, watchPlainGit, type ReadJournal } from "../commands/review/entry-e1.ts";
+import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
 import { loadPolicy } from "../core/policy.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -112,8 +112,8 @@ export function watchSelectPlans(journal: ReadJournal, plansDir: string): string
   }
 }
 
-/** Refuse unsafe SQLite sidecars before opening a receipt transaction. */
+/** Refuse unsafe lock files before opening a receipt transaction. */
 export function requireSafeReceiptLocks(ledger: string): void {
-  deferOnUnsafeSidecars(reviewsLockPath(ledger));
-  deferOnUnsafeSidecars(ledger + LEDGER_LOCK);
+  deferOnUnsafeLock(reviewsLockPath(ledger));
+  deferOnUnsafeLock(ledger + LEDGER_LOCK);
 }
