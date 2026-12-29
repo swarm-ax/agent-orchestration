@@ -170,6 +170,13 @@ void test("batched differential with open-row headers and needs-owner cells has 
     "| Step | Needs owner | State",
     "| Step | NEEDS OWNER | State |",
     "| Term | Meaning |",
+    "| Needs owner | C:\\dir\\",
+    "| Needs owner | C:\\dir\\\\",
+    "| Needs owner | C:\\dir\\\\\\",
+    "| Needs owner | C:\\dir\\ |",
+    "| Needs owner | C:\\dir\\\\ |",
+    "| Needs owner | C:\\dir\\\\\\ |",
+    "| Needs owner | C:\\dir\\\u00A0",
   ];
   const indents = ["", " ", "\t", "\u00A0", "\u0085", "\uFEFF"];
   const eols = ["\n", "\r\n", "\r"];
