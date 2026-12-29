@@ -20,7 +20,6 @@ import { ledgerLines, withLedgerSnapshot } from "../src/commands/ledger/reader.t
 import { CLI_ENTRY, runCliInProcess, runPortedInProcess, runsInProcess } from "./in-process-cli.ts";
 
 const killSwitch = [process.env.TEST_CLI_SUBPROCESS, process.env.AO_CLI_SUBPROCESS].includes("1");
-const inProcessOnly = { skip: killSwitch && "the kill switch keeps every call in a subprocess" };
 const TEMP = mkdtempSync(join(tmpdir(), "ao-in-process-"));
 after(() => rmSync(TEMP, { recursive: true, force: true }));
 
@@ -97,23 +96,21 @@ const CASES: readonly (readonly [string, readonly string[], string, NodeJS.Proce
   ["first cwd again", HISTORY, one, environment()],
 ];
 
-void test(
-  "consecutive in-process calls match a cold CLI process byte for byte",
-  inProcessOnly,
-  async () => {
-    const before = { env: { ...process.env }, cwd: process.cwd(), exit: process.exitCode };
-    for (const [label, args, cwd, env] of CASES) {
-      assert.equal(runsInProcess(args, { env }), true, label);
-      const warm = await runCliInProcess(args, { cwd, env });
-      assert.deepEqual(warm, cold(args, cwd, env), label);
-    }
-    const seen = await runCliInProcess(HISTORY, { cwd: two, env: environment() });
-    assert.match(seen.stdout, /item-two/u);
-    assert.deepEqual({ ...process.env }, before.env);
-    assert.equal(process.cwd(), before.cwd);
-    assert.equal(process.exitCode, before.exit);
-  },
-);
+void test("consecutive in-process calls match a cold CLI process byte for byte", async (t) => {
+  // capability: these cases require in-process execution
+  if (killSwitch) return t.skip("the kill switch keeps every call in a subprocess");
+  const before = { env: { ...process.env }, cwd: process.cwd(), exit: process.exitCode };
+  for (const [label, args, cwd, env] of CASES) {
+    assert.equal(runsInProcess(args, { env }), true, label);
+    const warm = await runCliInProcess(args, { cwd, env });
+    assert.deepEqual(warm, cold(args, cwd, env), label);
+  }
+  const seen = await runCliInProcess(HISTORY, { cwd: two, env: environment() });
+  assert.match(seen.stdout, /item-two/u);
+  assert.deepEqual({ ...process.env }, before.env);
+  assert.equal(process.cwd(), before.cwd);
+  assert.equal(process.exitCode, before.exit);
+});
 
 void test("calls the in-process path cannot reproduce stay in a subprocess", async () => {
   const env = environment();
@@ -155,45 +152,43 @@ void test("runPortedInProcess reports a deferral without running Python", async 
   assert.deepEqual(killed, warm);
 });
 
-void test(
-  "a call leaves no write mark, ledger snapshot or taken stdin behind",
-  inProcessOnly,
-  async () => {
-    const { markWrite, writeTarget } = await import("../src/slice-router/wrote.ts");
-    const { resetStdinHandover, stdinTaken } = await import("../src/stdin-handover.ts");
-    const ledger = join(two, "ledger.jsonl");
-    markWrite(ledger);
-    const unbundled = environment({ AO_TEST_CLI_ENTRY: "" });
+void test("a call leaves no write mark, ledger snapshot or taken stdin behind", async (t) => {
+  // capability: these cases require in-process execution
+  if (killSwitch) return t.skip("the kill switch keeps every call in a subprocess");
+  const { markWrite, writeTarget } = await import("../src/slice-router/wrote.ts");
+  const { resetStdinHandover, stdinTaken } = await import("../src/stdin-handover.ts");
+  const ledger = join(two, "ledger.jsonl");
+  markWrite(ledger);
+  const unbundled = environment({ AO_TEST_CLI_ENTRY: "" });
+  await runCliInProcess(HISTORY, { cwd: one, env: unbundled });
+  assert.equal(writeTarget(), undefined);
+
+  await withLedgerSnapshot(ledger, [], async () => {
     await runCliInProcess(HISTORY, { cwd: one, env: unbundled });
-    assert.equal(writeTarget(), undefined);
+    assert.equal([...ledgerLines(ledger)].length, 1);
+  });
 
-    await withLedgerSnapshot(ledger, [], async () => {
-      await runCliInProcess(HISTORY, { cwd: one, env: unbundled });
-      assert.equal([...ledgerLines(ledger)].length, 1);
-    });
-
-    const handover = new URL("../src/stdin-handover.ts", import.meta.url).href;
-    writeFileSync(join(TEMP, "stdin.txt"), "abc");
-    const stdin = openSync(join(TEMP, "stdin.txt"), "r");
-    const done = spawnSync(
-      process.execPath,
-      [
-        "--input-type=module",
-        "--eval",
-        `import * as h from ${JSON.stringify(handover)};
+  const handover = new URL("../src/stdin-handover.ts", import.meta.url).href;
+  writeFileSync(join(TEMP, "stdin.txt"), "abc");
+  const stdin = openSync(join(TEMP, "stdin.txt"), "r");
+  const done = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      `import * as h from ${JSON.stringify(handover)};
 const first = String(h.readStdin(64));
 const taken = h.stdinTaken();
 h.resetStdinHandover();
 console.log(first, taken, h.stdinTaken());`,
-      ],
-      { stdio: [stdin, "pipe", "pipe"], encoding: "utf8" },
-    );
-    closeSync(stdin);
-    assert.equal(done.stdout, "abc true false\n", done.stderr);
-    resetStdinHandover();
-    assert.equal(stdinTaken(), false);
-  },
-);
+    ],
+    { stdio: [stdin, "pipe", "pipe"], encoding: "utf8" },
+  );
+  closeSync(stdin);
+  assert.equal(done.stdout, "abc true false\n", done.stderr);
+  resetStdinHandover();
+  assert.equal(stdinTaken(), false);
+});
 
 function shim(name: string, script: string) {
   const dir = join(TEMP, name);
@@ -220,87 +215,83 @@ async function appears(path: string): Promise<void> {
   assert.ok(existsSync(path), `${path} never appeared`);
 }
 
-void test(
-  "calls that name no env or cwd never see those of the running call",
-  inProcessOnly,
-  async () => {
-    const before = { env: { ...process.env }, cwd: process.cwd() };
-    const begun = join(TEMP, "slow-begun");
-    const release = join(TEMP, "slow-release");
-    const slow = shim(
-      "slow",
-      `: > '${begun}'
+void test("calls that name no env or cwd never see those of the running call", async (t) => {
+  // capability: these cases require in-process execution
+  if (killSwitch) return t.skip("the kill switch keeps every call in a subprocess");
+  const before = { env: { ...process.env }, cwd: process.cwd() };
+  const begun = join(TEMP, "slow-begun");
+  const release = join(TEMP, "slow-release");
+  const slow = shim(
+    "slow",
+    `: > '${begun}'
 i=0
 while [ ! -e '${release}' ] && [ $i -lt 300 ]; do sleep 0.05; i=$((i+1)); done
 echo slow`,
-    );
-    const custom = environment({ AO_ENGINE: "python", PATH: slow.path });
-    try {
-      hostBecomes(environment());
-      process.chdir(two);
-      const host = { env: { ...process.env }, cwd: process.cwd() };
-      const expected = cold(HISTORY, host.cwd, host.env);
-      assert.match(expected.stdout, /item-two/u);
+  );
+  const custom = environment({ AO_ENGINE: "python", PATH: slow.path });
+  try {
+    hostBecomes(environment());
+    process.chdir(two);
+    const host = { env: { ...process.env }, cwd: process.cwd() };
+    const expected = cold(HISTORY, host.cwd, host.env);
+    assert.match(expected.stdout, /item-two/u);
 
-      const running = runCliInProcess(HISTORY, { cwd: one, env: custom });
-      await appears(begun);
-      const fallback = runCliInProcess(HISTORY, { input: "" });
-      const queued = runCliInProcess(HISTORY);
-      const sameObject = runCliInProcess(HISTORY, { env: process.env });
-      const ported = runPortedInProcess(CLASSIFY, {});
-      const decided = cold(CLASSIFY, host.cwd, host.env);
-      writeFileSync(release, "");
+    const running = runCliInProcess(HISTORY, { cwd: one, env: custom });
+    await appears(begun);
+    const fallback = runCliInProcess(HISTORY, { input: "" });
+    const queued = runCliInProcess(HISTORY);
+    const sameObject = runCliInProcess(HISTORY, { env: process.env });
+    const ported = runPortedInProcess(CLASSIFY, {});
+    const decided = cold(CLASSIFY, host.cwd, host.env);
+    writeFileSync(release, "");
 
-      assert.deepEqual(await running, { status: 0, stdout: "slow\n", stderr: "" });
-      assert.deepEqual(await fallback, cold(HISTORY, host.cwd, host.env, ""));
-      assert.deepEqual(await queued, expected);
-      assert.deepEqual(await sameObject, expected);
-      assert.equal(decided.status, 0);
-      assert.deepEqual(await ported, decided);
-      assert.deepEqual({ ...process.env }, host.env);
-      assert.equal(process.cwd(), host.cwd);
-    } finally {
-      hostBecomes(before.env);
-      process.chdir(before.cwd);
-    }
-  },
-);
+    assert.deepEqual(await running, { status: 0, stdout: "slow\n", stderr: "" });
+    assert.deepEqual(await fallback, cold(HISTORY, host.cwd, host.env, ""));
+    assert.deepEqual(await queued, expected);
+    assert.deepEqual(await sameObject, expected);
+    assert.equal(decided.status, 0);
+    assert.deepEqual(await ported, decided);
+    assert.deepEqual({ ...process.env }, host.env);
+    assert.equal(process.cwd(), host.cwd);
+  } finally {
+    hostBecomes(before.env);
+    process.chdir(before.cwd);
+  }
+});
 
-void test(
-  "Python output past the capture buffer never runs the call again",
-  inProcessOnly,
-  async () => {
-    const flood = shim("flood", `head -c ${FLOOD} /dev/zero | tr '\\0' a`);
-    const done = await runCliInProcess(HISTORY, {
-      cwd: one,
-      env: environment({ AO_ENGINE: "python", PATH: flood.path }),
+void test("Python output past the capture buffer never runs the call again", async (t) => {
+  // capability: these cases require in-process execution
+  if (killSwitch) return t.skip("the kill switch keeps every call in a subprocess");
+  const flood = shim("flood", `head -c ${FLOOD} /dev/zero | tr '\\0' a`);
+  const done = await runCliInProcess(HISTORY, {
+    cwd: one,
+    env: environment({ AO_ENGINE: "python", PATH: flood.path }),
+  });
+  assert.equal(flood.runs(), "x\n");
+  assert.equal(done.status, 0);
+  assert.ok(done.stdout === "a".repeat(FLOOD), `stdout length ${done.stdout.length}`);
+
+  const hybrid = (tag: string) =>
+    environment({
+      AO_ENGINE: "hybrid",
+      PATH: flood.path,
+      XDG_STATE_HOME: join(TEMP, `flood-${tag}`),
     });
-    assert.equal(flood.runs(), "x\n");
-    assert.equal(done.status, 0);
-    assert.ok(done.stdout === "a".repeat(FLOOD), `stdout length ${done.stdout.length}`);
-
-    const hybrid = (tag: string) =>
-      environment({
-        AO_ENGINE: "hybrid",
-        PATH: flood.path,
-        XDG_STATE_HOME: join(TEMP, `flood-${tag}`),
-      });
-    flood.reset();
-    const reference = spawnSync(process.execPath, [CLI_ENTRY, ...CLASSIFY], {
-      cwd: one,
-      env: hybrid("cold"),
-      encoding: "utf8",
-      maxBuffer: 4 * FLOOD,
-    });
-    const coldRuns = flood.runs();
-    assert.notEqual(coldRuns, "");
-    flood.reset();
-    const warm = await runCliInProcess(CLASSIFY, { cwd: one, env: hybrid("warm") });
-    assert.equal(flood.runs(), coldRuns);
-    assert.equal(warm.status, reference.status);
-    assert.ok(warm.stdout === reference.stdout, `stdout length ${warm.stdout.length}`);
-  },
-);
+  flood.reset();
+  const reference = spawnSync(process.execPath, [CLI_ENTRY, ...CLASSIFY], {
+    cwd: one,
+    env: hybrid("cold"),
+    encoding: "utf8",
+    maxBuffer: 4 * FLOOD,
+  });
+  const coldRuns = flood.runs();
+  assert.notEqual(coldRuns, "");
+  flood.reset();
+  const warm = await runCliInProcess(CLASSIFY, { cwd: one, env: hybrid("warm") });
+  assert.equal(flood.runs(), coldRuns);
+  assert.equal(warm.status, reference.status);
+  assert.ok(warm.stdout === reference.stdout, `stdout length ${warm.stdout.length}`);
+});
 
 void test("a missing python3 matches a cold CLI process", async () => {
   const env = environment({ AO_ENGINE: "python", PATH: join(TEMP, "no-python") });
@@ -411,64 +402,62 @@ const MARKS: readonly (readonly [string, string])[] = [
   ],
 ];
 
-void test(
-  "a bundled entry runs its own in-process bundle, or a subprocess without one",
-  inProcessOnly,
-  async () => {
-    const { buildTestCliBundle, hasCheckoutPath } = await import("./test-cli-bundle.ts");
-    const built = await buildTestCliBundle();
-    const copy = mkdtempSync(join(dirname(built.outDir), "ao-test-cli-copy-"));
-    const before = { ...process.env };
-    try {
-      assert.ok(built.files.includes("in-process.mjs"), built.files.join(" "));
-      cpSync(built.outDir, copy, { recursive: true });
-      const marked = new Set<string>();
-      for (const file of built.files) {
-        let code = readFileSync(join(copy, file), "utf8");
-        assert.equal(hasCheckoutPath(code, dirname(import.meta.dirname)), false, file);
-        for (const [from, to] of MARKS) {
-          if (!code.includes(from)) continue;
-          marked.add(from);
-          code = code.replace(from, () => to);
-        }
-        writeFileSync(join(copy, file), code);
+void test("a bundled entry runs its own in-process bundle, or a subprocess without one", async (t) => {
+  // capability: these cases require in-process execution
+  if (killSwitch) return t.skip("the kill switch keeps every call in a subprocess");
+  const { buildTestCliBundle, hasCheckoutPath } = await import("./test-cli-bundle.ts");
+  const built = await buildTestCliBundle();
+  const copy = mkdtempSync(join(dirname(built.outDir), "ao-test-cli-copy-"));
+  const before = { ...process.env };
+  try {
+    assert.ok(built.files.includes("in-process.mjs"), built.files.join(" "));
+    cpSync(built.outDir, copy, { recursive: true });
+    const marked = new Set<string>();
+    for (const file of built.files) {
+      let code = readFileSync(join(copy, file), "utf8");
+      assert.equal(hasCheckoutPath(code, dirname(import.meta.dirname)), false, file);
+      for (const [from, to] of MARKS) {
+        if (!code.includes(from)) continue;
+        marked.add(from);
+        code = code.replace(from, () => to);
       }
-      assert.equal(marked.size, MARKS.length);
-
-      const env = environment({ TEST_CLI_ENTRY: join(copy, "cli.mjs") });
-      const inProcess = `bundle-mark ${process.pid}\n`;
-      assert.equal(runsInProcess(HISTORY, { env }), true);
-      const warm = await runCliInProcess(HISTORY, { cwd: one, env });
-      assert.equal(warm.stderr, inProcess);
-      const resets = (globalThis as { aoResets?: ReadonlySet<string> }).aoResets;
-      assert.deepEqual([...(resets ?? [])].toSorted(), ["ledger", "stdin"]);
-      assert.equal((await runPortedInProcess(HISTORY, { cwd: one, env })).stderr, inProcess);
-
-      hostBecomes({
-        ...before,
-        TEST_CLI_ENTRY: join(copy, "cli.mjs"),
-        AO_TEST_CLI_ENTRY: undefined,
-      });
-      const inherited = await runCliInProcess(HISTORY, { cwd: one, env: environment() });
-      assert.equal(inherited.stderr, inProcess);
-      const source = environment({ AO_TEST_CLI_ENTRY: "" });
-      assert.equal(runsInProcess(HISTORY, { env: source }), true);
-      assert.equal((await runCliInProcess(HISTORY, { cwd: one, env: source })).stderr, "");
-      hostBecomes(before);
-
-      rmSync(join(copy, "in-process.mjs"));
-      assert.equal(runsInProcess(HISTORY, { env }), false);
-      const outside = await runCliInProcess(HISTORY, { cwd: one, env });
-      assert.match(outside.stderr, /^bundle-mark \d+\n$/u);
-      assert.notEqual(outside.stderr, inProcess);
-      assert.equal(outside.stdout, warm.stdout);
-    } finally {
-      hostBecomes(before);
-      rmSync(copy, { recursive: true, force: true });
-      rmSync(built.outDir, { recursive: true, force: true });
+      writeFileSync(join(copy, file), code);
     }
-  },
-);
+    assert.equal(marked.size, MARKS.length);
+
+    const env = environment({ TEST_CLI_ENTRY: join(copy, "cli.mjs") });
+    const inProcess = `bundle-mark ${process.pid}\n`;
+    assert.equal(runsInProcess(HISTORY, { env }), true);
+    const warm = await runCliInProcess(HISTORY, { cwd: one, env });
+    assert.equal(warm.stderr, inProcess);
+    const resets = (globalThis as { aoResets?: ReadonlySet<string> }).aoResets;
+    assert.deepEqual([...(resets ?? [])].toSorted(), ["ledger", "stdin"]);
+    assert.equal((await runPortedInProcess(HISTORY, { cwd: one, env })).stderr, inProcess);
+
+    hostBecomes({
+      ...before,
+      TEST_CLI_ENTRY: join(copy, "cli.mjs"),
+      AO_TEST_CLI_ENTRY: undefined,
+    });
+    const inherited = await runCliInProcess(HISTORY, { cwd: one, env: environment() });
+    assert.equal(inherited.stderr, inProcess);
+    const source = environment({ AO_TEST_CLI_ENTRY: "" });
+    assert.equal(runsInProcess(HISTORY, { env: source }), true);
+    assert.equal((await runCliInProcess(HISTORY, { cwd: one, env: source })).stderr, "");
+    hostBecomes(before);
+
+    rmSync(join(copy, "in-process.mjs"));
+    assert.equal(runsInProcess(HISTORY, { env }), false);
+    const outside = await runCliInProcess(HISTORY, { cwd: one, env });
+    assert.match(outside.stderr, /^bundle-mark \d+\n$/u);
+    assert.notEqual(outside.stderr, inProcess);
+    assert.equal(outside.stdout, warm.stdout);
+  } finally {
+    hostBecomes(before);
+    rmSync(copy, { recursive: true, force: true });
+    rmSync(built.outDir, { recursive: true, force: true });
+  }
+});
 
 void test(
   "resetting stdin leaves the descriptor that reused the fed duplicate open",

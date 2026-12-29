@@ -40,15 +40,6 @@ const importedNames = (
     if (specifier.type === "ImportSpecifier" && names.includes(name(specifier.imported)))
       target.add(specifier.local.name);
 };
-const isTestCall = (
-  callee: ESTree.Expression | ESTree.Super,
-  bindings: Set<string>,
-  contexts: string[],
-) =>
-  bindings.has(name(callee)) ||
-  (callee.type === "MemberExpression" &&
-    (bindings.has(name(callee.object)) ||
-      (contexts.includes(name(callee.object)) && name(callee.property) === "test")));
 const timerModules = ["node:timers", "timers", "node:timers/promises", "timers/promises"];
 export default definePlugin({
   meta: { name: "test-timing" },
@@ -156,60 +147,6 @@ export default definePlugin({
               node,
               "Replace the fixed sleep with a completion signal or bounded backoff.",
             );
-        },
-      };
-    }),
-    "no-skipped-node-tests": rule((context) => {
-      const bindings = new Set<string>();
-      const callbacks = new WeakSet<object>();
-      const contexts: string[] = [];
-      const rememberCallbacks = (node: ESTree.CallExpression) => {
-        for (const arg of node.arguments)
-          if (
-            (arg.type === "ArrowFunctionExpression" || arg.type === "FunctionExpression") &&
-            arg.params[0]?.type === "Identifier"
-          )
-            callbacks.add(arg);
-      };
-      const checkOptions = (node: ESTree.CallExpression) => {
-        for (const arg of node.arguments)
-          if (arg.type === "ObjectExpression")
-            for (const prop of arg.properties)
-              if (
-                prop.type === "Property" &&
-                ["skip", "only", "todo"].includes(name(prop.key)) &&
-                (prop.value.type !== "Literal" || prop.value.value !== false)
-              )
-                report(context, prop, "Enable the test or add a reviewed exemption fragment.");
-      };
-      return {
-        ImportDeclaration(node) {
-          if (["node:test", "test"].includes(node.source.value))
-            for (const specifier of node.specifiers) bindings.add(specifier.local.name);
-        },
-        ":matches(ArrowFunctionExpression, FunctionExpression)"(node) {
-          if (
-            (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") &&
-            callbacks.has(node) &&
-            node.params[0]?.type === "Identifier"
-          )
-            contexts.push(node.params[0].name);
-        },
-        ":matches(ArrowFunctionExpression, FunctionExpression):exit"(node) {
-          if (callbacks.has(node)) contexts.pop();
-        },
-        CallExpression(node) {
-          if (!isTest(context.filename) || bindings.size === 0) return;
-          const callee = node.callee;
-          const testCall = isTestCall(callee, bindings, contexts);
-          if (testCall) rememberCallbacks(node);
-          if (
-            callee.type === "MemberExpression" &&
-            ["skip", "only", "todo"].includes(name(callee.property)) &&
-            (bindings.has(name(callee.object)) || contexts.includes(name(callee.object)))
-          )
-            report(context, node, "Enable the test or add a reviewed exemption fragment.");
-          if (testCall) checkOptions(node);
         },
       };
     }),

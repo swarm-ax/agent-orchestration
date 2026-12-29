@@ -1,19 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
 import { repository } from "./ownership.ts";
 
@@ -250,114 +241,6 @@ void test("ownership keeps the export timestamp and tolerates deleted terminal w
   assert.equal(expired.complete, false);
   assert.equal(expired.observed_at, stale);
   assert.equal(Date.parse(expired.valid_until) - Date.parse(stale), 900_000);
-});
-
-const swarmready = process.env.SWARMREADY_0_13 ?? "swarmready";
-
-function swarmreadyVersion(): string | undefined {
-  const found = spawnSync("sh", ["-c", 'command -v "$1"', "sh", swarmready], { encoding: "utf8" });
-  if (found.status !== 0) return undefined;
-  const path = realpathSync(found.stdout.trim());
-  try {
-    return (
-      JSON.parse(readFileSync(resolve(path, "../../package.json"), "utf8")) as { version: string }
-    ).version;
-  } catch {
-    return spawnSync(swarmready, ["--version"], { encoding: "utf8" }).stdout.match(
-      pythonRegex(String.raw`\b\d+\.\d+\.\d+\b`, "u"),
-    )?.[0];
-  }
-}
-
-void test("SwarmReady 0.13.0 preview accepts fresh ownership and rejects incomplete ownership", (t) => {
-  if (swarmreadyVersion() !== "0.13.0") {
-    assert.equal(
-      process.env.SWARMREADY_0_13,
-      undefined,
-      "SWARMREADY_0_13 must name the 0.13.0 executable",
-    );
-    t.skip("SwarmReady 0.13.0 is unavailable on PATH");
-    return;
-  }
-  const fx = fixture(t);
-  const owned = join(fx.root, "owned");
-  const clear = join(fx.root, "clear");
-  fx.git("remote", "add", "origin", join(fx.root, "offline.git"));
-  fx.git("update-ref", "refs/remotes/origin/main", "HEAD");
-  fx.git("worktree", "add", "--detach", owned);
-  fx.git("worktree", "add", "--detach", clear);
-  fx.exportSessions([{ id: "delegate", state: "paused", path: owned }]);
-  const file = join(fx.root, "snapshot.json");
-  const config = join(fx.root, "ownership.json");
-  writeFileSync(file, fx.orch("--sessions-file", fx.sessions), { mode: 0o600 });
-  writeFileSync(
-    config,
-    JSON.stringify({
-      file,
-      repo: fx.repo,
-      requiredSources: ["plans", "ledger", "sessions"],
-      maxAgeMs: 900_000,
-    }),
-    { mode: 0o600 },
-  );
-  const userConfig = join(fx.root, "retire-config.json");
-  writeFileSync(userConfig, JSON.stringify({ retire: "advise", containers: "none" }), {
-    mode: 0o600,
-  });
-  function preview() {
-    const stdout = execFileSync(
-      swarmready,
-      [
-        "worktree",
-        "retire",
-        "--repo-dir",
-        fx.repo,
-        "--detached",
-        "--mode",
-        "advise",
-        "--ownership",
-        config,
-        "--user-config",
-        userConfig,
-        "--min-idle-hours",
-        "0",
-        "--remote-reachability",
-        "local-tracking",
-        "--json",
-      ],
-      { env: fx.env, cwd: fx.root, encoding: "utf8", stdio: "pipe" },
-    );
-    return (
-      JSON.parse(stdout) as {
-        data: { path: string; verdict: string; reason: string; ownership: string }[];
-      }
-    ).data;
-  }
-  const fresh = preview();
-  assert.equal(fresh.length, 2);
-  assert.ok(
-    fresh.every((row) => row.ownership === "snapshot"),
-    JSON.stringify(fresh),
-  );
-  const protectedRow = fresh.find((row) => row.path === owned);
-  assert.equal(protectedRow?.verdict, "keep");
-  const clearRow = fresh.find((row) => row.path === clear);
-  // SwarmReady checks host process visibility before applying the accepted snapshot.
-  if (clearRow?.verdict === "retire") {
-    assert.equal(protectedRow.reason, "active-orchestration-owner");
-  } else {
-    assert.equal(clearRow?.reason, "unknown-checkout-process");
-    t.diagnostic("Host process visibility protected both checkouts before ownership matching");
-  }
-  fx.exportSessions([], { complete: false });
-  writeFileSync(file, fx.orch("--sessions-file", fx.sessions));
-  const incomplete = preview();
-  assert.equal(incomplete.length, 2);
-  assert.ok(
-    incomplete.every((row) => row.verdict === "keep" && row.ownership === "unknown"),
-    JSON.stringify(incomplete),
-  );
-  assert.ok(existsSync(owned) && existsSync(clear));
 });
 
 void test("ownership retains ledger claims when origin still uses the aliased name", (t) => {

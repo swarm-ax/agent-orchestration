@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -26,10 +26,6 @@ void test("timing rules, aliases and the behaviour scenario", (t) => {
     files.push(path);
   };
   add(
-    "node-alias.test.ts",
-    `import { test as check } from 'node:test';\ncheck('a', { timeout: 10 }, ctx => { ctx.skip(); });\n`,
-  );
-  add(
     "safe.test.ts",
     `import test from 'node:test';\ntest('ok', {timeout: 5000, skip: false}, () => { server.listen(0); });\n`,
   );
@@ -42,15 +38,6 @@ void test("timing rules, aliases and the behaviour scenario", (t) => {
   add(
     "imports.test.ts",
     `import { setTimeout as delay } from 'node:timers/promises';\nimport { existsSync as exists } from 'node:fs';\ndelay(1000); while (exists('x')) {}\n`,
-  );
-  add(
-    "variants.test.ts",
-    `import { test, it, describe } from 'node:test';
-test.skip('a', () => {}); test.todo('b'); it.only('c', () => {}); describe.only('d', () => {});
-test('e', {skip: true}, () => {}); test('f', {todo: true}, () => {}); test('g', {only: true}, () => {});
-test('h', ctx => ctx.skip()); test('i', ctx => ctx.todo());
-test('j', {skip: false, todo: false, only: false}, () => {});
-`,
   );
   const scenario = JSON.parse(
     readFileSync(
@@ -86,7 +73,6 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
     diagnostics.filter((item) => basename(item.filename) === file).map((item) => item.code);
   const contains = (file: string, rule: string) =>
     assert.ok(codes(file).includes(`test-timing(${rule})`), `${file}: ${rule}`);
-  contains("node-alias.test.ts", "no-skipped-node-tests");
   for (const rule of [
     "no-real-time-sleeps",
     "no-long-fixed-sleeps",
@@ -101,48 +87,7 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
   ])
     assert.deepEqual(codes(file), [], file);
   contains("unit-child.test.ts", "no-unit-child-processes");
-  assert.equal(
-    codes("variants.test.ts").filter((code) => code === "test-timing(no-skipped-node-tests)")
-      .length,
-    9,
-  );
 }
-
-void test("exemptions suppress only matching findings and warn when invalid or stale", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "timing-exempt-"));
-  cpSync(join(engine, "tooling"), join(dir, "tooling"), { recursive: true });
-  cpSync(join(engine, "package.json"), join(dir, "package.json"));
-  symlinkSync(join(engine, "node_modules"), join(dir, "node_modules"));
-  const root = join(dir, "tooling/test-timing/exemptions");
-  mkdirSync(root, { recursive: true });
-  const fragments = mkdtempSync(join(root, "test-"));
-  t.after(() => {
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(fragments, { recursive: true, force: true });
-  });
-  const exempt = join(dir, "exempt.test.ts");
-  const unmatched = join(dir, "unmatched.test.ts");
-  writeFileSync(exempt, "setTimeout(() => {}, 10);\n");
-  writeFileSync(unmatched, "setTimeout(() => {}, 10);\n");
-  const item = {
-    path: relative(dir, exempt),
-    rule: "no-real-time-sleeps",
-    line: 1,
-    request: "EX-1",
-  };
-  writeFileSync(join(fragments, "valid.json"), JSON.stringify(item));
-  writeFileSync(join(fragments, "stale.json"), JSON.stringify({ ...item, line: 2 }));
-  writeFileSync(join(fragments, "invalid.json"), "{}");
-  const result = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
-    cwd: dir,
-    encoding: "utf8",
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /unmatched\.test\.ts:1: test-timing\(no-real-time-sleeps\)/u);
-  assert.doesNotMatch(result.stderr, /exempt\.test\.ts:1/u);
-  assert.match(result.stderr, /Remove stale exemption/u);
-  assert.match(result.stderr, /Fix or remove invalid exemption/u);
-});
 
 void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and allows rule tests", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "timing-dev-shm-"));

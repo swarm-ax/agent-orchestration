@@ -32,6 +32,7 @@ void test("compact note output matches frozen golden fixture", () => {
 });
 
 void test("compact note output matches live Python oracle byte for byte", (t) => {
+  // capability: the Python oracle must be enabled
   if (pythonOracleMode() === "skip") {
     t.skip("python oracle skipped: AO_ALLOW_PYTHON=0");
     return;

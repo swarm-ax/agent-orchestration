@@ -133,7 +133,7 @@ function runner(
   return seen;
 }
 
-const skip = process.platform === "linux" ? false : "the order reads /proc/self/mounts";
+const skip = process.platform !== "linux" && "the order reads /proc/self/mounts";
 const actions = { CI: "true", GITHUB_ACTIONS: "true" };
 for (const [kind, root] of [
   ["github-hosted", "/dev/shm"],
