@@ -7,7 +7,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from tests._isolation import isolate_module, run_cli
-from tests._orch_test_support import ORCH, CATALOG_PATH, _Args, _RepoPolicyFixture, _git, orch, _run_orch
+from tests._orch_test_support import ORCH, CATALOG_PATH, _Args, _RepoPolicyFixture, _git, _run_orch
 
 setUpModule = isolate_module
 
@@ -344,6 +344,7 @@ class TestRepoPolicy(_RepoPolicyFixture, unittest.TestCase):
         self.assertIn("SKILL.md", out)
 
     def test_free_text_format_rejected_and_action_does_not_tell_agent_to_edit(self):
+        import orch
         self.put("policy/risky.txt", "auth/**\n")
         self.put(
             "AGENTS.md",
