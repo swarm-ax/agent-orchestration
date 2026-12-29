@@ -50,6 +50,12 @@ function requireRankingPreferences(assets: YamlMap, handbacks: boolean): void {
   }
 }
 
+function requireUncapped(assets: YamlMap): void {
+  const pools = assets.get("providers");
+  for (const pool of Array.isArray(pools) ? pools : [])
+    if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
+}
+
 /** The configuration Python reads here: supported ranking preferences and the emergency approvals of this call. */
 export function requireDefaults(
   assets: YamlMap,
@@ -58,6 +64,7 @@ export function requireDefaults(
   untracked = false,
   handbacks = false,
   selectFastTiers = false,
+  capsCounted = false,
 ): ReturnType<typeof emergencyGrants> {
   requireRankingPreferences(assets, handbacks);
   if (!untracked) {
@@ -72,9 +79,7 @@ export function requireDefaults(
     preference(assets, "selection.total_max_points") !== undefined
   )
     deferNow("a selection preference");
-  const pools = assets.get("providers");
-  for (const pool of Array.isArray(pools) ? pools : [])
-    if (pool instanceof Map && pool.has("max_concurrent")) deferNow("instance caps");
+  if (!capsCounted) requireUncapped(assets);
   if (!selectFastTiers) {
     const fast = preference(assets, "approved_fast") ?? [];
     if (!Array.isArray(fast)) deferNow("unreadable approvals");

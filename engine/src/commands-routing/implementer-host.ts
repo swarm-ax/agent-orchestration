@@ -1,6 +1,6 @@
 import { readQueue } from "../commands/plans/item-ready.ts";
-import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
-import { HARNESS_ID } from "../host/text.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
+import { flattenAliases } from "./instance-occupants.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
 import { projectFollowups } from "./select-followups.ts";
@@ -8,26 +8,6 @@ import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { saveArchiveCache } from "./select-ledger.ts";
 import { deferNow, lockBudget, type RoutingEnv, withoutPython } from "./types.ts";
-
-// Only direct pool names are admitted, so no harness has to be
-// inferred to resolve its private aliases. Check the union for ambiguous names.
-function flattenAliases(assets: YamlMap): void {
-  const providers = assets.get("providers");
-  for (const pool of Array.isArray(providers) ? providers : []) {
-    if (!(pool instanceof Map)) continue;
-    const aliases = pool.get("aliases");
-    if (!(aliases instanceof Map)) continue;
-    const all: YamlValue[] = [];
-    aliases.forEach((group, name) => {
-      if (!HARNESS_ID.test(name) || !Array.isArray(group)) deferNow("provider aliases by harness");
-      for (const alias of group) {
-        if (typeof alias !== "string") deferNow("invalid provider alias");
-        all.push(alias);
-      }
-    });
-    pool.set("aliases", all);
-  }
-}
 
 function copyMap(source: YamlMap): YamlMap {
   const copy: YamlMap = new Map();
@@ -111,6 +91,7 @@ function checkPlan(
   };
 }
 
+export { requireFreeInstances } from "./instance-caps.ts";
 export { requireQuietFollowups } from "./select-followups.ts";
 
 export function implementerHost(

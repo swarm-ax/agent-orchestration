@@ -23,6 +23,8 @@ export type Ladder = {
   ignored: readonly string[];
   pairs: readonly string[];
   current?: Current | undefined;
+  capsCounted?: boolean;
+  onEmpty?: (() => void) | undefined;
 };
 
 export type Rung = { row: Row; effort: string; score: number };

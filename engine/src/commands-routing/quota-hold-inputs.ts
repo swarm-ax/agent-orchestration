@@ -5,6 +5,7 @@ import process from "node:process";
 import { parseAssets } from "../core/assets.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { requestDigest } from "./defer-gate-digest.ts";
+import { overlaid } from "./history.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { ReviewerCall } from "./reviewer-select.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -16,7 +17,7 @@ export type HoldInputs = {
   inputDigest: string;
 };
 
-function assetsOf(host: SelectHost, env: RoutingEnv): HoldInputs["assets"] {
+export function assetsOf(host: SelectHost, env: RoutingEnv): HoldInputs["assets"] {
   const path = resolve(env.cwd, env.assetsPath);
   const file = host.journal.readFile(path);
   if (file.kind !== "file") return conflictDefer("the host changed meanwhile");
@@ -42,6 +43,6 @@ export function holdInputs(call: ReviewerCall, host: SelectHost, env: RoutingEnv
     ["fail_on_low", false],
     ["exclude_provider", call.excluded.length > 0 ? [...call.excluded] : null],
   ]);
-  const inputDigest = requestDigest(request, assets.map, host.catalog, true);
+  const inputDigest = requestDigest(request, overlaid(assets.map, host), host.catalog, true);
   return { assets, repo, inputDigest };
 }
