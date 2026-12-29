@@ -1,6 +1,6 @@
 // Unit tests for #1894 cross-family final-review replacement projection (`cap-replacement.ts`):
 // covers cases 1-13 (including 6a, 6b, 7a, 7b), convergence invariant, 8x7 state-machine matrix,
-// rollout flag defaulting off, non-fresh worker guard, and silent Defer on unsupported shapes.
+// rollout default and explicit opt-out, non-fresh worker guard, and silent Defer on unsupported shapes.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -265,7 +265,7 @@ void test("Case 7a & 7b: live worker cannot be displaced; unrecorded verified-en
   }
 });
 
-void test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concurrency, unknown family, rollout flag off, matrix", () => {
+void test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concurrency, unknown family, rollout flag, matrix", () => {
   const [caps, rounds] = [[capRow()], [roundRow()]];
 
   const pMoved = proj(caps, rounds, { head: H2 });
@@ -308,15 +308,11 @@ void test("Case 8, 9, 10, 11, 13: range moved, land-check direct command, concur
   assert.equal(r11.kind, "rejected");
   assert.ok(r11.action.includes("catalog.local.yaml") || r11.action.includes("orch.py check"));
 
-  assert.equal(DEFAULT_EMIT_REPLACEMENT, false);
-  const noFlagCtx: ReplacementContext = {
-    a: {},
-    root: "/tmp/repo",
-    repo: "org/example",
-    ref: "PR-42",
-    resolveFamily,
-  };
-  const r13 = planReplacementDispatch(pOpen, claim("sel-c", "run-c"), noFlagCtx);
+  assert.equal(DEFAULT_EMIT_REPLACEMENT, true);
+  const defaultCtx = { ...ctx(), emitReplacement: undefined };
+  const candidate = claim("sel-c", "run-c");
+  assert.equal(planReplacementDispatch(pOpen, candidate, defaultCtx).kind, "bound");
+  const r13 = planReplacementDispatch(pOpen, candidate, ctx(false));
   assert.equal(r13.kind, "rejected");
   assert.equal(r13.code, "rollout-disabled");
 

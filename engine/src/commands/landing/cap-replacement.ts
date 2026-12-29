@@ -1,5 +1,5 @@
 // B7a P7b (#1894): single-projection cross-family final-review replacement (cases 1-13).
-// Rollout flag DEFAULT_EMIT_REPLACEMENT stays false until P10 cutover so Python cap_v1 readers are safe.
+// Replacement emission is enabled by default for the TypeScript cutover.
 // Silent Defer on unsupported shapes runs before any lock, write, or output.
 import { isMap, type Row } from "../review/projection.ts";
 import { isCommitSha } from "../review/refs.ts";
@@ -13,8 +13,8 @@ import { runKey } from "../shared/run-id.ts";
 import { capOrch, has, readUnexecuted, type CapRange, type CapTarget } from "./cap-recovery.ts";
 import { landCheckCommand, orchCommand } from "./command.ts";
 
-/** Case 13 rollout gate: off until TypeScript owns land-check (P10 / cutover). */
-export const DEFAULT_EMIT_REPLACEMENT = false;
+/** Case 13 rollout gate: callers can explicitly disable replacement emission. */
+export const DEFAULT_EMIT_REPLACEMENT = true;
 export type WorkerState = "live" | "ended" | "failed" | "unknown";
 type TermS = "closed" | "range-moved" | "satisfied" | "family-unknown" | "initial-pending";
 type LiveS = "fallback-open" | "replacement-bound-live" | "replacement-bound-ended";
