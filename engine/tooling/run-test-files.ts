@@ -229,7 +229,6 @@ export class TestFiles {
     limit: number,
     logDuration: boolean,
     capture: boolean,
-    serialFile?: string,
     collectSummary = false,
     isolate = true,
   ): Promise<FileResult[]> {
@@ -237,18 +236,7 @@ export class TestFiles {
     const runFile = async (file: string) => {
       results.push(await this.#runFile(file, logDuration, capture, collectSummary, isolate));
     };
-    // The burst starts 128 Node writers at once. Keep it in its selected shard and
-    // drain the other workers before running it so their subprocess deadlines stay meaningful.
-    const serialKey =
-      serialFile === undefined ? undefined : normalizeEnginePath(serialFile, engineRoot);
-    const serialPaths =
-      serialKey === undefined
-        ? []
-        : paths.filter((file) => normalizeEnginePath(file) === serialKey);
-    const parallelPaths = paths.filter(
-      (file) => serialKey === undefined || normalizeEnginePath(file) !== serialKey,
-    );
-    const files = parallelPaths.values();
+    const files = paths.values();
     const worker = async () => {
       while (!this.#stopping) {
         const next = files.next();
@@ -256,14 +244,8 @@ export class TestFiles {
         await runFile(next.value);
       }
     };
-    const work = async () => {
-      await Promise.all(Array.from({ length: Math.min(limit, parallelPaths.length) }, worker));
-      for (const file of serialPaths) {
-        if (this.#stopping) return;
-        await runFile(file);
-      }
-    };
-    await Promise.race([work(), this.#stopped.promise]);
+    const work = Promise.all(Array.from({ length: Math.min(limit, paths.length) }, worker));
+    await Promise.race([work, this.#stopped.promise]);
     if (this.#stopping) await this.#stopped.promise;
     return results;
   }

@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PyValueError } from "../landing/forge/errors.ts";
-import { Defer } from "./report-text.ts";
+import { PyValueError } from "../../src/commands/landing/forge/errors.ts";
+import { Defer } from "../../src/commands/review/report-text.ts";
 
 /** `["ok", run()]` as the harness gives Python's answer, or `deferred`. */
 export function answer(run: () => unknown): unknown {

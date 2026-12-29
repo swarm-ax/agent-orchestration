@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable } from "../shared/lock-files.process.test.ts";
+import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
 
 // What `plan close` must do around the caller's environment: it decides from `env.env` alone, and

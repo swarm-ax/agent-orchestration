@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { updateCache } from "./forge-file.ts";
-import { FRESH, none, sandbox } from "./forge-harness.process.test.ts";
+import { FRESH, none, sandbox } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const entry = `{"state": "open", "ts": "${FRESH}"}`;

@@ -48,6 +48,9 @@
   "project": [
     "src/**/*.ts!",
     "!src/**/*.test.ts!",
+    "!src/commands/landing/forge/unicode-checks-harness.fixture.ts!",
+    "!src/commands/review/work.fixture.ts!",
+    "!src/index-store/concurrency-recovery-fixture.fixture.ts!",
     "!src/index-store/fixture.ts!",
     "!src/supervision/fixtures/*.ts!",
     "!src/slice-router/host-shape/*.ts!",

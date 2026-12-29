@@ -16,7 +16,7 @@ import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable } from "../shared/lock-files.process.test.ts";
+import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 // Shared by the bulk `usage` capture tests: two identical sandboxes, one for the real `orch.py` and

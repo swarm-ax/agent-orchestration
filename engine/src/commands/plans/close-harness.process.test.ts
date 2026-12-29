@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansReopen, type PlansEnv } from "./entry.ts";
 
 // Differential parity for `plan close`: each case lays the same files into two sandboxes, runs the

@@ -16,7 +16,7 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, guardDefer, holdFile, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, guardDefer, holdFile, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;

@@ -12,7 +12,7 @@ import {
   paths,
   TIMEOUT,
   type Resource,
-} from "./concurrency-recovery-fixture.process.test.ts";
+} from "./concurrency-recovery-fixture.fixture.ts";
 import { busy } from "./locks.ts";
 
 const NOW = "2026-11-20T21:00:00Z";

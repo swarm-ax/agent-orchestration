@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 
-import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { holdLockDb } from "./lock-db.ts";
+import { holdLockDb } from "../../src/commands/shared/lock-db.ts";
+import { guardDefer } from "../parity/write-guard.ts";
 
 export { guardDefer };
 

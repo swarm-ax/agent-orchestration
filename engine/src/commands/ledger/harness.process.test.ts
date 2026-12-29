@@ -20,7 +20,7 @@ import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
 
 export const guardedMutation: typeof runLedgerMutation = (command, argv, input) =>

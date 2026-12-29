@@ -17,7 +17,7 @@ import {
   repoNameLog,
   reviewGit,
 } from "./entry.ts";
-import { answer, scratch } from "./inputs-harness.process.test.ts";
+import { answer, scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
 import { python } from "./turn-harness.process.test.ts";
 
 const GIT_ENV: Record<string, string> = {

@@ -3,6 +3,8 @@ import { existsSync, globSync, mkdtempSync, readFileSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
+import { runEmptyProcessGuard } from "../empty-process-tests.ts";
+
 type Diagnostic = {
   labels?: Array<{ span?: { line?: number } }>;
   code: string;
@@ -162,3 +164,5 @@ if (files.length) {
     rmSync(reportDir, { recursive: true, force: true });
   }
 }
+
+if (runEmptyProcessGuard() !== 0) process.exitCode = 1;

@@ -12,7 +12,7 @@ import {
   context,
   paths,
   sandbox,
-} from "./concurrency-recovery-fixture.process.test.ts";
+} from "./concurrency-recovery-fixture.fixture.ts";
 import { appendDedup, row } from "./concurrency-recovery-writer.test.ts";
 
 await test("selection reads the canonical active ledger after a stale legacy cache arrives", (t) => {

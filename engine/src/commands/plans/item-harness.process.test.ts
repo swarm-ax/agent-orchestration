@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { comparable } from "../shared/lock-files.process.test.ts";
+import { comparable } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansItem, type PlansEnv } from "./entry.ts";
 
 // Differential harness for the `item` forms ported here: identical sandboxes run the real orch.py and the

@@ -333,6 +333,11 @@ void test("the ledger burst is exclusive and has no process shard weight", () =>
   const burst = "src/commands/ledger/burst-128.process.test.ts";
   assert.equal(EXCLUSIVE_TESTS.has(burst), true);
   assert.equal(processWeights.has(burst), false);
+  const exclusive = selectTestGroups({ group: "exclusive" }, engineRoot);
+  assert.equal(exclusive[0]?.[2], 1);
+  assert.ok(exclusive[0]?.[1].includes(burst));
+  const process = selectTestGroups({ group: "process", shard: "1/1" }, engineRoot);
+  assert.equal(process[0]?.[1].includes(burst), false);
 });
 
 void test("the bridge, process and exclusive tests omit the engine CLI shim directory", (t) => {

@@ -17,7 +17,7 @@ import {
   skillHead,
   VERSIONS,
   type Scratch,
-} from "./scratch-repo.process.test.ts";
+} from "./scratch-repo.fixture.ts";
 
 const LOG_START = "# Orchestrator changelog\n\nIntro.\n\n## 1.2.3\n\n- Earlier.\n";
 

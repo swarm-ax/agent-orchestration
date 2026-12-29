@@ -13,7 +13,7 @@ export function headroom(root: string, files: string[]): string[] {
       if (!lstatSync(path).isFile()) continue;
       const source = readFileSync(path, "utf8");
       const count = source.split("\n").length - Number(source.endsWith("\n"));
-      const limit = /\.test\.[^.]+$/u.test(file) ? 600 : 400;
+      const limit = /\.(?:test|fixture)\.[^.]+$/u.test(file) ? 600 : 400;
       if (count * 100 > limit * 90)
         warnings.push(
           `warning: line-headroom: ${file}: ${count} lines, limit ${limit}; action: split ${file} by responsibility in a separate refactor PR before adding code`,

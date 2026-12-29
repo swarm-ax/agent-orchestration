@@ -27,7 +27,7 @@ import {
   OPTIONS,
   reply,
   sandbox,
-} from "./forge-harness.process.test.ts";
+} from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 
 void test("a fresh entry answers without a forge call, a write or a lock", (t) => {
   const cache = `{"o/r": {"10": {"state": "open", "ts": "${FRESH}"}}}\n`;

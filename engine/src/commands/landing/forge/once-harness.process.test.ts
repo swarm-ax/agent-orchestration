@@ -12,7 +12,7 @@ import type { BaseOp } from "./base-ops-harness.process.test.ts";
 import { T0 } from "./base-world-harness.process.test.ts";
 import { generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
-import { FRESH_CHECKS, UNICODE_CHECKS } from "./unicode-checks-harness.process.test.ts";
+import { FRESH_CHECKS, UNICODE_CHECKS } from "./unicode-checks-harness.fixture.ts";
 
 /** A fake's answer: a value or an error by its Python class and message. `confirm` lists the removal
  * ids GitHub's state hands to `on_retry_removed`; a mutation may first check `verify` as the live

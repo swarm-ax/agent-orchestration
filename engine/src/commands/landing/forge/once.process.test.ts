@@ -20,7 +20,7 @@ import {
   withChecks,
 } from "./once-compare-harness.process.test.ts";
 import { ONCE_CALLS, onceOperations } from "./once-harness.process.test.ts";
-import { RARE_NAME, UNICODE_CHECKS } from "./unicode-checks-harness.process.test.ts";
+import { RARE_NAME, UNICODE_CHECKS } from "./unicode-checks-harness.fixture.ts";
 
 void test("4,000 seeded one-call executions match Python's _execute_one_call (F15.12-F15.20)", (t) => {
   const ops = onceOperations(617_82, 4000);

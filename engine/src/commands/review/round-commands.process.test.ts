@@ -12,7 +12,7 @@ import fc from "fast-check";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { reviewCheckoutRef, reviewFixCommand } from "./entry.ts";
 import type { FixSpec } from "./entry.ts";
-import { answer, git, scratch } from "./inputs-harness.process.test.ts";
+import { answer, git, scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
 import { python } from "./turn-harness.process.test.ts";
 
 const body = String.raw`
