@@ -42,8 +42,11 @@ export type Ops = {
   save: (wal: ActiveWal, old: Sha) => ReturnType<SaveBatch>;
 };
 
-/** What keeps the batch from landing on its base right now. It only reads. */
-async function eligibility(cycle: Cycle, wal: ActiveWal, mainTip: string) {
+/**
+ * What keeps the batch from landing on its base right now. It only reads; main is read after the
+ * pulls, so a tip that moved during that lookup counts.
+ */
+async function eligibility(cycle: Cycle, wal: ActiveWal, mainTip: () => string) {
   const { github, steps } = cycle;
   const members = wal.pulls.filter((pull) => pull.external !== true);
   // A base that this queue retargeted reads as the original one; any other base of that pull blocks.
@@ -58,7 +61,7 @@ async function eligibility(cycle: Cycle, wal: ActiveWal, mainTip: string) {
   const pulls = steps.selectPulls(open, wal, []);
   const found = steps.blockersOf({ ...wal, pulls: members }, pulls);
   const blockers = new Map(found.map((b) => [b.number, b.reason]));
-  return { open, pulls, blockers, eligible: mainTip === wal.baseSha && blockers.size === 0 };
+  return { open, pulls, blockers, eligible: mainTip() === wal.baseSha && blockers.size === 0 };
 }
 
 class Ineligible extends Error {}
@@ -71,7 +74,7 @@ async function certifiable(
   eject: (rejection: Rejection) => Promise<void>,
 ) {
   const { log } = cycle;
-  const { open, pulls, blockers, eligible } = await eligibility(cycle, wal, mainTip);
+  const { open, pulls, blockers, eligible } = await eligibility(cycle, wal, () => mainTip);
   if (eligible) return open;
   log.push("GREEN but NOT certifiable", ...[...blockers].map(([n, why]) => `- #${n}: ${why}`));
   if (mainTip !== wal.baseSha) log.push("- main moved during validation");
@@ -117,7 +120,7 @@ async function publishEligible(
   // Checked between the run lookup and the dispatch: a hold, a review or a push can arrive at any
   // time, and nothing is published for a batch that may no longer land.
   const confirm = async () => {
-    if (!(await eligibility(cycle, wal, mainNow())).eligible)
+    if (!(await eligibility(cycle, wal, mainNow)).eligible)
       throw new Ineligible("the batch is no longer eligible; nothing was dispatched");
   };
   try {

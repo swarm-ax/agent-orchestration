@@ -309,6 +309,24 @@ void test("eligibility lost during the run lookup sends no dispatch", async (t) 
   assert.equal(f.tip(), main);
 });
 
+void test("main that moves during the confirmation's pull lookup sends no dispatch", async (t) => {
+  const { f, published } = await batch(t);
+  const { openPulls } = f.deps.github;
+  let moved = "";
+  f.before.set("lookup", () => {
+    f.deps.github.openPulls = () => {
+      f.deps.github.openPulls = openPulls;
+      f.moveMain();
+      moved = f.tip();
+      return openPulls();
+    };
+  });
+  assert.match(await f.finalize(10, GREEN, { engine: BUILT }), /main moved during validation/u);
+  assert.notEqual(moved, "");
+  assert.deepEqual(published(), []);
+  assert.equal(f.tip(), moved);
+});
+
 void test("the dispatch is confirmed after the run lookup and never sent late", async () => {
   for (const [late, refused] of [
     [false, false],
