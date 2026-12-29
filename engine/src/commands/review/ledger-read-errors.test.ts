@@ -84,11 +84,11 @@ const CASES: readonly [string, Target, (code: Code, strict: boolean) => string][
     { call: "realpathSync", nth: 1 },
     (code) => (code === "ENOENT" ? "rows:0" : "access"),
   ],
+  // An active file that is gone yet there after the open was created meanwhile: the read defers.
   [
     "open of the active file",
     { call: "openSync", nth: 1, on: path },
-    (code, strict) =>
-      code === "ENOENT" ? "rows:2" : code === "ELOOP" ? "defer" : strictly(strict),
+    (code, strict) => (code === "ENOENT" || code === "ELOOP" ? "defer" : strictly(strict)),
   ],
   ["fstat of the active file", { call: "fstatSync", nth: 1 }, (_code, strict) => strictly(strict)],
   ["listing the folder", { call: "readdirSync", nth: 1 }, () => "defer"],

@@ -82,7 +82,7 @@ const firstWrites = [
 ] as const;
 for (const [at, stable] of firstWrites)
   void test(`a first write at the ${at} is no rotation (stable=${String(stable)})`, () => {
-    assert.deepEqual(created(at, stable), [at === "listing" ? ["1"] : [], true]);
+    assert.deepEqual(created(at, stable), [["1"], true]);
   });
 
 void test("an active file that never opens yet keeps its name defers after one reopen", () => {
@@ -100,6 +100,25 @@ void test("an active file that never opens yet keeps its name defers after one r
   } finally {
     mock.restoreAll();
     syncBuiltinESMExports();
+  }
+});
+
+void test("an active file appearing beside history defers", () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  fs.writeFileSync(`${real}.archive-0000000000000001`, "1\n");
+  const list = fs.readdirSync as (...args: unknown[]) => unknown;
+  mock.method(fs, "readdirSync", (...args: unknown[]) => {
+    fs.writeFileSync(real, "2\n");
+    return list(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => [...ledgerLines(real)], { message: "ledger rotated while reading" });
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(folder, { recursive: true, force: true });
   }
 });
 
