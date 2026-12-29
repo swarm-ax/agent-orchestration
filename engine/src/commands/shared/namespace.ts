@@ -26,6 +26,7 @@ import {
   uniqueCloseChoice,
 } from "./py-argparse.ts";
 import { deferNow, finish, guarded, type CommandResult } from "./result.ts";
+import { refUrlNeedsArgparse } from "./scope-url.ts";
 
 type Namespace = Record<string, unknown>;
 type NamespaceEnv = { readonly cwd?: string; readonly home?: string | undefined };
@@ -115,7 +116,7 @@ function choiceError(
 }
 
 function coerceValue(ctx: ParseCtx, action: Action, flag: string, value: string): string | number {
-  if (action.dest === "ref" && !REVIEW_ROUND_SPEC.actions.includes(action) && value.includes("://"))
+  if (action.dest === "ref" && refUrlNeedsArgparse(ctx.spec.command, value))
     deferNow("--ref URL needs argparse");
   if (action.path === true && BLANK_RE.test(value)) deferNow("blank path option");
   let converted: string | number = value;

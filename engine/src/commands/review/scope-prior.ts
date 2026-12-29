@@ -4,7 +4,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { pyShown } from "../assets/probe-text.ts";
 import { parseForgeItem } from "../landing/forge-item.ts";
 import { pyEq } from "../landing/forge/py-value.ts";
-import { repository } from "../ledger/forge-ref.ts";
+import { isCleanScopeRefUrl } from "../shared/scope-url.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import { planOverlap, planRows, planSha, type PlanRows } from "./plan-overlap.ts";
@@ -52,7 +52,9 @@ export type PriorResult =
 const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^\x20-\x7e]`, "i");
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const isUnproven = (raw: string, ref: string): boolean => UNPROVEN.test(ref) || UNPROVEN.test(raw);
-const addPr = (s: Scan, pos: number, e: PyObject): void => {
+const addPr = (s: Scan, pos: number, e: PyObject, r: sr.ResolvedScopeRef): void => {
+  // Both callers require identical forge identities. Only GitHub shares issue and PR numbers.
+  if (r.identity.kind === "issue" && r.identity.authority !== "github.com") return;
   const [b, hd] = [planSha(e.get("base")), planSha(e.get("head"))];
   if (e.get("event") === "implementation" && b !== undefined && hd !== undefined)
     s.pr.push([pos, b, hd]);
@@ -83,6 +85,7 @@ const isLocalPlan = (entry: PyObject, id: unknown, r: sr.ResolvedScopeRef): id i
   (entry.get("event") === "implementation" || entry.get("event") === "review-round") &&
   (h.isStr(entry.get("base")) || h.isStr(entry.get("head")));
 const isAltVerified = (entry: PyObject, id: unknown, c: Ctx): boolean => {
+  if (c.raw.includes("://")) return false;
   const [auth, path, label] = [c.r.identity.authority, c.r.identity.repo_path, entry.get("ref")];
   const f = (s: string) => (auth === "github.com" ? s.toLowerCase() : s);
   const short = h.isStr(path) ? f(`${path}#${c.r.itemId}`) : "";
@@ -143,7 +146,7 @@ function otherAuthority(entry: PyObject, id: unknown, c: Ctx): boolean {
   const item = parseForgeItem(label);
   if (
     !item ||
-    repository(item.repo) !== item.repo ||
+    sr.repository(item.repo) !== item.repo ||
     !sr.POS_INT.test(item.itemId) ||
     entry.get("repo") !== c.row.repo
   )
@@ -216,7 +219,7 @@ function scanOther(s: Scan, pos: number, entry: PyObject, id: unknown, c: Ctx) {
   if (isLocalPlan(entry, id, c.r)) return scanLocalPlan(s, pos, entry, id, c);
   if (isAltVerified(entry, id, c)) {
     if (entry.get("event") === "implementation") {
-      addPr(s, pos, entry);
+      addPr(s, pos, entry, c.r);
       s.adv = `advisory: ${c.raw} (scope) current=distinct shadow=same\n`;
     }
     if (sameImplRange(entry, c.row)) recordEvidence(s, entry, c.row);
@@ -235,7 +238,10 @@ const sameOk = (e: PyObject, id: unknown, c: Ctx, unv: boolean): boolean =>
   (c.r.verified || (unv && (c.r.identity.kind === "unverified" || sameImplRange(e, c.row)))) &&
   (!c.r.hasClaim || sr.POS_INT.test(c.r.itemId) || (unv && c.r.itemId === "")) &&
   !(sr.PR_DASH.test(c.row.ref) && !sr.PR_DASH.test(c.raw)) &&
-  !isUnproven(c.raw, c.row.ref) &&
+  (!isUnproven(c.raw, c.row.ref) ||
+    (c.r.verified &&
+      isCleanScopeRefUrl(c.raw) &&
+      (c.row.ref.length < 64 || !UNPROVEN.test(c.r.claimName)))) &&
   (!e.has("ref_shadow") || c.r.identity.kind === "unknown" || unv);
 
 function finishPrior(s: Scan, row: Receipt, verified: boolean): PriorResult {
@@ -287,7 +293,7 @@ export function prior(
       continue;
     }
     if (!sameOk(entry, id, c, unv)) return { state: "identity" };
-    if (r.verified) addPr(s, pos, entry);
+    if (r.verified) addPr(s, pos, entry, c.r);
     // shadow_match runs for implementations before filtering by range, never for review rounds.
     if (
       entry.get("event") === "implementation" &&

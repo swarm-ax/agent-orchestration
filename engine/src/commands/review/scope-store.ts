@@ -55,13 +55,11 @@ export function recordScope(
 ): CommandResult {
   const raw = typed.ref;
   const full = options?.full === true;
-  if (full && RETRY_NEEDS_PARSER.test(raw))
-    return { status: "defer", reason: "scope receipt identity" };
   const resolved = resolveScopeInput(typed.repo, raw, where, options?.git, full);
   if (resolved === undefined) return { status: "defer", reason: "scope remote URL" };
   const argv = options?.argv;
   const allowUnverified = full && (!resolved.verified || resolved.identity.kind === "unknown");
-  if (allowUnverified && argv === undefined)
+  if (allowUnverified && (argv === undefined || RETRY_NEEDS_PARSER.test(raw)))
     return { status: "defer", reason: "scope receipt identity" };
   const row = { ...typed, ref: resolved.label };
   const ok = (prefix = "") =>
