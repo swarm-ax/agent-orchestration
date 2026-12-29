@@ -32,6 +32,7 @@ type Result = {
   reason?: string;
   jobUrl?: string;
   details?: string[];
+  next?: string;
   expectedHead?: string;
   prs?: number[];
 };
@@ -68,6 +69,24 @@ function parseWait(args: readonly string[], usage: string) {
   return { prs, head, json, interval, timeout };
 }
 
+const MAX_EJECTION_DETAILS = 5;
+
+export function ejectionNext(
+  pr: number,
+  head: string | null,
+  reason: string,
+  jobUrl: string,
+): string {
+  const cli = `node engine/tooling/land-queue/cli.ts enqueue ${pr} --head`;
+  if (/conflict|retarget/iu.test(reason))
+    return `resolve conflicts against the base branch, re-verify CI and review, then re-enqueue with ${cli} <new-head>`;
+  if (/unresolved-threads/iu.test(reason))
+    return `resolve open review threads, then re-enqueue with ${cli} ${head}`;
+  if (/functional-defect|failed check|fail:/iu.test(reason))
+    return `inspect ${jobUrl}, fix the defect, pass CI and review, then re-enqueue with ${cli} <new-head>`;
+  return `fix ${reason} (see ${jobUrl}), verify checks, then re-enqueue with ${cli} ${head}`;
+}
+
 function describe(result: Result): string {
   const { outcome, pr, head } = result;
   const base = `${outcome}: #${pr} head=${head}`;
@@ -76,8 +95,18 @@ function describe(result: Result): string {
       return `${base} merge_commit=${result.mergeCommit}`;
     case "head-changed":
       return `head-changed: #${pr} expected=${result.expectedHead} actual=${head}`;
-    case "ejected":
-      return `${base} reason=${result.reason} job=${result.jobUrl}`;
+    case "ejected": {
+      const details = (result.details ?? [])
+        .map((line) => line.trim())
+        .filter((line) => line !== "")
+        .slice(0, MAX_EJECTION_DETAILS)
+        .map((line) => `detail: ${line}`);
+      return [
+        `${base} reason=${result.reason} job=${result.jobUrl}`,
+        ...details,
+        `next: ${result.next}`,
+      ].join("\n");
+    }
     case "timeout":
       return `timeout: ${result.prs?.map((number) => `#${number}`).join(", ")}`;
     case "closed":
@@ -111,7 +140,8 @@ async function ejection(github: WaitDeps["github"], { pr, head }: Result, window
   }
   if (failure === undefined) return undefined;
   const { reason, jobUrl, details } = failure;
-  return { outcome: "ejected", pr, head, reason, jobUrl, details } as const;
+  const next = ejectionNext(pr, head, reason, jobUrl);
+  return { outcome: "ejected", pr, head, reason, jobUrl, details, next } as const;
 }
 
 async function departure(
