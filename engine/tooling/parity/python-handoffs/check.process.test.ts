@@ -73,7 +73,7 @@ void test("a higher total than the base warns in one line and exits 0", (t) => {
   const root = repo(t);
   write(root, "src/owned/b.ts", 'deferNow("c");\n');
   const script = "tooling/parity/python-handoffs/check.ts";
-  for (const name of ["check.ts", "scan.ts"])
+  for (const name of ["action-errors.ts", "check.ts", "scan.ts"])
     copyFileSync(join(import.meta.dirname, name), join(root, dirname(script), name));
   write(root, "package.json", '{"type":"module"}');
   symlinkSync(join(import.meta.dirname, "../../../node_modules"), join(root, "node_modules"));
@@ -412,4 +412,82 @@ void test("equivalent patterns in one manifest are one claim", (t) => {
     checkHandoffs(root, "HEAD").errors.join(),
     /claimed by O1\.json "owned\/" and O2\.json "owned\/"; action/u,
   );
+});
+
+void test("reports action errors from cross-file callers, once per throw", (t) => {
+  const root = repo(t);
+  write(
+    root,
+    "src/owned/input.ts",
+    [
+      'export function single() { throw new Error("bad input; action: fix it"); }',
+      "export function multi() {",
+      "  throw new Error(",
+      "    `bad ${input}\naction: fix it`,",
+      "  );",
+      "}",
+      'export const native = () => { throw new Error("bad input; action: fix it"); };',
+    ].join("\n"),
+  );
+  write(
+    root,
+    "src/owned/entry.ts",
+    'export { single as validate, multi, native } from "./input.ts";',
+  );
+  write(
+    root,
+    "src/owned/caller.ts",
+    [
+      'import * as input from "./entry.ts";',
+      'import { deferNow as fallback } from "./result.ts";',
+      "function parse() { input.multi(); }",
+      "export function run() {",
+      "  try { input.validate(); parse(); } catch (error) { return fallback(String(error)); }",
+      "}",
+      "export function refuse() {",
+      "  try { input.native(); } catch (error) { console.error(String(error)); return 1; }",
+      "}",
+    ].join("\n"),
+  );
+  const { summary, warnings } = checkHandoffs(root, "HEAD");
+  assert.match(summary, /2 hidden handoff\(s\) among 3 action error\(s\)/u);
+  assert.deepEqual(
+    warnings
+      .map((warning) => /^warning: (src\/[^:]+:\d+): action error/u.exec(warning)?.[1])
+      .filter((path) => path !== undefined),
+    ["src/owned/input.ts:1", "src/owned/input.ts:3"],
+  );
+});
+
+void test("distinguishes native guards and resolves synchronous callback wrappers", (t) => {
+  const root = repo(t);
+  write(
+    root,
+    "src/owned/a.ts",
+    [
+      'function checked() { throw new Error("action: fix the input"); }',
+      'function native() { throw new Error("action: fix the other input"); }',
+      "function wrap(run: () => unknown) {",
+      '  try { return run(); } catch { return { status: "defer" }; }',
+      "}",
+      "export function shadowed(checked: () => unknown) { wrap(checked); }",
+      "export function deferred() { wrap(() => [1].map(() => checked())); }",
+      "export function refused() {",
+      "  try { native(); } catch (error) {",
+      '    if (error instanceof Error) return { status: "handled" };',
+      '    return { status: "defer" };',
+      "  }",
+      "}",
+      "export function typed() {",
+      "  try { native(); } catch (error) {",
+      "    if (error instanceof Deferral) return deferNow(error.message);",
+      "    throw error;",
+      "  }",
+      "}",
+    ].join("\n"),
+  );
+  const { summary, warnings } = checkHandoffs(root, "HEAD");
+  assert.match(summary, /1 hidden handoff\(s\) among 2 action error\(s\)/u);
+  assert.match(warnings.join("\n"), /src\/owned\/a\.ts:1: action error/u);
+  assert.doesNotMatch(warnings.join("\n"), /src\/owned\/a\.ts:2: action error/u);
 });

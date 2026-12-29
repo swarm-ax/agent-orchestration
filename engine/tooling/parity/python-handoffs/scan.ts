@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 
 /** Calls that hand off. A new helper name counts once, at the primitive in its body. */
-const HANDOFF_CALLS = new Set([
+export const HANDOFF_CALLS = new Set([
   "conflictDefer",
   "Defer",
   "defer",
@@ -16,7 +16,7 @@ const HANDOFF_CALLS = new Set([
 ]);
 // Cheap prefilter: a file without any of these (or an escape that could spell one) has no site.
 const MAY_HAND_OFF = /defer|python3|bridge\.py|\\[ux]/iu;
-type AstNode = { type: string; [key: string]: unknown };
+export type AstNode = { type: string; [key: string]: unknown };
 type ParseSyncFn = (
   filename: string,
   sourceText: string,
@@ -30,7 +30,7 @@ function loadParseSync(): ParseSyncFn {
 
 const parseSync = loadParseSync();
 
-function isNode(value: unknown): value is AstNode {
+export function isNode(value: unknown): value is AstNode {
   return (
     typeof value === "object" && value !== null && "type" in value && typeof value.type === "string"
   );
@@ -77,9 +77,9 @@ const VAR_SCOPES = new Set([
   "TSModuleDeclaration",
 ]);
 
-type Visit = { node: AstNode; up: Visit | undefined };
+export type Visit = { node: AstNode; up: Visit | undefined };
 
-function unwrap(value: unknown): AstNode | undefined {
+export function unwrap(value: unknown): AstNode | undefined {
   let node = isNode(value) ? value : undefined;
   while (node !== undefined && WRAPPERS.has(node.type))
     node = isNode(node["expression"]) ? node["expression"] : undefined;
@@ -87,7 +87,7 @@ function unwrap(value: unknown): AstNode | undefined {
 }
 
 /** The value of a string literal or a template without expressions. */
-function staticString(value: unknown): string | undefined {
+export function staticString(value: unknown): string | undefined {
   const node = unwrap(value);
   if (node?.type === "Literal")
     return typeof node["value"] === "string" ? node["value"] : undefined;
@@ -98,7 +98,7 @@ function staticString(value: unknown): string | undefined {
 }
 
 /** A property or member name: written out, or a computed static string. Never a variable. */
-function nameOf(key: unknown, computed: unknown): string | undefined {
+export function nameOf(key: unknown, computed: unknown): string | undefined {
   if (computed !== true && isNode(key) && typeof key["name"] === "string") return key["name"];
   return staticString(key);
 }
@@ -260,7 +260,7 @@ function declaredIn(node: AstNode, from?: AstNode): string[] {
 }
 
 /** The nearest ancestor whose `names` include `name`. */
-function scopeOf(name: string, visit: Visit, names = declaredIn): AstNode | undefined {
+export function scopeOf(name: string, visit: Visit, names = declaredIn): AstNode | undefined {
   for (let from = visit, above = visit.up; above !== undefined; from = above, above = above.up)
     if (names(above.node, from.node).includes(name)) return above.node;
   return undefined;
@@ -280,7 +280,7 @@ function isPrimitive(name: string, visit: Visit, { aliases, typeOnly }: Imports)
   return scopeOf(name, visit, opaqueIn) !== scope;
 }
 
-function isSite(visit: Visit, imports: Imports): boolean {
+export function isSite(visit: Visit, imports: Imports): boolean {
   const { node } = visit;
   if (isCall(node)) {
     const callee = unwrap(node["callee"]);
@@ -294,11 +294,9 @@ function isSite(visit: Visit, imports: Imports): boolean {
 }
 
 /** Every runtime node with its ancestors. */
-function visits(program: AstNode): Visit[] {
+export function runtimeVisits(program: AstNode, parent?: Visit): Visit[] {
   const all: Visit[] = [];
-  const stack: Array<{ value: unknown; up: Visit | undefined }> = [
-    { value: program, up: undefined },
-  ];
+  const stack: Array<{ value: unknown; up: Visit | undefined }> = [{ value: program, up: parent }];
   for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
     const { value, up } = item;
     if (typeof value !== "object" || value === null) continue;
@@ -313,11 +311,15 @@ function visits(program: AstNode): Visit[] {
   return all;
 }
 
-export function countHandoffs(file: string, source: string): number {
-  if (!MAY_HAND_OFF.test(source)) return 0;
+export function parseVisits(file: string, source: string): Visit[] {
   const { program, errors } = parseSync(file, source);
   if (errors.length > 0) throw new Error(`cannot parse ${file}; action: pnpm -C engine typecheck`);
-  const all = visits(program);
+  return runtimeVisits(program);
+}
+
+export function countHandoffs(file: string, source: string): number {
+  if (!MAY_HAND_OFF.test(source)) return 0;
+  const all = parseVisits(file, source);
   // Local names of imported primitives, and bindings handed to a call or an argument vector.
   const aliases = new Set<string>();
   const typeOnly = new Set<string>();

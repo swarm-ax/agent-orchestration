@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { scanActionErrors } from "./action-errors.ts";
 import { countHandoffs } from "./scan.ts";
 
 const SOURCE = /^src\/.*(?<!\.test)\.ts$/u;
@@ -145,9 +146,12 @@ export function checkHandoffs(
   engineRoot: string,
   base: string,
 ): { errors: string[]; warnings: string[]; rows: Row[]; summary: string } {
+  const sources = new Map<string, string>();
   const head = new Map<string, number>();
   for (const path of sourcePaths(globSync("src/**/*.ts", { cwd: engineRoot }))) {
-    const count = countHandoffs(path, readFileSync(join(engineRoot, path), "utf8"));
+    const source = readFileSync(join(engineRoot, path), "utf8");
+    sources.set(path, source);
+    const count = countHandoffs(path, source);
     if (count > 0) head.set(path, count);
   }
   const batches = readBatches(engineRoot);
@@ -158,7 +162,11 @@ export function checkHandoffs(
     return rows.filter((row) => owners.includes(row.batch));
   };
   const errors: string[] = [];
-  const warnings: string[] = [];
+  const { all, hidden } = scanActionErrors(sources);
+  const warnings = hidden.map(
+    ({ path, line }) =>
+      `warning: ${path}:${line}: action error can hand off to Python; action: return a native refusal or use an explicit deferral at the throw site`,
+  );
   for (const [path, count] of head) {
     const owners = rowsOf(path);
     for (const row of owners) {
@@ -186,7 +194,11 @@ export function checkHandoffs(
     }
   }
   const total = [...head.values()].reduce((sum, count) => sum + count, 0);
-  const size = `${total} handoff sites in ${head.size} files`;
+  const audit =
+    all.length === 0
+      ? ""
+      : `; ${hidden.length} hidden handoff(s) among ${all.length} action error(s)`;
+  const size = `${total} handoff sites in ${head.size} files${audit}`;
   let changes: ReturnType<typeof changesSince>;
   try {
     changes = changesSince(engineRoot, base, head);
