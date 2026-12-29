@@ -1,7 +1,7 @@
 import { helpText } from "../commands/shared/help.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { flagText, parseFlags, type Spec } from "./argv.ts";
-import { requireEmptySandbox } from "./sandbox.ts";
+import { flagText, isFlagWord, parseArgs, type ArgsSpec } from "./argv.ts";
+import { requireEmptySandbox, requireNoLedgerOverride, requireNoPathOverrides } from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -13,12 +13,15 @@ import {
 
 const RETRO_CHECK_VALUED = {
   "--repo": null,
+  "--repo-dir": null,
   "--dispatch": null,
   "--signature": null,
   "--file": null,
   "--base": null,
   "--head": null,
   "--diff-base": null,
+  "--new-path": null,
+  "--deleted-path": null,
   "--issue-body": null,
   "--owner-approved": null,
   "--claim": null,
@@ -27,12 +30,17 @@ const RETRO_CHECK_VALUED = {
   "--issue": null,
   "--target-repo": null,
   "--upstream-issue": null,
+  "--closed-issue": null,
+  "--plans-dir": null,
+  "--ledger": null,
+  "--assets": null,
   "--now": null,
 } as const;
 
+const RETRO_CHECK_REPEAT: readonly string[] = ["--new-path", "--deleted-path", "--closed-issue"];
 const RETRO_CHECK_SWITCHES: readonly string[] = ["--release", "--full"];
 
-const RETRO_CHECK: Spec = {
+const RETRO_CHECK: ArgsSpec = {
   command: "retro-check",
   usageTail: " (scale: --full --help)",
   valued: RETRO_CHECK_VALUED,
@@ -42,14 +50,51 @@ const RETRO_CHECK: Spec = {
     ["--dispatch", "--file"],
     ["--rows", "--issue", "--release"],
   ],
-  lastWins: [...Object.keys(RETRO_CHECK_VALUED), ...RETRO_CHECK_SWITCHES],
+  repeat: RETRO_CHECK_REPEAT,
+  lastWins: [
+    ...Object.keys(RETRO_CHECK_VALUED).filter((name) => !RETRO_CHECK_REPEAT.includes(name)),
+    ...RETRO_CHECK_SWITCHES,
+  ],
 };
 
 /** A repository name `_repo_key` and `_shown` leave unchanged: one short path segment. */
 export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
+/** Strip argparse `action="extend", nargs="*"` `--paths` tokens before strict flag parsing. */
+function stripPathsOption(argv: readonly string[]): { rest: string[]; hasPaths: boolean } {
+  const rest: string[] = [];
+  let hasPaths = false;
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--") deferNow("separator needs argparse");
+    if (token === "--paths" || token.startsWith("--paths=")) {
+      if (i > 0 && Object.hasOwn(RETRO_CHECK_VALUED, argv[i - 1] ?? ""))
+        deferNow("paths token follows valued flag");
+      if (token === "--paths") {
+        hasPaths = true;
+        while (i + 1 < argv.length) {
+          const next = argv[i + 1] ?? "";
+          if (next.startsWith("-")) break;
+          if (!isFlagWord(next)) deferNow("paths value needs argparse");
+          i++;
+        }
+        continue;
+      }
+      if (!isFlagWord(token.slice("--paths=".length))) deferNow("paths value needs argparse");
+      hasPaths = true;
+      continue;
+    }
+    rest.push(token);
+  }
+  return { rest, hasPaths };
+}
+
 /** `_retro_mode_valid` for the flags this port reads, in the oracle's order. */
-function checkMode(get: (name: string) => string | undefined, release: boolean): void {
+function checkMode(
+  get: (name: string) => string | undefined,
+  release: boolean,
+  extra: { hasNewPath: boolean; hasDeletedPath: boolean; hasPaths: boolean },
+): void {
   const dispatch = get("--dispatch");
   if (get("--owner-approved") !== undefined) {
     if (dispatch === undefined) refuse("use --owner-approved with --dispatch ITEM");
@@ -64,29 +109,43 @@ function checkMode(get: (name: string) => string | undefined, release: boolean):
     refuse("use --landing-lane for --head and --dispatch or --landing-lane for --base");
   if (get("--target-repo") !== undefined || get("--upstream-issue") !== undefined)
     refuse("use --target-repo and --upstream-issue with --upstream TRACKING-ISSUE");
-  if (dispatch === undefined && get("--diff-base") !== undefined)
+  if (
+    dispatch === undefined &&
+    (get("--diff-base") !== undefined || extra.hasDeletedPath || extra.hasNewPath)
+  )
     refuse("use --dispatch ITEM for --diff-base, --new-path or --deleted-path");
-  if (dispatch === undefined && get("--issue-body") !== undefined)
+  if (dispatch === undefined && (extra.hasPaths || get("--issue-body") !== undefined))
     refuse("use --dispatch ITEM for --paths or --issue-body");
 }
 
 /**
  * `orch.py retro-check` in a sandbox without assets, ledger, plans, git or checkout policy:
- * the missing `--repo` usage error, the mode refusals (including `--issue-body`), `--full`,
- * `--now`, repeated flags (`lastWins`), and the empty-ledger report. Reservations, dispatches,
- * landing lanes, upstream filing and every real ledger defer.
+ * the missing `--repo` usage error, the mode refusals (including `--paths`, `--new-path`,
+ * `--deleted-path`, `--issue-body`), `--closed-issue`, `--repo-dir .`, `--assets`, `--ledger`,
+ * `--plans-dir`, `--full`, `--now`, repeated flags (`lastWins`), and the empty-ledger report.
+ * Reservations, dispatches, landing lanes, upstream filing and every real ledger defer.
  */
 export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const help = helpText("retro-check", argv, env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   return guarded(() => {
-    const flags = parseFlags(RETRO_CHECK, argv);
+    const { rest, hasPaths } = stripPathsOption(argv);
+    const { flags, repeated } = parseArgs(RETRO_CHECK, rest);
     const get = (name: string): string | undefined => flagText(flags, name);
     requireEmptySandbox(env);
+    const repoDir = get("--repo-dir");
+    if (repoDir !== undefined && repoDir !== ".") deferNow("repo-dir needs checkout lookup");
+    requireNoPathOverrides(env.cwd, get("--assets"), get("--plans-dir"));
+    const ledger = get("--ledger");
+    if (ledger !== undefined) requireNoLedgerOverride(env.cwd, ledger);
     const repo = get("--repo") ?? "";
     if (!PLAIN_REPO.test(repo)) return deferNow("repository name needs normalising");
     const release = flags.has("--release");
-    checkMode(get, release);
+    checkMode(get, release, {
+      hasNewPath: (repeated.get("--new-path")?.length ?? 0) > 0,
+      hasDeletedPath: (repeated.get("--deleted-path")?.length ?? 0) > 0,
+      hasPaths,
+    });
     const [dispatch, file] = [get("--dispatch"), get("--file")];
     if (get("--signature") !== undefined && dispatch === undefined)
       refuse("use --dispatch ITEM with --signature");

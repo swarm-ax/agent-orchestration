@@ -11,6 +11,7 @@ import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
+export { prepareNudgeQualityLedger, type NudgeQualityLedger } from "./board-nudge-quality.ts";
 
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const SHA256 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);

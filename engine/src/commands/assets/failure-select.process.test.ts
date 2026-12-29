@@ -155,8 +155,9 @@ function compare(t: TestContext, c: Case): void {
     assert.deepEqual([readFileSync(ts.ledger), readFileSync(py.ledger)], before);
   }
   if (c.defer !== undefined) return;
-  assert.equal(snapshot(ts.ledger).length, c.code === 1 || c.dryRun === true ? 0 : 1);
-  if (c.code === 1 || c.dryRun === true)
+  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true;
+  assert.equal(snapshot(ts.ledger).length, noWrite ? 0 : 1);
+  if (noWrite)
     assert.deepEqual(
       readdirSync(ts.home).filter((name) => name.includes(".lock")),
       [],
@@ -244,13 +245,11 @@ const regressionCases: Record<string, Case> = {
     args: ["--select", "--idempotency-key=one --available sample:model"],
     result: ARGPARSE_ERROR,
     code: 2,
-    defer: pythonRegex("flag --select needs Python"),
   },
   "F1 outer short help is not a selection value": {
     args: ["--select", "-hx --available sample:model"],
     result: ARGPARSE_ERROR,
     code: 2,
-    defer: pythonRegex("flag --select needs Python"),
   },
   "F2 ambiguous long option is not an available value": {
     args: ["--select=--available '--a=x y'"],

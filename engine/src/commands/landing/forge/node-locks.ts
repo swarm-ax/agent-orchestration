@@ -3,6 +3,7 @@
 // checks come first, so an unusable file gives the same `LandingLockUnusable` text.
 import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
 
+import { markLock } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { tryLockDb } from "../../shared/lock-db.ts";
 import { PyOSError } from "./errors.ts";
@@ -84,6 +85,7 @@ function tryLock<T>(
   work: () => T,
   before?: () => void,
 ): { readonly value: T } | undefined {
+  markLock();
   if (!path.endsWith(".lock.sqlite")) throw new Defer("Python takes this landing lock with flock");
   if (before) {
     const busy = writerActive(path);

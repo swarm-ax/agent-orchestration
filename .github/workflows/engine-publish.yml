@@ -1,16 +1,34 @@
 name: Publish verified engine
+# The request_id lets the dispatcher find its run; a blank name keeps the default.
+run-name: ${{ inputs.request_id && format('engine-publish {0}', inputs.request_id) || '' }}
 on:
   push: { branches: [main] }
   workflow_dispatch:
     inputs:
       ref:
-        description: Commit to verify; it must be on main
+        description: Commit to verify; it must be on main, except for a prebuilt candidate
         type: string
         default: main
       publish:
         description: Publish it as well; needs ENGINE_PUBLISH_LIVE
         type: boolean
         default: false
+      land_run_id:
+        description: Land queue run that validated and built ref (prebuilt mode)
+        type: string
+        default: ""
+      prebuilt_artifact:
+        description: ID of the engine-assets artifact of that run
+        type: string
+        default: ""
+      prebuilt_digest:
+        description: Digest of its seven files
+        type: string
+        default: ""
+      request_id:
+        description: Correlation ID shown in the run name
+        type: string
+        default: ""
 
 permissions: { contents: read }
 
@@ -23,11 +41,14 @@ jobs:
   verify:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
-    permissions: { contents: read, actions: read, attestations: read }
+    permissions: { contents: read, actions: read, attestations: read, statuses: read }
     outputs:
       sha: ${{ steps.target.outputs.sha }}
       already_published: ${{ steps.release.outputs.already_published }}
       build: ${{ steps.release.outputs.build }}
+      prebuilt: ${{ steps.release.outputs.prebuilt }}
+      already_attested: ${{ steps.existing.outputs.skip_attest }}
+      run_attempt: ${{ steps.target.outputs.run_attempt }}
       source_hash: ${{ steps.release.outputs.source_hash }}
       skill_identity: ${{ steps.identity.outputs.skill_identity }}
       skill_identity_text: ${{ steps.identity.outputs.skill_identity_text }}
@@ -39,9 +60,70 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref }}
+          LAND_RUN_ID: ${{ inputs.land_run_id }}
+          PREBUILT_ARTIFACT: ${{ inputs.prebuilt_artifact }}
+          PREBUILT_DIGEST: ${{ inputs.prebuilt_digest }}
+          REQUEST_ID: ${{ inputs.request_id }}
         run: |
+          # The C locale keeps the ranges ASCII; a UTF-8 collation puts letters such as é inside them.
+          (LC_ALL=C; [[ -z "${REQUEST_ID:-}" || "$REQUEST_ID" =~ ^[A-Za-z0-9._:-]{1,64}$ ]]) ||
+            { echo "::error::request_id must be 1 to 64 characters of A-Z a-z 0-9 . _ : -" >&2; exit 1; }
           sha="$GITHUB_SHA"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          # Prebuilt mode publishes a land queue candidate before main moves to it. Every guard fails closed.
+          if [[ -n "$LAND_RUN_ID$PREBUILT_ARTIFACT$PREBUILT_DIGEST" ]]; then
+            refuse() { echo "::error::Prebuilt publication refused: $1" >&2; exit 1; }
+            # Guard 1: only a dispatch on main that names the land run and a full SHA.
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main && "$LAND_RUN_ID" =~ ^[1-9][0-9]*$ ]] ||
+              refuse "it needs a workflow_dispatch on main with a numeric land_run_id"
+            [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || refuse "ref must be a full commit SHA"
+            [[ "$PREBUILT_ARTIFACT" =~ ^([1-9][0-9]*)?$ && "$PREBUILT_DIGEST" =~ ^([0-9a-f]{64})?$ ]] ||
+              refuse "prebuilt_artifact or prebuilt_digest is malformed"
+            sha=$REF
+            # Guard 2: a fast-forward of main that a live land batch points at.
+            main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]]
+            status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$main_sha...$sha?per_page=1" --jq .status)
+            [[ "$status" == ahead ]] || refuse "$sha is not a fast-forward of main"
+            batches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/land/batch-" \
+              --jq ".[] | select(.object.sha == \"$sha\" and .object.type == \"commit\") | .ref
+                | select(type == \"string\" and startswith(\"refs/heads/land/batch-\"))")
+            [[ -n "$batches" ]] || refuse "no land/batch-* branch points at $sha"
+            # Guard 3: one attempt of a land queue run of main, whose validation jobs passed.
+            attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID" | jq -er \
+              'select((.path | split("@")[0]) == ".github/workflows/land-queue.yml" and .head_branch == "main"
+                and (.event == "workflow_dispatch" or .event == "schedule"))
+                | .run_attempt | select(type == "number" and . >= 1 and . == floor)') ||
+              refuse "run $LAND_RUN_ID is not a land queue run of main"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID/attempts/$attempt/jobs?per_page=100" \
+              --jq '.jobs[]' | jq -se '. as $jobs | all(("validate", "typescript", "native-engine");
+                . as $gate | [$jobs[] | select(.name | startswith($gate + " / ")) | .conclusion]
+                | any(. == "success") and all(. == "success" or . == "skipped"))' >/dev/null ||
+              refuse "validate, typescript and native-engine did not all pass in attempt $attempt of run $LAND_RUN_ID"
+            # Guard 4: the newest status of each context is a success of its own app. The status API
+            # names no app ID, so each app is pinned by its bot account. Contexts ignore case.
+            statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" --jq '.[]' | jq -s .)
+            newest='def newest($context): map(select((.context | ascii_downcase) == $context))[0] // {creator: {}, avatar_url: ""};'
+            jq -e "$newest"'
+              def by($login; $id): .state == "success" and .creator.login == $login and .creator.id == $id
+                and .creator.type == "Bot";
+              (newest("ao-land-verified") | by("github-actions[bot]"; 41898282)
+                and (.avatar_url | startswith("https://avatars.githubusercontent.com/in/15368?")))
+              and (newest("ao-land-certified") | by("swarm-ax-land-queue[bot]"; 374851420))' <<< "$statuses" >/dev/null ||
+              refuse "$sha lacks a successful ao-land-verified or ao-land-certified status"
+            # The certificate is also the producer record: the land App names there the run attempt, and
+            # hashes the batch ref and the artifact that it hands over.
+            records=$(while IFS= read -r batch; do
+              sum=$(printf '%s\n' "$batch" "$PREBUILT_ARTIFACT" "$PREBUILT_DIGEST" | sha256sum)
+              echo "ao-producer-v1 ${sum%% *}"
+            done <<< "$batches")
+            jq -e --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID/attempts/$attempt" \
+              --arg records "$records" "$newest"'
+              newest("ao-land-certified") | .target_url == $url
+                and (.description as $record | $records | split("\n") | index([$record]) != null)' <<< "$statuses" >/dev/null ||
+              refuse "the certificate of $sha records another run attempt, batch ref or artifact"
+            echo "run_attempt=$attempt" >> "$GITHUB_OUTPUT"
+            echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             sha=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" -f sha="${REF:-main}" -F per_page=1 --jq '.[0].sha')
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The ref input does not name a commit" >&2; exit 1; }
             main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
@@ -56,6 +138,18 @@ jobs:
           ref: ${{ steps.target.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Guard 5: before any code of the candidate runs. A batch that changes these workflows lands first
+      # and is built by the push run.
+      - name: Require the build workflows of main
+        if: inputs.land_run_id != ''
+        shell: bash
+        env:
+          MAIN_SHA: ${{ steps.target.outputs.main_sha }}
+        run: |
+          git diff --quiet "$MAIN_SHA" HEAD -- .github/workflows/engine-build.yml .github/workflows/engine-publish.yml || {
+            echo "::error::Prebuilt publication refused: the build or publish workflow differs from main" >&2
+            exit 1
+          }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -71,6 +165,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LIVE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}
           TARGET_SHA: ${{ steps.target.outputs.sha }}
+          LAND_RUN_ID: ${{ inputs.land_run_id }}
         run: |
           source_hash=$(node engine/tooling/build-identity.ts)
           [[ "$source_hash" =~ ^[0-9a-f]{64}$ ]]
@@ -98,9 +193,12 @@ jobs:
           const selected = sourceInputSelectionPaths();
           const specs = ["engine", ...selected.filter(path => !path.startsWith("engine/"))];
           const { files } = snapshotAtCommit(".", "HEAD", new Map(), specs, new Set(selected));
-          const workflow = ".github/workflows/engine-publish.yml";
-          const text = execFileSync("git", ["show", process.env.GITHUB_SHA + ":" + workflow], { encoding: "utf8" });
-          console.log(computeSourceHash({ files: new Map(files).set(workflow, () => text) }).fullHash);
+          const built = new Map(files);
+          for (const workflow of [".github/workflows/engine-publish.yml", ".github/workflows/engine-build.yml"]) {
+            const text = execFileSync("git", ["show", process.env.GITHUB_SHA + ":" + workflow], { encoding: "utf8" });
+            built.set(workflow, () => text);
+          }
+          console.log(computeSourceHash({ files: built }).fullHash);
           JS
             )
             [[ "$built_hash" == "$source_hash" ]] || {
@@ -126,10 +224,15 @@ jobs:
               fi
             fi
           fi
-          echo "build=true" >> "$GITHUB_OUTPUT"
+          if [[ -n "${LAND_RUN_ID:-}" ]]; then
+            echo "prebuilt=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "source_hash=$source_hash" >> "$GITHUB_OUTPUT"
       # Nothing is built for a release that passes this check, and a release that fails it cannot be replaced.
       - name: Verify the existing release
+        id: manifest
         if: steps.release.outputs.already_published == 'true'
         shell: bash
         env:
@@ -146,6 +249,51 @@ jobs:
             'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].release_tag == $tag' \
             "$dir/manifest.json" >/dev/null || { echo "::error::Release manifest metadata mismatch: $tag" >&2; exit 1; }
           echo "path=$dir/manifest.json" >> "$GITHUB_OUTPUT"
+      - name: Download the released files
+        if: steps.release.outputs.already_published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_HASH: ${{ steps.release.outputs.source_hash }}
+        run: &released-files |
+          released="$RUNNER_TEMP/released"
+          mkdir -- "$released"
+          gh release download "engine-src-$SOURCE_HASH" --repo "$GITHUB_REPOSITORY" --dir "$released"
+          cd "$released" || exit 1
+          files=(agent-orchestration-{darwin-arm64,linux-arm64-gnu,linux-arm64-musl,linux-x64-gnu,linux-x64-musl,node.mjs} manifest.json)
+          [[ "$(find . -mindepth 1 -type f -printf '%P\n' | LC_ALL=C sort)" == "$(printf '%s\n' "${files[@]}")" &&
+            $(find . -mindepth 1 -printf . | wc -c) == 7 ]] ||
+            { echo "::error::The release does not have exactly the seven expected files" >&2; exit 1; }
+          cmp manifest.json "$RUNNER_TEMP/release-manifest/manifest.json" ||
+            { echo "::error::The release serves another manifest.json than the verified one" >&2; exit 1; }
+      - name: Require the released files that the manifest declares
+        if: steps.release.outputs.already_published == 'true'
+        shell: bash
+        env:
+          FILES: released
+          SOURCE_HASH: ${{ steps.release.outputs.source_hash }}
+        run: &declared-files |
+          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          tag="engine-src-$SOURCE_HASH"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
+          cd "$RUNNER_TEMP/$FILES" || exit 1
+          # The installer's size bounds (engine/src/installer/manifest.ts), and one for the manifest.
+          [[ -f manifest.json && ! -L manifest.json ]] && (( $(stat -c %s manifest.json) <= 65536 )) ||
+            { echo "::error::manifest.json is not a regular file of at most 65536 bytes: $tag" >&2; exit 1; }
+          actual=$(for name in linux-{x64,arm64}-{gnu,musl} darwin-arm64 node.mjs; do
+            file="agent-orchestration-$name"
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+            bytes=$(stat -c %s "$file")
+            (( bytes > 0 && bytes <= 268435456 )) ||
+              { echo "::error::$file has $bytes bytes, outside 1 to 268435456" >&2; exit 1; }
+            sum=$(sha256sum < "$file")
+            jq -n --arg name "$name" --arg url "$url/$file" --arg sha256 "${sum%% *}" --argjson bytes "$bytes" \
+              '{key: $name, value: {url: $url, sha256: $sha256, bytes: $bytes}}'
+          done | jq -s from_entries)
+          jq -se --arg tag "$tag" --argjson actual "$actual" \
+            'length == 1 and .[0].release_tag == $tag and .[0].assets == ($actual | del(.["node.mjs"]))
+              and .[0].node == $actual["node.mjs"]' \
+            manifest.json >/dev/null || { echo "::error::manifest.json does not declare these files: $tag" >&2; exit 1; }
       # A version bump changes the skill identity but not the engine, so this also runs for a published engine.
       - name: Compute the skill identity
         id: identity
@@ -167,302 +315,18 @@ jobs:
           console.log("skill_identity=" + fingerprint);
           console.log("skill_identity_text=" + Buffer.from(text).toString("base64"));
           JS
-
-  # Three legs build one commit in parallel. A leg lowers its own input, because engine/src checks
-  # process.platform for daemon paths and Linux-only FIFO handling.
-  build:
-    needs: verify
-    if: needs.verify.outputs.build == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
-    permissions: { contents: read }
-    strategy:
-      matrix:
-        build: [linux-x64, linux-arm64, darwin-arm64]
-    env:
-      BUILD: ${{ matrix.build }}
-      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
-    outputs:
-      linux_x64: ${{ steps.sums.outputs.linux_x64 }}
-      linux_arm64: ${{ steps.sums.outputs.linux_arm64 }}
-      darwin_arm64: ${{ steps.sums.outputs.darwin_arm64 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.verify.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: engine/package.json
-      - run: bash scripts/worktree-setup.sh
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install the cross-build tools
-        run: |
-          venv="$RUNNER_TEMP/native-venv"
-          python3 -m venv "$venv"
-          "$venv/bin/python" -m pip install ziglang==0.16.0
-          zig_path=$(cd "$venv" && find lib -path '*/ziglang/zig' -type f)
-          ln -sfn "../$zig_path" "$venv/bin/zig"
-          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
-          pnpm -C engine setup:cross
-      # The Zig linker signs darwin-arm64 ad hoc, which is what Apple silicon needs to run it.
-      - name: Build the targets of this leg
-        shell: bash
-        working-directory: engine
-        env: &assets { ASSETS: "${{ runner.temp }}/engine-assets" }
-        run: |
-          export PATH="$PWD/node_modules/.bin:$PATH"
-          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
-          export SCRIPTC_CACHE_DIR="$RUNNER_TEMP/scriptc-cache"
-          lowered="$RUNNER_TEMP/native.lowered"
-          trap 'rm -f -- "$lowered"; rm -rf -- "$SCRIPTC_CACHE_DIR"' EXIT
-          rm -rf -- "$SCRIPTC_CACHE_DIR"
-          mkdir -- "$SCRIPTC_CACHE_DIR"
-          mkdir "$ASSETS"
-          source_hash="${SOURCE_HASH:?}"
-          export AO_BUILD_SOURCE_HASH="$source_hash"
-          # Use native-build.ts for release (-O2), stamp and header checks.
-          coverage="$RUNNER_TEMP/native-coverage.digest"
-          case "$BUILD" in
-            linux-x64)
-              node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
-                --coverage-out "$coverage" --emit-lowered "$lowered"
-              node tooling/native-build.ts linux-x64-musl "$ASSETS/agent-orchestration-linux-x64-musl" \
-                --skip-coverage "$coverage" --from-lowered "$lowered"
-              node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
-              ;;
-            linux-arm64)
-              node tooling/native-build.ts linux-arm64-gnu "$ASSETS/agent-orchestration-linux-arm64-gnu" \
-                --coverage-out "$coverage" --emit-lowered "$lowered"
-              node tooling/native-build.ts linux-arm64-musl "$ASSETS/agent-orchestration-linux-arm64-musl" \
-                --skip-coverage "$coverage" --from-lowered "$lowered"
-              ;;
-            darwin-arm64)
-              node tooling/native-build.ts darwin-arm64 "$ASSETS/agent-orchestration-darwin-arm64"
-              ;;
-            *) echo "::error::Unknown build $BUILD" >&2; exit 1 ;;
-          esac
-      - name: Verify executable identities and smoke-test musl and Node
-        if: matrix.build == 'linux-x64'
-        shell: bash
-        working-directory: engine
-        env: *assets
-        run: |
-          check_identity() {
-            local clean spoofed
-            clean=$(env -i "$@" --self-check)
-            spoofed=$(COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$@" --self-check)
-            [[ "$clean" == "$spoofed" ]] || { echo "::error::The environment changes --self-check"; exit 1; }
-            jq -se --arg hash "$SOURCE_HASH" \
-              'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash' <<< "$clean"
-          }
-          musl="$ASSETS/agent-orchestration-linux-x64-musl"
-          bundle="$ASSETS/agent-orchestration-node.mjs"
-          node_bin=$(command -v node)
-          check_identity "$ASSETS/agent-orchestration-linux-x64-gnu"
-          check_identity "$musl"
-          check_identity "$node_bin" "$bundle"
-          wrapper="$RUNNER_TEMP/orch-node"
-          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_bin" "$bundle" > "$wrapper"
-          chmod 0755 "$wrapper"
-          TMPDIR=/tmp node tooling/parity/must-native.ts "$musl" --no-hide-source --musl-smoke
-          TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke
-      - name: Record the checksums of this leg
-        id: sums
-        shell: bash
-        env: *assets
-        run: |
-          cd "$ASSETS" || exit 1
-          echo "${BUILD//-/_}=$(sha256sum agent-orchestration-* | base64 -w0)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: engine-build-${{ matrix.build }}
-          path: ${{ runner.temp }}/engine-assets/*
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
-
-  assemble:
-    needs: [verify, build]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    permissions: { contents: read, actions: read }
-    outputs:
-      digest: ${{ steps.assets.outputs.digest }}
-      artifact: ${{ steps.upload.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.verify.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Collect the files of the three legs
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ASSETS: ${{ runner.temp }}/engine-assets
-          LINUX_X64: ${{ needs.build.outputs.linux_x64 }}
-          LINUX_ARM64: ${{ needs.build.outputs.linux_arm64 }}
-          DARWIN_ARM64: ${{ needs.build.outputs.darwin_arm64 }}
-        run: |
-          mkdir -- "$ASSETS"
-          sums="$RUNNER_TEMP/engine-assets.sha256"
-          for leg in linux-x64 linux-arm64 darwin-arm64; do
-            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "engine-build-$leg" --dir "$ASSETS"
-            name="${leg//-/_}"
-            name="${name^^}"
-            base64 -d <<< "${!name}" >> "$sums"
-          done
-          cd "$ASSETS" || exit 1
-          [[ $(find . -mindepth 1 -printf . | wc -c) == 6 && $(wc -l < "$sums") == 6 ]] || { echo "::error::Expected six built files with checksums" >&2; exit 1; }
-          sha256sum --check --strict "$sums"
-      - name: Write verified content manifest
-        id: assets
-        shell: bash
-        env:
-          ASSETS: ${{ runner.temp }}/engine-assets
-          SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
-          TARGET_SHA: ${{ needs.verify.outputs.sha }}
-        run: |
-          # Schema 2 retains the historical run ID field for the producing workflow.
-          tag="engine-src-$SOURCE_HASH"
-          node engine/tooling/release/content-manifest.ts "$SOURCE_HASH" "$TARGET_SHA" "$GITHUB_RUN_ID" \
-            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag" "$ASSETS"
-          {
-            echo '### Verified engine publication preview (dry run unless live publishing is enabled)'
-            echo '```json'
-            cat "$ASSETS/manifest.json"
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          cd "$ASSETS" || exit 1
-          digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - name: Transfer verified assets for live publication
-        id: upload
-        if: vars.ENGINE_PUBLISH_LIVE == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: engine-assets
-          path: ${{ runner.temp }}/engine-assets/*
-          retention-days: 1
-          if-no-files-found: error
-          overwrite: true
-
-  # Phase A creates the immutable release, once per engine content.
-  publish-release:
-    needs: [verify, assemble]
-    if: needs.verify.outputs.already_published == 'false' && vars.ENGINE_PUBLISH_LIVE == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    # `queue: max`: by default a third run would cancel the one that waits.
-    concurrency: { group: "engine-release-${{ needs.verify.outputs.source_hash }}", cancel-in-progress: false, queue: max }
-    permissions: { contents: write, id-token: write, attestations: write, actions: read }
-    env:
-      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
-      TARGET_SHA: ${{ needs.verify.outputs.sha }}
-    steps:
-      # A commit with the same engine can publish while this job waits.
-      - name: Recheck the release before publication
-        id: recheck
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
-          tag="engine-src-$SOURCE_HASH"
-          if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets --jq '"\(.isDraft) \(.assets | length)"' 2>&1); then
-            [[ "$result" == "false 7" ]] || { echo "::error::Release $tag is incomplete (draft, assets: $result). Delete it and its tag, then run this workflow again." >&2; exit 1; }
-            echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
-            echo "already_published=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
-          tag_err=$(mktemp "$RUNNER_TEMP/tag-check.XXXXXX")
-          trap 'rm -f -- "$tag_err"' EXIT
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>"$tag_err"; then
-            echo "::error::Tag exists without a matching release: $tag. Keeping the tag; inspect or repair the partial release." >&2
-            exit 1
-          elif ! grep -qE '^gh: .* \(HTTP 404\)$' "$tag_err"; then
-            cat "$tag_err" >&2
-            exit 1
-          fi
-          echo "already_published=false" >> "$GITHUB_OUTPUT"
-      - name: Require the exact seven verified files
-        if: steps.recheck.outputs.already_published == 'false'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.assemble.outputs.artifact }}
-          EXPECTED: ${{ needs.assemble.outputs.digest }}
-        run: |
-          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-          cd "$RUNNER_TEMP" || exit 1
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
-          unzip -q assets.zip -d engine-assets
-          cd engine-assets || exit 1
-          files=(manifest.json agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs})
-          [[ $(find . -mindepth 1 -printf . | wc -c) == 7 ]]
-          for file in "${files[@]}"; do
-            [[ -f "$file" && ! -L "$file" ]]
-          done
-          digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
-          [[ "$digest" == "$EXPECTED" ]] || { echo "::error::Verified assets changed"; exit 1; }
-          jq -se --arg hash "$SOURCE_HASH" --arg sha "$TARGET_SHA" --arg run_id "$GITHUB_RUN_ID" \
-            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].head_sha == $sha and .[0].merge_group_run_id == $run_id' \
-            manifest.json >/dev/null || { echo "::error::Verified manifest metadata mismatch"; exit 1; }
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.recheck.outputs.already_published == 'false'
-        with:
-          subject-path: ${{ runner.temp }}/engine-assets/*
-      - name: Create immutable content release
-        if: steps.recheck.outputs.already_published == 'false'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="engine-src-$SOURCE_HASH"
-          cd "$RUNNER_TEMP/engine-assets" || exit 1
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --latest=false \
-            --title "$tag" --notes "Verified engine-publish.yml run $GITHUB_RUN_ID" manifest.json \
-            agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs}
-
-  # Phase B attests the skill identity against the release, whichever run created it.
-  attest-identity:
-    needs: [verify, publish-release]
-    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.verify.outputs.source_hash != '' && (needs.publish-release.result == 'success' || (needs.publish-release.result == 'skipped' && needs.verify.outputs.already_published == 'true')) && vars.ENGINE_PUBLISH_LIVE == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    concurrency: { group: "engine-identity-${{ needs.verify.outputs.skill_identity }}", cancel-in-progress: false, queue: max }
-    permissions: { contents: read, id-token: write, attestations: write, actions: read }
-    env:
-      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
-    steps:
-      - name: Verify the manifest of the immutable release
-        id: manifest
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: *verify-manifest
+      # A published and attested commit ends the run here: nothing is built or written.
       - name: Check the existing identity attestations
         id: existing
+        if: steps.release.outputs.already_published == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SKILL_IDENTITY: ${{ needs.verify.outputs.skill_identity }}
-          SKILL_IDENTITY_TEXT: ${{ needs.verify.outputs.skill_identity_text }}
+          SKILL_IDENTITY: ${{ steps.identity.outputs.skill_identity }}
+          SKILL_IDENTITY_TEXT: ${{ steps.identity.outputs.skill_identity_text }}
           MANIFEST: ${{ steps.manifest.outputs.path }}
           PREDICATE_TYPE: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
-        run: |
+        run: &check-identity |
           [[ "$SKILL_IDENTITY" =~ ^[0-9a-f]{64}$ ]]
           subject="$RUNNER_TEMP/skill-identity.txt"
           base64 -d <<< "$SKILL_IDENTITY_TEXT" > "$subject"
@@ -471,7 +335,9 @@ jobs:
           # One count per page.
           pages="$RUNNER_TEMP/attestation-pages.txt"
           if ! gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/attestations/sha256:$SKILL_IDENTITY" \
-            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 --jq '.attestations | length' > "$pages" 2>"$api_err"; then
+            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 \
+            --jq '.attestations | if type == "array" then length else error("attestations is not an array") end' \
+            > "$pages" 2>"$api_err"; then
             # Only a 404 on the first page means that there are none.
             if ! grep -qE '^gh: .* \(HTTP 404\)$' "$api_err" || grep -qE '^[0-9]+$' "$pages"; then
               cat "$api_err" >&2
@@ -513,6 +379,246 @@ jobs:
             }
           echo "Already attested: $SKILL_IDENTITY for engine-src-$SOURCE_HASH" >> "$GITHUB_STEP_SUMMARY"
           echo "skip_attest=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: verify
+    if: needs.verify.outputs.build == 'true'
+    permissions: { contents: read, actions: read }
+    uses: ./.github/workflows/engine-build.yml # zizmor: ignore[self-repository]
+    with:
+      sha: ${{ needs.verify.outputs.sha }}
+      source_hash: ${{ needs.verify.outputs.source_hash }}
+      upload: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+
+  # Guard 6 of prebuilt mode: the land run built these files. This job can write nothing, so it is the
+  # one that runs them.
+  prebuilt:
+    needs: verify
+    if: needs.verify.outputs.prebuilt == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions: { contents: read, actions: read }
+    env:
+      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
+      TARGET_SHA: ${{ needs.verify.outputs.sha }}
+      BUILD_RUN_ID: ${{ inputs.land_run_id }}
+      BUILD_RUN_ATTEMPT: ${{ needs.verify.outputs.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Require the artifact of the land run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.prebuilt_artifact }}
+          EXPECTED: ${{ inputs.prebuilt_digest }}
+        run: |
+          refuse() { echo "::error::Prebuilt publication refused: $1" >&2; exit 1; }
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] ||
+            refuse "prebuilt_artifact and prebuilt_digest are required"
+          [[ "$BUILD_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || refuse "the attempt of the land run is unknown"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/attempts/$BUILD_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]' | jq -se '[.[] | select(.name == "engine-build / engine-assemble") | .conclusion] == ["success"]' >/dev/null ||
+            refuse "engine-assemble did not pass in run $BUILD_RUN_ID"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg run "$BUILD_RUN_ID" \
+            '.name == "engine-assets" and .expired == false and (.workflow_run.id | tostring) == $run' >/dev/null ||
+            refuse "artifact $ARTIFACT_ID is not the engine-assets of run $BUILD_RUN_ID"
+      - name: Require the exact seven verified files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.prebuilt_artifact }}
+          EXPECTED: ${{ inputs.prebuilt_digest }}
+        run: &seven-files |
+          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          cd "$RUNNER_TEMP" || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
+          # Every entry is checked before anything is written.
+          python3 -I - assets.zip engine-assets <<'PY'
+          import os, stat, sys, zipfile
+
+          targets = "linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64 node.mjs".split()
+          names = ["manifest.json"] + ["agent-orchestration-" + target for target in targets]
+          limits = dict.fromkeys(names, 256 * 1024 * 1024)
+          limits["manifest.json"] = 64 * 1024
+          total_limit = 1024 * 1024 * 1024
+          too_large = "::error::An archive entry exceeds its size limit"
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = archive.infolist()
+              # 0x10 is the DOS directory flag.
+              if sorted(entry.orig_filename for entry in entries) != sorted(names) or any(
+                      stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) or entry.external_attr & 0x10
+                      for entry in entries):
+                  sys.exit("::error::The archive does not hold exactly the seven expected regular files")
+              if (any(entry.file_size > limits[entry.filename] for entry in entries)
+                      or sum(entry.file_size for entry in entries) > total_limit):
+                  sys.exit(too_large)
+              os.mkdir(sys.argv[2])
+              total = 0
+              for entry in entries:
+                  written = 0
+                  with archive.open(entry) as source, open(os.path.join(sys.argv[2], entry.filename), "xb") as out:
+                      while chunk := source.read(1024 * 1024):
+                          written += len(chunk)
+                          total += len(chunk)
+                          if written > limits[entry.filename] or total > total_limit:
+                              sys.exit(too_large)
+                          out.write(chunk)
+          PY
+          cd engine-assets || exit 1
+          digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
+          [[ "$digest" == "$EXPECTED" ]] || { echo "::error::Verified assets changed"; exit 1; }
+          jq -se --arg hash "$SOURCE_HASH" --arg sha "$TARGET_SHA" --arg run_id "$BUILD_RUN_ID" \
+            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].head_sha == $sha and .[0].merge_group_run_id == $run_id
+              and .[0].release_tag == "engine-src-" + $hash' \
+            manifest.json >/dev/null || { echo "::error::Verified manifest metadata mismatch"; exit 1; }
+      - name: Require the prebuilt files that the manifest declares
+        shell: bash
+        env:
+          FILES: engine-assets
+        run: *declared-files
+      - name: Check the identity of the prebuilt executables
+        shell: bash
+        run: |
+          assets="$RUNNER_TEMP/engine-assets"
+          chmod 0755 "$assets"/agent-orchestration-*
+          check_identity() {
+            local clean spoofed
+            clean=$(env -i "$@" --self-check)
+            spoofed=$(COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$@" --self-check)
+            [[ "$clean" == "$spoofed" ]] || { echo "::error::The environment changes --self-check"; exit 1; }
+            jq -se --arg hash "$SOURCE_HASH" \
+              'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash' <<< "$clean"
+          }
+          check_identity "$assets/agent-orchestration-linux-x64-gnu"
+          check_identity "$assets/agent-orchestration-linux-x64-musl"
+          check_identity "$(command -v node)" "$assets/agent-orchestration-node.mjs"
+
+  # Phase A creates the immutable release, once per engine content.
+  publish-release:
+    needs: [verify, build, prebuilt]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' && needs.verify.outputs.already_published == 'false' &&
+      (needs.build.result == 'success' || needs.prebuilt.result == 'success') && vars.ENGINE_PUBLISH_LIVE == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    # `queue: max`: by default a third run would cancel the one that waits.
+    concurrency: { group: "engine-release-${{ needs.verify.outputs.source_hash }}", cancel-in-progress: false, queue: max }
+    permissions: { contents: write, id-token: write, attestations: write, actions: read }
+    env:
+      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
+      TARGET_SHA: ${{ needs.verify.outputs.sha }}
+    steps:
+      # A commit with the same engine can publish while this job waits.
+      - name: Recheck the release before publication
+        id: recheck
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          tag="engine-src-$SOURCE_HASH"
+          if result=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets --jq '"\(.isDraft) \(.assets | length)"' 2>&1); then
+            [[ "$result" == "false 7" ]] || { echo "::error::Release $tag is incomplete (draft, assets: $result). Delete it and its tag, then run this workflow again." >&2; exit 1; }
+            echo "Already published: $tag" >> "$GITHUB_STEP_SUMMARY"
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$result" == "release not found" ]] || { echo "$result" >&2; exit 1; }
+          tag_err=$(mktemp "$RUNNER_TEMP/tag-check.XXXXXX")
+          trap 'rm -f -- "$tag_err"' EXIT
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>"$tag_err"; then
+            echo "::error::Tag exists without a matching release: $tag. Keeping the tag; inspect or repair the partial release." >&2
+            exit 1
+          elif ! grep -qE '^gh: .* \(HTTP 404\)$' "$tag_err"; then
+            cat "$tag_err" >&2
+            exit 1
+          fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
+      # Another publisher's release is adopted only after the checks that the verify job runs on one.
+      - name: Verify the release that another run published
+        if: steps.recheck.outputs.already_published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *verify-manifest
+      - name: Download the files of that release
+        if: steps.recheck.outputs.already_published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *released-files
+      - name: Require the files that its manifest declares
+        if: steps.recheck.outputs.already_published == 'true'
+        shell: bash
+        env:
+          FILES: released
+        run: *declared-files
+      - name: Require the exact seven verified files
+        if: steps.recheck.outputs.already_published == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact || inputs.prebuilt_artifact }}
+          EXPECTED: ${{ needs.build.outputs.digest || inputs.prebuilt_digest }}
+          BUILD_RUN_ID: ${{ inputs.land_run_id || github.run_id }}
+        run: *seven-files
+      - name: Require the files that the manifest declares
+        if: steps.recheck.outputs.already_published == 'false'
+        shell: bash
+        env:
+          FILES: engine-assets
+        run: *declared-files
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.recheck.outputs.already_published == 'false'
+        with:
+          subject-path: ${{ runner.temp }}/engine-assets/*
+      - name: Create immutable content release
+        if: steps.recheck.outputs.already_published == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="engine-src-$SOURCE_HASH"
+          cd "$RUNNER_TEMP/engine-assets" || exit 1
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" --latest=false \
+            --title "$tag" --notes "Verified engine-publish.yml run $GITHUB_RUN_ID" manifest.json \
+            agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs}
+
+  # Phase B attests the skill identity against the release, whichever run created it.
+  attest-identity:
+    needs: [verify, publish-release]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.verify.outputs.source_hash != '' && needs.verify.outputs.already_attested != 'true' && (needs.publish-release.result == 'success' || (needs.publish-release.result == 'skipped' && needs.verify.outputs.already_published == 'true')) && vars.ENGINE_PUBLISH_LIVE == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    concurrency: { group: "engine-identity-${{ needs.verify.outputs.skill_identity }}", cancel-in-progress: false, queue: max }
+    permissions: { contents: read, id-token: write, attestations: write, actions: read }
+    env:
+      SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
+    steps:
+      - name: Verify the manifest of the immutable release
+        id: manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: *verify-manifest
+      - name: Check the existing identity attestations
+        id: existing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKILL_IDENTITY: ${{ needs.verify.outputs.skill_identity }}
+          SKILL_IDENTITY_TEXT: ${{ needs.verify.outputs.skill_identity_text }}
+          MANIFEST: ${{ steps.manifest.outputs.path }}
+          PREDICATE_TYPE: https://github.com/swarm-ax/agent-orchestration/engine-identity/v1
+        run: *check-identity
       # `orch-launcher.sh` looks the engine up by this identity; see engine/src/installer/README.md.
       - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         if: steps.existing.outputs.skip_attest != 'true'

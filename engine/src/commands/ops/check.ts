@@ -1,6 +1,6 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { plainAssets, rejected } from "./check-data.ts";
+import { plainAssets, rejected, transferring } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
@@ -15,12 +15,16 @@ import {
   availabilityLines,
   availableAssets,
   availablePairs,
+  discoveryDriftLines,
+  expandDiscovery,
   plainCatalog,
   preferenceWarnings,
+  readDiscoveryText,
+  type DiscoveryDiff,
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
 import { bundledExample, mapping, plainMapping } from "./check-yaml.ts";
-import { assetsFile, fromCwd, readBounded, readIfPresent, skillFile, textOf } from "./files.ts";
+import { assetsFile, fromCwd, readIfPresent, skillFile } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
 const SPEC: Spec = {
@@ -60,7 +64,10 @@ export function checkedAssets(
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, now)) deferNow("the catalog needs Python's report");
-  if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
+  if (!plainAssets(checked, example, catalog))
+    deferNow(
+      transferring(assets) ? "repository transfers" : "the assets file needs the full check",
+    );
   if (local === undefined && !catalogFresh(shipped, now)) deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }
@@ -70,6 +77,7 @@ function cleanCheck(
   ctx: CheckContext,
   preloaded?: Yaml,
   pairs?: readonly string[],
+  drift?: DiscoveryDiff,
 ): SelectionResult {
   const now = parseCheckNow(flags.get("--now"), ctx.now?.() ?? Date.now());
   const path = assetsFile(ctx, flags.get("--assets"));
@@ -93,6 +101,7 @@ function cleanCheck(
     pairs === undefined
       ? []
       : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
+  const driftLines = discoveryDriftLines(drift, on.has("--full"));
   if (!(
     plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
@@ -107,6 +116,7 @@ function cleanCheck(
     ...gh,
     ...discovery,
     ...lineage,
+    ...driftLines,
     ...warnings,
     ok,
     ...notes,
@@ -163,11 +173,12 @@ export function runCheck(argv: readonly string[], ctx: CheckContext): OpsCommand
     }
     const path = available.slice(1).trimStart();
     if (path === "") return rejected("--available", "@");
-    const read = readBounded(fromCwd(ctx.cwd, path), MAX_LIST);
-    const unreadable = read === "directory" || read === "error";
-    const garbled = typeof read !== "string" && read.length <= MAX_LIST;
-    if (unreadable || (garbled && textOf(read, MAX_LIST) === undefined))
-      return rejected("--available", path);
-    return deferNow("a readable discovery file continues into the full check");
+    const text = readDiscoveryText(ctx, path, "--available", MAX_LIST);
+    if (typeof text !== "string") return text;
+    const expanded = expandDiscovery(ctx, path, text, previous, MAX_LIST);
+    if ("kind" in expanded) return expanded;
+    return plainCatalog(() =>
+      cleanCheck(parsed, ctx, preloaded, availablePairs(expanded.pairs.join(",")), expanded.drift),
+    );
   });
 }

@@ -10,6 +10,7 @@ import {
   boundOf,
   checkUsageLedger,
   emptyExport,
+  flagStamp,
   plansDirOf,
   readUsageAssets,
   requirePlainPaths,
@@ -49,22 +50,30 @@ const SPEC: Spec = {
   lastWins: words(
     "--from --run-id --role --input --sessions --since --plans-dir --model --refresh-from --ledger --assets --catalog --now --refresh --skip-incomplete --full",
   ),
+  repeat: words("--estimate --quality"),
+  exclusive: [words("--refresh --refresh-from")],
 };
 /** The only flags a bulk session capture takes here. */
 const BULK = words("--from --sessions --ledger --assets --now --plans-dir --full");
 const SOURCE_BYTES = 64 * 1024 * 1024;
 const MAX_ROWS = 10_000;
-/** Flags that read a source, a catalog or a plan, or that add refresh and quality fields. */
-const UNSUPPORTED = words(
-  "--input --sessions --since --model --refresh-from --catalog --refresh --skip-incomplete",
-);
+/** Flags that read a source, a catalog or a plan, or that are unsupported in manual capture. */
+const UNSUPPORTED = words("--input --sessions --since --model --catalog --skip-incomplete");
 const METRICS = words(
   "input_tokens output_tokens cached_input_tokens cache_write_input_tokens duration_ms context_input_tokens context_cached_input_tokens context_window usd",
 );
 /** Catalog-only fields: `--estimate` rejects them, and a manual run without `--model` leaves them unknown. */
 const CATALOG_FIELDS = ["context_window", "usd"];
+const ESTIMATE_FIELDS = METRICS.filter((name) => !CATALOG_FIELDS.includes(name));
+const QUALITY_FIELDS = words("rework stall missed_notice");
+const SINGLE_RUN_SOURCES = words("codex manual t3");
+const TOTAL_AND_CACHE: readonly (readonly [string, string])[] = [
+  ["input_tokens", "cached_input_tokens"],
+  ["context_input_tokens", "context_cached_input_tokens"],
+];
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
 const DIGITS = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
+const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
 const SAFE = pythonRegex(String.raw`^[A-Za-z0-9._#:-]\Z`);
 const RETRY = "action: restore catalog, plans and ledger access, then retry usage";
@@ -91,28 +100,70 @@ function cleanRef(ref: string): string {
   return cut === "" ? "item" : cut;
 }
 
-/** `_assignments` for one `--estimate FIELD=N`; a value past 2**53 would not print as Python does. */
-function estimateOf(text: string | undefined): readonly [string, number] | undefined {
-  if (text === undefined) return undefined;
-  const cut = text.indexOf("=");
-  const raw = text.slice(cut + 1);
-  const name = text.slice(0, cut);
-  const real = METRICS.includes(name) && !CATALOG_FIELDS.includes(name);
-  if (cut < 0 || !real || !DIGITS.test(raw) || !Number.isSafeInteger(Number(raw)))
-    return deferNow("estimate form needs Python");
-  return [name, Number(raw)];
+/** `_assignments` for repeated `FIELD=N` flags; values past 2**53 defer because JSON rounds them. */
+function parseAssignments(
+  items: readonly string[] | undefined,
+  fields: readonly string[],
+  flag: string,
+): { ok: true; values: Record<string, number> } | { ok: false; result: SelectionResult } {
+  const result: Record<string, number> = {};
+  for (const item of items ?? []) {
+    const cut = item.indexOf("=");
+    const name = cut < 0 ? item : item.slice(0, cut);
+    const raw = cut < 0 ? "" : item.slice(cut + 1);
+    const valid = fields.includes(name) && !Object.hasOwn(result, name) && DIGITS.test(raw);
+    if (!valid)
+      return {
+        ok: false,
+        result: handled(1, [
+          `action: pass each field at most once with ${flag} FIELD=N (${fields.join(", ")})`,
+        ]),
+      };
+    const numeric = Number(raw);
+    if (!Number.isSafeInteger(numeric)) return deferNow(`${flag} value needs Python`);
+    result[name] = numeric;
+  }
+  return { ok: true, values: result };
 }
 
 /** One `_field` per metric in `METRICS` order: unknown unless this run estimated it. */
-function usageFields(estimate: readonly [string, number] | undefined): Record<string, unknown> {
+function usageFields(estimates: Readonly<Record<string, number>>): Record<string, unknown> {
   return Object.fromEntries(
     METRICS.map((name) => [
       name,
-      estimate?.[0] === name
-        ? { value: estimate[1], provenance: "estimated" }
+      Object.hasOwn(estimates, name)
+        ? { value: estimates[name], provenance: "estimated" }
         : { provenance: "unknown" },
     ]),
   );
+}
+
+function runKeyOf(source: string, runId: string): string {
+  return createHash("sha256")
+    .update(`[${JSON.stringify(source)}, ${JSON.stringify(runId)}]`)
+    .digest("hex");
+}
+
+function parseRefreshFrom(
+  text: string | undefined,
+  usageKey: string,
+): string | undefined | SelectionResult {
+  if (text === undefined) return undefined;
+  const cut = text.indexOf(":");
+  const source = cut < 0 ? text : text.slice(0, cut);
+  const runId = cut < 0 ? "" : text.slice(cut + 1);
+  if (runId === "")
+    return handled(1, ["action: pass --refresh-from SOURCE:ID with the preceding turn ID"]);
+  if (!SINGLE_RUN_SOURCES.includes(source))
+    return handled(1, [
+      "action: --refresh-from source must be codex, manual, or t3 (use SOURCE:ID)",
+    ]);
+  if (runId.includes("%")) return deferNow("percent-encoded --refresh-from ID needs Python");
+  if (!RUN_ID.test(runId))
+    return handled(1, ["action: pass --refresh-from SOURCE:ID with a valid preceding turn ID"]);
+  const previous = runKeyOf(source, runId);
+  if (previous === usageKey) return handled(1, ["action: link the refresh to a different run"]);
+  return previous;
 }
 
 type Stamped = { ts: string; version: string };
@@ -248,33 +299,100 @@ function captureMapped(
   );
 }
 
+const KNOWN_R_FLAGS = words("--run-id --role --ref --refresh --refresh-from --repo");
+
+/** Matches `_LazyCommands._safe_ref_args`: defer if any `--ref` (or prefix/glued `--ref*`) holds `://`. */
+function deferUrlRef(argv: readonly string[]): void {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token === "--") break;
+    const eq = token.indexOf("=");
+    const flag = eq < 0 ? token : token.slice(0, eq);
+    if (!flag.startsWith("--r") || (flag !== "--ref" && KNOWN_R_FLAGS.includes(flag))) continue;
+    if (flag !== "--ref") {
+      const matches = KNOWN_R_FLAGS.filter((name) => name.startsWith(flag));
+      if (!matches.includes("--ref") && !(matches.length === 0 && flag.startsWith("--ref")))
+        continue;
+    }
+    const value = eq >= 0 ? token.slice(eq + 1) : (argv[++i] ?? "");
+    if (eq < 0 && value.startsWith("-")) {
+      i--;
+      continue;
+    }
+    if (value.includes("://")) deferNow("Python strips credentials from a URL ref or rejects it");
+  }
+}
+
+function ensureBulkLedger(
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+): void {
+  requirePlainPaths(flags, ctx);
+  const space = workspace(flags, ctx, assetsArg, false);
+  requireExistingSingleLedger(space.ledger, ctx.env);
+}
+
+function checkBulkMode(
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+  source: Source | "t3" | "manual",
+  mapFrom: readonly string[] | undefined,
+): SelectionResult | undefined {
+  const since = flags.get("--since");
+  if (since !== undefined) {
+    if (source === "manual" || source === "t3" || !ISO_START.test(since)) {
+      ensureBulkLedger(flags, ctx, assetsArg);
+      return handled(1, [
+        "action: pass an ISO timestamp with a UTC offset to --since for bulk Claude or Codex",
+      ]);
+    }
+    deferNow("session options need Python");
+  }
+  if (mapFrom !== undefined && (source === "manual" || source === "t3")) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, ["action: use --map-from only with bulk Claude or Codex session capture"]);
+  }
+  if (source === "manual" || (source === "t3" && flags.has("--sessions"))) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, [
+      "action: use --from claude or codex with --sessions DIR, or --from t3 --input FILE for bulk capture",
+    ]);
+  }
+  return undefined;
+}
+
 function recordSessions(
   parsed: Parsed,
   ctx: OpsContext,
   assetsArg: string,
   assets: YamlMap,
-  source: Source | "t3",
+  source: Source | "t3" | "manual",
   mapFrom: readonly string[] | undefined,
 ): SelectionResult {
   const { flags, on } = parsed;
-  if (on.has("--skip-incomplete") || flags.has("--since")) deferNow("session options need Python");
-  const allowed = source === "t3" ? [...BULK, "--input"] : BULK;
+  const allowed = source === "t3" ? [...BULK, "--input"] : [...BULK, "--since"];
   const given = [...flags.keys(), ...on];
-  if (given.some((name) => !allowed.includes(name) && !BULK_CONFLICT.includes(name)))
+  if (
+    given.some(
+      (name) => name !== "--since" && !allowed.includes(name) && !BULK_CONFLICT.includes(name),
+    )
+  )
     deferNow("only a plain bulk session capture is decided here");
   // Python reaches this refusal through the ledger write path, which creates a missing ledger
   // directory or host-id and reads the ledger before iterating bulk_entries.
   if (given.some((name) => BULK_CONFLICT.includes(name))) {
-    if (source === "t3") deferNow("bulk options need Python");
     if (TRUTHY_BULK_CONFLICT.some((name) => flags.get(name) === ""))
       deferNow("empty bulk option needs Python");
-    requirePlainPaths(flags, ctx);
-    const space = workspace(flags, ctx, assetsArg, false);
-    requireExistingSingleLedger(space.ledger, ctx.env);
+    ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, [
       "action: omit --run-id, --role, --ref, --model, --estimate, --quality and refresh flags for bulk capture",
     ]);
   }
+  const refusal = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
+  if (refusal !== undefined) return refusal;
+  if (source === "manual") deferNow("only a plain bulk session capture is decided here");
   requirePlainPaths(flags, ctx);
   const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES);
   let captured: { rows: SessionRow[]; invalid: number };
@@ -325,46 +443,79 @@ function recordSessions(
   });
 }
 
-function qualityOf(text: string | undefined, role: string): Record<string, number> | undefined {
-  if (text === undefined) return undefined;
-  const [key = "", value = "", extra] = text.split("=");
-  if (
-    role !== "orchestrator" ||
-    extra !== undefined ||
-    !["rework", "stall", "missed_notice"].includes(key) ||
-    !DIGITS.test(value) ||
-    !Number.isSafeInteger(Number(value))
-  )
-    return deferNow("quality signal needs Python");
-  return { [key]: Number(value) };
-}
+type SingleRunArgs = {
+  key: string;
+  previous: string | undefined;
+  estimates: Record<string, number>;
+  quality: Record<string, number> | undefined;
+  refresh: boolean;
+};
 
-/** `usage --from manual --run-id ID --role R` against a single-layout ledger; the rest defers. */
-function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): SelectionResult {
-  const { flags, on } = parsed;
+function validateSingleRun(parsed: Parsed, source: string): SingleRunArgs | SelectionResult {
+  const { flags, on, repeated } = parsed;
   const runId = flags.get("--run-id") ?? "";
   const role = flags.get("--role");
+  if (runId === "" || role === undefined)
+    return handled(1, [
+      "action: pass --run-id and --role for a single run, --sessions for bulk Claude or Codex, or --input without --run-id for bulk T3",
+    ]);
+  if (!RUN_ID.test(runId)) deferNow("the run identity needs Python");
+  const key = runKeyOf(source, runId);
+  const previous = parseRefreshFrom(flags.get("--refresh-from"), key);
+  if (typeof previous === "object") return previous;
+  const qualityRaw = parseAssignments(repeated.get("--quality"), QUALITY_FIELDS, "--quality");
+  if (!qualityRaw.ok) return qualityRaw.result;
+  const estimates = parseAssignments(repeated.get("--estimate"), ESTIMATE_FIELDS, "--estimate");
+  if (!estimates.ok) return estimates.result;
+  const refresh = on.has("--refresh");
+  const hasQuality = Object.keys(qualityRaw.values).length > 0;
+  if (role !== "orchestrator" && (refresh || previous !== undefined || hasQuality))
+    return handled(1, ["action: use refresh and quality flags with --role orchestrator"]);
+  return {
+    key,
+    previous,
+    estimates: estimates.values,
+    quality: hasQuality ? qualityRaw.values : undefined,
+    refresh,
+  };
+}
+
+/** `usage --from manual|t3 --run-id ID --role R` pure validation and manual single-layout capture. */
+function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): SelectionResult {
+  const { flags, on } = parsed;
+  const from = flags.get("--from");
   const given = [...flags.keys(), ...on];
-  if (flags.get("--from") !== "manual" || given.some((name) => UNSUPPORTED.includes(name)))
+  if ((from !== "manual" && from !== "t3") || given.some((name) => UNSUPPORTED.includes(name)))
     deferNow("only a manual single-run capture is decided here");
-  if (role === undefined || !RUN_ID.test(runId)) deferNow("the run identity needs Python");
+  const space = workspace(flags, ctx, assetsArg, false);
+  const validated = validateSingleRun(parsed, from);
+  if ("kind" in validated) return validated;
+  if (from === "t3")
+    return handled(1, [
+      "action: pass --input for codex or t3; use manual for estimates or unknown fields",
+    ]);
+  const { key, previous, estimates, quality, refresh } = validated;
+  for (const [total, cached] of TOTAL_AND_CACHE) {
+    const amount = estimates[total];
+    const hit = estimates[cached];
+    if (amount !== undefined && hit !== undefined && hit > amount)
+      return handled(1, [
+        "action: pass compatible estimates: cached input must fit within total input",
+      ]);
+  }
   const ref = flags.get("--ref") ?? "";
   if (ref.includes("://")) deferNow("Python strips credentials from a URL ref or rejects it");
-  const estimate = estimateOf(flags.get("--estimate"));
-  const quality = qualityOf(flags.get("--quality"), role);
-  const space = workspace(flags, ctx, assetsArg, false);
-  const key = createHash("sha256")
-    .update(`["manual", ${JSON.stringify(runId)}]`)
-    .digest("hex");
   const label = ref === "" ? undefined : cleanRef(ref);
   return written(() => {
     const entry = {
       event: "usage",
       run_key: key,
       source: "manual",
-      role,
-      usage: usageFields(estimate),
+      role: flags.get("--role"),
+      usage: usageFields(estimates),
       ...(label === undefined ? {} : { ref: label }),
+      ...(refresh || previous !== undefined ? { refresh: true } : {}),
+      ...(previous === undefined ? {} : { refresh_from: previous }),
       ...(quality === undefined ? {} : { quality }),
     };
     const added = appendUsage(space.ledger, ctx.env, key, (host) => lineOf(entry, space, host));
@@ -374,24 +525,32 @@ function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): Selec
 
 export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
   return opsResult((): SelectionResult => {
+    deferUrlRef(argv);
     const { rest, mapFrom } = takeMapFrom(argv);
     const parsed = parseArgs(SPEC, rest);
     const { flags, on } = parsed;
-    if (on.has("--refresh") && flags.has("--refresh-from")) deferNow("exclusive refresh flags");
     const from = flags.get("--from");
     const { assetsArg, raw, assets } = readUsageAssets(flags.get("--assets"), ctx);
     if (preference(assets, "ledger.usage_enabled") !== true)
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
     const bulk =
       from === "claude" ||
-      (from === "codex" && flags.has("--sessions")) ||
+      flags.has("--sessions") ||
+      flags.has("--since") ||
+      mapFrom !== undefined ||
       (from === "t3" && !flags.has("--run-id") && flags.has("--input"));
     requirePlainUsagePolicy(ctx);
     checkUsageLedger(raw, assets, bulk);
-    if (!bulk) {
-      if (mapFrom !== undefined) deferNow("--map-from needs Python");
-      return recordManual(parsed, ctx, assetsArg);
+    if (
+      on.has("--skip-incomplete") &&
+      !(mapFrom !== undefined && (from === "claude" || from === "codex"))
+    ) {
+      if (flags.get("--now") !== undefined) flagStamp(flags.get("--now") ?? "");
+      return handled(1, ["action: use --skip-incomplete with bulk Claude or Codex --map-from"]);
     }
+    if (!bulk) return recordManual(parsed, ctx, assetsArg);
+    if (from !== "claude" && from !== "codex" && from !== "manual" && from !== "t3")
+      deferNow("invalid choice");
     return recordSessions(parsed, ctx, assetsArg, assets, from, mapFrom);
   });
 }

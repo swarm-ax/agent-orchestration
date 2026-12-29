@@ -4,11 +4,12 @@ import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
-import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
+  boundCandidate,
   type DispatchRole,
   dispatchRole,
   requireFirstShorthandBind,
@@ -33,54 +34,22 @@ import {
   type Subject,
 } from "./verdict-subject.ts";
 
+export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
-export type BoundGuard = { workerRun: string; worker?: string };
-
-function isAsciiWorker(text: string): boolean {
-  for (let at = 0; at < text.length; at++) {
-    const code = text.charCodeAt(at);
-    if (code < 0x20 || code > 0x7e) return false;
-  }
-  return true;
-}
-
-function boundCandidate(
-  accepted: Accepted,
-  ref: string,
-  isFinal: boolean,
-): BoundSelect | undefined {
-  if (accepted.selectCount === 0) return undefined;
-  if (accepted.selectCount > 1) deferNow("receipt bound");
-  const bound = accepted.bound ?? deferNow("receipt bound");
-  const { role, base, head } = accepted.row;
-  if (isFinal && (role !== "reviewer" || bound.row.base !== base || bound.row.head !== head))
-    deferNow("bound final review");
-  if (bound.row.exact_run !== true) deferNow("legacy binding");
-  if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
-    deferNow("legacy binding");
-  if (bound.row.ref_shadow !== undefined) deferNow("receipt shadow needs Python");
-  if (
-    Object.hasOwn(bound.row, "worker") &&
-    bound.row.worker !== null &&
-    (typeof bound.row.worker !== "string" || !isAsciiWorker(bound.row.worker))
-  )
-    deferNow("bound receipt carries worker");
-  if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
-    deferNow("receipt already bound");
-  return bound;
-}
+export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
 function checkedRun(
   prior: BoundSelect | undefined,
   supplied: string | undefined,
   allowMissing: boolean,
+  observed: boolean,
 ): string {
   const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
   // These paths report a missing turn after checking the receipt and settings.
   if (!isRunId(run) && !(allowMissing && supplied === undefined)) deferNow("worker run");
-  if (prior !== undefined && prior.row.worker_run !== run)
+  if (!observed && prior !== undefined && prior.row.worker_run !== run)
     deferNow("worker run conflicts with bound receipt");
   return run;
 }
@@ -112,7 +81,8 @@ function boundGuard(prior: BoundSelect | undefined): BoundGuard | undefined {
   const worker = typeof prior.row.worker === "string" ? prior.row.worker : undefined;
   return {
     workerRun: prior.row.worker_run as string,
-    ...(worker === undefined ? {} : { worker }),
+    legacy: prior.row.exact_run !== true,
+    worker,
   };
 }
 
@@ -142,11 +112,13 @@ export function requireAttempt(
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   if (!shorthand && unverifiedIdentity(row)) deferNow("unverified receipt");
-  const prior = boundCandidate(accepted, ref, range !== undefined);
+  const observed = args.flags.has("--observed");
+  const prior = boundCandidate(accepted, ref, range !== undefined, observed);
   const run = checkedRun(
     prior,
     flagValue(args, "--worker-run"),
     range !== undefined || orchestrator,
+    observed,
   );
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
@@ -284,10 +256,9 @@ function validBoundRow(
   const rowWorker = row.worker === null ? undefined : row.worker;
   return (
     bound !== undefined &&
-    row.exact_run === true &&
+    (row.exact_run !== true) === bound.legacy &&
     row.worker_run === bound.workerRun &&
     row.ref_shadow === undefined &&
-    (rowWorker === undefined || typeof rowWorker === "string") &&
     rowWorker === bound.worker &&
     row.repo === subject.repo &&
     row.ref === cleanRef(subject.ref) &&
@@ -370,7 +341,11 @@ export function scanItem(
   for (const source of rows) {
     const row = ledgerObject(source);
     boundSeen = checkBoundSeen(row, run, subject, bound, boundSeen);
-    corrected ||= row.event === "identity-correction";
+    if (row.event === "identity-correction") {
+      // The correction flow is retired without Python, so its rows are passed over.
+      if (withoutPython()) continue;
+      corrected = true;
+    }
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);

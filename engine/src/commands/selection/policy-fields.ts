@@ -97,7 +97,7 @@ function riskItem(item: string, dir: string, allowAutoActivating = false): [stri
 const simpleClass = pythonRegex(String.raw`\[[!^]?(?:[a-zA-Z0-9](?:-[a-zA-Z0-9])?)+\]`, "g");
 const invalidTargetGlob = re(String.raw`[\s,{}:\[\]]|\*\*\*|^[/~]|(^|/)\.\.(/|$)`);
 
-function targetGlob(glob: string): boolean {
+export function targetGlob(glob: string): boolean {
   if (link.test(glob) || invalidTargetGlob.test(glob.replaceAll(simpleClass, "x"))) return false;
   try {
     globRegExp(glob.startsWith("./") ? glob.slice(2) : glob);

@@ -223,6 +223,26 @@ await test("a missing receipt sidecar is refused like Python", () => {
   compare("STATUS: DONE\n", ["--receipt", "none.json"]);
 });
 
+await test("a missing receipt sidecar with --ledger defers to Python", () => {
+  const box = sandbox("STATUS: DONE\n");
+  try {
+    const args = [
+      "--ref",
+      "task-1",
+      "--report",
+      "r.md",
+      "--receipt",
+      "no.json",
+      "--ledger",
+      box.home,
+    ];
+    const actual = runLedgerCommand("handback", args, box.paths);
+    assert.deepEqual(actual, { status: "defer", reason: "receipt intake flags need Python" });
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
 const REAL_ASSETS =
   "providers:\n  - id: openai\npreferences:\n  ledger:\n    repo_aliases:\n      legacy: proj\n";
 

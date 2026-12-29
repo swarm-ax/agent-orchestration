@@ -135,7 +135,8 @@ export function reportReviewRound(input: RoundReport, port: RoundPort): number {
   port.observe(outcome === "clean");
   const escalation = (action: string) =>
     outcome !== "clean" && (outcome === "redesign" || total >= threshold)
-      ? action + text.escalateStep(commandRef(a, ref), input.rung, total, threshold)
+      ? action +
+        text.escalateStep(commandRef(a, ref), input.rung, total, threshold, [a.repo_dir, a.repo])
       : action;
   const withCiFixes = (action: string) =>
     (outcome === "redesign" ? [action, ...ci.fixes] : [...ci.fixes, action]).join("; ");

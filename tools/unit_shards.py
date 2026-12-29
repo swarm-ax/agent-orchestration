@@ -312,7 +312,7 @@ ENGINE_ENTRY_READERS = {
 }
 
 ENGINE_STANDALONE = {
-    ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
+    ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json", "knip.config.ts", "knip.d/",
     "tooling/concurrency/", "tooling/discovery-post-tool-use.ts", "tooling/guard/", "tooling/land-queue/", "tooling/parity/",
     "tooling/golden-write.ts", "tooling/python-oracle.test.ts", "tooling/python-oracle.ts", "tooling/regen-golden.ts",
     *{f"src/{name}/" for name in (
@@ -335,7 +335,7 @@ ENGINE_STANDALONE = {
         "check-runtime", "clone-guard", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
         "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "daemon-perf-bench", "decode-envelope",
         "expect-rule-cases", "fast-gates", "forge-call-guard",
-        "function-limits", "in-process-bundle-entry", "in-process-cli", "in-process-eligibility", "in-process-isolation", "js-allowlist", "ledger-bench", "line-headroom", "local-priority", "max-lines",
+        "function-limits", "in-process-bundle-entry", "in-process-cli", "in-process-eligibility", "in-process-isolation", "js-allowlist", "knip-config", "ledger-bench", "line-headroom", "local-priority", "max-lines",
         "merge-group-unit-replay", "mutate-check", "native-build", "native-build-cache", "native-build-lowering",
         "no-python-bundle-smoke", "no-python-bundle-smoke-cases",
         "oracle-pin-guard", "oxlint-config-guard",
@@ -370,7 +370,7 @@ ENGINE_STANDALONE = {
         "check-runtime", "ci-edit-reuse", "clone-guard",
         "compiler-compare", "compiler-compare.process", "daemon-client-native.process",
         "engine-marker.process", "engine-source-hash", "engine-source-hash-selection.process",
-        "forge-call-guard", "guardrails.process", "in-process-cli.process", "max-lines",
+        "forge-call-guard", "guardrails.process", "in-process-cli.process", "knip-config", "max-lines",
         "merge-group-unit-replay", "merge-group-unit-workflow.process", "native-build-cache", "native-build-lowering", "native-build.process",
         "native-host-input-guard", "native-rpc.process", "native-source-selection", "no-python-bundle-smoke.process", "oracle-pin-guard", "oxlint-config-guard.process", "python-oracle-worker.process", "reference-readers",
         "release-manifest", "release-manifest.process", "scratch-root", "select-process-tests",

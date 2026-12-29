@@ -41,7 +41,12 @@ export type Completion = { result: Output } & Outputs;
 /** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
 export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
-type Options = { durable?: Caller | undefined; revalidate?: Revalidate | undefined };
+type Options = {
+  durable?: Caller | undefined;
+  revalidate?: Revalidate | undefined;
+  /** Asked only for a key with no receipt, before the store writes: `false` leaves it unused. */
+  admit?: (() => boolean) | undefined;
+};
 export type IdempotencyBackend = (
   root: string,
   key: string,

@@ -213,22 +213,57 @@ function refuseDeferred(
   return code;
 }
 
-function noteFailure(options: WireOptions, env: Env, command: string): void {
-  const message = failureNote(env, command);
-  if (message === undefined) return;
+function emitNote(options: WireOptions, text: string): void {
+  if (text === "") return;
   try {
-    if (options.stderr === undefined) note(message);
-    else write(options.stderr, process.stderr, message);
+    if (options.stderr === undefined) note(text);
+    else write(options.stderr, process.stderr, text);
   } catch {
     return;
   }
 }
 
+function noteFailure(options: WireOptions, env: Env, command: string): void {
+  const message = failureNote(env, command);
+  if (message === undefined) return;
+  emitNote(options, message);
+}
+
 /** Printed after the answer, so a shadow comparison never sees it. */
 function healthAdvice(options: WireOptions, env: Env, command: string): void {
   if (command !== "check" && command !== "board") return;
-  const advice = deferHealthNote(env);
-  if (advice !== "") write(options.stderr, process.stderr, advice);
+  emitNote(options, deferHealthNote(env));
+}
+
+function finishCheck(
+  argv: readonly string[],
+  options: WireOptions,
+  env: Env,
+  cwd: string,
+  exitCode: number,
+): void {
+  if (argv[0] === "check" && exitCode === 0)
+    emitNote(options, discoveryOutput(argv, env, cwd, 0, ""));
+}
+
+function writeAnswer(
+  argv: readonly string[],
+  options: WireOptions,
+  env: Env,
+  cwd: string,
+  result: Extract<Dispatched, { status: "handled" }>,
+): void {
+  write(options.stdout, process.stdout, result.stdout);
+  if (argv[0] === "check") {
+    write(options.stderr, process.stderr, result.stderr);
+    finishCheck(argv, options, env, cwd, result.exitCode);
+  } else {
+    write(
+      options.stderr,
+      process.stderr,
+      discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
+    );
+  }
 }
 
 const canCompare = (call: Call): boolean =>
@@ -282,6 +317,7 @@ async function answer(
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done !== undefined) {
+        finishCheck(argv, options, env, cwd, done.exit);
         healthAdvice(options, env, command);
         record({ exit: done.exit, ms, shadow: done.verdict });
         return done.exit;
@@ -291,12 +327,7 @@ async function answer(
         return undefined;
       }
     }
-    write(options.stdout, process.stdout, result.stdout);
-    write(
-      options.stderr,
-      process.stderr,
-      discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
-    );
+    writeAnswer(argv, options, env, cwd, result);
     if (options.allowPython !== false) healthAdvice(options, env, command);
     record({ exit: result.exitCode });
     return result.exitCode;

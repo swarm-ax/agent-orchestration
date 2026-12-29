@@ -6,6 +6,7 @@ const REASONS = [
   "blocked",
   "error",
   "lock_busy",
+  "not_published",
   "offline",
   "pin_mismatch",
   "provenance",

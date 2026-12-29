@@ -109,3 +109,4 @@ export function rechecked<T>(run: () => T): T {
   }
 }
 export type { Admission } from "./round-admission.ts";
+export { localPlan, withoutPython } from "../shared/standalone.ts";

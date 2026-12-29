@@ -317,22 +317,31 @@ void test("nudgeDecisionPart and formatNudgeLines match display contract", () =>
   assert.equal(full[0], "  action: nudge t0");
 });
 
-void test("data-loss: deferral in quality append leaves nudge unclaimed", () => {
+void test("data-loss: read-only plans dir does not append quality ledger rows", () => {
   withTmp((dir) => {
-    const path = join(dir, NUDGE_STATE);
+    const pdir = join(dir, "plans");
+    assert.equal(spawnSync("mkdir", ["-p", pdir]).status, 0);
+    chmodSync(pdir, 0o555);
     const candidates = [
       { name: "alpha", key: "k1", thread: "t1", reason: "stale" as const, action: "action: a" },
     ];
-    assert.throws(
-      () =>
-        boardNudges(candidates, "2026-12-28", dir, true, undefined, "2026-12-28T12:00:00Z", {
-          append: () => {
-            throw new Error("simulated defer");
-          },
-        }),
-      (err: Error) => err.message.includes("simulated defer"),
-    );
-    assert.equal(existsSync(path), false);
+    let appended = false;
+    try {
+      assert.throws(
+        () =>
+          boardNudges(candidates, "2026-12-28", pdir, true, undefined, "2026-12-28T12:00:00Z", {
+            append: () => {
+              appended = true;
+              return undefined;
+            },
+          }),
+        { message: "owner lock or write failed before replace" },
+      );
+      assert.equal(appended, false);
+      assert.equal(existsSync(join(pdir, NUDGE_STATE)), false);
+    } finally {
+      chmodSync(pdir, 0o755);
+    }
   });
 });
 
@@ -448,7 +457,7 @@ except ValueError:
   });
 });
 
-void test("CAS retry deduplicates telemetry rows and serialization defers before append", () => {
+void test("quality append runs only after casCommit succeeds and serialization defers before append", () => {
   withTmp((dir) => {
     const path = join(dir, NUDGE_STATE);
     const day = "2026-12-28";
@@ -462,26 +471,24 @@ void test("CAS retry deduplicates telemetry rows and serialization defers before
 
     const seenClaims: string[] = [];
     let calls = 0;
-    const retried = boardNudges(candidates, day, dir, true, 2, nowIso, {
+    const claimed = boardNudges(candidates, day, dir, true, 2, nowIso, {
       append: (rows) => {
         calls++;
+        // State file is already persisted on disk before append is invoked.
+        const saved = JSON.parse(readFileSync(path, "utf8")) as { days: Record<string, string> };
+        assert.deepEqual(saved.days, { alpha: day, beta: day });
         for (const row of rows) seenClaims.push(row.claim);
-        if (calls === 1) {
-          // Force CAS retry so attempt 2 switches batch from [alpha, beta] to [beta, gamma].
-          writeFileSync(path, JSON.stringify({ days: { alpha: day } }) + "\n");
-        }
         return undefined;
       },
     });
-    assert.equal(retried.kind, "ok");
+    assert.equal(claimed.kind, "ok");
     assert.deepEqual(
-      retried.nudges.map((n) => n.name),
-      ["beta", "gamma"],
+      claimed.nudges.map((n) => n.name),
+      ["alpha", "beta"],
     );
-    assert.equal(calls, 2);
-    // alpha, beta, gamma each emitted at most once (beta is NOT duplicated on retry).
-    assert.equal(seenClaims.length, 3);
-    assert.equal(new Set(seenClaims).size, 3);
+    assert.equal(calls, 1);
+    assert.equal(seenClaims.length, 2);
+    assert.equal(new Set(seenClaims).size, 2);
 
     // Plan named "123" defers during pyJson serialization BEFORE append is called.
     let appendCalled = false;

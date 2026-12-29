@@ -1,4 +1,5 @@
 import { pythonRegex } from "../parity/regex.ts";
+import { issueFields } from "./config.ts";
 import { validSignature } from "./distinct.ts";
 import { forgeRepo, UnsupportedBacklog, type Row } from "./identity.ts";
 import { mapping, sourceJson, strictUtf8 } from "./source-json.ts";
@@ -150,4 +151,36 @@ export function decodeForgeCache(
     }
   }
   return cache;
+}
+
+type GithubStateEntry = {
+  state: "open" | "closed" | "merged";
+  priority_fields?: Record<string, string>;
+  created_at?: string;
+};
+
+const GITHUB_STATES = new Set(["OPEN", "CLOSED", "MERGED"]);
+
+/** Extract known states and supported priority fields from GraphQL nodes, matching Python's `_github_states`. */
+export function extractGithubStates(
+  nodes: Readonly<Record<string, unknown>>,
+  numbers: readonly number[],
+): Record<number, GithubStateEntry> {
+  const result: Record<number, GithubStateEntry> = {};
+  for (const n of numbers) {
+    const node = mapping(nodes[`r${String(n)}`]);
+    if (node === null) continue;
+    const pullState = node.pullState;
+    const rawState =
+      typeof pullState === "string" && pullState !== "" ? pullState : node.issueState;
+    if (typeof rawState !== "string" || !GITHUB_STATES.has(rawState)) continue;
+    const entry: GithubStateEntry = {
+      state: rawState.toLowerCase() as GithubStateEntry["state"],
+    };
+    if (typeof node.body === "string")
+      entry.priority_fields = Object.fromEntries(issueFields(node.body));
+    if (typeof node.createdAt === "string") entry.created_at = node.createdAt;
+    result[n] = entry;
+  }
+  return result;
 }

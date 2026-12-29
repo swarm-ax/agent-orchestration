@@ -20,6 +20,8 @@ import type { BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import { buildQualityRows, formatQualityLines } from "./tick-quality-label.ts";
 
+export { formatQualityLines };
+
 export const QUALITY_CLAIM_WARNING =
   "quality claim telemetry could not be written; restore usage ledger access for future claims";
 

@@ -118,7 +118,7 @@ A reading for that window can supply `spent_usd` or `used_percent`, along with `
 Use the projection to conserve spending. Existing pay-per-use eligibility and approval rules still apply.
 
 ## Item refs
-From the first `select`, write a pull request or issue as `owner/repo#N` (`host/owner/repo#N` when the host is needed), never `PR-N`: a `PR-N` ref is accepted at first and later blocks the final review. `PR-42` in command help examples is a placeholder: substitute the item's real ref. Give `#` only the item's own number; name a part of a larger item, such as a slice of a shared parent issue, with a local label without `#` (`618-ln5b`).
+From the first `select`, `--ref` for a forge pull request is always the full `HOST/OWNER/REPO#N` (never bare `#N`; only [`handback`](escalation.md) also takes the PR URL, to verify that PR directly); write an issue as `owner/repo#N` (`host/owner/repo#N` when the host is needed). Never use `PR-N`: it is accepted at first and later blocks the final review. `PR-42` in command help examples is a placeholder: substitute the item's real ref. Give `#` only the item's own number; name a part of a larger item, such as a slice of a shared parent issue, with a local label without `#` (`618-ln5b`).
 
 ## Tool needs
 Check `references/harnesses.md` before choosing a provider when the task requires browser, device, or network tools.

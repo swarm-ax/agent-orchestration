@@ -29,6 +29,7 @@ export function takeKey(
  * A CLI mutation with `--idempotency-key`, run once behind the receipts and lock Python shares
  * (`orch_idempotency.py`). `undefined` when the form is not covered or its handler defers: nothing
  * was written, and the plain handler then names its own reason, which it does before any effect.
+ * Without Python a gate that defers on a fresh key returns that defer, so it can become a hold.
  * Under `hybrid` Python keeps every keyed call: no shadow count has proven these forms (`stages.ts`).
  */
 export function runKeyed(
@@ -52,8 +53,18 @@ export function runKeyed(
   const caller = { cwd, env: route.env };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;
-  const reply = keyedMutation(command, rest, caller, key, run, gate);
-  if (reply === undefined) return undefined;
+  // Without Python a gate's own defer answers a fresh key, before the store writes anything.
+  let deferred: ReturnType<Dispatch> | undefined;
+  const probe = route.allowPython === false ? gate?.probe : undefined;
+  const admit =
+    probe &&
+    (() => {
+      const seen = probe();
+      if (seen?.status === "defer") deferred = seen;
+      return deferred === undefined;
+    });
+  const reply = keyedMutation(command, rest, caller, key, run, gate && { ...gate, admit });
+  if (reply === undefined) return deferred;
   if (!("result" in reply))
     return { status: "handled", exitCode: 1, stdout: `action: ${reply.message}\n`, stderr: "" };
   const { status, stdout, stderr } = reply.result;
