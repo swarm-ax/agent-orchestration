@@ -1,8 +1,7 @@
 // review-round end to end on a real range and the real reviews lock (B4g): the command reads the
 // range of a temp checkout against --base as reviewed_range does, with git in the caller's
 // environment, waits for the ledger's SQLite reviews lock while Python holds it, refuses an unusable
-// lock with Python's action, and, after the range, defers where a known target tip's High risk rules
-// (`promote`) could raise the row's risk. It also defers where Python's git would read the checkout
+// lock with Python's action, and records ranges against known tips. It defers where git reads the checkout
 // differently: replace refs, an fsmonitor or a submodule in its plain `git status`, and an object
 // only a promisor remote holds, which Python's git fetches (b4g-r1 F1), including a remote that is a
 // promisor only by its partial clone filter (b4g-r2 F3). A deferred round leaves no lock file
@@ -169,13 +168,15 @@ void test("an unusable reviews lock refuses the round with Python's action, and 
   );
 });
 
-void test("a known target tip defers after the range, before the reviews lock and the write (promote)", () => {
-  const { ns, ledger, state, range, head } = round("e2e-tip");
+void test("a known target tip without risk rules records the range unchanged", () => {
+  const { ns, state, range, head } = round("e2e-tip");
   const target = { skill: null, reviewable: true, policy: { name: "target" }, tip: head };
-  assert.throws(() => run(ns, { ...state, target }, range), Defer);
-  assert.equal(readFileSync(ledger, "utf8"), "");
-  const lock = lstatSync(`${ledger}.reviews.lock.sqlite`, { throwIfNoEntry: false });
-  assert.equal(lock, undefined);
+  const got = run(ns, { ...state, target }, range);
+  assert.equal(got.rc, 0);
+  assert.deepEqual(
+    got.ledger.map((row) => [row.base, row.head, row.risk]),
+    [[range.base, head, undefined]],
+  );
 });
 
 void test("a base the checkout does not have refuses the round with Python's action, and nothing is written", () => {
@@ -381,7 +382,7 @@ void test("a status that needs an object only the promisor remote holds defers: 
   assert.deepEqual(python.answer, ["ok", fields, ""]);
 });
 
-void test("a base at a known tip off the head's line prints Python's merge-base move, then asks for the evidence; with evidence promote defers and nothing is printed (b4g-r1 F2, b4g-r2 F2)", () => {
+void test("a base at a known tip off the head's line prints Python's merge-base move, then asks for the evidence; with evidence it records the adjusted range (b4g-r1 F2, b4g-r2 F2)", () => {
   const checkout = pr("e2e-tip-merge-base");
   const { cwd, base, head, keys } = checkout;
   // The target moved on from the PR's base: its tip is a commit the head does not contain.
@@ -400,14 +401,17 @@ void test("a base at a known tip off the head's line prints Python's merge-base 
   const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
   const got = run(ns, { ...state, target }, { cwd, base, head });
   assert.deepEqual([got.rc, got.out, got.ledger], [1, [moved.trimEnd(), `action: ${message}`], []]);
-  // With evidence the range answers, and promote defers: Python prints the move itself (b4g-r2 F2).
+  // With evidence the round prints the move once and records the resolved merge base.
   const [proven] = namespaces(cwd, [clean("12", ...ranged(tip, head))]) as [Row];
   assert.equal((pythonRange(cwd, proven, {}, tip).answer as string[])[2], moved);
-  const out: string[] = [];
-  const ranges = { cwd, base, head };
-  assert.throws(
-    () => run(proven, { ...state, target }, ranges, undefined, null, undefined, out),
-    Defer,
+  const recorded = run(proven, { ...state, target }, { cwd, base, head });
+  assert.equal(recorded.rc, 0);
+  assert.deepEqual(
+    recorded.out.filter((line) => line.startsWith("review base:")),
+    [moved.trimEnd()],
   );
-  assert.deepEqual([out, readFileSync(String(proven.ledger), "utf8")], [[], ""]);
+  assert.deepEqual(
+    recorded.ledger.map((row) => [row.base, row.head]),
+    [[base, head]],
+  );
 });

@@ -35,8 +35,8 @@ export interface RoundTarget {
   readonly skillHold?: string | undefined;
   /** The fetched target tip `review_merge_base` checks the base against, when it is known. */
   readonly tip?: string | undefined;
-  /** False when the tip's High risk rules cannot raise the range's risk; absent means unknown. */
-  readonly mayPromote?: (base: string, head: string) => boolean;
+  /** Raise the bound command's risk and report whether the row must record it. */
+  readonly promote?: (args: Record<string, unknown>, base: string, head: string) => boolean;
   /** The reviewable target a row on `head` records as `version_target`. */
   readonly version?: {
     readonly head: string;

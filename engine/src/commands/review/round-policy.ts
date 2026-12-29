@@ -2,7 +2,7 @@
 // loads it: `_project_options`'s typed `Review-options` (`_typed_process_field` with
 // `project_options`) and the hold `report_compatibility(root, gate=True)` returns. A policy Python
 // could read otherwise defers: an unknown key of a JSON field, whose warning names the install's update
-// command; an outdated install; the glob options; an unreadable or non-UTF-8 file.
+// command; an outdated install; hygiene_paths; an unreadable or non-UTF-8 file.
 import { realpathSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
@@ -15,8 +15,6 @@ import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { Defer } from "./report-text.ts";
 import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 
-/** The `Review-options` globs, whose checks need the High risk parser. */
-const GLOBS = ["auto_activating_exclude", "hygiene_paths"];
 /** The keys of orch_policy_schema's `_PROCESS_MAPS`, and the nested options `project_options` keeps. */
 export const PROCESS_MAPS: Readonly<Record<string, string>> = {
   Context: "refresh_tokens refresh_percent",
@@ -37,7 +35,7 @@ export const PROCESS_MAPS: Readonly<Record<string, string>> = {
   Surface:
     "delegate_high_risk orchestrator_min_phases orchestrator_min_children orchestrator_min_hours " +
     "orchestrator_on_stacked orchestrator_on_other_repo orchestrator_on_owner_steers",
-  "Review-options": [...Object.keys(REVIEW_OPTION_CHECKS), ...GLOBS].join(" "),
+  "Review-options": [...Object.keys(REVIEW_OPTION_CHECKS), "hygiene_paths"].join(" "),
   Refusal: "retries reword_first max_families",
   Priority: "enabled default_reach skill_reach thresholds",
   Retro:
@@ -119,7 +117,7 @@ export function reviewOptionsField(raw: string): Readonly<Record<string, unknown
   const found = typed("Review-options", raw);
   if (found === undefined) return null;
   const [options] = found;
-  if (GLOBS.some((name) => options.has(name))) throw new Defer("the glob review options");
+  if (options.has("hygiene_paths")) throw new Defer("the glob review options");
   const valid = [...options].every(([name, value]) => REVIEW_OPTION_CHECKS[name]?.(value) === true);
   return valid ? (plain(options) as Record<string, unknown>) : null;
 }
