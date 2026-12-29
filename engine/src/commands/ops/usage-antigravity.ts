@@ -7,6 +7,7 @@ import { markWrite } from "../../slice-router/wrote.ts";
 import { removeMarkedFile, writeAtomic } from "../board/snapshot.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
+import { Deferral, tryStampOf } from "./usage-codex.ts";
 import { appendBulk, UsageWriteFailed } from "./usage-store.ts";
 
 type Cursor = { dev: number; ino: number; offset: number; generation: number };
@@ -42,7 +43,18 @@ function transcripts(root: string): string[] {
 function readCursors(path: string): Cursors {
   let value: unknown;
   try {
-    value = JSON.parse(fs.readFileSync(path, "utf8"));
+    const fd = fs.openSync(
+      path,
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW,
+    );
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
+        throw new Error("cursor is not a regular file or exceeds 4 MiB");
+      value = JSON.parse(fs.readFileSync(fd, "utf8"));
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw new Error("invalid or unreadable cursor; restore the cursor file from backup");
@@ -88,14 +100,7 @@ function rowOf(
       ? record.model
       : undefined;
   const rawTime = record.created_at ?? record.timestamp;
-  const observed =
-    typeof rawTime === "string" &&
-    pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\Z`).test(
-      rawTime,
-    ) &&
-    Number.isFinite(Date.parse(rawTime))
-      ? rawTime
-      : undefined;
+  const observed = tryStampOf(rawTime)?.iso;
   const usage = {
     input_tokens: field(total),
     cached_input_tokens: field(record.cache_read_tokens),
@@ -124,6 +129,33 @@ function rowOf(
         skill_version: version,
       }) + "\n",
   };
+}
+
+function parseTranscriptLine(
+  line: Buffer,
+  path: string,
+  identity: string,
+  offset: number,
+  stamp: string,
+  version: string,
+): { row?: Row; marker: number } {
+  let record: unknown;
+  try {
+    record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line));
+  } catch {
+    throw new Error("transcript contains an invalid complete JSON line");
+  }
+  if (typeof record !== "object" || record === null || Array.isArray(record)) return { marker: 0 };
+  const obj = record as Record<string, unknown>;
+  const marker =
+    typeof obj.type === "string" &&
+    ["COMPACT", "CHECKPOINT", "REFRESH"].some((part) =>
+      (obj.type as string).toUpperCase().includes(part),
+    )
+      ? 1
+      : 0;
+  const row = rowOf(obj, path, identity, offset, stamp, version);
+  return row === undefined ? { marker } : { marker, row };
 }
 
 function readTranscript(
@@ -170,24 +202,9 @@ function readTranscript(
       while ((end = pending.indexOf(10)) >= 0) {
         const line = pending.subarray(0, end);
         if (line.length > 0) {
-          let record: unknown;
-          try {
-            record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line));
-          } catch {
-            throw new Error("transcript contains an invalid complete JSON line");
-          }
-          if (typeof record === "object" && record !== null && !Array.isArray(record)) {
-            const obj = record as Record<string, unknown>;
-            if (
-              typeof obj.type === "string" &&
-              ["COMPACT", "CHECKPOINT", "REFRESH"].some((marker) =>
-                (obj.type as string).toUpperCase().includes(marker),
-              )
-            )
-              markers++;
-            const row = rowOf(obj, path, identity, offset, stamp, version);
-            if (row !== undefined) rows.push(row);
-          }
+          const item = parseTranscriptLine(line, path, identity, offset, stamp, version);
+          markers += item.marker;
+          if (item.row !== undefined) rows.push(item.row);
         }
         offset += end + 1;
         pending = pending.subarray(end + 1);
@@ -222,8 +239,20 @@ export function importAntigravity(
     const cursors = readCursors(cursorPath);
     const rows: Row[] = [];
     let markers = 0;
+    const warnings: string[] = [];
     for (const path of transcripts(root)) {
-      const result = readTranscript(path, cursors[path], stamp, version, rows);
+      const before = rows.length;
+      let result: ReturnType<typeof readTranscript>;
+      try {
+        result = readTranscript(path, cursors[path], stamp, version, rows);
+      } catch (error) {
+        rows.length = before;
+        warnings.push(
+          `warning: cannot import ${path} (${error instanceof Error ? error.message : "unknown error"})`,
+          `action: repair or remove ${path}, then retry usage --from antigravity`,
+        );
+        continue;
+      }
       if (result !== undefined) {
         cursors[path] = result.cursor;
         markers += result.markers;
@@ -234,18 +263,22 @@ export function importAntigravity(
       throw new Error("cannot save cursor");
     return handled(0, [
       `usage: ${stats.added} recorded, ${stats.alreadyRecorded + stats.inputDuplicates} already recorded, ${markers} markers`,
-      "action: none",
+      ...(warnings.length === 0 ? ["action: none"] : warnings),
     ]);
   } catch (error) {
+    if (error instanceof Deferral) throw error;
+    if ((error as NodeJS.ErrnoException).code === "EEXIST" && !locked)
+      return handled(1, [
+        "error: cursor is locked by another import",
+        `action: if no importer is running, remove ${lock} and retry usage --from antigravity`,
+      ]);
     const message =
       error instanceof UsageWriteFailed
         ? "ledger write failed; rows may already exist"
-        : (error as NodeJS.ErrnoException).code === "EEXIST" && !locked
-          ? "cursor is locked by another import"
-          : `import failed (${error instanceof Error ? error.message : "unknown error"})`;
+        : `import failed (${error instanceof Error ? error.message : "unknown error"})`;
     return handled(1, [
       `error: ${message}`,
-      `action: inspect ${lock} and the transcript/ledger access, then retry usage --from antigravity`,
+      `action: inspect ${cursorPath} and ${ledger}, restore access or the cursor from backup, then retry usage --from antigravity`,
     ]);
   } finally {
     if (locked) removeMarkedFile(lock);

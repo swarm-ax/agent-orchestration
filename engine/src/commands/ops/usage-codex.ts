@@ -8,6 +8,7 @@ import { textOf } from "./files.ts";
 import { words } from "./result.ts";
 
 export { floatRepr };
+export { Deferral } from "../shared/result.ts";
 
 export type Obj = Record<string, unknown>;
 export type Observation = {

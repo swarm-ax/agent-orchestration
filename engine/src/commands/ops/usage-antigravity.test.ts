@@ -138,3 +138,96 @@ void test("usage command imports from the injected home", () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+void test("bad transcripts do not block healthy sessions", () => {
+  const home = fs.mkdtempSync(join(os.tmpdir(), "usage-bad-"));
+  try {
+    const root = join(home, "providers");
+    const logs = (id: string) =>
+      join(root, "p", "antigravity-acp", "brain", id, ".system_generated", "logs");
+    fs.mkdirSync(logs("bad"), { recursive: true });
+    fs.mkdirSync(logs("good"), { recursive: true });
+    fs.writeFileSync(join(logs("bad"), "transcript.jsonl"), "{\n");
+    fs.writeFileSync(
+      join(logs("good"), "transcript.jsonl"),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        input_tokens: 1,
+        cache_read_tokens: 2,
+        output_tokens: 3,
+      }) + "\n",
+    );
+    const result = importAntigravity(
+      root,
+      join(home, "state"),
+      join(home, "ledger"),
+      { cwd: home, env: { HOME: home } },
+      "2026-01-01T00:00:00Z",
+      "1",
+      100,
+    );
+    assert.equal(result.kind, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.ok(result.stdout.includes("1 recorded"));
+    assert.ok(result.stdout.includes(join(logs("bad"), "transcript.jsonl")));
+    assert.ok(result.stdout.includes("action:"));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+void test("cursor symlinks and non-regular files are rejected", () => {
+  const home = fs.mkdtempSync(join(os.tmpdir(), "usage-cursor-"));
+  try {
+    const root = join(home, "root"),
+      state = join(home, "state"),
+      ledger = join(home, "ledger");
+    const run = () =>
+      importAntigravity(
+        root,
+        state,
+        ledger,
+        { cwd: home, env: { HOME: home } },
+        "2026-01-01T00:00:00Z",
+        "1",
+        100,
+      );
+    assert.equal(run().kind, "handled");
+    const cursor = fs.readdirSync(state).find((name) => name.endsWith(".json"));
+    assert.ok(cursor !== undefined);
+    const path = join(state, cursor);
+    fs.unlinkSync(path);
+    fs.symlinkSync(ledger, path);
+    let result = run();
+    assert.equal(result.kind, "handled");
+    assert.equal(result.exitCode, 1);
+    fs.unlinkSync(path);
+    fs.mkdirSync(path);
+    result = run();
+    assert.equal(result.kind, "handled");
+    assert.equal(result.exitCode, 1);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+void test("ledger deferral propagates", () => {
+  const home = fs.mkdtempSync(join(os.tmpdir(), "usage-defer-"));
+  try {
+    const ledger = join(home, "ledger");
+    fs.mkdirSync(ledger);
+    assert.throws(() =>
+      importAntigravity(
+        join(home, "root"),
+        join(home, "state"),
+        ledger,
+        { cwd: home, env: { HOME: home } },
+        "2026-01-01T00:00:00Z",
+        "1",
+        100,
+      ),
+    );
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
