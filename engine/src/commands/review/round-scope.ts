@@ -30,7 +30,8 @@ type Claim = readonly [string, string | null, string];
 type Row = Py | Readonly<Record<string, unknown>>;
 type Names = ReadonlySet<string>;
 type Mark = Readonly<Record<"reader" | "current" | "shadow", string>>;
-type Req = Record<"raw" | "trimmed" | "label" | "repo", string> & Record<"cap" | "self", boolean>;
+type Req = Record<"raw" | "trimmed" | "label" | "repo", string> &
+  Record<"cap" | "self" | "round", boolean>;
 type Deps = Evidence & {
   aliases: ad.Aliases;
   reqId: (r: string) => ad.PyObject | undefined;
@@ -250,12 +251,15 @@ const deferWhy = (q: Req, raw: string | undefined, forge: boolean) => {
     return q.raw.includes("://") ? "--ref URL needs argparse" : "mixed review ref spellings";
   return forge ? "unverified review history" : "local ref collision";
 };
+const ownPr = (e: Entry, q: Req) =>
+  e.row.has("ref_identity") && e.proj === q.repo && e.decoded?.[1] === q.repo;
 function checkLocalPr(e: Entry, cc: string | undefined, q: Req, d: Deps) {
   if (e.rv !== q.label) d.defer("mixed review ref spellings");
   if (q.self) d.defer("local ref collision");
-  if (!q.cap || cc !== q.repo) d.defer("unported review history");
+  if ((!q.cap && !q.round) || cc !== q.repo) d.defer("unported review history");
   const okId = ownLabel(e.row, q.trimmed, true) && canonProj(e.decoded?.[1], d.aliases) === q.repo;
   if (!(e.row.has("ref_identity") ? okId : e.rv === q.trimmed)) d.defer("local ref collision");
+  if (!q.cap && !ownPr(e, q)) d.defer("unported review history");
 }
 function isLocalClash(e: Entry, q: Req): boolean {
   const [k, it] = [fv(e.source.derivation.kind), fv(e.source.derivation.item)];
@@ -300,13 +304,8 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     return !d.isDisjoint(e.proj ?? cc, q.repo) || (ns !== undefined && !d.isDisjoint(ns, q.repo));
   };
   const checkTransfer = (cAuth?: string, cEp?: string) => {
-    if (
-      rEp === undefined ||
-      cEp === undefined ||
-      rEp === cEp ||
-      rAuth?.toLowerCase() !== cAuth?.toLowerCase()
-    )
-      return false;
+    const sameAuth = rAuth?.toLowerCase() === cAuth?.toLowerCase();
+    if (rEp === undefined || cEp === undefined || rEp === cEp || !sameAuth) return false;
     if (!d.fetched().has(rEp) || !d.fetched().has(cEp)) d.defer("repo_transfers needs Python");
     return true;
   };
@@ -323,7 +322,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     const own = ownForge(e, q);
     if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = own || isExact(e, q, d.aliases) || (isPr && q.cap && same);
+    const hitSame = own || isExact(e, q, d.aliases) || (isPr && (q.cap || q.round) && same);
     const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;

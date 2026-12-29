@@ -172,6 +172,9 @@ function declaredProjects(
   return { checkout, verified: given === root ? checkout : declaredIn(given) };
 }
 
+const ordinaryRound = (a: h.Row) =>
+  a.cmd === "review-round" && a.brief !== true && a.land !== true && !h.isSet(a.selection);
+
 function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.repo_dir) {
   const ref = classify(a);
   const rawRef = typeof a.ref === "string" ? a.ref : "";
@@ -238,6 +241,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     label: ref.label,
     cap: a.cap === true,
     self: a.self_review === true,
+    round: ordinaryRound(a),
   };
   const deps = {
     aliases,
