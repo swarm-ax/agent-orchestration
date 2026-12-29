@@ -171,9 +171,64 @@ const cases: Case[] = [
     args: ["handoff", "p.md", "--json"],
     defers: true,
   }),
-  handoff("--full defers", plan(rows, fields), {
-    args: ["handoff", "p.md", "--full"],
-    defers: true,
+  handoff(
+    "--full shows every check and dependency blocker",
+    plan(
+      [
+        ...Array.from({ length: 11 }, (_, i) => row(`k${i}`, `K${i}`)),
+        row("z", "Z", "pending", "no", Array.from({ length: 11 }, (_, i) => `k${i}`).join(", ")),
+      ],
+      ["Checks:", ...many],
+    ),
+    {
+      args: ["handoff", "p.md", "--full"],
+      env: { AO_ALLOW_PYTHON: "0" },
+    },
+  ),
+  ...(
+    [
+      ["paused plan", '{"plan":"wait","item a":"item wait"}'],
+      ["paused item", '{"item a":"wait","item z":"other wait"}'],
+      ["paused ref", '{"ref #1":"wait"}'],
+    ] as const
+  ).map(([name, pauses]) =>
+    handoff(name, plan(rows, [...fields, `<!-- orch:paused ${pauses} -->`]), {
+      env: { AO_ALLOW_PYTHON: "0" },
+    }),
+  ),
+  ...["a", "b", "First", "missing", "Unmatched title", "Duplicate"].map((selector) =>
+    handoff(
+      `--only ${selector}`,
+      plan(
+        [
+          row("a", "First"),
+          row("b", "Second", "pending", "no", "a"),
+          row("dup1", "Duplicate"),
+          row("dup2", "Duplicate"),
+        ],
+        fields,
+      ),
+      {
+        args: ["handoff", "p.md", "--only", selector],
+        env: { AO_ALLOW_PYTHON: "0" },
+      },
+    ),
+  ),
+  handoff(
+    "--only on a paused reference",
+    plan(rows, [...fields, '<!-- orch:paused {"ref #1":"wait"} -->']),
+    {
+      args: ["handoff", "p.md", "--only", "a"],
+      env: { AO_ALLOW_PYTHON: "0" },
+    },
+  ),
+  handoff("--only ignores reservations for another item", plan(rows, fields), {
+    args: ["handoff", "p.md", "--only", "a"],
+    env: { AO_ALLOW_PYTHON: "0" },
+    files: {
+      "p.md": plan(rows, fields),
+      "p.md.dispatch.json": `{"launch-${"1".repeat(32)}": {"item": "b", "step": "review", "state": "pending"}}`,
+    },
   }),
   handoff("accented plan", plan([row("a", "caf\u00e9")], ["Phase: se\u00f1al \u2014 fin"])),
 ];
@@ -297,9 +352,10 @@ const hostEnv = (): Record<string, string> => ({
   ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
 });
 
-void test("handoff an open request records a gate hold", () => {
-  const c: Case = handoff("open request", plan(rows, fields), {
-    env: hostEnv(),
+void test("handoff --only on an open request records a gate hold", () => {
+  const c: Case = handoff("selected open request", plan(rows, fields), {
+    args: ["handoff", "p.md", "--only", "zz"],
+    env: { ...hostEnv(), AO_ALLOW_PYTHON: "0" },
     files: {
       "p.md": plan(rows, fields),
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
