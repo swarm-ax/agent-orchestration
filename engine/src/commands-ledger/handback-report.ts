@@ -5,11 +5,11 @@ import { isAbsent } from "../commands/shared/sandbox.ts";
 import type { Flags } from "./argv.ts";
 import { delivered, intakeExpectedRepo } from "./handback-delivery.ts";
 import { handbackIntake, pyRepr } from "./handback-intake.ts";
-import { readReport, reportStatus, reportTexts } from "./handback-text.ts";
+import { readReport, reportStatus, reportTexts, userPath } from "./handback-text.ts";
 import { routeUnfinished, validationErrors } from "./handback-unfinished.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
-export { pyRepr };
+export { pyRepr, userPath };
 
 export type ReportRequest = {
   ref: string;
@@ -34,7 +34,7 @@ const list = (values: readonly string[]): string =>
 
 /** Refuses a `--receipt` sidecar that does not exist; a present one is recorded by Python. */
 function refuseSidecar(env: LedgerEnv, sidecar: string): LedgerCommandResult {
-  if (sidecar.startsWith("~") || !isAbsent(resolve(env.cwd, sidecar)))
+  if (!isAbsent(resolve(env.cwd, userPath(env, sidecar))))
     deferNow("receipt intake records a ledger row");
   return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
 }
@@ -78,32 +78,28 @@ function classifyStatus(declared: string, detected: boolean, expectPr: boolean):
 function maybeIntake(
   env: LedgerEnv,
   request: ReportRequest,
-  text: string,
+  raw: Buffer,
+  texts: readonly string[],
   declared: string,
   firstLine: number,
 ): LedgerCommandResult | undefined {
-  if (request.receipt === "" && !text.includes("orch-receipt")) return undefined;
+  if (request.receipt === "" && !texts.some((text) => text.includes("orch-receipt")))
+    return undefined;
   if (request.hasIntakeFlags === true) deferNow("receipt intake flags need Python");
-  if (
-    request.receipt !== "" &&
-    !request.receipt.startsWith("~") &&
-    isAbsent(resolve(env.cwd, request.receipt))
-  )
+  if (request.receipt !== "" && isAbsent(resolve(env.cwd, userPath(env, request.receipt))))
     return refuseSidecar(env, request.receipt);
-  return handbackIntake(env, request, declared, firstLine, intakeExpectedRepo(env, request, text));
+  // Python cannot print a lone surrogate, which only JSON escapes can produce.
+  if (texts.some((text) => !text.isWellFormed())) deferNow("lone surrogate needs Python");
+  const expected = intakeExpectedRepo(env, request, texts[0] ?? "");
+  return handbackIntake(env, request, raw, declared, firstLine, expected);
 }
 
 export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCommandResult {
-  const raw = readReport(env, request.report);
-  const { texts, adapter } = reportTexts(raw);
+  const report = readReport(env, request.report);
+  const texts = reportTexts(report.text);
   const [declared, line] = reportStatus(texts);
-  if (adapter || request.report === "-") {
-    if (request.receipt !== "" || texts.some((text) => text.includes("orch-receipt")))
-      deferNow("adapter receipt intake needs Python");
-  } else {
-    const intake = maybeIntake(env, request, texts[0] ?? "", declared, line);
-    if (intake !== undefined) return intake;
-  }
+  const intake = maybeIntake(env, request, report.raw, texts, declared, line);
+  if (intake !== undefined) return intake;
   const { urls, shas, final } = delivered(env, request, texts);
   const detected = urls.length > 0 || shas.length > 0;
   const status = classifyStatus(declared, detected, request.expectPr);

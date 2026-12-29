@@ -50,8 +50,8 @@ function attribution(
   return { run, effective };
 }
 
-function logCommand(
-  request: ReportRequest,
+export function logCommand(
+  request: Pick<ReportRequest, "flags" | "ref" | "designBlock">,
   repo: string,
   ref: string,
   run: string,

@@ -1,22 +1,44 @@
 import { resolve } from "node:path";
 
 import { readBounded, textOf } from "../commands/ops/files.ts";
+import { expandUser } from "../commands/shared/paths.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readStdin } from "../stdin-handover.ts";
+import { climbs } from "./sandbox.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
 /** Python accepts 16 MiB; a longer report is its to read. */
 const REPORT_BYTES = 256 * 1024;
 const STATUS = pythonRegex(String.raw`^STATUS: (DONE|BLOCKED|INCOMPLETE|ESCALATE)(?:\s+.*)?\Z`);
-export function readReport(env: LedgerEnv, path: string): string {
-  if (path.startsWith("~")) deferNow("report from stdin or home");
-  const text =
-    path === "-"
-      ? (readStdin(16 * 1024 * 1024) ?? deferNow("report from stdin or home")).toString("utf8")
-      : (textOf(readBounded(resolve(env.cwd, path), REPORT_BYTES), REPORT_BYTES) ??
-        deferNow("report present but not a small UTF-8 file"));
-  return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+/** `Path(raw).expanduser()`; `..` and the spellings pathlib would rewrite first stay Python's. */
+export function userPath(env: LedgerEnv, raw: string): string {
+  // pathlib drops a leading `./` before it looks for `~`.
+  const first = raw.split("/").find((part) => part !== "" && part !== ".");
+  if (!raw.startsWith("~") && !raw.startsWith("/") && first?.startsWith("~") === true)
+    deferNow("home path spelling needs Python");
+  const path = expandUser(raw, env.env?.HOME) ?? deferNow("home path needs Python");
+  if (climbs(path)) deferNow("a path with .. needs Python");
+  return path;
+}
+
+export type ReportText = { raw: Buffer; text: string };
+
+export function readReport(env: LedgerEnv, path: string): ReportText {
+  let raw: Buffer;
+  let text: string;
+  if (path === "-") {
+    raw = readStdin(16 * 1024 * 1024) ?? deferNow("report from stdin needs Python");
+    text = raw.toString("utf8");
+  } else {
+    const read = readBounded(resolve(env.cwd, userPath(env, path)), REPORT_BYTES);
+    const decoded = textOf(read, REPORT_BYTES);
+    if (!Buffer.isBuffer(read) || decoded === undefined)
+      deferNow("report present but not a small UTF-8 file");
+    raw = read;
+    text = decoded;
+  }
+  return { raw, text: text.replaceAll("\r\n", "\n").replaceAll("\r", "\n") };
 }
 
 // Prefix object keys to preserve insertion order for integer-like keys. Keep JSON's last value
@@ -27,7 +49,7 @@ const jsonTokens = pythonRegex(
 );
 const integer = pythonRegex(String.raw`^-?[0-9]+\Z`);
 
-export function reportTexts(raw: string): { texts: string[]; adapter: boolean } {
+export function reportTexts(raw: string): string[] {
   const body = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
   let payload: unknown;
   try {
@@ -41,7 +63,7 @@ export function reportTexts(raw: string): { texts: string[]; adapter: boolean } 
       }),
     );
   } catch {
-    return { texts: [body], adapter: false };
+    return [body];
   }
   const texts: string[] = [];
   const pending = [payload];
@@ -51,7 +73,7 @@ export function reportTexts(raw: string): { texts: string[]; adapter: boolean } 
     if (value !== null && typeof value === "object")
       for (const child of Object.values(value).reverse()) pending.push(child);
   }
-  return { texts, adapter: true };
+  return texts;
 }
 
 export function reportStatus(texts: readonly string[]): [string, number] {

@@ -6,7 +6,7 @@ import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { pyStrip, text, type Flags, type Spec } from "./argv.ts";
 import { handbackFlags, rerun, safeArguments } from "./handback-argv.ts";
 import { handbackQuery, plainRef } from "./handback-query.ts";
-import { handbackReport, pyRepr } from "./handback-report.ts";
+import { handbackReport, pyRepr, userPath } from "./handback-report.ts";
 import { climbs, isAbsent, isInvalidDir, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
@@ -64,7 +64,6 @@ const HANDBACK: Spec = {
 
 /** Flags that alter receipt intake or ledger-backed resolution and still defer there. */
 const INTAKE_FLAGS: readonly string[] = [
-  "--repo",
   "--repo-dir",
   "--effective",
   "--candidates",
@@ -72,9 +71,6 @@ const INTAKE_FLAGS: readonly string[] = [
   "--ledger",
   "--now",
 ];
-/** Flags that alter which repository or ledger `--query` resolves against. */
-const QUERY_DEFER_FLAGS: readonly string[] = ["--repo", "--repo-dir", "--ledger"];
-
 function runReport(
   flags: Flags,
   env: LedgerEnv,
@@ -86,7 +82,7 @@ function runReport(
   if (assetsPath.startsWith("~")) deferNow("assets present or unreadable");
   if ([report, text(flags, "--receipt"), assetsPath].some(climbs))
     deferNow("a path with .. needs Python");
-  if (report !== "-" && isMissingPath(env, report)) {
+  if (report !== "-" && isMissingPath(env, userPath(env, report))) {
     requireEmptySandbox({ ...env, assetsPath });
     return handled(1, [
       `action: make ${pyRepr(report)} a readable report and rerun ${rerun(flags, PRESERVED)}`,
@@ -156,13 +152,12 @@ function handbackCommand(flags: Flags, env: LedgerEnv): LedgerCommandResult {
   const assetsPath = text(flags, "--assets") || env.assetsPath;
   if (query === "summary" || query === "errors") {
     if (!plainRef.test(ref)) deferNow("ref needs the cleaning rules");
-    if (QUERY_DEFER_FLAGS.some((name) => flags.has(name))) deferNow("query flag needs Python");
-    return handbackQuery(
-      { ...env, assetsPath },
-      ref,
-      query,
-      flags.has("--run-id") ? text(flags, "--run-id") : undefined,
-    );
+    return handbackQuery({ ...env, assetsPath }, ref, query, {
+      run: flags.has("--run-id") ? text(flags, "--run-id") : undefined,
+      repo: text(flags, "--repo"),
+      repoDir,
+      ledger: text(flags, "--ledger"),
+    });
   }
   return runReport(flags, env, ref, report, assetsPath, repoDir);
 }

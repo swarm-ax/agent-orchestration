@@ -114,12 +114,14 @@ function buildRow(
 ): string {
   const row: Record<string, unknown> = {};
   if (result.pointer !== undefined) row.pointer = result.pointer;
-  row.sidecar = result.sidecar ?? null;
+  // Python adds a missing `sidecar` after the result's fields.
+  if (result.sidecar !== undefined) row.sidecar = result.sidecar;
   row.check = result.check;
   if (result.status !== undefined) row.status = result.status;
   if (result.pr !== undefined) row.pr = result.pr;
   if (result.head !== undefined) row.head = result.head;
   if (result.observed !== undefined) row.observed = result.observed;
+  row.sidecar ??= null;
   row.event = "handback-receipt";
   row.ts = ts;
   row.repo = repo;

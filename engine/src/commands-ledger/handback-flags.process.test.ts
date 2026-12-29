@@ -319,9 +319,6 @@ void test("handback still defers when flags alter resolution, ledger, or intake"
     'STATUS: BLOCKED\n```orch-receipt\n{"STATUS":"BLOCKED"}\n```\n',
   );
   const cases = [
-    ["--ref", "item-1", "--query", "errors", "--repo", "proj"],
-    ["--ref", "item-1", "--query", "errors", "--repo-dir", box.work],
-    ["--ref", "item-1", "--query", "errors", "--ledger", "alt.jsonl"],
     ["--ref", "item-1", "--report", "r.md", "--repo-dir", box.work],
     ["--ref", "item-1", "--report", "receipt.md", "--candidates", "p:m"],
     ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "~/repo"],

@@ -1,7 +1,13 @@
 import { dirname, join, resolve } from "node:path";
 
-import { logAssets } from "../commands/ledger/log-assets.ts";
-import { logCheckoutRepo, toplevel, type Where } from "../commands/ledger/log-repo.ts";
+import { logAssets, namedLedger } from "../commands/ledger/log-assets.ts";
+import {
+  explicitRepo,
+  logCheckout,
+  logCheckoutRepo,
+  toplevel,
+  type Where,
+} from "../commands/ledger/log-repo.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { preference } from "../core/assets.ts";
 import { queryReceipt, type Query } from "../receipt.ts";
@@ -94,11 +100,33 @@ function summary(
   return refuse(RESTORE);
 }
 
+type QueryScope = {
+  run: string | undefined;
+  repo: string;
+  repoDir: string;
+  ledger: string;
+};
+
+/** `_log_repo` as `handback` calls it: `--repo` as given, else the selected checkout's identity. */
+function queryRepo(
+  where: Where,
+  given: QueryScope,
+  alias: (name: string) => string,
+): string | undefined {
+  if (given.repo !== "") return explicitRepo(given.repo, alias, false);
+  const root =
+    given.repoDir === ""
+      ? (toplevel(where) ?? where.cwd)
+      : (logCheckout(given.repoDir, where) ?? deferNow("repo-dir changed during the query")).root
+          .cwd;
+  return logCheckoutRepo({ ...where, cwd: root }, alias);
+}
+
 export function handbackQuery(
   env: LedgerEnv,
   ref: string,
   mode: Query["mode"],
-  run: string | undefined,
+  given: QueryScope,
 ): LedgerCommandResult {
   const vars = env.env;
   if (vars === undefined) {
@@ -117,17 +145,19 @@ export function handbackQuery(
     }
   const useIndex =
     vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false;
-  if (useIndex && !assets.present) {
+  const named = namedLedger(given.ledger, env.cwd);
+  // The empty-sandbox answer below looks beside the assets only.
+  if (useIndex && !assets.present && named === undefined) {
     requireEmptySandbox(env);
     return refuse(MISSING);
   }
-  const ledger = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
+  const ledger = named ?? join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
   const where: Where = { cwd: env.cwd, env: vars };
   const row = latestReceipt(
     ledger,
     ref,
-    run,
-    () => logCheckoutRepo({ ...where, cwd: toplevel(where) ?? where.cwd }, assets.repoKey),
+    given.run,
+    () => queryRepo(where, given, assets.repoKey),
     useIndex,
     vars,
   );
