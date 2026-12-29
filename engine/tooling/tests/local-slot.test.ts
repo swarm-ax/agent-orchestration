@@ -276,12 +276,15 @@ for (const [kind, file, message] of notices)
     const first = acquireVerifySlot(kind, early);
     assert.equal(first.waitedMs, 5_000);
     first.release();
-    assert.deepEqual(lines, []);
+    assert.equal(lines.length, 0);
     const late = clock(lock(dir, file), 6);
     const second = acquireVerifySlot(kind, late);
     assert.equal(second.waitedMs, 6_000);
     second.release();
-    assert.deepEqual(lines, [message]);
+    assert.deepEqual(
+      lines.map((line) => line.replace(/; holders: [^\n]+/u, "")),
+      [message],
+    );
     for (const ms of [...early.sleeps, ...late.sleeps]) assert.ok(ms >= 150 && ms <= 350);
   });
 

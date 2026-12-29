@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
 import { cgroupHeadroom, cgroupMemory, readText, sharedCpus, type CgroupMemory } from "./cgroup.ts";
 import { refuse, tryLock } from "./scratch-dir.ts";
+import { slotHolderSuffix } from "./slot-holders.ts";
 
 export { availableParallelism };
 
@@ -176,6 +177,7 @@ function tryNativeSlot(
 }
 
 function reportWait(
+  directory: string,
   kind: SlotKind,
   count: number,
   memory: CgroupMemory,
@@ -202,8 +204,9 @@ function reportWait(
         : count > 1
           ? "AO_NATIVE_BUILD_SLOTS=N or "
           : "";
+  const holders = slotHolderSuffix({ directory, kind, count });
   process.stderr.write(
-    `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override\n`,
+    `[verify-slot] waiting for ${reason}; set ${override}AO_VERIFY_SLOT=0 to override${holders}\n`,
   );
 }
 
@@ -237,7 +240,7 @@ function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
     if (native?.db !== undefined) return native.db;
     if (!noticed && host.now() - started >= 5_000) {
       noticed = true;
-      reportWait(kind, count, memory, short, native?.block);
+      reportWait(directory, kind, count, memory, short, native?.block);
     }
     host.sleep(150 + Math.random() * 200);
   }
