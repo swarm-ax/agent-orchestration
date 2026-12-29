@@ -332,12 +332,14 @@ const discoveryCases: {
     args: ["--available", "@bom.txt"],
     defer: true,
   },
-  ...(["\x0b", "\x0c", "\x1c", "\u2028"] as const).map((ch, idx) => ({
-    name: `defers discovery file with alt line break ${String(idx)}`,
-    files: { "alt.txt": `acme:quartz${ch}beta:unknown-1\n` },
-    args: ["--available", "@alt.txt"],
-    defer: true,
-  })),
+  ...(["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"] as const).map(
+    (ch, idx) => ({
+      name: `defers discovery file with alt line break ${String(idx)}`,
+      files: { "alt.txt": `acme:quartz${ch}beta:unknown-1\n` },
+      args: ["--available", "@alt.txt"],
+      defer: true,
+    }),
+  ),
 ];
 
 for (const spec of discoveryCases) {

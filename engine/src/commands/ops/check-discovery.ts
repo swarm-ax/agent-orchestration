@@ -23,7 +23,11 @@ const hasAltLineBreak = (text: string): boolean =>
   text.includes("\u000b") ||
   text.includes("\u000c") ||
   text.includes("\u001c") ||
-  text.includes("\u2028");
+  text.includes("\u001d") ||
+  text.includes("\u001e") ||
+  text.includes("\u0085") ||
+  text.includes("\u2028") ||
+  text.includes("\u2029");
 
 const showEntry = (entry: string): string => (pyIsPrintable(entry) ? entry : pyRepr(entry));
 const capLines = (items: string[], full: boolean): string[] =>
