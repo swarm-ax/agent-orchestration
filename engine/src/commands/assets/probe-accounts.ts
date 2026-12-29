@@ -1,7 +1,8 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import type { YamlMap } from "../../core/yaml.ts";
+import { strip, type YamlMap } from "../../core/yaml.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { detectHarness } from "./followups-actions.ts";
 import { hasInvalidGroupValues } from "./probe-inert.ts";
@@ -64,6 +65,9 @@ function readFastTierBytes(
   path: string,
 ): { kind: "missing" } | { kind: "error" } | { kind: "ok"; bytes: Buffer } {
   try {
+    // Match the live probe before opening a potential FIFO or oversized file.
+    const info = statSync(path);
+    if (!info.isFile() || info.size > 1 << 20) return { kind: "error" };
     return { kind: "ok", bytes: readFileSync(path) };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
@@ -116,11 +120,11 @@ export function claudeFastMode(bytes: Buffer): boolean | undefined {
 }
 
 function isNonStandardTier(tier: string | undefined): boolean {
-  if (tier === undefined || tier.trim() === "") return false;
-  return !STANDARD_TIERS.has(tier.trim().toLowerCase());
+  if (tier === undefined || strip(tier) === "") return false;
+  return !STANDARD_TIERS.has(casefold(strip(tier)));
 }
 
-// Invalid TOML has no fast tier; complex/ambiguous TOML defers to Python's tomllib.
+// Invalid TOML has no fast tier; an uncertain recursion limit keeps the guard.
 function hasCodexFastTier(raw: string): boolean {
   const result = inspectCodexToml(raw);
   if (result.kind === "defer") return true;
@@ -139,9 +143,11 @@ export function hasFastTierDefault(
   if (read.kind === "missing") return false;
   if (read.kind === "error") return true;
   if (backend === "claude") return claudeFastMode(read.bytes) !== false;
+  let raw: string;
   try {
-    return hasCodexFastTier(UTF8_FATAL.decode(read.bytes));
+    raw = UTF8_FATAL.decode(read.bytes);
   } catch {
-    return true;
+    return false;
   }
+  return hasCodexFastTier(raw);
 }

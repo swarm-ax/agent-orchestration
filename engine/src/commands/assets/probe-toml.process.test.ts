@@ -1,4 +1,4 @@
-// Differential tests for #3237 PR B1: probe-toml.ts strict grammar and probe-accounts.ts wiring.
+// Differential tests for #3237 PR B1: probe-toml.ts whole-document grammar and probe-accounts.ts wiring.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { hasFastTierDefault } from "./probe-accounts.ts";
+import { fastTierDefaults } from "./probe-fast-tier.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
 const ORCH = fileURLToPath(
@@ -32,6 +33,8 @@ function sandbox(
 
 const baseEnv = (home: string): Record<string, string> => ({
   HOME: home,
+  CODEX_HOME: join(home, ".codex"),
+  CLAUDE_CONFIG_DIR: join(home, ".claude"),
   PATH: "/usr/bin:/bin",
   TMPDIR: home,
   TZ: "UTC",
@@ -109,27 +112,23 @@ function checkCliCase(
   ];
   const py = runMode("python", dirPy, argv(dirPy));
   const ts = runMode("ts", dirTs, argv(dirTs));
-  assert.ok(!ts.stdout.includes("restore "), `${label} (ts): must not recommend restore`);
-  if (isTsDefer(ts)) {
-    assert.equal(ts.assets, files["assets.yaml"], `${label} (ts): zero writes on defer`);
-  } else {
-    assert.equal(ts.exitCode, py.exitCode, `${label} (ts): exitCode`);
-    assert.equal(
-      ts.stdout.replaceAll(dirTs, "<D>"),
-      py.stdout.replaceAll(dirPy, "<D>"),
-      `${label} (ts): stdout`,
-    );
-    assert.equal(
-      ts.stderr.replaceAll(dirTs, "<D>"),
-      py.stderr.replaceAll(dirPy, "<D>"),
-      `${label} (ts): stderr`,
-    );
-    assert.equal(
-      ts.assets?.replaceAll(dirTs, "<D>"),
-      py.assets?.replaceAll(dirPy, "<D>"),
-      `${label} (ts): assets.yaml`,
-    );
-  }
+  assert.equal(isTsDefer(ts), false, label);
+  assert.equal(ts.exitCode, py.exitCode, `${label} (ts): exitCode`);
+  assert.equal(
+    ts.stdout.replaceAll(dirTs, "<D>"),
+    py.stdout.replaceAll(dirPy, "<D>"),
+    `${label} (ts): stdout`,
+  );
+  assert.equal(
+    ts.stderr.replaceAll(dirTs, "<D>"),
+    py.stderr.replaceAll(dirPy, "<D>"),
+    `${label} (ts): stderr`,
+  );
+  assert.equal(
+    ts.assets?.replaceAll(dirTs, "<D>"),
+    py.assets?.replaceAll(dirPy, "<D>"),
+    `${label} (ts): assets.yaml`,
+  );
   return { py, ts };
 }
 
@@ -144,12 +143,11 @@ void test("F6: invalid whole-file TOML skips restore and prunes expired approved
     assert.deepEqual(inspectCodexToml(toml), { kind: "none" }, label);
     const { py, ts } = checkCliCase(t, `F6 ${label}`, toml, expiredApproval);
     assert.ok(!py.stdout.includes("restore "), `F6 ${label} (py): must not recommend restore`);
-    if (!isTsDefer(ts)) {
-      assert.ok(
-        ts.stdout.includes("expired approval: approved_fast codex"),
-        `F6 ${label} (ts): expected expired approval prune`,
-      );
-    }
+
+    assert.ok(
+      ts.stdout.includes("expired approval: approved_fast codex"),
+      `F6 ${label} (ts): expected expired approval prune`,
+    );
   }
 });
 
@@ -184,7 +182,7 @@ void test("F6b: 20 malformed/ambiguous TOML shapes never recommend restoring in 
     ["control char in comment", 'service_tier = "priority" # \x07\n'],
   ];
   for (const [label, toml] of cases) {
-    assert.notEqual(inspectCodexToml(toml).kind, "value", `F6b ${label}: must not return value`);
+    assert.equal(inspectCodexToml(toml).kind, "none", label);
     checkCliCase(t, `F6b ${label}`, toml);
   }
 });
@@ -199,7 +197,7 @@ void test("F3: a date tomllib rejects, such as year 0000, fails the whole file",
   assert.deepEqual(first, { kind: "value", profile: undefined, tier: "priority" });
 });
 
-void test("F14: all 3 [profiles] inline-table shapes defer cleanly to Python", (t) => {
+void test("F14: inline profiles resolve before approval pruning", (t) => {
   const cases: readonly [string, string, string][] = [
     [
       "selected profile inline priority with expired approval",
@@ -218,15 +216,15 @@ void test("F14: all 3 [profiles] inline-table shapes defer cleanly to Python", (
     ],
   ];
   for (const [label, toml, extra] of cases) {
-    assert.deepEqual(inspectCodexToml(toml), { kind: "defer" }, `F14 ${label}: inspectCodexToml`);
+    const fast = !toml.includes('service_tier = "default"');
     const dir = sandbox(t, { "config.toml": toml });
-    assert.equal(hasFastTierDefault(join(dir, "config.toml"), "codex"), true, label);
+    assert.equal(hasFastTierDefault(join(dir, "config.toml"), "codex"), fast, label);
     const { ts } = checkCliCase(t, `F14 ${label}`, toml, extra);
-    assert.ok(isTsDefer(ts), `F14 ${label}: expected clean defer in ts mode`);
+    assert.equal(ts.stdout.includes("restore "), fast, label);
   }
 });
 
-void test("F6b Unicode whitespace: 5 non-ASCII spaces defer cleanly instead of being trimmed", (t) => {
+void test("F6b Unicode whitespace: 5 non-ASCII spaces invalidate the file instead of being trimmed", (t) => {
   const chars: readonly [string, string][] = [
     ["U+3000 ideographic space", "\u3000"],
     ["U+2003 em space", "\u2003"],
@@ -243,10 +241,10 @@ void test("F6b Unicode whitespace: 5 non-ASCII spaces defer cleanly instead of b
       ["trailing", trailing],
       ["before comment", beforeComment],
     ] as const) {
-      assert.deepEqual(inspectCodexToml(toml), { kind: "defer" }, `${label} (${pos}): must defer`);
+      assert.deepEqual(inspectCodexToml(toml), { kind: "none" }, `${label} (${pos})`);
     }
     const { ts } = checkCliCase(t, `${label} (trailing)`, trailing);
-    assert.ok(isTsDefer(ts), `${label} (ts): expected clean defer`);
+    assert.equal(isTsDefer(ts), false, label);
   }
 });
 
@@ -270,39 +268,8 @@ void test("F1 round 1: 5 valid Codex config.toml shapes answer natively with rc=
       ["without approval", ""],
       ["with expired approval", expiredApproval],
     ] as const) {
-      const files: Record<string, string> = {
-        "assets.yaml": singleCodexAssets(extra),
-        "codex-home/config.toml": toml,
-      };
-      const dirPy = sandbox(t, files);
-      const dirTs = sandbox(t, files);
-      const argv = (d: string) => [
-        "--assets",
-        join(d, "assets.yaml"),
-        "--now",
-        NOW,
-        "--provider",
-        "none",
-      ];
-      const py = runMode("python", dirPy, argv(dirPy));
-      const ts = runMode("ts", dirTs, argv(dirTs));
-      assert.equal(ts.exitCode, 0, `F1 ${label} (${modeLabel}): expected native rc=0`);
-      assert.equal(py.exitCode, 0, `F1 ${label} (${modeLabel}): python rc=0`);
-      assert.equal(
-        ts.stdout.replaceAll(dirTs, "<D>"),
-        py.stdout.replaceAll(dirPy, "<D>"),
-        `F1 ${label} (${modeLabel}): stdout`,
-      );
-      assert.equal(
-        ts.stderr.replaceAll(dirTs, "<D>"),
-        py.stderr.replaceAll(dirPy, "<D>"),
-        `F1 ${label} (${modeLabel}): stderr`,
-      );
-      assert.equal(
-        ts.assets?.replaceAll(dirTs, "<D>"),
-        py.assets?.replaceAll(dirPy, "<D>"),
-        `F1 ${label} (${modeLabel}): assets.yaml`,
-      );
+      const { ts } = checkCliCase(t, `F1 ${label} (${modeLabel})`, toml, extra);
+      assert.equal(ts.exitCode, 0, label);
     }
   }
 });
@@ -327,7 +294,7 @@ void test("F1 round 1 negatives: invalid dates, numbers, and [[a]]/[a] conflicts
   }
 });
 
-void test("generated differential test: 2000 seeded TOML cases vs Python tomllib", () => {
+void test("generated differential test: 2000 seeded TOML cases vs Python tomllib", (t) => {
   let seed = 0x5eed1237;
   const next = (n: number): number => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -413,7 +380,119 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
   const ws = ["", " ", "\t", "\u3000", "\u2003", "\u2028", "\uFEFF", "\u1680"];
   const suffixes = ["", " # ok", "#x", "\u3000# c"];
 
-  const cases: string[] = [];
+  // Read-only routes: resolve the selected key (including non-string overrides), skip
+  // malformed documents. Unsafe size/depth may defer. Never lock, sample or edit settings.
+  const cases: string[] = [
+    'profile="a"\n[[profiles]]\n[profiles.a]\nservice_tier="fast"',
+    'profile="""\na"""\nprofiles.a.service_tier="fast"',
+    'service_tier="""\nfast"""',
+    'service_tier="""fast""""',
+    "service_tier='''fast'''''",
+    'service_tier="""fa\\ \n st"""',
+    'service_tier="""fa\\\t\n\n st"""',
+    'service_tier="\\b\\f\\n\\r\\t\\\\"',
+    'service_tier="\\U0010FFFF\\uD7FF\\uE000"',
+    ...[
+      'x="\\uDFFF"',
+      'x="\\uDA00"',
+      'x="\\u0XX0"',
+      'x="\\u12',
+      "x=2024-01-01\t12:00:00",
+      "x=2024-01-01T01:02:03 12:00:00",
+      "x=2024-01-01 # trailing comment",
+      "x=2024-01-01 # trailing comment\n",
+      "x=1\n# comment\n\n\ny=1",
+      "[a.b.c]\n[a]\nb.d=1",
+      "x.y.z=1\n[x.y]",
+      "[a.b]\nc.d=1\n[a]\nb.c.e=1",
+      'x="\\q"',
+      "x=1\n=2",
+      "x=1\nx=",
+      "x=1900-02-29",
+      "x=2000-02-29",
+      "x=2023-02-29",
+      "x=0000-01-01",
+      "x=2024-01-00",
+      "x=2024-13-01",
+      "x=2024-01-01#12:00:00",
+      "x=2024-01-01 # :note",
+      "x=2024-01-01 #a:b",
+      "x=2024-01-01  #:",
+      "x=2024-01-01 \t#:",
+      "x=2024-01-01 \n#:hi",
+      'x=[2024-01-01 ,":"]',
+      "x=[2024-01-01 ]#:",
+      'x={a=2024-01-01 ,":b"=1}',
+      ...[
+        "",
+        " 12:34",
+        " 12:34:56",
+        " 12:34:56.1",
+        " 12:34:56Z",
+        " 12:34:56.1+05:30",
+        "T12:34:56",
+        "t12:34:56z",
+        "  12:34:56",
+        " 25:00:00",
+        " 12:34:56-01:30",
+      ].flatMap((suffix) =>
+        ["x=@", "x=[@,1]", "x={a=@}"].map((form) => form.replace("@", "2024-01-01" + suffix)),
+      ),
+      ...["0x", "0o", "0b", "0.", "1.", "1e", "1E"].map(
+        (prefix) => "x=" + prefix + "1".repeat(4301),
+      ),
+      ...["+", "-", ""].map((sign) => "x=" + sign + "1_".repeat(4299) + "1"),
+      "x=1\nx=2",
+      "x=[1 2]",
+      "x={}",
+      "x=[true,false]",
+      'x="bad\nline"',
+      "x=1\n[x.b]",
+      "[a.b]\n[a]\nb=1",
+      "[a.b.c]\n[a]\n[b]",
+      "[a.b.c]\n[a]\n[b]\n[a.b.c]",
+      "x=1 #\u0001",
+      "x=1\ny=2",
+      'x="abc"junk',
+      "[a]\n[a]",
+      "x=[1,2]",
+      "x={a=1,b=2}",
+    ].map((line) => 'service_tier="fast"\n' + line),
+
+    'profile="a"\nprofiles={a.service_tier="fast"}',
+    'profile=""\nprofiles."".service_tier="fast"',
+    'profile="a"\nservice_tier="fast"\nprofiles.a.service_tier=false',
+    'profile="a"\nservice_tier="fast"\n[[profiles.a]]\nservice_tier="auto"',
+    'profile="a"\nprofiles.a.service_tier="fast"\n[profiles.a.sub]',
+    'profile="a"\n[profiles.a]\nservice_tier="""fa\\\n st"""',
+    '"service\\u005ftier"="f\\U00000061st"',
+    ...[
+      "x=[0xff,0b1_0,0o7,1e-2,-inf,+nan]",
+      "x=[12:34:56.1,2024-02-29 12:34:56Z,2024-01-01t12:34:56-02:00]",
+      "x=[1, # comment\r\n2,]",
+      'x="\u00a0" # """',
+      "x='''\nhello # world\n'''",
+      "x={a.b=1,a.c=2}",
+      "x={a={b=1},a.c=2}",
+      "x={a=1,}",
+      "x=2024-02-30T12:00:00Z",
+      "x=2024-02-29T12:00:00+24:00",
+      "x={a=1}\n[x.b]",
+      "x=24:00:00",
+      "x=12:34:56Z",
+      'x="\\uD800"',
+      'x="\\U00110000"',
+      'x="\\x41"',
+      'x="""unclosed',
+      "x=1e_2",
+      "x=0x_F",
+      "x=0b2",
+      "x=0o8",
+      "x=" + "9".repeat(4301),
+      "[[a]]\n[a.b]\n[[a]]\n[a.b]",
+      "[a.b]\n[a]\nb.x=1",
+    ].map((line) => 'service_tier="fast"\n' + line),
+  ];
   for (let i = 0; i < 2000; i++) {
     const lines: string[] = [];
     const count = 1 + next(5);
@@ -436,13 +515,15 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
     "for raw in cases:",
     "  try:",
     "    doc = tomllib.loads(raw)",
-    "  except tomllib.TOMLDecodeError:",
+    "  except (ValueError, RecursionError):",
     '    out.append({"ok": False})',
     "    continue",
     '  sel = doc.get("profile") if isinstance(doc.get("profile"), str) else None',
     '  profs = doc.get("profiles")',
-    '  ptier = profs.get(sel, {}).get("service_tier") if sel and isinstance(profs, dict) and isinstance(profs.get(sel), dict) else None',
-    "  ptier = ptier if isinstance(ptier, str) else None",
+    '  ptier = profs.get(sel, {}).get("service_tier") if sel is not None and isinstance(profs, dict) and isinstance(profs.get(sel), dict) else None',
+    "  if ptier is not None and not isinstance(ptier, str):",
+    '    out.append({"ok": True, "profile": None, "tier": None})',
+    "    continue",
     '  rtier = doc.get("service_tier") if isinstance(doc.get("service_tier"), str) else None',
     "  if ptier is not None:",
     '    out.append({"ok": True, "profile": sel, "tier": ptier})',
@@ -454,6 +535,7 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
   ].join("\n");
 
   const res = spawnSync("python3", ["-c", pyScript], {
+    env: baseEnv(sandbox(t)),
     input: JSON.stringify(cases),
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
@@ -470,14 +552,14 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
     assert.ok(raw !== undefined && py !== undefined);
     const ts = inspectCodexToml(raw);
     if (!py.ok) {
-      assert.notEqual(
+      assert.equal(
         ts.kind,
-        "value",
+        "none",
         `case ${i}: invalid TOML accepted as value (${JSON.stringify(raw)}) -> ${JSON.stringify(ts)}`,
       );
       continue;
     }
-    if (ts.kind === "defer") continue;
+    assert.notEqual(ts.kind, "defer");
     if (py.tier === null) {
       assert.deepEqual(ts, { kind: "none" }, `case ${i}: expected none for ${JSON.stringify(raw)}`);
     } else {
@@ -487,5 +569,25 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
         `case ${i}: value mismatch for ${JSON.stringify(raw)}`,
       );
     }
+  }
+});
+
+void test("uncertain TOML recursion defers at both tier consumers", (t) => {
+  const root = sandbox(t);
+  const path = join(root, "config.toml");
+  const env = { ...baseEnv(root), CODEX_HOME: root };
+  for (const [open, close, limit] of [
+    ["[", "]", 475],
+    ["{a=", "}", 316],
+  ] as const) {
+    const nested = (n: number) => "x=" + open.repeat(n) + "1" + close.repeat(n);
+    assert.equal(inspectCodexToml(nested(limit)).kind, "none");
+    const raw = nested(limit + 1);
+    assert.equal(inspectCodexToml(raw).kind, "defer");
+    writeFileSync(path, raw);
+    assert.equal(hasFastTierDefault(path, "codex"), true);
+    assert.throws(() => fastTierDefaults(new Map(), { cwd: root, env, catalog: new Map() }), {
+      message: "fast-tier",
+    });
   }
 });
