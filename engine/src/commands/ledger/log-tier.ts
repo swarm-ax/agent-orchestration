@@ -30,6 +30,7 @@ export function tierOf(
   target: Target,
   checked: LogCheckout,
   effective: string | undefined,
+  cwd: string,
 ): Tier {
   const tier = inheritedTier(row, receipt, flags);
   if (tier.service_tier === "fast" || row?.get("service_tier") === "fast")
@@ -39,7 +40,7 @@ export function tierOf(
     const given = text(flags, "--provider");
     const provider =
       fromEffective !== "" ? fromEffective : given !== "" ? given : carried(row, "provider");
-    tier.quota_multiplier = fastMultiplier(assets, provider);
+    tier.quota_multiplier = fastMultiplier(assets, provider, cwd, text(flags, "--catalog"));
   }
   return tier;
 }

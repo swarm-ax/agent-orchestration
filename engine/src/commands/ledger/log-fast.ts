@@ -1,12 +1,23 @@
+import { resolve } from "node:path";
+
 // Fast pricing for a plain Codex pool with the exact multiplier in the loaded catalog.
 import { loadCatalog } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
 import type { LogAssets } from "./log-assets.ts";
 
-export function fastMultiplier(assets: LogAssets, provider: string): number {
+export function fastMultiplier(
+  assets: LogAssets,
+  provider: string,
+  cwd: string,
+  given: string,
+): number {
   if (assets.present || provider !== "codex") return deferNow("fast provider needs Python");
-  const catalog = loadCatalog(skillFile("catalog.yaml"), assets.path);
+  if (given.split("/").includes("..")) deferNow("catalog path needs Python");
+  const catalog = loadCatalog(
+    given === "" ? skillFile("catalog.yaml") : resolve(cwd, given),
+    assets.path,
+  );
   const quirks = catalog.get("quirks");
   const providerQuirk = quirks instanceof Map ? quirks.get(provider) : undefined;
   const multiplier =

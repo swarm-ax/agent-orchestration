@@ -44,6 +44,7 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--requested": null,
   "--surface-rule": SURFACE_RULES,
   "--ledger": null,
+  "--catalog": null,
   "--component": null,
 };
 const LOG_SWITCHES: readonly string[] = [

@@ -14,12 +14,19 @@ import { stampOf, type LedgerMutationEnv } from "./common.ts";
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
 /** `_canon_pme`: the rung with the catalog's model id, or the spelling where it names a route. */
-function canonical(value: string, env: LedgerMutationEnv, unknown: boolean): string | undefined {
+function canonical(
+  value: string,
+  env: LedgerMutationEnv,
+  unknown: boolean,
+  catalog: string,
+): string | undefined {
   const parsed = parsePme(value, unknown);
   if (parsed === undefined) return undefined;
   const [provider, spelled, effort] = parsed;
   const assets = resolve(env.cwd, env.assetsPath);
-  const resolved = resolver(loadCatalog(skillFile("catalog.yaml"), assets));
+  if (catalog.split("/").includes("..")) deferNow("catalog path needs Python");
+  const catalogPath = catalog === "" ? skillFile("catalog.yaml") : resolve(env.cwd, catalog);
+  const resolved = resolver(loadCatalog(catalogPath, assets));
   const [model] = resolved(spelled, false, true);
   const routed = spelled.includes("/") || spelled.includes(":");
   let name = routed || resolved(spelled, true, true)[0] !== undefined ? spelled : norm(spelled);
@@ -55,7 +62,7 @@ function rungOf(
 ): { value?: string; refusal?: CommandResult } {
   const given = text(flags, flag);
   if (given === "") return {};
-  const value = canonical(given, env, unknown);
+  const value = canonical(given, env, unknown, text(flags, "--catalog"));
   if (value !== undefined) return { value };
   const expected = "provider:model@effort or provider/model @ effort";
   const invalid = `error: invalid ${flag}: ${given} (expected ${expected})`;

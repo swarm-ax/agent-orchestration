@@ -10,6 +10,8 @@ import { carried, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt } from "./log-write.ts";
 
+const needsSafeTarget = (flags: Flags): boolean => flags.has("--full") || flags.has("--catalog");
+
 export function logAttempt(
   flags: Flags,
   env: LedgerMutationEnv,
@@ -21,7 +23,7 @@ export function logAttempt(
   const receipt = receiptOf(flags, event);
   const place = placeOf(flags, env, checked, event, ref, forge);
   const { assets, repo, ts, target, item, attempt } = place;
-  if (flags.has("--full")) safeAttemptTarget(target, checked);
+  if (needsSafeTarget(flags)) safeAttemptTarget(target, checked);
   const handback = handbackCheck(flags, event, target, checked, repo, item.ref, assets, ts);
   const prior = attempt.select?.row;
   const role =
@@ -35,7 +37,7 @@ export function logAttempt(
   if (receipt.badRun !== undefined) return refuseRun(receipt.badRun);
   const failure = failureOf(flags, item.ref, role);
   const signal = failureSignal(flags, env, ts, repo, item.ref);
-  const tier = tierOf(prior, receipt, flags, assets, target, checked, rungs.effective);
+  const tier = tierOf(prior, receipt, flags, assets, target, checked, rungs.effective, env.cwd);
   const tail = {
     ...identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs),
     ...tier,
