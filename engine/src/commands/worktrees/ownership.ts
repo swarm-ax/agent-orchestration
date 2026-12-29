@@ -13,21 +13,23 @@ import { bytes, locators, object, text, type Claim, type Row } from "./ownership
 const lifetime = 15 * 60_000;
 const usage = "Usage: orch worktrees ownership --repo-dir DIR [--sessions-file PATH] --json";
 const terminal = new Set(["completed", "closed", "cancelled", "failed", "rolled_back"]);
-function sessionClaims(snapshot: Row, repo: string): Claim[] {
+function sessionClaims(snapshot: Row, repo: string) {
   if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
     throw new Error("incomplete sessions export");
-  const ids = new Set<string>();
-  return snapshot.sessions.flatMap((entry: unknown) => {
+  const states = new Map<string, Claim["state"]>();
+  const claims = snapshot.sessions.flatMap((entry: unknown) => {
     const row = object(entry);
     const { id, state, settled, resumable, retry } = row;
-    if (!text(id) || !text(state) || ids.has(id)) throw new Error("invalid session");
-    ids.add(id);
+    if (!text(id) || !text(state) || states.has(id)) throw new Error("invalid session");
     const clear =
       terminal.has(state) &&
       settled === true &&
       [resumable, retry].every((flag) => flag === false || flag === undefined);
-    return locators(row, id, clear ? "clear" : "active", repo);
+    const status = clear ? "clear" : "active";
+    states.set(id, status);
+    return locators(row, id, status, repo);
   });
+  return { claims, states };
 }
 function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
@@ -66,8 +68,8 @@ function emit(dir: string, sessions: string | undefined): void {
   };
   const file = resolve(assetsPath(process.env, homedir()));
   const config = ownershipAssets(file);
-  // Read first: plans depend on whether live sessions are covered. It is still reported last.
-  let live: Claim[] | undefined;
+  // Read first: the ledger depends on which sessions are covered. It is still reported last.
+  let live: ReturnType<typeof sessionClaims> | undefined;
   let failure: unknown;
   if (sessions !== undefined)
     try {
@@ -87,12 +89,12 @@ function emit(dir: string, sessions: string | undefined): void {
     } catch (error) {
       failure = error;
     }
-  collect("plans", () => planClaims(file, repo, config, live !== undefined));
-  collect("ledger", () => ledgerClaims(file, repo, config));
+  collect("plans", () => planClaims(file, repo, config));
+  collect("ledger", () => ledgerClaims(file, repo, config, live?.states));
   if (sessions !== undefined)
     collect("sessions", () => {
       if (live === undefined) throw failure;
-      return live;
+      return live.claims;
     });
   process.stdout.write(
     JSON.stringify({
@@ -118,7 +120,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. Active plan items without a locator need the sessions export. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. Active plan items need a Branch or path. Open ledger attempts without a locator need their session in the export. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;
