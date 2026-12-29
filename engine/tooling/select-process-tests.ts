@@ -18,6 +18,10 @@ import {
   parseWeightFragment,
 } from "./test-timing/process-weights.ts";
 
+const TARGET_QUEUE = 1350;
+const MAX_QUEUE_SHARDS = 12;
+const CAPACITY_WARNING_SHARDS = 8;
+
 export const MAX_PROCESS_SHARDS = 8;
 export const TARGET_SHARD_WEIGHT = 1400;
 export const MAX_SHARD_WEIGHT_BUDGET = 2000;
@@ -55,7 +59,7 @@ const IGNORED_FILES = new Set(
   (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
     "engine/README.md engine/.oxfmtrc.json engine/knip.json engine/knip.config.ts " +
-    ".github/pull_request_template.md .github/CODEOWNERS engine/knip.d/README.md"
+    ".github/pull_request_template.md .github/CODEOWNERS .github/runner-pool.json engine/knip.d/README.md"
   ).split(" "),
 );
 
@@ -66,6 +70,7 @@ const IGNORED_PREFIXES = (
 
 export type ProcessSelectionOptions = {
   event: string;
+  queue?: { maxShards: number } | undefined;
   base?: string | undefined;
   changedPaths?: readonly string[] | undefined;
   allFiles?: readonly string[] | undefined;
@@ -176,10 +181,21 @@ export function subtreeTests(engineRelPath: string, candidates: readonly string[
   return [];
 }
 
+export function selectQueueProcessShards(
+  totalWeight: number,
+  maxShards = MAX_QUEUE_SHARDS,
+): number {
+  const ideal = Math.ceil(totalWeight / TARGET_QUEUE);
+  // Allow 15% imbalance at 3.85 effective workers and 11 minutes of execution.
+  const timeoutFloor = Math.ceil((totalWeight * 1.15) / (3.85 * 660));
+  return Math.min(MAX_QUEUE_SHARDS, Math.max(2, timeoutFloor, Math.min(ideal, maxShards)));
+}
+
 export function computeShardPlan(
   files: readonly string[],
   full: boolean,
   weights: ReadonlyMap<string, number> = processWeights,
+  queue?: ProcessSelectionOptions["queue"] | "unknown-weight",
 ): { shards: string[]; shardCount: number; totalWeight: number } {
   if (files.length === 0) return { shards: [], shardCount: 0, totalWeight: 0 };
   const rawWeight = files.reduce(
@@ -187,10 +203,13 @@ export function computeShardPlan(
     0,
   );
   const totalWeight = Math.round(rawWeight * 10) / 10;
-  const desired = full
+  const prShards = full
     ? MAX_PROCESS_SHARDS
     : Math.max(1, Math.ceil(rawWeight / TARGET_SHARD_WEIGHT));
-  const shardCount = Math.min(MAX_PROCESS_SHARDS, files.length, desired);
+  let shardCount = Math.min(MAX_PROCESS_SHARDS, files.length, prShards);
+  // Without reliable weights there is no safe basis for shrinking the queue.
+  if (queue === "unknown-weight") shardCount = MAX_QUEUE_SHARDS;
+  else if (queue) shardCount = selectQueueProcessShards(rawWeight, queue.maxShards);
   return {
     shards: Array.from({ length: shardCount }, (_, index) => `${index + 1}/${shardCount}`),
     shardCount,
@@ -257,8 +276,9 @@ function buildResult(
   full: boolean,
   reason: string,
   weights: ReadonlyMap<string, number>,
+  queue?: ProcessSelectionOptions["queue"] | "unknown-weight",
 ): ProcessSelectionResult {
-  const plan = computeShardPlan(files, full, weights);
+  const plan = computeShardPlan(files, full, weights, queue);
   const advisory = budgetAdvisory(files, plan.shards, plan.totalWeight, weights);
   return {
     full,
@@ -493,9 +513,16 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   const candidateSet = new Set(candidates);
   const loadedWeights = loadSelectionWeights(options, engineRoot, candidateSet);
   if (!loadedWeights.ok) {
-    return buildResult(candidates, true, loadedWeights.reason, new Map());
+    return buildResult(
+      candidates,
+      true,
+      loadedWeights.reason,
+      new Map(),
+      options.queue && "unknown-weight",
+    );
   }
   const weights = loadedWeights.weights;
+  if (options.queue) return buildResult(candidates, true, "queue", weights, options.queue);
   const failClosed = (reason: string) => buildResult(candidates, true, reason, weights);
   if (options.event !== "pull_request") {
     return failClosed(`event=${options.event === "" ? "unknown" : options.event}`);
@@ -515,16 +542,11 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
     candidateSet,
   );
   if (!fragmentSelection.ok) return failClosed(fragmentSelection.reason);
-  if (!hasCodeInputs) {
-    const files = fragmentSelection.files;
+  const selected = (files: readonly string[], reason: string) => {
     const full = candidates.length > 0 && files.length === candidates.length;
-    return buildResult(
-      files,
-      full,
-      full ? "selection covered all process tests" : "weight fragment",
-      weights,
-    );
-  }
+    return buildResult(files, full, full ? "selection covered all process tests" : reason, weights);
+  };
+  if (!hasCodeInputs) return selected(fragmentSelection.files, "weight fragment");
   const readSource =
     options.readSource ??
     ((engineRelPath: string) => readFileSync(join(engineRoot, engineRelPath), "utf8"));
@@ -542,18 +564,22 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   );
   if (codeFiles === undefined) return failClosed(`input of ${TEST_RUNNER}`);
   const files = [...new Set([...codeFiles, ...fragmentSelection.files])].sort(cmp);
-  const full = candidates.length > 0 && files.length === candidates.length;
-  return buildResult(
-    files,
-    full,
-    full ? "selection covered all process tests" : "selective",
-    weights,
-  );
+  return selected(files, "selective");
+}
+
+function queueOptions(enabled: boolean, cap: string | undefined): ProcessSelectionOptions["queue"] {
+  if (cap === undefined) return enabled ? { maxShards: MAX_QUEUE_SHARDS } : undefined;
+  if (!enabled || !/^\d+$/u.test(cap) || !Number.isSafeInteger(Number(cap))) {
+    throw new Error("Use --queue --max-shards <non-negative integer> or omit --max-shards.");
+  }
+  return { maxShards: Number(cap) };
 }
 
 function runCli(): void {
   const { values } = parseArgs({
     options: {
+      queue: { type: "boolean", default: false },
+      "max-shards": { type: "string" },
       event: { type: "string", default: "" },
       base: { type: "string", default: "" },
       "github-output": { type: "string" },
@@ -561,13 +587,25 @@ function runCli(): void {
       json: { type: "boolean", default: false },
     },
   });
+  const queue = queueOptions(values.queue, values["max-shards"]);
   let result: ProcessSelectionResult;
   try {
-    result = selectProcessTests({ event: values.event, base: values.base });
+    result = selectProcessTests({ event: values.event, base: values.base, queue });
   } catch (error) {
     const repoRoot = resolve(import.meta.dirname, "../..");
     const candidates = candidateProcessTests(discoverEngineFiles(join(repoRoot, "engine")));
-    result = buildResult(candidates, true, `selector error: ${String(error)}`, new Map());
+    result = buildResult(
+      candidates,
+      true,
+      `selector error: ${String(error)}`,
+      new Map(),
+      queue && "unknown-weight",
+    );
+  }
+  if (queue && result.shardCount >= CAPACITY_WARNING_SHARDS) {
+    console.warn(
+      `::warning::Queue capacity: ${result.shardCount} shards for ${result.totalWeight}s. Review runner capacity and process test weights.`,
+    );
   }
   if (result.budgetAdvisory !== undefined) console.warn(`advisory: ${result.budgetAdvisory}`);
   const errPrefix = [
@@ -578,7 +616,7 @@ function runCli(): void {
     "selector error",
   ];
   if (
-    values.event === "pull_request" &&
+    (values.event === "pull_request" || values.queue) &&
     result.full &&
     errPrefix.some((p) => result.reason.startsWith(p))
   ) {

@@ -333,3 +333,52 @@ void test("CLI emits a budget advisory without failing", (t) => {
     ),
   );
 });
+
+void test("queue CLI warns at eight shards and honors the timeout floor", (t) => {
+  const { root } = setupTempSelectorRepo(t, "ao-select-queue-");
+  const entries = Array.from({ length: 20 }, (_, i) => [
+    `src/area/queue-${i}.process.test.ts`,
+    575,
+  ]);
+  for (const [rel] of entries) writeRepoFile(root, `engine/${rel}`, "export {};\n");
+  writeRepoFile(
+    root,
+    "engine/tooling/test-timing/weights.d/queue.json",
+    JSON.stringify(Object.fromEntries(entries)),
+  );
+  for (const [cap, expected] of [
+    [2, 6],
+    [7, 7],
+    [8, 8],
+    [9, 9],
+  ] as const) {
+    const proc = spawnSync(
+      process.execPath,
+      [
+        join(root, "engine/tooling/select-process-tests.ts"),
+        "--queue",
+        "--max-shards",
+        String(cap),
+        "--json",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(proc.status, 0, proc.stderr);
+    const result = JSON.parse(proc.stdout) as { shardCount: number };
+    assert.equal(result.shardCount, expected);
+    assert.equal(proc.stderr.includes("::warning::Queue capacity"), expected >= 8);
+  }
+});
+
+void test("queue uses all twelve shards when weights cannot establish a safe floor", (t) => {
+  const { root } = setupTempSelectorRepo(t, "ao-select-queue-invalid-");
+  writeRepoFile(root, "engine/tooling/test-timing/weights.d/broken.json", "{");
+  const proc = spawnSync(
+    process.execPath,
+    [join(root, "engine/tooling/select-process-tests.ts"), "--queue", "--json"],
+    { encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.equal((JSON.parse(proc.stdout) as { shardCount: number }).shardCount, 12);
+  assert.match(proc.stderr, /process weights failed/u);
+});
