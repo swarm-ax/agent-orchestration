@@ -5,10 +5,13 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 /**
- * A written SQLite file as its schema and rows, with each `*_ms` column inside the run's own window
- * masked. `text` is a `tree` entry; one that holds no database is returned unchanged.
+ * A written SQLite file as its schema and rows, with each integer in a `*_ms` column inside the run's own
+ * window masked and the rows of a table sorted. `text` is a `tree` entry; one that holds no database is returned unchanged.
  */
-export function lineageDump(text: string, ran: { start: number; end: number }): string {
+export function lineageDump(
+  text: string,
+  ran: { start: number; exactStart?: number; end: number },
+): string {
   const at = text.indexOf("SQLite format 3");
   if (at === -1) return text;
   const dir = mkdtempSync(join(tmpdir(), "ao-lineage-dump-"));
@@ -28,13 +31,15 @@ export function lineageDump(text: string, ran: { start: number; end: number }): 
                 const own =
                   column.endsWith("_ms") &&
                   typeof value === "number" &&
-                  value >= ran.start &&
+                  Number.isInteger(value) &&
+                  value >= (ran.exactStart ?? ran.start) &&
                   value <= ran.end;
-                return [column, own ? "<ms>" : value];
+                // No stored value is an object with this key, so a mask never equals stored data.
+                return [column, own ? { $masked_ms: true } : value];
               }),
             ),
           );
-          return [name, masked];
+          return [name, masked.map((row) => JSON.stringify(row)).sort()];
         });
       const version = db.prepare("PRAGMA user_version").get();
       return text.slice(0, at) + JSON.stringify({ version, schema, tables });
