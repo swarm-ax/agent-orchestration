@@ -1,7 +1,6 @@
 import { dirname, join } from "node:path";
 
-import { pythonRegex } from "../../parity/regex.ts";
-import { parseInstant, type Instant } from "../../supervision/text.ts";
+import type { Instant } from "../../supervision/text.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { localStamp } from "../ledger/clock.ts";
 import { prepareCommandGate } from "../ledger/command-gate.ts";
@@ -9,28 +8,16 @@ import { indexedLedger } from "../ledger/gate-context.ts";
 import type { Flags } from "../shared/argv.ts";
 import { deferNow } from "../shared/result.ts";
 import type { policyAt, ProductionAssets, Scope } from "./host.ts";
+import { explicitTime } from "./time.ts";
 
-const isoPattern = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`,
-);
-const startsDate = pythonRegex(String.raw`^[0-9]{4}`);
-
-export function timestamp(raw: string): Instant | undefined {
-  if (!startsDate.test(raw)) return undefined;
-  if (!isoPattern.test(raw)) return deferNow("prod-check timestamp needs Python");
-  if (raw.startsWith("0000")) return undefined;
-  const value = parseInstant(raw);
-  if (value !== undefined && !Number.isSafeInteger(value.micros))
-    deferNow("prod-check timestamp outside microsecond range");
-  return value;
-}
+export { timestamp } from "./time.ts";
 
 export function text(flags: Flags, name: string): string | undefined {
   const value = flags.get(name);
   return typeof value === "string" ? value : undefined;
 }
 
-type GateTime = Pick<Instant, "iso" | "micros">;
+type GateTime = Pick<Instant, "iso" | "micros"> & { local: boolean; wall: boolean };
 
 /** Read the clock at most once so the decision and the recorded inputs use the same instant. */
 export function gateClock(flags: Flags): () => GateTime {
@@ -40,13 +27,12 @@ export function gateClock(flags: Flags): () => GateTime {
     if (now !== undefined) return now;
     const raw = text(flags, "--now");
     if (raw !== undefined && raw !== "") {
-      const parsed = timestamp(raw);
-      if (parsed?.offset !== true) return deferNow("prod-check --now needs Python");
-      return (now = parsed);
+      const parsed = explicitTime(raw, at);
+      if (parsed !== undefined) return (now = { ...parsed, local: !parsed.offset, wall: false });
     }
     const stamp = localStamp(at);
     const iso = stamp.slice(0, 19) + at.toISOString().slice(19, 23) + stamp.slice(-6);
-    return (now = { iso, micros: at.getTime() * 1000 });
+    return (now = { iso, micros: at.getTime() * 1000, local: true, wall: true });
   };
 }
 
@@ -83,6 +69,20 @@ function productionGateInputs(
   return { inputs, grants };
 }
 
+function scopedTime(
+  scope: Scope,
+  clock: () => GateTime,
+  ledger: string | undefined,
+  prod: Production | undefined,
+): GateTime | undefined {
+  const needsLocalZone = scope.env.TZ !== process.env.TZ;
+  if (ledger === undefined && (prod === undefined || !needsLocalZone)) return undefined;
+  const sampled = clock();
+  if (sampled.local && needsLocalZone) return deferNow("the time zone needs Python");
+  // For a non-production target Python samples the wall clock under the index lock.
+  return sampled.wall && prod === undefined ? undefined : sampled;
+}
+
 export function gatePass(
   flags: Flags,
   scope: Scope,
@@ -95,12 +95,8 @@ export function gatePass(
   const indexed = indexedLedger(scope);
   const ledger =
     indexed ?? (hold === undefined ? undefined : join(dirname(scope.assetsPath), "ledger.jsonl"));
+  const time = scopedTime(scope, clock, ledger, prod);
   if (ledger === undefined) return [];
-  const wallClock = (text(flags, "--now") ?? "") === "";
-  const lockedClock = wallClock && prod === undefined;
-  if (wallClock && scope.env.TZ !== process.env.TZ) return deferNow("the time zone needs Python");
-  // For a non-production target Python samples the wall clock under the index lock.
-  const time = lockedClock ? undefined : clock();
   const { inputs, grants } = productionGateInputs(flags, patterns ?? [], prod, time);
   const record = prepareCommandGate(scope, ledger, {
     gate: "prod-check",
