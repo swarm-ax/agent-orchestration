@@ -150,13 +150,14 @@ void test("(e) shallow and info/grafts defer with 0 git spawns; plain checkout m
   assert.equal(plain.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
 });
 
-void test("(d) #2129: --resolves amendment under post_cap_fix_review: once defers (pin)", () => {
+void test("(d) #2129: --resolves amendment under post_cap_fix_review: once matches Python", (t) => {
+  pinUuid(t);
   const { cwd, base, head } = makeRepo();
   const seed = [
     JSON.stringify({
       event: "review-round",
       repo: "widget",
-      ref: "PR-7",
+      ref: "feat-7",
       run_id: "rev-1",
       result: "findings",
       finding_classes: { security: 1 },
@@ -168,7 +169,7 @@ void test("(d) #2129: --resolves amendment under post_cap_fix_review: once defer
     JSON.stringify({
       event: "review-round",
       repo: "widget",
-      ref: "PR-7",
+      ref: "feat-7",
       run_id: "rev-2",
       result: "findings",
       finding_classes: { security: 1 },
@@ -178,33 +179,34 @@ void test("(d) #2129: --resolves amendment under post_cap_fix_review: once defer
       ts: "2026-12-26T09:30:00Z",
     }),
   ].join("\n");
-  const { env, assets, tsLedger } = makeBox(
+  const { env, assets, pyLedger, tsLedger } = makeBox(
     "preferences:\n  review:\n    post_cap_fix_review: once\n",
     `${seed}\n`,
   );
-  const before = readFileSync(tsLedger, "utf8");
-  const cli = runReviewRoundCommand(
-    [
-      "--ref",
-      "PR-7",
-      "--run-id",
-      "rev-2",
-      "--resolves",
-      "rev-1",
-      "--now",
-      NOW,
-      "--repo-dir",
-      cwd,
-      "--assets",
-      assets,
-      "--ledger",
-      tsLedger,
-    ],
-    { cwd, env, home: env.HOME },
-  );
-  assert.equal(cli.status, "defer", `expected defer on (d), got ${JSON.stringify(cli)}`);
-  assert.equal(cli.reason, "post_cap_fix_review=once is not ported");
-  assert.equal(readFileSync(tsLedger, "utf8"), before);
+  const baseArgs = [
+    "--ref",
+    "feat-7",
+    "--run-id",
+    "rev-2",
+    "--resolves",
+    "rev-1",
+    "--now",
+    NOW,
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+  ];
+  const py = runPython(cwd, [...baseArgs, "--ledger", pyLedger], env);
+  const cli = runReviewRoundCommand([...baseArgs, "--ledger", tsLedger], {
+    cwd,
+    env,
+    home: env.HOME,
+  });
+  assert.equal(cli.status, "handled", `expected handled on (d), got ${JSON.stringify(cli)}`);
+  assert.equal(cli.exitCode, py.rc);
+  assert.equal(cli.stdout.replaceAll(tsLedger, "<L>"), py.stdout.replaceAll(pyLedger, "<L>"));
+  assert.deepEqual(readFileSync(tsLedger), readFileSync(pyLedger));
 });
 const canonical = "github.com/acme/widget#42";
 const prior = JSON.stringify({
