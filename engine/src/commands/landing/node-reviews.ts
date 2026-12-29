@@ -22,6 +22,7 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import {
   benignOwn,
+  localScopeClaim,
   localPlan,
   withoutPython,
   observeClaim,
@@ -166,6 +167,7 @@ export function entryCheck(
     if (possiblePlan(r, p, base)) defer(localPlan("local plan", r.ref));
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
+      if (!withoutPython() && localScopeClaim(a, sp, r, base, head)) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: lookup.ref } : r;
       checkEntry(row, lookup, num, apart, base, head);
       checkShort(row);
