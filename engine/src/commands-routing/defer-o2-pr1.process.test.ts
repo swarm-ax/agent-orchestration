@@ -88,9 +88,9 @@ const cases: Case[] = [
     home: { "plans/harvest.md": `${PLAN_HEAD}\nClosed: 2026-12-01\n` },
   },
   {
-    name: "an empty --plan is Python's to refuse",
+    name: "an empty --plan is refused",
     args: hold("item-7", "--plan", ""),
-    defers: true,
+    exit: 1,
   },
   {
     name: "user-hold with a broken dispatch receipt defers",

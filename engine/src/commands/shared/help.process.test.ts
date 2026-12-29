@@ -138,7 +138,9 @@ for (const command of commands) {
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
     assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
     for (const argv of [
-      ...(command === "log" || command === "retro-check" ? [] : [["--full", "--help"]]),
+      ...(command === "log" || command === "retro-check" || command === "select"
+        ? []
+        : [["--full", "--help"]]),
       ...(command === "land-check" ? [["--ref", "PR-1", "--help"]] : []),
       ...(command === "log" || command === "retro-check" ? [] : [["--help", "--full"]]),
       ...(command === "item" || command === "retro-check" ? [] : [["--help", "extra"]]),
@@ -168,6 +170,11 @@ void test("dispatch-check prints canonical help when Python is disabled", () => 
   const argv = ["--full", "--help"];
   const result = runDispatchCheck(argv, { cwd: box, repoRoot: box, assetsPath: assets, env });
   assert.deepEqual(result, python("dispatch-check", argv, {}));
+});
+
+void test("select --full --help matches Python's bytes", () => {
+  const argv = ["--full", "--help"];
+  assert.deepEqual(engine("select", argv), python("select", argv, {}));
 });
 
 void test("select --he is ambiguous between --help and --head", () => {

@@ -37,17 +37,8 @@ await compare(
       ]),
       assets: null,
     },
+    row("value is a flag", [...work, omit, "--full"]),
+    row("abbreviated exclusion", [...work, "--exclude-prov", "claude"]),
   ],
-  [
-    {
-      ...row("value is a flag", [...work, omit, "--full"]),
-      reason: "flag value needs argparse",
-      python: "expected one argument",
-    },
-    {
-      ...row("abbreviated exclusion", [...work, "--exclude-prov", "claude"]),
-      reason: "flag needs argparse",
-      python: "dispatch",
-    },
-  ],
+  [],
 );

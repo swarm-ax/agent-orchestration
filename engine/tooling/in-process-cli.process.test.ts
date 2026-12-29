@@ -142,7 +142,7 @@ void test("calls the in-process path cannot reproduce stay in a subprocess", asy
 
 void test("runPortedInProcess reports a deferral without running Python", async () => {
   const call = { cwd: one, env: environment() };
-  const args = ["select", "--bogus"];
+  const args = ["select", "--catalog", "catalog.yaml"];
   const warm = await runPortedInProcess(args, call);
   const killed = await runPortedInProcess(args, {
     cwd: one,

@@ -18,6 +18,9 @@ await compare(
     call("ambiguous head with value", "--he=tip"),
     call("ambiguous help", "--h"),
     call("ambiguous final", "--f"),
+    call("longer spelling", "--final-reviews"),
+    call("unmodelled switch repr", "--fi=a'b"),
+    call("separator", "--", "--head"),
   ],
   [
     ...[
@@ -30,21 +33,6 @@ await compare(
       reason: "select review target needs Python",
       python: "fill --complexity",
     })),
-    {
-      ...call("longer spelling", "--final-reviews"),
-      reason: "flag needs argparse",
-      python: "unrecognized arguments",
-    },
     { ...call("single dash", "-head"), reason: "flag needs argparse", python: "example:" },
-    {
-      ...call("unmodelled switch repr", "--fi=a'b"),
-      reason: "flag needs argparse",
-      python: "ignored explicit argument",
-    },
-    {
-      ...call("separator", "--", "--head"),
-      reason: "flag needs argparse",
-      python: "unrecognized arguments",
-    },
   ],
 );

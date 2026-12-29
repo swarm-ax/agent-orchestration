@@ -237,12 +237,10 @@ for (const bad of [
   "soon",
 ])
   defers("--now " + bad, {}, [...IMPLEMENTER, "--now", bad], "--now needs argparse");
-defers(
-  "another flag's value is not --now",
-  {},
-  [...WORK, "--ref", "--now", NOW],
-  "flag value needs argparse",
-);
+same("another flag's value is not --now", {}, [...WORK, "--ref", "--now", NOW], {
+  exit: 2,
+  says: "argument --ref: expected one argument",
+});
 
 const paths = ["src/a.ts", "tests/test_b.py"];
 for (const [name, given] of [
@@ -272,12 +270,10 @@ defers(
   "override target needs Python",
 );
 defers("a glob in --paths", {}, [...REVIEWER, "--paths", "src/*"], "flag value needs argparse");
-defers(
-  "a value after --paths=",
-  {},
-  [...REVIEWER, "--paths=src/a.ts", "src/b.ts"],
-  "flag needs argparse",
-);
+same("a value after --paths=", {}, [...REVIEWER, "--paths=src/a.ts", "src/b.ts"], {
+  exit: 2,
+  says: "unrecognized arguments: src/b.ts",
+});
 
 const cooled = jsonLine({
   event: "select-receipt",

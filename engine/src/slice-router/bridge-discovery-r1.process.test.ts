@@ -146,7 +146,7 @@ function extractDiscoverCmd(stdout: string): string {
   return paren >= 0 ? line.slice(at, paren) : line.slice(at);
 }
 
-void test("F1 select: invalid args (unknown flag, missing value, invalid choice, --) defer to Python", async () => {
+void test("F1 select: invalid args (unknown flag, missing value, invalid choice, --) match Python", async () => {
   await withFixtures(async (fx) => {
     const cases: readonly (readonly [string, readonly string[]])[] = [
       ["unknown flag no-avail", ["select", "--bogus"]],

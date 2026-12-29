@@ -60,6 +60,10 @@ export function splitSelectArgs(args: readonly string[], spec: Spec): SelectArgs
   let missing: Missing | undefined;
   for (let at = 0; at < args.length && missing === undefined; at++) {
     const token = args[at] ?? "";
+    if (token === "--") {
+      rest.push(...args.slice(at));
+      break;
+    }
     const name = token.split("=", 1)[0] ?? "";
     const attached = token.includes("=");
     if (!Object.hasOwn(OWN.valued, name)) {

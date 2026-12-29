@@ -375,6 +375,7 @@ ENGINE_STANDALONE = {
         "mcp",
         "outcomes",
         "owner-stream",
+        "parity",
         "pipe",
         "plan-catalog",
         "replay",

@@ -75,10 +75,14 @@ const EXTENDED_SELECT: Spec = {
 /** Flags that require item history, checkout validation or receipts. */
 export const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
-export function parseSelectOptions(args: readonly string[]): {
+export function parseSelectOptions(
+  original: readonly string[],
+  trailingHelp = false,
+): {
   flags: Flags;
   excluded: string[];
 } & Pick<SelectArgs, "paths" | "clock" | "ledger"> {
+  const args = trailingHelp ? original.slice(0, -1) : original;
   if (blankPathOption(args, ["--assets", "--plan", "--ledger"]))
     deferNow("an empty path needs Python");
   const { rest: argv, paths, clock, ledger, missing } = splitSelectArgs(args, EXTENDED_SELECT);
@@ -88,8 +92,10 @@ export function parseSelectOptions(args: readonly string[]): {
     extended ? EXTENDED_SELECT : SELECT,
     argv,
     new Map([["--exclude-provider", excluded]]),
+    { original, trailingHelp },
   );
   if (missing !== undefined) usageError(SELECT, missing);
+  if (trailingHelp) return { flags, excluded, paths, clock, ledger };
   if (extended && !flags.has("--override") && !flags.has("--reason"))
     requireExtendedForm(flags, paths);
   // Python reads Review-skip from the cwd policy unless a target checkout (`--repo-dir`) with a

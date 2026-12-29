@@ -36,6 +36,21 @@ const ranked: Case[] = [
   run("--ref without a value", [...offers, ...review, "--ref"]),
   run("--run-id without a value", [...offers, ...review, "--run-id"]),
   run("--repo-dir without a value", [...offers, ...review, "--repo-dir"]),
+  run("an empty checkout before a bad choice", [
+    ...offers,
+    ...review,
+    "--repo-dir",
+    "",
+    "--role",
+    "zzz",
+  ]),
+  run("a blank checkout before a flag without a value", [
+    ...offers,
+    ...review,
+    "--repo-dir=  ",
+    "--run-id",
+  ]),
+  run("a switch with a value", [...offers, ...review, "--ui=1"]),
 ];
 
 const stays = (name: string, args: string[], reason: string): Case => ({
@@ -43,15 +58,10 @@ const stays = (name: string, args: string[], reason: string): Case => ({
   reason,
 });
 
-const empty = "an empty path needs Python";
-
 const deferred: Case[] = [
   stays("an item call with a UI task", item, "--ui needs Python"),
   stays("a receipt", ["--run-id", "auto"], "--run-id needs Python"),
   stays("a UI task", ["--ui"], "--ui needs Python"),
-  stays("an empty checkout before a bad choice", ["--repo-dir", "", "--role", "zzz"], empty),
-  stays("a blank checkout before a flag without a value", ["--repo-dir=  ", "--run-id"], empty),
-  stays("a switch with a value", ["--ui=1"], "flag needs argparse"),
 ];
 
 await compare(ranked, deferred);

@@ -32,7 +32,6 @@ const COVERED_ROWS = [
 const GATES = ["select", "dispatch-check", "review-round", "land-check"];
 /** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
 const GATE_DEFERS: readonly string[] = [
-  "select --rubric",
   "land-check --risk low",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
@@ -113,13 +112,19 @@ const dispatch: Dispatch = (command, argv, ctx) =>
 
 type EngineChoice = Pick<RouteContext, "assets" | "defaultEngine" | "allowPython">;
 
-function checkEmptyFailureKey(argv: string[], context: Parameters<Dispatch>[2], label: string) {
+function checkKeyedRefusal(
+  command: string,
+  argv: string[],
+  context: Parameters<Dispatch>[2],
+  label: string,
+  exitCode: number,
+) {
   const before = tree(box);
-  const oracle = runPython(["failure", ...argv], context.cwd);
-  assert.equal(oracle.code, 1, oracle.stderr);
+  const oracle = runPython([command, ...argv], context.cwd);
+  assert.equal(oracle.code, exitCode, oracle.stderr);
   assert.deepEqual(tree(box), before, `${label}: Python`);
   assert.deepEqual(
-    dispatch("failure", argv, context),
+    dispatch(command, argv, context),
     { status: "handled", exitCode: oracle.code, stdout: oracle.stdout, stderr: oracle.stderr },
     label,
   );
@@ -155,8 +160,16 @@ function checkKeyedForms(choice: EngineChoice) {
     const context = { cwd: join(box, "orchard"), route };
     const emptyArgv = [...rest, "--idempotency-key="];
     const emptyLabel = `${label} with an empty key`;
-    if (command === "failure") checkEmptyFailureKey(emptyArgv, context, emptyLabel);
-    else {
+    if (label === "select --rubric") {
+      checkKeyedRefusal(command, emptyArgv, context, emptyLabel, 2);
+      assert.equal(runKeyed(command, argv, dispatch, context), undefined, label);
+      assert.deepEqual(tree(box), before, label);
+      checkKeyedRefusal(command, argv, context, label, 2);
+      continue;
+    }
+    if (command === "failure") {
+      checkKeyedRefusal(command, emptyArgv, context, emptyLabel, 1);
+    } else {
       assert.equal(dispatch(command, emptyArgv, context).status, "defer", emptyLabel);
       assert.deepEqual(unlocked(), before, emptyLabel);
     }
