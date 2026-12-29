@@ -1,6 +1,6 @@
 import {
   checkDeferWriter,
-  checkHoldOwnership,
+  checkHoldWriter,
   deferGatePorts,
   unadmittedDeferral,
 } from "../../commands-routing/defer-gate-ports.ts";
@@ -16,6 +16,7 @@ type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   inputs: PyJson;
   omitInputs?: boolean;
   allowPolicyErrors?: boolean;
+  strictHold?: boolean;
   now: string;
   root: string;
   hold?: Hold;
@@ -52,8 +53,9 @@ export function prepareCommandGate(
         });
   gateLabel(decision.label);
   gateRepoLabel(repo);
+  const strict = decision.strictHold === true;
   now();
-  if (decision.hold !== undefined) checkHoldOwnership(ledger);
+  if (strict) checkHoldWriter(ledger);
   checkDeferWriter(ledger, assets, env);
   const inputDigest = decision.omitInputs === true ? undefined : gateDigest(decision.inputs);
   return (commit) => {
@@ -77,13 +79,14 @@ export function prepareCommandGate(
         commit === undefined
           ? undefined
           : () => {
+              if (strict) checkHoldWriter(ledger);
               const record = commit();
               state.completed = true;
               return record;
             },
       );
     } catch (error) {
-      if (decision.hold !== undefined) {
+      if (strict) {
         const cause = unadmittedDeferral(error);
         if (cause !== undefined) throw cause;
       }

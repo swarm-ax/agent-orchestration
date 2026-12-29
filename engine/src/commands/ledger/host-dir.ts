@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { markWrite } from "../../slice-router/wrote.ts";
@@ -16,7 +26,29 @@ const RW = constants.R_OK | constants.W_OK;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** Defer hold writes when an existing ledger, gate index, or parent directory is owned by another user. */
+const statUid = (path: string): { uid: number } | undefined => {
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  return found === undefined ? undefined : { uid: found.uid };
+};
+
+function checkOpenedLedgerOwner(path: string, euid: number): void {
+  let fd = -1;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    return deferNow("ledger ownership is unreadable");
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) return deferNow("ledger path is not a regular file");
+    if (info.uid !== euid) return deferNow("ledger path is owned by another user");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Defer hold writes when an existing ledger, gate index, or real parent directory is owned by another user. */
 function assertOwnedForHold(
   paths: readonly string[],
   euid: number | undefined,
@@ -36,12 +68,17 @@ function assertOwnedForHold(
   }
 }
 
-export const checkHoldOwnership = (
+export function checkHoldOwnership(
   ledger: string,
   euid: number | undefined = process.geteuid?.(),
-  stat: (path: string) => { uid: number } | undefined = (path) =>
-    lstatSync(path, { throwIfNoEntry: false }),
-): void => assertOwnedForHold([ledger, `${ledger}.gates.json`, dirname(ledger)], euid, stat);
+  stat: (path: string) => { uid: number } | undefined = statUid,
+): void {
+  const custom = stat !== statUid;
+  const dir = custom ? dirname(ledger) : resolveLedgerDir(dirname(ledger)).realDir;
+  const real = join(dir, basename(ledger));
+  assertOwnedForHold([real, `${real}.gates.json`, dir], euid, stat);
+  if (!custom && euid !== undefined) checkOpenedLedgerOwner(real, euid);
+}
 
 /** Python opens with O_CREAT. Leave sticky-directory restrictions to the kernel on that path. */
 export function needsCreateCheck(path: string, uid: number): boolean {

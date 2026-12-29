@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
+import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
@@ -31,7 +31,27 @@ import {
 } from "./host-dir.ts";
 import { archivesOf, suffixesOf } from "./reader.ts";
 
-export { checkHoldOwnership, needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
+/** Strict hold admission: check real path/descriptor ownership and non-blocking write-lock availability. */
+export function checkHoldWriter(ledger: string): void {
+  checkHoldOwnership(ledger);
+  const { realDir } = resolveLedgerDir(dirname(ledger));
+  const lock = join(realDir, basename(ledger)) + LEDGER_LOCK;
+  if (isAbsent(lock)) return;
+  let held: ReturnType<typeof tryLockDb>;
+  try {
+    held = tryLockDb(lock);
+  } catch {
+    return deferNow("ledger lock is unusable or busy");
+  }
+  if (held === undefined) return deferNow("ledger lock is unusable or busy");
+  try {
+    held.release();
+  } catch {
+    // closing the connection dropped the lock
+  }
+}
+
+export { needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;

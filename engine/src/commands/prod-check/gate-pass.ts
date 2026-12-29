@@ -94,6 +94,7 @@ export function gatePass(
   prod?: Production,
   holdReason?: string,
   omitInputs = false,
+  strictHold = false,
 ): string[] {
   const indexed = indexedLedger(scope);
   const ledger =
@@ -115,6 +116,7 @@ export function gatePass(
     ...(time === undefined ? {} : { preciseNow: time.iso }),
     ...(holdReason === undefined ? {} : { hold: { reason: holdReason } }),
     ...(omitInputs ? { omitInputs: true, allowPolicyErrors: true } : {}),
+    ...(strictHold ? { strictHold: true } : {}),
     inputs: omitInputs ? null : inputs,
     grants,
   })(() => true);

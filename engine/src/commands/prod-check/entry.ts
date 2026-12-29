@@ -70,6 +70,8 @@ function production(
       clock,
       { mode, windowMode, incident, until },
       reason,
+      false,
+      reason !== "landed-unverified",
     );
     return handled(3, [...proof, ...notes, `action: ${action}`]);
   };
@@ -200,6 +202,7 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
         gateClock(flags),
         undefined,
         "prod-policy",
+        true,
         true,
       );
       return handled(3, [...notes, `action: ${policyRepairAction(repo)}`]);

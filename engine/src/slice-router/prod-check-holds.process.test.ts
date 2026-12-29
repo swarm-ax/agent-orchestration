@@ -1,11 +1,19 @@
 // Autonomous contract tests for the four native prod-check hold writers (#618).
 // Expected stdout, exit codes, ledger rows, and gate index entries are frozen inline from orch.py.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { dispatchSliceC } from "./slice-c.ts";
@@ -373,17 +381,46 @@ await test("prod-check F2 prod-policy defers when AGENTS.md exceeds the 1 MiB id
   }
 });
 
-// F3: active SQLite ledger writer lock must defer a hold write instead of warning.
-await test("prod-check F3 hold defers when the SQLite ledger write lock is held", () => {
+// F3: active SQLite ledger writer lock (mode 0600, separate process) must defer a hold write instead of warning.
+await test("prod-check F3 hold defers when the SQLite ledger write lock is held", async () => {
   const root = mkdtempSync(join(tmpdir(), "prod-hold-f3-"));
   const ledger = join(root, "ledger.jsonl");
   const lockPath = ledger + ".write.lock.sqlite";
-  const db = new DatabaseSync(lockPath);
+  const ready = lockPath + ".ready";
+  const release = lockPath + ".release";
+  const holder = spawn(
+    process.execPath,
+    [
+      "-e",
+      `
+      const { chmodSync, existsSync, writeFileSync } = require("node:fs");
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1]);
+      chmodSync(process.argv[1], 0o600);
+      db.exec("BEGIN IMMEDIATE");
+      writeFileSync(process.argv[2], "1");
+      const timer = setInterval(() => {
+        if (existsSync(process.argv[3])) {
+          clearInterval(timer);
+          db.exec("ROLLBACK");
+          db.close();
+        }
+      }, 10);
+      `,
+      lockPath,
+      ready,
+      release,
+    ],
+    { stdio: "ignore" },
+  );
+  const exited = new Promise<number | null>((done) => holder.once("exit", done));
   try {
+    for (let i = 0; !existsSync(ready) && i < 200; i++)
+      await new Promise((done) => setTimeout(done, 10));
+    assert.ok(existsSync(ready));
     const assetsPath = join(root, "assets.yaml");
     writeFileSync(assetsPath, "version: 1\n");
     writePolicy(root, PROD);
-    db.exec("BEGIN IMMEDIATE");
     const args = [...BASE];
     const actual = dispatchSliceC("prod-check", args, makeContext(root, assetsPath));
     assert.deepEqual(args, BASE);
@@ -391,12 +428,183 @@ await test("prod-check F3 hold defers when the SQLite ledger write lock is held"
     assert.equal(existsSync(ledger), false);
     assert.equal(existsSync(ledger + ".gates.json"), false);
   } finally {
-    try {
-      db.exec("ROLLBACK");
-    } catch {
-      // ignore
-    }
-    db.close();
+    writeFileSync(release, "1");
+    await exited;
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+// F3b: repeated strict hold decision with grants change must NOT mutate gate index while writer lock is held.
+await test("prod-check F3 repeated hold with --window-approved defers without updating index while writer lock is held", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f3-dedup-"));
+  const assetsPath = join(root, "assets.yaml");
+  const ledger = join(root, "ledger.jsonl");
+  const index = ledger + ".gates.json";
+  const lockPath = ledger + ".write.lock.sqlite";
+  const ready = lockPath + ".ready";
+  const release = lockPath + ".release";
+  writeFileSync(assetsPath, "version: 1\n");
+  writePolicy(root, PROD);
+  const ctx = makeContext(root, assetsPath);
+  const firstArgs = [...BASE];
+  const first = dispatchSliceC("prod-check", firstArgs, ctx);
+  assert.equal(first.status, "handled");
+  assert.equal(first.exitCode, 3);
+  const indexBefore = readFileSync(index, "utf8");
+  const ledgerBefore = readFileSync(ledger, "utf8");
+
+  const holder = spawn(
+    process.execPath,
+    [
+      "-e",
+      `
+      const { chmodSync, existsSync, writeFileSync } = require("node:fs");
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1]);
+      chmodSync(process.argv[1], 0o600);
+      db.exec("BEGIN IMMEDIATE");
+      writeFileSync(process.argv[2], "1");
+      const timer = setInterval(() => {
+        if (existsSync(process.argv[3])) {
+          clearInterval(timer);
+          db.exec("ROLLBACK");
+          db.close();
+        }
+      }, 10);
+      `,
+      lockPath,
+      ready,
+      release,
+    ],
+    { stdio: "ignore" },
+  );
+  const exited = new Promise<number | null>((done) => holder.once("exit", done));
+  try {
+    for (let i = 0; !existsSync(ready) && i < 200; i++)
+      await new Promise((done) => setTimeout(done, 10));
+    assert.ok(existsSync(ready));
+    const repeatArgs = [...firstArgs, "--window-approved"];
+    const repeat = dispatchSliceC("prod-check", repeatArgs, ctx);
+    assert.deepEqual(repeatArgs, [...firstArgs, "--window-approved"]);
+    assert.equal(repeat.status, "defer");
+    assert.equal(readFileSync(index, "utf8"), indexBefore);
+    assert.equal(readFileSync(ledger, "utf8"), ledgerBefore);
+  } finally {
+    writeFileSync(release, "1");
+    await exited;
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+// F2b: preferred .agents/orchestration.md with an oversize alternative AGENTS.md must NOT defer on allowPolicyErrors=false.
+await test("prod-check F2 ignores oversize AGENTS.md when .agents/orchestration.md is the chosen policy", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f2-pref-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    const ledger = join(root, "ledger.jsonl");
+    const index = ledger + ".gates.json";
+    writeFileSync(assetsPath, "version: 1\n");
+    mkdirSync(join(root, ".agents"));
+    writeFileSync(
+      join(root, ".agents/orchestration.md"),
+      "- Repo-name: canonical\n- Prod: host-a\n",
+    );
+    writeFileSync(join(root, "AGENTS.md"), "x".repeat(1_053_700) + "\n");
+    writeFileSync(
+      index,
+      JSON.stringify({
+        "prod-check:canonical/item-36d66b596b932c8760a1e6d3": {
+          gate: "prod-check",
+          ref: "canonical/item-36d66b596b932c8760a1e6d3",
+          reason: "pending-land",
+          inputs: "old",
+          grants: {},
+          retry_after: null,
+          followups: [],
+        },
+      }) + "\n",
+    );
+    const actual = dispatchSliceC(
+      "prod-check",
+      [...BASE, "--plan-exception"],
+      makeContext(root, assetsPath),
+    );
+    assert.equal(actual.status, "handled");
+    assert.equal(actual.exitCode, 0);
+    assert.equal(readRows(ledger)[0]?.reason, "resolved-exception");
+    assert.equal(existsSync(index), false);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+// F4B: pre-existing landed-unverified hold must keep base warning behavior when writer lock is busy.
+await test("prod-check F4B landed-unverified keeps warning behavior when writer lock is busy", async () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f4b-"));
+  const assetsPath = join(root, "assets.yaml");
+  const ledger = join(root, "ledger.jsonl");
+  const lockPath = ledger + ".write.lock.sqlite";
+  const ready = lockPath + ".ready";
+  const release = lockPath + ".release";
+  writeFileSync(assetsPath, "version: 1\n");
+  writePolicy(root, PROD);
+  const ctx = makeContext(root, assetsPath);
+  initGitRemote(root, ctx.route.env, true);
+  const holder = spawn(
+    process.execPath,
+    [
+      "-e",
+      `
+      const { chmodSync, existsSync, writeFileSync } = require("node:fs");
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(process.argv[1]);
+      chmodSync(process.argv[1], 0o600);
+      db.exec("BEGIN IMMEDIATE");
+      writeFileSync(process.argv[2], "1");
+      const timer = setInterval(() => {
+        if (existsSync(process.argv[3])) {
+          clearInterval(timer);
+          db.exec("ROLLBACK");
+          db.close();
+        }
+      }, 10);
+      `,
+      lockPath,
+      ready,
+      release,
+    ],
+    { stdio: "ignore" },
+  );
+  const exited = new Promise<number | null>((done) => holder.once("exit", done));
+  try {
+    for (let i = 0; !existsSync(ready) && i < 200; i++)
+      await new Promise((done) => setTimeout(done, 10));
+    assert.ok(existsSync(ready));
+    const actual = dispatchSliceC("prod-check", [...BASE, "--landed", "--remote", "upstream"], ctx);
+    assert.equal(actual.status, "handled");
+    assert.equal(actual.exitCode, 3);
+    assert.ok(actual.stdout.includes("remote: upstream (source: --remote)"));
+    assert.ok(actual.stdout.includes("gate telemetry could not be recorded"));
+  } finally {
+    writeFileSync(release, "1");
+    await exited;
+    rmSync(root, { force: true, recursive: true });
+  }
+});
+
+// F4: symlinked assets dir pointing to a foreign-owned real dir must defer (not check symlink owner).
+await test("prod-check F4 checks real assets directory owner through symlink", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f4-link-"));
+  const linkDir = join(root, "assets-link");
+  symlinkSync("/tmp", linkDir);
+  try {
+    writePolicy(root, PROD);
+    const assetsPath = join(linkDir, "assets.yaml");
+    if (process.geteuid?.() === 0) return;
+    // /tmp is owned by uid 0 on Linux; linkDir is owned by current user.
+    const actual = dispatchSliceC("prod-check", [...BASE], makeContext(root, assetsPath));
+    assert.equal(actual.status, "defer");
+  } finally {
     rmSync(root, { force: true, recursive: true });
   }
 });
