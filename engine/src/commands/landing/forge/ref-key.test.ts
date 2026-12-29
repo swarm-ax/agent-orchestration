@@ -6,8 +6,7 @@ import { test } from "node:test";
 import { Defer } from "../../review/report-text.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
-import { legacyLabel } from "../legacy-item-refs.ts";
-import { githubReceiptKey, landingRefKey, legacyPrUrlKey } from "./entry.ts";
+import { githubReceiptKey, landingRefKey, legacyPrUrlKey, policyScope } from "./entry.ts";
 
 const DEFER = "defer";
 
@@ -242,13 +241,12 @@ void test("a ledger key is no number, and one cut at 64 characters is no alias (
     assert.equal(long(label), expected, label);
 });
 
-void test("forge policy scope uses the core ledger ref key for unscoped vs possible matching", () => {
+void test("forge policyScope uses the core ledger ref key for unscoped vs possible matching", () => {
   const item = target("forge.example/team/example#7");
-  const key = landingRefKey(item, []);
-  // Unscoped legacy ref keeps its own label in landingRefKey; legacyLabel rejects spaces and flattens valid labels.
-  assert.equal(key("legacy ref"), "legacy ref");
-  assert.equal(legacyLabel(item, "legacy ref"), null);
-  assert.equal(legacyLabel(item, "legacy-ref"), "legacy-ref");
-  // The core ledger key (`cleanRef` of the canonical forge ref) resolves back to the canonical item.
-  assert.equal(key("forge.example-team-example#7"), "forge.example/team/example#7");
+  assert.equal(policyScope(item, "legacy ref"), "unscoped");
+  assert.equal(policyScope(item, "forge.example team example#7"), "possible");
+  assert.equal(policyScope(item, "forge.example-team-example#7"), "possible");
+  assert.equal(policyScope(item, "forge.example/team/example#7"), "canonical");
+  assert.equal(policyScope(item, "#7"), "possible");
+  assert.equal(policyScope(item, "#8"), "unrelated");
 });

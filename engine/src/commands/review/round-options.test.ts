@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import { parseYaml, type YamlMap } from "../../core/yaml.ts";
 import { REVIEW_OPTION_CHECKS, reviewOptions } from "./round-options.ts";
+import { reviewOptionsField } from "./round-policy.ts";
 
 function roundAssets(text: string) {
   const parsed = parseYaml(text);
@@ -32,8 +33,17 @@ void test("post_cap_fix_review only accepts the exact strings 'once' and 'never'
   ];
   for (const value of values) {
     const valid = value === "once" || value === "never";
+    const parsed = reviewOptionsField(JSON.stringify({ post_cap_fix_review: value }));
+    assert.equal(parsed !== null, valid, `reviewOptionsField(${JSON.stringify(value)})`);
     assert.equal(check(value), valid, JSON.stringify(value));
   }
+  assert.equal(reviewOptionsField('{"post_cap_fix_review": "always"}'), null);
+  assert.deepEqual(reviewOptionsField('{"post_cap_fix_review": "once"}'), {
+    post_cap_fix_review: "once",
+  });
+  assert.deepEqual(reviewOptionsField('{"post_cap_fix_review": "never"}'), {
+    post_cap_fix_review: "never",
+  });
 });
 
 void test("post_cap_fix_review precedence: policy overrides assets preference, default is 'never'", () => {

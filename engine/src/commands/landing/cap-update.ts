@@ -51,7 +51,7 @@ function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boole
   return undefined;
 }
 
-function selectedReview(rc: RC, row: Row, final: Row) {
+export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   const { lp, ledgerPath } = rc.pol;
   const { options, aliases } = lp;
   if (
@@ -78,6 +78,54 @@ function selectedReview(rc: RC, row: Row, final: Row) {
   const bound = binding(rc, row, final, (name) => resolve(name) === reviewer);
   if (!bound) return false;
   return independent(rc, final, bound, names, catalog, author, reviewer);
+}
+
+const RANGE_KEYS = ["scope", "old_base", "old_head"] as const;
+const FINAL_BLOCKING = [
+  "regression-vs-base",
+  "security",
+  "data-loss",
+  "false-pass",
+  "hang",
+  "ci-fail",
+] as const;
+
+function rebaseFindingsBlocked(row: Row): boolean {
+  if (row.result === "clean") return false;
+  if (row.result === "regression") return true;
+  const counts = rev.isMap(row.finding_classes) ? row.finding_classes : undefined;
+  return (
+    !counts ||
+    Object.keys(counts).length === 0 ||
+    FINAL_BLOCKING.some((kind) => Object.hasOwn(counts, kind))
+  );
+}
+
+/** `check_cap_rebase` (orch_review_cap.py): validates a fresh identified review of an updated range
+ *  and derives `full_rebase: true` and `cap_decision: "land"` on the returned receipt. */
+export function checkCapRebase(
+  git: rev.Git,
+  row: Row,
+  final: Row,
+  rounds: readonly Row[],
+): Record<string, unknown> {
+  const base = typeof row.base === "string" ? row.base : "";
+  const head = typeof row.head === "string" ? row.head : "";
+  const validRange =
+    base !== "" &&
+    head !== "" &&
+    base !== final.base &&
+    head !== final.head &&
+    base !== head &&
+    !RANGE_KEYS.some((key) => Object.hasOwn(row, key)) &&
+    !rev.truthy(row.delta_from) &&
+    row.dirty === false &&
+    rev.identifiedReviewRun(row) &&
+    rounds.every((prior) => !rev.sameRun(prior.run_id, row.run_id)) &&
+    rev.uniqueMergeBase(git, base, head) === base;
+  if (!validRange) throw new PyValueError("invalid post-cap rebase review");
+  if (rebaseFindingsBlocked(row)) throw new PyValueError("review findings require redesign");
+  return { ...row, full_rebase: true, cap_decision: "land" };
 }
 
 function independent(

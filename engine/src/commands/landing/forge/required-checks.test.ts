@@ -11,6 +11,7 @@ import {
   FailedRequiredChecks,
   githubCheckEvidence,
   manualCheckRoute,
+  passedGithubChecks,
   PendingRequiredChecks,
   pyJsonLoads,
   PyKeyError,
@@ -166,6 +167,18 @@ void test("githubCheckEvidence keeps only passing checks from the exact review h
       { name: "Unit tests", conclusion: "SUCCESS" },
     ],
   };
+  const runPassed = (outcome: ExecOutcome, targetHead = head) => {
+    const exec: Exec = () => outcome;
+    const ctx: GhContext = {
+      exec,
+      clock: { monotonic: () => 0 },
+      probe: () => "runs",
+      plain: () => true,
+      cwd: "/repo",
+      env: { PATH: "/bin" },
+    };
+    return passedGithubChecks(ctx, item, targetHead);
+  };
   const [checks, err] = runEvidence(exit(JSON.stringify(data)));
   assert.equal(err, null);
   assert.deepEqual(checks, [
@@ -175,15 +188,12 @@ void test("githubCheckEvidence keeps only passing checks from the exact review h
     { name: "Unit tests", status: "passed" },
     { name: "Unknown", status: "pending" },
   ]);
-  assert.deepEqual(
-    checks.filter((c) => c.status === "passed").map((c) => c.name),
-    ["Build", "Unit tests"],
-  );
-  assert.deepEqual(runEvidence(exit(JSON.stringify(data)), base), [[], `stale head ${head}`]);
-  assert.deepEqual(runEvidence(exit(JSON.stringify({ headRefOid: head, statusCheckRollup: [] }))), [
+  assert.deepEqual(runPassed(exit(JSON.stringify(data))), [["Build", "Unit tests"], null]);
+  assert.deepEqual(runPassed(exit(JSON.stringify(data)), base), [[], `stale head ${head}`]);
+  assert.deepEqual(runPassed(exit(JSON.stringify({ headRefOid: head, statusCheckRollup: [] }))), [
     [],
     null,
   ]);
-  assert.deepEqual(runEvidence(exit("", 1)), [[], "gh exit 1"]);
-  assert.deepEqual(runEvidence({ kind: "timeout" }), [[], "gh timed out after 15 seconds"]);
+  assert.deepEqual(runPassed(exit("", 1)), [[], "gh exit 1"]);
+  assert.deepEqual(runPassed({ kind: "timeout" }), [[], "gh timed out after 15 seconds"]);
 });

@@ -4,12 +4,17 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { spawnExec } from "../../core/entry.ts";
-import { parseYaml, type YamlMap } from "../../core/yaml.ts";
+import { parseYaml, spawnExec, type YamlMap } from "../../core/entry.ts";
 import { implementationRounds } from "../../outcomes/entry.ts";
-import { acceptedUpdate, capRebaseReceipt, numberedRounds, reviewGit } from "../review/entry.ts";
-import { automatic, mergeUpdate, preserves } from "./replay-probe.ts";
-import { VersionObservation } from "./version-observation.ts";
+import { capRebaseReceipt, numberedRounds, reviewGit } from "../review/entry.ts";
+import {
+  checkCapRebase,
+  droppedBaseMerge,
+  selectedReview,
+  VersionObservation,
+} from "./entry-l4b.ts";
+import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
+import { automatic, preserves } from "./replay-probe.ts";
 
 const GIT_ENV = {
   ...process.env,
@@ -56,18 +61,23 @@ function makeRebasedMergeRepo() {
   const tip = run("rev-parse", "HEAD");
 
   run("checkout", "-q", "--detach", merge);
+  run("merge", "--no-ff", "-qm", "merge tip", tip);
+  const second = run("rev-parse", "HEAD");
+
+  run("checkout", "-q", "--detach", merge);
   run("rebase", "--onto", tip, oldBase, merge);
   const rebased = run("rev-parse", "HEAD");
 
-  return { dir, run, base, head, oldBase, merge, tip, rebased };
+  return { dir, run, base, head, oldBase, merge, tip, second, rebased };
 }
 
-void test("only a clean two-parent base merge preserves the patch across rebase", () => {
+void test("only one clean old-base merge can disappear across rebase (droppedBaseMerge + preserves)", () => {
   const fx = makeRebasedMergeRepo();
   try {
     const git = reviewGit(spawnExec, { cwd: fx.dir, env: GIT_ENV });
     const obs = new VersionObservation(git, fx.dir, "EX-7");
 
+    assert.equal(droppedBaseMerge(git, fx.oldBase, new Set([fx.merge]), new Set()), true);
     assert.equal(
       automatic(git, { base: fx.base, head: fx.head }, { base: fx.oldBase, head: fx.merge }),
       true,
@@ -81,14 +91,41 @@ void test("only a clean two-parent base merge preserves the patch across rebase"
       "base-update-preserving-patch",
     );
 
-    // Wrong base (original base instead of oldBase) is not a valid mergeUpdate for oldBase..merge.
+    // Duplicate old-base merge: dropping >1 merge is rejected.
+    const duplicate = fx.run(
+      "commit-tree",
+      `${fx.merge}^{tree}`,
+      "-p",
+      fx.head,
+      "-p",
+      fx.oldBase,
+      "-m",
+      "Again",
+    );
     assert.equal(
-      mergeUpdate(git, { base: fx.base, head: fx.head }, { base: fx.base, head: fx.merge }),
+      droppedBaseMerge(git, fx.oldBase, new Set([fx.merge, duplicate]), new Set()),
       false,
     );
 
-    // Three-parent octopus commit is rejected by mergeUpdate and automatic.
+    // Added merge or wrong base is rejected.
+    assert.equal(
+      droppedBaseMerge(git, fx.oldBase, new Set([fx.merge]), new Set([fx.second])),
+      false,
+    );
+    assert.equal(droppedBaseMerge(git, fx.base, new Set([fx.merge]), new Set()), false);
+
+    // Non-branch-update parent shapes (first parent is ancestor of base, or 3-parent octopus) are rejected.
     const tree = fx.run("rev-parse", `${fx.oldBase}^{tree}`);
+    const baseOnly = fx.run(
+      "commit-tree",
+      tree,
+      "-p",
+      fx.base,
+      "-p",
+      fx.oldBase,
+      "-m",
+      "Base only",
+    );
     const octopus = fx.run(
       "commit-tree",
       tree,
@@ -99,23 +136,18 @@ void test("only a clean two-parent base merge preserves the patch across rebase"
       "-p",
       fx.tip,
       "-m",
-      "octopus",
+      "Octopus",
     );
-    assert.equal(
-      mergeUpdate(git, { base: fx.base, head: fx.head }, { base: fx.oldBase, head: octopus }),
-      false,
-    );
-    assert.equal(
-      automatic(git, { base: fx.base, head: fx.head }, { base: fx.oldBase, head: octopus }),
-      false,
-    );
+    assert.equal(droppedBaseMerge(git, fx.oldBase, new Set([baseOnly]), new Set()), false);
+    assert.equal(droppedBaseMerge(git, fx.oldBase, new Set([octopus]), new Set()), false);
 
-    // Evil merge introducing extra content fails automatic and reports patch-changed on rebase.
+    // Evil merge introducing extra content fails droppedBaseMerge, automatic, and VersionObservation.
     fx.run("checkout", "-q", "--detach", fx.merge);
     writeFileSync(`${fx.dir}/extra.txt`, "evil merge content\n");
     fx.run("add", "extra.txt");
     fx.run("commit", "--amend", "--no-edit", "-q");
     const evil = fx.run("rev-parse", "HEAD");
+    assert.equal(droppedBaseMerge(git, fx.oldBase, new Set([evil]), new Set()), false);
     assert.equal(
       automatic(git, { base: fx.base, head: fx.head }, { base: fx.oldBase, head: evil }),
       false,
@@ -129,11 +161,13 @@ void test("only a clean two-parent base merge preserves the patch across rebase"
   }
 });
 
-void test("full rebase verification receipt is excluded from ordinary rounds and requires exact updated range", () => {
-  const dir = mkdtempSync(`${TMP_BASE}/rebased-cap-`);
+void test("checkCapRebase derives full_rebase and real selectedReview rejects invalid candidates", () => {
+  const fx = makeRebasedMergeRepo();
   try {
-    const catalogPath = `${dir}/catalog.yaml`;
-    const assetsPath = `${dir}/assets.yaml`;
+    const git = reviewGit(spawnExec, { cwd: fx.dir, env: GIT_ENV });
+    const catalogPath = `${fx.dir}/catalog.yaml`;
+    const assetsPath = `${fx.dir}/assets.yaml`;
+    const ledgerPath = `${fx.dir}/ledger.jsonl`;
     writeFileSync(
       catalogPath,
       [
@@ -150,40 +184,35 @@ void test("full rebase verification receipt is excluded from ordinary rounds and
     writeFileSync(assetsPath, assetsYaml);
     const assets = parseYaml(assetsYaml) as YamlMap;
 
-    const oldBase = "1".repeat(40);
-    const merge = "2".repeat(40);
-    const tip = "3".repeat(40);
-    const rebased = "4".repeat(40);
-    const head = "5".repeat(40);
-
     const final = {
-      base: oldBase,
-      head: merge,
+      event: "review-round",
+      base: fx.oldBase,
+      head: fx.merge,
+      ref: "EX-7",
+      repo: "example",
       run_id: "original",
       implementer: "engine-a",
       cap_decision: "land",
     };
-    const receipt = {
-      base: tip,
-      head: rebased,
+    const review = {
+      base: fx.tip,
+      head: fx.rebased,
       ref: "EX-7",
       repo: "example",
       run_id: "fresh",
       role: "reviewer",
       provider: "pool-b",
       model: "engine-b",
-      family: "family-b",
-      author_family: "family-a",
-      relation: "cross-family",
       effort: "high",
       implementer: "engine-a",
       dirty: false,
       result: "clean",
-      evidence: ["review:passed"],
-      full_rebase: true,
-      cap_decision: "land",
     };
 
+    // Production checkCapRebase derives full_rebase: true and cap_decision: "land" itself.
+    const receipt = checkCapRebase(git, review, final, [final]);
+    assert.equal(receipt.full_rebase, true);
+    assert.equal(receipt.cap_decision, "land");
     assert.equal(capRebaseReceipt(receipt), true);
     assert.equal(numberedRounds([final, receipt], { round_counting: "patch" }).at(-1), 0);
     assert.deepEqual(
@@ -194,65 +223,108 @@ void test("full rebase verification receipt is excluded from ordinary rounds and
       [[final]],
     );
 
-    const baseInput = {
-      final,
-      base: tip,
-      head: rebased,
-      item: false,
-      ref: "EX-7",
-      repo: "example",
-      ledgerPath: null,
-      required: true,
-      risk: "high",
-      discovery: { available: ["pool-b:engine-b"] },
-      assets,
-      options: { cross_family_high_risk: true, scoped_cross_family_requirement: null },
-      parsed: { "Review-options": { cross_family_high_risk: true } },
-      now: { ms: Date.UTC(2026, 10, 20), offsetMinutes: 0 },
-      catalogPath,
-      assetsPath,
-    };
-    const ports = {
-      shadowMatch: (_row: Record<string, unknown>, admitted: boolean) => admitted,
-      selectedReview: (row: Record<string, unknown>, prior: Record<string, unknown>) =>
-        row.run_id !== prior.run_id &&
-        row.role === "reviewer" &&
-        row.dirty === false &&
-        row.result === "clean" &&
-        row.delta_from === undefined &&
-        row.scope === undefined,
-      scopeRows: () => [],
-      observeDecision: () => undefined,
-    };
-
-    assert.equal(
-      acceptedUpdate({ ...baseInput, rounds: [final, receipt] }, ports)?.run_id,
-      "fresh",
-    );
-
-    const invalidChanges: Record<string, unknown>[] = [
+    const invalidCheckChanges: Record<string, unknown>[] = [
       { run_id: "original" },
       { role: null },
       { dirty: true },
-      { delta_from: head },
+      { delta_from: fx.head },
       { scope: "merge-resolution" },
       { result: "findings" },
-      { full_rebase: false },
-      { cap_decision: "close-and-redesign" },
-      { base: oldBase },
-      { head: tip },
-      { head: merge },
-      { head },
+      { head: fx.tip },
+      { base: fx.oldBase },
+      { head: fx.merge },
+      { head: fx.head },
     ];
-    for (const change of invalidChanges) {
-      const candidate = { ...receipt, ...change };
+    for (const change of invalidCheckChanges) {
+      assert.throws(
+        () => checkCapRebase(git, { ...review, ...change }, final, [final]),
+        Error,
+        JSON.stringify(change),
+      );
+    }
+
+    // Build ledger entries and invoke the real production selectedReview (no local stub).
+    const rung = "pool-b:engine-b@high";
+    const selectReceipt = {
+      event: "select-receipt",
+      repo: "example",
+      ref: "EX-7",
+      role: "reviewer",
+      base: fx.tip,
+      head: fx.rebased,
+      run_id: "sel-1",
+      rung,
+    };
+    const selectRow = {
+      event: "select",
+      repo: "example",
+      ref: "EX-7",
+      role: "reviewer",
+      base: fx.tip,
+      head: fx.rebased,
+      run_id: "sel-1",
+      worker_run: "fresh",
+      provider: "pool-b",
+      model: "engine-b",
+      effort: "high",
+      requested: rung,
+      risk: "high",
+      complexity: "standard",
+    };
+    const ledgerRows = [final, selectReceipt, selectRow];
+    writeFileSync(ledgerPath, ledgerRows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    const entries = ledgerRows.map((row, index): readonly [number, PyObject] => [
+      index + 1,
+      pyJsonLoads(JSON.stringify(row)) as PyObject,
+    ]);
+    const rc = {
+      a: { available: "pool-b:engine-b", risk: "high" },
+      git,
+      entries,
+      pre: {
+        repoDir: fx.dir,
+        assets,
+        assetsPath,
+        catalogPath,
+        li: { target: { policy: {} } },
+      },
+      pol: {
+        ledgerPath,
+        lp: {
+          repo: "example",
+          ref: "EX-7",
+          required: true,
+          aliases: new Map<string, string>(),
+          now: { ms: Date.UTC(2026, 10, 20), offsetMinutes: 0 },
+          options: {
+            max_rounds: 3,
+            stop_on_regression: true,
+            after_cap_blocking: ["security"],
+            cross_family_high_risk: true,
+            scoped_cross_family_requirement: null,
+          },
+        },
+      },
+    } as unknown as Parameters<typeof selectedReview>[0];
+
+    assert.equal(selectedReview(rc, receipt, final), true);
+
+    const invalidSelectedChanges: Record<string, unknown>[] = [
+      { run_id: "original" },
+      { role: null },
+      { dirty: true },
+      { delta_from: fx.head },
+      { scope: "merge-resolution" },
+      { result: "findings", cap_decision: undefined },
+    ];
+    for (const change of invalidSelectedChanges) {
       assert.equal(
-        acceptedUpdate({ ...baseInput, rounds: [final, candidate] }, ports),
-        undefined,
+        selectedReview(rc, { ...receipt, ...change }, final),
+        false,
         JSON.stringify(change),
       );
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(fx.dir, { recursive: true, force: true });
   }
 });
