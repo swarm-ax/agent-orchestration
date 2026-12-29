@@ -97,12 +97,7 @@ preferences:
   relative_reset_lag_minutes: 60  # earlier recorded resets `exhaust` considers for relative messages (0 uses ±2 minutes)
   land_hold_hours: 4  # hours `land-check` holds a high-risk landing for a renewing cross-family review (0 disables)
   evidence: null                                  # optional user evidence priorities, e.g. "red-green tests; browser screenshots on UI changes"
-  evidence_store:
-    enabled: auto  # auto uses the command when found on PATH; true enables it; false disables it
-    command: swarmready evidence  # executable and non-secret arguments before put
-    producer: agent-orchestration  # lowercase letters, digits, and hyphens
-    repo: null  # use the command's repo or checkout; override with host/path, owner/repo, or local-<sha12>
-    timeout_seconds: 2  # above 0 and at most 60
+  # evidence_store: {enabled:auto}  # legacy setting, defaults to auto
   tier_floors: {T1: 20, T2: 40, T3: 50, T4: 57}
   handback:
     auto_classify: true  # false prints the recording command for manual execution
@@ -133,7 +128,7 @@ preferences:
     usage_enabled: false
     usage_source_bytes: 67108864  # maximum bytes per usage source file (64 MiB)
     usage_max_rows: 10000  # maximum usage rows across the ledger and archives
-    session_export_skip_ratio: 0.1  # action when invalid session rows exceed this share
+    # session_export_skip_ratio: 0.1  # legacy setting, defaults to 0.1
     usage_live_seconds: 300  # maximum age of a live transcript tail (0 disables)
     context_unknown_window_ratio: 0.5  # warn when the missing-window share exceeds this fraction
     quota_sample_min_minutes: 15  # minimum interval for similar quota readings (0 disables throttling)
@@ -246,7 +241,7 @@ preferences:
     allow_authorized_exception: false
     authorized_exceptions: []  # see references/review.md under Review receipts
     legacy_item_refs: {}  # see references/repo-policy.md under Legacy review state
-    repo_transfers: {}  # base-only confirmed old -> new repository path continuity
+    # repo_transfers: {}  # legacy setting, defaults to {}
     max_rounds: 3
     round_counting: patch  # review counts each ordinary review
     on_cap: final-review
