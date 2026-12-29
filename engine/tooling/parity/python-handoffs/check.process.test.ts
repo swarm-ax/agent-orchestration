@@ -260,6 +260,46 @@ void test("type-only imports and shadowed aliases are not the primitive", () => 
   assert.equal(countHandoffs("x.ts", outside), 1);
 });
 
+void test("a primitive's own name is checked for type-only imports and runtime bindings", () => {
+  const value = 'import { Defer } from "./x.ts";';
+  const ignored = [
+    'import type { Defer } from "./x.ts"; new Defer();',
+    'import { type Defer } from "./x.ts"; new Defer();',
+    `${value} function f(Defer: any) { new Defer(); }`,
+    `${value} try {} catch (Defer) { Defer(); }`,
+    `${value} function f() { if (x) { var Defer = Other; } new Defer(); }`,
+    'import { Defer as Wire } from "./x.ts"; function f() { { var Wire = Other; } new Wire(); }',
+  ];
+  for (const source of ignored) assert.equal(countHandoffs("x.ts", source), 0, source);
+  const counted = [
+    `${value} new Defer();`,
+    `${value} function f(Defer: any) {} new Defer();`,
+    `${value} function f() { var Defer = Other; } new Defer();`,
+    'const defer = (why: string) => fail(why); defer("x");',
+    "function f(host: any) { host.deferNow(); }",
+  ];
+  for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
+});
+
+void test("displayed values are not transports and bindings keep their scope", () => {
+  const ignored = [
+    'console.log({ runtime: "python3" });',
+    'process.stderr.write(`runtime: ${"python3"}`);',
+    'console.log("runtime " + { ...{ name: "python3" } });',
+    'const s = { command: "python3" }; function f(s: { command: string }) { spawn(s.command, []); }',
+    'const c = "python3"; try {} catch (c) { spawn(c, []); }',
+  ];
+  for (const source of ignored) assert.equal(countHandoffs("x.ts", source), 0, source);
+  const counted = [
+    'console.log({ replay: ["python3", script].join(" ") });',
+    'console.log(spawnSync("python3", []));',
+    'const s = { command: "python3" }; function f() { spawn(s.command, []); }',
+    'function f() { if (x) { var c = "python3"; } spawn(c, []); }',
+    'export const c = "python3"; function f() { spawn(c, []); }',
+  ];
+  for (const source of counted) assert.equal(countHandoffs("x.ts", source), 1, source);
+});
+
 void test("a wrapped transport counts once", () => {
   for (const source of [
     'spawn("python3" as const, []);',
@@ -279,6 +319,12 @@ void test("a pattern that could match nothing fails and names the file and value
     "owned/*.ts",
     "/owned/",
     "a/../b",
+    "owned//",
+    "owned//a.ts",
+    "C:/owned/",
+    "owned/*\n",
+    "owned /a.ts",
+    "owned\u0000",
   ]) {
     write(root, BATCH, JSON.stringify({ ...valid, paths: [pattern] }));
     assert.throws(

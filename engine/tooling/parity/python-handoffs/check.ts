@@ -21,15 +21,12 @@ export type Batch = {
   done?: boolean;
 };
 
-/** `dir/file.ts`, `dir/` or `name*`: anything else would silently match no file. */
-function isCanonical(pattern: string): boolean {
-  const segments = pattern.replace(/\/$/u, "").replace(/\*$/u, "").split("/");
-  const last = segments.length - 1;
-  return (
-    !/\\|\*./u.test(pattern) &&
-    segments.every((part, at) => !/^\.{0,2}$/u.test(part) || (part === "" && at === last && at > 0))
-  );
-}
+/**
+ * `dir/file.ts`, `dir/`, `dir/*` or `name*`: anything else would silently match no file. No segment
+ * is empty, `.` or `..`, or holds whitespace, a control character, `\` or `*`; the first has no `:`.
+ */
+const CANONICAL =
+  /^(?!\.{1,2}(?:[/*]|$))[^\s\p{Cc}\\*/:]+(?:\/(?!\.{1,2}(?:[/*]|$))[^\s\p{Cc}\\*/]+)*(?:\/\*?|\*)?$/u;
 
 function invalidManifest(data: unknown): string | undefined {
   const text = (value: unknown) => typeof value === "string" && value !== "";
@@ -39,7 +36,7 @@ function invalidManifest(data: unknown): string | undefined {
   if (!text(owner)) return '"owner" must be a non-empty string';
   if (!Array.isArray(paths) || paths.length === 0 || !paths.every(text))
     return '"paths" must be a non-empty array of non-empty strings';
-  const odd = (paths as string[]).find((path) => !isCanonical(path));
+  const odd = (paths as string[]).find((path) => !CANONICAL.test(path));
   if (odd !== undefined)
     return `"paths" entry ${JSON.stringify(odd)} must be a path under engine/src written with "/", without "." or ".." segments, with "*" only as the last character`;
   if (done !== undefined && typeof done !== "boolean") return '"done" must be true or false';

@@ -57,6 +57,24 @@ const TESTS = new Set(["endsWith", "includes", "indexOf", "lastIndexOf", "starts
 
 // Their value is one of their operands, so a display call receiving one prints the operand.
 const PICKS = new Set(["ConditionalExpression", "LogicalExpression"]);
+// A display argument is still only shown through these. An array is absent: it is a command vector.
+const SHOWN = new Set([
+  ...WRAPPERS,
+  ...PICKS,
+  "BinaryExpression",
+  "ObjectExpression",
+  "Property",
+  "SpreadElement",
+  "TemplateLiteral",
+]);
+// A `var` anywhere inside one of these, short of a nested one, binds in all of it.
+const VAR_SCOPES = new Set([
+  "ArrowFunctionExpression",
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "Program",
+  "StaticBlock",
+]);
 
 type Visit = { node: AstNode; up: Visit | undefined };
 
@@ -122,8 +140,11 @@ function isMention(parent: AstNode, child: AstNode): boolean {
   return parent.type === "Property" && parent["key"] === child;
 }
 
+/** Binding paths handed to a call or vector, each with the scopes that declare its first name. */
+type Passed = ReadonlyMap<string, ReadonlySet<AstNode | undefined>>;
+
 /** Whether a call or argument vector receives the binding or object property `parent` fills. */
-function isReceived(parent: Visit, passed: ReadonlySet<string>): boolean {
+function isReceived(parent: Visit, passed: Passed): boolean {
   const names: string[] = [];
   for (let above: Visit | undefined = parent; above !== undefined; above = above.up) {
     const { node } = above;
@@ -135,7 +156,10 @@ function isReceived(parent: Visit, passed: ReadonlySet<string>): boolean {
       const bound = pathOf(node["id"]);
       if (bound === undefined) return false;
       // The whole binding, or any member on the way down to this value.
-      return [bound, ...names].some((_, at, all) => passed.has(all.slice(0, at + 1).join(".")));
+      const scope = scopeOf(bound.split(".")[0] ?? "", above);
+      return [bound, ...names].some((_, at, all) =>
+        Boolean(passed.get(all.slice(0, at + 1).join("."))?.has(scope)),
+      );
     } else if (node.type !== "ObjectExpression" && !WRAPPERS.has(node.type)) {
       return false;
     }
@@ -144,7 +168,7 @@ function isReceived(parent: Visit, passed: ReadonlySet<string>): boolean {
 }
 
 /** A label is a binding or property value that no call or argument vector receives. */
-function isLabel(parent: Visit, passed: ReadonlySet<string>): boolean {
+function isLabel(parent: Visit, passed: Passed): boolean {
   const { type } = parent.node;
   if (type !== "VariableDeclarator" && type !== "Property" && type !== "PropertyDefinition")
     return false;
@@ -159,7 +183,7 @@ function isLabel(parent: Visit, passed: ReadonlySet<string>): boolean {
  * printed (replay and `--help` commands): each tells the reader to run Python, so each needs a
  * native replacement.
  */
-function isTransport({ node, up }: Visit, passed: ReadonlySet<string>): boolean {
+function isTransport({ node, up }: Visit, passed: Passed): boolean {
   // A wrapper reads as its expression, which is visited and counted on its own.
   if (WRAPPERS.has(node.type) || !isTransportText(staticString(node))) return false;
   let child = node;
@@ -170,8 +194,7 @@ function isTransport({ node, up }: Visit, passed: ReadonlySet<string>): boolean 
   }
   if (parent === undefined) return true;
   if (isMention(parent.node, child) || isLabel(parent, passed)) return false;
-  while (parent !== undefined && (WRAPPERS.has(parent.node.type) || PICKS.has(parent.node.type)))
-    parent = parent.up;
+  while (parent !== undefined && SHOWN.has(parent.node.type)) parent = parent.up;
   return parent === undefined || !(isCall(parent.node) && isDisplay(parent.node));
 }
 
@@ -188,37 +211,70 @@ function boundNames(pattern: unknown): string[] {
   return pattern.type === "TSParameterProperty" ? boundNames(pattern["parameter"]) : [];
 }
 
-/** The names `node` itself declares for the code inside it. */
-function declaredIn(node: AstNode): string[] {
-  const statements = [node["body"], node["consequent"], node["init"], node["left"]].flat();
+function declaredNames(statement: AstNode): string[] {
+  return (statement["declarations"] as AstNode[]).flatMap((item) => boundNames(item["id"]));
+}
+
+/** The `var` names under `value` that hoist to the enclosing function or module. */
+function hoisted(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(hoisted);
+  if (!isNode(value) || VAR_SCOPES.has(value.type)) return [];
+  const own =
+    value.type === "VariableDeclaration" && value["kind"] === "var" ? declaredNames(value) : [];
+  return [...own, ...Object.values(value).flatMap(hoisted)];
+}
+
+/** The names `node` binds at run time whatever their value: parameters, `catch` and `var`. */
+function opaqueIn(node: AstNode): string[] {
   return [
     ...boundNames(node["params"]),
     ...boundNames(node["param"]),
+    ...(VAR_SCOPES.has(node.type) ? hoisted(node["body"]) : []),
+  ];
+}
+
+/** Every name `node` itself declares for the code inside it. */
+function declaredIn(node: AstNode): string[] {
+  const statements = [node["body"], node["consequent"], node["init"], node["left"]].flat();
+  return [
+    ...opaqueIn(node),
     ...(node.type === "FunctionExpression" ? boundNames(node["id"]) : []),
     ...(node.type === "SwitchStatement" ? (node["cases"] as AstNode[]).flatMap(declaredIn) : []),
     ...statements.filter(isNode).flatMap((statement) => {
       if (statement.type === "VariableDeclaration")
-        return (statement["declarations"] as AstNode[]).flatMap((item) => boundNames(item["id"]));
+        return statement["kind"] === "var" ? [] : declaredNames(statement);
       const named = ["ClassDeclaration", "FunctionDeclaration"].includes(statement.type);
       return named ? boundNames(statement["id"]) : [];
     }),
   ];
 }
 
-/** Whether the call binds an imported alias rather than a local of the same name. */
-function isImported(name: string, visit: Visit): boolean {
+/** The nearest ancestor whose `names` include `name`. */
+function scopeOf(name: string, visit: Visit, names = declaredIn): AstNode | undefined {
   for (let above = visit.up; above !== undefined; above = above.up)
-    if (declaredIn(above.node).includes(name)) return false;
-  return true;
+    if (names(above.node).includes(name)) return above.node;
+  return undefined;
 }
 
-function isSite(visit: Visit, aliases: ReadonlySet<string>): boolean {
+type Imports = { aliases: ReadonlySet<string>; typeOnly: ReadonlySet<string> };
+
+/**
+ * Whether calling the bare `name` reaches a primitive. A local function or `const` with a primitive's
+ * own name is that module's helper and counts; an alias counts only when nothing local shadows it.
+ */
+function isPrimitive(name: string, visit: Visit, { aliases, typeOnly }: Imports): boolean {
+  if (HANDOFF_CALLS.has(name))
+    return !typeOnly.has(name) && scopeOf(name, visit, opaqueIn) === undefined;
+  return aliases.has(name) && scopeOf(name, visit) === undefined;
+}
+
+function isSite(visit: Visit, imports: Imports): boolean {
   const { node } = visit;
   if (isCall(node)) {
     const callee = unwrap(node["callee"]);
     const name = calleeName(callee) ?? "";
-    if (HANDOFF_CALLS.has(name)) return true;
-    return callee?.type === "Identifier" && aliases.has(name) && isImported(name, visit);
+    if (callee?.type === "Identifier") return isPrimitive(name, visit, imports);
+    return HANDOFF_CALLS.has(name);
   }
   if (node.type !== "Property") return false;
   const name = nameOf(node["key"], node["computed"]);
@@ -252,21 +308,26 @@ export function countHandoffs(file: string, source: string): number {
   const all = visits(program);
   // Local names of imported primitives, and bindings handed to a call or an argument vector.
   const aliases = new Set<string>();
-  const passed = new Set<string>();
-  for (const { node, up } of all) {
+  const typeOnly = new Set<string>();
+  const passed = new Map<string, Set<AstNode | undefined>>();
+  for (const visit of all) {
+    const { node, up } = visit;
     if (node.type === "ImportSpecifier") {
       const imported = nameOf(node["imported"], false);
-      const typeOnly = node["importKind"] === "type" || up?.node["importKind"] === "type";
-      if (!typeOnly && HANDOFF_CALLS.has(imported ?? "") && isNode(node["local"]))
-        aliases.add(String(node["local"]["name"]));
+      const local = isNode(node["local"]) ? String(node["local"]["name"]) : "";
+      if (node["importKind"] === "type" || up?.node["importKind"] === "type") typeOnly.add(local);
+      else if (HANDOFF_CALLS.has(imported ?? "")) aliases.add(local);
     } else if (
       up !== undefined &&
       (up.node.type === "ArrayExpression" ||
         (isCall(up.node) && up.node["callee"] !== node && !isDisplay(up.node)))
     ) {
       const path = pathOf(node);
-      if (path !== undefined) passed.add(path);
+      if (path === undefined) continue;
+      const scopes = passed.get(path) ?? new Set<AstNode | undefined>();
+      passed.set(path, scopes.add(scopeOf(path.split(".")[0] ?? "", visit)));
     }
   }
-  return all.filter((visit) => isSite(visit, aliases) || isTransport(visit, passed)).length;
+  const imports = { aliases, typeOnly };
+  return all.filter((visit) => isSite(visit, imports) || isTransport(visit, passed)).length;
 }
