@@ -418,7 +418,7 @@ void test("an invalid key on a holding ref is refused before any lock or forge c
   writeFileSync(join(bin, "gh"), `#!/bin/sh\ntouch '${join(dir, "forge-called")}'\n`, {
     mode: 0o755,
   });
-  const path = `${bin}:${env.PATH ?? process.env.PATH ?? ""}`;
+  const path = `${bin}:${process.env.PATH ?? ""}`;
   // A merge takes neither a saved forge state nor a receipt to write.
   const own = argv.filter(
     (arg, at) =>
