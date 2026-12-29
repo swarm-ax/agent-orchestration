@@ -19,6 +19,7 @@ type Report = {
 export async function runProbe(
   fixture: "select" | "dispatch-check",
   holdMs = 5000,
+  maxLockHoldMs = 20,
 ): Promise<Report> {
   const { holds, invalidations, exitCode, defers, injections, output } = await measureContention(
     fixture,
@@ -32,7 +33,7 @@ export async function runProbe(
     defers === 0 &&
     invalidations === 0 &&
     lockHoldMs > 0 &&
-    lockHoldMs < 20;
+    lockHoldMs < maxLockHoldMs;
   return {
     ok,
     holdMs,

@@ -93,15 +93,16 @@ export type GateWatchScope = {
   readonly ref: string;
 };
 
-function gateEntries(file: ReturnType<typeof probeFile>): PyObject | undefined {
+function gateEntries(file: ReturnType<typeof probeFile>, select: boolean): PyObject | undefined {
   if (file.kind === "absent") return undefined;
   if (file.kind !== "file" || file.meta[1] !== undefined) deferNow("dangling gate index");
   try {
     const loaded = pyJsonLoads(utf8.decode(file.bytes));
     if (loaded instanceof Map) return loaded as PyObject;
-  } catch {
-    // Use the same diagnostic as the locked dispatch gate.
+  } catch (error) {
+    if (select) throw error;
   }
+  if (select) deferNow("the gate index needs Python");
   return deferNow("gate index is not a readable UTF-8 JSON object");
 }
 
@@ -112,12 +113,13 @@ export function watchGatesSemantic(
 ): PyObject | undefined {
   const key = `${scope.gate}:${gateRepoLabel(scope.repo)}/${gateLabel(scope.ref)}`;
   const file = probeFile(index);
-  const initial = gateEntries(file);
+  const select = scope.gate === "select";
+  const initial = gateEntries(file, select);
   journal.addCheck(() => {
     if (file.kind === "file" && fastFileMatch(index, file)) return true;
-    const next = gateEntries(probeFile(index));
+    const next = gateEntries(probeFile(index), select);
     if (
-      scope.gate === "select" &&
+      select &&
       next &&
       (!initial || !next.size || ![...next].every(([name, value]) => validEntry(name, value)))
     )
