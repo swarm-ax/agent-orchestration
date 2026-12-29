@@ -259,3 +259,14 @@ for (const [label, extra] of [
     }
   });
 }
+
+void test("a configured host leaves an empty offer list to Python", (t) => {
+  const { files, engine } = sandbox(t);
+  const before = files();
+  for (const available of ["", " , ,", ",,"])
+    {
+      const got = engine(argsOf({ name: "", flags: { "--available": available } }));
+      assert.equal(got.status, "defer", JSON.stringify([available, got]));
+    }
+  assert.deepEqual(files(), before);
+});

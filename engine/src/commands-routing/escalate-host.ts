@@ -42,6 +42,8 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
     if (!loaded.journal.verify()) deferNow("escalation inputs changed");
     return finish(withNotes(lines, answer));
   };
+  // Python stops before the command when no offer is left.
+  if (pairs.length === 0) deferNow("escalation offers need Python");
   const invalid = invalidOffers(pairs);
   if (invalid !== undefined) return settle(invalid, []);
   const checked = escalationRoute(flags, pairs, loaded.catalog, loaded.resolve);
