@@ -281,19 +281,6 @@ const adversarial: Spec[] = [
     defers: "nudge quality ledger needs Python",
   },
   {
-    name: "owner view with backlog evidence",
-    plans: { "r.md": plan([row("r1", "running", "#13")], "Owner thread: owner-1") },
-    home: { "ledger.jsonl": two },
-    args: ["--mine", "owner-1"],
-    defers: "backlog ranking needs Python",
-  },
-  {
-    name: "owner view",
-    plans: PLANS,
-    args: ["--mine", "owner-1"],
-    defers: "backlog ranking needs Python",
-  },
-  {
     name: "owner view without plans",
     args: ["--mine", "owner-1"],
     python: "no plans folder",

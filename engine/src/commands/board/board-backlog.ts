@@ -19,14 +19,16 @@ type Ask = {
   /** `stampOf` the assets file, from before anything read it. */
   assetsSeen: string;
   full: boolean;
+  mine?: boolean;
 };
 
 /** Call before the board reads its plans: the ranking reads them again. */
 export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask: Ask): Rank {
-  const seen = ask.evidence ? planStamps(ask.pdir) : "";
+  const mine = ask.mine === true;
+  const seen = ask.evidence || mine ? planStamps(ask.pdir) : "";
   return (plans, now) => {
-    // Without ledger evidence or a forge cache, a view that does not defer prints no line.
-    if (!ask.evidence) return { lines: [], proposal: null };
+    // Without ledger evidence or a forge cache, a non-`--mine` view that does not defer prints no line.
+    if (!ask.evidence && !(mine && plans.length > 0)) return { lines: [], proposal: null };
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
@@ -37,8 +39,13 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
       at / 1e6,
     );
     const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
+    const wanted = new Set(plans.map((plan) => plan.slug));
     const records =
-      plans.length === 0 ? [] : (openPlans(input, assets, ask.pdir, "backlog").plans ?? []);
+      plans.length === 0
+        ? []
+        : (openPlans(input, assets, ask.pdir, "backlog").plans ?? []).filter((plan) =>
+            wanted.has(plan.slug),
+          );
     const { lines, proposal } = boardRanking({
       entries: rows.map(({ line, row }) => [line - 1, row] as const),
       ledgerSources: new Map(rows.map(({ line, source }) => [line - 1, source])),
@@ -50,7 +57,7 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
       assetsText: assetsText(assetsPath),
       now: at,
       options: { reconcile: false },
-      flags: { full: ask.full },
+      flags: { full: ask.full, mine },
       locale: vars,
     });
     // What the answer depends on, as it is after the reads above.

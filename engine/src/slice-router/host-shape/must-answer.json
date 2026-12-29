@@ -938,7 +938,7 @@
   },
   {
     "args": ["board", "--mine", "t-1"],
-    "expect": "deferred: backlog ranking needs Python",
+    "expect": "handled",
     "stage": 2
   },
   {
@@ -988,7 +988,7 @@
   },
   {
     "args": ["board", "--publish", "board.md"],
-    "expect": "deferred: board publish writes a file",
+    "expect": "handled",
     "stage": 3
   },
   {

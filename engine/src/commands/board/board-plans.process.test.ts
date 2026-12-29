@@ -73,12 +73,15 @@ type Spec = {
   args: string[];
   files?: Record<string, string>;
   defers?: boolean;
+  mutates?: boolean;
   mtime?: Date;
 };
 
-const snapshot = (dir: string): string[] =>
+const SQLITE_SUFFIXES = [".sqlite", ".sqlite-journal", ".sqlite-wal", ".sqlite-shm"];
+const snapshot = (dir: string, skipLocks = false): string[] =>
   readdirSync(dir, { recursive: true, encoding: "utf8" })
     .sort()
+    .filter((name) => !skipLocks || !SQLITE_SUFFIXES.some((suffix) => name.endsWith(suffix)))
     .map((name) => {
       try {
         return name + "\n" + readFileSync(join(dir, name), "utf8");
@@ -87,41 +90,71 @@ const snapshot = (dir: string): string[] =>
       }
     });
 
-function check(spec: Spec): void {
+function setupBox(spec: Spec) {
   const box = mkdtempSync(join(tmpdir(), "board-plans-"));
+  const home = join(box, "home");
+  const work = join(box, "work");
+  mkdirSync(join(home, "plans"), { recursive: true });
+  mkdirSync(work);
+  writeFileSync(join(work, "file"), "x");
+  for (const [name, text] of Object.entries(spec.files ?? mixed)) {
+    writeFileSync(join(home, "plans", name), text);
+    const mtime = spec.mtime ?? MTIME;
+    utimesSync(join(home, "plans", name), mtime, mtime);
+  }
+  const env = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8" };
+  const assetsPath = join(home, "assets.yaml");
+  const args = spec.args.map((arg) => arg.replace("HOME", home));
+  return { box, home, work, env, assetsPath, args };
+}
+
+function check(spec: Spec): void {
+  const tsBox = setupBox(spec);
+  let pyBox: ReturnType<typeof setupBox> | undefined;
   try {
-    const home = join(box, "home");
-    const work = join(box, "work");
-    mkdirSync(join(home, "plans"), { recursive: true });
-    mkdirSync(work);
-    writeFileSync(join(work, "file"), "x");
-    for (const [name, text] of Object.entries(spec.files ?? mixed)) {
-      writeFileSync(join(home, "plans", name), text);
-      const mtime = spec.mtime ?? MTIME;
-      utimesSync(join(home, "plans", name), mtime, mtime);
-    }
-    const env = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8" };
-    const assetsPath = join(home, "assets.yaml");
-    const args = spec.args.map((arg) => arg.replace("HOME", home));
-    const before = snapshot(box);
-    const actual = guardDefer(["board", ...args], () =>
-      runBoard(args, { cwd: work, assetsPath, home, env }),
+    const before = snapshot(tsBox.box);
+    const actual = guardDefer(["board", ...tsBox.args], () =>
+      runBoard(tsBox.args, {
+        cwd: tsBox.work,
+        assetsPath: tsBox.assetsPath,
+        home: tsBox.home,
+        env: tsBox.env,
+      }),
     );
     if (spec.defers === true) assert.equal(actual.status, "defer", JSON.stringify(actual));
     else {
       assert.equal(actual.status, "handled", JSON.stringify(actual));
-      const expected = spawnSync("python3", ["-I", orch, "board", ...args], {
-        cwd: work,
+      pyBox = spec.mutates === true ? setupBox(spec) : tsBox;
+      const expected = spawnSync("python3", ["-I", orch, "board", ...pyBox.args], {
+        cwd: pyBox.work,
         encoding: "utf8",
-        env: { ...env, AGENT_ORCHESTRATION_ASSETS: assetsPath, PYTHONDONTWRITEBYTECODE: "1" },
+        env: {
+          ...pyBox.env,
+          AGENT_ORCHESTRATION_ASSETS: pyBox.assetsPath,
+          PYTHONDONTWRITEBYTECODE: "1",
+        },
       });
-      assert.equal(actual.stdout, expected.stdout);
-      assert.equal(actual.stderr, expected.stderr);
+      // Normalize temp box path when TS and Python run in separate boxes.
+      const norm = (s: string, boxRoot: string) =>
+        pyBox === tsBox ? s : s.replaceAll(boxRoot, "<BOX>");
+      assert.equal(norm(actual.stdout, tsBox.box), norm(expected.stdout, pyBox.box));
+      assert.equal(norm(actual.stderr, tsBox.box), norm(expected.stderr, pyBox.box));
       assert.equal(actual.exitCode, expected.status);
     }
-    assert.deepEqual(snapshot(box), before, "board must not write");
+    if (spec.mutates !== true)
+      assert.deepEqual(snapshot(tsBox.box), before, "board must not write");
+    else if (spec.defers !== true && pyBox !== undefined) {
+      const pyRoot = pyBox.box;
+      const norm = (s: string, boxRoot: string) => s.replaceAll(boxRoot, "<BOX>");
+      assert.deepEqual(
+        snapshot(tsBox.box, true).map((entry) => norm(entry, tsBox.box)),
+        snapshot(pyRoot, true).map((entry) => norm(entry, pyRoot)),
+        "mutated files must match Python",
+      );
+    }
   } finally {
-    rmSync(box, { recursive: true, force: true });
+    rmSync(tsBox.box, { recursive: true, force: true });
+    if (pyBox !== undefined && pyBox !== tsBox) rmSync(pyBox.box, { recursive: true, force: true });
   }
 }
 
@@ -154,9 +187,9 @@ const cases: Spec[] = [
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },
   { name: "exceptions", args: ["--exceptions", ...SOON], defers: true },
-  { name: "owner", args: ["--mine", "owner-1", ...SOON], defers: true },
-  { name: "owner as JSON", args: ["--mine", "owner-1", "--json", ...SOON], defers: true },
-  { name: "publish", args: ["--publish", "out.json", ...SOON], defers: true },
+  { name: "owner", args: ["--mine", "owner-1", ...SOON], mutates: true },
+  { name: "owner as JSON", args: ["--mine", "owner-1", "--json", ...SOON] },
+  { name: "publish", args: ["--publish", "out.json", ...SOON], mutates: true },
   {
     name: "reconcile with mine",
     args: ["--reconcile", "--mine", "owner-1", ...SOON],
