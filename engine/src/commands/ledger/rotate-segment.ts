@@ -23,11 +23,16 @@ export const hasOddArchive = (real: string): boolean =>
 function rollupThrough(path: string): string {
   const text = textOf(readBounded(path, MAX_INDEX_BYTES), MAX_INDEX_BYTES);
   if (text === undefined) return deferNow("unreadable ledger rollup index");
-  const index = JSON.parse(text) as {
+  let index: {
     version?: number;
     through?: string;
     sources?: unknown;
   } | null;
+  try {
+    index = JSON.parse(text) as typeof index;
+  } catch {
+    return deferNow("invalid ledger rollup index");
+  }
   if (
     index?.version !== 1 ||
     typeof index.through !== "string" ||

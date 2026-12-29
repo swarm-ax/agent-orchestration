@@ -304,9 +304,10 @@ await test("emergency approval eligibility matches Python in discovery and inven
     "{target: gpt-5.4, when: {role: [reviewer]}}",
     "{target: gpt-5.4, until: next-reset}",
     "{target: gpt-5.4, until: next-reset, bound: [{scope: \"('codex', None, '')\", used_percent: 30}]}",
+    "target: gpt-5.4\n      until: next-reset\n      bound:\n        - scope: ('codex', None, '')\n          used_percent: 30\n        - scope: ('codex', None, '\\x61')\n          used_percent: 30",
     "{target: gpt-5.4, until: next-reset, bound: [{scope: \"('codex', None, '')\", used_percent: 30}], backstop: 2026-12-24T00:00:00+00:00}",
   ]) {
-    const assets = common + `preferences:\n  approved_emergency: [${approval}]\n`;
+    const assets = common + `preferences:\n  approved_emergency:\n    - ${approval}\n`;
     compare(t, ["--due"], assets, undefined, setup);
     compare(t, ["--available", "codex:gpt-5.4"], assets, undefined, setup);
   }

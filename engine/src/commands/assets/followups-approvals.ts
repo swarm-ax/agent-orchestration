@@ -66,15 +66,37 @@ function scopeKeys(pool: YamlMap, scope: YamlMap): string[] {
 }
 
 const scopeShape = pythonRegex(
-  String.raw`^\('[A-Za-z0-9._/-]+', (?:None|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"), (?:[1-9][0-9]*|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\)\Z`,
+  String.raw`^\('[A-Za-z0-9._/-]+', (None|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"), ([1-9][0-9]*|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\)\Z`,
 );
-function validBoundRow(row: YamlValue): row is YamlMap {
+const scopeToken = pythonRegex(
+  String.raw`\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8}|.)|[^\\]`,
+  "g",
+);
+
+function canonicalScopeLiteral(literal: string): boolean {
+  const quote = literal.charAt(0);
+  if (quote !== "'" && quote !== '"') return true;
+  const body = literal.slice(1, -1);
+  const expected = body.includes("'") && !body.includes('"') ? '"' : "'";
+  if (quote !== expected) return false;
+  // Check repr one code point at a time so adjacent surrogate escapes stay distinct.
+  return (body.match(scopeToken) ?? []).every((token) => {
+    if (token === "\\" + quote || ["\\\\", "\\t", "\\n", "\\r"].includes(token)) return true;
+    if (!token.startsWith("\\")) return pyRepr(token).slice(1, -1) === token;
+    const code = Number.parseInt(token.slice(2), 16);
+    return code <= 0x10ffff && pyRepr(String.fromCodePoint(code)).slice(1, -1) === token;
+  });
+}
+
+function validBoundRow(row: YamlValue): boolean {
   if (!(row instanceof Map) || row.size < 2) return false;
   const scope = row.get("scope");
+  if (typeof scope !== "string" || Array.from(scope).length > 4096) return false;
+  const match = scopeShape.exec(scope);
   return (
-    typeof scope === "string" &&
-    scope.length <= 4096 &&
-    scopeShape.test(scope) &&
+    match !== null &&
+    canonicalScopeLiteral(match[1] ?? "") &&
+    canonicalScopeLiteral(match[2] ?? "") &&
     [...row.keys()].every((key) => ["scope", "resets_at", "used_percent"].includes(key)) &&
     (!row.has("resets_at") || fixedTime(row.get("resets_at")) !== undefined) &&
     (!row.has("used_percent") || percent(row.get("used_percent")))
@@ -96,7 +118,8 @@ function boundActive(
   if (margin !== undefined && (!percent(margin) || margin <= 0)) return false;
   if (entry.has("backstop") && (fixedTime(entry.get("backstop")) ?? -Infinity) <= now.ms)
     return false;
-  const keys = new Set(bound.map((row) => row.get("scope")));
+  const keys = new Set<YamlValue>();
+  for (const row of bound) if (row instanceof Map) keys.add(row.get("scope") ?? null);
   if (keys.size !== bound.length) return false;
   return rows.some((pool) => {
     if (!model && pool.get("id") !== poolId(target.slice(0, -2))) return false;
