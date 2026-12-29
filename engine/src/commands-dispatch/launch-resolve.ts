@@ -37,6 +37,8 @@ type OfferFields = {
   provider: string;
   model: string;
   catalogId: string;
+  capability?: number;
+  measuredCost?: readonly number[] | undefined;
   effort: string;
   poolId: string;
   roleHeading: string;
@@ -212,6 +214,8 @@ function resolveWorker(
       provider: row.provider,
       model: modelOf(row.pair),
       catalogId: row.id,
+      capability: row.key[11] as number,
+      measuredCost: ranked.measured.get(row),
       effort: row.effort,
       poolId: ranked.poolId(row.provider),
       roleHeading: `role: implementer · ${complexity}/${risk} · tier ${tier}`,

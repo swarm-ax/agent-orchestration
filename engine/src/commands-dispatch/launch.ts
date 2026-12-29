@@ -19,10 +19,23 @@ import {
   readArgs,
 } from "./result.ts";
 
-// `launch` resolves a model, reads the catalog and assets, and writes gates, ledger rows and payload
-// files. The port answers only what Python answers before any of that: the usage refusals,
-// `--check-brief` (the same `briefStream` check Python already calls), missing simple spec files
-// and what `--print-brief` says before resolving a model; every real launch defers.
+// argparse extends --paths until the next option. Keep these values out of positional parsing.
+function splitPaths(argv: readonly string[]) {
+  const paths: string[] = [];
+  const rest: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i] ?? "";
+    if (token !== "--paths") {
+      rest.push(token);
+      continue;
+    }
+    const start = paths.length;
+    while (i + 1 < argv.length && !(argv[i + 1] ?? "").startsWith("-")) paths.push(argv[++i] ?? "");
+    if (paths.length === start) deferNow("launch --paths needs a path");
+  }
+  return { paths, rest };
+}
+
 const roles = ["implementer", "reviewer", "orchestrator"];
 const missingSpec = "pass SPEC to launch or use launch --check-brief FILE";
 const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
@@ -121,6 +134,7 @@ function runSpecLaunch(
   used: string[],
   role: string | undefined,
   printing: boolean,
+  paths: readonly string[],
   env: DispatchEnv,
 ): DispatchResult {
   const emit = (lines: string[]): DispatchResult =>
@@ -144,7 +158,7 @@ function runSpecLaunch(
     ]);
   }
   // Note from LN-2 review: Python applies Review-skip with --paths also to non-compiled reviewers.
-  if (args.flags.has("--paths") || used.length > 0 || role !== undefined || printing) {
+  if (used.length > 0 || role !== undefined || printing) {
     return deferNow("a launch resolves models and writes state");
   }
   return dispatchLaunch(
@@ -153,14 +167,16 @@ function runSpecLaunch(
     flagValue(args, "--available"),
     flagValue(args, "--harness"),
     env,
+    { paths, phase: flagValue(args, "--phase"), ref: flagValue(args, "--ref") },
   );
 }
 
 export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchResult {
   return guarded(() => {
+    const { paths, rest } = splitPaths(argv);
     const args = readArgs(
-      argv,
-      ["--check-brief", "--brief-role", ...execution, ...missingOptions],
+      rest,
+      ["--check-brief", "--brief-role", "--ref", ...execution, ...missingOptions],
       ["--print-brief"],
     );
     const check = flagValue(args, "--check-brief");
@@ -175,6 +191,11 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
     const used = execution.filter((name) => args.flags.has(name));
     // An empty path flag has its own refusal in Python.
     if (used.some((name) => args.flags.get(name) === "")) deferNow("empty execution flag");
+    if (
+      (paths.length || args.flags.has("--ref")) &&
+      (check !== undefined || printing || spec === undefined)
+    )
+      deferNow("compiled launch options require a dispatch");
     if (check !== undefined) {
       if (used.length > 0) deferNow("execution flags beside --check-brief");
       return checkBriefFile(check, role, spec, env);
@@ -183,6 +204,6 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
     if (spec === undefined) {
       return printing ? handled(1, [], [action(missingSpec)]) : handled(1, [action(missingSpec)]);
     }
-    return runSpecLaunch(args, spec, used, role, printing, env);
+    return runSpecLaunch(args, spec, used, role, printing, paths, env);
   });
 }

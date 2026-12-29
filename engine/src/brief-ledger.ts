@@ -27,7 +27,6 @@ export type BriefLedger = {
 
 const events = ["select", "select-receipt", "review-round"];
 const blocking = ["regression-vs-base", "security", "data-loss", "false-pass", "hang"];
-const limit = 200;
 
 function parseRow(line: string): PyObject | undefined {
   try {
@@ -82,7 +81,12 @@ function* repoRows(ledger: BriefLedger, repo: string): Generator<{ row: PyObject
 }
 
 /** The bridge reads the active JSONL only. */
-export function recentPathAntibodies(ledger: BriefLedger): PathAntibody[] {
+export function recentPathAntibodies(ledger: BriefLedger, limit = 200): PathAntibody[] {
+  if (!Number.isInteger(limit) || limit <= 0) return [];
+  return projectLedger(ledger, limit);
+}
+
+function projectLedger(ledger: BriefLedger, limit: number): PathAntibody[] {
   const repo = aliasRepo(ledger.repo, ledger.aliases);
   if (repo === null || repo === "" || ledger.file === "") return [];
   const selected = new Map<string, { paths: readonly PyJson[]; size: number }>();
