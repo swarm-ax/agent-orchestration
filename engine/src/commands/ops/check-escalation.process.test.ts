@@ -117,6 +117,7 @@ await test("handled escalation preferences match Python", () => {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         AO_ENGINE: "python",
         AO_ENGINE_INSTALL: "off",
+        _AO_HANDED_OFF: "1",
       };
       const python = spawnSync("python3", ["-I", script, "check", "--assets", path], {
         cwd: home,
