@@ -1,10 +1,9 @@
-"""Unit tests for the grow-only no-Python green-list manifest and validator."""
+"""Unit tests for the grow-only per-case no-Python green-list manifest and runner."""
 
 import io
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -30,25 +29,38 @@ class NoPythonGreenManifestTests(unittest.TestCase):
 
             self.assertIn("manifest must not be empty", green.validate_manifest([], repo_root=root))
             self.assertTrue(
-                any("duplicate" in err for err in green.validate_manifest(["tests/test_a.py", "tests/test_a.py"], root))
+                any(
+                    "duplicate" in err
+                    for err in green.validate_manifest(
+                        ["tests/test_a.py::T.test_1", "tests/test_a.py::T.test_1"], root
+                    )
+                )
             )
             self.assertTrue(
-                any("sorted" in err for err in green.validate_manifest(["tests/test_b.py", "tests/test_a.py"], root))
+                any(
+                    "sorted" in err
+                    for err in green.validate_manifest(
+                        ["tests/test_b.py::T.test_1", "tests/test_a.py::T.test_1"], root
+                    )
+                )
             )
             self.assertTrue(
-                any("missing" in err for err in green.validate_manifest(["tests/test_missing.py"], root))
+                any("missing" in err for err in green.validate_manifest(["tests/test_missing.py::T.test_1"], root))
             )
             self.assertTrue(
-                any("invalid" in err for err in green.validate_manifest(["tools/not_a_test.py"], root))
+                any("invalid" in err for err in green.validate_manifest(["tests/test_a.py"], root))
+            )
+            self.assertTrue(
+                any("invalid" in err for err in green.validate_manifest(["tools/not_a_test.py::T.test_1"], root))
             )
 
     def test_check_grow_only_enforces_ratchet(self):
-        base = ["tests/test_a.py", "tests/test_b.py"]
+        base = ["tests/test_a.py::T.test_1", "tests/test_b.py::T.test_2"]
         self.assertEqual(green.check_grow_only(base, base), [])
-        self.assertEqual(green.check_grow_only(base, [*base, "tests/test_c.py"]), [])
-        errors = green.check_grow_only(base, ["tests/test_a.py"])
+        self.assertEqual(green.check_grow_only(base, [*base, "tests/test_c.py::T.test_3"]), [])
+        errors = green.check_grow_only(base, ["tests/test_a.py::T.test_1"])
         self.assertEqual(len(errors), 1)
-        self.assertIn("tests/test_b.py", errors[0])
+        self.assertIn("tests/test_b.py::T.test_2", errors[0])
 
     def test_check_cli_with_git_base_and_missing_ref(self):
         with tempfile.TemporaryDirectory() as td:
@@ -67,7 +79,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-m", "initial without manifest")
 
-            manifest.write_text("tests/test_a.py\ntests/test_b.py\n", encoding="utf-8")
+            manifest.write_text("tests/test_a.py::T.test_1\ntests/test_b.py::T.test_2\n", encoding="utf-8")
             self.assertEqual(green.run_check(manifest, base_ref="HEAD", repo_root=repo), 0)
             err = io.StringIO()
             with redirect_stderr(err):
@@ -79,22 +91,35 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             git("commit", "-m", "base with manifest")
             self.assertEqual(green.run_check(manifest, base_ref="HEAD", repo_root=repo), 0)
 
-            manifest.write_text("tests/test_a.py\n", encoding="utf-8")
+            manifest.write_text("tests/test_a.py::T.test_1\n", encoding="utf-8")
             self.assertEqual(green.run_check(manifest, base_ref="HEAD", repo_root=repo), 1)
-
-    def test_parse_unittest_counts(self):
-        self.assertEqual(green.parse_unittest_counts("Ran 5 tests in 0.01s\n\nOK\n"), (5, 0))
-        self.assertEqual(green.parse_unittest_counts("Ran 8 tests in 0.01s\n\nOK (skipped=8)\n"), (0, 8))
-        self.assertEqual(green.parse_unittest_counts("Ran 8 tests in 0.01s\n\nOK (skipped=3)\n"), (5, 3))
-        self.assertEqual(green.parse_unittest_counts("Ran 0 tests in 0.00s\n\nOK\n"), (0, 0))
-        self.assertEqual(green.parse_unittest_counts("Ran 4 tests in 0.01s\n\nFAILED (failures=1, skipped=2)\n"), (2, 2))
 
     def test_missing_bun_reports_clear_error(self):
         with tempfile.TemporaryDirectory() as td, patch("tools.no_python_green.shutil.which", return_value=None):
             with self.assertRaisesRegex(RuntimeError, "bun.*required"):
                 green._build_engine_shim(Path(td), REPO_ROOT)
 
-    def _run_synthetic_suite(self, test_source: str, engine_exec: list[str]) -> tuple[int, str, str]:
+    def test_block_orch_imports_finder(self):
+        blocker = green._BlockOrchImports()
+        with self.assertRaisesRegex(ImportError, "orch"):
+            blocker.find_spec("orch")
+        with self.assertRaisesRegex(ImportError, "orch_gate"):
+            blocker.find_spec("orch_gate")
+        with self.assertRaisesRegex(ImportError, "orch_foo.bar"):
+            blocker.find_spec("orch_foo.bar")
+        self.assertIsNone(blocker.find_spec("json"))
+        self.assertIsNone(blocker.find_spec("orchestration_unrelated"))
+        self.assertEqual(blocker.blocked, ["orch", "orch_gate", "orch_foo.bar"])
+
+    def _run_synthetic_suite(
+        self,
+        test_source: str,
+        engine_exec: list[str],
+        *,
+        manifest_entries: list[str] | None = None,
+        discover: bool = False,
+        write_manifest: bool = False,
+    ) -> tuple[int, str, str, str]:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             tests_dir = repo / "tests"
@@ -102,23 +127,75 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             (tests_dir / "__init__.py").write_text("", encoding="utf-8")
             (tests_dir / "test_synthetic.py").write_text(test_source, encoding="utf-8")
             manifest = tests_dir / "no_python_green.txt"
-            manifest.write_text("tests/test_synthetic.py\n", encoding="utf-8")
+            if manifest_entries is not None:
+                manifest.write_text("\n".join(manifest_entries) + "\n", encoding="utf-8")
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                rc = green.run_suite(manifest, jobs=1, timeout=30, repo_root=repo, engine_exec=engine_exec)
-            return rc, out.getvalue(), err.getvalue()
+                rc = green.run_suite(
+                    manifest,
+                    jobs=1,
+                    timeout=30,
+                    repo_root=repo,
+                    engine_exec=engine_exec,
+                    discover_files=["tests/test_synthetic.py"] if discover else None,
+                    write_manifest=write_manifest,
+                )
+            manifest_text = manifest.read_text(encoding="utf-8") if manifest.is_file() else ""
+            return rc, out.getvalue(), err.getvalue(), manifest_text
 
-    def test_zero_orch_bin_calls_fails(self):
+    def test_per_case_call_tracking_separates_green_and_not_exercised(self):
+        src = (
+            "import os, subprocess, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_calls_orch(self):\n"
+            "        self.assertEqual(subprocess.run([os.environ['ORCH_BIN'], 'check']).returncode, 0)\n"
+            "    def test_no_call(self):\n"
+            "        self.assertTrue(True)\n"
+        )
+        rc, out, err, manifest_text = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 0"],
+            discover=True,
+            write_manifest=True,
+        )
+        self.assertEqual(rc, 0, f"stdout={out}\nstderr={err}")
+        self.assertIn("1 green, 1 not-exercised, 0 skipped, 0 red", out)
+        self.assertIn("tests/test_synthetic.py::T.test_calls_orch", manifest_text)
+        self.assertNotIn("tests/test_synthetic.py::T.test_no_call", manifest_text)
+
+    def test_zero_orch_bin_calls_in_manifest_fails(self):
         src = (
             "import unittest\n"
             "class T(unittest.TestCase):\n"
             "    def test_ok(self):\n"
             "        self.assertTrue(True)\n"
         )
-        rc, out, err = self._run_synthetic_suite(src, ["/bin/sh", "-c", "exit 0"])
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 0"],
+            manifest_entries=["tests/test_synthetic.py::T.test_ok"],
+        )
         self.assertEqual(rc, 1)
-        self.assertIn("orch_calls=0", out)
-        self.assertIn("0 ORCH_BIN invocations", err)
+        self.assertIn("0 green, 1 not-exercised", out)
+        self.assertIn("NOT_EXERCISED tests/test_synthetic.py::T.test_ok", err)
+
+    def test_import_orch_is_blocked(self):
+        src = (
+            "import os, subprocess, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_imports_orch(self):\n"
+            "        subprocess.run([os.environ['ORCH_BIN'], 'check'], check=True)\n"
+            "        import orch\n"
+            "        self.assertIsNotNone(orch)\n"
+        )
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 0"],
+            manifest_entries=["tests/test_synthetic.py::T.test_imports_orch"],
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("1 red", out)
+        self.assertIn("blocked import of Python skill module 'orch'", err)
 
     def test_broken_exit_99_engine_fails(self):
         src = (
@@ -128,12 +205,16 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             "        rc = subprocess.run([os.environ['ORCH_BIN'], 'check']).returncode\n"
             "        self.assertEqual(rc, 0)\n"
         )
-        rc, out, err = self._run_synthetic_suite(src, ["/bin/sh", "-c", "exit 99"])
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 99"],
+            manifest_entries=["tests/test_synthetic.py::T.test_calls_orch"],
+        )
         self.assertEqual(rc, 1)
-        self.assertIn("orch_calls=1", out)
-        self.assertIn("FAIL tests/test_synthetic.py", err)
+        self.assertIn("1 red", out)
+        self.assertIn("FAIL tests/test_synthetic.py::T.test_calls_orch", err)
 
-    def test_skipped_only_file_fails(self):
+    def test_skipped_only_case_in_manifest_fails(self):
         src = (
             "import unittest\n"
             "class T(unittest.TestCase):\n"
@@ -141,10 +222,14 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             "    def test_skip(self):\n"
             "        self.fail('should not run')\n"
         )
-        rc, out, err = self._run_synthetic_suite(src, ["/bin/sh", "-c", "exit 0"])
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 0"],
+            manifest_entries=["tests/test_synthetic.py::T.test_skip"],
+        )
         self.assertEqual(rc, 1)
-        self.assertIn("tests=0(skip=1)", out)
-        self.assertIn("no non-skipped tests ran", err)
+        self.assertIn("1 skipped", out)
+        self.assertIn("SKIPPED tests/test_synthetic.py::T.test_skip", err)
 
     def test_forced_python_fallback_fails(self):
         src = (
@@ -154,9 +239,12 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             "        subprocess.run([os.environ['ORCH_BIN'], 'check'], check=False)\n"
             "        self.assertTrue(True)\n"
         )
-        rc, out, err = self._run_synthetic_suite(src, ["/bin/sh", "-c", "python3 -c 'pass'"])
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "python3 -c 'pass'"],
+            manifest_entries=["tests/test_synthetic.py::T.test_calls_orch"],
+        )
         self.assertEqual(rc, 1)
-        self.assertIn("orch_calls=1", out)
         self.assertIn("fallbacks=1", out)
         self.assertIn("attempted python fallback", err)
 
@@ -168,12 +256,14 @@ class NoPythonGreenManifestTests(unittest.TestCase):
             "        rc = subprocess.run([os.environ['ORCH_BIN'], 'check']).returncode\n"
             "        self.assertEqual(rc, 0)\n"
         )
-        rc, out, err = self._run_synthetic_suite(src, ["/bin/sh", "-c", "exit 0"])
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 0"],
+            manifest_entries=["tests/test_synthetic.py::T.test_calls_orch"],
+        )
         self.assertEqual(rc, 0, f"stdout={out}\nstderr={err}")
         self.assertIn("GREEN", out)
-        self.assertIn("tests=1(skip=0)", out)
-        self.assertIn("orch_calls=1", out)
-        self.assertIn("fallbacks=0", out)
+        self.assertIn("1 green, 0 not-exercised, 0 skipped, 0 red", out)
 
 
 if __name__ == "__main__":

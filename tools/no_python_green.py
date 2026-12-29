@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
-"""Validate and run the grow-only no-Python green-list ratchet."""
+"""Validate and run the grow-only no-Python green-list ratchet.
+
+Each manifest entry is a single test case of the form:
+    tests/test_example.py::TestClass.test_method
+
+A test case counts as proven green ONLY if all three hold:
+  1. It PASSES with AO_ALLOW_PYTHON=0 against the bundled Node engine (ORCH_BIN).
+  2. It executes at least one ORCH_BIN invocation during that test case (orch_calls >= 1).
+  3. Imports of ``orch`` and ``orch_*`` are blocked via a ``sys.meta_path`` hook.
+
+Passing test cases with zero ORCH_BIN calls are reported separately as
+``not-exercised`` and are neither counted as proven green nor as ratchet
+failures during discovery.
+"""
 
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import importlib.abc
 import json
 import os
 from pathlib import Path
@@ -15,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unittest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -23,11 +38,37 @@ if str(REPO_ROOT) not in sys.path:
 from tools.test_scratch import test_scratch
 
 DEFAULT_MANIFEST = REPO_ROOT / "tests" / "no_python_green.txt"
-_TEST_PATH_RE = re.compile(r"^tests/test_[A-Za-z0-9_]+\.py$")
-_RAN_RE = re.compile(r"^Ran (\d+) tests? in ", re.MULTILINE)
-_SKIPPED_RE = re.compile(r"\bskipped=(\d+)\b")
+_CASE_ENTRY_RE = re.compile(
+    r"^(tests/test_[A-Za-z0-9_]+\.py)::([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+)$"
+)
 _CALL_LOG_ENV = "AO_NO_PYTHON_CALL_LOG"
 _FALLBACK_LOG_ENV = "AO_NO_PYTHON_FALLBACK_LOG"
+
+
+class _BlockOrchImports(importlib.abc.MetaPathFinder):
+    """Block importing Python skill modules (orch, orch_*) in the test process."""
+
+    def __init__(self) -> None:
+        self.blocked: list[str] = []
+
+    def clear_case(self) -> None:
+        self.blocked.clear()
+
+    def find_spec(self, fullname: str, path=None, target=None):  # noqa: ANN001, D401
+        top = fullname.split(".", 1)[0]
+        if top == "orch" or top.startswith("orch_"):
+            self.blocked.append(fullname)
+            raise ImportError(f"blocked import of Python skill module '{fullname}' in no-python green ratchet")
+        return None
+
+
+def _install_orch_import_blocker() -> _BlockOrchImports:
+    for finder in sys.meta_path:
+        if isinstance(finder, _BlockOrchImports):
+            return finder
+    blocker = _BlockOrchImports()
+    sys.meta_path.insert(0, blocker)
+    return blocker
 
 
 def parse_manifest(text: str) -> list[str]:
@@ -41,8 +82,24 @@ def parse_manifest(text: str) -> list[str]:
     return entries
 
 
+def split_case_entry(entry: str) -> tuple[str, str]:
+    """Split ``tests/test_x.py::Cls.test_y`` into ``(test_file, qualname)``."""
+    match = _CASE_ENTRY_RE.match(entry)
+    if not match:
+        raise ValueError(f"invalid test case entry: {entry}")
+    return match.group(1), match.group(2)
+
+
+def case_entry_from_id(test_file: str, test_id: str) -> str:
+    """Convert a unittest test id into canonical ``tests/test_x.py::Cls.test_y`` form."""
+    module = test_file[:-3].replace("/", ".")
+    prefix = f"{module}."
+    qualname = test_id[len(prefix):] if test_id.startswith(prefix) else test_id
+    return f"{test_file}::{qualname}"
+
+
 def validate_manifest(entries: list[str], repo_root: Path = REPO_ROOT) -> list[str]:
-    """Validate that entries are non-empty, sorted, unique, and point to existing tests."""
+    """Validate that entries are non-empty, sorted, unique, and point to existing test files."""
     errors: list[str] = []
     if not entries:
         errors.append("manifest must not be empty")
@@ -53,10 +110,15 @@ def validate_manifest(entries: list[str], repo_root: Path = REPO_ROOT) -> list[s
         if entry in seen:
             errors.append(f"duplicate entry: {entry}")
         seen.add(entry)
-        if not _TEST_PATH_RE.match(entry):
-            errors.append(f"invalid test path (expected tests/test_*.py): {entry}")
-        elif not (repo_root / entry).is_file():
-            errors.append(f"missing test file: {entry}")
+        match = _CASE_ENTRY_RE.match(entry)
+        if not match:
+            errors.append(
+                f"invalid test case entry (expected tests/test_*.py::Class.test_method): {entry}"
+            )
+            continue
+        test_file = match.group(1)
+        if not (repo_root / test_file).is_file():
+            errors.append(f"missing test file: {test_file}")
 
     if entries != sorted(entries):
         errors.append("manifest entries must be sorted lexicographically")
@@ -125,23 +187,6 @@ def run_check(manifest_path: Path, base_ref: str | None = None, repo_root: Path 
     return 0
 
 
-def parse_unittest_counts(stderr: str) -> tuple[int, int]:
-    """Return (non_skipped_tests, skipped_tests) parsed from unittest stderr output."""
-    ran_matches = _RAN_RE.findall(stderr)
-    if not ran_matches:
-        return 0, 0
-    ran = int(ran_matches[-1])
-    skipped = 0
-    for line in reversed(stderr.splitlines()):
-        stripped = line.strip()
-        if stripped.startswith(("OK", "FAILED")):
-            skip_match = _SKIPPED_RE.search(stripped)
-            if skip_match:
-                skipped = int(skip_match.group(1))
-            break
-    return max(0, ran - skipped), skipped
-
-
 def _write_python_stubs(stub_bin: Path, default_fallback_log: Path) -> None:
     stub_bin.mkdir(parents=True, exist_ok=True)
     stub_script = (
@@ -149,8 +194,8 @@ def _write_python_stubs(stub_bin: Path, default_fallback_log: Path) -> None:
         f'log_path="${{{_FALLBACK_LOG_ENV}:-{default_fallback_log}}}"\n'
         'printf \'%s %s\\n\' "$0" "$*" >> "$log_path" || {\n'
         '  printf \'error: failed to write python fallback log: %s\\n\' "$log_path" >&2\n'
-        '  exit 99\n'
-        '}\n'
+        "  exit 99\n"
+        "}\n"
         'printf \'error: unexpected python fallback in no-python green ratchet\\n\' >&2\n'
         "exit 99\n"
     )
@@ -160,16 +205,24 @@ def _write_python_stubs(stub_bin: Path, default_fallback_log: Path) -> None:
         target.chmod(0o755)
 
 
-def _write_launcher_wrapper(launcher: Path, stub_bin: Path, default_call_log: Path, exec_cmd: list[str]) -> Path:
+def _write_launcher_wrapper(
+    launcher: Path,
+    stub_bin: Path,
+    default_call_log: Path,
+    exec_cmd: list[str],
+    *,
+    skill_cli: Path | None = None,
+) -> Path:
     quoted_exec = " ".join(shlex.quote(part) for part in exec_cmd)
+    skill_env = f'AO_PYTHON_CLI={shlex.quote(str(skill_cli))} ' if skill_cli is not None else ""
     launcher.write_text(
         "#!/bin/sh\n"
         f'call_log="${{{_CALL_LOG_ENV}:-{default_call_log}}}"\n'
         'printf \'1\\n\' >> "$call_log" || {\n'
         '  printf \'error: failed to write ORCH_BIN call log: %s\\n\' "$call_log" >&2\n'
-        '  exit 98\n'
-        '}\n'
-        f'PATH={shlex.quote(str(stub_bin))}:"$PATH" exec {quoted_exec} "$@"\n',
+        "  exit 98\n"
+        "}\n"
+        f'{skill_env}PATH={shlex.quote(str(stub_bin))}:"$PATH" exec {quoted_exec} "$@"\n',
         encoding="utf-8",
     )
     launcher.chmod(0o755)
@@ -205,7 +258,14 @@ def _build_engine_shim(tmpdir: Path, repo_root: Path) -> tuple[Path, Path, Path]
         check=True,
         cwd=repo_root,
     )
-    _write_launcher_wrapper(launcher, stub_bin, call_log, ["node", str(bundle)])
+    skill_cli = repo_root / "skills" / "agent-orchestration" / "scripts" / "orch.py"
+    _write_launcher_wrapper(
+        launcher,
+        stub_bin,
+        call_log,
+        ["node", str(bundle)],
+        skill_cli=skill_cli if skill_cli.is_file() else None,
+    )
     return launcher, stub_log, call_log
 
 
@@ -215,25 +275,227 @@ def _count_lines(path: Path) -> int:
     return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
 
 
-def _run_one(
+def _iter_suite_cases(suite: unittest.TestSuite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _iter_suite_cases(item)
+        else:
+            yield item
+
+
+def _format_err_tail(err) -> str:
+    if not err:
+        return ""
+    exc_type, exc_val, _ = err
+    return f"{exc_type.__name__}: {exc_val}".splitlines()[0]
+
+
+class _TrackingResult(unittest.TestResult):
+    def __init__(
+        self,
+        test_file: str,
+        call_log: Path,
+        fallback_log: Path,
+        blocker: _BlockOrchImports,
+    ) -> None:
+        super().__init__()
+        self.test_file = test_file
+        self.call_log = call_log
+        self.fallback_log = fallback_log
+        self.blocker = blocker
+        self.records: list[dict[str, object]] = []
+        self._current_start: float = 0.0
+        self._calls_before: int = 0
+        self._fallbacks_before: int = 0
+        self._status: str = "pass"
+        self._reason: str = ""
+
+    def startTest(self, test: unittest.TestCase) -> None:
+        super().startTest(test)
+        self._current_start = time.monotonic()
+        self._calls_before = _count_lines(self.call_log)
+        self._fallbacks_before = _count_lines(self.fallback_log)
+        self._status = "pass"
+        self._reason = ""
+        self.blocker.clear_case()
+
+    def addError(self, test, err) -> None:
+        super().addError(test, err)
+        self._status = "error"
+        self._reason = _format_err_tail(err)
+
+    def addFailure(self, test, err) -> None:
+        super().addFailure(test, err)
+        if self._status == "pass":
+            self._status = "fail"
+            self._reason = _format_err_tail(err)
+
+    def addSkip(self, test, reason: str) -> None:
+        super().addSkip(test, reason)
+        self._status = "skip"
+        self._reason = reason
+
+    def addExpectedFailure(self, test, err) -> None:
+        super().addExpectedFailure(test, err)
+        self._status = "pass"
+
+    def addUnexpectedSuccess(self, test) -> None:
+        super().addUnexpectedSuccess(test)
+        self._status = "fail"
+        self._reason = "unexpected success"
+
+    def addSubTest(self, test, subtest, err) -> None:
+        super().addSubTest(test, subtest, err)
+        if err is not None:
+            self._status = "fail"
+            if not self._reason:
+                self._reason = _format_err_tail(err)
+
+    def stopTest(self, test: unittest.TestCase) -> None:
+        elapsed = time.monotonic() - self._current_start
+        orch_calls = _count_lines(self.call_log) - self._calls_before
+        fallbacks = _count_lines(self.fallback_log) - self._fallbacks_before
+        blocked = list(self.blocker.blocked)
+        entry = case_entry_from_id(self.test_file, test.id())
+        status = self._status
+        reason = self._reason
+        if fallbacks > 0:
+            status = "fallback"
+            reason = f"python fallback detected ({fallbacks})"
+        elif status == "pass":
+            if orch_calls >= 1:
+                classification = "green"
+            else:
+                classification = "not-exercised"
+        elif status == "skip":
+            classification = "skip"
+        else:
+            classification = "red"
+        if status != "pass":
+            classification = "skip" if status == "skip" else "red"
+        self.records.append(
+            {
+                "entry": entry,
+                "status": status,
+                "classification": classification,
+                "elapsed": elapsed,
+                "orch_calls": orch_calls,
+                "fallbacks": fallbacks,
+                "blocked_imports": blocked,
+                "reason": reason,
+            }
+        )
+        super().stopTest(test)
+
+
+def _run_file_worker(
+    test_file: str,
+    call_log: Path,
+    fallback_log: Path,
+    result_json: Path,
+    only_cases: list[str],
+    repo_root: Path,
+) -> int:
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    blocker = _install_orch_import_blocker()
+    blocker.clear_case()
+
+    module = test_file[:-3].replace("/", ".")
+    loader = unittest.defaultTestLoader
+    load_error = ""
+    try:
+        loaded = loader.loadTestsFromName(module)
+    except Exception as exc:  # noqa: BLE001
+        loaded = None
+        load_error = f"{type(exc).__name__}: {exc}"
+
+    if load_error:
+        payload = {
+            "test_file": test_file,
+            "load_error": load_error,
+            "blocked_imports": list(blocker.blocked),
+            "cases": [],
+        }
+        result_json.write_text(json.dumps(payload), encoding="utf-8")
+        return 1
+
+    if only_cases:
+        wanted = set(only_cases)
+        filtered = unittest.TestSuite()
+        found: set[str] = set()
+        for case in _iter_suite_cases(loaded):
+            entry = case_entry_from_id(test_file, case.id())
+            if entry in wanted:
+                filtered.addTest(case)
+                found.add(entry)
+        missing = sorted(wanted - found)
+        suite = filtered
+    else:
+        missing = []
+        suite = loaded
+
+    result = _TrackingResult(test_file, call_log, fallback_log, blocker)
+    suite.run(result)
+
+    for entry in missing:
+        result.records.append(
+            {
+                "entry": entry,
+                "status": "error",
+                "classification": "red",
+                "elapsed": 0.0,
+                "orch_calls": 0,
+                "fallbacks": 0,
+                "blocked_imports": [],
+                "reason": "test case not found in module",
+            }
+        )
+
+    payload = {
+        "test_file": test_file,
+        "load_error": "",
+        "blocked_imports": list(blocker.blocked),
+        "cases": result.records,
+    }
+    result_json.write_text(json.dumps(payload), encoding="utf-8")
+    return 0
+
+
+def _run_one_file(
     launcher: Path,
     call_log: Path,
     stub_log: Path,
+    result_json: Path,
     test_file: str,
+    only_cases: list[str],
     timeout: int,
     repo_root: Path,
-) -> tuple[str, int, float, int, int, int, int, str]:
-    """Run one test file and return (file, rc, elapsed, ran_ok, skipped, orch_calls, fallbacks, reason)."""
-    module = test_file[:-3].replace("/", ".")
+) -> dict[str, object]:
     env = dict(os.environ)
     env["ORCH_BIN"] = str(launcher)
     env["AO_ALLOW_PYTHON"] = "0"
     env[_CALL_LOG_ENV] = str(call_log)
     env[_FALLBACK_LOG_ENV] = str(stub_log)
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--_run-file",
+        test_file,
+        "--_call-log",
+        str(call_log),
+        "--_fallback-log",
+        str(stub_log),
+        "--_result-json",
+        str(result_json),
+        "--_repo-root",
+        str(repo_root),
+        *only_cases,
+    ]
     start = time.monotonic()
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "unittest", module],
+            cmd,
             cwd=repo_root,
             env=env,
             stdout=subprocess.PIPE,
@@ -242,24 +504,65 @@ def _run_one(
             timeout=timeout,
         )
         elapsed = time.monotonic() - start
-        non_skipped, skipped = parse_unittest_counts(proc.stderr)
-        orch_calls = _count_lines(call_log)
-        fallbacks = _count_lines(stub_log)
-        if proc.returncode != 0:
+        if result_json.is_file():
+            data = json.loads(result_json.read_text(encoding="utf-8"))
+        else:
             tail = proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else f"rc={proc.returncode}"
-            return test_file, proc.returncode, elapsed, non_skipped, skipped, orch_calls, fallbacks, tail
-        if fallbacks > 0:
-            return test_file, 1, elapsed, non_skipped, skipped, orch_calls, fallbacks, f"python fallback detected ({fallbacks})"
-        if non_skipped == 0:
-            return test_file, 1, elapsed, non_skipped, skipped, orch_calls, fallbacks, f"no non-skipped tests ran (skipped={skipped})"
-        if orch_calls == 0:
-            return test_file, 1, elapsed, non_skipped, skipped, orch_calls, fallbacks, "0 ORCH_BIN invocations"
-        return test_file, 0, elapsed, non_skipped, skipped, orch_calls, fallbacks, ""
+            data = {
+                "test_file": test_file,
+                "load_error": tail,
+                "blocked_imports": [],
+                "cases": [],
+            }
+        data["elapsed"] = elapsed
+        data["file_fallbacks"] = _count_lines(stub_log)
+        data["file_orch_calls"] = _count_lines(call_log)
+        return data
     except subprocess.TimeoutExpired:
         elapsed = time.monotonic() - start
-        orch_calls = _count_lines(call_log)
-        fallbacks = _count_lines(stub_log)
-        return test_file, -1, elapsed, 0, 0, orch_calls, fallbacks, f"TIMEOUT after {timeout}s"
+        return {
+            "test_file": test_file,
+            "load_error": f"TIMEOUT after {timeout}s",
+            "blocked_imports": [],
+            "cases": [],
+            "elapsed": elapsed,
+            "file_fallbacks": _count_lines(stub_log),
+            "file_orch_calls": _count_lines(call_log),
+        }
+
+
+def _group_entries_by_file(entries: list[str]) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    for entry in entries:
+        test_file, _ = split_case_entry(entry)
+        grouped.setdefault(test_file, []).append(entry)
+    return grouped
+
+
+def _print_case_summary(
+    *,
+    green_cases: list[str],
+    not_exercised_cases: list[str],
+    skipped_cases: list[str],
+    red_cases: list[dict[str, object]],
+    load_errors: list[tuple[str, str]],
+    wall: float,
+) -> None:
+    print(
+        f"summary: {len(green_cases)} green, {len(not_exercised_cases)} not-exercised, "
+        f"{len(skipped_cases)} skipped, {len(red_cases)} red, "
+        f"{len(load_errors)} load-errors, wall={wall:.2f}s"
+    )
+    if red_cases:
+        for rec in red_cases:
+            print(
+                f"  FAIL {rec['entry']} (status={rec['status']}, orch_calls={rec['orch_calls']}, "
+                f"fallbacks={rec['fallbacks']}) {rec['reason']}",
+                file=sys.stderr,
+            )
+    if load_errors:
+        for test_file, err in load_errors:
+            print(f"  LOAD_ERROR {test_file}: {err}", file=sys.stderr)
 
 
 def run_suite(
@@ -270,11 +573,20 @@ def run_suite(
     base_ref: str | None = None,
     repo_root: Path = REPO_ROOT,
     engine_exec: list[str] | None = None,
+    discover_files: list[str] | None = None,
+    write_manifest: bool = False,
 ) -> int:
-    rc = run_check(manifest_path, base_ref=base_ref, repo_root=repo_root)
-    if rc != 0:
-        return rc
-    entries = parse_manifest(manifest_path.read_text(encoding="utf-8"))
+    is_discover = discover_files is not None
+    if not is_discover:
+        rc = run_check(manifest_path, base_ref=base_ref, repo_root=repo_root)
+        if rc != 0:
+            return rc
+        entries = parse_manifest(manifest_path.read_text(encoding="utf-8"))
+        grouped = _group_entries_by_file(entries)
+    else:
+        entries = []
+        grouped = {f: [] for f in sorted(discover_files)}
+
     with test_scratch(), tempfile.TemporaryDirectory(prefix="ao-no-python-green-") as td:
         tmpdir = Path(td)
         if engine_exec is not None:
@@ -284,7 +596,7 @@ def run_suite(
             launcher = tmpdir / "orch-bin"
             _write_python_stubs(stub_bin, stub_log)
             _write_launcher_wrapper(launcher, stub_bin, call_log, engine_exec)
-            print(f"using custom engine wrapper; running {len(entries)} files with jobs={jobs}")
+            print(f"using custom engine wrapper; running {len(grouped)} files with jobs={jobs}")
         else:
             build_start = time.monotonic()
             try:
@@ -293,68 +605,197 @@ def run_suite(
                 print(str(exc), file=sys.stderr)
                 return 1
             build_elapsed = time.monotonic() - build_start
-            print(f"bundled engine wrapper in {build_elapsed:.2f}s; running {len(entries)} files with jobs={jobs}")
+            print(f"bundled engine wrapper in {build_elapsed:.2f}s; running {len(grouped)} files with jobs={jobs}")
 
         suite_start = time.monotonic()
-        failures: list[tuple[str, int, float, int, int, int, int, str]] = []
+        green_cases: list[str] = []
+        not_exercised_cases: list[str] = []
+        skipped_cases: list[str] = []
+        red_cases: list[dict[str, object]] = []
+        load_errors: list[tuple[str, str]] = []
         fallback_lines: list[str] = []
+
+        tasks = [
+            (
+                idx,
+                test_file,
+                only_cases,
+                tmpdir / f"calls-{idx}.log",
+                tmpdir / f"fallback-{idx}.log",
+                tmpdir / f"result-{idx}.json",
+            )
+            for idx, (test_file, only_cases) in enumerate(grouped.items())
+        ]
+
         with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            tasks = [
-                (
-                    test_file,
-                    tmpdir / f"calls-{idx}.log",
-                    tmpdir / f"fallback-{idx}.log",
-                )
-                for idx, test_file in enumerate(entries)
-            ]
-            for result in pool.map(
-                lambda item: _run_one(launcher, item[1], item[2], item[0], timeout, repo_root),
+            for item, data in zip(
                 tasks,
+                pool.map(
+                    lambda t: _run_one_file(launcher, t[3], t[4], t[5], t[1], t[2], timeout, repo_root),
+                    tasks,
+                ),
             ):
-                test_file, code, elapsed, non_skipped, skipped, orch_calls, fallbacks, reason = result
-                label = "GREEN" if code == 0 else ("TIMEOUT" if code == -1 else f"RED({code})")
+                _, test_file, only_cases, _, flog, _ = item
+                file_err = str(data.get("load_error") or "")
+                file_fallbacks = int(data.get("file_fallbacks") or 0)
+                elapsed = float(data.get("elapsed") or 0.0)
+                cases = list(data.get("cases") or [])
+
+                f_green = 0
+                f_ne = 0
+                f_skip = 0
+                f_red = 0
+                for rec in cases:
+                    cls = rec["classification"]
+                    if cls == "green":
+                        f_green += 1
+                        green_cases.append(str(rec["entry"]))
+                    elif cls == "not-exercised":
+                        f_ne += 1
+                        not_exercised_cases.append(str(rec["entry"]))
+                    elif cls == "skip":
+                        f_skip += 1
+                        skipped_cases.append(str(rec["entry"]))
+                    else:
+                        f_red += 1
+                        red_cases.append(rec)
+
+                if file_err:
+                    load_errors.append((test_file, file_err))
+                    label = "LOAD_ERR"
+                elif f_red > 0 or file_fallbacks > 0:
+                    label = "RED"
+                elif f_green > 0:
+                    label = "GREEN"
+                elif f_ne > 0:
+                    label = "NOT_EXERC"
+                else:
+                    label = "SKIP"
+
                 print(
-                    f"  {label:10s} {elapsed:6.2f}s  tests={non_skipped}(skip={skipped})  "
-                    f"orch_calls={orch_calls}  fallbacks={fallbacks}  {test_file}"
+                    f"  {label:10s} {elapsed:6.2f}s  green={f_green} not_exercised={f_ne} "
+                    f"skip={f_skip} red={f_red} fallbacks={file_fallbacks}  {test_file}"
                 )
-                if code != 0:
-                    failures.append(result)
-                if fallbacks > 0:
-                    idx = entries.index(test_file)
-                    flog = tmpdir / f"fallback-{idx}.log"
-                    if flog.is_file():
-                        fallback_lines.extend(f"{test_file}: {line}" for line in flog.read_text(encoding="utf-8").splitlines() if line.strip())
+
+                if file_fallbacks > 0 and flog.is_file():
+                    fallback_lines.extend(
+                        f"{test_file}: {line}"
+                        for line in flog.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    )
+
         wall = time.monotonic() - suite_start
-
         if stub_log.exists() and stub_log.read_text(encoding="utf-8").strip():
-            fallback_lines.extend(line for line in stub_log.read_text(encoding="utf-8").splitlines() if line.strip())
+            fallback_lines.extend(
+                line for line in stub_log.read_text(encoding="utf-8").splitlines() if line.strip()
+            )
 
-        if fallback_lines:
-            print("error: Node engine attempted python fallback:", file=sys.stderr)
-            for line in fallback_lines:
-                print(f"  {line}", file=sys.stderr)
-            return 1
+    green_cases.sort()
+    not_exercised_cases.sort()
+    skipped_cases.sort()
 
-    passed = len(entries) - len(failures)
-    print(f"summary: {passed}/{len(entries)} green, {len(failures)} failed, wall={wall:.2f}s")
-    if failures:
-        for test_file, code, _, non_skipped, skipped, orch_calls, fallbacks, reason in failures:
-            print(f"  FAIL {test_file} (rc={code}, tests={non_skipped}, skip={skipped}, orch_calls={orch_calls}) {reason}", file=sys.stderr)
+    if fallback_lines:
+        print("error: Node engine attempted python fallback:", file=sys.stderr)
+        for line in fallback_lines:
+            print(f"  {line}", file=sys.stderr)
+
+    _print_case_summary(
+        green_cases=green_cases,
+        not_exercised_cases=not_exercised_cases,
+        skipped_cases=skipped_cases,
+        red_cases=red_cases,
+        load_errors=load_errors,
+        wall=wall,
+    )
+
+    if is_discover:
+        if write_manifest:
+            header = (
+                "# Grow-only green list of Python test cases verified proven green against the\n"
+                "# bundled Node engine with ORCH_BIN, AO_ALLOW_PYTHON=0, orch_calls >= 1 per case,\n"
+                "# and imports of orch / orch_* blocked via sys.meta_path.\n"
+                "#\n"
+                "# Rules:\n"
+                "#   - Sorted, unique, one tests/test_*.py::Class.test_method entry per line.\n"
+                "#   - Only grow: never remove an entry without an explicit retirement decision.\n"
+                "#   - Zero-call passing cases are reported as not-exercised (not listed here).\n"
+                "#\n"
+                "# Run:      python3 tools/no_python_green.py\n"
+                "# Check:    python3 tools/no_python_green.py --check --base origin/main\n"
+                "# Discover: python3 tools/no_python_green.py --discover --write-manifest\n"
+            )
+            body = "\n".join(green_cases) + ("\n" if green_cases else "")
+            manifest_path.write_text(header + body, encoding="utf-8")
+            print(f"wrote {len(green_cases)} proven-green cases to {manifest_path}")
+        return 1 if fallback_lines else 0
+
+    # Manifest ratchet mode: every listed entry must be strictly proven green.
+    if fallback_lines or load_errors or red_cases or skipped_cases or not_exercised_cases:
+        for entry in not_exercised_cases:
+            print(f"  NOT_EXERCISED {entry} (0 ORCH_BIN invocations)", file=sys.stderr)
+        for entry in skipped_cases:
+            print(f"  SKIPPED {entry}", file=sys.stderr)
+        return 1
+
+    if set(green_cases) != set(entries):
+        missing = sorted(set(entries) - set(green_cases))
+        for entry in missing:
+            print(f"  MISSING {entry} (did not report GREEN)", file=sys.stderr)
         return 1
     return 0
 
 
+def _all_test_files(repo_root: Path) -> list[str]:
+    return sorted(
+        p.relative_to(repo_root).as_posix()
+        for p in (repo_root / "tests").glob("test_*.py")
+        if p.is_file()
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "--_run-file":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--_run-file", dest="test_file", required=True)
+        parser.add_argument("--_call-log", dest="call_log", type=Path, required=True)
+        parser.add_argument("--_fallback-log", dest="fallback_log", type=Path, required=True)
+        parser.add_argument("--_result-json", dest="result_json", type=Path, required=True)
+        parser.add_argument("--_repo-root", dest="repo_root", type=Path, required=True)
+        parser.add_argument("only_cases", nargs="*")
+        ns = parser.parse_args(argv)
+        return _run_file_worker(
+            ns.test_file,
+            ns.call_log,
+            ns.fallback_log,
+            ns.result_json,
+            ns.only_cases,
+            ns.repo_root,
+        )
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--check", action="store_true", help="validate manifest (and grow-only vs --base) without running tests")
     parser.add_argument("--base", default=None, help="git ref to enforce grow-only ratchet against")
+    parser.add_argument("--discover", nargs="*", default=None, help="run test files (all tests/test_*.py if none given) and report green / not-exercised / red")
+    parser.add_argument("--write-manifest", action="store_true", help="with --discover, overwrite --manifest with sorted proven-green cases")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--timeout", type=int, default=90, help="per-file timeout in seconds")
     args = parser.parse_args(argv)
     if args.check:
         return run_check(args.manifest, base_ref=args.base)
-    return run_suite(args.manifest, jobs=max(1, args.jobs), timeout=max(1, args.timeout), base_ref=args.base)
+    discover_files = None
+    if args.discover is not None:
+        discover_files = args.discover if args.discover else _all_test_files(REPO_ROOT)
+    return run_suite(
+        args.manifest,
+        jobs=max(1, args.jobs),
+        timeout=max(1, args.timeout),
+        base_ref=args.base,
+        discover_files=discover_files,
+        write_manifest=args.write_manifest,
+    )
 
 
 if __name__ == "__main__":
