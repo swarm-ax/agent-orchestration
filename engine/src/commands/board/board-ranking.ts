@@ -291,7 +291,11 @@ export function boardRanking(input: BoardRankingInput): BoardRankingResult {
       deferNow("board ranking plan states need Python");
     const cache = decodeForgeCache(input.forgeCache, input.now, config.prefs.forgeCacheTtlSeconds);
     const repo = forgeRepo(input.flags?.repo ?? null) ?? "";
-    const identity = new BacklogIdentity(repo, config.aliases, cache.states);
+    const identity = new BacklogIdentity(
+      repo,
+      config.aliases,
+      cache.states.map(({ repo, number, state, fresh }) => ({ repo, number, state, fresh })),
+    );
     return projectRanking(input, config, cache, identity);
   } catch (error) {
     if (error instanceof UnsupportedBacklog) deferNow(error.message);
