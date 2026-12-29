@@ -1,7 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { SkillDirError } from "../../skill-dir.ts";
 import { refIdentity, safeRef } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import type { CommandResult } from "../shared/result.ts";
@@ -79,24 +78,18 @@ export function recordScope(
   });
   const conflict =
     "use the original effective author for this range or reconcile its scope receipt";
-  let real: string;
   try {
-    real = ledgerPath(path, true);
+    const real = ledgerPath(path, true);
     const state = prior(real, row);
     if (state === "identity") return { status: "defer", reason: "scope receipt identity" };
     if (state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
-  } catch {
-    return { status: "defer" as const, reason: "scope ledger preflight" };
-  }
-  let version: string;
-  try {
-    version = h.installedVersion(env);
-  } catch (e) {
-    if (e instanceof SkillDirError) return error(e.message);
-    // Match Python's installed_skill_version(): unreadable or unversioned SKILL.md is "unknown".
-    version = "unknown";
-  }
-  try {
+    let version: string;
+    try {
+      version = h.installedVersion(env);
+    } catch {
+      // Match Python's installed_skill_version(): unreadable or unversioned SKILL.md is "unknown".
+      version = "unknown";
+    }
     const write = reviewWriter(real, config, { env, skillVersion: version });
     const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, row.ref) };
     write.check();

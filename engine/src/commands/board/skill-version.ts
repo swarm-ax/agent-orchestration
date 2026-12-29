@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { SKILL_DIR_ENV, skillFile } from "../../skill-dir.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
@@ -36,26 +36,31 @@ const ver = (v: unknown): Semver | undefined => {
 const cmp = (a: Semver, b: Semver): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 function readDirVersion(dir: string): { version: string; dir: string } | undefined {
-  const match = VERSION_LINE.exec(readFileSync(join(dir, "SKILL.md"), "utf8"));
-  return match?.[1] !== undefined ? { version: match[1], dir } : undefined;
+  try {
+    const match = VERSION_LINE.exec(readFileSync(join(dir, "SKILL.md"), "utf8"));
+    return match?.[1] !== undefined ? { version: match[1], dir } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function readSkill(vars: NodeJS.ProcessEnv): { version: string; entries: Map<string, string[]> } {
-  const explicit = vars[SKILL_DIR_ENV];
   const cli = vars.AO_PYTHON_CLI ?? "";
-  let cliDir = cli.startsWith("/") ? dirname(dirname(cli)) : dirname(skillFile("SKILL.md", vars));
-  try {
-    if (cli.startsWith("/")) cliDir = dirname(dirname(realpathSync(cli)));
-  } catch {
-    /* keep */
+  let cliDir: string | undefined;
+  if (cli.startsWith("/")) {
+    cliDir = dirname(dirname(cli));
+    try {
+      cliDir = dirname(dirname(realpathSync(cli)));
+    } catch {
+      /* keep */
+    }
   }
-  let found: { version: string; dir: string } | undefined;
-  if (explicit !== undefined && explicit !== "") {
-    found = readDirVersion(dirname(skillFile("SKILL.md", vars)));
-    if (found === undefined && cli.startsWith("/")) found = readDirVersion(cliDir);
-  } else {
-    found = readDirVersion(cliDir);
-  }
+  const candidates = [
+    dirname(skillFile("SKILL.md", vars)),
+    ...(cliDir !== undefined ? [cliDir] : []),
+    dirname(skillFile("SKILL.md", {})),
+  ];
+  const found = candidates.map(readDirVersion).find((entry) => entry !== undefined);
   if (found === undefined) throw new Error("missing-version");
   const { version, dir } = found;
   const refs = join(dir, "references");

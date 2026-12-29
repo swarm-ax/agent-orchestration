@@ -25,7 +25,7 @@ import {
 } from "../commands/plans/entry.ts";
 import { runRetroUpstream } from "../commands/retro/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { SkillDirError, skillFile } from "../skill-dir.ts";
+import { skillFile } from "../skill-dir.ts";
 import {
   defer,
   dispatchWith,
@@ -60,9 +60,8 @@ const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter, if it can be read. */
 function installedVersion(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const skillMd = skillFile("SKILL.md", env);
   try {
-    const [first, ...lines] = readFileSync(skillMd, "utf8").split("\n");
+    const [first, ...lines] = readFileSync(skillFile("SKILL.md", env), "utf8").split("\n");
     if (first?.trim() !== "---") return undefined;
     for (const line of lines) {
       if (line.trim() === "---") break;
@@ -75,30 +74,10 @@ function installedVersion(env: Readonly<Record<string, string | undefined>>): st
   return undefined;
 }
 
-const versionOrError = (
-  scope: Parameters<Handler>[1],
-  ctx: Parameters<Handler>[2],
-): { ok: true; value: string | undefined } | { ok: false; result: SliceCResult } => {
-  if (ctx.skillVersion !== undefined) return { ok: true, value: ctx.skillVersion };
-  try {
-    return { ok: true, value: installedVersion(scope.env) };
-  } catch (e) {
-    if (e instanceof SkillDirError) {
-      return {
-        ok: false,
-        result: { status: "handled", exitCode: 1, stdout: `action: ${e.message}\n`, stderr: "" },
-      };
-    }
-    throw e;
-  }
-};
-
 const ledger =
   (command: string): Handler =>
   (argv, scope, ctx) => {
-    const version = versionOrError(scope, ctx);
-    if (!version.ok) return version.result;
-    const skillVersion = version.value;
+    const skillVersion = ctx.skillVersion ?? installedVersion(scope.env);
     if (skillVersion === undefined) return defer("skill version unknown");
     const options = {
       cwd: scope.cwd,
@@ -112,16 +91,13 @@ const ledger =
   };
 const retro =
   (command: string): Handler =>
-  (argv, scope, ctx) => {
-    const version = versionOrError(scope, ctx);
-    if (!version.ok) return version.result;
-    return runRetroUpstream(command, argv, {
+  (argv, scope, ctx) =>
+    runRetroUpstream(command, argv, {
       cwd: scope.cwd,
       assetsPath: scope.assetsPath,
       env: scope.env,
-      skillVersion: version.value,
+      skillVersion: ctx.skillVersion ?? installedVersion(scope.env),
     });
-  };
 
 const HANDLERS: Record<SliceCCommand, Handler> = {
   plan: runPlansReopen,

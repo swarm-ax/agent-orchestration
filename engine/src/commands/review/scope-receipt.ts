@@ -2,7 +2,6 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference, type GitResult } from "../../core/entry.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
-import { SkillDirError } from "../../skill-dir.ts";
 import { repoAliases } from "../landing/identity.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
@@ -69,8 +68,7 @@ export function scopeReceipt(
       return defer("scope repo transfers");
     const path = resolve(ctx.cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
     return recordScope(path, config, ctx.env, row, a.now, lines);
-  } catch (e) {
-    if (e instanceof SkillDirError) return fail(e.message);
+  } catch {
     return defer("scope author configuration");
   }
 }

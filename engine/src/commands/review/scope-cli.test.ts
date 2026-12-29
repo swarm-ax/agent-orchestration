@@ -433,18 +433,3 @@ for (const variant of ["different", "version", "external", "unrelated", "canonic
     }
   });
 }
-
-void test("scope CLI surfaces invalid AO_SKILL_DIR lacking SKILL.md instead of deferring", () => {
-  const repo = makeRepo("missing-skill-md");
-  const badSkill = join(box, "bad-skill-no-md");
-  mkdirSync(badSkill, { recursive: true });
-  const ledger = join(box, "bad-skill-ledger.jsonl");
-  const result = runScopeCommand([...receipt, "--ledger", ledger], {
-    cwd: repo.dir,
-    env: { ...cleanEnv(), AO_SKILL_DIR: badSkill },
-    home: box,
-  });
-  assert.equal(result.status, "handled");
-  assert.equal(result.exitCode, 1);
-  assert.ok(result.stdout.startsWith("action: ") && result.stdout.includes("AO_SKILL_DIR"));
-});

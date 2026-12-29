@@ -15,7 +15,6 @@ export type {
   Runtime,
   RuntimeSettings,
 } from "./router.ts";
-export { assertSkillDirEnv, SkillDirError } from "../skill-dir.ts";
 export { SLICE_A_COMMANDS, dispatchSliceA } from "./slice-a.ts";
 export type { SliceACommand, SliceAContext, SliceAResult } from "./slice-a.ts";
 export { SLICE_B_COMMANDS, dispatchSliceB, isSliceB } from "./slice-b.ts";
