@@ -19,10 +19,7 @@ export function modelKeys(mid: string, model: CatalogModel | undefined): Set<str
 function normOf(value: YamlValue | undefined): string {
   if (value === undefined || value === null) return "none";
   if (typeof value !== "string")
-    invalidSelection(
-      "a group model or name is not text",
-      "use model names in provider groups in assets.yaml",
-    );
+    invalidSelection("a group model or name is not text", "use text names in assets.yaml groups");
   return norm(value);
 }
 

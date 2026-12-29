@@ -212,6 +212,8 @@ void test("parse_time matches Python", () => {
     "2026-12-22😀10:00:00Z",
     "2026-W52-2T10:00+02",
     "2026W522",
+    "2026W522222",
+    "2026-12-22T10203012+05:30",
     "2026-W52",
     "2026-12-22T10:00:00,123456+02:00:05",
     "٢٠٢٦-١٢-٢٢",
@@ -225,6 +227,10 @@ void test("parse_time matches Python", () => {
     const value = parseTime(toMap(item.value), clockOf(item));
     return value === undefined ? undefined : Number(value.toFixed(3));
   });
+  assert.throws(
+    () => parseTime("2026-12-22T10:20:30.1x+05", { ms: 0, offsetMinutes: 0 }),
+    pythonRegex("action:.*ISO"),
+  );
   for (const item of cases.filter((candidate) => !text.includes(candidate)))
     assert.throws(() => parseTime(toMap(item.value), clockOf(item)), pythonRegex("action:.*ISO"));
 });

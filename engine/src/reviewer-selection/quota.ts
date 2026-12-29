@@ -16,10 +16,17 @@ const MINUTE = 60_000;
 
 const DAY = 86_400_000;
 const CALENDAR = pythonRegex(String.raw`^([0-9]{4})(-?)([0-9]{2})\2([0-9]{2})`);
-const WEEK = pythonRegex(String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([0-9])(?![0-9]))?`);
-const CLOCK = String.raw`([0-9]{2})(?:(?<separator>:?)([0-9]{2})(?:\k<separator>([0-9]{2})(?:[.,]([0-9]+))?)?)?`;
-const TIME = pythonRegex(String.raw`^.${CLOCK}(?:[^0-9+-]?(?<zone>[+-].+))?\Z`, "s");
+const WEEK = pythonRegex(
+  String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([0-9])(?:(?![0-9])|(?<=W[0-9]{3})(?=[0-9](?:[0-9]{2})*(?![0-9]))))?`,
+);
+const CLOCK = String.raw`([0-9]{2})(?:(?<separator>:?)([0-9]{2})(?:\k<separator>([0-9]{2})(?:(?:[.,]|(?<=[0-9]{6})(?=[0-9]{2}))([0-9]+))?)?)?`;
+const TIME = pythonRegex(
+  String.raw`^.${CLOCK}(?:(?<gap>(?![0-9+Z-])[\x00-\x7f])?(?<zone>[+-].+))?\Z`,
+  "s",
+);
 const OFFSET = pythonRegex(String.raw`^([+-])${CLOCK}\Z`);
+const invalidTimestamp = (reason: string): never =>
+  invalidSelection(reason, "write quota or approval timestamps as ISO 8601 text");
 
 function calendarStamp(year: number, month: number, day: number): number | undefined {
   if (year < 1 || year > 9999) return undefined;
@@ -64,7 +71,7 @@ const fraction = (raw: string | undefined): number => Number(`0.${raw?.slice(0, 
 
 function zoneOffset(zone: string): number | undefined {
   const match = OFFSET.exec(zone);
-  if (match === null) return undefined;
+  if (match === null) return invalidTimestamp("an unsupported UTC offset");
   const seconds = Number(match[2]) * 3600 + Number(match[4] ?? 0) * 60 + Number(match[5] ?? 0);
   if (seconds >= 86_400) return undefined;
   if (seconds === 0) return 0;
@@ -75,7 +82,8 @@ function timeOf(date: DatePart, offset: number | undefined): number | undefined 
   if (date.rest === "")
     return offset === undefined ? undefined : date.ms + (date.endOfDay ? DAY - 1000 : 0) - offset;
   const time = TIME.exec(date.rest);
-  if (time === null) return undefined;
+  if (time === null || (time.groups?.["gap"] !== undefined && (time[5]?.length ?? 6) < 6))
+    return invalidTimestamp("an unsupported clock spelling");
   const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
   const millis = fraction(time[5]);
   const atMidnight = h === 24 && m === 0 && s === 0 && millis === 0;
@@ -95,8 +103,7 @@ function isoTime(text: string, offset?: number): number | undefined {
 /** `parse_time(s, now)`: malformed text has no reset; an exhausted scope then stays exhausted. */
 export function parseTime(value: YamlValue | undefined, now: Now): number | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string")
-    return invalidSelection("a timestamp is not text", "write quota timestamps as ISO 8601 text");
+  if (typeof value !== "string") return invalidTimestamp("a timestamp is not text");
   return isoTime(strip(value), now.offsetMinutes * MINUTE);
 }
 
