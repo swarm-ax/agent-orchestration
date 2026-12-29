@@ -8,7 +8,12 @@ import {
   watchDispatchGit,
 } from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
-import { openDispatchJournal, prepareReceiptInput, receiptAssets } from "./receipt-lookup.ts";
+import {
+  openDispatchJournal,
+  plainLabel,
+  prepareReceiptInput,
+  receiptAssets,
+} from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { budgetOptions } from "./verdict-holds.ts";
 import { requireFreshPull } from "./verdict-state.ts";
@@ -37,7 +42,7 @@ export function unboundScope(
   const journal = openDispatchJournal(paths, env);
   watchDispatchGit(journal, env.cwd, env.repoRoot, vars);
   const assets = receiptAssets(env, paths.assetsPath);
-  requireNoPause(`${paths.home}/plans`, ref, undefined, ref, undefined, journal);
+  requireNoPause(`${paths.home}/plans`, ref, undefined, plainLabel(ref), undefined, journal);
   const aliases = repoAliases(assets);
   const repo = logCheckoutRepo(
     { cwd: env.repoRoot, env: vars },

@@ -484,6 +484,21 @@ const cases: Case[] = [
     ledger: lines(receipt(), boundSelect({ worker: "" })),
     defers: true,
   },
+  {
+    name: "unbound generated item id under a paused plan defers",
+    args: ["--ref", "i-79403a38", "--expected", "claude:claude-opus-5-5@high"],
+    files: {
+      "plans/p.md": `## Current state
+| Item | State | PR / issue | Needs owner |
+| --- | --- | --- | --- |
+| Prune | pending | #12 | |
+
+<!-- orch:paused {"ref #12":"wait"} -->
+`,
+    },
+    defers: true,
+    refused: true,
+  },
 ];
 
 await runCases(cases);
