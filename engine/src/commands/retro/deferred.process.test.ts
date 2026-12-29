@@ -238,7 +238,7 @@ void test("landing-lane holds when the trusted base tree is missing", () => {
     const plain = join(box, "plain", "sub");
     mkdirSync(plain, { recursive: true });
     symlinkSync(plain, join(other, "link"));
-    const linked = [...argv, "--repo-dir", join(other, "link", "..")];
+    const linked = [...argv, "--repo-dir", `${other}/link/..`];
     const through = runRetroUpstream("retro-check", linked, { cwd: box, assetsPath, env });
     assert.deepEqual(through, { status: "handled", ...expected });
     assert.deepEqual(py(box, linked, env), expected);
