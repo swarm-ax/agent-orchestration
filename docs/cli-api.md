@@ -34,4 +34,4 @@ Responses preserve the request ID. The result has `status` and `stderr`, plus `s
 
 ## Isolated hook entry point
 
-Run `python3 -S orch.py hook probe < event.json` to check the hook entry point using a JSON object of up to 16,384 characters. The probe exits zero on valid input without emitting or storing event data. The repository performance check compares its median against an interleaved Python `-S` floor, with 2 ms of scheduling tolerance. Harness event adapters and event persistence are tracked in #611.
+Run `python3 -S orch.py hook probe < event.json` to check the hook entry point using a JSON object of up to 16,384 characters. The probe exits zero on valid input without emitting or storing event data. The repository performance check compares `hook probe` against the base revision using the same relative tolerance, noise floor, and advisory budget rule as the other CLI commands. Harness event adapters and event persistence are tracked in #611.

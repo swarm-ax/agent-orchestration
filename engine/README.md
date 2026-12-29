@@ -322,10 +322,10 @@ Only the run ID and result cross the pipe with the event name. This stream
 is separate from Event v1. EOF must follow a matching end count. The output
 contains four aggregate counts. Each read starts a fresh projection.
 
-Run `python3 tools/repo.py perf` at the repository root for interleaved
-Python and hybrid timings. The median margin defaults to 2 ms
-(`--hybrid-margin-ms`). The hook floor still applies. The explicit proxy
-and standalone TS fold timings include startup and are informational.
+Run `python3 tools/repo.py perf` at the repository root to benchmark the
+TypeScript CLI commands (including `hook probe`) against the base revision.
+The Python/hybrid comparison and `--hybrid-margin-ms` have been retired
+(`--hybrid-margin-ms` is ignored).
 
 ## Ledger point reads and the write promotion gate
 
@@ -362,13 +362,9 @@ generation and source manifest before using candidates.
 
 Run the integration suite from the repository root with
 `ORCH_BIN=/absolute/path/to/orch python3 -m unittest tests.test_index_settings tests.test_index_handoff`.
-For the offline promotion benchmark, run
-`nice -n 19 python3 -I tools/performance.py --ledger-index /absolute/path/to/orch <release-tag>`.
-It exercises the candidate write route in a temporary home, compares both
-scanners on the same two-million-row fixtures and fails on silent fallback.
-Each pair of timings gives the median and nearest-rank p95 in milliseconds.
-The calibration factor is 5.11 ms divided by the median of 31 Python startup
-samples. The cold build uses a separate 300-second admission allowance.
+The legacy Python index comparison (`tools/performance.py --ledger-index`) has
+been retired; run `node engine/tooling/projection-benchmark.ts` for the
+TypeScript index benchmark.
 
 ### Python fallback in skill-only installations
 
