@@ -275,3 +275,28 @@ void test("explicit harness and a first forge call defer without a gate effect",
       [],
     );
 });
+
+void test("RPC keeps gate argument boundaries and validates required groups before keys", async () => {
+  const split = request("select", [...gates.select, "--paths", "a.ts"]);
+  split.params.argv.push("b.ts");
+  assert.equal(await rpc(split), undefined);
+  split.params.argv.splice(-3, 2, "--idempotency-key=sample");
+  assert.equal(await rpc(split), undefined);
+  const missing = request("dispatch-check", ["--ref", "beds"]);
+  assert.equal(await rpc(missing), undefined);
+  missing.params.argv.splice(-2, 2, "--idempotency-key=");
+  assert.equal(await rpc(missing), undefined);
+  assert.equal(existsSync(store), false);
+});
+
+void test("RPC refuses an empty key or defers to argparse after a boolean", async () => {
+  for (const empty of [["--idempotency-key="], ["--idempotency-key", ""]]) {
+    const req = request("review-round", gates["review-round"]);
+    req.params.argv.splice(-2, 2, ...empty);
+    assert.deepEqual(await rpc(req), child(req, true));
+    req.params.argv.splice(-empty.length, 0, "--full");
+    assert.equal(await rpc(req), undefined);
+  }
+  assert.equal(existsSync(store), false);
+  assert.equal(read(ledger), "");
+});

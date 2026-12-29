@@ -13,7 +13,7 @@ import {
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
-import { rpcMutation, keyedGates, dispatchRpc } from "./slice-router/rpc-gates.ts";
+import { rpcMutation, keyedGates, dispatchRpc, takeKey } from "./slice-router/rpc-gates.ts";
 import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
 
 const floating = pythonRegex("[.eE]");
@@ -248,7 +248,11 @@ function keyedAction(
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
   return () => {
-    const reply = rpcMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
+    const rest = keyedGates.has(command)
+      ? takeKey(argv, true)?.rest
+      : argv.toSpliced(index, separate ? 2 : 1);
+    if (!rest) return defer;
+    const reply = rpcMutation(command, rest, caller, key);
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
     if (caller.pipe === true && keyedGates.has(command))

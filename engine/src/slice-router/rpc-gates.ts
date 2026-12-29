@@ -6,6 +6,7 @@ import { gateCall, keyedGates } from "./keyed-gates.ts";
 import { optedIn, readFile } from "./wire-assets.ts";
 
 export { keyedGates };
+export { takeKey } from "./keyed-cli.ts";
 const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 type Caller = Parameters<KeyedRun>[2];
 
@@ -43,12 +44,7 @@ export function rpcMutation(
 ): ReturnType<typeof keyedMutation> {
   if (!keyedGates.has(command)) return keyedMutation(command, argv, caller, key);
   const { cwd, env } = caller;
-  if (
-    env.AO_DAEMON_BACKEND === "python" ||
-    argv.includes("--json") ||
-    argv.some((arg) => arg.split("=")[0] === "--idempotency-key")
-  )
-    return;
+  if (env.AO_DAEMON_BACKEND === "python" || argv.includes("--json")) return;
   const route = nodeRoute(command, argv, caller);
   if (!route) return;
   const run: KeyedRun = (name, args, at) => dispatchRpc(name, args, at, route);
