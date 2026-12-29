@@ -45,7 +45,8 @@ export function checkResumeGate(
     match?.[0] !== `launch:${gateRepoLabel(name)}${suffix}`
   )
     deferNow(reason);
-  if (!isDict(match[1]) || match[1].get("inputs") !== null) deferNow(reason);
+  const entry = match[1];
+  if (!isDict(entry) || entry.get("inputs") !== null) deferNow(reason);
   appendPreflight(realLedger);
   try {
     const lock = realLedger + LEDGER_LOCK;
