@@ -429,3 +429,22 @@ for (const [name, finish, left] of [
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+await test("a manual run already recorded in an archive reports already recorded", () => {
+  const dir = sandbox({
+    files: {
+      [`${LEDGER}.archive-0000000000000001`]: row("usage", "r1"),
+    },
+  });
+  try {
+    const result = port(dir, { name: "", steps: [] }, U("--run-id", "r1"));
+    assert.deepEqual(result, {
+      status: "handled",
+      exitCode: 0,
+      stdout: "ok: usage already recorded\n",
+      stderr: "",
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
