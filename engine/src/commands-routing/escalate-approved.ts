@@ -139,7 +139,9 @@ function requireEligible(host: EscalationHost, call: Escalation, target: Target,
       !coordinator && !models.instanceBlocked(usable.pool, held, mid, model, resolve).has(effort);
     if (access.allowed && open(access.blocked)) return requireDefaultTier(assets, usable.pool);
     if (open(new Set())) {
-      const grant = model.get("cost") === "emergency" ? mid : `${mid}@${effort}`;
+      const id = model.get("id");
+      if (typeof id !== "string") deferNow("the approved model ID needs Python");
+      const grant = model.get("cost") === "emergency" ? id : `${id}@${effort}`;
       const act = `activate the user-approved preferences.approved_emergency grant for ${grant}; rerun escalate with the same --approved --to, then verify with dispatch-check --selection using the printed ID`;
       refuse(handled(3, [action(act)]));
     }

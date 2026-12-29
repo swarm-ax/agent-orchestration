@@ -223,6 +223,27 @@ const spent = ledgerRow({
 
 const grants: Case[] = [
   {
+    name: "grant prompt canonicalizes a vendor-prefixed effort",
+    flags: offers(sol, "codex:vendor/gpt-6-2-sol"),
+    append: to("codex:vendor/gpt-6-2-sol@max"),
+    code: 3,
+    says: grant,
+  },
+  {
+    name: "grant prompt canonicalizes an alias effort",
+    flags: offers(sol, "claude:claude-opus-5.5"),
+    append: to("claude:claude-opus-5.5@max"),
+    code: 3,
+    says: grant,
+  },
+  {
+    name: "grant prompt canonicalizes a vendor-prefixed emergency model",
+    flags: offers(sol, "codex:vendor/gpt-6-3-astra"),
+    append: to("codex:vendor/gpt-6-3-astra@high"),
+    code: 3,
+    says: grant,
+  },
+  {
     name: "an emergency effort asks for its grant",
     append: to(`${sol}@max`),
     ...held,
