@@ -140,6 +140,7 @@ function contextLines(
   flags: Flags,
   prefs: ContextPrefs,
   enabled: number,
+  owners: ReadonlyMap<string, string>,
 ): string[] {
   const { rows } = evidence;
   const now =
@@ -160,6 +161,7 @@ function contextLines(
     now,
     prefs.eventView ? buckets : undefined,
     prefs.windowMinutes * 60,
+    owners,
   );
   const quality = qualityLines(rows, buckets, derived, flags.has("--hide-amounts"), prefs.minimum);
   const dates = ev.SIGNAL_NAMES.map((name, i) => {
@@ -258,8 +260,9 @@ export function contextView(
     selectors,
   );
   if (evidence.rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
-  ev.requireModelled(source.folder, () => source.checkTiers(), evidence);
-  const lines = contextLines(evidence, env, flags, prefs, selectors.enabled);
+  const owners = ev.itemOwners(source, evidence);
+  ev.requireModelled(() => source.checkTiers(), evidence);
+  const lines = contextLines(evidence, env, flags, prefs, selectors.enabled, owners);
   if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
   return handled(0, lines);
 }

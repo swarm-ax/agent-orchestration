@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
@@ -491,7 +492,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
     base,
     "handled",
   );
-  // Thread-less repo event beside plans/ defers
+  // Thread-less repo event beside plans/ is answered: a plan without Current state owns nothing
   checkParity(
     {
       files: {
@@ -508,7 +509,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
       },
     },
     base,
-    "defer",
+    "handled",
   );
   // Non-directory `plans` beside any quality event (even with thread_key) defers
   checkParity(
@@ -639,4 +640,176 @@ void test("parity: unknown windows and unlinked rows name their next command", (
     (named.stdout ?? "").includes("action: update the local catalog as above"),
     named.stdout,
   );
+});
+
+const OWNER = "thread-owner-1";
+const ownerHash = createHash("sha256").update(OWNER).digest("hex");
+
+const ownedPlan = (
+  rows: readonly string[],
+  fields = `- Owner thread: \`${OWNER}\`\n- Repo: acme/orchard\n`,
+  head = "| ID | Item | State | PR / issue | Needs owner |",
+): string =>
+  [
+    "# Plan — café",
+    "",
+    "## Current state",
+    "",
+    fields,
+    head,
+    `|${" --- |".repeat(head.split("|").length - 2)}`,
+    ...rows,
+    "",
+  ].join("\n");
+
+// Thread-less events: only a plan's owner links them to the owner's usage rows.
+const threadless = (ref: string, repo: string | undefined = "orchard"): string =>
+  row({
+    ts: "2026-12-01T10:10:00+00:00",
+    event: "review-round",
+    repo,
+    ref,
+    result: "regression",
+  }) +
+  row({
+    ts: "2026-12-01T10:11:00+00:00",
+    event: "complete",
+    repo,
+    ref,
+    outcome: "rework",
+  });
+
+const ownedUsage = (): string =>
+  usageRow({ thread_key: ownerHash, ref: undefined, repo: undefined });
+
+const ownerArgs =
+  "--role orchestrator --context --quality-events --now 2026-12-01T14:00:00+00:00".split(" ");
+
+const snapshotFile = (extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({
+    repo: "orchard",
+    threads: [{ id: OWNER, ref: "item-1", state: "running", role: "orchestrator" }],
+    ...extra,
+  });
+
+void test("parity: plan item owners link thread-less events", () => {
+  const plain = ownedPlan(["| item-1 | work | pending | | no |"]);
+  const cases: [name: string, files: Record<string, string>][] = [
+    ["id", { "plans/demo.md": plain, "ledger.jsonl": ownedUsage() + threadless("item-1") }],
+    [
+      "CRLF",
+      {
+        "plans/demo.md": plain.replaceAll("\n", "\r\n"),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+    [
+      "forge numbers",
+      {
+        "plans/demo.md": ownedPlan(["| a | work | pending | #7, #20-#22 | no |"]),
+        "ledger.jsonl": ownedUsage() + threadless("#7") + threadless("PR-7") + threadless("#20"),
+      },
+    ],
+    [
+      "named forge repo and link",
+      {
+        "plans/demo.md": ownedPlan([
+          "| a | work | pending | acme/cedar#9 [#4](https://github.com/acme/maple/pull/4) | no |",
+        ]),
+        "ledger.jsonl":
+          ownedUsage() + threadless("#9", "cedar") + threadless("PR-4", "maple") + threadless("#9"),
+      },
+    ],
+    [
+      "run label",
+      {
+        "plans/demo.md": ownedPlan(["| a | work | pending | TICKET-5 | no |"]),
+        "ledger.jsonl": ownedUsage() + threadless("TICKET-5"),
+      },
+    ],
+    [
+      "legacy IDs",
+      {
+        "plans/demo.md": ownedPlan(
+          ["| A1 | port \\| pipes | pending | | no |"],
+          undefined,
+          "| Work | What | State | PR / issue | Needs owner |",
+        ),
+        "ledger.jsonl": ownedUsage() + threadless("A1"),
+      },
+    ],
+    [
+      "snapshot owner and repo",
+      {
+        "plans/demo.md": ownedPlan(["| item-1 | work | pending | | no |"], ""),
+        "plans/demo.threads.json": snapshotFile({ owner_thread: OWNER }),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+    [
+      "default repo and alias",
+      {
+        "assets.yaml":
+          "version: 1\npreferences:\n  board:\n    default_repo: Acme/Grove\n  ledger:\n    repo_aliases:\n      grove: orchard\n",
+        "plans/demo.md": ownedPlan(
+          ["| item-1 | work | pending | | no |"],
+          `- Owner thread: ${OWNER}\n`,
+        ),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+    [
+      "repo from the ref's only ledger repo",
+      {
+        "plans/demo.md": ownedPlan(
+          ["| item-1 | work | pending | | no |"],
+          `- Owner thread: ${OWNER}\n`,
+        ),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+  ];
+  for (const [name, files] of cases) {
+    const linked = checkParity({ files }, ownerArgs, "handled");
+    const bare = Object.fromEntries(
+      Object.entries(files).filter(([file]) => !file.startsWith("plans/")),
+    );
+    const unlinked = checkParity({ files: bare }, ownerArgs, "handled");
+    assert.notEqual(linked.stdout, unlinked.stdout, `${name}: the owner changes the answer`);
+  }
+});
+
+void test("parity: plans that name no single owner, and ones Python alone reads", () => {
+  const ledger = ownedUsage() + threadless("item-1");
+  const item = ["| item-1 | work | pending | | no |"];
+  const other = ownedPlan(item, "- Owner thread: other-thread\n- Repo: acme/orchard\n");
+  checkParity(
+    { files: { "plans/a.md": ownedPlan(item), "plans/b.md": other, "ledger.jsonl": ledger } },
+    ownerArgs,
+    "handled",
+  );
+  checkParity(
+    {
+      files: {
+        "plans/a.md": ownedPlan(item, "- Owner thread: <owning-thread-id>\n"),
+        "plans/a.log.md": ownedPlan(item),
+        "ledger.jsonl": ledger,
+      },
+    },
+    ownerArgs,
+    "handled",
+  );
+  const deferred: Setup[] = [
+    {
+      files: {
+        "plans/a.md": ownedPlan(item, ""),
+        "plans/a.threads.json": "{",
+        "ledger.jsonl": ledger,
+      },
+    },
+    { files: { "plans/a.md/x": "", "ledger.jsonl": ledger } },
+    { files: { "ledger.jsonl": ledger }, fifos: ["plans/a.md"] },
+    { files: { "plans/a.md": Buffer.from([0xff, 0x0a]), "ledger.jsonl": ledger } },
+  ];
+  for (const setup of deferred) checkParity(setup, ownerArgs, "defer");
 });

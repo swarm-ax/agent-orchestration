@@ -4,6 +4,7 @@ import { truthy } from "../../reviewer-selection/catalog.ts";
 import { shown } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
 import { findMatch, findPlanOwner, isThreadIdWithin, missingItem } from "./item-meta.ts";
+import type { Plan } from "./plan-file.ts";
 import {
   CLOSED_STATES,
   holdOf,
@@ -20,8 +21,6 @@ import { unescape, type Layout } from "./table.ts";
 import { storedTags } from "./thread-tags.ts";
 
 export { pauseHost, type PauseInput } from "./pause-host.ts";
-
-type Plan = Parameters<typeof findPlanOwner>[0];
 
 export function pauseItem(plan: Plan, selector: string, home: string): string {
   const layout = pauseLayout(plan);
@@ -82,7 +81,11 @@ function collectChildren(
   return children;
 }
 
-function owningThread(plan: Plan, snapshot: PauseSnapshot, maxLen: number): string | undefined {
+export function owningThread(
+  plan: Pick<Plan, "plain" | "span">,
+  snapshot: PauseSnapshot,
+  maxLen: number,
+): string | undefined {
   const fromPlan = findPlanOwner(plan, maxLen);
   if (fromPlan !== undefined) return fromPlan;
   const open: SnapshotThread[] = [];

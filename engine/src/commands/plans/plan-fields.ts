@@ -117,6 +117,11 @@ export function decisionKeys(
   return keys;
 }
 
+/** `_forge_matches`: every ref of `text`, its link targets read first. Groups 1-4: url, repo, first, last. */
+export const forgeHits = (text: string): RegExpExecArray[] => [
+  ...text.replace(MD_LINK, "$1").matchAll(FORGE_REF),
+];
+
 /** `_forge_refs` (orch_item_refs.py): every `repo#n` in `text`, and whether every ref resolved. */
 export function forgeRefs(
   text: string,
