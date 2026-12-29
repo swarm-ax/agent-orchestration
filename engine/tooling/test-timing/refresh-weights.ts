@@ -61,12 +61,19 @@ export function computeRefreshedWeights(options: {
   return refreshed;
 }
 
-export function findAbsorbedFragments(
-  fragments: ReadonlyMap<string, ReadonlyMap<string, number>>,
-  refreshed: Record<string, number>,
-): string[] {
-  return [...fragments.entries()]
-    .filter(([, entries]) => [...entries.keys()].every((key) => Object.hasOwn(refreshed, key)))
+export function findAbsorbedFragments(options: {
+  fragments: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  observed: ReadonlyMap<string, readonly number[]>;
+  existingFiles: ReadonlySet<string>;
+}): string[] {
+  return [...options.fragments.entries()]
+    .filter(([, entries]) => {
+      if (entries.size === 0) return false;
+      return [...entries.keys()].every((key) => {
+        const samples = options.observed.get(key);
+        return (samples !== undefined && samples.length > 0) || !options.existingFiles.has(key);
+      });
+    })
     .map(([name]) => name)
     .sort(cmp);
 }
@@ -99,7 +106,11 @@ function runCli(): void {
     snapshot: loaded.snapshot,
     existingFiles,
   });
-  const absorbed = findAbsorbedFragments(loaded.fragments, refreshed);
+  const absorbed = findAbsorbedFragments({
+    fragments: loaded.fragments,
+    observed,
+    existingFiles,
+  });
   const mode = values.write ? "write" : "dry-run";
   console.log(
     `refresh-weights (${mode}): observed=${observed.size} total=${Object.keys(refreshed).length} absorbed=${absorbed.length}`,

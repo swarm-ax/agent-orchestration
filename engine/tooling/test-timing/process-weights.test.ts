@@ -58,7 +58,11 @@ void test("parseWeightFragment accepts positive finite mappings and rejects inva
     "42",
     '{"": 1}',
     '{"   ": 1}',
+    '{" src/a.process.test.ts": 1}',
+    '{"src/a.process.test.ts ": 1}',
     '{"/abs.process.test.ts": 1}',
+    '{"./src/a.process.test.ts": 1}',
+    '{"src\\\\a.process.test.ts": 1}',
     '{"src/../escape.process.test.ts": 1}',
     '{"../escape.process.test.ts": 1}',
     '{"src/a..b.process.test.ts": 1}',
@@ -161,6 +165,12 @@ void test("parseDurationLines, computeRefreshedWeights, and findAbsorbedFragment
   assert.deepEqual(observed.get("src/deleted.process.test.ts"), [9000]);
   assert.equal(observed.has("not-a-number"), false);
 
+  const existingFiles = new Set([
+    "src/odd.process.test.ts",
+    "src/even.process.test.ts",
+    "src/tiny.process.test.ts",
+    "src/keep.process.test.ts",
+  ]);
   const refreshed = computeRefreshedWeights({
     observed,
     snapshot: new Map([
@@ -168,12 +178,7 @@ void test("parseDurationLines, computeRefreshedWeights, and findAbsorbedFragment
       ["src/stale.process.test.ts", 9.9],
       ["src/odd.process.test.ts", 99],
     ]),
-    existingFiles: new Set([
-      "src/odd.process.test.ts",
-      "src/even.process.test.ts",
-      "src/tiny.process.test.ts",
-      "src/keep.process.test.ts",
-    ]),
+    existingFiles,
   });
 
   assert.deepEqual(Object.keys(refreshed), [
@@ -189,8 +194,12 @@ void test("parseDurationLines, computeRefreshedWeights, and findAbsorbedFragment
     "src/tiny.process.test.ts": 0.1,
   });
 
-  const absorbed = findAbsorbedFragments(
-    new Map([
+  const observedWithEmpty = new Map<string, readonly number[]>([
+    ...observed,
+    ["src/keep.process.test.ts", []],
+  ]);
+  const absorbed = findAbsorbedFragments({
+    fragments: new Map([
       [
         "absorbed.json",
         new Map([
@@ -198,16 +207,32 @@ void test("parseDurationLines, computeRefreshedWeights, and findAbsorbedFragment
           ["src/even.process.test.ts", 6],
         ]),
       ],
+      ["override-unmeasured.json", new Map([["src/keep.process.test.ts", 243]])],
       [
         "partial.json",
         new Map([
           ["src/odd.process.test.ts", 5],
-          ["src/missing.process.test.ts", 6],
+          ["src/keep.process.test.ts", 243],
         ]),
       ],
+      ["deleted-only.json", new Map([["src/removed.process.test.ts", 75]])],
+      [
+        "observed-and-deleted.json",
+        new Map([
+          ["src/tiny.process.test.ts", 1],
+          ["src/removed.process.test.ts", 75],
+        ]),
+      ],
+      ["empty.json", new Map()],
       ["a-absorbed.json", new Map([["src/tiny.process.test.ts", 1]])],
     ]),
-    refreshed,
-  );
-  assert.deepEqual(absorbed, ["a-absorbed.json", "absorbed.json"]);
+    observed: observedWithEmpty,
+    existingFiles,
+  });
+  assert.deepEqual(absorbed, [
+    "a-absorbed.json",
+    "absorbed.json",
+    "deleted-only.json",
+    "observed-and-deleted.json",
+  ]);
 });

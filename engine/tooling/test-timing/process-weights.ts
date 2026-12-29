@@ -30,7 +30,14 @@ export function parseWeightFragment(text: string, source: string): Map<string, n
   }
   const result = new Map<string, number>();
   for (const [key, value] of Object.entries(parsed)) {
-    if (key.trim() === "" || key.startsWith("/") || key.includes("..")) {
+    if (
+      key.trim() === "" ||
+      key !== key.trim() ||
+      key.startsWith("/") ||
+      key.startsWith("./") ||
+      key.includes("\\") ||
+      key.includes("..")
+    ) {
       throw new Error(`Invalid process weight key "${key}" in ${source}`);
     }
     if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
