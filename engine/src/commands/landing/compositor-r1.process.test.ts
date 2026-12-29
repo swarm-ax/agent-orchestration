@@ -59,7 +59,7 @@ def op_f1(c):
     orig = (
         lc._landing_inputs, lc._landing_policy, lc._review_evidence_with_cap,
         lc._landing_review_approval, lc._approved_landing,
-        base_mod.reviews_lock, base_mod.bounded_file_lock, base_mod.ledger_revision,
+        base_mod.bounded_file_lock, base_mod.ledger_revision,
         cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, rtr._active_state,
         snap_m.ledger_snapshot, snap_m.invalidate_active, snap_m.active_for,
     )
@@ -67,6 +67,7 @@ def op_f1(c):
         _loaded = False
         _revision = None
         def refresh_if_changed(self, _s): return False
+        def _current_revision(self, _s): return base_mod.ledger_revision(_s)
         def advance_if_unaffected(self, _s, _inv=None): return True
         def invalidate(self): pass
         def ensure_loaded(self, _s): self._revision = base_mod.ledger_revision(_s)
@@ -98,7 +99,7 @@ def op_f1(c):
     try:
         lc._landing_inputs, lc._landing_policy = fake_inputs, fake_policy
         lc._review_evidence_with_cap, lc._landing_review_approval, lc._approved_landing = fake_ev, fake_app, fake_approved
-        base_mod.reviews_lock, base_mod.bounded_file_lock = noop_ctx, noop_ctx
+        base_mod.bounded_file_lock = noop_ctx
         base_mod.ledger_revision = lambda _s: state["rev"]
         cap_m.refresh_locked_scope = lambda _c, _inv=None: False
         rtr.admission_hold = lambda *_a, **_k: ("hold landing; identity drift" if state["changed"] and c["kind"] == "admission" else None)
@@ -110,7 +111,7 @@ def op_f1(c):
     finally:
         (lc._landing_inputs, lc._landing_policy, lc._review_evidence_with_cap,
          lc._landing_review_approval, lc._approved_landing,
-         base_mod.reviews_lock, base_mod.bounded_file_lock, base_mod.ledger_revision,
+         base_mod.bounded_file_lock, base_mod.ledger_revision,
          cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, rtr._active_state,
          snap_m.ledger_snapshot, snap_m.invalidate_active, snap_m.active_for) = orig
     return [rc, buf.getvalue().splitlines()]

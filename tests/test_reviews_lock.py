@@ -1,5 +1,7 @@
 """The reviews lock: one SQLite lock file per ledger, shared with the engine and waited for as `flock` was."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -7,7 +9,9 @@ from pathlib import Path
 import re
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from tests._isolation import isolate_module
 from tests._landing_adapter_fixture import LandingAdapterFixture
@@ -136,13 +140,121 @@ class ReviewsLockWaits(ReceiptFixture):
                 self.assertNotIn("Traceback", result.stdout + result.stderr)
 
 
+class ReviewsLockCeiling(ReviewsLockWaits):
+    """A wait with no deadline ends at a ceiling; an explicit deadline keeps its own `TimeoutError`."""
+
+    test_scope_review_round_and_land_check_wait_past_the_lock_timeout_as_flock_did = None
+    test_an_unusable_lock_file_keeps_each_command_s_action_without_a_traceback = None
+
+    def test_without_a_deadline_the_ceiling_raises_unusable_and_frees_the_target_lock(self):
+        base = orch._sibling_module("orch_landing_base")
+        lock, target = base.reviews_lock_path(str(self.ledger)), base.target_lock_path(str(self.ledger), "t")
+        sleep, limit = time.sleep, time.monotonic() + 10
+
+        def bounded_sleep(seconds):
+            self.assertLess(time.monotonic(), limit, "the wait has no ceiling")
+            sleep(seconds)
+
+        with orch._sqlite_lock(lock), mock.patch.dict(os.environ, {"AO_REVIEWS_LOCK_TIMEOUT_MS": "200"}), \
+                mock.patch.object(base.time, "sleep", bounded_sleep):
+            with self.assertRaises(base.LandingLockUnusable) as raised:
+                with base.bounded_file_lock(orch, target):
+                    with base.reviews_lock(orch, str(self.ledger)):
+                        self.fail("entered a held lock")
+            self.assertNotIsInstance(raised.exception, TimeoutError)
+            self.assertIn("stayed busy", str(raised.exception))
+            with orch._sqlite_lock(target, blocking=False) as free:
+                self.assertIsNot(free, False)
+            with self.assertRaises(TimeoutError):
+                with base.reviews_lock(orch, str(self.ledger), time.monotonic() + 0.4):
+                    self.fail("entered a held lock")
+
+    @contextmanager
+    def busy_lock_on_a_fake_clock(self, base):
+        """Every attempt finds the lock busy and only sleeping moves time; yields the sleeps."""
+        now, sleeps = [1000.0], []
+
+        def sleep(seconds):
+            self.assertLess(sum(sleeps), 120, "the wait has no ceiling")
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        @contextmanager
+        def busy(path, *, blocking=True):
+            yield False
+
+        with mock.patch.object(base, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)), \
+                mock.patch.object(orch, "_sqlite_lock", busy):
+            yield sleeps
+
+    def test_the_wait_backs_off_from_10_to_100_ms_with_25_percent_jitter(self):
+        base = orch._sibling_module("orch_landing_base")
+        with mock.patch.dict(os.environ, {"AO_REVIEWS_LOCK_TIMEOUT_MS": "2000"}), \
+                self.busy_lock_on_a_fake_clock(base) as sleeps, self.assertRaises(base.LandingLockUnusable):
+            with base.reviews_lock(orch, str(self.ledger)):
+                self.fail("entered a held lock")
+        for index, seconds in enumerate(sleeps[:-1]):  # the last sleep is cut to what remains
+            nominal = min(0.01 * 2 ** index, 0.1)
+            self.assertGreaterEqual(seconds, nominal * 0.75 - 1e-9, (index, sleeps))
+            self.assertLessEqual(seconds, nominal * 1.25 + 1e-9, (index, sleeps))
+        self.assertGreater(len(set(sleeps[4:-1])), 1, "no jitter")
+
+    def test_only_a_positive_ascii_integer_overrides_the_ceiling(self):
+        base = orch._sibling_module("orch_landing_base")
+        cases = [(raw, 60) for raw in ("", " ", "abc", "1.5", "60s", "0", "-1", "-100", "+100", "\u0662\u0660\u0660")]
+        for raw, ceiling in [*cases, ("250", 0.25), (" 250 ", 0.25)]:
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"AO_REVIEWS_LOCK_TIMEOUT_MS": raw}):
+                with base.reviews_lock(orch, str(self.ledger)):
+                    pass
+                with self.busy_lock_on_a_fake_clock(base) as sleeps:
+                    with self.assertRaises(base.LandingLockUnusable):
+                        with base.reviews_lock(orch, str(self.ledger)):
+                            self.fail("entered a held lock")
+                    self.assertAlmostEqual(sum(sleeps), ceiling)
+                    sleeps.clear()
+                    with self.assertRaises(TimeoutError):
+                        with base.reviews_lock(orch, str(self.ledger), base.time.monotonic() + 0.5):
+                            self.fail("entered a held lock")
+                    self.assertAlmostEqual(sum(sleeps), 0.5)
+
+    def test_review_round_and_land_check_hold_with_one_action_and_no_row_at_the_ceiling(self):
+        lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
+        env = {**self.env, "AO_REVIEWS_LOCK_TIMEOUT_MS": "300"}
+        for command, rc, _, args in self.commands()[1:]:
+            with self.subTest(command=command), orch._sqlite_lock(lock):
+                result = run_cli(SCRIPTS / "orch.py", command, *args, "--catalog", str(self.catalog),
+                                 cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                actions = [line for line in result.stdout.splitlines() if "stayed busy" in line]
+                self.assertEqual(len(actions), 1, result.stdout)
+                self.assertIn("action: ", actions[0])
+                self.assertNotIn("Traceback", result.stdout + result.stderr)
+                self.assertEqual(self.rows("review-round"), [])
+
+    def test_two_writers_waiting_on_the_lock_each_add_their_row(self):
+        lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
+        _, _, _, args = self.commands()[1]
+        argv = [list(args), [("r2" if arg == "r1" else arg) for arg in args]]
+        with ThreadPoolExecutor(max_workers=2) as pool, orch._sqlite_lock(lock):
+            runs = [pool.submit(run_cli, SCRIPTS / "orch.py", "review-round", *each, "--catalog", str(self.catalog),
+                                cwd=self.root, env=self.env, capture_output=True, text=True, timeout=60)
+                    for each in argv]
+            time.sleep(1)
+            self.assertFalse(any(run.done() for run in runs))
+            self.assertEqual(self.rows("review-round"), [])
+        for run in runs:
+            self.assertEqual(run.result().returncode, 0, run.result().stdout + run.result().stderr)
+        self.assertEqual(sorted(row["run_id"] for row in self.rows("review-round")), ["r1", "r2"])
+
+
 class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
     def test_one_call_wait_checks_holds_when_its_budget_ends_while_the_reviews_lock_is_held(self):
         (self.root / "status-enabled").write_text("1\n")
         self.set_forge(merge_queue=True)
         lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
         env = {**self.env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05", "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
-               "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.3"}
+               # Wide enough for the adapter calls before the lock on a loaded host, far below the 60 s lock ceiling.
+               "AO_WAIT_CHECKS_BUDGET_SECONDS": "5"}
         args = ("--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", str(self.adapter),
                 "--target", self.ref, "--operation", "merge", "--wait-checks", "--catalog", str(self.catalog))
         with orch._sqlite_lock(lock):
@@ -153,8 +265,11 @@ class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("held: wait-checks budget expired", result.stdout)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
-        self.assertLess(elapsed, 5, f"the reviews lock outlived the --wait-checks budget: {elapsed:.2f}s")
-        self.assertNotIn("merge", self.operations() if self.calls.exists() else [])
+        self.assertGreaterEqual(elapsed, 5, "the hold came before the budget ended")
+        self.assertLess(elapsed, 30, f"the reviews lock outlived the --wait-checks budget: {elapsed:.2f}s")
+        operations = self.operations()
+        self.assertIn("read", operations, "the budget ended before the landing was prepared")
+        self.assertNotIn("merge", operations)
 
 if __name__ == "__main__":
     unittest.main()

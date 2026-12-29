@@ -247,10 +247,9 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
     inv = core._sibling_module("orch_identity_admission").tail_invalidates(core, repos=names, refs=(record["ref"],), nums=core.re.findall(r"\d+", str(record["ref"] or "")), aliases=aliases, assets=assets, runs=(run_id, *(record.get("resolves") or ())))
     with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path) as snap:
         snap.ensure_loaded(store)
-        with core._reviews_lock(path):
-            if core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv) or not snap.advance_if_unaffected(store, inv):
-                snap.invalidate()
-                core._sibling_module("orch_identity_shadow_router").configure_context(core, force_refresh=True, repo_name=record["repo"])
+        configure = core._sibling_module("orch_identity_shadow_router").configure_context
+        pinned = (snap, store, lambda: inv, lambda: configure(core, force_refresh=True, repo_name=record["repo"]))
+        with core._reviews_lock(path, None, pinned):
             core._repo_identity.ref_rows(core, path, record["ref"], names, repo_dir, None, strict=True)
             names.update(core._alias_repo(name, aliases) for name in tuple(names))
             peers = {}
@@ -707,8 +706,8 @@ def _review_round(core, a):
                 catalog=lambda: review_catalog if review_catalog is not None else
                 core._range_diff_catalog(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap),
             )
-        except (OSError, UnicodeError):
-            core._action("restore ledger access before recording the review round")
+        except (OSError, UnicodeError) as exc:
+            core._action(str(exc) if getattr(exc, "is_action", False) else "restore ledger access before recording the review round")
             return 1
         except ValueError as exc:
             return _report_review_record_error(core, exc)

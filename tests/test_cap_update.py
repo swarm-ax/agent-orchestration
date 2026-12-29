@@ -32,11 +32,11 @@ class LockedBudget(ReceiptFixture, unittest.TestCase):
             print(json.dumps(row), file=stream)
 
     def concurrent_round(self):
-        lock = orch._sqlite_lock
+        lock, appended = orch._sqlite_lock, []
 
         def acquire(path, *args, **kwargs):
-            if str(path).endswith(".reviews.lock.sqlite"):
-                self.append_findings()
+            if str(path).endswith(".reviews.lock.sqlite") and not appended:
+                appended.append(self.append_findings())
             return lock(path, *args, **kwargs)
 
         return mock.patch.object(orch, "_sqlite_lock", acquire)
