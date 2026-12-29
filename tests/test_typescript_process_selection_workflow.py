@@ -242,6 +242,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             ("pull_request", json.dumps([f"{i}/12" for i in range(1, 13)]), "false", ok_pr_ran),
             ("merge_group", json.dumps([f"{i}/13" for i in range(1, 14)]), "true", ok_queue_ran),
             ("pull_request", "[1,2]", "false", ok_pr_ran),
+            ("pull_request", '[] ["1/1"]', "false", ok_pr_ran),
             ("pull_request", "not-json", "false", ok_pr_ran),
         ):
             with self.subTest(rejected=(event, shards, full)):
