@@ -33,6 +33,7 @@ const SPEC: Spec = {
   },
   switches: [],
   required: [],
+  lastWins: ["--compare", "--since", "--now", "--complexity", "--risk"],
 };
 const DISTINCT = "pass two distinct model selectors as --compare MODEL[@EFFORT],MODEL[@EFFORT]";
 
