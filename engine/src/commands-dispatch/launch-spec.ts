@@ -379,7 +379,7 @@ function buildParsedSpec(
     available: readAvailableList(spec, cliAvailable),
     workspace: readWorkspace(spec),
     caps: readCaps(spec),
-    plan: isText(rawPlan) ? strip(rawPlan) : undefined,
+    plan: typeof rawPlan === "string" ? rawPlan : undefined,
     multiItem: Boolean(rawMulti),
   };
 }
