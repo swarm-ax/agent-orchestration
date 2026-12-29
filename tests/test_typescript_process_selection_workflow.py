@@ -64,7 +64,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn("timeout-minutes: 15\n", process)
         self.assertIn(
             "    strategy:\n      fail-fast: true\n      matrix:\n"
-            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/4\",\"2/4\",\"3/4\",\"4/4\"]') }}\n",
+            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/8\",\"2/8\",\"3/8\",\"4/8\",\"5/8\",\"6/8\",\"7/8\",\"8/8\"]') }}\n",
             process,
         )
         self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}", process)
@@ -159,7 +159,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_typescript_required_check_rejects_incomplete_results(self):
         suite_jobs = ("ts-unit-and-gates", "ts-bridge", "ts-process", "ts-process-queue")
-        full_shards = '["1/4","2/4","3/4","4/4"]'
+        full_shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
         cases = []
         for event, selection, references, shards, full, unit, bridge, process, process_queue, refs in (
             ("pull_request", "true", "false", full_shards, "true", "success", "success", "success", "skipped", "skipped"),
@@ -204,7 +204,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_zero_shards_passes_in_pr_while_unit_failure_and_non_pr_partial_fail_closed(self):
-        full_shards = '["1/4","2/4","3/4","4/4"]'
+        full_shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
         ok_skipped = {
             "ts-selection": {"result": "success"},
             "ts-references": {"result": "skipped"},
@@ -238,7 +238,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             ("pull_request", "", "false", ok_pr_ran),
             ("pull_request", full_shards, "", ok_pr_ran),
             ("pull_request", '["1/4","2/4"]', "false", ok_pr_ran),
-            ("pull_request", '["1/5","2/5","3/5","4/5","5/5"]', "false", ok_pr_ran),
+            ("pull_request", '["1/9","2/9","3/9","4/9","5/9","6/9","7/9","8/9","9/9"]', "false", ok_pr_ran),
             ("pull_request", "[1,2]", "false", ok_pr_ran),
             ("pull_request", "not-json", "false", ok_pr_ran),
         ):
@@ -247,7 +247,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_queue_aggregator_fails_when_process_queue_or_unit_is_skipped_cancelled_or_failed(self):
-        full_shards = '["1/4","2/4","3/4","4/4"]'
+        full_shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
         queue_green = {
             "ts-selection": {"result": "success"},
             "ts-references": {"result": "skipped"},

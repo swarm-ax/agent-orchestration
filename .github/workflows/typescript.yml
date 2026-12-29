@@ -527,7 +527,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '["1/4","2/4","3/4","4/4"]') }}
+        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]') }}
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
@@ -656,7 +656,7 @@ jobs:
                 fi
                 process=skipped
                 process_queue=skipped
-              elif jq -e 'type == "array" and (length as $n | $n >= 1 and $n <= 4 and . == [range(1; $n + 1) | "\(.)/\($n)"])' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
+              elif jq -e 'type == "array" and (length as $n | $n >= 1 and $n <= 8 and . == [range(1; $n + 1) | "\(.)/\($n)"])' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
                 if [ "$EVENT_NAME" = pull_request ]; then
                   process=success
                   process_queue=skipped
