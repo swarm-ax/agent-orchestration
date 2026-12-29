@@ -21,6 +21,19 @@ export * from "./ledger-read.ts";
 export * from "./lineage-round.ts";
 export * from "./linked-findings.ts";
 export * from "./manifest.ts";
+export {
+  MergeChainVerificationError,
+  REMERGE_FLAGS,
+  fullMergeReviewError,
+  linearDelta,
+  mergeChain,
+  mergeRequest,
+  mergeReviewEndpoints,
+  mergeUpdate,
+  remergeEmpty,
+  verifyMergeTree,
+  verifyReviewMergeChain,
+} from "./merge-chain.ts";
 export * from "./moved.ts";
 export * from "./new-round.ts";
 export * from "./node-cap-ports.ts";
