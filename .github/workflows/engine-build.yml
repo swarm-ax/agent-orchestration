@@ -131,7 +131,8 @@ jobs:
           printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_bin" "$bundle" > "$wrapper"
           chmod 0755 "$wrapper"
           TMPDIR=/tmp node tooling/parity/must-native.ts "$musl" --no-hide-source --musl-smoke
-          TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke
+          # The bundle answers keyed calls itself, unlike the binary: it must share Python's receipts.
+          TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke --keyed-shared
       - name: Record the checksums of this leg
         id: sums
         shell: bash
