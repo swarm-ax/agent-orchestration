@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { tree } from "../slice-router/host-shape/tree.ts";
+import { comparable, tree } from "../slice-router/host-shape/tree.ts";
 import { fixture, follow } from "./escalate-autonomous-fixture.process.test.ts";
 
 const tailCases: [string, string[], string[]][] = [
@@ -307,34 +307,40 @@ tailCases.push(
     ["--risk", "--complexity"],
   ],
 );
+const modelSteps = new Set([
+  "same-provider",
+  "cross-provider",
+  "no-higher",
+  "reviewer-independent",
+  "reviewer-order2",
+  "unrated-effort",
+  "capacity-only",
+  "grant",
+]);
+
+const outOfScope: Record<string, string> = {
+  emergency: "emergency escalation needs Python",
+  "emergency-astra": "emergency escalation needs Python",
+  "reviewer-emergency": "emergency escalation needs Python",
+  unrated: "the next model needs Python: unrated current rung",
+  "unrated-astra": "the next model needs Python: unrated current rung",
+};
+
 const reasons: Record<string, string> = {
-  "same-provider": "the next model or unrated rung needs Python",
-  "cross-provider": "the next model or unrated rung needs Python",
-  "no-higher": "the next model or unrated rung needs Python",
-  emergency: "the next model or unrated rung needs Python",
-  "emergency-astra": "the next model or unrated rung needs Python",
-  "reviewer-independent": "the next model or unrated rung needs Python",
-  "reviewer-emergency": "the next model or unrated rung needs Python",
-  "reviewer-order2": "the next model or unrated rung needs Python",
   "orchestrator-ladder": "escalation role inputs need Python",
   "orchestrator-cross": "the next model or unrated rung needs Python",
   "orchestrator-cap": "the next model or unrated rung needs Python",
-  unrated: "escalation model route needs Python",
-  "unrated-astra": "escalation model route needs Python",
   "unrated-orchestrator": "escalation model route needs Python",
-  "unrated-effort": "the next model or unrated rung needs Python",
   case: "escalation model route needs Python",
   "case-approved": "escalation model route needs Python",
   suffix: "approved escalation route needs Python",
   "role-input": "escalation role inputs need Python",
   "missing-findings": "escalation role inputs need Python",
-  "capacity-only": "the next model needs Python",
   cap: "the escalation cap records a friction signal",
-  grant: "the next model or unrated rung needs Python",
   "offer-route": "escalation model route needs Python",
 };
 
-function prepareTail(box: string, name: string): string {
+function prepareTail(box: string, name: string, now: number): string {
   const assets = join(box, "home/.config/agent-orchestration/assets.yaml");
   const ledger = join(box, "home/.config/agent-orchestration/ledger.jsonl");
   writeFileSync(
@@ -346,8 +352,7 @@ function prepareTail(box: string, name: string): string {
   );
   let until = "";
   if (name.startsWith("capacity")) {
-    const now = Date.now();
-    until = new Date(now + 300000).toISOString().slice(0, 19) + "+00:00";
+    until = new Date(now + 295000).toISOString().slice(0, 19) + "+00:00";
     const row = {
       event: "capacity",
       ts: new Date(now).toISOString(),
@@ -460,7 +465,7 @@ function assertTailAnswer(
   result: ReturnType<ReturnType<typeof fixture>["run"]>,
   until: string,
 ) {
-  if (name === "capacity-only" || reasons[name] !== undefined) {
+  if (reasons[name] !== undefined) {
     assert.deepEqual(result, { status: "defer", reason: reasons[name] });
     return;
   }
@@ -499,8 +504,32 @@ function assertTailAnswer(
 
 for (const [name, args, omit] of tailCases)
   void test(`tail: ${name}`, (t) => {
-    const { box, ledger, run } = fixture(t);
-    const until = prepareTail(box, name);
+    const { box, ledger, run, observed, oracle } = fixture(t);
+    const now = Date.now();
+    const prepare = () => prepareTail(box, name, now);
+    const until = prepare();
+    if (modelSteps.has(name)) {
+      const actual = observed(args, omit);
+      const expected = oracle(args, omit, prepare);
+      assert.deepEqual(actual.outcome, expected.outcome);
+      assert.deepEqual(comparable(actual, true).files, comparable(expected, true).files);
+      return;
+    }
+    const deferred = outOfScope[name];
+    if (deferred !== undefined) {
+      const before = tree(box);
+      assert.deepEqual(run(args, omit), { status: "defer", reason: deferred });
+      assert.deepEqual(tree(box), before);
+      const { outcome } = oracle(args, omit, prepare);
+      assert.equal(outcome.code, 3, outcome.stdout);
+      assert.equal(outcome.stderr, "");
+      assert.ok(
+        outcome.stdout.includes(
+          name.startsWith("unrated") ? "no rated score" : "approve emergency",
+        ),
+      );
+      return;
+    }
     const before = tree(box);
     const priorLedger = readFileSync(ledger, "utf8");
     const result = run(args, omit);
