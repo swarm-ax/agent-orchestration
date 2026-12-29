@@ -2,17 +2,19 @@ import { dirname, join } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
 import type { Now } from "../../reviewer-selection/quota.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { followupSummary, isExpired } from "./followups-read.ts";
 import {
+  formatProbeOutput,
   inferProbe,
   seedDefaultProviders,
   type Env,
   type EnvProbes,
   type ParsedLiveProbe,
+  type ProbeEmit,
 } from "./probe-live-args.ts";
-import { environmentProbes } from "./probe-live-defaults.ts";
+import { environmentProbes, fastTierLines, type fastTierReport } from "./probe-live-defaults.ts";
 import { has, strOf } from "./probe-merge.ts";
 
 type Scope = {
@@ -25,7 +27,12 @@ type Scope = {
 };
 
 function discovered(a: YamlMap, offers: readonly string[]): Set<string> {
-  return new Set(offers.map((pair) => resolvePoolId(a, pair.slice(0, pair.indexOf(":")))));
+  return new Set(
+    offers.flatMap((pair) => {
+      const cut = pair.indexOf(":");
+      return cut < 0 ? [] : [resolvePoolId(a, pair.slice(0, cut))];
+    }),
+  );
 }
 
 // Python filters expiry clearing by discovery before narrowing sampling to --provider.
@@ -33,8 +40,8 @@ export function visible(a: YamlMap, pools: YamlMap[], scope: Scope): YamlMap[] {
   const { providerIds } = scope;
   const ps =
     providerIds === undefined ? pools : pools.filter((x) => providerIds.has(strOf(x, "id") ?? ""));
-  if (scope.p.available !== undefined) {
-    const ids = discovered(a, scope.p.available);
+  if (scope.p.discovery.pairs !== undefined) {
+    const ids = discovered(a, scope.p.discovery.pairs);
     return ps.filter((x) => ids.has(strOf(x, "id") ?? ""));
   }
   return scope.providerIds === undefined && scope.harness === "codex"
@@ -61,7 +68,7 @@ export function resolveTargets(
   if (
     targets.length ||
     (pre.providerIds !== undefined && !pre.providerIds.has(tid)) ||
-    (p.available && !discovered(a, p.available).has(tid))
+    (p.discovery.pairs && !discovered(a, p.discovery.pairs).has(tid))
   )
     return { ps, targets };
   const pool: YamlMap = new Map([["id", tid]]);
@@ -72,7 +79,7 @@ export function resolveTargets(
 type Summary = { lines: string[]; holds: string[]; count: number };
 
 export function probeFollowups(a: YamlMap, st: Scope): Summary {
-  const offers = st.p.available;
+  const offers = st.p.discovery.pairs;
   const items = a.get("followups");
   if (offers === undefined || offers.length === 0 || !Array.isArray(items) || !items.length)
     return { lines: [], holds: [], count: 0 };
@@ -100,11 +107,7 @@ export function probeFollowups(a: YamlMap, st: Scope): Summary {
 }
 
 const TALLY = ["ok", "low", "exhausted", "unverified"] as const;
-export function decision(
-  tally: Record<string, number>,
-  unsaved: boolean,
-  summary: Summary,
-): string {
+function decision(tally: Record<string, number>, unsaved: boolean, summary: Summary): string {
   const parts = TALLY.filter((k) => (tally[k] ?? 0) > 0).map((k) => `${String(tally[k])} ${k}`);
   const n = TALLY.reduce((acc, k) => acc + (tally[k] ?? 0), 0);
   const head =
@@ -113,4 +116,39 @@ export function decision(
   const { holds, count } = summary;
   const due = count ? [result, `${count} follow-up(s) due above`] : holds.length ? [] : [result];
   return [...holds, ...due].join("; ");
+}
+
+export function renderProbe(
+  {
+    worst,
+    summary,
+    tally,
+    fastTier,
+  }: {
+    worst: number;
+    summary: Summary;
+    tally: Record<string, number>;
+    fastTier: ReturnType<typeof fastTierReport>;
+  },
+  emits: readonly ProbeEmit[],
+  evidence: readonly string[],
+  {
+    full,
+    given,
+    unsaved,
+    note,
+  }: { full: boolean; given: string; unsaved: boolean; note: string | undefined },
+): CommandResult {
+  return handled(worst, [
+    ...(unsaved
+      ? [
+          `[note] no assets file at ${given}: probing with defaults without saving (pass --init to create it)`,
+        ]
+      : []),
+    ...(note === undefined ? [] : [note]),
+    ...formatProbeOutput(emits, full),
+    ...evidence,
+    ...summary.lines,
+    ...fastTierLines(fastTier, decision(tally, unsaved, summary), full),
+  ]);
 }

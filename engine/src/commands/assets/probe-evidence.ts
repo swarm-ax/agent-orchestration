@@ -2,32 +2,25 @@ import { parseEntryLine, retention, type Row } from "../../host/ledger.ts";
 import { capabilityCache, isProbeEvidence } from "../ledger/capability-cache.ts";
 import { rankingLines } from "../ledger/ranking-lines.ts";
 import type { ReadFailure } from "../ledger/reader.ts";
-import { deferNow, finish, handled } from "../shared/result.ts";
+import { deferNow } from "../shared/result.ts";
 import { evidenceMicros } from "./probe-clock.ts";
 import { checkProbeMarkers } from "./probe-ledger-layout.ts";
 
-export const ACTION = "action: no provider was probed; run select to apply them";
-const LEDGER_ADVISORY =
+export { checkProbeLayout } from "./probe-ledger-layout.ts";
+export const LEDGER_ADVISORY =
   "advisory: restore read access to the ledger and rerun probe --capabilities";
-
-function failLedger(kind: ReadFailure, reason: string, pendingWork: boolean): never {
-  if (pendingWork) deferNow(reason);
-  if (kind === "encoding" || kind === "access" || kind === "unreachable")
-    return finish(handled(0, [LEDGER_ADVISORY, ACTION]));
-  return deferNow(reason);
-}
 
 export function readEvidence(
   ledger: string,
   options: {
     useCache: boolean;
-    pendingWork: boolean;
     fresh: boolean;
+    fail: (kind: ReadFailure, reason: string, cacheDependent: boolean) => never;
     stamps: Map<string, bigint>;
     wallClockMs: number | undefined;
   },
 ): { rows: Row[]; cachePresent: boolean } {
-  const { useCache, pendingWork, fresh, stamps, wallClockMs } = options;
+  const { useCache, fresh, fail, stamps, wallClockMs } = options;
   const cache = useCache ? capabilityCache(fresh) : undefined;
   let cachePresent = false;
   const keep = retention();
@@ -39,7 +32,7 @@ export function readEvidence(
         cachePresent = true;
     },
     ...(cache === undefined ? {} : { sidecars: cache.sidecars }),
-    fail: (kind, reason) => failLedger(kind, reason, pendingWork || cachePresent || fresh),
+    fail: (kind, reason) => fail(kind, reason, cachePresent || fresh),
   })) {
     // Python skips JSON beyond its recursion limit. Avoid replaying a row only JS accepts.
     if (text.length >= 900) {

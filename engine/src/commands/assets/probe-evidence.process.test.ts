@@ -65,6 +65,7 @@ void test("published rollup excludes old segments and preserves later evidence a
       writeFileSync(path + ".selection-cache.json", "{}");
     },
     "2/5 consecutive verified checks",
+    [...args, "--available", "work:m"],
   );
 });
 void test("fallback layout reads single history despite malformed and non-object records", (t) => {
@@ -131,12 +132,14 @@ void test("retired storage refuses before reading the ledger or creating locks",
     const path = join(box.cwd, "log");
     if (marker) writeFileSync(path + marker, "");
     symlinkSync("missing", path);
-    const result = native(args, box);
-    assert.equal(result.status, "handled");
-    assert.equal(result.exitCode, 1);
-    assert.ok(result.stdout.includes("set preferences.ledger.layout to single"));
-    assert.ok(result.stdout.includes(path + ".order"));
-    assert.equal(result.stderr, "");
+    for (const extra of [[], ["--available", "work:m"]]) {
+      const result = native([...args, ...extra], box);
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 1);
+      assert.ok(result.stdout.includes("set preferences.ledger.layout to single"));
+      assert.ok(result.stdout.includes(path + ".order"));
+      assert.equal(result.stderr, "");
+    }
   }
 });
 void test("unsafe, incomplete or failed reads with pending edits do not commit", (t) => {

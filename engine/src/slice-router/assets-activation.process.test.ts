@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { parseYaml } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceC } from "./entry.ts";
-import { guardDefer, tree } from "./host-shape/tree.ts";
+import { comparableFile, guardDefer, tree } from "./host-shape/tree.ts";
 
 const oracle = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 const now = "2026-12-25T12:00:00+00:00";
@@ -40,6 +40,7 @@ const cases: [string, string[], number][] = [
   ["probe", ["--init"], 0],
   ["probe", ["--capabilities"], 0],
   ["probe", ["--provider", "alpha"], 0],
+  ["probe", ["--available", "alpha"], 0],
   ["exhaust", ["alpha", "limit", "--run-id", "fixed"], 0],
   ["failure", ["boom", "--ref", "x", "--role", "implementer", "--dry-run"], 0],
   ["failure", ["boom", "--ref", "x", "--role", "implementer"], 0],
@@ -76,6 +77,14 @@ for (const [command, args, code] of cases) {
             })
         : undefined,
     });
+    const availabilityTree = () =>
+      Object.fromEntries(
+        Object.entries(tree(home)).map(([name, contents]) => [
+          name,
+          comparableFile(name, contents, { start: 0, end: 0, input: "" }),
+        ]),
+      );
+    const checkTree = command === "probe" && args.includes("--available");
     seed();
     const expected = spawnSync("python3", ["-B", oracle, command, ...argv], {
       env: { ...env, AO_ENGINE: "python" },
@@ -83,6 +92,7 @@ for (const [command, args, code] of cases) {
     });
     assert.equal(expected.status, code, expected.stderr + expected.stdout);
     const before = files();
+    const expectedTree = checkTree ? availabilityTree() : undefined;
     for (const file of fs.readdirSync(home)) fs.rmSync(join(home, file), { recursive: true });
     seed();
     assert.deepEqual(dispatchSliceC(command, argv, ctx), {
@@ -92,6 +102,7 @@ for (const [command, args, code] of cases) {
       stderr: expected.stderr,
     });
     assert.deepEqual(files(), before);
+    if (expectedTree !== undefined) assert.deepEqual(availabilityTree(), expectedTree);
   });
 }
 
@@ -103,7 +114,6 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   const deferrals: [string, string[], string][] = [
     ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
-    ["probe", ["--available", "alpha"], "probe --available needs discovery"],
     [
       "probe",
       ["--capabilities", "--provider", "claude"],

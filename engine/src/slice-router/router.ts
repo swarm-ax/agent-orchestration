@@ -5,6 +5,7 @@ import type { SelectCapture } from "../commands/ops/discover.ts";
  * files or spawns processes. Settings, defaults and overrides: README.md.
  */
 import type { LockMeter } from "../commands/review/reviews-lock.ts";
+import type { ParsedAvailableFile } from "../host/discovery.ts";
 import { isMap, overrideWarning, resolveSlices, type SliceDecision } from "./resolve.ts";
 
 export type Runtime = "native" | "node" | "python-bridge" | "unavailable";
@@ -79,10 +80,12 @@ export function pythonRefusal({ lastPython }: RuntimeOptions): string {
   return `${reason}\naction: install the last Python release with ${command} or see ${migrationReference}`;
 }
 
+type ProbeBridge = { original: readonly string[]; snapshot: ParsedAvailableFile | undefined };
 export interface RouteContext extends RuntimeOptions {
   /** Parsed assets document; only `preferences.runtime.*` is read. */
   assets: unknown;
   env: Env;
+  probeBridge?: ProbeBridge | undefined;
   selectCapture?: SelectCapture | undefined;
   lockMeter?: LockMeter | undefined;
   landingLock?: { meter?: LockMeter | undefined; timedOut: boolean };

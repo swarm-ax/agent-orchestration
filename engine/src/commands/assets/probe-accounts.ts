@@ -2,12 +2,9 @@ import { lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
-import { loadCatalog } from "../../reviewer-selection/entry.ts";
-import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
-import { admitAssetsMapping } from "./admit.ts";
-import { detectHarness, scopedProviders } from "./followups-actions.ts";
-import { checkFollowups, hasInvalidGroupValues } from "./probe-inert.ts";
+import { detectHarness } from "./followups-actions.ts";
+import { hasInvalidGroupValues } from "./probe-inert.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -28,14 +25,14 @@ function checkGroups(pool: YamlMap): void {
 }
 
 // Absence of the account directory proves the sampling result without opening a credential.
-function missingAccount(pool: YamlMap, env: Env, home?: string): string | undefined {
+function checkCapabilityPool(pool: YamlMap, env: Env, home?: string): void {
   const id = pool.get("id");
   if (typeof id !== "string" || pool.has("probe") || pool.get("status") === "exhausted")
     deferNow("provider sampling needs Python");
   checkGroups(pool);
   const kind = id.toLowerCase();
   if (kind === "antigravity") deferNow("provider sampling needs Python");
-  if (kind !== "codex" && kind !== "claude") return undefined;
+  if (kind !== "codex" && kind !== "claude") return;
   if (
     home === undefined ||
     !isAbsolute(home) ||
@@ -49,30 +46,15 @@ function missingAccount(pool: YamlMap, env: Env, home?: string): string | undefi
     deferNow("provider sampling needs Python");
   const dir = `${home}/.${kind}`;
   if (lstatSync(dir, { throwIfNoEntry: false })) deferNow("configured provider needs Python");
-  const why =
-    kind === "claude" ? `no OAuth credentials in ${dir}` : `no sessions dir at ${dir}/sessions`;
-  return `${id}: unverified (${why})`;
 }
 
-export function capabilityAssets(
-  text: string,
-  path: string,
-  env: Env,
-  home?: string,
-): { assets: YamlMap; notices: string[] } {
-  const harness = detectHarness(env);
-  const assets = admitAssetsMapping(text, (a) => scopedProviders(a, harness));
-  checkFollowups(assets, harness, false, true);
-  loadCatalog(skillFile("catalog.yaml"), path);
-  const notices: string[] = [];
+export function checkUnscopedCapabilityProviders(assets: YamlMap, env: Env, home: string): void {
   const providers = assets.get("providers");
   if (Array.isArray(providers))
     for (const pool of providers) {
       if (!(pool instanceof Map)) deferNow("provider layout needs Python");
-      const line = missingAccount(pool, env, home);
-      if (line !== undefined) notices.push(line);
+      checkCapabilityPool(pool, env, home);
     }
-  return { assets, notices };
 }
 
 const STANDARD_TIERS = new Set(["default", "standard", "auto"]);

@@ -62,12 +62,11 @@ export type Follow = (
   ctx: { env: Env; cwd: string; read: ReadBytes; stderr: (text: string) => void },
   py?: readonly string[],
 ) => Promise<number | undefined>;
+type BridgeArgvResult = ReturnType<typeof import("./bridge-discovery.ts").applyDiscoveryBridge>;
 type BridgeHook = (
   argv: readonly string[],
   ctx: Pick<WireOptions, "stdout" | "stderr"> & { env: Env; cwd: string; read: ReadBytes },
-) =>
-  | { status: "exit"; code: number }
-  | { status: "run"; argv: string[]; pythonPrefix?: readonly string[] | undefined };
+) => BridgeArgvResult;
 
 export interface WireOptions extends Hosting, RuntimeOptions {
   /** Loads the handlers when TypeScript can answer; `argv` follows the command. */
@@ -276,6 +275,10 @@ function writeAnswer(
 const canCompare = (call: Call): boolean =>
   call.shadow && call.route.landingLock?.timedOut !== true;
 
+function retryArgs(call: Call, argv: readonly string[]): readonly string[] {
+  return call.route.probeBridge?.original ?? argv;
+}
+
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
 async function answer(
   argv: readonly string[],
@@ -311,7 +314,8 @@ async function answer(
       const handlerFailed = result.reason.startsWith("handler failed:");
       const info = handlerFailed ? takeHandlerError() : undefined;
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
-      if (options.allowPython === false) return refuseDeferred(options, argv, result.reason);
+      if (options.allowPython === false)
+        return refuseDeferred(options, retryArgs(call, argv), result.reason);
       if (handlerFailed) noteFailure(options, env, command);
       if (call.shadow) countRun(env, command, ms, 0);
       record({
@@ -409,6 +413,19 @@ function writeUsage(
   return exitCode;
 }
 
+const PROBE_HARNESS_DEFER = "probe bridge harness needs Python";
+
+function probeBridge(
+  original: readonly string[],
+  bridged: Extract<BridgeArgvResult, { status: "run" }>,
+): RouteContext["probeBridge"] {
+  return original[0] === "probe" ? { original, snapshot: bridged.probeSnapshot } : undefined;
+}
+
+const probeNeedsPrefix = (
+  bridge: RouteContext["probeBridge"],
+  prefix: readonly string[] | undefined,
+) => bridge !== undefined && prefix !== undefined;
 async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
   const parsed = invocation(original, options.env ?? process.env);
   const { argv, env, cmd, subArgv, globalHarness } = parsed;
@@ -509,10 +526,15 @@ export async function runPorted(
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
-    const route = routeContext(loaded.assets, env, options);
+    const bridge = probeBridge(argv, bridged);
+    const route = routeContext(loaded.assets, env, options, bridge);
     warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;
+    if (probeNeedsPrefix(bridge, py)) {
+      record({ defer: PROBE_HARNESS_DEFER });
+      return undefined;
+    }
     const handled = await answer(runArgv, options, {
       route,
       env,

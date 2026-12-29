@@ -15,6 +15,7 @@ import {
   usable,
 } from "./discovery-live.ts";
 import * as disc from "./discovery.ts";
+export { readAvailableSnapshot } from "./available-snapshot.ts";
 export { setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";

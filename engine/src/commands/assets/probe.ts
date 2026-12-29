@@ -1,18 +1,9 @@
-import type { Flags } from "../shared/argv.ts";
-import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
-import { inspectProbeArgv, liveProbeArgs, probeValue } from "./probe-argv.ts";
-import { runParsedProbeCapabilities, type ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
-import { runLiveProbeCommand, type LiveProbeOptions } from "./probe-live.ts";
+import process from "node:process";
 
-function capabilityArgs(flags: Flags) {
-  return {
-    assets: probeValue(flags, "--assets"),
-    ledger: probeValue(flags, "--ledger"),
-    now: probeValue(flags, "--now"),
-    full: flags.has("--full"),
-    fresh: flags.has("--fresh"),
-  };
-}
+import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
+import { inspectProbeArgv, liveProbeArgs } from "./probe-argv.ts";
+import type { ProbeCapabilitiesOptions } from "./probe-capabilities.ts";
+import { runLiveProbeCommand, type LiveProbeOptions } from "./probe-live.ts";
 
 export const runProbeCapabilities = (
   argv: readonly string[],
@@ -21,7 +12,7 @@ export const runProbeCapabilities = (
 
 export function runProbeCommand(
   argv: readonly string[],
-  options?: LiveProbeOptions & ProbeCapabilitiesOptions,
+  options?: LiveProbeOptions,
   requiredMode?: "capabilities",
 ): CommandResult {
   return guarded(() => {
@@ -29,8 +20,10 @@ export function runProbeCommand(
     if (parsed.status !== "parsed") return parsed;
     if (requiredMode !== undefined && parsed.mode !== requiredMode)
       deferNow("probe --capabilities is required");
-    return parsed.mode === "capabilities"
-      ? runParsedProbeCapabilities(argv, capabilityArgs(parsed.flags), options)
-      : runLiveProbeCommand(argv, options, liveProbeArgs(parsed.flags));
+    return runLiveProbeCommand(
+      argv,
+      options,
+      liveProbeArgs(parsed.flags, options?.cwd ?? process.cwd(), options?.bridgedAvailability),
+    );
   });
 }

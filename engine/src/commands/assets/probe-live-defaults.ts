@@ -10,6 +10,7 @@ import { probeAntigravity } from "./probe-sampler-antigravity.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
 import { probeCodex } from "./probe-sampler-codex.ts";
 
+export * from "./probe-capabilities.ts";
 export { fixedClockWriteNote } from "../ledger/write-policy.ts";
 export { fastTierLines, fastTierReport } from "./probe-fast-report.ts";
 export { fastTierDefaults, resolvePoolId, type FastTierDefault } from "./probe-fast-tier.ts";

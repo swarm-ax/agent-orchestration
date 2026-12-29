@@ -56,7 +56,10 @@ export const followups: Handler = (argv, { cwd, home, env, assetsPath }) => {
 
 export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {
   const vars = ctx.assetsPath === undefined ? env : { ...env, [ASSETS_ENV]: assetsPath };
+  const bridge = ctx.route.probeBridge;
   return runProbeCommand(argv, {
+    ...(bridge?.snapshot === undefined ? {} : { bridgedAvailability: bridge.snapshot }),
+    ...(bridge === undefined ? {} : { rerunArgv: ["orch.py", ...bridge.original] }),
     cwd,
     home,
     env: vars,
