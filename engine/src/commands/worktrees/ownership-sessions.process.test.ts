@@ -198,9 +198,16 @@ void test("the sessions command receives the repo as argv and its timeout or fai
   assert.equal(probe(fx, fileArgs(fx), command("fail")).snapshot.complete, true);
 });
 
-for (const [label, moves, complete, calls] of [
-  ["one change is read again", 1, true, 4],
-  ["a second change stays incomplete", 3, false, 4],
+for (const [label, kind, moves, complete, calls] of [
+  ["unrelated thread churn does not reread", "unrelated", 1, true, 2],
+  ["unrelated metadata churn does not reread", "unrelated-meta", 1, true, 2],
+  ["relevant thread state change rereads once", "relevant-state", 1, true, 4],
+  ["relevant thread checkout change rereads once", "relevant-checkout", 1, true, 4],
+  ["relevant thread keeps changing stays incomplete", "relevant-state", 3, false, 4],
+  ["relevant thread disappears stays incomplete", "relevant-gone", 3, false, 4],
+  ["linked child thread changes rereads once", "child-state", 1, true, 4],
+  ["linked child thread disappears stays incomplete", "child-gone", 3, false, 4],
+  ["linked parent thread changes rereads once", "parent-state", 1, true, 4],
 ] as const) {
   void test(`sessions that move during the thread lookup: ${label}`, (t) => {
     const fx = fixture(t);
@@ -210,14 +217,139 @@ for (const [label, moves, complete, calls] of [
       stub,
       `
       const fs = require("node:fs");
-      const [log, moves, , repo] = process.argv.slice(2);
+      const [log, kind, moves, , repo] = process.argv.slice(2);
+      const call = fs.existsSync(log) ? fs.readFileSync(log, "utf8").length + 1 : 1;
       fs.appendFileSync(log, "x");
-      const branch = "b" + Math.min(fs.readFileSync(log).length - 1, Number(moves));
-      const sessions = [
-        { id: "t1", state: "running", branch },
-        { id: "t2", state: "running", checkout: "none" },
-      ];
-      const rows = process.argv.includes("--thread-id") ? sessions : sessions.slice(0, 1);
+      const changed = call > 1 && Math.min(call - 1, Number(moves)) > 0;
+      const expanded = process.argv.includes("--thread-id");
+      const secondPair = call >= 3;
+      const moved = kind === "relevant-state" && Number(moves) >= 3 ? call >= 2 : changed && !secondPair;
+      const makeSessions = () => {
+        if (kind === "unrelated") {
+          return [
+            { id: "t1", state: "running", branch: moved ? "b1" : "b0" },
+            { id: "t2", state: "running", checkout: "none" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+        }
+        if (kind === "unrelated-meta") {
+          return [
+            { id: "t1", state: "running", branch: "b0", updated_at: moved ? "t2" : "t1" },
+            { id: "t2", state: "running", checkout: "none", updated_at: moved ? "t2" : "t1" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+        }
+        if (kind === "relevant-state") {
+          const state = moved && call !== 3 ? (call % 2 === 0 ? "completed" : "running") : "running";
+          const settled = state === "completed" ? true : undefined;
+          return [
+            { id: "t2", state, settled, checkout: "none" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+        }
+        if (kind === "relevant-checkout") {
+          return [
+            { id: "t2", state: "running", branch: moved ? "b1" : "b0" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+        }
+        if (kind === "relevant-gone") {
+          const rows = [{ id: "t3", state: "running", checkout: "none" }];
+          if (!expanded) rows.unshift({ id: "t2", state: "running", checkout: "none" });
+          return rows;
+        }
+        if (kind === "child-state") {
+          return [
+            { id: "t2", state: "running", kind: "subagent", child_thread_id: "c1", checkout: "none" },
+            { id: "c1", state: moved ? "completed" : "running", settled: moved ? true : undefined, checkout: "none" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+        }
+        if (kind === "child-gone") {
+          const rows = [
+            { id: "t2", state: "completed", kind: "subagent", child_thread_id: "c1", checkout: "none" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+          if (!expanded) rows.push({ id: "c1", state: "running", checkout: "none" });
+          return rows;
+        }
+        if (kind === "parent-state") {
+          return [
+            { id: "p1", state: "running", kind: "subagent", child_thread_id: "t2", branch: moved ? "p1-b1" : "p1-b0" },
+            { id: "t2", state: "running", checkout: "none" },
+            { id: "t3", state: "running", checkout: "none" },
+          ];
+        }
+        return [];
+      };
+      const all = makeSessions();
+      const rows = expanded ? all : all.filter((row) => row.id !== "t3");
+      console.log(JSON.stringify({
+        repo, complete: true, observed_at: new Date().toISOString(), sessions: rows,
+      }));
+    `,
+    );
+    const planThreads = "t2, t3";
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      `## Current state\n| ID | State | Threads |\n| --- | --- | --- |\n| a | in progress | ${planThreads} |\n`,
+    );
+    const { snapshot, stderr } = probe(
+      fx,
+      [],
+      JSON.stringify([process.execPath, stub, log, kind, String(moves)]),
+    );
+    assert.equal(snapshot.complete, complete, stderr);
+    assert.equal(readFileSync(log, "utf8").length, calls, stderr);
+    if (!complete) assert.ok(stderr.includes("sessions changed during thread lookup"), stderr);
+  });
+}
+
+for (const [label, locatorKind, expectsReread] of [
+  ["shared checkout path disappearing", "path", true],
+  ["shared branch disappearing", "branch", true],
+  ["shared admin_dir disappearing", "admin_dir", true],
+  ["shared pr disappearing", "pr", true],
+  ["different checkout path and branch churning", "different", false],
+] as const) {
+  void test(`sessions sharing a locator with a relevant thread: ${label}`, (t) => {
+    const fx = fixture(t);
+    const wt = join(fx.root, "wt");
+    const otherWt = join(fx.root, "other-wt");
+    fx.git("worktree", "add", "-b", "topic", wt);
+    fx.git("worktree", "add", "-b", "other", otherWt);
+    const admin = fx.git("-C", wt, "rev-parse", "--absolute-git-dir");
+    const head = fx.git("rev-parse", "HEAD");
+    const pr = { forge: "example.test", repo: fx.repo, id: 7, head_sha: head };
+    const stub = join(fx.root, "shared-loc.cjs");
+    const log = join(fx.root, "calls");
+    writeFileSync(
+      stub,
+      `
+      const fs = require("node:fs");
+      const [log, locatorKind, wt, otherWt, admin, prJson, , repo] = process.argv.slice(2);
+      const call = fs.existsSync(log) ? fs.readFileSync(log, "utf8").length + 1 : 1;
+      fs.appendFileSync(log, "x");
+      const expanded = process.argv.includes("--thread-id");
+      const pr = JSON.parse(prJson);
+      const locator =
+        locatorKind === "path" ? { path: wt }
+        : locatorKind === "branch" ? { branch: "topic" }
+        : locatorKind === "admin_dir" ? { admin_dir: admin }
+        : locatorKind === "pr" ? { pr }
+        : { path: wt, branch: "topic" };
+      const rows = [{ id: "t2", state: "completed", settled: true, ...locator }];
+      if (locatorKind === "different") {
+        rows.push({
+          id: "other",
+          state: "running",
+          path: otherWt,
+          branch: call === 1 ? "other" : "other-2",
+        });
+      } else if (!expanded) {
+        rows.push({ id: "local", state: "running", ...locator });
+      }
+      if (expanded) rows.push({ id: "t3", state: "running", checkout: "none" });
       console.log(JSON.stringify({
         repo, complete: true, observed_at: new Date().toISOString(), sessions: rows,
       }));
@@ -225,16 +357,29 @@ for (const [label, moves, complete, calls] of [
     );
     writeFileSync(
       join(fx.plans, "p.md"),
-      "## Current state\n| ID | State | Threads |\n| --- | --- | --- |\n| a | in progress | t2 |\n",
+      "## Current state\n| ID | State | Threads |\n| --- | --- | --- |\n| a | in progress | t2, t3 |\n",
     );
     const { snapshot, stderr } = probe(
       fx,
       [],
-      JSON.stringify([process.execPath, stub, log, String(moves)]),
+      JSON.stringify([
+        process.execPath,
+        stub,
+        log,
+        locatorKind,
+        wt,
+        otherWt,
+        admin,
+        JSON.stringify(pr),
+      ]),
     );
-    assert.equal(snapshot.complete, complete, stderr);
-    assert.equal(readFileSync(log, "utf8").length, calls);
-    if (!complete) assert.ok(stderr.includes("sessions changed during thread lookup"), stderr);
+    assert.equal(snapshot.complete, !expectsReread, stderr);
+    assert.equal(readFileSync(log, "utf8").length, expectsReread ? 4 : 2, stderr);
+    if (expectsReread) {
+      assert.deepEqual(snapshot.sources[0], { id: "plans", status: "failed" });
+      assert.deepEqual(snapshot.sources.at(-1), { id: "sessions", status: "failed" });
+      assert.ok(stderr.includes("sessions changed during thread lookup"), stderr);
+    }
   });
 }
 

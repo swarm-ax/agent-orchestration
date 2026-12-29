@@ -2,6 +2,14 @@ import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { AssetsLoad } from "../../core/assets.ts";
+import {
+  hasLossyNumber,
+  loadArchiveReduced,
+  persistReducedWrites,
+  scanArchiveLines,
+  type PendingReducedWrite,
+  type ReducedArchiveSpec,
+} from "../../host/ledger-cache.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { repoAliases } from "../landing/identity.ts";
 import { ledgerLines } from "../ledger/reader.ts";
@@ -218,16 +226,156 @@ function atLine<T>(at: string, read: () => T): T {
     throw new Error(`${at}: ${reason(error)}`);
   }
 }
-export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): Claim[] {
+const projectedFields = [
+  "event",
+  "result",
+  "ref_identity",
+  "repo",
+  "ref",
+  "run_id",
+  "worker_run",
+  "role",
+  "outcome",
+  "verified",
+  "ts",
+  "head",
+  "head_sha",
+  "path",
+  "worktree_path",
+  "cwd",
+  "admin_dir",
+  "branch",
+  "pr",
+] as const;
+
+type OwnershipArchiveEntry = readonly [number: number, row: Row];
+type OwnershipArchiveError = { readonly number: number; readonly message: string };
+type OwnershipArchiveSummary = {
+  readonly entries: readonly OwnershipArchiveEntry[];
+  readonly lineCount: number;
+  readonly error: OwnershipArchiveError | null;
+};
+type CacheEnv = Readonly<Record<string, string | undefined>>;
+type LedgerClaimsOptions = {
+  readonly env?: CacheEnv;
+  readonly nowNs?: () => bigint;
+  readonly onCacheResult?: (stats: { hits: number; misses: number }) => void;
+};
+
+class ArchiveLineError extends Error {
+  readonly number: number;
+  constructor(number: number, message: string) {
+    super(message);
+    this.number = number;
+  }
+}
+
+const isObj = (v: unknown): v is Row => typeof v === "object" && v !== null && !Array.isArray(v);
+const isInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
+function projectRow(row: Row): Row {
+  const out: Row = {};
+  for (const field of projectedFields) {
+    if (row[field] !== undefined) out[field] = row[field];
+  }
+  return out;
+}
+
+function isOwnershipEntry(value: unknown, lineCount: number): value is OwnershipArchiveEntry {
+  if (!Array.isArray(value) || value.length !== 2) return false;
+  const [number, row] = value as unknown[];
+  if (!isInt(number) || number < 1 || number > lineCount || !isObj(row)) return false;
+  if (typeof row.event !== "string" || !events.has(row.event)) return false;
+  return row.event !== "dispatch-check" || row.result === "ok";
+}
+
+function parseOwnershipSummary(value: unknown): OwnershipArchiveSummary | undefined {
+  if (!isObj(value) || !isInt(value.lineCount) || value.error !== null) return undefined;
+  if (!Array.isArray(value.entries)) return undefined;
+  const lineCount = value.lineCount;
+  if (!value.entries.every((entry) => isOwnershipEntry(entry, lineCount))) return undefined;
+  return { entries: value.entries, lineCount, error: null };
+}
+
+function reduceOwnershipArchive(fd: number): OwnershipArchiveSummary {
+  const entries: OwnershipArchiveEntry[] = [];
+  let lineCount = 0;
+  try {
+    scanArchiveLines(fd, (block, from, to) => {
+      const number = ++lineCount;
+      const line = block.toString("utf8", from, to);
+      if (line.trim() === "") return;
+      let row: Row;
+      try {
+        row = object(JSON.parse(line));
+        if (!text(row.event)) throw new Error("bad ledger event");
+      } catch (cause) {
+        throw new ArchiveLineError(number, reason(cause));
+      }
+      if (!events.has(row.event)) return;
+      if (row.event === "dispatch-check" && row.result !== "ok") return;
+      entries.push([number, projectRow(row)]);
+    });
+    return { entries, lineCount, error: null };
+  } catch (cause) {
+    if (cause instanceof ArchiveLineError)
+      return { entries: [], lineCount, error: { number: cause.number, message: cause.message } };
+    throw cause;
+  }
+}
+
+const OWNERSHIP_ARCHIVE_SPEC: ReducedArchiveSpec<OwnershipArchiveSummary> = {
+  id: `worktree-ownership-ledger:${[...events].sort().join(",")}:${projectedFields.join(",")}`,
+  version: 2,
+  reduce: reduceOwnershipArchive,
+  parse: parseOwnershipSummary,
+  canPersist: (summary) => summary.error === null && !hasLossyNumber(summary.entries),
+};
+
+export function ledgerClaims(
+  assets: string,
+  repo: string,
+  config: AssetsLoad,
+  options: LedgerClaimsOptions = {},
+): Claim[] {
   if (!config.ok) throw new Error("unreadable assets");
   const context = { repo, matches: repoMatcher(repo, repoAliases(config.assets)) };
   const file = join(dirname(assets), "ledger.jsonl");
   if (!lstatSync(file).isFile()) throw new Error("unreadable ledger");
-  const ledger: Ledger = { attempts: new Map(), links: new Map() };
-  // Do not pass `events`: `ledgerLines` filters before JSON parsing, so malformed or non-object
-  // lines without a matching event key (such as a truncated `{"event":` tail) would be skipped
-  // instead of failing closed. Full JSON validation stays intact until archive caching lands.
-  for (const { text: line, pos, segment, number } of ledgerLines(file, { stable: true })) {
+  const env = options.env ?? process.env;
+  const cacheOptions = options.nowNs === undefined ? undefined : { nowNs: options.nowNs };
+  let ledger: Ledger = { attempts: new Map(), links: new Map() };
+  let pending: PendingReducedWrite[] = [];
+  let hits = 0;
+  let misses = 0;
+  const readArchives = (listed: readonly string[]): number => {
+    ledger = { attempts: new Map(), links: new Map() };
+    pending = [];
+    hits = 0;
+    misses = 0;
+    let posOffset = 0;
+    for (const archive of listed) {
+      const loaded = loadArchiveReduced(archive, OWNERSHIP_ARCHIVE_SPEC, env, cacheOptions);
+      if (loaded.hit) hits++;
+      else misses++;
+      const summary = loaded.value;
+      if (summary.error !== null)
+        throw new Error(`${archive}:${summary.error.number}: ${summary.error.message}`);
+      for (const [number, row] of summary.entries) {
+        const at = `${archive}:${number}`;
+        atLine(at, () => applyRow(ledger, row, context, { at, pos: posOffset + number - 1 }));
+      }
+      posOffset += summary.lineCount;
+      if (loaded.pending !== undefined) pending.push(loaded.pending);
+    }
+    return posOffset;
+  };
+  // Active ledger.jsonl is never cached and is always fully validated line by line.
+  for (const { text: line, pos, segment, number } of ledgerLines(file, {
+    stable: true,
+    readArchives,
+  })) {
     if (line.trim() === "") continue;
     const at = `${segment}:${number}`;
     atLine(at, () => applyRow(ledger, object(JSON.parse(line)), context, { at, pos }));
@@ -246,6 +394,8 @@ export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): 
     }
     return usable.flatMap(({ at, row }) => atLine(at, () => activeClaims([row], id, repo)));
   });
+  options.onCacheResult?.({ hits, misses });
+  if (pending.length > 0) persistReducedWrites(pending, env, cacheOptions);
   if (omitted > 0) note(`ledger: unlocated_omitted=${omitted} (recent open: ${recentUnlocated})`);
   return claims;
 }
