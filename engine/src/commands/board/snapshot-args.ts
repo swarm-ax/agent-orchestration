@@ -119,7 +119,6 @@ function appendUnknown(unknown: string[], name: string, token: string): void {
 
 function switchFlag(name: string, cut: number, flags: Map<string, string | true>): boolean {
   if (name !== "--full" || cut >= 0) return false;
-  if (flags.has(name)) deferNow("repeated flag needs argparse");
   flags.set(name, true);
   return true;
 }
