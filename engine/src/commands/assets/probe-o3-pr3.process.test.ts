@@ -201,7 +201,6 @@ void test("approval reset binding and unsupported capability writes defer withou
       yaml: EMPTY + GRANTS.replace("2026-12-25T12:00:00Z", "2600-12-25T12:00:00Z"),
       flags: ["--capabilities"],
     },
-    { yaml: EMPTY + GRANTS + "  ledger: {layout: split}\n", flags: ["--capabilities"] },
     {
       yaml: EMPTY + GRANTS,
       flags: ["--capabilities"],
@@ -252,4 +251,17 @@ void test("live probe decides unsupported approvals before calling a sampler", (
   assert.equal(sampled, false);
   assert.equal(result.status, "defer");
   assert.deepEqual(snapshot(cwd), before);
+});
+
+void test("retired split storage refuses without committing expired grants", (t) => {
+  const dir = fixture(t, EMPTY + GRANTS + "  ledger: {layout: split}\n");
+  const before = snapshot(dir.cwd);
+  const result = spawnSync(
+    process.execPath,
+    ["-e", DRIVER, "--", "--assets", "assets.yaml", "--now", NOW, "--capabilities"],
+    dir,
+  );
+  assert.equal(result.status, 1);
+  assert.ok(result.stdout.includes("set preferences.ledger.layout to single"));
+  assert.deepEqual(snapshot(dir.cwd), before);
 });

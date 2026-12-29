@@ -4,8 +4,8 @@ import { parseAssets, preference } from "../../core/assets.ts";
 import { rotateAt } from "../ledger/log-assets.ts";
 import { checkRotationSegments } from "../ledger/rotate-segment.ts";
 import * as store from "../ledger/store.ts";
-import { deferNow, deferralReason, refuseInput } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { deferNow, deferralReason } from "../shared/result.ts";
+import { checkProbeLayout, checkProbeMarkers } from "./probe-ledger-layout.ts";
 import { callerPath, type QuotaSampleRow, type Env } from "./probe-live-args.ts";
 import { sampleBatch } from "./probe-quota-batch.ts";
 import { checkHost, checkWriter, hostEnv } from "./probe-quota-target.ts";
@@ -20,13 +20,6 @@ type HistoryInput = {
   readonly min: number;
 };
 type Rows = readonly QuotaSampleRow[];
-function rejectSplit(input: HistoryInput, path: string): never {
-  if (input.splitPolicy === "defer") deferNow("split or ordered ledger");
-  refuseInput(
-    "split or ordered quota history is unsupported",
-    `stop writers, back up the ledger, set preferences.ledger.layout to single and move ${path}.order and ${path}.usage.jsonl (if present) aside together before rerunning probe`,
-  );
-}
 
 function rotation(input: HistoryInput, path: string): number {
   const text = input.assetsText;
@@ -34,8 +27,7 @@ function rotation(input: HistoryInput, path: string): number {
   const parsed = parseAssets(text, "<assets>", undefined, true, true);
   if (!parsed.ok) deferNow("assets are not a mapping");
   const layout = preference(parsed.assets, "ledger.layout");
-  if (layout === "split") rejectSplit(input, path);
-  if (layout !== undefined && typeof layout !== "string") deferNow("quota ledger layout");
+  checkProbeLayout(path, layout, input.splitPolicy ?? "refuse");
   return rotateAt(parsed.assets);
 }
 
@@ -61,7 +53,7 @@ export function preflightQuotaHistory(input: HistoryInput, known?: Rows): (sampl
     deferNow("ledger path needs Python");
   const path = callerPath(cwd, ledger);
   const limit = rotation(input, path);
-  if (!isAbsent(path + ".order") || !isAbsent(path + ".usage.jsonl")) rejectSplit(input, path);
+  checkProbeMarkers(path, input.splitPolicy ?? "refuse");
   if (!Number.isSafeInteger(min) || min < 0) deferNow("quota sampling interval needs Python");
   const real = checkLayout(path, limit);
   const env = hostEnv(input.env, cwd);

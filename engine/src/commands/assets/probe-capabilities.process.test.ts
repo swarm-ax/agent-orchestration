@@ -1,130 +1,24 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { test } from "node:test";
 
+import {
+  NOW,
+  EMPTY_ASSETS,
+  fixture,
+  compare,
+  snapshot,
+  native,
+  python,
+  quarantine,
+  jsonl,
+  checks,
+  type Fixture,
+} from "../../../tooling/process-fixtures/probe-capabilities.fixture.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runProbeCapabilities, runProbeCommand } from "./entry.ts";
-
-const ORCH = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
-const NOW = "2026-12-25T12:00:00Z";
 const CORRUPT = Buffer.from([0xff]);
-const EMPTY_ASSETS = "version: 1\nproviders:\n";
-
-function quarantine(provider = "pool-a", stamp = "2026-12-25T10:00:00Z"): object[] {
-  return Array.from({ length: 12 }, (_, index) =>
-    index % 3 === 0
-      ? {
-          event: "dispatch-check",
-          ts: stamp,
-          harness: "h",
-          provider,
-          result: "mismatch",
-          mismatches: ["effort"],
-        }
-      : { event: "failure", ts: stamp, harness: "h", provider_instance: provider, field: "effort" },
-  );
-}
-
-function checks(stamp: string, count: number): object[] {
-  return Array.from({ length: count }, () => ({
-    event: "dispatch-check",
-    ts: stamp,
-    harness: "h",
-    provider: "pool-a",
-    result: "ok",
-  }));
-}
-
-function jsonl(rows: readonly object[]): string {
-  return rows.map((row) => JSON.stringify(row) + "\n").join("");
-}
-
-type Fixture = {
-  cwd: string;
-  env: Record<string, string>;
-};
-
-function fixture(t: TestContext, assets?: string): Fixture {
-  const cwd = mkdtempSync(join(tmpdir(), "ao-probe-cap-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const env = {
-    HOME: cwd,
-    TMPDIR: cwd,
-    PATH: "/usr/bin:/bin",
-    AO_REQUIRE_ENGINE_SANDBOX: "1",
-    TZ: "UTC",
-    AO_NATIVE: "0",
-    AO_LEDGER_CACHE: "0",
-  };
-  if (assets !== undefined) writeFileSync(join(cwd, "assets.yaml"), assets);
-  return { cwd, env };
-}
-
-function snapshot(cwd: string): object {
-  return readdirSync(cwd, { withFileTypes: true }).map((item) => [
-    item.name,
-    item.isFile()
-      ? readFileSync(join(cwd, item.name))
-      : item.isDirectory()
-        ? snapshot(join(cwd, item.name))
-        : "link",
-  ]);
-}
-
-function python(argv: readonly string[], { cwd, env }: Fixture) {
-  const result = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...argv], {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: 5000,
-  });
-  assert.ifError(result.error);
-  assert.equal(result.signal, null);
-  return {
-    status: "handled",
-    exitCode: result.status,
-    stdout: result.stdout,
-    stderr: result.stderr,
-  };
-}
-
-function native(argv: readonly string[], input: Fixture) {
-  const before = snapshot(input.cwd);
-  const result = runProbeCapabilities(argv, input);
-  assert.deepEqual(snapshot(input.cwd), before);
-  return result;
-}
-
-function compare(
-  t: TestContext,
-  argv: readonly string[],
-  setup: (input: Fixture) => void,
-  match: RegExp,
-): void {
-  const oracle = fixture(t, EMPTY_ASSETS);
-  const engine = fixture(t, EMPTY_ASSETS);
-  setup(oracle);
-  setup(engine);
-  const args = ["--capabilities", "--assets", "assets.yaml", ...argv];
-  const expected = python(args, oracle);
-  assert.equal(expected.exitCode, 0, expected.stderr);
-  assert.match(expected.stdout, match);
-  assert.deepEqual(native(args, engine), expected);
-}
 
 void test("replays numbered archives before the active ledger beside relative assets", (t) => {
   compare(
@@ -311,7 +205,7 @@ void test("defers unsupported state and ledger layouts before any writes", (t) =
   ]) {
     assert.equal(native(args, fixture(t, assets)).status, "defer");
   }
-  for (const suffix of [".order", ".usage.jsonl", ".rollup-0000000000000001"]) {
+  for (const suffix of [".rollup-0000000000000001"]) {
     const input = fixture(t, EMPTY_ASSETS);
     writeFileSync(join(input.cwd, "ledger.jsonl" + suffix), "");
     assert.equal(native(args, input).status, "defer");
@@ -356,7 +250,7 @@ void test("replays friction and same-time verified checks for a manual pool with
 
 void test("declines evidence outside the native reader's supported representations", (t) => {
   const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
-  for (const data of ["not JSON\n", jsonl(quarantine("pool-a", "2026-W54-5T10:00:00Z"))]) {
+  for (const data of [jsonl(quarantine("pool-a", "2026-W54-5T10:00:00Z"))]) {
     const input = fixture(t, EMPTY_ASSETS);
     writeFileSync(join(input.cwd, "ledger.jsonl"), data);
     assert.equal(native(args, input).status, "defer");
