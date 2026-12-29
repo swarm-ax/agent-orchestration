@@ -8,11 +8,10 @@ import { removeMarkedFile, writeAtomic } from "../board/snapshot.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 import { Deferral, tryStampOf } from "./usage-codex.ts";
-import { appendBulk, UsageWriteFailed } from "./usage-store.ts";
+import { appendBulk, UsageWriteFailed, type BulkRow } from "./usage-store.ts";
 
 type Cursor = { dev: number; ino: number; offset: number; generation: number };
 type Cursors = Record<string, Cursor>;
-type Row = { key: string; line: (host: string) => string };
 const hash = (value: string): string => createHash("sha256").update(value).digest("hex");
 const count = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -82,7 +81,7 @@ function rowOf(
   offset: number,
   stamp: string,
   version: string,
-): Row | undefined {
+): BulkRow | undefined {
   if (
     record.type !== "PLANNER_RESPONSE" ||
     !count(record.input_tokens) ||
@@ -138,7 +137,7 @@ function parseTranscriptLine(
   offset: number,
   stamp: string,
   version: string,
-): { row?: Row; marker: number } {
+): { row?: BulkRow; marker: number } {
   let record: unknown;
   try {
     record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line));
@@ -163,7 +162,7 @@ function readTranscript(
   previous: Cursor | undefined,
   stamp: string,
   version: string,
-  rows: Row[],
+  rows: BulkRow[],
 ): { cursor: Cursor; markers: number } | undefined {
   let fd: number;
   try {
@@ -237,7 +236,7 @@ export function importAntigravity(
     locked = true;
     fs.closeSync(fd);
     const cursors = readCursors(cursorPath);
-    const rows: Row[] = [];
+    const rows: BulkRow[] = [];
     let markers = 0;
     const warnings: string[] = [];
     for (const path of transcripts(root)) {
