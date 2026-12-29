@@ -108,7 +108,10 @@ const enqueue = ["enqueue", "5", "--head", HEAD];
 void test("enqueue lands a clean pull while GraphQL is exhausted", async () => {
   const f = forge();
   assert.equal(await f.run(...enqueue), 0);
-  assert.deepEqual(f.lines, [`enqueued: #5 head=${HEAD} label=land`]);
+  assert.deepEqual(f.lines, [
+    `enqueued: #5 head=${HEAD} label=land`,
+    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
+  ]);
   assert.deepEqual(f.reads.slice(0, 2), ["GET pulls/5", "GET pulls/5/comments?per_page=1"]);
   assert.deepEqual(f.writes, ["PATCH pulls/5", "POST issues/5/labels"]);
   assert.equal(f.graphql(), 0);
