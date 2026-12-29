@@ -32,6 +32,7 @@ export { classifyRubric, effortOptionKey, t3SelectionOptions };
 export { resolveLaunchHarness };
 
 type RoutingEnv = Parameters<typeof loadSelectHost>[0];
+type RoutingClock = NonNullable<RoutingEnv["clock"]>;
 type LaunchResolveInput = {
   spec: ParsedLaunchSpec;
   env: DispatchEnv;
@@ -40,6 +41,7 @@ type LaunchResolveInput = {
   excludeProviders?: readonly string[] | undefined;
   noProbe?: boolean | undefined;
   briefOutput?: boolean | undefined;
+  clock?: RoutingClock | undefined;
 };
 type OfferFields = {
   provider: string;
@@ -93,12 +95,13 @@ type ResolveCtx = Pick<LaunchOffer, "harness" | "isCodex" | "preNotes"> & {
 
 const modelOf = (pair: string): string => pyStrip(pair.slice(pair.indexOf(":") + 1));
 const rungText = (p: string, pair: string, e: string): string => `${p}:${modelOf(pair)}@${e}`;
-const toRoutingEnv = (env: DispatchEnv): RoutingEnv => ({
+const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock): RoutingEnv => ({
   cwd: env.cwd,
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
   env: env.env ?? {},
   selectCapture: undefined,
+  clock,
 });
 const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
   kind: "no-dispatchable-model",
@@ -325,7 +328,7 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
   if (!noProbe) deferNow("probe runs before launch resolution");
   if (env.repoRoot === "") deferNow("checkout root");
   try {
-    const host = loadSelectHost(toRoutingEnv(env), spec.repo ?? "", undefined, {
+    const host = loadSelectHost(toRoutingEnv(env, input.clock), spec.repo ?? "", undefined, {
       untracked: { harness },
     });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);

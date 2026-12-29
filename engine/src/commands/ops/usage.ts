@@ -21,6 +21,7 @@ import {
   mappedSessionRows,
   sessionRows,
   sessionsRoot,
+  tryStampOf,
   type SessionRow,
   type Source,
 } from "./usage-sessions.ts";
@@ -224,17 +225,23 @@ function shellQuote(value: string): string {
   return SHELL_SAFE.test(value) ? value : "'" + value.replaceAll("'", "'\"'\"'") + "'";
 }
 
+function doubleQuote(value: string): string {
+  let out = "";
+  for (const ch of value) out += '\\"$`'.includes(ch) ? `\\${ch}` : ch;
+  return `"${out}"`;
+}
+
 function replayAction(
   source: Source,
   mapFrom: readonly string[],
   flags: ReadonlyMap<string, string>,
 ): string {
-  const parts = ["python3", orchScriptPath(), "usage", "--from", source, "--map-from", ...mapFrom];
+  const parts = ["usage", "--from", source, "--map-from", ...mapFrom];
   for (const name of words("--sessions --assets --plans-dir --now")) {
     const value = flags.get(name);
     if (value !== undefined) parts.push(name, value);
   }
-  const cmd = parts.map(shellQuote).join(" ");
+  const cmd = `sh ${doubleQuote(orchScriptPath())} ${parts.map(shellQuote).join(" ")}`;
   return `action: already-recorded rows keep their first attribution; re-import into a fresh ledger with usage_ledger=$(mktemp) && ${cmd} --ledger "$usage_ledger"`;
 }
 
@@ -271,8 +278,8 @@ function captureMapped(
   limit: number,
 ): { rows: SessionRow[]; invalid: number } | SelectionResult {
   const root = sessionsRoot(flags.get("--sessions"), ctx);
-  const explicit = loadMapFrom(ctx.cwd, mapFrom, limit);
-  if (explicit.size === 0) {
+  const evidence = loadMapFrom(ctx.cwd, mapFrom, limit, tryStampOf);
+  if (evidence.explicit.size === 0 && evidence.windowsByKey.size === 0) {
     const space = workspace(flags, ctx, assetsArg, false);
     requireExistingSingleLedger(space.ledger, ctx.env);
     return handled(1, [
@@ -284,7 +291,7 @@ function captureMapped(
   const plansDir = plansDirOf(flags, ctx, assetsArg);
   const { native, mapped } = loadSnapshotAttribution(plansDir, source, cleanRef);
   const aliases = new Map<string, string>();
-  explicit.forEach((threads, session) => {
+  evidence.explicit.forEach((threads, session) => {
     const known = [...threads].filter((tid) => {
       const attr = mapped(tid);
       return attr.role !== "unknown" || attr.ref !== undefined;
@@ -296,6 +303,8 @@ function captureMapped(
     aliases,
     native,
     mapped,
+    undefined,
+    evidence,
   );
 }
 

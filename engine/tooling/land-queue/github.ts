@@ -11,6 +11,8 @@ type Options = Record<"repo" | "token", string> &
     retryBudgetMs: number;
     baseDelayMs: number;
   }>;
+export type CommitStatus = Record<"state" | "context" | "description", string> &
+  Partial<Record<"target_url", string>>;
 export class GitHubError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -203,6 +205,8 @@ function build(options: Options) {
     throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
   }
   type Match = { batchId?: string; headSha?: string; sinceMs?: number; dispatchedAtMs?: number };
+  // `confirm` rejects to stop the dispatch; no dispatch is sent after `deadline`.
+  type Dispatch = Match & { deadline?: number; confirm?: () => Promise<void> };
   type Run = Record<"created_at" | "head_sha", string> &
     Partial<Record<"display_title" | "name", string>> & { id: number };
   async function findDispatchedRun(file: string, ref: string, match: Match) {
@@ -225,6 +229,11 @@ function build(options: Options) {
     await request("POST", workflowPath(file, "dispatches"), { ref });
     return "dispatched";
   }
+  const optional = <T>(path: string): Promise<T | undefined> =>
+    request<T>("GET", path).catch((error: unknown) => {
+      if (error instanceof GitHubError && error.status === 404) return undefined;
+      throw error;
+    });
   const patch = (number: number, body: object) => request("PATCH", `${api}/pulls/${number}`, body);
   const tolerate =
     (status: number, text = `(${status})`) =>
@@ -241,10 +250,13 @@ function build(options: Options) {
     }),
     findDispatchedRun,
     wakeWorkflow,
-    async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {
+    async dispatchWorkflow(file: string, ref: string, match: Dispatch, inputs: object) {
+      const { deadline = Infinity, confirm, dispatchedAtMs = -Infinity } = match;
       const existing = await findDispatchedRun(file, ref, match);
-      if (existing === undefined && now() - (match.dispatchedAtMs ?? -Infinity) >= 300_000)
-        await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
+      if (existing !== undefined || now() - dispatchedAtMs < 300_000) return existing;
+      await confirm?.();
+      if (now() >= deadline) throw new Error(`${file} was not dispatched before its deadline`);
+      await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
       return existing;
     },
     rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),
@@ -275,8 +287,14 @@ function build(options: Options) {
       await request("POST", path, { body: body.includes(marker) ? body : `${marker}\n${body}` });
       return true;
     },
-    postStatus: (sha: string, status: Record<"state" | "context" | "description", string>) =>
+    postStatus: (sha: string, status: CommitStatus) =>
       request("POST", `${api}/statuses/${sha}`, status, true),
+    async releasePublished(tag: string): Promise<boolean> {
+      const found = await optional<{ draft: boolean; assets: unknown[] }>(
+        `${api}/releases/tags/${tag}`,
+      );
+      return found?.draft === false && found.assets.length === 7;
+    },
     deleteBranch: (branch: string) =>
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
   };

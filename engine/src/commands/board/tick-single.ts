@@ -9,7 +9,7 @@ import type { BoardEnv } from "./sandbox.ts";
 import { clock, type Time } from "./state.ts";
 import { tickHost } from "./tick-host.ts";
 import { readQuiet } from "./tick-single-read.ts";
-import { observedLines, record } from "./tick-single-state.ts";
+import { capped, observedLines, record } from "./tick-single-state.ts";
 import { targets } from "./tick-single-targets.ts";
 import { worktreeSummary } from "./tick-tiers.ts";
 
@@ -44,16 +44,44 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
         "error: 1 problem(s); action: restore access to valid tick and thread state files",
       ]);
     const notes = advisory === undefined ? [] : ["note: " + advisory];
-    if (seen.kind === "paused") return handled(0, [...notes, action(seen.holds.join("; "))]);
+    const withHealth = (decision: string): string => {
+      const advice = seen.health.action;
+      if (advice === null) return decision;
+      if (
+        decision === "none" ||
+        decision === "stop supervision; quiet tick limit reached" ||
+        decision === "stop supervision; all items closed"
+      )
+        return advice;
+      return `${decision}; ${advice}`;
+    };
+    if (seen.kind === "paused")
+      return handled(0, [
+        ...seen.health.lines,
+        ...notes,
+        action(withHealth(seen.holds.join("; "))),
+      ]);
     if (seen.kind === "closed")
       return handled(0, [
+        ...seen.health.lines,
         ...notes,
         action(
-          seen.holds.length > 0 ? seen.holds.join("; ") : "stop supervision; all items closed",
+          withHealth(
+            seen.holds.length > 0 ? seen.holds.join("; ") : "stop supervision; all items closed",
+          ),
         ),
       ]);
+    const advisoryLines = capped(
+      seen.review.advisories.map(([, message]) => `advisory: ${message}`),
+    );
     const { crossings, decision } = observedLines(plan, seen);
     const combined = decision === "" ? seen.holds : [...seen.holds, decision];
-    return handled(0, [...crossings, ...notes, action(combined.join("; ") || "none")]);
+    return handled(0, [
+      ...advisoryLines,
+      ...seen.health.lines,
+      ...crossings,
+      ...notes,
+      action(withHealth(combined.join("; ") || "none")),
+    ]);
   });
 }

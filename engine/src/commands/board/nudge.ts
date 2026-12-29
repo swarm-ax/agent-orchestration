@@ -326,6 +326,13 @@ function claimBoardNudges(
   return { kind: "ok", nudges: out.emitted, extra: out.extra, note: out.note };
 }
 
+/** Read/validate `.board-nudges.json` (and lock file when claiming) before writing any earlier cache. */
+export function preflightBoardNudgeState(pdir: string, claim: boolean): void {
+  const path = join(pdir, NUDGE_STATE);
+  if (claim) lock.checkLockFile(path + lock.LOCK_SUFFIX);
+  parseJson(readState(path, MISSING_STATE).text, () => undefined);
+}
+
 /** `_board_nudges`: filter unclaimed nudges; when `claim` is true, persist atomically under SQLite lock. */
 export function boardNudges(
   candidates: readonly NudgeCandidate[],
