@@ -8,19 +8,20 @@ import { join, resolve } from "node:path";
 // the store's keys and the final newline) must match Python's, or the port defers.
 import { after, test } from "node:test";
 
-import { ledgerLines } from "../ledger/reader.ts";
+import { loadGovernanceArchives, persistGovernanceSummaries } from "./entry-e1.ts";
 import { recordReview, type Row } from "./entry.ts";
 import {
   body,
   caseArb,
   localRecord,
+  ledgerLines,
   KEYS,
   ports,
   silentDefer,
+  type Case,
+  type RecordState,
 } from "./record-harness.process.test.ts";
-import type { Case, RecordState } from "./record-harness.process.test.ts";
-import { A, B, C, compare, sample } from "./turn-harness.process.test.ts";
-import type { Op } from "./turn-harness.process.test.ts";
+import { A, B, C, compare, sample, type Op } from "./turn-harness.process.test.ts";
 
 const temp = realpathSync(mkdtempSync(join(resolve(tmpdir()), "ao-record-review-")));
 after(() => rmSync(temp, { recursive: true, force: true }));
@@ -193,6 +194,7 @@ function race(
   name: string,
   before: (path: string, attempt: number) => void,
   seedLines?: (path: string) => void,
+  lockWaitMs = 0,
 ) {
   const path = join(temp, name + ".jsonl");
   writeFileSync(path, '{"event":"usage"}\n');
@@ -213,6 +215,7 @@ function race(
     {
       ...base,
       locks: {
+        lockWaitMs,
         lock: (_lock, work) => {
           before(path, ++locks);
           return work();
@@ -246,12 +249,12 @@ void test("unrelated appends do not invalidate the turn", () => {
   }
 });
 
-void test("three relevant races rebuild under the fourth lock and observe the duplicate", () => {
+void test("three relevant races read the tail under the fourth lock, then verify the replay", () => {
   const result = race("busy", (path, attempt) => {
     const row = attempt < 4 ? { ...self, run_id: "other" } : self;
-    fs.appendFileSync(path, JSON.stringify(row) + "\n");
+    if (attempt <= 4) fs.appendFileSync(path, JSON.stringify(row) + "\n");
   });
-  assert.deepEqual(result, { locks: 4, written: false });
+  assert.deepEqual(result, { locks: 5, written: false });
 });
 
 void test("an append during the scan retries before taking the first lock", () => {
@@ -349,4 +352,139 @@ void test("an archive disappearing between listing and lstat retries before lock
     spy.mock.restore();
     syncBuiltinESMExports();
   }
+});
+
+void test("a warm review snapshot reads the archive cache without streaming the archive", (t) => {
+  const path = join(temp, "warm.jsonl");
+  const archive = path + ".archive-0000000000000001";
+  const usage = JSON.stringify({ event: "usage", data: "x".repeat(500_000) }) + "\n";
+  writeFileSync(archive, usage.repeat(4));
+  const previous = process.env.XDG_CACHE_HOME;
+  process.env.XDG_CACHE_HOME = temp;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = previous;
+  });
+  const now = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => now);
+  const batch = loadGovernanceArchives([archive], process.env, { reviewLines: true });
+  assert.equal(persistGovernanceSummaries(batch.pending), 1);
+  const inode = fs.statSync(archive).ino;
+  const original = fs.readSync;
+  let bytes = 0;
+  const spy = t.mock.method(fs, "readSync", (fd: number, ...args: unknown[]) => {
+    const n = (original as (...values: unknown[]) => number)(fd, ...args);
+    if (fs.fstatSync(fd).ino === inode) bytes += n;
+    return n;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(
+      race("warm", () => undefined),
+      { locks: 1, written: true },
+    );
+    assert.ok(bytes < 100_000, `read ${bytes} archive bytes`);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+void test("three conflicts after five seconds of lock wait skip the serialized reload", () => {
+  let locks = 0;
+  assert.throws(
+    () =>
+      race(
+        "contended",
+        (path, attempt) => {
+          locks = attempt;
+          fs.appendFileSync(path, JSON.stringify({ ...self, run_id: "other" }) + "\n");
+        },
+        undefined,
+        5000,
+      ),
+    { message: "the ledger changed meanwhile" },
+  );
+  assert.equal(locks, 3);
+});
+
+void test("review evidence, first-round manifest and CI finish before the short append lock", () => {
+  const path = join(temp, "short-lock.jsonl");
+  writeFileSync(path, "");
+  let locked = false;
+  const base = ports(path, STATE, []);
+  const slow = () => {
+    assert.ok(!locked, "slow work held the reviews lock");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+  };
+  const result = recordReview(
+    {
+      path,
+      record: { ...record, dirty: true },
+      now: "2026-01-01T12:30:45",
+      selfLimit: 2,
+      aliases: new Map(),
+      options: OPTIONS,
+      adjudicate: false,
+      coordinates: STATE.coordinates,
+    },
+    {
+      ...base,
+      locks: {
+        lock: (_lock, work) => {
+          locked = true;
+          try {
+            return work();
+          } finally {
+            locked = false;
+          }
+        },
+      },
+      tail: {
+        adjudications: () => (slow(), []),
+        evidence: () => (slow(), undefined),
+        manifest: () => (slow(), {}),
+        ci: () => (slow(), { failed: [], fixes: [] }),
+      },
+    },
+  );
+  assert.ok(result.kind === "recorded" && result.written);
+});
+
+void test("lax review archive reads preserve escaped NUL and skip malformed rows", () => {
+  assert.deepEqual(
+    race(
+      "archive-nul",
+      () => undefined,
+      (path) => {
+        writeFileSync(
+          path + ".archive-0000000000000001",
+          "bad\n" +
+            JSON.stringify({
+              ...self,
+              run_id: "earlier",
+              note: "a\0b",
+            }) +
+            "\n",
+        );
+      },
+    ),
+    { locks: 1, written: true },
+  );
+});
+
+void test("a duplicate key in an archived review still defers", () => {
+  silentDefer("a review row repeats a key", () =>
+    race(
+      "archive-duplicate",
+      () => undefined,
+      (path) => {
+        const row = JSON.stringify({ ...self, run_id: "earlier" });
+        writeFileSync(
+          path + ".archive-0000000000000001",
+          '{"run_id":"duplicate",' + row.slice(1) + "\n",
+        );
+      },
+    ),
+  );
 });

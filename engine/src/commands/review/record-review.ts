@@ -1,23 +1,17 @@
-// One reviewer turn under the reviews lock: _record_review (orch_review_rounds.py) from the lock to the
-// appended row. The lock (the SQLite file Python shares unless injected), the checkout names, the
-// ledger read, the identity decoration, the write admission and the write are ports; the turn rules,
-// the cap step and the report inputs are the ported ones with their hooks. Hooks later slices fill:
-// the adjudications (B4g2), the evidence receipts (X1/B4g4), the first-round manifest (B4g3) and the
-// CI read (B6).
-import { capStep } from "./cap-flow.ts";
-import type { CapHistory, CapHooks, Coordinates } from "./cap-flow.ts";
-import { put, truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
-import { withReviewSnapshot, type ReviewsLock } from "./record-snapshot.ts";
-import { reviewCheckoutNames, reviewView } from "./record-view.ts";
-import type { View, ViewPorts } from "./record-view.ts";
-import { reportInputs } from "./report-inputs.ts";
-import type { ReportInputs } from "./report-inputs.ts";
+import { capStep, type CapHistory, type CapHooks, type Coordinates } from "./cap-flow.ts";
+import { put, truthy, type Row } from "./projection.ts";
+import { withReviewSnapshot, type PrepareReview, type ReviewsLock } from "./record-snapshot.ts";
+import {
+  deferBeforeLock,
+  reviewCheckoutNames,
+  reviewView,
+  type View,
+  type ViewPorts,
+} from "./record-view.ts";
+import { reportInputs, type ReportInputs } from "./report-inputs.ts";
 import { Defer } from "./report-text.ts";
-import { appendedReview } from "./review-append.ts";
-import type { ReviewWrite } from "./review-append.ts";
-import { reviewTurn } from "./turn.ts";
-import type { Turn, TurnHooks } from "./turn.ts";
+import { appendedReview, type ReviewWrite } from "./review-append.ts";
+import { reviewTurn, type Turn, type TurnHooks } from "./turn.ts";
 import { pyEquals } from "./values.ts";
 
 export interface RecordInput {
@@ -68,7 +62,10 @@ export interface TailHooks {
 
 export interface RecordPorts extends ViewPorts {
   /** The reviews lock: `nodeLocks` over the file Python's `reviews_lock` takes, unless injected. */
-  readonly locks?: ReviewsLock;
+  readonly locks?: ReviewsLock & { readonly lockWaitMs?: number; readonly limitMs?: number };
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly preflight?: PrepareReview;
+  readonly accepted?: () => void;
   /** `os.path.realpath(path)`. */
   readonly realpath: (path: string) => string;
   /** `os.makedirs(folder, exist_ok=True)`. */
@@ -128,23 +125,29 @@ const recorded = (n: number, row: Row, record: Row, written: boolean): RecordedT
   return { kind: "recorded", n, row, record, ci, report, ...flags };
 };
 
+type Prepared = () => RecordedTurn;
+const unchanged =
+  (turn: RecordedTurn): Prepared =>
+  () =>
+    turn;
+
 type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
 
 /** `_append_review` and `_append_ledger`: the returned row, or why the admission holds the write. */
-function append(input: RecordInput, ports: RecordPorts, turn: Appending): Row | string {
+function append(input: RecordInput, ports: RecordPorts, turn: Appending) {
   const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, input.now);
   input.writing?.(effective);
   const decorated = ports.decorate(row);
-  return ports.write(decorated, ports.admit, input.beforeWrite) ?? effective;
+  return () => ports.write(decorated, ports.admit, input.beforeWrite) ?? effective;
 }
 
 /** A first self-review below the limit: the row as given with the checkout head. */
-function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): RecordedTurn {
+function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): Prepared {
   const { record } = input;
   if (record.event !== "self-review") throw new Defer("an event other than a review turn");
   const { rows, n } = view;
   if (n <= rows.length || rows.length >= input.selfLimit)
-    return recorded(rows.length, record, record, false);
+    return unchanged(recorded(rows.length, record, record, false));
   if (truthy(record._candidate)) throw new Defer("a staged self-review");
   if (input.rebaseFrom !== undefined || input.mergeFrom !== undefined)
     throw new Defer("a self-review of a range diff");
@@ -153,8 +156,11 @@ function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): R
   );
   const head = ports.turn.checkoutHead();
   if (truthy(head)) put(effective, "checkout_head", head);
-  const row = append(input, ports, { effective, previous: {}, added: [] });
-  return typeof row === "string" ? invalid(row) : recorded(n, row, effective, true);
+  const write = append(input, ports, { effective, previous: {}, added: [] });
+  return () => {
+    const row = write();
+    return typeof row === "string" ? invalid(row) : recorded(n, row, effective, true);
+  };
 }
 
 /** After the cap step: adjudications, evidence, the r1 manifest, CI, `--resolves` and unclassified findings. */
@@ -179,18 +185,18 @@ function tail(view: ReviewView, turn: TakenTurn, capped: Row, seen: CapHistory, 
   return { effective, ci: { lines, failed: ci.failed, fixes: ci.fixes } };
 }
 
-function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): RecordedTurn {
+function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): Prepared {
   const { record, rebaseFrom, mergeFrom, options, adjudicate, coordinates } = input;
   const { rows, peers } = view;
   const turn = reviewTurn(
     { record, rows, peers, rebaseFrom, mergeFrom, options, adjudicate, coordinates },
     ports.turn,
   );
-  if (turn.kind === "invalid") return invalid(turn.message);
+  if (turn.kind === "invalid") return unchanged(invalid(turn.message));
   const step = capStep(turn.previous, turn.effective, options, coordinates, ports.cap);
-  if (step.kind === "invalid") return invalid(step.message);
+  if (step.kind === "invalid") return unchanged(invalid(step.message));
   const done = tail(view, turn, step.row, step.seen, ports.tail);
-  if (typeof done === "string") return invalid(done);
+  if (typeof done === "string") return unchanged(invalid(done));
   const { effective, ci } = done;
   const { previous, earlier, n } = turn;
   const report = reportInputs(
@@ -198,16 +204,18 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
     { entries: view.report, shadowMatch: ports.shadowMatch, redesignRounds: ports.redesignRounds },
   );
   const written = !pyEquals(effective, previous);
-  const row = written ? append(input, ports, { ...turn, effective }) : effective;
-  if (typeof row === "string") return invalid(row);
+  const write = written ? append(input, ports, { ...turn, effective }) : () => effective;
   const last = earlier.at(-1)?.result;
   const repeated = truthy(previous);
   const fixRound = !repeated && (last === "findings" || last === "regression");
   const flags = { written, repeated, fixRound, earlier };
-  return { kind: "recorded", n, row, record: turn.record, ci, report, ...flags };
+  return () => {
+    const row = write();
+    if (typeof row === "string") return invalid(row);
+    return { kind: "recorded", n, row, record: turn.record, ci, report, ...flags };
+  };
 }
 
-/** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
   ports.write.check();
   const { record, aliases } = input;
@@ -222,11 +230,15 @@ export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTu
     repoTransfers: ports.repoTransfers,
     legacyItemRefs: ports.legacyItemRefs,
   };
-  return withReviewSnapshot(input.path, ports, target, (entries) => {
-    const view = reviewView(input.record, input.aliases, ports, entries, names);
-    if (view.kind === "invalid") return invalid(view.message);
+  const result = withReviewSnapshot(input.path, ports, target, (lines, current) => {
+    ports.preflight?.(lines, current);
+    const entries = deferBeforeLock(ports)();
+    const view = reviewView(input.record, input.aliases, ports, entries, new Set(names));
+    if (view.kind === "invalid") return unchanged(invalid(view.message));
     return input.record.event === "review-round"
       ? reviewRound(input, view, ports)
       : selfReview(input, view, ports);
   });
+  ports.accepted?.();
+  return result;
 }

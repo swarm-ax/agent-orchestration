@@ -2,7 +2,14 @@
 import { helpText } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import { deferralReason } from "../shared/result.ts";
-import { deferCapFlags, nodeRoundCapPorts } from "./node-cap-ports.ts";
+import {
+  deferCapFlags,
+  metered,
+  nodeRoundCapPorts,
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+  type LockMeter,
+} from "./node-cap-ports.ts";
 import { anchorRepoDir, Defer } from "./report-text.ts";
 import { runReviewRoundBrief } from "./review-round-brief.ts";
 import {
@@ -16,7 +23,9 @@ import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
 export function runReviewRoundCommand(
   argv: readonly string[],
-  ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home">,
+  ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home"> & {
+    lockMeter?: LockMeter | undefined;
+  },
 ): ScopeCommandResult {
   const help = helpText("review-round", argv, ctx.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
@@ -27,35 +36,47 @@ export function runReviewRoundCommand(
   });
   if (parsed.status !== "ok") return parsed;
   const [out, err] = [[] as string[], [] as string[]];
-  try {
-    if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
-    // The brief resolves its own root and names the directory as typed.
-    anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
-    deferCapFlags(parsed.namespace);
-    let admission;
+  const lockBudget = reviewsLockBudget(ctx.env);
+  return metered(lockBudget, ctx.lockMeter, () => {
     try {
-      admission = admitRound(parsed.namespace, ctx.cwd, ctx.env);
+      if (parsed.namespace.brief === true) return runReviewRoundBrief(parsed.namespace, ctx);
+      // The brief resolves its own root and names the directory as typed.
+      anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
+      deferCapFlags(parsed.namespace);
+      let admission;
+      try {
+        admission = admitRound(parsed.namespace, ctx.cwd, ctx.env);
+      } catch (error) {
+        if (deferralReason(error) !== undefined) throw error;
+        return { status: "defer", reason: "unsupported review inputs" };
+      }
+      const ports = nodeRoundCapPorts(parsed.namespace, {
+        admission,
+        lockBudget,
+        env: ctx.env,
+        cwd: ctx.cwd,
+        print: (l) => void out.push(l),
+        warn: (l) => void err.push(l),
+      });
+      const exitCode = runReviewRound(parsed.namespace, ports);
+      return {
+        status: "handled",
+        exitCode,
+        stdout: out.map((l) => `${l}\n`).join(""),
+        stderr: err.map((l) => `${l}\n`).join(""),
+      };
     } catch (error) {
-      if (deferralReason(error) !== undefined) throw error;
-      return { status: "defer", reason: "unsupported review inputs" };
+      // Python would queue on the same lock: fail closed instead.
+      if (error instanceof ReviewsLockTimeoutError)
+        return {
+          status: "handled",
+          exitCode: 1,
+          stdout: `action: ${error.message}; check active orch processes and rerun review-round\n`,
+          stderr: "",
+        };
+      const why = error instanceof Defer ? error.message : deferralReason(error);
+      if (why !== undefined) return { status: "defer", reason: why };
+      throw error;
     }
-    const ports = nodeRoundCapPorts(parsed.namespace, {
-      admission,
-      env: ctx.env,
-      cwd: ctx.cwd,
-      print: (l) => void out.push(l),
-      warn: (l) => void err.push(l),
-    });
-    const exitCode = runReviewRound(parsed.namespace, ports);
-    return {
-      status: "handled",
-      exitCode,
-      stdout: out.map((l) => `${l}\n`).join(""),
-      stderr: err.map((l) => `${l}\n`).join(""),
-    };
-  } catch (error) {
-    const why = error instanceof Defer ? error.message : deferralReason(error);
-    if (why !== undefined) return { status: "defer", reason: why };
-    throw error;
-  }
+  });
 }
