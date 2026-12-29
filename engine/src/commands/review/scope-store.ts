@@ -17,6 +17,7 @@ import {
 } from "./scope-prior.ts";
 
 export interface RecordScopeOptions {
+  readonly admission?: () => string | undefined;
   readonly git?: Git | undefined;
   readonly full?: boolean | undefined;
   readonly canonRepo?: CanonRepo | undefined;
@@ -134,7 +135,8 @@ export function recordScope(
         if (current.state === "conflict") return error(CONFLICT, current.advisory);
         if (current.advisory !== early.advisory || current.unresolved !== early.unresolved)
           return error(changed);
-        return undefined;
+        const refusal = options?.admission?.();
+        return refusal === undefined ? undefined : error(refusal);
       };
       return pre.withScopeLock(real, locks, () => {
         let answer: CommandResult | undefined;

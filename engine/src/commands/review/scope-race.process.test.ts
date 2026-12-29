@@ -19,7 +19,12 @@ import { after, test } from "node:test";
 
 import { stateTree } from "../../slice-router/host-shape/tree.ts";
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
-import { reviewsLockBudget, underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
+import {
+  ReviewsLockBudget,
+  reviewsLockBudget,
+  underReviewsLock,
+  type ReviewsLock,
+} from "./reviews-lock.ts";
 import { runScopeCommand } from "./scope-cli.ts";
 import { recordScope } from "./scope-store.ts";
 
@@ -420,3 +425,88 @@ void test("scope bounds a busy reviews lock by default", () => {
   assert.ok(child.stdout.includes("reviews lock busy for >0.005s"));
   assert.equal(readFileSync(path, "utf8"), "");
 });
+
+const pythonAdmission = String.raw`
+import sys
+sys.path.insert(0, sys.argv[1])
+import orch
+admission = orch._sibling_module("orch_identity_admission")
+original = admission.validate_effect
+def inject(*args, **kwargs):
+    with open(sys.argv[2], "wb") as target:
+        target.write(sys.stdin.buffer.read())
+    return original(*args, **kwargs)
+admission.validate_effect = inject
+sys.exit(orch.main(sys.argv[3:]))
+`;
+
+const assets = join(box, "assets.yaml");
+const config = readFileSync(join(repo, ".git/config"), "utf8");
+git("update-ref", "refs/remotes/origin/main", head);
+git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+for (const [change, file, replacement] of [
+  ["metadata", assets, "version: 1\nupdated: 2026-11-01\nfollowups: []\n"],
+  ["numeric policy", assets, "version: 1.0\n"],
+  ["instructions", "AGENTS.md", "# Changed\n"],
+  ["checkout policy", ".agents/orchestration.md", "# Changed\n"],
+  ["HEAD", ".git/HEAD", base + "\n"],
+  ["fetch", ".git/refs/remotes/origin/main", base + "\n"],
+  ["remote", ".git/config", config.replace("acme/widget", "acme/different")],
+  ["Git config", ".git/config", config + "[core]\n filemode = false\n"],
+  ["assets policy", assets, "preferences:\n  review:\n    enabled: true\n"],
+] as const)
+  void test(`scope matches Python on late ${change} changes`, (t) => {
+    writeFileSync(assets, "version: 1\n");
+    const filePath = resolve(repo, file);
+    mkdirSync(resolve(filePath, ".."), { recursive: true });
+    const before = existsSync(filePath) ? readFileSync(filePath) : undefined;
+    const restore = () =>
+      before ? writeFileSync(filePath, before) : rmSync(filePath, { force: true });
+    t.after(restore);
+    const { path } = ledger();
+    const argv = [
+      "scope",
+      "--base",
+      base,
+      "--head",
+      head,
+      "--ref",
+      "item 1",
+      "--ledger",
+      path,
+      "--assets",
+      assets,
+      "--author-role",
+      receipt.role,
+      "--author",
+      "claude:claude-opus-5-5@high",
+    ];
+    const py = spawnSync("python3", ["-c", pythonAdmission, scripts, filePath, ...argv], {
+      cwd: repo,
+      env: { ...env, AO_ENGINE: "python" },
+      input: replacement,
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    const allowed = change === "metadata";
+    assert.equal(py.status, allowed ? 0 : 1, py.stderr + py.stdout);
+    if (allowed) writeFileSync(path, "");
+    else assert.ok(py.stdout.includes("identity evidence changed"), py.stdout);
+    restore();
+    const budget = reviewsLockBudget(env);
+    const lock = budget.lock.bind(budget);
+    t.mock.method(ReviewsLockBudget.prototype, "lock", (name: string, work: () => unknown) => {
+      return lock(name, () => {
+        if (name.endsWith(".write.lock.sqlite")) writeFileSync(filePath, replacement);
+        return work();
+      });
+    });
+    const result = runScopeCommand(argv.slice(1), { cwd: repo, env });
+    assert.deepEqual(result, {
+      status: "handled",
+      exitCode: py.status,
+      stdout: py.stdout,
+      stderr: py.stderr,
+    });
+    assert.equal(readFileSync(path, "utf8").split("\n").length, allowed ? 2 : 1);
+  });

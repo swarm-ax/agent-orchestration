@@ -4,10 +4,10 @@ import { assetsPath, preference } from "../../core/entry.ts";
 import { family, loadTextCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
-import type { CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import type { Git } from "./refs.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
+import { scopeAdmission } from "./scope-admission.ts";
 import { recordScope } from "./scope-store.ts";
 
 type Context = { cwd: string; home?: string | undefined; env: h.Env };
@@ -32,7 +32,7 @@ export function scopeReceipt(
   range: { base: string; head: string },
   lines: string[],
   argv?: readonly string[],
-): CommandResult {
+): ReturnType<typeof recordScope> {
   if (a.head === null) {
     const status = git(["status", "--porcelain=v1", "--untracked-files=no"]);
     if (status.code !== 0 || status.text !== "")
@@ -40,11 +40,12 @@ export function scopeReceipt(
   }
   try {
     const ap = assets(a, ctx);
+    const config = h.readAssetsFile(ap);
+    const admission = scopeAdmission(root, ap, config.text);
     const parsed = parsePme(a.author);
     const catalogPath = catalogFile(a.catalog, ctx.env);
     const catalog = loadTextCatalog(resolve(ctx.cwd, catalogPath), ap);
     const model = parsed && resolveImplementer(catalog, parsed[1]);
-    const config = h.readAssetsFile(ap);
     const aliases = repoAliases(config.map);
     const repo = reviewCheckoutRepo({ cwd: root, env: ctx.env }, aliases);
     if (!model || !h.isStr(repo) || !h.isStr(a.ref) || !h.isStr(a.author_role))
@@ -84,6 +85,7 @@ export function scopeReceipt(
     const path = resolve(ctx.cwd, ledgerArg);
     const catalogArg = h.named(a.catalog) ?? `${dirname(catalogPath)}/scripts/../catalog.yaml`;
     return recordScope(path, config, { cwd: root, env: ctx.env }, row, a.now, lines, undefined, {
+      admission,
       git,
       full: a.full === true,
       canonRepo: (raw) => aliasRepo(raw, aliases),
