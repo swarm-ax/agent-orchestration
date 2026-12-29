@@ -327,8 +327,10 @@ function cli(
   const [log, lines]: [string[], string[]] = [[], []];
   const record = (entry: string) => Promise.resolve(log.push(entry));
   const github = {
-    pull: () => Promise.resolve(snapshot(pull)),
-    openPulls: () => Promise.resolve([...others, pull].map(snapshot)),
+    pullRest: () => Promise.resolve(snapshot(pull)),
+    openPullsRest: () => Promise.resolve([...others, pull].map(snapshot)),
+    unresolvedThreadCount: () => Promise.resolve(pull.threads.filter((done) => !done).length),
+    queuedAtRest: () => Promise.resolve(1),
     setBody: (_: number, body: string) => record(`body ${body}`),
     addLabel: (_: number, label: string) => record(`add ${label}`),
     removeLabel: (_: number, label: string) => record(`remove ${label}`),
