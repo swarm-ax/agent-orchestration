@@ -138,11 +138,66 @@ const cases: Case[] = [
     retro("--repo", "r", "--dispatch", "i", "--owner-approved", "x"),
     later,
   ),
+  c(
+    "owner approval placeholder evidence",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "evidence"),
+  ),
+  c(
+    "owner approval placeholder case-insensitive",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "Evidence-Ref"),
+  ),
+  c(
+    "owner approval invalid URL with query",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "https://example.com/a?x=1"),
+  ),
+  c(
+    "owner approval invalid URL with fragment",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "https://example.com/a#frag"),
+  ),
+  c(
+    "owner approval invalid URL with credentials",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "https://user@example.com/a"),
+  ),
+  c(
+    "owner approval over 256 chars",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "a".repeat(257)),
+  ),
+  c(
+    "owner approval valid URL with dispatch",
+    retro("--repo", "r", "--dispatch", "i", "--owner-approved", "https://example.com/approval/1"),
+    later,
+  ),
   c("file reservation", retro("--repo", "r", "--file", "g", "--claim", "c", "--rows", "1"), later),
   c("file with severity", retro("--repo", "r", "--file", "g", "--severity", "P1"), later),
   c("file release", retro("--repo", "r", "--file", "g", "--claim", "c", "--release"), later),
   c("landing lane", retro("--repo", "r", "--landing-lane", "docs"), later),
   c("upstream", retro("--repo", "r", "--upstream", "#1", "--claim", "c"), later),
+  c("upstream without claim", retro("--repo", "r", "--upstream", "#1")),
+  c(
+    "upstream with paths",
+    retro("--repo", "r", "--upstream", "#1", "--claim", "c", "--paths", "a"),
+  ),
+  c(
+    "upstream with issue",
+    retro("--repo", "r", "--upstream", "#1", "--claim", "c", "--issue", "#2"),
+  ),
+  c("upstream with rows", retro("--repo", "r", "--upstream", "#1", "--claim", "c", "--rows", "1")),
+  c("upstream with release", retro("--repo", "r", "--upstream", "#1", "--claim", "c", "--release")),
+  c(
+    "upstream with signature",
+    retro("--repo", "r", "--upstream", "#1", "--claim", "c", "--signature", "k:s:r"),
+  ),
+  c(
+    "upstream with issue body",
+    retro("--repo", "r", "--upstream", "#1", "--claim", "c", "--issue-body", "f.md"),
+    later,
+  ),
+  c(
+    "upstream exclusive with dispatch",
+    retro("--repo", "r", "--upstream", "#1", "--dispatch", "i"),
+    later,
+  ),
+  c("upstream exclusive with file", retro("--repo", "r", "--upstream", "#1", "--file", "g"), later),
   c("full", retro("--repo", "r", "--full")),
   c("full repeated", retro("--repo", "r", "--full", "--full")),
   c("full without repo", retro("--full")),

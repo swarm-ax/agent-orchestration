@@ -9,7 +9,6 @@ function threshold(key: string, fallback: number) {
   console.warn(`test-timing: Set ${key} to a positive number of milliseconds; using ${fallback}.`);
   return fallback;
 }
-const shortTimeout = threshold("AO_TEST_MIN_TIMEOUT_MS", 5000);
 const longSleep = threshold("AO_TEST_MAX_FIXED_SLEEP_MS", 1000);
 const name = (node: ESTree.Node | undefined): string =>
   node?.type === "Identifier"
@@ -159,24 +158,6 @@ export default definePlugin({
         },
       };
     }),
-    "no-fixed-listen-ports": rule((context) => ({
-      CallExpression(node) {
-        if (
-          !isTest(context.filename) ||
-          isProcess(context.filename) ||
-          !member(node.callee, "listen")
-        )
-          return;
-        const first = node.arguments[0];
-        const port =
-          first?.type === "ObjectExpression"
-            ? first.properties.find((p) => p.type === "Property" && name(p.key) === "port")
-            : first;
-        const portValue = port?.type === "Property" ? port.value : port;
-        if ((duration(portValue) ?? 0) > 0)
-          report(context, node, "Listen on port 0 and read the assigned port.");
-      },
-    })),
     "no-unit-child-processes": rule((context) => ({
       ImportDeclaration(node) {
         if (
@@ -208,34 +189,6 @@ export default definePlugin({
           report(context, node, "Move the test to a *.process.test.ts file.");
       },
     })),
-    "no-short-runtime-timeouts": rule((context) => {
-      const bindings = new Set(["test", "it", "describe"]);
-      return {
-        ImportDeclaration(node) {
-          if (["node:test", "test"].includes(node.source.value))
-            for (const specifier of node.specifiers) bindings.add(specifier.local.name);
-        },
-        CallExpression(node) {
-          if (!isTest(context.filename)) return;
-          if (!bindings.has(name(node.callee))) return;
-          for (const arg of node.arguments) {
-            if (arg.type !== "ObjectExpression") continue;
-            for (const prop of arg.properties)
-              if (
-                prop.type === "Property" &&
-                name(prop.key) === "timeout" &&
-                (duration(prop.value) ?? 0) > 0 &&
-                (duration(prop.value) ?? 0) < shortTimeout
-              )
-                report(
-                  context,
-                  prop,
-                  `Set the runtime timeout to at least ${shortTimeout} ms or add a reviewed exemption fragment.`,
-                );
-          }
-        },
-      };
-    }),
     "no-long-fixed-sleeps": rule((context) => {
       const names = ["setTimeout", "setInterval"];
       const aliases = new Set(names);

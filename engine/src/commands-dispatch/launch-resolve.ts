@@ -42,6 +42,7 @@ type LaunchResolveInput = {
   noProbe?: boolean | undefined;
   briefOutput?: boolean | undefined;
   clock?: RoutingClock | undefined;
+  ledger?: string | undefined;
 };
 type OfferFields = {
   provider: string;
@@ -95,12 +96,13 @@ type ResolveCtx = Pick<LaunchOffer, "harness" | "isCodex" | "preNotes"> & {
 
 const modelOf = (pair: string): string => pyStrip(pair.slice(pair.indexOf(":") + 1));
 const rungText = (p: string, pair: string, e: string): string => `${p}:${modelOf(pair)}@${e}`;
-const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock): RoutingEnv => ({
+const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock, ledger?: string): RoutingEnv => ({
   cwd: env.cwd,
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
   env: env.env ?? {},
   selectCapture: undefined,
+  ledgerPath: ledger,
   clock,
 });
 const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
@@ -328,9 +330,14 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
   if (!noProbe) deferNow("probe runs before launch resolution");
   if (env.repoRoot === "") deferNow("checkout root");
   try {
-    const host = loadSelectHost(toRoutingEnv(env, input.clock), spec.repo ?? "", undefined, {
-      untracked: { harness },
-    });
+    const host = loadSelectHost(
+      toRoutingEnv(env, input.clock, input.ledger),
+      spec.repo ?? "",
+      undefined,
+      {
+        untracked: { harness },
+      },
+    );
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
     const excluded = new Set(excludeProviders);
     const avail = raw.filter((pair) => !excluded.has(pair.slice(0, pair.indexOf(":"))));

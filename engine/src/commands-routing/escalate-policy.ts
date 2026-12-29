@@ -2,7 +2,7 @@
 // `preferences.orchestrator` (`_escalation_prefs`, `_orchestrator_prefs`), and the live cooldowns.
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { capacityNote } from "../outcomes/entry.ts";
+import { capacityOverlay } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { EscalationHost } from "./escalate-step.ts";
 import { cooled } from "./history.ts";
@@ -90,18 +90,42 @@ export function cooledView(host: SelectHost, pairs: readonly string[]): Escalati
     rows.some((row, at) => states.includes(String(row.event)) && row !== pooled[at])
   )
     deferNow("a cooldown under a provider alias needs Python");
-  return { assets: cooled(given, rows, resolve, now), poolId };
+  // The wait action prints the event's offset. An implicit local offset cannot be rendered as UTC.
+  return { assets: capacityOverlay(given, rows, resolve, now, true), poolId };
 }
 
-/** The note of each offer whose model is in a capacity backoff. */
-export function coolingNotes(host: EscalationHost, pairs: readonly string[]): string[] {
+/** The longest matching cooldown on each discovery route, in discovery order. */
+export function escalationCapacity(
+  host: EscalationHost,
+  pairs: readonly string[],
+): Map<string, number> {
   const { assets, poolId } = host.view;
-  return [...new Set(pairs)].flatMap((pair) => {
+  const { now, resolve } = host;
+  const ends = new Map<string, number>();
+  for (const pair of new Set(pairs)) {
     const cut = pair.indexOf(":");
     const mid = pair.slice(cut + 1);
-    const { pool } = models.providerState(assets, poolId(pair.slice(0, cut)), host.now);
-    const [model] = host.resolve(mid, true, true);
-    const note = capacityNote(models.modelGroup(pool, mid, model), mid, model, host.now);
-    return note === undefined ? [] : [`note: ${pair}: ${note}`];
+    const { pool } = models.providerState(assets, poolId(pair.slice(0, cut)), now);
+    const [model] = resolve(mid, true, true);
+    const locks = models.modelGroup(pool, mid, model)?.get("_capacity_models");
+    if (!(locks instanceof Map)) continue;
+    const keys = models.modelKeys(mid, model);
+    for (const key of locks.keys()) {
+      if (!keys.has(models.norm(key))) continue;
+      const end = models.parseTime(locks.get(key), now) ?? 0;
+      if (end > (ends.get(pair) ?? now.ms)) ends.set(pair, end);
+    }
+  }
+  return ends;
+}
+
+export function capacityLines(ends: ReadonlyMap<string, number>, now: models.Now): string[] {
+  return [...ends].map(([pair, end]) => {
+    const minutes = Math.floor((Math.floor((end - now.ms) / 1000) + 59) / 60);
+    return `note: ${pair}: capacity backoff (${minutes}m remaining)`;
   });
+}
+
+export function coolingNotes(host: EscalationHost, pairs: readonly string[]): string[] {
+  return capacityLines(escalationCapacity(host, pairs), host.now);
 }

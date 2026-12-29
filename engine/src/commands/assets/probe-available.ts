@@ -77,6 +77,7 @@ export function probeFollowups(a: YamlMap, st: Scope): Summary {
         flags: new Set(st.p.full ? ["--due", "--full"] : ["--due"]),
       },
       harness: st.harness,
+      available: offers,
       assetsPath: st.raw,
       catalog: "",
       plans: join(dirname(st.raw), "plans"),

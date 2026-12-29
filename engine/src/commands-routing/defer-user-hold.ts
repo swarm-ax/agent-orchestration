@@ -7,7 +7,8 @@ import { loadDeferHost } from "./defer-gate-host.ts";
 import { gateRepo, isSharedDefer, precheckGate } from "./defer-gate-io.ts";
 import { GATE_RECORD_WARNING, deferGatePorts, recordGate, type Gate } from "./defer-gate-ports.ts";
 import { isAssetsTargetError, recordResumeFollowup } from "./defer-hold-io.ts";
-import { validAfter, validateNeeds, yamlStr } from "./defer-needs.ts";
+import { afterProblem, validateNeeds, yamlStr } from "./defer-needs.ts";
+import { selectionActionLines, type SelectedPlan } from "./defer-plan.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 export type UserHoldCall = {
@@ -20,6 +21,7 @@ export type UserHoldCall = {
   nowFlag: string | undefined;
   present: boolean;
   argv: readonly string[];
+  selected?: SelectedPlan | undefined;
 };
 
 const refuse = (problem: string, next: string): RoutingResult =>
@@ -49,7 +51,12 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
       "defer --user-hold requires --needs (e.g. provider:<id>/<tier>)",
       "rerun defer --user-hold with --needs provider:<id>/<tier> (and optional --after <ISO>)",
     );
-  if (call.after !== undefined && !validAfter(call.after)) deferNow("--after format needs Python");
+  const badAfter = call.after === undefined ? undefined : afterProblem(call.after);
+  if (badAfter !== undefined)
+    return refuse(
+      badAfter,
+      "rerun defer --user-hold with an ISO --after timestamp (e.g. 2026-11-23T08:02:00+00:00)",
+    );
   if (!call.present) deferNow("missing assets file");
   const stamp = deferStamp(call.nowFlag, env);
   const host = loadDeferHost(true, env, call.ref, stampNow(stamp));
@@ -111,7 +118,7 @@ function holdCommit(call: UserHoldCall, env: RoutingEnv): RoutingResult {
     ...checked.notes,
     written.line,
     ...gateNotes,
-    action(`hold ${call.ref} as the user asked; ${fuMsg}`),
+    ...selectionActionLines(call.selected, `hold ${call.ref} as the user asked; ${fuMsg}`, true),
   ]);
 }
 

@@ -61,6 +61,9 @@ function claimRow(
   return claim as unknown as Plan["claim"];
 }
 
+const latestCap = (caps: readonly PyObject[]): PyObject | undefined =>
+  caps.find((row) => row.get("decision") === "close-and-redesign") ?? caps.at(-1);
+
 /** The `review-cap` row that claims the final review, evaluated on preloaded entries, when its
  * decision is unbound and pins this range. A used slot gives a stop, or nothing to claim. */
 function claimSlot(
@@ -90,7 +93,7 @@ function claimSlot(
     const turn = text(row.get("run_id"));
     return row.has("cap_decision") || (slot.run !== "" && sameRun(turn, slot.run));
   };
-  const last = caps.at(-1) ?? deferNow("no review-cap decision");
+  const last = latestCap(caps) ?? deferNow("no review-cap decision");
   if (caps.some((row) => row.has("cap_v1"))) deferNow("a correction cycle");
   if (last.get("decision") !== "final-review") deferNow("the cap decided otherwise");
   if (last.get("base") !== slot.base || last.get("head") !== slot.head)

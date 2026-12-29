@@ -78,6 +78,10 @@ def script(step):
     return textwrap.dedent(step.split("        run: |\n", 1)[1])
 
 
+def native_cache_write():
+    return re.search(r"NATIVE_CACHE_WRITE: >-\n((?:    .+\n)+)", text("native-engine"))[1].replace("\n", " ")
+
+
 def checkouts(name):
     """Every checkout's `with:` text; YAML aliases reuse one of them."""
     return [re.split(r"\n      - |\n\n  ", part, maxsplit=1)[0]
@@ -179,7 +183,7 @@ class Contract(unittest.TestCase):
             ("native-engine", "native-selection", "validation-source", {"merge_group", "push"}, None),
             ("native-engine", "native-selection", "prior-host", {"merge_group"}, False),
             ("native-engine", "native-selection", "hash-node", {"merge_group", "push"}, True),
-            ("native-engine", "native-linux-host", "host-key", {"pull_request"}, False),
+            ("native-engine", "native", "host-key", {"pull_request"}, False),
             ("native-engine", "native", "marker-checkout", {"pull_request", "merge_group"}, None),
             ("native-engine", "native", "marker-python", {"pull_request", "merge_group"}, None),
             ("native-engine", "native", "validation-key", {"pull_request", "merge_group"}, None),
@@ -192,11 +196,36 @@ class Contract(unittest.TestCase):
                 for event in callers:
                     self.assertEqual(bool(expression(guard, context(name, event, batch=True, **on))), bool(in_batch), event)
         save = re.search(r"actions/cache/save@.+\n        if: (.+)", text("typescript"))[1]
-        native = re.search(r"NATIVE_CACHE_WRITE: >-\n((?:    .+\n)+)", text("native-engine"))[1].replace("\n", " ")
-        for name, guard, events in (("typescript", save, {"merge_group", "push", "workflow_dispatch"}),
-                                    ("native-engine", native, {"merge_group", "push"})):
+        native = native_cache_write()
+        for name, guard, events, batch_events in (
+            ("typescript", save, {"merge_group", "push", "workflow_dispatch"}, set()),
+            ("native-engine", native, {"merge_group", "push"}, set(BATCH_CALLERS)),
+        ):
             self.assertEqual({event for event in EVENTS if expression(guard, context(name, event))}, events)
-            self.assertFalse([event for event in EVENTS if expression(guard, context(name, event, batch=True))])
+            written = {event for event in EVENTS if expression(guard, context(name, event, batch=True))}
+            self.assertEqual(written - {"push", "merge_group"}, batch_events)
+
+    def test_native_batch_writes_caches_only_from_the_first_lane_on_main(self):
+        guard = native_cache_write()
+
+        def writes(event, batch=True, **extra):
+            return bool(expression(guard, context("native-engine", event, batch=batch, **extra)))
+
+        self.assertTrue(writes("push", batch=False))
+        self.assertTrue(writes("merge_group", batch=False))
+        for event, extra in (("push", {"github.ref": "refs/heads/topic"}),
+                             ("merge_group", {"github.event.merge_group.base_ref": "refs/heads/topic"}),
+                             ("pull_request", {}), ("workflow_dispatch", {}), ("schedule", {})):
+            with self.subTest(event=event, extra=extra):
+                self.assertFalse(writes(event, batch=False, **extra))
+        for event in BATCH_CALLERS:
+            for lane in ("", "0", "1"):
+                for depth in ("", "0", "1", "2", "3", "4"):
+                    with self.subTest(event=event, lane=lane, bisect_depth=depth):
+                        inputs = {"github.event.inputs.lane": lane, "github.event.inputs.bisect_depth": depth}
+                        self.assertEqual(writes(event, **inputs), lane != "1" and depth in ("", "0"))
+            self.assertFalse(writes(event, **{"github.ref": "refs/heads/topic"}))
+        self.assertFalse(writes("pull_request"))
 
     def test_batch_runs_queue_process_shards(self):
         _, jobs_text = text("typescript").split("\njobs:\n", 1)
@@ -481,7 +510,7 @@ class CheckoutStallGuard(unittest.TestCase):
 
     def test_every_network_git_step_and_no_other_scope_sets_the_guard(self):
         guard = ['GIT_HTTP_LOW_SPEED_LIMIT: "1000"', 'GIT_HTTP_LOW_SPEED_TIME: "30"']
-        for name, checkout_count, fetch_count in (("validate", 1, 0), ("typescript", 8, 0), ("native-engine", 4, 1)):
+        for name, checkout_count, fetch_count in (("validate", 1, 0), ("typescript", 8, 0), ("native-engine", 6, 2)):
             with self.subTest(workflow=name):
                 steps = expanded_steps(name)
                 checkout = [step for step in steps if "uses: actions/checkout@" in step]

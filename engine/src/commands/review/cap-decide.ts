@@ -189,7 +189,9 @@ function corrected(turn: CapTurn, seen: Seen, hooks: DecideHooks): Seen | Planne
     return said(3, `run ${capCommand(turn, seen.ref)} ${range}`);
   }
   const cycle = hooks.replayCycle(seen.ref, seen.history, seen.options);
-  const { slot, final } = cycle;
+  const { slot } = cycle;
+  const closeRound = seen.history.rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  const final = closeRound ?? cycle.final;
   if (truthy(final)) {
     // Python marks a cycle changed only without a verdict; with one it would append and go on.
     if (cycle.changed) throw new Defer("a changed correction cycle has a final verdict");

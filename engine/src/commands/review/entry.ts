@@ -21,6 +21,19 @@ export * from "./ledger-read.ts";
 export * from "./lineage-round.ts";
 export * from "./linked-findings.ts";
 export * from "./manifest.ts";
+export {
+  MergeChainVerificationError,
+  REMERGE_FLAGS,
+  fullMergeReviewError,
+  linearDelta,
+  mergeChain,
+  mergeRequest,
+  mergeReviewEndpoints,
+  mergeUpdate,
+  remergeEmpty,
+  verifyMergeTree,
+  verifyReviewMergeChain,
+} from "./merge-chain.ts";
 export * from "./moved.ts";
 export * from "./new-round.ts";
 export * from "./node-cap-ports.ts";
@@ -53,6 +66,8 @@ export * from "./reviewed-range.ts";
 export * from "./risk-paths.ts";
 export * from "./round-commands.ts";
 export * from "./round-inputs.ts";
+export * from "./reconcile-merged.ts";
+export * from "./round-land.ts";
 export * from "./round-lineage.ts";
 export * from "./round-options.ts";
 export * from "./round-policy.ts";

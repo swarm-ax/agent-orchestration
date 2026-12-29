@@ -83,8 +83,6 @@ export const deferKey = (a: Row): void => {
 export const deferUnsupportedFlags = (a: Row): void => {
   deferKey(a);
   for (const k of DEFER) if (isSet(a[k])) defer(`${k} is not ported`);
-  if (a.merge_from !== undefined && a.merge_from !== null) defer("--merge-from is not ported");
-  if (a.land === true) defer("--land is not ported");
   if (!isSet(a.self_review) && isSet(a.resolves)) defer("--resolves is not ported");
 };
 export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets => {

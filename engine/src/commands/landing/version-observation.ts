@@ -8,7 +8,6 @@ import { defer } from "../review/node-round-helpers.ts";
 import type { Row } from "../review/projection.ts";
 import { isCommitSha, uniqueMergeBase } from "../review/refs.ts";
 import type { Git } from "../review/refs.ts";
-import { strict } from "./delta-ranges.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import { matchesUnionConflict } from "./version-union-conflict.ts";
 
@@ -55,6 +54,19 @@ type Range = readonly [base: string, head: string];
 
 const TREE = "^{tree}";
 const UPGRADE = "upgrade Git to support git merge-tree --write-tree";
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+export function strict(git: Git): Git {
+  return (args, input) => {
+    const res = git(args, input);
+    try {
+      UTF8.decode(res.stdoutBytes);
+    } catch {
+      return defer("non-utf8 git output");
+    }
+    if (res.stderr.includes("\uFFFD")) return defer("non-utf8 git output");
+    return res;
+  };
+}
 const unavailable = (
   missing: string,
   endpoints: readonly string[],

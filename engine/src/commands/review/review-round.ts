@@ -11,9 +11,16 @@
 import { repoAliases, type Aliases } from "../landing/identity.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { RecordedTurn, RecordInput } from "./record-review.ts";
-import type { Finish } from "./report-round.ts";
+import { capCommand, type Finish } from "./report-round.ts";
 import { Defer, direct, expandUser, held, isAscii, type Held, type Out } from "./report-text.ts";
-import { preLedger, selectedRound, type SelectionReads } from "./review-cli.ts";
+import {
+  finishAndLand,
+  preLedger,
+  selectedRound,
+  type LandCheckRun,
+  type LandPrecheck,
+  type SelectionReads,
+} from "./review-cli.ts";
 import {
   escalationThreshold,
   recordFailure,
@@ -100,8 +107,11 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly record: (input: RecordInput, context: RecordContext) => RecordedTurn;
   /** Whether `_store_imported_report` could act on this host: where it could, the round is Python's. */
   readonly reportStore?: (assets: RoundAssets) => boolean;
-  /** `_finish_recording(...)`: its lines and gate calls go through `out`, the round's held output. */
+  /** `_finish_recording(...)`, plus optional `--land` gate reason, precheck, and in-process `land-check`. */
   readonly finish: (input: Finishing, gate: Gate, retries: Retries, out: Out) => number;
+  readonly gateLastReason?: (gate: Gate) => string | undefined;
+  readonly precheckLand?: (ctx: LandPrecheck) => void;
+  readonly landCheck?: (args: Record<string, unknown>, print: Print) => LandCheckRun;
   /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
   readonly lineage?: (repoDir: string) => RoundLineage;
   /** `decide(...)` for `--cap`, else `_inspect_review`'s `--close-and-redesign`; without it they defer. */
@@ -214,6 +224,14 @@ function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
   };
 }
 
+function precheckLandTurn<G>(a: Row, round: Round, ref: string, record: Row, ports: RoundPorts<G>) {
+  if (a.land !== true) return;
+  if (ports.landCheck === undefined) throw new Defer("--land is not ported");
+  const { path, repoDir, assets } = round;
+  if (!truthy(record.dirty) && !truthy(record.unexecuted))
+    ports.precheckLand?.({ a, path, repoDir, ref, record, assets: assets.map });
+}
+
 /** `_review_round` from its options to the recorded turn, inside its `try`. */
 function recordTurn<G>(
   a: Row,
@@ -250,7 +268,7 @@ function recordTurn<G>(
       );
     return action(ports, 1, built.message);
   }
-  if (a.land === true) throw new Defer("--land is not ported");
+  precheckLandTurn(a, round, ref, built.row, ports);
   if (truthy(a.from_report) && ports.reportStore?.(assets) !== false)
     throw new Defer("the imported report store runs after the write");
   const threshold = escalationThreshold(assets);
@@ -271,22 +289,21 @@ function recordTurn<G>(
     );
   };
   let rendered: string | undefined;
+  const base = { path, record, now, selfLimit, aliases, rebaseFrom, mergeFrom, options };
   const input = {
-    path,
-    record,
-    now,
-    selfLimit,
-    aliases,
-    rebaseFrom,
-    mergeFrom,
-    options,
+    ...base,
     adjudicate,
     coordinates,
     target,
+    repoDir,
     // Python holds a row with unexecuted items for its verification after the write: its action is
     // rendered first, so a row the port cannot render defers before the write (b4i-r1 F1).
     writing: (row: Row) => {
-      if (truthy(row.unexecuted)) rendered = render(row);
+      if (
+        truthy(row.unexecuted) &&
+        !(row.full_rebase === true && row.cap_decision === "close-and-redesign")
+      )
+        rendered = render(row);
     },
     beforeWrite: out.commit,
   };
@@ -304,7 +321,7 @@ function guarded<T>(ports: Pick<RoundPorts<unknown>, "print">, run: () => T): T 
   try {
     return run();
   } catch (error) {
-    const reported = recordFailure(error);
+    const reported = recordFailure(error, ports.print);
     if (reported === undefined) throw error;
     return action(ports, 1, reported);
   }
@@ -321,9 +338,12 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const { turn, options, selfLimit, ref, threshold, retry } = taken;
   const recorded = turn.row;
   // A replayed row wrote nothing, so it renders its hold here, before the lineage runs.
-  const verification = truthy(recorded.unexecuted)
-    ? (taken.rendered ?? taken.render(recorded))
-    : undefined;
+  const closedRebase =
+    recorded.full_rebase === true && recorded.cap_decision === "close-and-redesign";
+  const verification =
+    !closedRebase && truthy(recorded.unexecuted)
+      ? (taken.rendered ?? taken.render(recorded))
+      : undefined;
   lineage.after(turn, {
     max_rounds: options.max_rounds,
     stop_on_regression: options.stop_on_regression,
@@ -334,26 +354,30 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   });
   if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
     return action(ports, 0, "candidate already recorded for this reviewer run");
+  if (closedRebase) {
+    const close = capCommand(a, ref, opened.repo, opened.repoDir, "--close-and-redesign");
+    return action(ports, 1, `review findings require redesign; run ${close}`);
+  }
   if (verification !== undefined) {
     out.write(() => ports.hold(gate, VERIFICATION));
     return action(ports, 3, verification);
   }
-  const { snapshot, total, rung } = turn.report;
   const { repo, repoDir: root, assets, path } = opened;
-  const report = { snapshot, total, rung, threshold, ci: turn.ci, fixRound: turn.fixRound };
-  const finishing = {
-    a,
-    path,
-    root,
-    repo,
-    ref,
-    options,
-    selfLimit,
-    n: turn.n,
-    recorded,
-    row: turn.record,
-  };
-  return ports.finish({ ...finishing, ...report, assets: assets.map }, gate, retry, out);
+  const { ci, fixRound, n, record: row } = turn;
+  const head = { a, path, root, repo, ref, options, selfLimit, n, recorded, row };
+  const fin: Finishing = { ...head, ...turn.report, threshold, ci, fixRound, assets: assets.map };
+  if (a.land !== true || ports.landCheck === undefined) return ports.finish(fin, gate, retry, out);
+  const runFinish = (cap: Out) => ({
+    rc: ports.finish(fin, gate, retry, cap),
+    lastReason: ports.gateLastReason?.(gate),
+  });
+  return finishAndLand({
+    finish: fin,
+    retries: retry,
+    runFinish,
+    runLandCheck: ports.landCheck,
+    out,
+  });
 }
 
 /**

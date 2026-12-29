@@ -111,6 +111,21 @@ const readRows = (p: string): Row[] =>
           const { idempotency_key: _k, ...rest } = JSON.parse(l) as Row;
           return rest;
         });
+/** A TS row without the `paths` Python never writes (#618), after checking its shape and trigger. */
+function withoutPaths({ paths, ...row }: Row): Row {
+  if (paths === undefined) return row;
+  const list = paths as string[];
+  assert.ok(
+    list.length > 0 && list.length <= 64 && list.every((p) => typeof p === "string" && p !== ""),
+  );
+  assert.deepEqual(list, [...new Set(list)].sort());
+  assert.ok(row.event === "review-round" && row.result !== "clean");
+  const classes = row.finding_classes as Record<string, number>;
+  const blocking = ["regression-vs-base", "security", "data-loss", "false-pass", "hang"];
+  assert.ok(blocking.some((kind) => (classes[kind] ?? 0) > 0));
+  return row;
+}
+
 const readGate = (l: string): unknown =>
   existsSync(`${l}.gates.json`) ? JSON.parse(readFileSync(`${l}.gates.json`, "utf8")) : undefined;
 
@@ -235,7 +250,6 @@ function buildArgs(
     ["--ref", ref, "--run-id", runId, "--result", "clean", "--adjudicate"],
     ["--ref", ref, "--cap"],
     [...range, "--dirty"],
-    [...range, "--merge-from", head],
   ];
   return { args: pick(deferred), expectDefer: true };
 }
@@ -274,7 +288,7 @@ function evalOp(
     py.stdout.replaceAll(m.pyLedger, "<L>"),
     tsStdout.replaceAll(m.tsLedger, "<L>"),
   ];
-  const [pyR, tsR] = [readRows(m.pyLedger), readRows(m.tsLedger)];
+  const [pyR, tsR] = [readRows(m.pyLedger), readRows(m.tsLedger).map(withoutPaths)];
   const [pyG, tsG] = [readGate(m.pyLedger), readGate(m.tsLedger)];
   const same =
     tsRc === py.rc &&

@@ -1,5 +1,5 @@
 // Differential parity and zero-write defer tests for `launch --now`, `--paths`, `--repo`, and
-// deferred `--ledger` (P-Select-Now+Tel 1b-A, Part of #618, Part of #2966).
+// (P-Select-Now+Tel 1b-A, Part of #618); `--ledger` is in `launch-ledger.process.test.ts`.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -191,13 +191,6 @@ for (const [label, extra, expectedReason] of [
     "launch --paths needs a path",
   ],
   ["empty --paths=", ["--paths="], "flag value needs argparse"],
-  ["--ledger flag (deferred to PR B)", ["--ledger", "custom.jsonl"], "flag needs argparse"],
-  ["--ledger attached (deferred to PR B)", ["--ledger=custom.jsonl"], "flag needs argparse"],
-  [
-    "--ledger beside --now (deferred to PR B)",
-    ["--ledger", "custom.jsonl", "--now", "2026-11-26T12:00:00Z"],
-    "flag needs argparse",
-  ],
   ["--repo flag (unsupported by Python launch)", ["--repo", "orchard"], "flag needs argparse"],
   ["--repo=flag (unsupported by Python launch)", ["--repo=orchard"], "flag needs argparse"],
 ] as const) {
