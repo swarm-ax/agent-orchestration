@@ -19,6 +19,7 @@ import {
   MAX_PROCESS_SHARDS,
   MAX_SHARD_WEIGHT_BUDGET,
   MUST_ANSWER_TEST,
+  budgetAdvisory,
   TARGET_SHARD_WEIGHT,
   computeShardPlan,
   isIgnoredPath,
@@ -910,4 +911,18 @@ void test("a change to any input of the native build selects the test of the nat
     assert.deepEqual(selectWith(importing, [listTest])(`engine/${added}`).files, [listTest]);
     assert.deepEqual(selectWith(importing, [])(`engine/${added}`).files, []);
   }
+});
+
+void test("shard budget advisory reports only an exceeded budget without blocking selection", () => {
+  const files = ["src/area/a.process.test.ts", "src/area/b.process.test.ts"];
+  const within = new Map(files.map((file) => [file, MAX_SHARD_WEIGHT_BUDGET]));
+  const over = new Map(files.map((file) => [file, MAX_SHARD_WEIGHT_BUDGET + 1]));
+  const plan = computeShardPlan(files, true, within);
+  assert.equal(budgetAdvisory(files, plan.shards, plan.totalWeight, within), undefined);
+  const result = selectProcessTests({ event: "merge_group", allFiles: files, weights: over });
+  assert.deepEqual(result.shards, ["1/2", "2/2"]);
+  assert.equal(
+    result.budgetAdvisory,
+    "maxShardWeight=2001s exceeds MAX_SHARD_WEIGHT_BUDGET=2000s; shards=2 totalWeight=4002s",
+  );
 });

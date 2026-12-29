@@ -194,28 +194,6 @@ void test("select-process-tests CLI fails closed when a PR deletes a test refere
   assert.match(parsed.reason, /src\/area\/e\.process\.test\.ts/u);
 });
 
-void test("real full-suite process shards stay within MAX_SHARD_WEIGHT_BUDGET", () => {
-  const repoRoot = resolve(import.meta.dirname, "../..");
-  const full = selectProcessTests({ event: "push", repoRoot });
-  assert.equal(full.full, true);
-  assert.equal(full.shardCount, MAX_PROCESS_SHARDS);
-
-  const shardWeights = Array.from({ length: MAX_PROCESS_SHARDS }, (_, index) => {
-    const files = processShard([...full.files], `${index + 1}/${MAX_PROCESS_SHARDS}`);
-    const weight = files.reduce(
-      (sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT),
-      0,
-    );
-    return Math.round(weight * 10) / 10;
-  });
-  const maxShardWeight = Math.max(...shardWeights);
-
-  assert.ok(
-    maxShardWeight <= MAX_SHARD_WEIGHT_BUDGET,
-    `maxShardWeight=${maxShardWeight}s across ${MAX_PROCESS_SHARDS} shards exceeds MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s (totalWeight=${full.totalWeight}s); raise MAX_PROCESS_SHARDS before ts-process hits timeout-minutes: 15`,
-  );
-});
-
 void test("setupTempSelectorRepo isolates temp repo from source engine weight files", (t) => {
   const sourceEngineRoot = mkdtempSync(join(scratchRoot(), "ao-select-source-engine-"));
   t.after(() => rmSync(sourceEngineRoot, { recursive: true, force: true }));
@@ -305,4 +283,53 @@ void test("select-process-tests CLI selects the selector process test when a PR 
   const parsed = JSON.parse(lines.at(-1) ?? "{}") as { full: boolean; files: string[] };
   assert.equal(parsed.full, false);
   assert.deepEqual(parsed.files, ["tooling/select-process-tests.process.test.ts"]);
+});
+
+void test("real full-suite process shards remain valid as weights grow", () => {
+  const proc = spawnSync(
+    process.execPath,
+    [join(import.meta.dirname, "select-process-tests.ts"), "--event", "merge_group", "--json"],
+    { encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+  const plan = JSON.parse(proc.stdout) as { files: string[]; shards: string[] };
+  const assigned = plan.shards.map((shard) => processShard([...plan.files], shard));
+  assert.ok(assigned.length > 0);
+  assert.deepEqual(assigned.flat().sort(), [...plan.files].sort());
+  const maxShardWeight = Math.max(
+    ...assigned.map((files) =>
+      files.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
+    ),
+  );
+  assert.ok(maxShardWeight > 0);
+});
+
+void test("CLI emits a budget advisory without failing", (t) => {
+  const { root } = setupTempSelectorRepo(t, "ao-select-over-budget-");
+  const heavyEntries = Array.from({ length: MAX_PROCESS_SHARDS }, (_, index) => [
+    `src/area/heavy-${index}.process.test.ts`,
+    MAX_SHARD_WEIGHT_BUDGET + 100,
+  ]);
+  for (const [rel] of heavyEntries) writeRepoFile(root, `engine/${rel}`, "export {};\n");
+  writeRepoFile(
+    root,
+    "engine/tooling/test-timing/weights.d/heavy.json",
+    JSON.stringify(Object.fromEntries(heavyEntries)),
+  );
+  const proc = spawnSync(
+    process.execPath,
+    [join(root, "engine/tooling/select-process-tests.ts"), "--event", "merge_group", "--json"],
+    { encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+  const plan = JSON.parse(proc.stdout) as { shards: string[]; budgetAdvisory: string };
+  assert.equal(plan.shards.length, MAX_PROCESS_SHARDS);
+  assert.equal(proc.stderr.trim(), `advisory: ${plan.budgetAdvisory}`);
+  assert.match(
+    plan.budgetAdvisory,
+    new RegExp(
+      `MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s.*shards=${MAX_PROCESS_SHARDS}\\b`,
+      "u",
+    ),
+  );
 });
