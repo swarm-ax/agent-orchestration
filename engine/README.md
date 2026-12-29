@@ -18,6 +18,8 @@ The Python tests verify the shared wire and hazard fixtures. To update fixtures 
 
 A manual `node engine/tooling/land-queue/cli.ts wait <pr>` can produce a second notice while queue-watch is active. When `enqueue` says the service will notify the thread, you can skip the manual wait.
 
+Queue-watch records a send intent by notice ID before invoking T3 and clears it when delivery is recorded. If the service restarts with an unconfirmed intent, the next eligible delivery carries a single `Possible repeat:` line and preserves the original fact keys. T3's send command has no idempotency key, so exactly-once delivery cannot be guaranteed. Queue-watch retries ambiguous attempts. If it cannot persist an intent, that notice remains pending and service health reports the write failure. The service retries on later passes so fixing the state directory restores delivery.
+
 ## Native development
 
 Run `pnpm start hook probe < event.json` from `engine/` to use the Node fallback.

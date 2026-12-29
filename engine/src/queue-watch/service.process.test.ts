@@ -218,6 +218,80 @@ void test("delivery opts in, holds without a database or during a question, and 
   assert.equal(existsSync(f.sent), false);
 });
 
+for (const [cut, write, after, priorSend, repeat] of [
+  ["before intent", 1, false, false, false],
+  ["after intent before send", 1, true, false, true],
+  ["after send before mark", 2, false, true, true],
+  ["during mark after rename", 2, true, true, false],
+] as const) {
+  void test(`restart ${cut} preserves delivery and labels only possible repeats`, (t) => {
+    const f = deliveryFixture(t, 'cat >>"$HOME/sent"\nprintf "\\n" >>"$HOME/sent"');
+    f.enable();
+    f.createDatabase(false);
+    const id = f.record()?.pending[0]?.id;
+    const preload = join(f.home, "cut.mjs");
+    writeFileSync(
+      preload,
+      `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      let writes = 0;
+      const rename = fs.renameSync;
+      fs.renameSync = (source, target) => {
+        const cut = target.endsWith("o~r~1.json") && ++writes === ${write};
+        if (cut && !${after}) process.kill(process.pid, "SIGKILL");
+        rename(source, target);
+        if (cut && ${after}) process.kill(process.pid, "SIGKILL");
+      };
+      syncBuiltinESMExports();`,
+    );
+    const stopped = f.run(["serve", "--once"], CLI, ["--import", preload]);
+    assert.equal(stopped.signal, "SIGKILL", stopped.stderr);
+    assert.equal(existsSync(f.sent), priorSend);
+    assert.equal(f.record()?.pending[0]?.sendIntent === true, repeat);
+    const restart = f.run(["serve", "--once"]);
+    assert.equal(restart.status, 0, restart.stderr);
+    assert.deepEqual(f.record()?.pending, []);
+    assert.equal(f.record()?.delivered[0]?.notice.id, id);
+    const lines = readFileSync(f.sent, "utf8").split("\n");
+    assert.equal(
+      lines.filter((line) => line.startsWith("Possible repeat:")).length,
+      Number(repeat),
+    );
+    const keys = lines.filter((line) => line.startsWith("Fact key: "));
+    assert.equal(keys.length, priorSend && repeat ? 2 : 1);
+    assert.equal(new Set(keys).size, 1);
+    assert.equal(keys[0]?.includes(id ?? "missing-id"), true);
+  });
+}
+
+void test("an intent write failure is visible and retries without losing the notice", (t) => {
+  const f = deliveryFixture(t);
+  f.enable();
+  f.createDatabase(false);
+  const id = f.record()?.pending[0]?.id;
+  const preload = join(f.home, "write-failure.mjs");
+  writeFileSync(
+    preload,
+    `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const rename = fs.renameSync;
+    fs.renameSync = (source, target) => {
+      if (target.endsWith("o~r~1.json")) throw Object.assign(new Error(), { code: "EACCES" });
+      rename(source, target);
+    };
+    syncBuiltinESMExports();`,
+  );
+  const failed = f.run(["serve", "--once"], CLI, ["--import", preload]);
+  assert.ok(failed.stderr.includes("queue notice send intent unavailable"), failed.stderr);
+  assert.equal(existsSync(f.sent), false);
+  assert.equal(f.record()?.pending[0]?.id, id);
+  assert.equal(f.record()?.pending[0]?.sendIntent, undefined);
+  assert.equal(f.run(["serve", "--once"]).status, 0);
+  assert.equal(f.record()?.delivered[0]?.notice.id, id);
+});
+
 void test("one service pass sends one message with both ready PRs to the same thread", (t) => {
   const f = deliveryFixture(t, 'cat >>"$HOME/sent"\nprintf "\\n" >>"$HOME/sent"');
   const detected = Date.now() - 60_000;
