@@ -244,13 +244,13 @@ function evaluate(c: Context, matching: readonly Pair[]) {
       continue;
     }
     if (
+      ready(r, c.options) &&
       !hasFullCoverage(
         c.rows.filter(([i]) => i < n).map(([index, row]): [unknown, rev.Row] => [index, row]),
         r.base,
         r.delta_from,
       )
     ) {
-      if (!ready(r, c.options)) defer("blocking delta without coverage");
       pending = { pair, required: null };
       continue;
     }
@@ -271,7 +271,9 @@ function evaluate(c: Context, matching: readonly Pair[]) {
       span(c.rc.git, pending.pair[1]) !== null
     )
       advice(c, pending.pair, pending.required);
-    defer("competing delta qualification");
+    // _needs_pending_delta cannot prefer a missing predecessor over a full review.
+    if (pending.required || eligible.every(([, r]) => rev.truthy(r.delta_from)))
+      defer("competing delta qualification");
   }
   return { reviews: unresolved(eligible), inheritedFindings: [...inherited] };
 }
@@ -318,6 +320,28 @@ function sameBase(
     defer("cross-base delta");
   return same;
 }
+// A clean history has no inherited findings or fixes to qualify. Still verify every
+// span before evaluating predecessor coverage in ledger order.
+function cleanDestination(
+  c: Context,
+  rows: Rows,
+  matching: readonly Pair[],
+  target: { base: string; head: string },
+) {
+  if (matching.some(([, r]) => r.head !== target.head)) return false;
+  if (
+    rows.some(
+      (r) =>
+        r.base !== target.base ||
+        r.result !== "clean" ||
+        !ready(r, c.options) ||
+        listed(r).length > 0,
+    )
+  )
+    return false;
+  for (const r of rows) if (rev.truthy(r.delta_from)) span(c.rc.git, r);
+  return true;
+}
 export function landing(
   rc: RC,
   rows: Rows,
@@ -332,6 +356,7 @@ export function landing(
   const options = rc.pol.lp.options as unknown as Options;
   const context = { rc, options, lines };
   const c = { ...context, rows: sameBase(context, rows, matching, target, probe) };
+  if (cleanDestination(c, rows, matching, target)) return { ...evaluate(c, matching), head, lines };
   const directIssue = checkSpans(c, head);
   if (directIssue && c.rows.length !== rows.length) defer("cross-base delta");
   if (matching.some(([, r]) => r.head !== head) && !directIssue) defer("carried delta");

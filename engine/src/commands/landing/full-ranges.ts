@@ -32,14 +32,33 @@ function byCodePoint(a: string, b: string): number {
   return x.length - y.length;
 }
 
-function front(git: Git, oid: string): string[] {
+function front(git: Git, oid: string): string[] | null {
   const out = git(["cat-file", "blob", oid]);
-  if (out.code !== 0) return defer("unreadable front matter");
+  if (out.code !== 0) return null;
   const text = out.text.startsWith("\uFEFF") ? out.text.slice(1) : out.text;
   const lines = text.match(SPLIT_LINES) ?? [];
   if (lines[0] !== "---\n" && lines[0] !== "---") return [];
   const end = lines.findIndex((line, i) => i > 0 && (line === "---\n" || line === "---"));
   return end < 0 ? lines : lines.slice(0, end + 1);
+}
+function frontIssue(git: Git, path: string, before: string, after: string) {
+  const left = front(git, before),
+    right = left === null ? null : front(git, after);
+  if (left === null || right === null) {
+    return path + " (unreadable front matter)";
+  }
+  if (left.length === right.length && left.every((line, idx) => line === right[idx]))
+    return undefined;
+  const beforeLines = new Set(left),
+    afterLines = new Set(right);
+  const keys = new Set<string>();
+  for (const line of [...beforeLines, ...afterLines]) {
+    const k = pythonRegex(String.raw`^([\w.-]+):`).exec(line)?.[1];
+    if (k !== undefined && beforeLines.has(line) !== afterLines.has(line)) keys.add(k);
+  }
+  return (
+    path + " (front matter" + (keys.size ? ": " + [...keys].sort(byCodePoint).join(", ") : "") + ")"
+  );
 }
 function outside(git: Git, paths: readonly string[], from: string, to: string) {
   if (!paths.length) return [];
@@ -61,22 +80,8 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
     const allowed = paths.some((x) => (x.endsWith("/") ? path.startsWith(x) : path === x));
     if (!allowed || (a !== "000000" && a !== "100644") || b !== "100644") bad.push(path);
     else if (a !== "000000" && !binary.includes(path)) {
-      const left = front(git, String(before)),
-        right = front(git, String(after));
-      if (left.length === right.length && left.every((line, idx) => line === right[idx])) continue;
-      const beforeLines = new Set(left),
-        afterLines = new Set(right);
-      const keys = new Set<string>();
-      for (const line of [...beforeLines, ...afterLines]) {
-        const k = pythonRegex(String.raw`^([\w.-]+):`).exec(line)?.[1];
-        if (k !== undefined && beforeLines.has(line) !== afterLines.has(line)) keys.add(k);
-      }
-      metadata.push(
-        path +
-          " (front matter" +
-          (keys.size ? ": " + [...keys].sort(byCodePoint).join(", ") : "") +
-          ")",
-      );
+      const issue = frontIssue(git, path, String(before), String(after));
+      if (issue !== undefined) metadata.push(issue);
     }
   }
   return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(byCodePoint), ...metadata];
@@ -218,6 +223,12 @@ export function fullRanges(
   );
   if (final > 0) reviews.splice(0, final);
   if (rows.some((r) => r.ref !== rc.pol.lp.legacyItem?.ref && deltas.hasEvidence(r))) {
+    if (
+      !reviews.length &&
+      rows.every((r) => r.base === base && r.result === "clean") &&
+      !open.length
+    )
+      return stale(rc, rows, target, paths, open);
     const lines = reports(text, equiv, target, rc);
     return deltas.landing(rc, rows, reviews, target, lines, probe);
   }

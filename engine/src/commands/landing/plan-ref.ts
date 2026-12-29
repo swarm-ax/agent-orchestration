@@ -26,12 +26,10 @@ const targetShape = rx(
 export function planRefArgumentHold(a: LandArgs): string | undefined {
   const label = optStr(a, "plan_ref");
   if (label === undefined) return undefined;
-  if (!isAscii(label)) throw new Defer("plan transfer argument shape");
   if (
     !given(a, "adapter") ||
     given(a, "forge_state") ||
-    claim(label) ||
-    !safe(label) ||
+    (isAscii(label) && (claim(label) || !safe(label))) ||
     !given(a, "target")
   )
     return INVALID;

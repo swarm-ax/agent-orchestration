@@ -222,3 +222,49 @@ void test("nonblocking target does not need a resolution", (t) => {
     0,
   );
 });
+
+void test("a blocking delta remains a finding without predecessor coverage", (t) => {
+  const { delta, parity, base } = pair(t);
+  parity([{ ...delta, resolves: [], ...findings }], 3, base, "review findings: run2");
+});
+
+void test("two clean delta reviews of one destination retain both receipts", (t) => {
+  const { first, delta, parity } = pair(t);
+  const clean = { ...delta, resolves: [] };
+  parity([first, clean, { ...clean, run_id: "third" }], 0);
+});
+
+void test("a clean full review is eligible beside a delta missing coverage", (t) => {
+  const { first, delta, parity } = pair(t);
+  parity(
+    [
+      { ...delta, resolves: [] },
+      { ...first, head: delta.head },
+    ],
+    0,
+  );
+});
+
+void test("stale clean delta history suggests the last covered head", (t) => {
+  const { first, delta, parity, commit, base } = pair(t);
+  commit("later");
+  parity([first, { ...delta, resolves: [] }], 3, base, "--delta-from " + delta.head);
+});
+
+void test("a clean predecessor needs no merge resolution", (t) => {
+  const { first, delta, parity } = pair(t, {}, true);
+  parity([first, { ...delta, resolves: [] }], 0);
+});
+
+for (const result of ["clean", "findings"]) {
+  void test("blocking delta after an uncovered implementer " + result + " round", (t) => {
+    const { first, delta, parity, base } = pair(t);
+    const source = { ...first, ...(result === "findings" ? findings : {}), role: "implementer" };
+    parity([source, { ...delta, ...findings, resolves: [] }], 3, base, "review findings: run2");
+  });
+}
+
+void test("a clean delta cannot borrow coverage from a later round", (t) => {
+  const { first, delta, parity, base } = pair(t);
+  parity([{ ...delta, resolves: [] }, first], 3, base, "restore the review");
+});
