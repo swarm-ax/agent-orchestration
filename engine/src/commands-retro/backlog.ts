@@ -18,7 +18,7 @@ const BACKLOG_VALUED = {
   "--now": null,
 } as const;
 
-const BACKLOG_SWITCHES = ["--full"] as const;
+const BACKLOG_SWITCHES: readonly string[] = ["--full"];
 
 const BACKLOG: Spec = {
   command: "backlog",

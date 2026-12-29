@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -77,6 +77,7 @@ export function requireNoPathOverrides(
  */
 export function checkRepoDir(cwd: string, repoDir: string): "missing" | "empty" {
   if (repoDir === "" || repoDir.startsWith("~")) deferNow("repo-dir needs expansion");
+  if (repoDir.split("/").includes("..")) deferNow("repo-dir has parent traversal");
   const full = resolve(cwd, repoDir);
   let lstat: ReturnType<typeof lstatSync>;
   try {
@@ -97,6 +98,15 @@ export function checkRepoDir(cwd: string, repoDir: string): "missing" | "empty" 
     return deferNow("repo-dir is a symlink");
   }
   if (!lstat.isDirectory()) return "missing";
+  let actual: string;
+  let expected: string;
+  try {
+    actual = realpathSync.native(full);
+    expected = isAbsolute(repoDir) ? full : join(realpathSync.native(cwd), relative(cwd, full));
+  } catch {
+    return deferNow("repo-dir unreadable");
+  }
+  if (actual !== expected) deferNow("repo-dir traverses a symlink");
   if (full !== resolve(cwd)) requireNoCheckout(full);
   return "empty";
 }

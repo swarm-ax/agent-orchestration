@@ -214,6 +214,17 @@ const cases: Case[] = [
     files: { "sub/AGENTS.md": "## Orchestration\n" },
     ...later,
   }),
+  c("repo dir parent of missing", retro("--repo", "r", "--repo-dir", "missing/.."), later),
+  c("repo dir symlink parent traversal", retro("--repo", "r", "--repo-dir", "ld/../empty"), {
+    files: { "deep/sub/keep.txt": "", "empty/keep.txt": "" },
+    links: { work: { ld: "deep/sub" } },
+    ...later,
+  }),
+  c("repo dir intermediate symlink to checkout", retro("--repo", "r", "--repo-dir", "lsub/x"), {
+    files: { "other/x/AGENTS.md": "## Orchestration\n- Retro: invalid\n" },
+    links: { work: { lsub: "other" } },
+    ...later,
+  }),
   c("repo dir tilde", retro("--repo", "r", "--repo-dir", "~repo"), later),
   c(
     "repo dir missing with signature",
