@@ -10,6 +10,7 @@ import {
   cutsNear,
   runCutPointMatrix,
   untilLocked,
+  type CutPointOutcome,
 } from "../../../tooling/concurrency/cut-points.ts";
 import * as gate from "../../../tooling/concurrency/gate-sandbox.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
@@ -71,11 +72,16 @@ void test("review-round records or defers cleanly under M2 rotation", () => {
   );
 });
 
+const approved = (outcome: CutPointOutcome<gate.Answer>): boolean =>
+  outcome.ok &&
+  outcome.value.exitCode === 0 &&
+  outcome.value.stdout.includes("action: review complete");
+
 void test("review-round never records a pass on a policy M6 changed before the lock", () => {
   const pick = untilLocked(cutsNear(gate.POLICY_CUTS, 0, 1));
   const report = runCutPointMatrix(setup(), review, gate.m6Policy, pick);
-  assert.ok(gate.passed(report.before) && !gate.passed(report.after));
-  assertSafety(report, gate.passed);
+  assert.ok(approved(report.before) && !approved(report.after));
+  assertSafety(report, approved);
 });
 
 void test("scope records through M1 creation, M2 rotation and M4 sibling noise", () => {
