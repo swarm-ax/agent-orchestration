@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 // Whether two reviewed ranges carry the same patch: `VersionObservation` in orch_gate_version_io.py
 // and `classify_version` in orch_gate_version.py. Every answer comes from Git objects, never from
@@ -8,6 +10,7 @@ import type { Row } from "../review/projection.ts";
 import { isCommitSha, uniqueMergeBase, type Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
 import { parseForgeItem } from "./forge-item.ts";
+import { detectReplayEffects, type EffectKind, type Env } from "./git-effects.ts";
 import { matchesUnionConflict } from "./version-union-conflict.ts";
 
 const defer = (why: string): never => {
@@ -51,21 +54,83 @@ export type VersionComparison = Readonly<{
 }>;
 /** The fields of `orch_gate_target.Target` that name objects and where to fetch them. */
 export type ObservedTarget = Readonly<Record<"tip" | "branch" | "remote", string | null>>;
+export type ReplayCache = Map<string, VersionReplay | Unavailable>;
+export type VersionObservationOptions = Readonly<{ env?: Env; replayCache?: ReplayCache }>;
 type ReplayOptions = Readonly<{ allowRewrite?: boolean; allowUnionConflict?: boolean }>;
 type Range = readonly [base: string, head: string];
+
+const REPLAY_DEFER_REASONS: Readonly<Record<EffectKind, string>> = {
+  "merge-driver": "cap replay uses merge driver",
+  "diff-driver": "cap replay uses diff driver",
+  filter: "cap replay uses git filter",
+  renormalize: "cap replay uses merge.renormalize",
+  "attributes-differ": "cap replay attributes differ",
+  "partial-object": "cap replay requires lazy fetch",
+  unreadable: "cap replay effects unreadable",
+};
+const ATTR_NAME = new TextEncoder().encode(".gitattributes");
+const SLASH_ATTR = new TextEncoder().encode("/.gitattributes");
+const SAFE_FLAGS = "--no-replace-objects -c core.fsmonitor=false -c core.hooksPath=/dev/null".split(
+  " ",
+);
+const ISO_FLAGS = [SAFE_FLAGS[0] ?? "", "--no-lazy-fetch", ...SAFE_FLAGS.slice(1)];
+const PROMISOR_RE = String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`;
+const ENV_A =
+  "GIT_ATTR_NOSYSTEM GIT_ATTR_SOURCE GIT_COMMON_DIR GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_CONFIG_PARAMETERS GIT_CONFIG_SYSTEM";
+const ENV_B =
+  "GIT_DIR GIT_GRAFT_FILE GIT_INDEX_FILE GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_WORK_TREE HOME XDG_CONFIG_HOME";
+const ENV_CACHE_KEYS = `${ENV_A} ${ENV_B}`.split(" ");
+type AttrProbe = readonly [args: readonly string[], input: Uint8Array | undefined, hash: string];
+const CACHE_PROBES = new WeakMap<ReplayCache, Map<string, readonly AttrProbe[]>>();
+const bytesHash = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+const endsWithBytes = (hay: Uint8Array, needle: Uint8Array): boolean =>
+  hay.length >= needle.length && needle.every((b, i) => hay[hay.length - needle.length + i] === b);
+const eqBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+function envDigest(env: Env): string {
+  const hash = createHash("sha256");
+  const keys = new Set<string>(ENV_CACHE_KEYS);
+  const count = Number(env["GIT_CONFIG_COUNT"] ?? "");
+  if (Number.isInteger(count) && count > 0)
+    for (let i = 0; i < count; i++) {
+      keys.add(`GIT_CONFIG_KEY_${i}`);
+      keys.add(`GIT_CONFIG_VALUE_${i}`);
+    }
+  const sorted: string[] = [];
+  for (const k of keys) sorted.push(k);
+  sorted.sort();
+  for (const k of sorted) {
+    const val = env[k];
+    hash.update(k);
+    hash.update(val === undefined ? "\0\x01" : `\0\x02${val}`);
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
 
 const TREE = "^{tree}";
 const UPGRADE = "upgrade Git to support git merge-tree --write-tree";
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const GLOBAL_SKIP = new Set(["--no-replace-objects", "--no-lazy-fetch", "--literal-pathspecs"]);
+export function gitCmd(args: readonly string[]): readonly string[] {
+  let i = 0;
+  while (i < args.length)
+    if (args[i] === "-c") i += 2;
+    else if (GLOBAL_SKIP.has(args[i] ?? "")) i += 1;
+    else break;
+  return args.slice(i);
+}
 export function strict(git: Git): Git {
   return (args, input) => {
     const res = git(args, input);
     try {
       // The overlap probe compares these payloads as bytes. Paths, object IDs,
       // front matter and diagnostics still require unambiguous text.
+      const cmd = gitCmd(args);
       const bytes =
-        (args[0] === "merge-file" && args.includes("--stdout")) ||
-        (args[0] === "cat-file" && args[1] === "blob" && args[2]?.includes(":"));
+        (cmd[0] === "merge-file" && cmd.includes("--stdout")) ||
+        (cmd[0] === "cat-file" && cmd[1] === "blob" && cmd[2]?.includes(":"));
       if (bytes !== true) UTF8.decode(res.stdoutBytes);
     } catch {
       return defer("non-utf8 git output");
@@ -175,10 +240,19 @@ export class VersionObservation {
   private readonly root: string;
   private readonly subject: string;
   private readonly target: ObservedTarget | null;
+  private readonly env: Env | undefined;
+  private readonly replayCache: ReplayCache;
+  private noLazySupported = true;
   /** The commits, and `HEAD^{tree}` names, that Git confirmed. */
   private readonly objects = new Map<string, string>();
 
-  constructor(git: Git, root: string, subject: string, target: ObservedTarget | null = null) {
+  constructor(
+    git: Git,
+    root: string,
+    subject: string,
+    target: ObservedTarget | null = null,
+    options?: VersionObservationOptions,
+  ) {
     // Python waits for Git here, so a timeout must not read as a missing object.
     this.rawGit = (args, input) => {
       const result = git(args, input);
@@ -188,6 +262,8 @@ export class VersionObservation {
     this.root = root;
     this.subject = subject;
     this.target = target;
+    this.env = options?.env;
+    this.replayCache = options?.replayCache ?? new Map();
   }
 
   private unknown(missing: string, ...ends: readonly string[]): Unavailable {
@@ -211,26 +287,52 @@ export class VersionObservation {
     return unavailable(missing, ends, recovery);
   }
 
+  /** Read-only Git with fsmonitor, hooks, replace refs, and lazy fetch disabled. */
+  private isolatedGit(args: readonly string[], input?: Uint8Array): GitResult {
+    const res = this.rawGit([...(this.noLazySupported ? ISO_FLAGS : SAFE_FLAGS), ...args], input);
+    if (!this.noLazySupported || res.code !== 129 || !res.stderr.includes("no-lazy-fetch"))
+      return res;
+    if (this.isPromisorRepo()) return defer("cap replay requires lazy fetch");
+    this.noLazySupported = false;
+    return this.rawGit([...SAFE_FLAGS, ...args], input);
+  }
+
+  private isPromisorRepo(): boolean {
+    return this.rawGit([...SAFE_FLAGS, "config", "--get-regexp", PROMISOR_RE]).code !== 1;
+  }
+
+  private storeLoadedLine(name: string, line: string): boolean {
+    const [oid = "", kind, ...rest] = line.split(" ");
+    const named = name.endsWith(TREE) ? kind === "tree" : kind === "commit" && oid === name;
+    if (named && rest.length === 0 && isCommitSha(oid)) {
+      this.objects.set(name, oid);
+      return false;
+    }
+    return line === "" || line.endsWith(" missing");
+  }
+
   /** `load_objects`: one batch confirms the exact commits (a tag, tree or blob is none) and trees. */
   loadObjects(row: Row, prior: Row): void {
     const ids = [row.base, row.head, prior.base, prior.head, this.target?.tip];
     const wanted = new Set<string>();
     for (const oid of ids)
       if (typeof oid === "string" && isCommitSha(oid)) wanted.add(oid).add(oid + TREE);
-    const names = [...wanted].filter((name) => !this.objects.has(name));
+    const names: string[] = [];
+    for (const name of wanted) if (!this.objects.has(name)) names.push(name);
     if (names.length === 0) return;
     const input = new TextEncoder().encode(names.map((name) => name + "\n").join(""));
-    const batch = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
-    const result = this.git(batch, input);
+    const result = strict((args, inp) => this.isolatedGit(args, inp))(
+      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      input,
+    );
     if (result.code !== 0) return;
     const output = result.stdout.endsWith("\n") ? result.stdout.slice(0, -1) : result.stdout;
     const lines = output.split("\n");
     if (lines.length !== names.length) return;
-    for (const [index, name] of names.entries()) {
-      const [oid = "", kind, ...rest] = (lines[index] ?? "").split(" ");
-      const named = name.endsWith(TREE) ? kind === "tree" : kind === "commit" && oid === name;
-      if (named && rest.length === 0 && isCommitSha(oid)) this.objects.set(name, oid);
-    }
+    let missing = false;
+    for (const [index, name] of names.entries())
+      if (this.storeLoadedLine(name, lines[index] ?? "")) missing = true;
+    if (missing && this.isPromisorRepo()) return defer("cap replay requires lazy fetch");
   }
 
   /** `read`: the version of one range; `loadObjects` must have read its commits. */
@@ -293,6 +395,221 @@ export class VersionObservation {
     return result;
   }
 
+  /** Confirm index-only `.gitattributes` blobs are local on promisor repos (no lazy fetch). */
+  private indexAttrsLocal(): boolean {
+    const bare = this.isolatedGit(["rev-parse", "--is-bare-repository"]);
+    if (bare.code !== 0) return false;
+    if (bare.stdout.trim() === "true") return true;
+    const ls = this.isolatedGit(["ls-files", "--stage", "-z"]);
+    if (ls.code !== 0) return false;
+    const oids: string[] = [];
+    for (let start = 0, i = 0; i <= ls.stdoutBytes.length; i++) {
+      if (i < ls.stdoutBytes.length && ls.stdoutBytes[i] !== 0) continue;
+      const row = ls.stdoutBytes.subarray(start, i);
+      start = i + 1;
+      const tab = row.indexOf(9);
+      if (tab === -1) continue;
+      const pathBytes = row.subarray(tab + 1);
+      if (!eqBytes(pathBytes, ATTR_NAME) && !endsWithBytes(pathBytes, SLASH_ATTR)) continue;
+      const oid = new TextDecoder().decode(row.subarray(0, tab)).split(" ")[1] ?? "";
+      if (!isCommitSha(oid)) return false;
+      oids.push(oid);
+    }
+    if (oids.length === 0) return true;
+    const batch = this.isolatedGit(
+      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      new TextEncoder().encode(oids.join("\n") + "\n"),
+    );
+    if (batch.code !== 0) return false;
+    const out = batch.stdout.endsWith("\n") ? batch.stdout.slice(0, -1) : batch.stdout;
+    const lines = out.split("\n");
+    return lines.length === oids.length && lines.every((l) => l !== "" && !l.endsWith(" missing"));
+  }
+
+  private treeAttrsLocal(rev: string, missing: ReadonlySet<string>): boolean {
+    const ls = this.isolatedGit(["ls-tree", "-r", "-z", rev]);
+    if (ls.code !== 0) return false;
+    for (let start = 0, i = 0; i <= ls.stdoutBytes.length; i++) {
+      if (i < ls.stdoutBytes.length && ls.stdoutBytes[i] !== 0) continue;
+      const row = ls.stdoutBytes.subarray(start, i);
+      start = i + 1;
+      const tab = row.indexOf(9);
+      if (tab === -1) continue;
+      const pathBytes = row.subarray(tab + 1);
+      if (!eqBytes(pathBytes, ATTR_NAME) && !endsWithBytes(pathBytes, SLASH_ATTR)) continue;
+      const oid = new TextDecoder().decode(row.subarray(0, tab)).split(" ")[2] ?? "";
+      if (!isCommitSha(oid) || missing.has(oid)) return false;
+    }
+    return true;
+  }
+
+  private rawDiffMap(from: string, to: string): Map<string, string> | undefined {
+    const res = this.isolatedGit([
+      "diff-tree",
+      "-r",
+      "--no-commit-id",
+      "--no-renames",
+      "--raw",
+      "--no-abbrev",
+      "--ignore-submodules=none",
+      "-z",
+      from,
+      to,
+      "--",
+    ]);
+    if (res.code !== 0 || res.stdout.includes("\uFFFD")) return undefined;
+    const fields = res.stdout === "" ? [] : res.stdout.split("\0");
+    if (fields.length > 0 && fields.pop() !== "") return undefined;
+    if (fields.length % 2 !== 0) return undefined;
+    const out = new Map<string, string>();
+    for (let i = 0; i < fields.length; i += 2) {
+      const meta = fields[i] ?? "";
+      const path = fields[i + 1] ?? "";
+      if (meta === "" || path === "") return undefined;
+      out.set(path, meta);
+    }
+    return out;
+  }
+
+  private hasDeleteEntry(diff: Map<string, string>): boolean {
+    for (const meta of diff.values()) if (meta.endsWith(" D")) return true;
+    return false;
+  }
+
+  private missingPromisorOids(
+    report: ReturnType<typeof detectReplayEffects>,
+    ends: readonly string[],
+  ): ReadonlySet<string> | undefined {
+    if (report.kinds.length !== 1 || report.kinds[0] !== "partial-object" || !this.noLazySupported)
+      return undefined;
+    const missing = new Set<string>();
+    for (const f of report.findings) {
+      if (f.oid === undefined || !isCommitSha(f.oid)) return undefined;
+      missing.add(f.oid);
+    }
+    return missing.size === 0 || ends.some((oid) => missing.has(oid)) ? undefined : missing;
+  }
+
+  /** Whether a disjoint, non-rename promisor replay is proven preserved purely by tree OIDs. */
+  private tryTreeIdentityReplay(
+    report: ReturnType<typeof detectReplayEffects>,
+    old: VersionFacts,
+    now: VersionFacts,
+    forward: boolean,
+    ends: readonly string[],
+  ): VersionReplay | undefined {
+    const missing = this.missingPromisorOids(report, ends);
+    if (missing === undefined || !this.indexAttrsLocal()) return undefined;
+    for (const rev of [old.base, now.base, old.head])
+      if (!this.treeAttrsLocal(rev, missing)) return undefined;
+    const left = this.rawDiffMap(old.base, now.base);
+    const right = this.rawDiffMap(old.base, old.head);
+    const actual = this.rawDiffMap(now.base, now.head);
+    if (!left || !right || !actual || right.size !== actual.size) return undefined;
+    if (
+      left.size > 0 &&
+      right.size > 0 &&
+      (this.hasDeleteEntry(left) || this.hasDeleteEntry(right))
+    )
+      return undefined;
+    for (const path of right.keys())
+      if (left.has(path) || actual.get(path) !== right.get(path)) return undefined;
+    return { tag: "replay", forward, tree: now.tree, conflict: false, unionConflict: false };
+  }
+
+  private stateDigest(configBytes: Uint8Array | undefined): string | undefined {
+    if (configBytes === undefined) return undefined;
+    const hash = createHash("sha256");
+    hash.update(envDigest(this.env ?? process.env));
+    hash.update("\0");
+    hash.update(configBytes);
+    return hash.digest("hex");
+  }
+
+  /** Gate `merge-tree` with pure effect detection before any replay can run drivers or filters. */
+  private requireIsolatedReplay(
+    old: VersionFacts,
+    now: VersionFacts,
+    forward: boolean,
+    ends: readonly string[],
+    union: boolean,
+  ): { treeReplay?: VersionReplay; configBytes?: Uint8Array; attrs: readonly AttrProbe[] } {
+    let configBytes: Uint8Array | undefined;
+    const attrs: AttrProbe[] = [];
+    const tap: Git = (args, input) => {
+      const res = this.rawGit(args, input);
+      if (res.code === 0 && args.includes("config") && args.includes("--show-scope"))
+        configBytes = res.stdoutBytes;
+      else if (res.code === 0 && args.includes("check-attr"))
+        attrs.push([args, input, bytesHash(res.stdoutBytes)]);
+      return res;
+    };
+    const report = detectReplayEffects(tap, {
+      mergeBase: old.base,
+      ours: now.base,
+      theirs: old.head,
+      ...(union ? { target: now.head } : {}),
+      includeDiffDrivers: false,
+      env: this.env ?? process.env,
+    });
+    if (!report.isolated) {
+      if (report.findings.some((f) => f.detail.startsWith("non-utf8 ")))
+        return defer("non-utf8 git output");
+      const fast = this.tryTreeIdentityReplay(report, old, now, forward, ends);
+      if (fast !== undefined)
+        return configBytes === undefined
+          ? { treeReplay: fast, attrs }
+          : { treeReplay: fast, configBytes, attrs };
+      return defer(REPLAY_DEFER_REASONS[report.kinds[0] ?? "unreadable"]);
+    }
+    if (report.promisor && !this.indexAttrsLocal())
+      return defer(REPLAY_DEFER_REASONS["partial-object"]);
+    return configBytes === undefined ? { attrs } : { configBytes, attrs };
+  }
+
+  private attrsMatch(key: string): boolean {
+    const probes = CACHE_PROBES.get(this.replayCache)?.get(key);
+    if (probes === undefined) return false;
+    return probes.every(([args, input, hash]) => {
+      const res = this.rawGit(args, input);
+      return res.code === 0 && bytesHash(res.stdoutBytes) === hash;
+    });
+  }
+
+  private replayKey(old: VersionFacts, now: VersionFacts, fwd: boolean, u: boolean, d: string) {
+    const t = this.target;
+    const base = [this.root, this.subject, t?.branch ?? null, t?.tip ?? null, t?.remote ?? null];
+    const ends = [old.base, old.head, now.base, now.head, old.target?.ref ?? null];
+    return `${JSON.stringify(base)}|${JSON.stringify(ends)}|${JSON.stringify(now.target?.ref ?? null)}|${fwd ? 1 : 0}|${u ? 1 : 0}|${d}`;
+  }
+
+  private cacheHit(keyArgs: readonly [VersionFacts, VersionFacts, boolean, boolean]) {
+    if (this.env === undefined || this.replayCache.size === 0) return undefined;
+    const cfg = this.isolatedGit(["config", "--list", "--show-scope", "-z"]);
+    const digest = cfg.code === 0 ? this.stateDigest(cfg.stdoutBytes) : undefined;
+    if (digest === undefined) return undefined;
+    const key = this.replayKey(...keyArgs, digest);
+    const cached = this.replayCache.get(key);
+    return cached !== undefined && this.attrsMatch(key) ? cached : undefined;
+  }
+
+  private saveCache(
+    keyArgs: readonly [VersionFacts, VersionFacts, boolean, boolean],
+    configBytes: Uint8Array | undefined,
+    attrs: readonly AttrProbe[],
+    outcome: VersionReplay | Unavailable,
+  ): VersionReplay | Unavailable {
+    const digest = this.env !== undefined ? this.stateDigest(configBytes) : undefined;
+    if (outcome.tag === "replay" && digest !== undefined) {
+      const key = this.replayKey(...keyArgs, digest);
+      this.replayCache.set(key, outcome);
+      const meta = CACHE_PROBES.get(this.replayCache) ?? new Map<string, readonly AttrProbe[]>();
+      meta.set(key, attrs);
+      CACHE_PROBES.set(this.replayCache, meta);
+    }
+    return outcome;
+  }
+
   /** Replay the old change on the new base; only Git's own merge result proves it is preserved. */
   private replay(
     old: VersionFacts,
@@ -310,12 +627,20 @@ export class VersionObservation {
       if (rejected !== undefined) return rejected;
     }
     const union = options.allowUnionConflict === true && forward && !retargeted(old, now);
+    const keyArgs = [old, now, forward, union] as const;
+    const hit = this.cacheHit(keyArgs);
+    if (hit !== undefined) return hit;
+    const gate = this.requireIsolatedReplay(old, now, forward, ends, union);
+    if (gate.treeReplay !== undefined)
+      return this.saveCache(keyArgs, gate.configBytes, gate.attrs, gate.treeReplay);
     const result = this.runMergeTree(old, now, forward, ends, union);
     if ("tag" in result) return result;
     const nul = union && result.stdout.includes("\0");
-    if (nul && result.code === 1 && matchesUnionConflict(this.rawGit, old, now, result.stdoutBytes))
-      return { tag: "replay", forward, tree: now.tree, conflict: false, unionConflict: true };
-    return this.replayTree(result, now.tree, ends, forward, nul);
+    const outcome =
+      nul && result.code === 1 && matchesUnionConflict(this.rawGit, old, now, result.stdoutBytes)
+        ? { tag: "replay" as const, forward, tree: now.tree, conflict: false, unionConflict: true }
+        : this.replayTree(result, now.tree, ends, forward, nul);
+    return this.saveCache(keyArgs, gate.configBytes, gate.attrs, outcome);
   }
 
   private replayTree(

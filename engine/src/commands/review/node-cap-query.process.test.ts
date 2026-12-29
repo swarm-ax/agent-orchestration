@@ -193,8 +193,18 @@ function run(name: string, b: string, hd: string, pin: boolean, expected: string
     assert.equal(native().status, "handled");
     assert.equal(read(), once);
   }
+  const subcommand = (line: string): string => {
+    const tokens = line.split(" ");
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i] ?? "";
+      if (tok === "-c" || tok === "-C" || tok === "--config-env") i += 1;
+      else if (tok === "" || tok.startsWith("-")) continue;
+      else return tok;
+    }
+    return "";
+  };
   for (const operation of ["merge-tree", "patch-id", "rev-list", "diff"]) {
-    const count = (xs: string[]) => xs.filter((x) => x.split(" ").includes(operation)).length;
+    const count = (xs: string[]) => xs.filter((x) => subcommand(x) === operation).length;
     assert.ok(count(actual) <= count(python), operation + " repeated in " + name);
   }
 }

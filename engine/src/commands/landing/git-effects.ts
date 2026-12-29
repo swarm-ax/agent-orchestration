@@ -119,7 +119,11 @@ function makeReport(list: readonly F[], promisor: boolean, renormalize: boolean)
     const k = [f.kind, f.path ?? "", f.attribute ?? "", f.driver ?? "", f.oid ?? ""].join("\0");
     return seen.has(k) ? false : (seen.add(k), true);
   });
-  const kinds = [...new Set(findings.map((f) => f.kind))].sort();
+  const seenKinds = new Set<EffectKind>();
+  for (const f of findings) seenKinds.add(f.kind);
+  const kinds: EffectKind[] = [];
+  for (const k of seenKinds) kinds.push(k);
+  kinds.sort();
   return { isolated: findings.length === 0, kinds, findings, promisor, renormalize };
 }
 
@@ -175,7 +179,8 @@ function readConfig(git: Git): Cfg | F {
   const isPromKey = (k: string) =>
     k === "extensions.partialclone" ||
     (k.startsWith("remote.") && (k.endsWith(".promisor") || k.endsWith(".partialclonefilter")));
-  const promisor = [...raw.keys()].some(isPromKey);
+  let promisor = false;
+  for (const k of raw.keys()) if (isPromKey(k)) promisor = true;
   const autocrlf = (raw.get("core.autocrlf") ?? []).some(
     (v) => (v ?? "").trim().toLowerCase() === "input" || parseBool(v) === true,
   );
@@ -260,7 +265,8 @@ function checkPromisor(ctx: Ctx, revs: readonly string[], oids: Set<string>, pat
       if (type === "blob" && isCommitSha(oid)) check.add(oid);
     }
   }
-  const list = [...check];
+  const list: string[] = [];
+  for (const o of check) list.push(o);
   if (list.length === 0) return [];
   const batch = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
   const out = runText(ctx, batch, "cat-file", ENC.encode(list.join("\n") + "\n"));
@@ -341,7 +347,7 @@ function evalAll(
   const tables: Map<string, Rec>[] = [];
   for (const src of new Set(["", ...revs])) {
     const tbl = readAttrs(ctx, src, paths);
-    if ("kind" in tbl) return [...out, tbl];
+    if (!(tbl instanceof Map)) return [...out, tbl];
     tables.push(tbl);
   }
   for (const path of paths) {
@@ -354,11 +360,20 @@ function evalAll(
   return out;
 }
 
+function sortedKeys(maps: readonly (Map<string, string> | undefined)[]): string[] {
+  const seen = new Set<string>();
+  for (const m of maps) if (m !== undefined) for (const p of m.keys()) seen.add(p);
+  const out: string[] = [];
+  for (const p of seen) out.push(p);
+  out.sort();
+  return out;
+}
+
 function evalDiff(ctx: Ctx, a: string, b: string, revs: readonly string[], allMerge: boolean) {
   const oids = new Set<string>();
   const diff = readDiff(ctx, a, b, oids);
-  if ("kind" in diff) return [diff];
-  const paths = [...diff.keys()].sort();
+  if (!(diff instanceof Map)) return [diff];
+  const paths = sortedKeys([diff]);
   return evalAll(ctx, revs, oids, paths, allMerge ? new Set(paths) : new Set());
 }
 
@@ -366,18 +381,26 @@ function analyzeReplay(ctx: Ctx, mb: string, ours: string, theirs: string, targe
   const revs = target !== undefined ? [mb, ours, theirs, target] : [mb, ours, theirs];
   const oids = new Set<string>();
   const left = readDiff(ctx, mb, ours, oids);
-  if ("kind" in left) return [left];
+  if (!(left instanceof Map)) return [left];
   const right = readDiff(ctx, mb, theirs, oids);
-  if ("kind" in right) return [right];
+  if (!(right instanceof Map)) return [right];
   const extra = target !== undefined ? readDiff(ctx, ours, target, oids) : undefined;
-  if (extra !== undefined && "kind" in extra) return [extra];
-  const paths = [
-    ...new Set([...left.keys(), ...right.keys(), ...(extra ? extra.keys() : [])]),
-  ].sort();
-  const cands = new Set([...left.keys()].filter((p) => right.has(p)));
-  const hasDel = (m: Map<string, string>) => [...m.values()].includes("D");
-  if (ctx.cfg.renames && left.size > 0 && right.size > 0 && (hasDel(left) || hasDel(right)))
-    for (const [p, s] of [...left, ...right]) if (s === "A") cands.add(p);
+  if (extra !== undefined && !(extra instanceof Map)) return [extra];
+  const paths = sortedKeys([left, right, extra]);
+  const cands = new Set<string>();
+  for (const p of left.keys()) if (right.has(p)) cands.add(p);
+  const hasDel = (m: Map<string, string>) => {
+    for (const v of m.values()) if (v === "D") return true;
+    return false;
+  };
+  if (ctx.cfg.renames && left.size > 0 && right.size > 0 && (hasDel(left) || hasDel(right))) {
+    left.forEach((s, p) => {
+      if (s === "A") cands.add(p);
+    });
+    right.forEach((s, p) => {
+      if (s === "A") cands.add(p);
+    });
+  }
   return evalAll(ctx, revs, oids, paths, cands);
 }
 
@@ -413,7 +436,7 @@ export function detectReplayEffects(git: Git, input: ReplayEffectsInput): GitEff
   const revs = target !== undefined ? [mb, ours, theirs, target] : [mb, ours, theirs];
   return runWith(git, revs, input, (c) => {
     const bases = readMergeBases(c, ours, theirs);
-    if ("kind" in bases) return [bases];
+    if (!Array.isArray(bases)) return [bases];
     if (bases.length > 1) return [mk("unreadable", `multiple merge bases for ${ours} ${theirs}`)];
     return analyzeReplay(c, mb, ours, theirs, target);
   });
@@ -431,7 +454,7 @@ export function detectMergeCommitEffects(
       if (parents.length !== 2) return [mk("unreadable", `expected 2-parent merge ${sha}`)];
       const [p1 = "", p2 = ""] = parents;
       const bases = readMergeBases(ctx, p1, p2);
-      if ("kind" in bases) return [bases];
+      if (!Array.isArray(bases)) return [bases];
       if (bases.length > 1) return [mk("unreadable", `multiple merge bases for ${sha}`)];
       return bases[0] !== undefined
         ? analyzeReplay(ctx, bases[0], p1, p2, sha)

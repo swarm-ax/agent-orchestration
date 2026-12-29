@@ -64,9 +64,12 @@ export function movedHold(
     return h.defer("post-cap range unavailable");
   const before = patchFiles(git, fin.base, fin.head);
   const after = patchFiles(git, b, hd);
-  const result = new VersionObservation(git, c.root, ref).transition(fin, b, hd, {
-    allowUnionConflict: true,
-  });
+  const result = new VersionObservation(git, c.root, ref, null, { env: c.env }).transition(
+    fin,
+    b,
+    hd,
+    { allowUnionConflict: true },
+  );
   if (result.error) {
     const { missing, endpoints, recovery } = result.error;
     const retry = authors.capCmd(c.a, ref, c.repo, c.root, "--base", b, "--head", hd);

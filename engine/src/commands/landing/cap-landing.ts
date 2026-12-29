@@ -120,7 +120,19 @@ function landed({ rc, seen, ref, stop, command }: Cap, observed: Observed): Outc
   if (base === undefined || (base === range.base && head === range.head))
     return { stopped: null, recovery: null, final: range };
   const env = rc.o.env;
-  const git = rev.reviewGit(rc.exec, { cwd: root, env, keepEnv: Object.keys(env) });
+  const isoEnv = {
+    ...env,
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
+    GIT_OPTIONAL_LOCKS: "0",
+  };
+  const baseGit = rev.reviewGit(rc.exec, {
+    cwd: root,
+    env: isoEnv,
+    keepEnv: Object.keys(isoEnv),
+  });
+  const git: rev.Git = (args, input) =>
+    baseGit(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], input);
   const target = { a: rc.a, root, repo: rc.pol.lp.repo ?? "", env, git };
   let action: string | undefined;
   try {
