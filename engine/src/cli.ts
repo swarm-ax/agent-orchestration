@@ -102,10 +102,13 @@ async function entry(): Promise<number | undefined> {
     }
   }
   if (process.argv.length === 3) {
+    const engine = process.env.AO_ENGINE ?? "";
+    const daemonBackend = process.env.AO_DAEMON_BACKEND ?? "";
+    const hybrid = engine === "hybrid" && (daemonBackend === "" || daemonBackend === "ts");
     if (
       process.platform !== "win32" &&
       process.argv[2] === "--rpc" &&
-      (await import("./env-backend.ts")).envBackend(process.env) === "ts"
+      ((await import("./env-backend.ts")).envBackend(process.env) === "ts" || hybrid)
     )
       return (await import("./node-rpc.ts")).nodeRpc();
   }
