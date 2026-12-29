@@ -26,11 +26,14 @@ import {
   resetTime,
   rewriteCache,
   saveCache,
+  spendWindowKeys,
+  STANDARD_WINDOW_KEYS,
   toFloat,
   tokenDigestOf,
   tryRealpath,
   type CacheRecord,
   type Value,
+  type WindowKeyOrders,
 } from "./probe-claude-cache.ts";
 import {
   prepareUsage,
@@ -136,8 +139,10 @@ function spendNote(extra: PyObject, spend: PyObject): string | undefined {
   return `${pyTruthy(currency) ? pyShown(currency) : "currency unspecified"}: ${amounts.join(", ")}`;
 }
 
-function bodyResult(body: PyJson, now: s.ProbeNow): s.ProbeSampleOutcome {
-  if (!isDict(body)) return s.unverified("usage request failed");
+type BodyDecision = { outcome: s.ProbeSampleOutcome; windowKeyOrders?: WindowKeyOrders };
+
+function bodyResult(body: PyJson, now: s.ProbeNow): BodyDecision {
+  if (!isDict(body)) return { outcome: s.unverified("usage request failed") };
   const active = [
     standardWindow(body.get("five_hour"), "5h", now),
     standardWindow(body.get("seven_day"), "7d", now),
@@ -146,6 +151,7 @@ function bodyResult(body: PyJson, now: s.ProbeNow): s.ProbeSampleOutcome {
   const enabled = extra.get("is_enabled") === true || spend.get("enabled") === true;
   const usage = s.usageSample(active, now.ms);
   const windows = [...(usage.windows ?? [])];
+  const windowKeyOrders: (readonly string[])[] = active.map(() => STANDARD_WINDOW_KEYS);
   if (enabled) {
     const informational = isDict(body.get("five_hour")) || isDict(body.get("seven_day"));
     const pct = percent(extra.get("utilization")) ?? percent(spend.get("percent"));
@@ -159,6 +165,7 @@ function bodyResult(body: PyJson, now: s.ProbeNow): s.ProbeSampleOutcome {
       if (cap === undefined) continue;
       cap.observed_at = s.utcSeconds(now.ms);
       windows.push(cap);
+      windowKeyOrders.push(spendWindowKeys(cap));
     }
   }
   // Spend can determine the summary only when neither standard bucket was returned.
@@ -166,12 +173,12 @@ function bodyResult(body: PyJson, now: s.ProbeNow): s.ProbeSampleOutcome {
   const summary = active.length
     ? usage
     : limit.sort((a, b) => Number(b.used_percent) - Number(a.used_percent))[0];
-  if (!summary) return s.unverified("no active usage windows returned");
+  if (!summary) return { outcome: s.unverified("no active usage windows returned") };
   const status_note = enabled ? spendNote(extra, spend) : undefined;
   const fields = { windows, spend_observed: enabled };
   const result: Record<string, unknown> = Object.assign({}, summary, fields);
   if (status_note !== undefined) result.status_note = status_note;
-  return { ok: true, result };
+  return { outcome: { ok: true, result }, windowKeyOrders };
 }
 
 const noted = (reason: string, last: string): s.ProbeSampleOutcome => ({
@@ -203,6 +210,7 @@ export type ClaudePrepared = {
   readonly plan: ClaudePlan;
   readonly tokenDigest: string | undefined;
   readonly verifyToken: () => string | undefined;
+  readonly windowKeyOrders: () => WindowKeyOrders | undefined;
 };
 
 type PrepareOptions = Options & {
@@ -251,6 +259,7 @@ export function prepareClaudePlan(
       plan: s.unverified(`no OAuth credentials in ${dir.shown}`),
       tokenDigest,
       verifyToken,
+      windowKeyOrders: () => undefined,
     };
   if (NON_HEADER.test(token)) return deferNow("Claude OAuth credential needs Python");
   if (Number.isNaN(s.utcEpoch(now.ms))) return deferNow("Claude usage clock outside UTC range");
@@ -264,6 +273,7 @@ export function prepareClaudePlan(
       : undefined;
   if (path !== undefined) checkCachePath(path);
   if (lexicalPath !== undefined) checkCachePath(lexicalPath);
+  let orders: WindowKeyOrders | undefined;
   const plan = cachedUsage(
     path,
     lexicalPath,
@@ -280,8 +290,11 @@ export function prepareClaudePlan(
         return false;
       }
     },
+    (next) => {
+      orders = next;
+    },
   );
-  return { plan, tokenDigest, verifyToken };
+  return { plan, tokenDigest, verifyToken, windowKeyOrders: () => orders };
 }
 
 function checkCaches(
@@ -290,10 +303,14 @@ function checkCaches(
   now: s.ProbeNow,
   context: s.ProbeSamplerContext,
   token: string,
+  onOrders: (orders: WindowKeyOrders | undefined) => void,
 ): { latest: CacheRecord; decided: s.ProbeSampleOutcome | undefined } {
   const { latest, choice } = evaluateCaches(path, lexicalPath, now, context, token);
   if (choice === undefined) return { latest, decided: undefined };
-  if (choice.kind === "hit") return { latest, decided: { ok: true, result: choice.result } };
+  if (choice.kind === "hit") {
+    onOrders(choice.windowKeyOrders);
+    return { latest, decided: { ok: true, result: choice.result } };
+  }
   return {
     latest,
     decided: noted(
@@ -311,15 +328,16 @@ function cachedUsage(
   token: string,
   prepare: () => () => Decoded | undefined,
   stillBound: () => boolean,
+  onOrders: (orders: WindowKeyOrders | undefined) => void,
 ): ClaudePlan {
-  const initial = checkCaches(path, lexicalPath, now, context, token).decided;
+  const initial = checkCaches(path, lexicalPath, now, context, token, onOrders).decided;
   if (initial !== undefined) return initial;
   // Admit the largest possible Retry-After before starting a charged request.
   if (outsideUtc(epochSeconds(now) + 86400)) deferNow("Claude usage clock outside UTC range");
   const request = prepare();
   return () => {
     // Recheck shared cache state before dispatch so a sibling's 429 cooldown or fresh hit applies.
-    const { latest, decided } = checkCaches(path, lexicalPath, now, context, token);
+    const { latest, decided } = checkCaches(path, lexicalPath, now, context, token, onOrders);
     if (decided !== undefined) return decided;
     const reply = request();
     if (reply === undefined) deferNow("Claude usage transport needs Python");
@@ -330,6 +348,7 @@ function cachedUsage(
       { entry: latest.entry, last: lastKnown(latest.result, latest.fetched) },
       token,
       stillBound,
+      onOrders,
     );
   };
 }
@@ -341,6 +360,7 @@ function settle(
   cache: { entry: PyObject; last: string },
   token: string,
   stillBound: () => boolean,
+  onOrders: (orders: WindowKeyOrders | undefined) => void,
 ): s.ProbeSampleOutcome {
   const ts = epochSeconds(now);
   // From this point even unexpected decoding or formatting errors must settle locally.
@@ -359,16 +379,17 @@ function settle(
       reply.body === undefined
     )
       return noted("usage request failed", cache.last);
-    const out = bodyResult(reply.body, now);
+    const { outcome: out, windowKeyOrders } = bodyResult(reply.body, now);
     if (
       out.ok &&
       typeof out.result.status_note === "string" &&
       out.result.status_note.includes(token)
     )
       return s.unverified("usage request failed");
+    onOrders(windowKeyOrders);
     // Do not cache a response if the credential or account symlink changed during the request.
     if (out.ok && stillBound())
-      saveCache(path, { result: out.result, fetched_at: ts, backoff_until: 0 });
+      saveCache(path, { result: out.result, fetched_at: ts, backoff_until: 0 }, windowKeyOrders);
     return out;
   } catch {
     return s.unverified("usage request failed");

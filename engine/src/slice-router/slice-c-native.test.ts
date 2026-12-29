@@ -56,13 +56,33 @@ void test("the native binary carries all 28 Slice C commands", () => {
   }
 });
 
+function normalizeResult(
+  result: ReturnType<typeof dispatchSliceC>,
+  dir: string,
+): ReturnType<typeof dispatchSliceC> {
+  if (result.status !== "handled") return result;
+  return {
+    ...result,
+    stdout: result.stdout.replaceAll(dir, "<SANDBOX>"),
+    stderr: result.stderr.replaceAll(dir, "<SANDBOX>"),
+  };
+}
+
 void test("each native command decides exactly what the full dispatcher decides", () => {
+  const nativeResults = new Map<string, ReturnType<typeof dispatchSliceC>>();
   inSandbox((ctx) => {
     for (const command of SLICE_C_COMMANDS) {
-      const argv = ARGV[command] ?? [];
+      nativeResults.set(
+        command,
+        normalizeResult(dispatchSliceCNative(command, ARGV[command] ?? [], ctx), ctx.cwd),
+      );
+    }
+  });
+  inSandbox((ctx) => {
+    for (const command of SLICE_C_COMMANDS) {
       assert.deepEqual(
-        dispatchSliceCNative(command, argv, ctx),
-        dispatchSliceC(command, argv, ctx),
+        nativeResults.get(command),
+        normalizeResult(dispatchSliceC(command, ARGV[command] ?? [], ctx), ctx.cwd),
         command,
       );
     }

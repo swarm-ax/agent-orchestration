@@ -1,11 +1,9 @@
-import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { preference } from "../../core/assets.ts";
+import type { YamlMap } from "../../core/yaml.ts";
 import { probeCapabilityLines } from "../../outcomes/capabilities.ts";
 import { deferNow } from "../shared/result.ts";
-import { checkUnscopedCapabilityProviders, hasFastTierDefault } from "./probe-accounts.ts";
-import { catalogPathFromCwd, collapseParents } from "./probe-caller.ts";
 import { requireReadOnlyCapabilityAssets } from "./probe-capability-file.ts";
 import type { probeClock } from "./probe-clock.ts";
 import {
@@ -15,42 +13,12 @@ import {
   readEvidence,
 } from "./probe-evidence.ts";
 export { checkProbeLayout };
-export { readCapabilityAssets } from "./probe-capability-file.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly home?: string;
 };
-
-const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-const nonempty = (value: string | undefined): string | undefined =>
-  value === "" ? undefined : value;
-
-function checkFastTierConfig(
-  cwd: string,
-  home: string,
-  env: NonNullable<ProbeCapabilitiesOptions["env"]>,
-  assets: string,
-): void {
-  for (const [override, defaultDir, file, backend] of [
-    [env.CODEX_HOME, ".codex", "config.toml", "codex"],
-    [env.CLAUDE_CONFIG_DIR, ".claude", "settings.json", "claude"],
-  ] as const) {
-    const configured = nonempty(override);
-    const dir = configured ?? `${home}/${defaultDir}`;
-    if (dir.startsWith("~")) deferNow("fast-tier config path needs Python resolution");
-    const path = collapseParents(`${catalogPathFromCwd(cwd, dir)}/${file}`);
-    let present: boolean;
-    try {
-      present = exists(path);
-    } catch {
-      deferNow("fast-tier config access needs Python");
-    }
-    if (present && hasFastTierDefault(path, backend, assets))
-      deferNow("fast-tier config needs Python");
-  }
-}
 
 class EvidenceUnavailable extends Error {}
 
@@ -85,7 +53,7 @@ export function planProbeEvidence(
         stamps,
         wallClockMs: clock.wall ? Math.floor(clock.now.ms) : undefined,
       });
-      if (cachePresent || p.fresh) requireReadOnlyCapabilityAssets(raw, snapshot, pendingWork());
+      if (cachePresent) requireReadOnlyCapabilityAssets(raw, snapshot, pendingWork());
       return probeCapabilityLines(rows, { asOf: clock.micros, stamps, full: p.full });
     } catch (error) {
       if (error instanceof EvidenceUnavailable) return [LEDGER_ADVISORY];
@@ -96,23 +64,24 @@ export function planProbeEvidence(
   return (committed) => (committed === true ? lines(true) : initial);
 }
 
+export function checkFreshCapabilityCache(
+  p: { capabilities: boolean; fresh: boolean },
+  env: NonNullable<ProbeCapabilitiesOptions["env"]>,
+  historyKind: string,
+): void {
+  if (p.capabilities && p.fresh && env.AO_LEDGER_CACHE !== "0" && historyKind === "append")
+    deferNow("capability cache refresh needs Python");
+}
+
 export function checkCapabilityConfiguration(
-  availableKind: string | undefined,
-  assets: Parameters<typeof checkUnscopedCapabilityProviders>[0],
+  capabilities: boolean,
+  assets: YamlMap,
   caller: {
-    env: NonNullable<ProbeCapabilitiesOptions["env"]>;
-    home: string;
-    cwd: string;
     raw: string;
     ledger: string | undefined;
   },
 ): void {
-  if (availableKind === undefined) return;
-  if (availableKind === "omitted") {
-    if (assets.has("harnesses")) deferNow("harnesses overlay");
-    checkFastTierConfig(caller.cwd, caller.home, caller.env, caller.raw);
-    checkUnscopedCapabilityProviders(assets, caller.env, caller.home);
-  }
+  if (!capabilities) return;
   const layout = preference(assets, "ledger.layout");
   checkProbeLayout(
     caller.ledger ?? join(dirname(resolve(caller.raw)), "ledger.jsonl"),

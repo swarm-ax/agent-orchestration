@@ -20,6 +20,20 @@ import { decodeJson } from "./probe-claude-transport.ts";
 import * as s from "./probe-sampler-common.ts";
 
 export type Value = PyJson | undefined;
+export type WindowKeyOrders = readonly (readonly string[])[];
+export const STANDARD_WINDOW_KEYS: readonly string[] = [
+  "used_percent",
+  "window",
+  "resets_at",
+  "observed_at",
+];
+export function spendWindowKeys(cap: s.ProbeRecord): readonly string[] {
+  const keys = ["used_percent", "window", "resets_at"];
+  if (cap.informational === true) keys.push("informational");
+  if (cap.status === "exhausted") keys.push("status");
+  keys.push("observed_at");
+  return keys;
+}
 
 const EMPTY: PyObject = new Map<string, PyJson>();
 export const dict = (value: Value): PyObject => (isDict(value) ? value : EMPTY);
@@ -138,9 +152,25 @@ export type CacheRecord = {
 };
 
 type CacheChoice =
-  | { readonly kind: "hit"; readonly result: s.ProbeRecord }
+  | {
+      readonly kind: "hit";
+      readonly result: s.ProbeRecord;
+      readonly windowKeyOrders: WindowKeyOrders;
+    }
   | { readonly kind: "backoff"; readonly until: number }
   | undefined;
+
+function cachedWindowKeyOrders(raw: Value): WindowKeyOrders {
+  if (!isList(raw)) return [];
+  const out: string[][] = [];
+  for (const item of raw) {
+    if (!isDict(item)) continue;
+    const keys: string[] = [];
+    item.forEach((_v, k) => keys.push(k));
+    out.push(keys);
+  }
+  return out;
+}
 
 function activeCache(raw: Value, now: s.ProbeNow): boolean {
   const windows = isList(raw) ? raw.filter(isDict) : [];
@@ -187,7 +217,14 @@ export function evaluateCaches(
     ts - latest.fetched < context.cacheTtl &&
     activeCache(latest.result.get("windows"), now)
   )
-    return { latest, choice: { kind: "hit", result: plainDict(latest.result) } };
+    return {
+      latest,
+      choice: {
+        kind: "hit",
+        result: plainDict(latest.result),
+        windowKeyOrders: cachedWindowKeyOrders(latest.result.get("windows")),
+      },
+    };
   if (ts < canonicalBackoff && outsideUtc(canonicalBackoff))
     deferNow("Claude usage cache timestamp outside UTC range");
   if (ts < canonicalBackoff)
@@ -207,17 +244,39 @@ export function readRecord(path: string): PyObject {
   }
 }
 
+function orderedKeys(value: s.ProbeConfig, keyOrder?: readonly string[]): string[] {
+  if (keyOrder === undefined) return Object.keys(value);
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const key of keyOrder) {
+    if (Object.hasOwn(value, key) && !seen.has(key)) {
+      seen.add(key);
+      keys.push(key);
+    }
+  }
+  for (const key of Object.keys(value)) if (!seen.has(key)) keys.push(key);
+  return keys;
+}
+
 // A new entry as json.dump writes it. Its timestamp and spend percentages are floats,
 // and its rounded standard percentages are ints when whole.
-function cacheJson(value: unknown): string {
-  if (s.isList(value)) return "[" + value.map(cacheJson).join(", ") + "]";
+function cacheJson(
+  value: unknown,
+  windowKeyOrders?: WindowKeyOrders,
+  keyOrder?: readonly string[],
+): string {
+  if (s.isList(value)) return "[" + value.map((v) => cacheJson(v)).join(", ") + "]";
   if (!s.isRecord(value)) return stringifyJsonAscii(value);
   const fields: string[] = [];
-  for (const [key, item] of Object.entries(value)) {
+  for (const key of orderedKeys(value, keyOrder)) {
+    const item = value[key];
     const asFloat =
       key === "fetched_at" ||
       (key === "used_percent" && ["monthly", "daily", "weekly"].includes(String(value.window)));
-    let text = cacheJson(item);
+    let text =
+      key === "windows" && s.isList(item) && windowKeyOrders !== undefined
+        ? "[" + item.map((w, i) => cacheJson(w, undefined, windowKeyOrders[i])).join(", ") + "]"
+        : cacheJson(item, key === "result" ? windowKeyOrders : undefined);
     if (asFloat && finite(item)) text = floatRepr(item);
     else if (key === "used_percent" && finite(item) && Number.isInteger(item))
       text = BigInt(item).toString();
@@ -249,8 +308,12 @@ function write(path: string | undefined, text: () => string): void {
 }
 
 /** Save a new entry. */
-export function saveCache(path: string | undefined, entry: s.ProbeConfig): void {
-  write(path, () => cacheJson(entry));
+export function saveCache(
+  path: string | undefined,
+  entry: s.ProbeConfig,
+  windowKeyOrders?: WindowKeyOrders,
+): void {
+  write(path, () => cacheJson(entry, windowKeyOrders));
 }
 
 /** Save an entry read before. It keeps the types it was read with. */

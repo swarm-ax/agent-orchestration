@@ -68,13 +68,18 @@ function prepareSampler(
   local: h.ProbeSamplers,
   account: ClaudeAccount | undefined,
 ) {
-  if (supplied === undefined && !c.p.capabilities) {
+  if (supplied === undefined) {
     if (kind === "claude" && account !== undefined) {
-      const { plan, tokenDigest, verifyToken } = prepareClaudePlan(cfg, c.now, context, {
-        env: c.env,
-        account,
-        verifyIdentity: () => realClaudeAccount(account.open, c.ops) === account.real,
-      });
+      const { plan, tokenDigest, verifyToken, windowKeyOrders } = prepareClaudePlan(
+        cfg,
+        c.now,
+        context,
+        {
+          env: c.env,
+          account,
+          verifyIdentity: () => realClaudeAccount(account.open, c.ops) === account.real,
+        },
+      );
       return {
         live: typeof plan === "function",
         reserve: true,
@@ -82,6 +87,7 @@ function prepareSampler(
         tokenDigest,
         verifyToken,
         effectiveKey: undefined as string | undefined,
+        windowKeyOrders,
         sample: typeof plan === "function" ? plan : () => plan,
       };
     }
@@ -98,6 +104,9 @@ function prepareSampler(
         tokenDigest: undefined as string | undefined,
         verifyToken: undefined as (() => string | undefined) | undefined,
         effectiveKey: agy.effectiveKey,
+        windowKeyOrders: undefined as
+          | (() => readonly (readonly string[])[] | undefined)
+          | undefined,
         sample: () => agy.sample(c.now),
       };
     }
@@ -112,6 +121,7 @@ function prepareSampler(
     tokenDigest: undefined as string | undefined,
     verifyToken: undefined as (() => string | undefined) | undefined,
     effectiveKey: undefined as string | undefined,
+    windowKeyOrders: undefined as (() => readonly (readonly string[])[] | undefined) | undefined,
     sample: () => fn(cfg, c.now, context),
   };
 }
@@ -129,8 +139,15 @@ function wrapPlan(
 ): () => ProbeTarget {
   const run = (): ProbeSample => {
     const out = plan.sample();
+    const orders = plan.windowKeyOrders?.();
     return out.ok
-      ? { kind: "verified", pid, cfg, result: out.result }
+      ? {
+          kind: "verified",
+          pid,
+          cfg,
+          result: out.result,
+          ...(orders === undefined ? {} : { windowKeyOrders: orders }),
+        }
       : { kind: "unverified", pid, text: out.error };
   };
   // Even a cached Claude reading reserves the account for this batch.
@@ -192,9 +209,7 @@ export function prepareTargets(
       const kind = cfg["kind"];
       if (typeof kind !== "string") deferNow("invalid probe kind");
       const account =
-        kind === "claude" && supplied === undefined && !c.p.capabilities
-          ? resolveClaudeAccount(cfg, c)
-          : undefined;
+        kind === "claude" && supplied === undefined ? resolveClaudeAccount(cfg, c) : undefined;
       if (account?.real !== undefined) {
         realHint = account.real;
         if (!seenByReal.has(account.real)) seenByReal.set(account.real, pid);

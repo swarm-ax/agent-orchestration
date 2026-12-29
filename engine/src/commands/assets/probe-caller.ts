@@ -26,7 +26,7 @@ export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 // Python opens the raw path but places the ledger, cache and catalog beside its collapsed form.
 // Collapse `..` only when both spellings reach the same folder.
-export function collapseParents(path: string): string {
+function collapseParents(path: string): string {
   const parts = path.split("/");
   const cut = parts.lastIndexOf("..") + 1;
   if (cut === 0) return path;

@@ -6,7 +6,7 @@ import { pools, providerConfig } from "../../reviewer-selection/entry.ts";
 import { opened, settingsFiles, type Source } from "../board/tick-pools.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
-import { claudeFastMode } from "./probe-accounts.ts";
+import { claudeFastMode } from "./probe-claude-settings.ts";
 import { profileLabel } from "./probe-text.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 

@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { hasFastTierDefault } from "./probe-accounts.ts";
 import { fastTierDefaults } from "./probe-fast-tier.ts";
 import { inspectCodexToml } from "./probe-toml.ts";
 
@@ -218,7 +217,15 @@ void test("F14: inline profiles resolve before approval pruning", (t) => {
   for (const [label, toml, extra] of cases) {
     const fast = !toml.includes('service_tier = "default"');
     const dir = sandbox(t, { "config.toml": toml });
-    assert.equal(hasFastTierDefault(join(dir, "config.toml"), "codex"), fast, label);
+    assert.equal(
+      fastTierDefaults(new Map(), {
+        catalog: new Map(),
+        cwd: dir,
+        env: { ...baseEnv(dir), CODEX_HOME: dir },
+      }).length > 0,
+      fast,
+      label,
+    );
     const { ts } = checkCliCase(t, `F14 ${label}`, toml, extra);
     assert.equal(ts.stdout.includes("restore "), fast, label);
   }
@@ -585,7 +592,6 @@ void test("uncertain TOML recursion defers at both tier consumers", (t) => {
     const raw = nested(limit + 1);
     assert.equal(inspectCodexToml(raw).kind, "defer");
     writeFileSync(path, raw);
-    assert.equal(hasFastTierDefault(path, "codex"), true);
     assert.throws(() => fastTierDefaults(new Map(), { cwd: root, env, catalog: new Map() }), {
       message: "fast-tier",
     });

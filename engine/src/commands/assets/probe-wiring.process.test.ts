@@ -157,12 +157,15 @@ function snapshot(home: string) {
   return fs.readdirSync(home).map((name) => [name, fs.readFileSync(join(home, name))]);
 }
 
-void test("live capability targets and unsupported flags defer before either lock", (t) => {
+void test("keyed capability and unsupported discovery flags defer before either lock", (t) => {
   const ts = fixture(t);
   fs.writeFileSync(ts.ledger, "{}\n");
   fs.writeFileSync(join(ts.home, "unsupported"), "{}");
   const before = snapshot(ts.home);
-  for (const flags of [["--capabilities"], ["--available", `@${join(ts.home, "unsupported")}`]]) {
+  for (const flags of [
+    ["--capabilities", "--idempotency-key", "test-key"],
+    ["--available", `@${join(ts.home, "unsupported")}`],
+  ]) {
     assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
     assert.deepEqual(snapshot(ts.home), before);
   }

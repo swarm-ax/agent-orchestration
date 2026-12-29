@@ -206,7 +206,6 @@ void test("unmodelled forms defer before dispatch or discovery and preserve the 
     ["--h=codex", "probe", ...live],
     ["--harness", "-3oops", "probe", ...live],
     ["--harness=codex", "probe", "--idempotency-key=fixture"],
-    ["--harness=codex", "probe", "--capabilities", "--provider=route"],
   ]) {
     assert.equal(
       await runNodePorted(argv, {

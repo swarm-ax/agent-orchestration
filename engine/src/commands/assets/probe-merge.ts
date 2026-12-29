@@ -196,22 +196,3 @@ export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: Pro
   }
   return next;
 }
-
-export function hasInvalidGroupValues(providers: readonly YamlMap[]): boolean {
-  for (const p of providers) {
-    const groups = p.get("groups");
-    if (!Array.isArray(groups)) continue;
-    for (const g of groups) {
-      if (!isMap(g)) continue;
-      const name = g.get("name");
-      if (name !== undefined && name !== null && typeof name !== "string") return true;
-      if (!has(typeof name === "string" ? name : undefined)) continue;
-      const pct = g.get("used_percent");
-      if (pct !== undefined && pct !== null && (typeof pct !== "number" || !Number.isFinite(pct)))
-        return true;
-      const models = g.get("models");
-      if (Array.isArray(models) && models.some((m) => typeof m !== "string")) return true;
-    }
-  }
-  return false;
-}

@@ -226,8 +226,34 @@ preferences:
   assert.deepEqual(tree(f), before);
 });
 
-for (const [name, probe, reason, args = []] of [
-  ["capabilities", "kind: antigravity, home: ~/other", "sampler 'antigravity'", ["--capabilities"]],
+void test("native Antigravity --capabilities matches Python", async (t) => {
+  const f = box(t, {
+    rows: A + row("other", "kind: antigravity, home: ~/other"),
+    args: [...ALL, "--capabilities"],
+  });
+  const py = oracle(f);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.equal(calls(f).length, 2);
+  const expected = tree(f);
+  f.seed();
+  assert.deepEqual(await native(f), py);
+  assert.deepEqual(tree(f), expected);
+});
+
+void test("native Antigravity defers untouched before dispatch: keyed capabilities", async (t) => {
+  const f = box(t, {
+    rows: A + row("other", "kind: antigravity, home: ~/other"),
+    args: [...ALL, "--capabilities", "--idempotency-key=test"],
+  });
+  const before = tree(f);
+  const { reasons, ...run } = await traced(f);
+  assert.deepEqual(run, { status: undefined, stdout: "", stderr: "" });
+  assert.deepEqual(reasons, []);
+  assert.deepEqual(calls(f), []);
+  assert.deepEqual(tree(f), before);
+});
+
+for (const [name, probe, reason] of [
   ["an invalid Claude account beside it", "kind: claude, config_dir: [x]", "unknown probe account"],
   ["an unknown account", "kind: antigravity, home: [x]", "unknown probe account"],
   [
@@ -237,7 +263,7 @@ for (const [name, probe, reason, args = []] of [
   ],
 ] as const) {
   void test(`native Antigravity defers untouched: ${name}`, async (t) => {
-    const f = box(t, { rows: A + row("other", probe), args: [...ALL, ...args] });
+    const f = box(t, { rows: A + row("other", probe), args: ALL });
     const before = tree(f);
     const { reasons, ...run } = await traced(f);
     assert.deepEqual(run, { status: undefined, stdout: "", stderr: "" });

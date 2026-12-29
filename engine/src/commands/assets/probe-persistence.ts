@@ -13,6 +13,57 @@ export type ProbeTarget = ReturnType<typeof defaults.prepareTargets>[number];
 export const listP = (a: YamlMap): YamlMap[] =>
   Array.isArray(a.get("providers")) ? (a.get("providers") as YamlValue[]).filter(h.isMap) : [];
 
+const DEFAULT_WINDOW_KEYS: readonly string[] = [
+  "used_percent",
+  "window",
+  "resets_at",
+  "observed_at",
+  "status",
+];
+
+function orderedWindow(
+  w: Record<string, unknown>,
+  prior?: readonly string[],
+): Map<string, pe.YamlFieldValue> {
+  const out = new Map<string, pe.YamlFieldValue>();
+  const keys =
+    prior === undefined
+      ? DEFAULT_WINDOW_KEYS
+      : prior.includes("status")
+        ? prior
+        : [...prior, "status"];
+  for (const k of keys)
+    if (Object.hasOwn(w, k) && w[k] !== undefined) out.set(k, w[k] as pe.YamlFieldValue);
+  for (const [k, v] of Object.entries(w))
+    if (!out.has(k) && v !== undefined) out.set(k, v as pe.YamlFieldValue);
+  return out;
+}
+
+function orderedFields(
+  raw: Record<string, unknown>,
+  windowKeyOrders?: readonly (readonly string[])[],
+): pe.ProviderFields {
+  const hasWindows = Array.isArray(raw["windows"]);
+  const hasGroups = Array.isArray(raw["groups"]);
+  if (!hasWindows && !hasGroups) return raw as pe.ProviderFields;
+  const out: Record<string, pe.YamlFieldValue> = { ...(raw as Record<string, pe.YamlFieldValue>) };
+  if (hasWindows) {
+    out["windows"] = (raw["windows"] as Record<string, unknown>[]).map((w, i) =>
+      orderedWindow(w, windowKeyOrders?.[i]),
+    );
+  }
+  if (hasGroups) {
+    out["groups"] = (raw["groups"] as Record<string, unknown>[]).map((g) => {
+      if (!Array.isArray(g["windows"])) return g as Record<string, pe.YamlFieldValue>;
+      return {
+        ...(g as Record<string, pe.YamlFieldValue>),
+        windows: (g["windows"] as Record<string, unknown>[]).map((w) => orderedWindow(w)),
+      };
+    });
+  }
+  return out;
+}
+
 export function mergeActs(
   { next: nextIn, assets: admitted }: Pick<ProbeContext["refresh"], "next" | "assets">,
   st: ProbeContext,
@@ -52,7 +103,7 @@ export function mergeActs(
     next = pe.editProviderLines(
       next,
       act.pid,
-      m.fields as pe.ProviderFields,
+      orderedFields(m.fields, act.windowKeyOrders),
       st.nowIso,
       m.clear,
       admitted,
