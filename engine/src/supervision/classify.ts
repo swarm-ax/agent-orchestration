@@ -2,8 +2,6 @@
 // `_conversation_observations` in skills/agent-orchestration/scripts/orch_snapshot.py, plus the
 // #498 self-assignment rule (the plan owner's own thread is never an unreported child).
 import { pythonRegex } from "../parity/regex.ts";
-import { emptyItem, nextClock, type PlanState } from "../plan-catalog/crdt.ts";
-import { readyItems as catalogReadyItems } from "../plan-catalog/ready.ts";
 import { parseStatePrefixes, stateKind, type StatePrefixes } from "../plan-catalog/states.ts";
 import type {
   Classification,
@@ -40,23 +38,52 @@ function hasResumeFollowup(
   return false;
 }
 
+/** Prerequisite-first Kahn pass matching `plan-catalog/ready.ts` and `orch.py item ready`. */
 function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
-  const clock = nextClock("markdown-import", 0);
-  const state: PlanState = {};
-  const order: string[] = [];
-  const exclude = new Set<string>();
+  const after = new Map<string, string[]>();
+  const dependents = new Map<string, string[]>();
+  const waiting = new Map<string, number>();
+  const byId = new Map<string, PlanItemInput>();
   for (const row of plan.items) {
-    const item = emptyItem();
-    item.fields.item = { value: row.id, clock };
-    item.fields.state = { value: row.state, clock };
-    item.fields.needsOwner = { value: row.needs ? "yes: owner" : "no", clock };
-    if (row.after !== undefined && row.after.length > 0)
-      item.fields.after = { value: row.after.join(", "), clock };
-    state[row.id] = item;
-    order.push(row.id);
-    if (row.held === true) exclude.add(row.id);
+    byId.set(row.id, row);
+    after.set(row.id, [...(row.after ?? [])]);
+    dependents.set(row.id, []);
+    waiting.set(row.id, 0);
   }
-  return catalogReadyItems(state, order, prefixes, exclude).map((row) => row.id);
+  for (const row of plan.items) {
+    const known = new Set((row.after ?? []).filter((dep) => after.has(dep)));
+    waiting.set(row.id, known.size);
+    for (const dep of known) dependents.get(dep)?.push(row.id);
+  }
+  const queue: string[] = [];
+  for (const row of plan.items) {
+    if ((waiting.get(row.id) ?? 0) === 0) queue.push(row.id);
+  }
+  const finished = new Set<string>();
+  const ready = new Set<string>();
+  for (const id of queue) {
+    const item = byId.get(id);
+    const deps = after.get(id) ?? [];
+    const kind = item === undefined ? undefined : stateKind(item.state, prefixes);
+    const dupDeps = new Set(deps).size !== deps.length;
+    const blocked =
+      item === undefined ||
+      item.needs ||
+      kind === undefined ||
+      kind === "needs-owner" ||
+      kind === "blocked" ||
+      dupDeps;
+    if (!blocked && deps.every((dep) => finished.has(dep))) {
+      if (kind === "done") finished.add(id);
+      else if (kind === "pending" && item.held !== true) ready.add(id);
+    }
+    for (const next of dependents.get(id) ?? []) {
+      const left = (waiting.get(next) ?? 1) - 1;
+      waiting.set(next, left);
+      if (left === 0) queue.push(next);
+    }
+  }
+  return plan.items.filter((row) => ready.has(row.id)).map((row) => row.id);
 }
 
 function isWaitingExternal(row: ConversationRow | undefined, now: Instant, minutes: number) {
