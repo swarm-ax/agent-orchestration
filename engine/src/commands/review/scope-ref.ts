@@ -40,6 +40,11 @@ const SHORT = pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const MANGLED = pythonRegex(String.raw`^https?:-`, "i");
 
+const FLAT = pythonRegex(
+  String.raw`-(?:pull-requests|pulls?|merge_requests|issues)-([0-9]+)(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview))?\Z`,
+  "i",
+);
+
 const github = (repo: string): boolean => repo.startsWith("github.com/");
 
 function urlClaim(value: string): Claim {
@@ -213,19 +218,22 @@ function statedLabels(row: Row): string[] {
 export function sharesItem(row: Row, subject: Subject): boolean {
   const { claim, raw } = subject;
   const cleaned = cleanRef(raw);
-  const label = text(row, "ref");
+  const labels = statedLabels(row);
+  // The ledger cuts a label at 64 characters, and one may encode its number.
+  const cut = (value: string) =>
+    (value.length === 64 && cleaned?.startsWith(value) === true) ||
+    (cleaned?.length === 64 && cleanRef(value) === cleaned);
+  if (labels.some((value) => value.includes("%") || cut(value))) return true;
   if (claim === undefined) {
-    const fact = row.get("ref_identity");
-    const facts =
-      fact instanceof Map ? [text(fact, "local_id"), text(fact, "claim")] : ([] as string[]);
     const wanted = new Set([raw, cleaned ?? raw]);
-    const stated = [label, ...facts].flatMap((value) => [value, cleanRef(value) ?? value]);
+    const stated = labels.flatMap((value) => [
+      value,
+      cleanRef(value) ?? value,
+      claimOf(value)?.item ?? value,
+    ]);
     return wanted.has(candidateNumber(row) ?? "") || stated.some((value) => wanted.has(value));
   }
-  // A label the ledger cut at 64 characters states no number, and one may pad or encode it.
-  if (label.length === 64 && cleaned?.startsWith(label) === true) return true;
-  if (cleaned?.length === 64 && cleanRef(label) === cleaned) return true;
-  if (statedLabels(row).some((value) => value.includes("%"))) return true;
+  // A label may pad its number with zeros.
   let first = 0;
   while (claim.item[first] === "0" && first < claim.item.length - 1) first += 1;
   return mentions(row, `0*${claim.item.slice(first)}`);
@@ -283,6 +291,11 @@ function shadowDiff(
 const otherRepo = (a: Key | undefined, b: Key | undefined): boolean =>
   a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.repo !== b.repo;
 
+/** `_FLAT` and `_FLAT_NAV`: the number of a URL flattened into a label, on any of its pages. */
+function flatItem(label: string): string | undefined {
+  return label.length === 64 || label.includes("#") ? undefined : FLAT.exec(label)?.[1];
+}
+
 /** An exact label of this subject, which the projection admits without proof of identity. */
 function exactLabel(row: Row, subject: Subject): boolean {
   const label = row.get("ref");
@@ -290,12 +303,9 @@ function exactLabel(row: Row, subject: Subject): boolean {
   if (otherRepo(decodeRow(row), subject.key)) return false;
   const { name = "", item = "" } = subject.claim ?? {};
   if (name === "" || item === "" || label !== cleanRef(subject.raw)) return false;
-  // A row with no identity states its number only in the label, even one cleaning mangled.
-  return (
-    candidateNumber(row) === item ||
-    claimOf(text(row, "ref"))?.item === item ||
-    (!row.has("ref_identity") && text(row, "ref").endsWith(`-${item}`))
-  );
+  // A label states its number whatever the row's identity says, even one cleaning mangled.
+  const own = text(row, "ref");
+  return candidateNumber(row) === item || claimOf(own)?.item === item || flatItem(own) === item;
 }
 
 /**
@@ -308,12 +318,16 @@ function spells(row: Row, raw: string, key: Key): boolean {
   const cleaned = forms
     .map((form) => cleanRef(form) ?? "")
     .filter((form) => form !== "" && form.length < 64);
-  const accepted = new Set([...forms, ...cleaned]);
-  // An input the ledger cuts at 64 characters is read with its host folded.
-  const slash = raw.indexOf("/");
-  const input =
-    cleanRef(raw)?.length === 64 ? raw.slice(0, slash).toLowerCase() + raw.slice(slash) : raw;
-  return [text(row, "ref"), input].every((label) => accepted.has(label));
+  // For an input the ledger cuts at 64 characters, every spelling is read with its host folded.
+  const fold = cleanRef(raw)?.length === 64 ? foldHost : (spelling: string) => spelling;
+  const accepted = new Set([...forms, ...cleaned].map((form) => fold(form)));
+  return [text(row, "ref"), raw].every((label) => accepted.has(fold(label)));
+}
+
+/** `_normalize_spelling_host`: what precedes the first slash, in lower case. */
+function foldHost(spelling: string): string {
+  const slash = spelling.indexOf("/");
+  return slash < 0 ? spelling : spelling.slice(0, slash).toLowerCase() + spelling.slice(slash);
 }
 
 const equal = (a: Key | undefined, b: Key | undefined): boolean =>

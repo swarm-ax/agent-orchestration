@@ -82,6 +82,9 @@ const mixed = makeRepo("MyRepo", "https://gitlab.com/Org/MyRepo.git");
 const deepPath = "Org/mid-length-group-name/mid-length-subgroup/MyRepo";
 const deep = makeRepo("deep", `https://gitlab.com/${deepPath}.git`);
 
+const tailPath = "Org/very-long-group-name/another-very-long-subgroup/long-MyRepo-01";
+const tail = makeRepo("tail", `https://gitlab.com/${tailPath}.git`);
+
 const aliases = join(box, "aliases.yaml");
 writeFileSync(aliases, "preferences:\n  ledger:\n    repo_aliases:\n      old-ghrepo: ghrepo\n");
 
@@ -328,6 +331,26 @@ const findings: Case[] = [
       seed: legacyRow("org-ghrepo#42", "ghrepo", { ...verified, item_id: id }),
     }),
   ),
+  ...cross(tail, "long path", [
+    `${tailPath}#7`,
+    `gitlab.com/${tailPath}#7`,
+    `GITLAB.COM/${tailPath}#7`,
+  ]),
+  ...["files", "commits/abc123"].map((page) =>
+    one(`flattened page ${page}`, github, `https://github.com/org/ghrepo/pull/42/${page}`, {
+      seed: legacyRow(`https:-github.com-org-ghrepo-pull-42-${page.replace("/", "-")}`),
+    }),
+  ),
+  ...["99", "-42"].map((id) =>
+    one(`flattened, identity ${id}`, github, "https://github.com/org/ghrepo/pull/42", {
+      seed: legacyRow("https:-github.com-org-ghrepo-pull-42", "ghrepo", {
+        ...verified,
+        item_id: id,
+      }),
+    }),
+  ),
+  elsewhere("item%2D7", "item-7", 0),
+  elsewhere("x#item-7", "item-7", 3, { ...verified, item_id: "99" }),
   one("authority with a path", github, "org/ghrepo#42", {
     seed: legacyRow("org-ghrepo#42", "ghrepo", slashed),
   }),
