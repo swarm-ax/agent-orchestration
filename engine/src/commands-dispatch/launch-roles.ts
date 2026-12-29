@@ -1,7 +1,7 @@
 // Role-specific header, plan validation, and pause helpers for `orch launch` (LN-5b, #618).
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import { runPlanCheck } from "../commands-plans/plan-check.ts";
 import { aliasRepo, repoAliases, validRepoName } from "../commands/landing/identity.ts";
@@ -11,16 +11,57 @@ import { cleanupStaleLaunchPayloads, safeRealPath } from "./launch-payload.ts";
 import type { LaunchResolveResult } from "./launch-resolve.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
 import { shellQuote } from "./pycompat.ts";
-import { deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
+import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
 type ResolvedOffer = Extract<LaunchResolveResult, { kind: "resolved" }>;
+type ResolveFailure = Exclude<LaunchResolveResult, { kind: "resolved" }>;
 
 const PAUSE_MARKER = "<!-- orch:paused ";
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+function pyRealPath(raw: string): string {
+  const queue = raw.split("/");
+  const resolved: string[] = [];
+  let hops = 0;
+  while (queue.length > 0) {
+    const seg = queue.shift() ?? "";
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      resolved.pop();
+      continue;
+    }
+    const candidate = `/${[...resolved, seg].join("/")}`;
+    let st;
+    try {
+      st = lstatSync(candidate);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        resolved.push(seg);
+        continue;
+      }
+      return deferNow("plan path needs Python");
+    }
+    if (!st.isSymbolicLink()) {
+      resolved.push(seg);
+      continue;
+    }
+    if (++hops > 40) deferNow("plan path symlink loop");
+    const target = readlinkSync(candidate);
+    if (target.startsWith("/")) resolved.length = 0;
+    queue.unshift(...target.split("/"));
+  }
+  return `/${resolved.join("/")}`;
+}
+
 export function resolvePlanPath(specAbs: string, plan: string): string {
-  if (plan.startsWith("~") || plan.includes("\0")) deferNow("plan path needs Python");
-  return safeRealPath(resolve(dirname(specAbs), plan));
+  if (
+    plan.startsWith("~") ||
+    plan.includes("\0") ||
+    (plan.startsWith("//") && !plan.startsWith("///"))
+  )
+    deferNow("plan path needs Python");
+  return pyRealPath(isAbsolute(plan) ? plan : `${dirname(specAbs)}/${plan}`);
 }
 
 export function checkPlanPause(planPath: string): void {
@@ -68,7 +109,7 @@ export function checkManagedPlan(
   if (checked.exitCode === 0 && (lines.at(-1)?.startsWith("action: ok; ") ?? false)) {
     return undefined;
   }
-  const cleaned = cleanupStaleLaunchPayloads(specAbs, cliHarness ?? (specHarness || undefined));
+  const cleaned = cleanupStaleLaunchPayloads(specAbs, cliHarness ?? (specHarness || "t3"));
   return handled(1, [...cleaned, ...lines]);
 }
 
@@ -138,11 +179,7 @@ export function orchestratorHeaderLines(
   ];
 }
 
-export function orchestratorCloseLines(
-  phaseRef: string,
-  repoBase: string,
-  env: DispatchEnv,
-): string[] {
+function orchestratorCloseLines(phaseRef: string, repoBase: string, env: DispatchEnv): string[] {
   const logArgs = [
     "--role",
     "orchestrator",
@@ -175,12 +212,12 @@ function itemAction(
   return `orch.py item ${args.map(shellQuote).join(" ")}`;
 }
 
-export function planHandoffLine(planPath: string, multiItem: boolean, env: DispatchEnv): string {
+function planHandoffLine(planPath: string, multiItem: boolean, env: DispatchEnv): string {
   const flag = multiItem ? "--multi-item" : "--check-plan";
   return `resume: run ${itemAction("handoff", planPath, [flag], env)} and follow its action`;
 }
 
-export function multiItemPlanLines(planPath: string, env: DispatchEnv): string[] {
+function multiItemPlanLines(planPath: string, env: DispatchEnv): string[] {
   return [
     `stage or hold: give select/defer --plan ${shellQuote(planPath)} and --ref <item-id>; apply the wakeup and advance independent items`,
     `ready work: run ${itemAction("ready", planPath, [], env)} and follow its action`,
@@ -220,4 +257,42 @@ export function computePhaseRef(
   if (spec.role !== "orchestrator") return undefined;
   if (spec.compiled && cliRef !== undefined) return cliRef;
   return `orch-${createHash("sha256").update(requestId).digest("hex").slice(0, 24)}`;
+}
+
+export function finalizeHeader(
+  base: string[],
+  spec: ParsedLaunchSpec,
+  planPath: string | undefined,
+  selfReview: string,
+  lang: string,
+  phaseRef: string | undefined,
+  repoBase: string,
+  env: DispatchEnv,
+): string[] {
+  const header = [...base];
+  if (spec.role === "implementer" && !spec.compiled) {
+    header.push(`worker self-review: ${selfReview} (references/brief-template.md)`);
+  }
+  if (planPath !== undefined) header.push(planHandoffLine(planPath, spec.multiItem, env));
+  header.push(`OWNER_LANGUAGE: ${lang}`);
+  if (phaseRef !== undefined) header.push(...orchestratorCloseLines(phaseRef, repoBase, env));
+  if (planPath !== undefined && spec.multiItem) header.push(...multiItemPlanLines(planPath, env));
+  return header;
+}
+
+export function formatResolveFailure(
+  r: ResolveFailure,
+  specAbs: string,
+  cliHarness: string | undefined,
+  specHarness: string,
+): DispatchResult {
+  if (r.kind === "missing-effort-key") {
+    const cleaned = cleanupStaleLaunchPayloads(specAbs, cliHarness ?? (specHarness || "t3"));
+    return handled(r.exitCode, [
+      ...(r.errors ?? []),
+      ...cleaned,
+      `error: 1 problem(s); action: ${r.action}`,
+    ]);
+  }
+  return handled(r.exitCode, [...r.preNotes, ...r.notes, ...(r.errors ?? []), action(r.action)]);
 }

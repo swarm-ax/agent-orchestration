@@ -1,7 +1,7 @@
 // Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
 // Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import { rankLadder } from "../commands-routing/ladder-rank.ts";
-import { candRef } from "../commands-routing/rank.ts";
+import { candRef, offerRef } from "../commands-routing/rank.ts";
 import { sameFamily } from "../commands-routing/reviewer-identity.ts";
 import { rankReviewer } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
@@ -63,6 +63,7 @@ type LaunchOffer = OfferFields &
     kind: "resolved";
     serviceTier: "default";
     ref: string;
+    displayRef: string;
     harness: string;
     isCodex: boolean;
     effortKey: string | undefined;
@@ -141,6 +142,7 @@ function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
     ...fields,
     serviceTier: "default",
     ref: `${fields.provider}:${fields.model}@${fields.effort}`,
+    displayRef: offerRef(fields.provider, fields.model, fields.effort),
     harness,
     isCodex,
     effortKey,

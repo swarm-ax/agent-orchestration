@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -42,38 +50,13 @@ providers:
         used_percent: 10
         resets_at: 2030-01-02T00:00:00+00:00
 `;
-
-const VALID_SINGLE_PLAN = `# Wave plan
-
-## Current state
-
-- State: running
-- Owner: coordinator
-`;
-
-const VALID_MULTI_PLAN = `# Wave plan
-
-## Current state
-
-| ID | Item | State | Needs owner |
-| --- | --- | --- | --- |
-| alpha | First slice | queued | no |
-| beta | Second slice | queued | no |
-`;
-
-const INVALID_SINGLE_PLAN = `# Wave plan
-
-No current state section here.
-`;
-
-const INVALID_MULTI_PLAN = `# Wave plan
-
-## Current state
-
-| Item | State | Needs owner |
-| --- | --- | --- |
-| First slice | queued | no |
-`;
+const VALID_SINGLE_PLAN =
+  "# Wave plan\n\n## Current state\n\n- State: running\n- Owner: coordinator\n";
+const VALID_MULTI_PLAN =
+  "# Wave plan\n\n## Current state\n\n| ID | Item | State | Needs owner |\n| --- | --- | --- | --- |\n| alpha | First slice | queued | no |\n| beta | Second slice | queued | no |\n";
+const INVALID_SINGLE_PLAN = "# Wave plan\n\nNo current state section here.\n";
+const INVALID_MULTI_PLAN =
+  "# Wave plan\n\n## Current state\n\n| Item | State | Needs owner |\n| --- | --- | --- |\n| First slice | queued | no |\n";
 
 function box(t: test.TestContext, assets = ASSETS_ALL) {
   const cwd = mkdtempSync(join(tmpdir(), "ln5b-launch-"));
@@ -183,115 +166,119 @@ function parity(
   return { py, ts, pyPayload };
 }
 
+function specYaml(fields: Record<string, string>): string {
+  return (
+    Object.entries(fields)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\n") + "\n"
+  );
+}
+
+function writeOrchSpec(
+  ctx: ReturnType<typeof box>,
+  title: string,
+  extra: Record<string, string> = {},
+): void {
+  writeFileSync(
+    join(ctx.cwd, "task.launch.yaml"),
+    specYaml({
+      role: "orchestrator",
+      title: JSON.stringify(title),
+      repo: ".",
+      ...(extra.brief_inputs === undefined ? { brief: "brief.txt" } : {}),
+      available: "[codex:gpt-6-2-sol]",
+      rubric:
+        "{ size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }",
+      ...extra,
+    }),
+  );
+}
+
+function writeRevSpec(
+  ctx: ReturnType<typeof box>,
+  title: string,
+  extra: Record<string, string> = {},
+): void {
+  writeFileSync(
+    join(ctx.cwd, "task.launch.yaml"),
+    specYaml({
+      role: "reviewer",
+      title: JSON.stringify(title),
+      repo: ".",
+      brief: "brief.txt",
+      implementer: "gpt-6-2-sol",
+      rubric:
+        "{ size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }",
+      ...extra,
+    }),
+  );
+}
+
 for (const tc of [
   {
     name: "reviewer stage 1 (different family)",
     assets: ASSETS_ALL,
-    spec: `role: reviewer
-title: "review patch"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-available: [codex:gpt-6-2-sol, claudeAgent:claude-opus-5-5]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review patch",
+    extra: { available: "[codex:gpt-6-2-sol, claudeAgent:claude-opus-5-5]" },
     args: [],
   },
   {
     name: "reviewer stage 2 (same family, different model, spec available)",
     assets: ASSETS_CODEX_ONLY,
-    spec: `role: reviewer
-title: "review patch"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-available: [codex:gpt-6-2-sol, codex:gpt-6-1-terra]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review patch",
+    extra: { available: "[codex:gpt-6-2-sol, codex:gpt-6-1-terra]" },
     args: [],
   },
   {
     name: "reviewer stage 2 (same family, different model, cli --available)",
     assets: ASSETS_CODEX_ONLY,
-    spec: `role: reviewer
-title: "review patch"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review patch",
+    extra: {},
     args: ["--available", "codex:gpt-6-2-sol,codex:gpt-6-1-terra"],
   },
   {
     name: "reviewer stage 3 (same model, fresh context, spec available)",
     assets: ASSETS_CODEX_ONLY,
-    spec: `role: reviewer
-title: "review patch"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review patch",
+    extra: { available: "[codex:gpt-6-2-sol]" },
     args: [],
   },
   {
     name: "reviewer stage 3 (same model, fresh context, cli --available)",
     assets: ASSETS_CODEX_ONLY,
-    spec: `role: reviewer
-title: "review patch"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review patch",
+    extra: {},
     args: ["--available", "codex:gpt-6-2-sol"],
   },
   {
     name: "reviewer implementer absent from cli --available uses previous implementation",
     assets: ASSETS_ALL,
-    spec: `role: reviewer
-title: "review patch"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review patch",
+    extra: {},
     args: ["--available", "claudeAgent:claude-opus-5-5"],
   },
   {
     name: "reviewer codex harness",
     assets: ASSETS_CODEX_ONLY,
-    spec: `role: reviewer
-title: "review codex"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    title: "review codex",
+    extra: { available: "[codex:gpt-6-2-sol]" },
     args: ["--harness", "codex"],
   },
 ]) {
   await test(`differential parity: ${tc.name}`, (t) => {
     const ctx = box(t, tc.assets);
-    writeFileSync(join(ctx.cwd, "task.launch.yaml"), tc.spec);
+    writeRevSpec(ctx, tc.title, tc.extra);
     parity(t, ctx, ["task.launch.yaml", ...tc.args], { expectedStatus: 0 });
   });
 }
 
 await test("differential parity: orchestrator without plan (provider switch)", (t) => {
   const ctx = box(t, ASSETS_ALL);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "coordinate wave"
-repo: .
-brief: brief.txt
-available: [codex:gpt-6-2-sol, claudeAgent:claude-opus-5-5]
-rubric: { size: 1, uncertainty: 1, deps: 1, consequences: 1, verification: 1, coordination: 1 }
-`,
-  );
+  writeOrchSpec(ctx, "coordinate wave", {
+    available: "[codex:gpt-6-2-sol, claudeAgent:claude-opus-5-5]",
+    rubric:
+      "{ size: 1, uncertainty: 1, deps: 1, consequences: 1, verification: 1, coordination: 1 }",
+  });
   const { pyPayload } = parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0 });
   assert.equal(pyPayload?.includes("provider switch (phase boundary, ask the user first):"), true);
   assert.equal(pyPayload.includes("(workers: 3+)"), true);
@@ -299,16 +286,7 @@ rubric: { size: 1, uncertainty: 1, deps: 1, consequences: 1, verification: 1, co
 
 await test("differential parity: orchestrator without plan (single provider, no switch)", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "coordinate solo"
-repo: .
-brief: brief.txt
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeOrchSpec(ctx, "coordinate solo");
   const { pyPayload } = parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0 });
   assert.equal(pyPayload?.includes("provider switch"), false);
 });
@@ -316,28 +294,21 @@ rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, co
 await test("differential parity: orchestrator with custom AGENT_ORCHESTRATION_ASSETS", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
   const customAssets = join(ctx.cwd, "custom-assets.yaml");
-  writeFileSync(customAssets, ASSETS_CODEX_ONLY);
-  ctx.assetsPath = customAssets;
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "custom assets wave"
-repo: .
-brief: brief.txt
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
-  // Verify exact byte-for-byte parity when both sides agree the assets path is non-default.
-  const spec = join(ctx.cwd, "task.launch.yaml");
   const otherDefault = join(ctx.cwd, "other-assets.yaml");
+  writeFileSync(customAssets, ASSETS_CODEX_ONLY);
   writeFileSync(otherDefault, ASSETS_CODEX_ONLY);
-  const pyArgs = ["--assets", customAssets, spec];
-  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...pyArgs], {
-    cwd: ctx.cwd,
-    env: { ...ctx.env, AGENT_ORCHESTRATION_ASSETS: otherDefault },
-    encoding: "utf8",
-  });
+  ctx.assetsPath = customAssets;
+  writeOrchSpec(ctx, "custom assets wave");
+  const spec = join(ctx.cwd, "task.launch.yaml");
+  const py = spawnSync(
+    "python3",
+    [skillFile("scripts/orch.py"), "launch", "--assets", customAssets, spec],
+    {
+      cwd: ctx.cwd,
+      env: { ...ctx.env, AGENT_ORCHESTRATION_ASSETS: otherDefault },
+      encoding: "utf8",
+    },
+  );
   assert.equal(py.status, 0, py.stdout + py.stderr);
   const parsed = JSON.parse(readFileSync(ctx.payload, "utf8")) as { clientRequestId: string };
   const m = STAMP_RE.exec(parsed.clientRequestId);
@@ -363,19 +334,8 @@ rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, co
 
 await test("differential parity: orchestrator with valid single-item plan", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "wave.md");
-  writeFileSync(planFile, VALID_SINGLE_PLAN);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "planned wave"
-repo: .
-brief: brief.txt
-plan: .config/agent-orchestration/plans/wave.md
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeFileSync(join(ctx.plans, "wave.md"), VALID_SINGLE_PLAN);
+  writeOrchSpec(ctx, "planned wave", { plan: ".config/agent-orchestration/plans/wave.md" });
   const { pyPayload } = parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0 });
   assert.equal(pyPayload?.includes("orch.py item handoff "), true);
   assert.equal(pyPayload.includes("--check-plan"), true);
@@ -383,20 +343,11 @@ rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, co
 
 await test("differential parity: orchestrator with valid multi-item plan", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "multi.md");
-  writeFileSync(planFile, VALID_MULTI_PLAN);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "multi wave"
-repo: .
-brief: brief.txt
-plan: .config/agent-orchestration/plans/multi.md
-multi_item: true
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeFileSync(join(ctx.plans, "multi.md"), VALID_MULTI_PLAN);
+  writeOrchSpec(ctx, "multi wave", {
+    plan: ".config/agent-orchestration/plans/multi.md",
+    multi_item: "true",
+  });
   const { pyPayload } = parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0 });
   assert.equal(pyPayload?.includes("--multi-item"), true);
   assert.equal(pyPayload.includes("stage or hold: give select/defer --plan "), true);
@@ -406,39 +357,21 @@ rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, co
 
 await test("differential parity: orchestrator with valid multi-item plan on codex and plain harness", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "multi.md");
-  writeFileSync(planFile, VALID_MULTI_PLAN);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "multi codex"
-repo: .
-brief: brief.txt
-plan: .config/agent-orchestration/plans/multi.md
-multi_item: true
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeFileSync(join(ctx.plans, "multi.md"), VALID_MULTI_PLAN);
+  writeOrchSpec(ctx, "multi codex", {
+    plan: ".config/agent-orchestration/plans/multi.md",
+    multi_item: "true",
+  });
   parity(t, ctx, ["task.launch.yaml", "--harness", "codex"], { expectedStatus: 0 });
 });
 
 await test("differential parity: orchestrator with valid single-item plan on plain harness", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "wave.md");
-  writeFileSync(planFile, VALID_SINGLE_PLAN);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "plain wave"
-repo: .
-brief: brief.txt
-harness: other
-plan: .config/agent-orchestration/plans/wave.md
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeFileSync(join(ctx.plans, "wave.md"), VALID_SINGLE_PLAN);
+  writeOrchSpec(ctx, "plain wave", {
+    harness: "other",
+    plan: ".config/agent-orchestration/plans/wave.md",
+  });
   parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0, payloadPath: ctx.plainPayload });
 });
 
@@ -449,20 +382,12 @@ for (const tc of [
 ]) {
   await test(`differential parity: ${tc.name} removes stale payload and exits 1`, (t) => {
     const ctx = box(t, ASSETS_CODEX_ONLY);
-    const planFile = join(ctx.plans, "bad.md");
-    if (tc.content !== undefined) writeFileSync(planFile, tc.content);
+    if (tc.content !== undefined) writeFileSync(join(ctx.plans, "bad.md"), tc.content);
     writeFileSync(ctx.payload, '{"modelSelection":{},"clientRequestId":"stale"}\n');
-    writeFileSync(
-      join(ctx.cwd, "task.launch.yaml"),
-      `role: orchestrator
-title: "bad plan"
-repo: .
-brief: brief.txt
-plan: .config/agent-orchestration/plans/bad.md
-${tc.multi ? "multi_item: true\n" : ""}available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-    );
+    writeOrchSpec(ctx, "bad plan", {
+      plan: ".config/agent-orchestration/plans/bad.md",
+      ...(tc.multi ? { multi_item: "true" } : {}),
+    });
     const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
       cwd: ctx.cwd,
       env: ctx.env,
@@ -482,40 +407,21 @@ rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, co
 
 await test("differential parity: compiled orchestrator with single-item plan matches payload and receipt", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "wave.md");
-  writeFileSync(planFile, VALID_SINGLE_PLAN);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "compiled wave"
-repo: .
-brief_inputs: compiled-brief.txt
-plan: .config/agent-orchestration/plans/wave.md
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeFileSync(join(ctx.plans, "wave.md"), VALID_SINGLE_PLAN);
+  writeOrchSpec(ctx, "compiled wave", {
+    brief_inputs: "compiled-brief.txt",
+    plan: ".config/agent-orchestration/plans/wave.md",
+  });
   parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0, checkReceipt: true });
 });
 
 await test("paused plan defers without writing payload", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "paused.md");
   writeFileSync(
-    planFile,
+    join(ctx.plans, "paused.md"),
     '# Paused\n\n## Current state\n\n<!-- orch:paused {"plan": "hold"} -->\n',
   );
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "paused wave"
-repo: .
-brief: brief.txt
-plan: .config/agent-orchestration/plans/paused.md
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeOrchSpec(ctx, "paused wave", { plan: ".config/agent-orchestration/plans/paused.md" });
   const ts = runLaunch(["task.launch.yaml"], ctx);
   assert.equal(ts.status, "defer");
   assert.equal(existsSync(ctx.payload), false);
@@ -523,60 +429,134 @@ rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, co
 
 await test("differential parity: compiled orchestrator with multi-item plan matches payload and receipt", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
-  const planFile = join(ctx.plans, "multi.md");
-  writeFileSync(planFile, VALID_MULTI_PLAN);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "compiled multi"
-repo: .
-brief_inputs: compiled-brief.txt
-plan: .config/agent-orchestration/plans/multi.md
-multi_item: true
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
+  writeFileSync(join(ctx.plans, "multi.md"), VALID_MULTI_PLAN);
+  writeOrchSpec(ctx, "compiled multi", {
+    brief_inputs: "compiled-brief.txt",
+    plan: ".config/agent-orchestration/plans/multi.md",
+    multi_item: "true",
+  });
   parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0, checkReceipt: true });
 });
 
 await test("orchestrator with max_concurrent defers cleanly without writing payload", (t) => {
-  const assets = ASSETS_CODEX_ONLY.replace(
-    "  - id: codex\n",
-    "  - id: codex\n    max_concurrent: 2\n",
+  const ctx = box(
+    t,
+    ASSETS_CODEX_ONLY.replace("  - id: codex\n", "  - id: codex\n    max_concurrent: 2\n"),
   );
-  const ctx = box(t, assets);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: orchestrator
-title: "capped wave"
-repo: .
-brief: brief.txt
-available: [codex:gpt-6-2-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }
-`,
-  );
-  const ts = runLaunch(["task.launch.yaml"], ctx);
-  assert.deepEqual(ts, { status: "defer", reason: "instance caps" });
+  writeOrchSpec(ctx, "capped wave");
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), {
+    status: "defer",
+    reason: "instance caps",
+  });
   assert.equal(existsSync(ctx.payload), false);
 });
 
 await test("reviewer with uncataloged offer defers rather than dropping research note", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
+  writeRevSpec(ctx, "uncataloged review", { available: "[codex:gpt-6-2-sol, codex:gpt-6-1-sol]" });
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), {
+    status: "defer",
+    reason: "reviewer skip notes need Python",
+  });
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F1a: link/../wave.md follows symlink before collapsing .. and defers on paused target", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY);
+  mkdirSync(join(ctx.cwd, "real/nested"), { recursive: true });
+  writeFileSync(join(ctx.cwd, "wave.md"), VALID_SINGLE_PLAN);
+  writeFileSync(
+    join(ctx.cwd, "real/wave.md"),
+    '# Wave\n\n## Current state\n\n<!-- orch:paused {"plan": "hold"} -->\n',
+  );
+  symlinkSync(join(ctx.cwd, "real/nested"), join(ctx.cwd, "link"));
+  writeOrchSpec(ctx, "symlink wave", { plan: "link/../wave.md" });
+  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.equal(py.stdout.includes("action: hold plan wave"), true);
+  assert.equal(existsSync(ctx.payload), false);
+  const ts = runLaunch(["task.launch.yaml"], ctx);
+  assert.equal(ts.status, "defer", JSON.stringify(ts));
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F1b: quoted plan with trailing space is preserved and rejected like Python", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY);
+  writeFileSync(join(ctx.cwd, "wave.md"), VALID_SINGLE_PLAN);
+  writeOrchSpec(ctx, "trailing space wave", { plan: '"wave.md "' });
+  parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 1 });
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F2: invalid plan with default harness removes only .payload.json, preserving .payload.txt", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY);
+  writeFileSync(join(ctx.plans, "bad.md"), INVALID_SINGLE_PLAN);
+  const staleJson = '{"modelSelection":{},"clientRequestId":"stale"}\n';
+  const staleTxt = "<!-- orch.py launch payload -->\nkeep me\n";
+  writeFileSync(ctx.payload, staleJson);
+  writeFileSync(ctx.plainPayload, staleTxt);
+  writeOrchSpec(ctx, "bad plan dual", { plan: ".config/agent-orchestration/plans/bad.md" });
+  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 1, py.stdout + py.stderr);
+  assert.equal(existsSync(ctx.payload), false);
+  assert.equal(existsSync(ctx.plainPayload), true);
+  assert.equal(readFileSync(ctx.plainPayload, "utf8"), staleTxt);
+  writeFileSync(ctx.payload, staleJson);
+  const ts = runLaunch(["task.launch.yaml"], ctx);
+  assert.equal(ts.status, "handled");
+  assert.equal(ts.exitCode, 1);
+  assert.equal(ts.stdout, py.stdout);
+  assert.equal(ts.stderr, py.stderr);
+  assert.equal(existsSync(ctx.payload), false);
+  assert.equal(existsSync(ctx.plainPayload), true);
+  assert.equal(readFileSync(ctx.plainPayload, "utf8"), staleTxt);
+});
+
+await test("F3: provider without effort_key removes stale payload and matches Python output", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY.replace("id: codex", "id: custompool"));
+  const staleJson = '{"modelSelection":{},"clientRequestId":"stale"}\n';
+  writeFileSync(ctx.payload, staleJson);
   writeFileSync(
     join(ctx.cwd, "task.launch.yaml"),
-    `role: reviewer
-title: "uncataloged review"
-repo: .
-brief: brief.txt
-implementer: gpt-6-2-sol
-available: [codex:gpt-6-2-sol, codex:gpt-6-1-sol]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
+    specYaml({
+      role: "implementer",
+      title: '"no effort key"',
+      repo: ".",
+      brief: "brief.txt",
+      available: "[custompool:gpt-6-2-sol]",
+      rubric:
+        "{ size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }",
+    }),
   );
-  const ts = runLaunch(["task.launch.yaml"], ctx);
-  assert.deepEqual(ts, { status: "defer", reason: "reviewer skip notes need Python" });
+  const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", "task.launch.yaml"], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 1, py.stdout + py.stderr);
   assert.equal(existsSync(ctx.payload), false);
+  writeFileSync(ctx.payload, staleJson);
+  const ts = runLaunch(["task.launch.yaml"], ctx);
+  assert.equal(ts.status, "handled");
+  assert.equal(ts.exitCode, 1);
+  assert.equal(ts.stdout, py.stdout);
+  assert.equal(ts.stderr, py.stderr);
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F4: model header uses colon separator for model IDs containing colon", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY.replace("gpt-6-2-sol", '"openai:gpt-6-2-sol"'));
+  writeOrchSpec(ctx, "colon model id", { available: '["codex:openai:gpt-6-2-sol"]' });
+  const { pyPayload } = parity(t, ctx, ["task.launch.yaml"], { expectedStatus: 0 });
+  assert.equal(pyPayload?.includes("model: codex:openai:gpt-6-2-sol @ low (rung 1 of "), true);
 });
 
 await test("compiled reviewer stays deferred for LN-5c", (t) => {

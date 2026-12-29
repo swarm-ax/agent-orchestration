@@ -29,17 +29,16 @@ import {
   computePhaseRef,
   defaultAssetsPath,
   escalationFindings,
+  finalizeHeader,
+  formatResolveFailure,
   launchRepoBase,
-  multiItemPlanLines,
-  orchestratorCloseLines,
   orchestratorHeaderLines,
-  planHandoffLine,
   resolvePlanPath,
   reviewerDegradation,
 } from "./launch-roles.ts";
 import { readCatalogSpec, type LaunchWorkspace, type ParsedLaunchSpec } from "./launch-spec.ts";
 import { requireNoPause } from "./pause-check.ts";
-import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
+import { deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
 type ResolvedOffer = Extract<ReturnType<typeof resolveLaunchModel>, { kind: "resolved" }>;
 const SELF_REVIEW = new Set(["none", "cheap", "full"]);
@@ -204,32 +203,6 @@ type BuiltLaunch = {
   repoBase: string;
 };
 
-function assembleHeader(
-  input: briefs.LaunchInput,
-  planPath: string | undefined,
-  selfReview: string,
-  lang: string,
-  phaseRef: string | undefined,
-  repoBase: string,
-): string[] {
-  const { spec, r, assets, env } = input;
-  const header = buildHeader(
-    spec,
-    `${r.provider}/${r.model} @ ${r.effort}`,
-    r,
-    reviewerDegradation(r).degLine,
-    escalationFindings(assets),
-  );
-  if (spec.role === "implementer" && !spec.compiled) {
-    header.push(`worker self-review: ${selfReview} (references/brief-template.md)`);
-  }
-  if (planPath !== undefined) header.push(planHandoffLine(planPath, spec.multiItem, env));
-  header.push(`OWNER_LANGUAGE: ${lang}`);
-  if (phaseRef !== undefined) header.push(...orchestratorCloseLines(phaseRef, repoBase, env));
-  if (planPath !== undefined && spec.multiItem) header.push(...multiItemPlanLines(planPath, env));
-  return header;
-}
-
 function buildPayload(
   input: briefs.LaunchInput,
   planPath: string | undefined,
@@ -247,7 +220,14 @@ function buildPayload(
   const rawBase = basename(trimEdge(repoDir, (c) => c === "/" || c === "\\")) || "unknown";
   const repoBase = launchRepoBase(rawBase, spec, assets, policyFields, repoDir, env);
   const phaseRef = computePhaseRef(spec, options.ref, clientRequestId);
-  const header = assembleHeader(input, planPath, selfReview, lang, phaseRef, repoBase);
+  const base = buildHeader(
+    spec,
+    r.displayRef,
+    r,
+    reviewerDegradation(r).degLine,
+    escalationFindings(assets),
+  );
+  const header = finalizeHeader(base, spec, planPath, selfReview, lang, phaseRef, repoBase, env);
   const compiled = spec.compiled
     ? briefs.compileLaunch({ ...input, phaseRef }, header, selfReview, now)
     : undefined;
@@ -393,8 +373,7 @@ export function dispatchLaunch(
     noProbe: true,
     briefOutput: false,
   });
-  if (r.kind !== "resolved")
-    return handled(r.exitCode, [...r.preNotes, ...r.notes, ...(r.errors ?? []), action(r.action)]);
+  if (r.kind !== "resolved") return formatResolveFailure(r, specAbs, cliHarness, spec.harness);
   if (resolveLaunchHarness(cliHarness, spec.harness).isCodex && r.provider !== "codex")
     deferNow("non-default codex instance requires profile check");
   const { fields } = policy;
