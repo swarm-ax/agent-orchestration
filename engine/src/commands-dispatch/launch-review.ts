@@ -62,7 +62,7 @@ function reviewEntries(scope: ReviewScope): readonly rev.Entry[] {
     cliRef === undefined
       ? undefined
       : admitRound(
-          { ref: cliRef, repo_dir: repoDir, assets: env.assetsPath },
+          { ref: cliRef, repo_dir: repoDir, assets: env.assetsPath, brief: true },
           env.cwd,
           env.env ?? {},
         );

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
 import { runLaunch } from "./launch.ts";
 
@@ -356,3 +357,40 @@ for (const [name, setup, args, reason] of [
     defers(box(t, setup), [...args], reason);
   });
 }
+
+/** Rotates `rows` out of the ledger and launches natively with a private, empty cache folder. */
+function launchRotated(t: test.TestContext, ctx: Box, rows: string) {
+  const cache = join(ctx.cwd, "private-cache");
+  mkdirSync(cache);
+  writeFileSync(`${ctx.file}.archive-0000000000000001`, rows);
+  // Summaries of an archive younger than two seconds are never cached.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 60_000 });
+  const at = { ...ctx, env: { ...ctx.env, XDG_CACHE_HOME: cache } };
+  const result = runLaunch(["task.launch.yaml", "--ref", "task-a"], at);
+  return { result, cached: readdirSync(cache, { recursive: true }) };
+}
+
+await test("a launch that defers in admission caches no archive summary", (t) => {
+  const ref_identity = { version: 1, kind: "local", namespace: "orchard", local_id: "task-b" };
+  const { result, cached } = launchRotated(t, box(t), round({ run_id: "r1", ref_identity }));
+  assert.deepEqual(result, { status: "defer", reason: "local ref collision" });
+  assert.deepEqual(cached, []);
+});
+
+await test("a handled launch reads archived rounds as Python does and caches no summary", (t) => {
+  const ctx = box(t);
+  const rows = ROUNDS.replaceAll("HEAD", ctx.head);
+  writeFileSync(`${ctx.file}.archive-0000000000000001`, rows);
+  const py = python(ctx, ["--ref", "task-a"]);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  // The request ID ends in the minute, and the native clock runs ahead.
+  const minute = pythonRegex('-[0-9]{12}"');
+  const payload = () => (read(ctx.payload) ?? "").replace(minute, "");
+  const expected = payload();
+  assert.ok(expected.includes(`PRIOR FINDINGS: ${sha("b")}: security=2`), expected);
+  ctx.reset();
+  const { result, cached } = launchRotated(t, ctx, rows);
+  assert.equal(result.status, "handled", JSON.stringify(result));
+  assert.equal(payload(), expected);
+  assert.deepEqual(cached, []);
+});
