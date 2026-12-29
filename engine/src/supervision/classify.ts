@@ -46,13 +46,14 @@ function isWaitingExternal(row: ConversationRow | undefined, now: Instant, minut
   );
 }
 
-/** Advisory `waiting-external` observations for both own plans and coordinator-linked threads. */
-function waitingExternalObservations(context: Context, plans: readonly PlanInput[]): Observation[] {
-  const baseMinutes = context.input.externalWaitMinutes ?? DEFAULT_EXTERNAL_WAIT_MINUTES;
-  if (baseMinutes <= 0 || context.input.hasAvailableProvider === false) return [];
+function ownPlanExternalWaits(
+  context: Context,
+  plans: readonly PlanInput[],
+  baseMinutes: number,
+  seen: Set<string>,
+  owned: Set<string>,
+): Observation[] {
   const observations: Observation[] = [];
-  const seen = new Set<string>();
-  const owned = new Set<string>();
   for (const plan of plans) {
     if (!filled(plan.owner)) continue;
     owned.add(plan.owner);
@@ -72,17 +73,27 @@ function waitingExternalObservations(context: Context, plans: readonly PlanInput
       stall_minutes: baseMinutes,
     });
   }
+  return observations;
+}
+
+function linkedExternalWaits(
+  context: Context,
+  plans: readonly PlanInput[],
+  baseMinutes: number,
+  seen: Set<string>,
+  owned: ReadonlySet<string>,
+): Observation[] {
   const linked = new Map<string, { plan: PlanInput; item: PlanItemInput }[]>();
   for (const plan of plans) {
     if (isPlanHold(plan.holds)) continue;
     for (const item of activeItems(plan, context.prefixes)) {
       if (item.held === true) continue;
       for (const tid of new Set(item.threads)) {
-        if (owned.has(tid)) continue;
-        append(linked, tid, [{ plan, item }]);
+        if (!owned.has(tid)) append(linked, tid, [{ plan, item }]);
       }
     }
   }
+  const observations: Observation[] = [];
   for (const [tid, rows] of linked) {
     const first = rows[0];
     if (seen.has(tid) || first === undefined) continue;
@@ -102,6 +113,18 @@ function waitingExternalObservations(context: Context, plans: readonly PlanInput
     });
   }
   return observations;
+}
+
+/** Advisory `waiting-external` observations for both own plans and coordinator-linked threads. */
+function waitingExternalObservations(context: Context, plans: readonly PlanInput[]): Observation[] {
+  const baseMinutes = context.input.externalWaitMinutes ?? DEFAULT_EXTERNAL_WAIT_MINUTES;
+  if (baseMinutes <= 0 || context.input.hasAvailableProvider === false) return [];
+  const seen = new Set<string>();
+  const owned = new Set<string>();
+  return [
+    ...ownPlanExternalWaits(context, plans, baseMinutes, seen, owned),
+    ...linkedExternalWaits(context, plans, baseMinutes, seen, owned),
+  ];
 }
 
 export function stallLimit(stall: StallLimits, workType: string | undefined): number {
