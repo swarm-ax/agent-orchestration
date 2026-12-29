@@ -230,13 +230,13 @@ function captureMapped(
   const plansDir = plansDirOf(flags, ctx, assetsArg);
   const { native, mapped } = loadSnapshotAttribution(plansDir, source, cleanRef);
   const aliases = new Map<string, string>();
-  for (const [session, threads] of explicit) {
+  explicit.forEach((threads, session) => {
     const known = [...threads].filter((tid) => {
       const attr = mapped(tid);
       return attr.role !== "unknown" || attr.ref !== undefined;
     });
     if (known.length === 1 && known[0] !== undefined) aliases.set(session, known[0]);
-  }
+  });
   return mappedSessionRows(
     { source, root, limit, assets: resolve(ctx.cwd, assetsArg) },
     aliases,

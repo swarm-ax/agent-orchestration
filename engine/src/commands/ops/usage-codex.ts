@@ -101,7 +101,13 @@ function delta(current?: number, previous?: number, last?: number): number | und
   return current === last ? current : undefined;
 }
 
-function observe(turn: Turn, row: Obj, payload: Obj, thread: unknown): Observation {
+function observe(
+  turn: Turn,
+  row: Obj,
+  payload: Obj,
+  thread: unknown,
+  sidechain: boolean,
+): Observation {
   const [input, output, cached, written] = turn.totals ?? [];
   return {
     run: turn.id,
@@ -111,6 +117,7 @@ function observe(turn: Turn, row: Obj, payload: Obj, thread: unknown): Observati
     tier: turn.tier,
     started: turn.started,
     window: turn.window,
+    sidechain,
     metrics: {
       input_tokens: input,
       output_tokens: output,
@@ -154,9 +161,13 @@ export function codexTurns(rows: Obj[]): Observation[] {
   let previous: Counters | undefined;
   let thread: unknown;
   let tier: unknown;
+  let subagent = false;
   for (const row of rows) {
     const payload = map(row.payload);
-    if (row.type === "session_meta") thread = payload.id;
+    if (row.type === "session_meta") {
+      thread = payload.id;
+      subagent = Object.hasOwn(map(payload.source), "subagent");
+    }
     if (row.type === "turn_context" && turn !== undefined && turnId(payload.turn_id) === turn.id)
       turn.model = payload.model;
     if (row.type !== "event_msg") continue;
@@ -179,7 +190,7 @@ export function codexTurns(rows: Obj[]): Observation[] {
       turn !== undefined &&
       turnId(payload.turn_id) === turn.id
     ) {
-      out.push(observe(turn, row, payload, thread));
+      out.push(observe(turn, row, payload, thread, subagent));
       turn = undefined;
     }
   }

@@ -43,8 +43,55 @@ const claudeRow = (
 
 const evidence = (threads: unknown[]): string => JSON.stringify({ threads });
 
-const snapshotJson = (threads: unknown[], repo = "example"): string =>
-  JSON.stringify({ repo, threads });
+const snapshotJson = (
+  threads: unknown[],
+  repo = "example",
+  extra: Record<string, unknown> = {},
+): string => JSON.stringify({ repo, threads, ...extra });
+
+const codexRollout = (source: unknown, tier: boolean): string =>
+  [
+    { type: "session_meta", payload: { id: "session-a", source } },
+    ...(tier
+      ? [
+          {
+            type: "event_msg",
+            payload: { type: "thread_settings_applied", thread_settings: { service_tier: "fast" } },
+          },
+        ]
+      : []),
+    {
+      type: "event_msg",
+      timestamp: "2026-12-20T09:00:00Z",
+      payload: { type: "task_started", turn_id: "turn-1" },
+    },
+    {
+      type: "event_msg",
+      timestamp: "2026-12-20T09:01:00Z",
+      payload: {
+        type: "token_count",
+        info: {
+          last_token_usage: { input_tokens: 5, output_tokens: 1 },
+          total_token_usage: { input_tokens: 5, output_tokens: 1 },
+        },
+      },
+    },
+    {
+      type: "event_msg",
+      timestamp: "2026-12-20T09:02:00Z",
+      payload: { type: "task_complete", turn_id: "turn-1" },
+    },
+  ]
+    .map((entry) => JSON.stringify(entry))
+    .join("\n") + "\n";
+
+const baseThread = {
+  id: "thread-a",
+  ref: "PR-1",
+  state: "closed",
+  role: "implementer",
+  harness: "t3",
+};
 
 const spoolDirs = (): string[] =>
   readdirSync(tmpdir()).filter((name) => name.startsWith("orch-usage-spool-"));
@@ -63,12 +110,17 @@ const mappedFiles = (
   transcript: string,
   snapshotThreads: unknown[],
   mapThreads?: unknown[],
+  options: { repo?: string; snapshotExtra?: Record<string, unknown>; file?: string } = {},
 ): Files => ({
-  "work/sessions/transcript.jsonl": transcript,
+  [`work/sessions/${options.file ?? "transcript.jsonl"}`]: transcript,
   [EVIDENCE_PATH]: evidence(
     mapThreads ?? [{ threadId: "thread-a", providerThreadId: "session-a" }],
   ),
-  [`${PLANS_DIR}/plan.threads.json`]: snapshotJson(snapshotThreads),
+  [`${PLANS_DIR}/plan.threads.json`]: snapshotJson(
+    snapshotThreads,
+    options.repo,
+    options.snapshotExtra,
+  ),
 });
 
 void test("MappedUsageSpool stays in memory below threshold and preserves order", () => {
@@ -219,16 +271,131 @@ const parityScenarios: Scenario[] = [
   {
     name: "input duplicates across session files are counted separately from already recorded",
     files: {
-      ...mappedFiles(claudeRow("dup-1", "session-a"), [
-        { id: "thread-a", ref: "PR-1", state: "closed", role: "implementer", harness: "t3" },
-      ]),
+      ...mappedFiles(claudeRow("dup-1", "session-a"), [baseThread]),
       "work/sessions/other.jsonl": claudeRow("dup-1", "session-a"),
     },
     args: mapArgs,
   },
+  {
+    name: "mapped codex capture without tier matches Python",
+    from: "codex",
+    files: mappedFiles(codexRollout("cli", false), [baseThread], undefined, {
+      file: "rollout-a.jsonl",
+    }),
+    args: mapArgs,
+    runs: 2,
+  },
+  {
+    name: "mapped codex subagent rollout is excluded from mapped attribution",
+    from: "codex",
+    files: mappedFiles(codexRollout({ subagent: {} }, false), [baseThread], undefined, {
+      file: "rollout-a.jsonl",
+    }),
+    args: mapArgs,
+  },
+  {
+    name: "mapped codex subagent ignores native orchestrator role",
+    from: "codex",
+    files: mappedFiles(
+      codexRollout({ subagent: {} }, false),
+      [{ ...baseThread, id: "session-a", role: "orchestrator", harness: "codex" }, baseThread],
+      undefined,
+      { file: "rollout-a.jsonl" },
+    ),
+    args: mapArgs,
+  },
+  {
+    name: "providerThreadId containing slash is rejected by RUN_ID",
+    files: mappedFiles(
+      claudeRow("req-1", "a/b"),
+      [baseThread],
+      [
+        { threadId: "thread-a", providerThreadId: "a/b" },
+        { threadId: "thread-a", providerThreadId: "session-a" },
+      ],
+    ),
+    args: mapArgs,
+  },
+  {
+    name: "ambiguous providerThreadId mappings stay unknown",
+    files: mappedFiles(
+      claudeRow("req-1"),
+      [baseThread, { ...baseThread, id: "thread-b", ref: "PR-2" }],
+      [
+        { threadId: "thread-a", providerThreadId: "session-a" },
+        { threadId: "thread-b", providerThreadId: "session-a" },
+      ],
+    ),
+    args: mapArgs,
+  },
+  {
+    name: "unmatched mapped session is counted as unknown",
+    files: mappedFiles(claudeRow("req-1"), []),
+    args: mapArgs,
+  },
+  {
+    name: "duplicate, recorded, and invalid IDs match Python",
+    files: mappedFiles(claudeRow("req-1") + claudeRow("x y"), [baseThread]),
+    args: mapArgs,
+    runs: 2,
+  },
 ];
 
 void compare(parityScenarios);
+
+const readTierRows = (dir: string): Record<string, unknown>[] =>
+  readFileSync(join(dir, LEDGER), "utf8")
+    .trim()
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+void test("mapped Claude and Codex rows with tier set tier_thread to the T3 alias", () => {
+  const cases: { name: string; from: string; files: Files }[] = [
+    {
+      name: "claude speed standard",
+      from: "claude",
+      files: mappedFiles(
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "session-a",
+          requestId: "req-tier",
+          timestamp: "2026-12-20T09:00:00Z",
+          message: {
+            model: "claude-opus-5-5",
+            usage: { output_tokens: 1, speed: "standard" },
+          },
+        }) + "\n",
+        [baseThread],
+      ),
+    },
+    {
+      name: "codex service_tier fast",
+      from: "codex",
+      files: mappedFiles(codexRollout("cli", true), [baseThread], undefined, {
+        file: "rollout-a.jsonl",
+      }),
+    },
+  ];
+  for (const item of cases) {
+    const spec: Scenario = { name: item.name, files: item.files };
+    const args = ["--from", item.from, ...NOW, ...mapArgs];
+    const [py, ts] = [sandbox(spec), sandbox(spec)];
+    try {
+      const pyOut = python(py, spec, args);
+      const tsOut = port(ts, spec, args);
+      assert.deepEqual(tsOut, pyOut, item.name);
+      assert.equal(tsOut.status, "handled", item.name);
+      const rows = readTierRows(ts);
+      assert.equal(rows.length, 1, item.name);
+      assert.equal(rows[0]?.tier_thread, "thread-a", item.name);
+      assert.deepEqual(snapshot(ts), snapshot(py), item.name);
+    } finally {
+      rmSync(py, { recursive: true, force: true });
+      rmSync(ts, { recursive: true, force: true });
+    }
+  }
+});
 
 void test("mapped usage matches Python across new entry appended after first capture", () => {
   const snap = [
@@ -313,6 +480,60 @@ const deferScenarios: Scenario[] = [
     files: mappedFiles(claudeRow("req-1"), [
       { id: "thread-a", ref: "PR-1", state: "closed", role: "orchestrator", harness: "t3" },
     ]),
+  },
+  {
+    name: "snapshot with invalid state defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, state: "open" }]),
+  },
+  {
+    name: "snapshot with missing state defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [
+      { id: "thread-a", ref: "PR-1", role: "implementer", harness: "t3" },
+    ]),
+  },
+  {
+    name: "snapshot with invalid role defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, role: "coordinator" }]),
+  },
+  {
+    name: "snapshot with suspicious repo defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, { repo: "org/example" }),
+  },
+  {
+    name: "snapshot with duplicate thread IDs defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread, baseThread]),
+  },
+  {
+    name: "snapshot with missing owner_thread defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, {
+      snapshotExtra: { owner_thread: "nope" },
+    }),
+  },
+  {
+    name: "snapshot with invalid other-harness row defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread, { id: "z", harness: "claude" }]),
+  },
+  {
+    name: "snapshot with blank ref defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, ref: " " }]),
+  },
+  {
+    name: "snapshot with invalid work_type defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, work_type: "BAD" }]),
+  },
+  {
+    name: "snapshot with invalid wait_kind defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, wait_kind: "timer" }]),
+  },
+  {
+    name: "snapshot with non-boolean notifies defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, notifies: "yes" }]),
+  },
+  {
+    name: "snapshot with invalid signals defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, {
+      snapshotExtra: { signals: ["bad signal"] },
+    }),
   },
 ];
 

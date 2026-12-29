@@ -288,13 +288,103 @@ export function appendUsage(
 }
 
 const strictText = new TextDecoder("utf-8", { fatal: true });
-const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
+const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
+const SNAPSHOT_STATES = new Set([
+  "queued",
+  "running",
+  "waiting",
+  "idle",
+  "held",
+  "quota",
+  "closed",
+  "complete",
+  "completed",
+  "done",
+  "landed",
+  "merged",
+  "cancelled",
+  "canceled",
+  "aborted",
+]);
+const SNAPSHOT_ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
+const STALL_WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
+const SUSPICIOUS_REPO = pythonRegex(
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
+  "i",
+);
+const WORK_TYPE = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const SIGNAL_NAME = pythonRegex(String.raw`^[\w.-]+\Z`);
 export type ThreadAttr = { role: string; ref: string | undefined; repo: string | undefined };
 export type AttrFn = (thread: unknown) => ThreadAttr;
 
-function objOf(value: unknown): Record<string, unknown> {
+function isPlainObj(value: unknown): value is Record<string, unknown> {
   const plain = typeof value === "object" && value !== null && !Array.isArray(value);
-  return plain && !Object.hasOwn(value, "\u0000float") ? (value as Record<string, unknown>) : {};
+  return plain && !Object.hasOwn(value, "\u0000float");
+}
+
+function objOf(value: unknown): Record<string, unknown> {
+  return isPlainObj(value) ? value : {};
+}
+
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function isValidSnapshotThread(thread: unknown): thread is Record<string, unknown> {
+  if (!isPlainObj(thread)) return false;
+  const { id, ref, state, role } = thread;
+  if (!isNonBlankString(id) || !isNonBlankString(ref) || !isNonBlankString(state)) return false;
+  if (!SNAPSHOT_STATES.has(state) || typeof role !== "string" || !SNAPSHOT_ROLES.has(role))
+    return false;
+  if (
+    Object.hasOwn(thread, "work_type") &&
+    (typeof thread.work_type !== "string" || !WORK_TYPE.test(thread.work_type))
+  )
+    return false;
+  if (
+    Object.hasOwn(thread, "wait_kind") &&
+    (typeof thread.wait_kind !== "string" || !STALL_WAIT_KINDS.has(thread.wait_kind))
+  )
+    return false;
+  for (const key of ["notifies", "pending_work"])
+    if (Object.hasOwn(thread, key) && typeof thread[key] !== "boolean") return false;
+  return true;
+}
+
+function validateSnapshotData(parsed: Record<string, unknown>): {
+  repo: string;
+  threads: Record<string, unknown>[];
+} {
+  const { repo, threads } = parsed;
+  if (
+    typeof repo !== "string" ||
+    repo === "" ||
+    repo === "unknown" ||
+    SUSPICIOUS_REPO.test(repo) ||
+    !Array.isArray(threads)
+  )
+    return deferNow("snapshot needs Python");
+  const ids = new Set<string>();
+  const valid: Record<string, unknown>[] = [];
+  for (const item of threads) {
+    if (!isValidSnapshotThread(item)) return deferNow("snapshot needs Python");
+    const tid = item.id as string;
+    if (ids.has(tid)) return deferNow("snapshot needs Python");
+    ids.add(tid);
+    valid.push(item);
+  }
+  if (
+    Object.hasOwn(parsed, "owner_thread") &&
+    (typeof parsed.owner_thread !== "string" || !ids.has(parsed.owner_thread))
+  )
+    return deferNow("snapshot needs Python");
+  if (
+    Object.hasOwn(parsed, "signals") &&
+    (!Array.isArray(parsed.signals) ||
+      !parsed.signals.every((name) => typeof name === "string" && SIGNAL_NAME.test(name)))
+  )
+    return deferNow("snapshot needs Python");
+  return { repo, threads: valid };
 }
 
 export const orchScriptPath = (): string => skillFile("scripts/orch.py");
@@ -409,9 +499,7 @@ export function loadSnapshotAttribution(
     const bytes = readPlain(join(dir, name));
     if (bytes === undefined) continue;
     const parsed = objOf(parseJson(strictText.decode(bytes)) ?? deferNow("snapshot needs Python"));
-    if (typeof parsed.repo !== "string" || parsed.repo === "" || !Array.isArray(parsed.threads))
-      deferNow("snapshot needs Python");
-    snapshots.push({ repo: parsed.repo, threads: parsed.threads.map(objOf) });
+    snapshots.push(validateSnapshotData(parsed));
   }
   return {
     native: buildSnapshotAttr(snapshots, source, cleanRef),

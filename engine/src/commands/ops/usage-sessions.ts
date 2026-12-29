@@ -121,17 +121,18 @@ const field = (value: number | undefined): Obj =>
   value === undefined ? { provenance: "unknown" } : { value, provenance: "observed" };
 
 /** The `service_tier` keys of `_entry`, for an observation that names a tier. */
-function tierFields(seen: Observation): Obj {
+function tierFields(seen: Observation, thread?: unknown): Obj {
   if (typeof seen.tier !== "string") return {};
   if (!ASCII.test(seen.tier) || seen.tier.length > 200) return deferNow("a tier needs Python");
   const tier = seen.tier.trim();
   if (tier === "") return {};
   const started = stampOf(seen.started);
-  const thread = typeof seen.thread === "string" && ID.test(seen.thread) ? seen.thread : undefined;
+  const identity = thread !== undefined && thread !== "" ? thread : seen.thread;
+  const tierThread = typeof identity === "string" && ID.test(identity) ? identity : undefined;
   return {
     service_tier: tier,
     ...(started === undefined ? {} : { tier_observed_at: started.iso }),
-    ...(thread === undefined ? {} : { tier_thread: thread }),
+    ...(tierThread === undefined ? {} : { tier_thread: tierThread }),
   };
 }
 
@@ -162,13 +163,14 @@ function entryOf(
   lookup: Lookup,
   attr?: ThreadAttr,
   usedMapping = false,
+  thread?: unknown,
 ): SessionRow {
   const role = attr?.role ?? "unknown";
   const ref = attr?.ref;
   if (role === "orchestrator") deferNow("orchestrator attribution needs Python");
   const model = typeof seen.model === "string" && MODEL.test(seen.model) ? seen.model : undefined;
   const usage = buildUsage(seen, model, lookup);
-  const tier = tierFields(seen);
+  const tier = tierFields(seen, thread);
   const ended = stampOf(seen.ended);
   const key = createHash("sha256").update(`["${source}", "${run}"]`).digest("hex");
   const body = {
@@ -277,18 +279,20 @@ function resolveMappedAttr(
   aliases: ReadonlyMap<string, string>,
   nativeAttr: AttrFn,
   mappedAttr: AttrFn,
-): { attr: ThreadAttr; usedMapping: boolean } {
+): { attr: ThreadAttr; usedMapping: boolean; alias: string | undefined } {
   const rawNative = nativeAttr(seen.thread);
   const native: ThreadAttr =
     source === "codex" && seen.sidechain === true && rawNative.role === "orchestrator"
       ? { role: "unknown", ref: undefined, repo: undefined }
       : rawNative;
   const alias = typeof seen.thread === "string" ? aliases.get(seen.thread) : undefined;
-  if (seen.sidechain === true || alias === undefined) return { attr: native, usedMapping: false };
+  if (seen.sidechain === true || alias === undefined)
+    return { attr: native, usedMapping: false, alias: undefined };
   if (native.role !== "unknown" || native.ref !== undefined)
-    return { attr: native, usedMapping: false };
+    return { attr: native, usedMapping: false, alias: undefined };
   const mapped = mappedAttr(alias);
-  return { attr: mapped, usedMapping: mapped.role !== "unknown" || mapped.ref !== undefined };
+  const usedMapping = mapped.role !== "unknown" || mapped.ref !== undefined;
+  return { attr: mapped, usedMapping, alias: usedMapping ? alias : undefined };
 }
 
 /**
@@ -323,14 +327,14 @@ export function mappedSessionRows(
         invalid++;
         continue;
       }
-      const { attr, usedMapping } = resolveMappedAttr(
+      const { attr, usedMapping, alias } = resolveMappedAttr(
         source,
         seen,
         aliases,
         nativeAttr,
         mappedAttr,
       );
-      rows.push(entryOf(source, seen.run, seen, lookup, attr, usedMapping));
+      rows.push(entryOf(source, seen.run, seen, lookup, attr, usedMapping, alias));
     }
     return { rows, invalid };
   } finally {
