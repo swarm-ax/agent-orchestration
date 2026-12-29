@@ -262,7 +262,7 @@ const cases: Case[] = [
   d("a control character in a value", [sel({ model: "a\tb" })]),
   d("an empty value", [sel({ model: "" })]),
   d("a value starting with a dash", [sel({ model: "-x" })]),
-  d("a repeated flag", [sel({}, "--model", "again")]),
+  c("a repeated flag", [sel({}, "--model", "again")]),
   d("an abbreviated flag", [["log", "--rep", "r"]]),
   d("a prototype name as a flag", [sel({}, "--__proto__", "x")]),
   d("a constructor flag", [sel({}, "--constructor", "x")]),
