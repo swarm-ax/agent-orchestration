@@ -86,7 +86,12 @@ async function nodeMain(): Promise<number | undefined> {
     return 0;
   }
   return main(async (argv, selectCapture) =>
-    (await import("./slice-router/wire-node.ts")).runNodePorted(argv, { selectCapture }),
+    (await import("./slice-router/wire-node.ts")).runNodePorted(argv, {
+      selectCapture,
+      ...(process.env.AO_ALLOW_PYTHON === "0"
+        ? { allowPython: false, defaultEngine: "ts" as const }
+        : {}),
+    }),
   );
 }
 
