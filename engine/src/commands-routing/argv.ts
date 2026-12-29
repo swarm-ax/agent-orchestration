@@ -8,7 +8,7 @@ const digits = pythonRegex("^[0-9]+$");
 const bareUrl = pythonRegex(String.raw`^[!-~]*\Z`);
 const urlPart = pythonRegex(String.raw`[@?#\[\]]`);
 
-/** String choices defer on a bad value argparse may answer with a hint; "coordination" is 0|1|2, "digits" an int. */
+/** "coordination" is 0|1|2, "digits" an int. */
 type Choices = readonly string[] | "coordination" | "digits" | null;
 
 export type Spec = {
@@ -34,25 +34,7 @@ export function usageError(spec: Spec, message: string): never {
 const printable = pythonRegex("[!-~]");
 const plainWord = pythonRegex(String.raw`^[A-Za-z0-9_. -]*\Z`);
 
-/**
- * `difflib` hints at a choice from a similarity of 0.6 (`get_close_matches`); the shared letters
- * bound that similarity from above, so below it there is no hint to model.
- */
-function mayHint(value: string, choices: readonly string[]): boolean {
-  return choices.some((choice) => {
-    const left = choice.split("");
-    let shared = 0;
-    for (const letter of value) {
-      const at = left.indexOf(letter);
-      if (at < 0) continue;
-      left.splice(at, 1);
-      shared += 1;
-    }
-    return 20 * shared >= 6 * (value.length + choice.length);
-  });
-}
-
-/** What argparse's `type` and `choices` make of one value; its "did you mean" hints defer. */
+/** What argparse's `type` and `choices` make of one value. */
 function checkedValue(spec: Spec, name: string, value: string): string {
   const choices = spec.valued[name] ?? null;
   const integer = choices === "coordination" || choices === "digits";
@@ -65,11 +47,11 @@ function checkedValue(spec: Spec, name: string, value: string): string {
     return shown;
   }
   if (Array.isArray(choices) && !choices.includes(value)) {
-    // `repr` of anything but plain ASCII is not modelled.
-    if (!plainWord.test(value) || mayHint(value, choices)) deferNow("invalid choice");
+    // The invalid choice is decisive even when Python would format it differently or offer a hint.
+    const shown = plainWord.test(value) ? `'${value}'` : JSON.stringify(value);
     usageError(
       spec,
-      `argument ${name}: invalid choice: '${value}'; valid values: ${choices.join("|")}`,
+      `argument ${name}: invalid choice: ${shown}; valid values: ${choices.join("|")}`,
     );
   }
   return value;

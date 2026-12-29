@@ -236,12 +236,6 @@ await compare(
       reason: "plan outside the scanned folder",
     },
     {
-      name: "surface hint before a valid repetition",
-      args: ["--surface-rule", "bogus", ...surface],
-      assets: plain,
-      reason: "invalid choice",
-    },
-    {
       ...local,
       name: "duplicate plan item",
       home: { [file]: garden + "| seed | Again | pending | | no | | | | |\n" },

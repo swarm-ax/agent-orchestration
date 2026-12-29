@@ -32,6 +32,7 @@ type Case = {
   /** assets.yaml location below the assets directory (default `assets.yaml`). */
   assetsAt?: string;
   defers?: boolean;
+  invalidChoice?: string;
 };
 
 const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
@@ -136,7 +137,7 @@ const cases: Case[] = [
     defers: true,
   }),
   sel("invalid role has a did-you-mean", ["--available", known, "--role", "implementor"], {
-    defers: true,
+    invalidChoice: "--role",
   }),
   sel("abbreviated flag", ["--avail", known], { defers: true }),
   sel("help", ["--help"], {}),
@@ -239,7 +240,9 @@ const cases: Case[] = [
     defers: true,
   }),
   dfr("abbreviated flag", ["--re", "X"], { defers: true }),
-  dfr("invalid role has a did-you-mean", ["--ref", "X", "--role", "implementor"], { defers: true }),
+  dfr("invalid role has a did-you-mean", ["--ref", "X", "--role", "implementor"], {
+    invalidChoice: "--role",
+  }),
 
   esc("no arguments", []),
   esc("only the role", ["--role", "implementer"]),
@@ -303,7 +306,7 @@ const cases: Case[] = [
       "--available",
       known,
     ],
-    { defers: true },
+    { invalidChoice: "--cause" },
   ),
   esc("ledger present", withCurrent("nonsense"), { home: { "ledger.jsonl": "" }, defers: true }),
   esc("assets file present", withCurrent("nonsense"), {
@@ -386,6 +389,15 @@ for (const spec of cases) {
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));
       assert.deepEqual(after, before, "the oracle must not write for a handled case");
+      if (spec.invalidChoice !== undefined) {
+        assert.equal(actual.exitCode, 2);
+        assert.equal(expected.status, 2);
+        assert.equal(actual.stdout, "");
+        assert.ok(actual.stderr.includes(`argument ${spec.invalidChoice}: invalid choice:`));
+        assert.ok(actual.stderr.includes("valid values:"));
+        assert.ok(expected.stderr.includes(`argument ${spec.invalidChoice}: invalid choice:`));
+        return;
+      }
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
