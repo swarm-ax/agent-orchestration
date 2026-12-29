@@ -37,7 +37,7 @@ type LiveFixture = Record<"repo" | "bare", string> & {
   /** Push publications of main, newest first; a failed one failed in its build. */
   publications: Awaited<ReturnType<ReturnType<LiveDeps["github"]["within"]>["latestPushRunsRest"]>>;
   dispatches: Dispatch[];
-  runs: Map<number, { status: string; run_attempt: number }>;
+  runs: Map<number, { status: string; run_attempt: number; conclusion?: string }>;
   failures: Map<string, Error>;
   before: Map<string, () => void>;
   git: (...args: string[]) => string;
@@ -206,6 +206,7 @@ export function liveFixture(t: TestContext): LiveFixture {
         return Promise.resolve(structuredClone(find(number)));
       },
       findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
+      cancelRun: (id) => attempt(() => act("cancel", `cancel ${id}`)),
       rerunFailedJobs: (id) => attempt(() => act("rerun", `rerun ${id}`)),
       retarget: (number, base) =>
         attempt(() => {

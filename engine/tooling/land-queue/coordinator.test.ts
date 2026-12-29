@@ -266,7 +266,7 @@ void test("the shadow coordinator names no operation that lands or writes to a p
   assert.doesNotMatch(source, /pushCandidate|deleteRemoteBranch|deleteBranch|clearWalCas/u);
   assert.match(
     source,
-    /github: Pick<\s*GitHub,\s*"openPulls" \| "findDispatchedRun" \| "rerunFailedJobs" \| "dispatchWorkflow"\s*>/u,
+    /github: Pick<\s*GitHub,\s*"openPulls" \| "findDispatchedRun" \| "rerunFailedJobs" \| "cancelRun" \| "dispatchWorkflow"\s*>/u,
   );
   const imports = [...source.matchAll(/from "([^"]+)"/gu)].map(([, name]) => name ?? "");
   assert.ok(
