@@ -238,12 +238,23 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             ("pull_request", "", "false", ok_pr_ran),
             ("pull_request", full_shards, "", ok_pr_ran),
             ("pull_request", '["1/4","2/4"]', "false", ok_pr_ran),
-            ("pull_request", '["1/5","2/5","3/5","4/5","5/5"]', "false", ok_pr_ran),
+            ("pull_request", json.dumps([f"{i}/9" for i in range(1, 10)]), "false", ok_pr_ran),
+            ("pull_request", json.dumps([f"{i}/12" for i in range(1, 13)]), "false", ok_pr_ran),
+            ("merge_group", json.dumps([f"{i}/13" for i in range(1, 14)]), "true", ok_queue_ran),
             ("pull_request", "[1,2]", "false", ok_pr_ran),
             ("pull_request", "not-json", "false", ok_pr_ran),
         ):
             with self.subTest(rejected=(event, shards, full)):
                 self.assertNotEqual(self.run_aggregate(event, shards, full, results).returncode, 0)
+
+        for event, shards, full, results in (
+            ("pull_request", json.dumps([f"{i}/8" for i in range(1, 9)]), "true", ok_pr_ran),
+            ("merge_group", json.dumps([f"{i}/8" for i in range(1, 9)]), "true", ok_queue_ran),
+            ("merge_group", json.dumps([f"{i}/12" for i in range(1, 13)]), "true", ok_queue_ran),
+        ):
+            with self.subTest(accepted=(event, shards, full)):
+                checked = self.run_aggregate(event, shards, full, results)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_queue_aggregator_fails_when_process_queue_or_unit_is_skipped_cancelled_or_failed(self):

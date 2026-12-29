@@ -660,7 +660,7 @@ jobs:
                 fi
                 process=skipped
                 process_queue=skipped
-              elif jq -e 'type == "array" and (length as $n | $n >= 1 and $n <= 4 and . == [range(1; $n + 1) | "\(.)/\($n)"])' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
+              elif max_shards=$([ "$EVENT_NAME" = pull_request ] && echo 8 || echo 12) && jq -e --argjson max "$max_shards" 'type == "array" and (length as $n | $n >= 1 and $n <= $max and . == [range(1; $n + 1) | "\(.)/\($n)"])' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
                 if [ "$EVENT_NAME" = pull_request ]; then
                   process=success
                   process_queue=skipped
