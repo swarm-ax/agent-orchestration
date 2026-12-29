@@ -191,11 +191,9 @@ export const planCases: Spec[] = [
     [["pause", "--plan", "p.md", "--item", "a", "--reason", "x"]],
     { work: P },
   ),
-  mut(
-    "pause of a plan with child threads",
-    [["pause", "--plan", "p.md", "--reason", "x"]],
-    { work: { "p.md": plan("| 1 | thread t-1 |") } },
-  ),
+  mut("pause of a plan with child threads", [["pause", "--plan", "p.md", "--reason", "x"]], {
+    work: { "p.md": plan("| 1 | thread t-1 |") },
+  }),
   dfr(
     "plan reopen under a checkout policy",
     "repository policy present",
