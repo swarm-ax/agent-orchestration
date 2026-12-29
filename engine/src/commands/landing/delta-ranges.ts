@@ -1,8 +1,9 @@
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import type { RC } from "./node-reviews.ts";
+import { automatic, mergeUpdate, preserves } from "./replay-probe.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
-export { automatic, preserves } from "./replay-probe.ts";
+export { automatic, preserves };
 type Git = rev.Git;
 const { hasFullCoverage } = rev;
 type Row = rev.Row;
@@ -121,7 +122,7 @@ function history(c: Context, n: number, row: Row) {
   const heads = new Set([row.delta_from]);
   const resolved = new Set<string>();
   const spans = [row];
-  for (const [, prior] of c.rows.slice(0, n - 1).reverse()) {
+  for (const [, prior] of c.rows.filter(([i]) => i < n).reverse()) {
     if (!heads.has(prior.head)) continue;
     if (rev.truthy(prior.delta_from)) {
       heads.add(prior.delta_from);
@@ -236,12 +237,12 @@ function unresolved(pairs: readonly Pair[]) {
   return pairs.filter(([, r]) => !resolved.has(String(r.run_id)));
 }
 function checkContained(c: Context, r: Row, heads: ReadonlySet<unknown>) {
-  const first = c.rows.findIndex(([, x]) => heads.has(x.head));
+  const first = c.rows.find(([, x]) => heads.has(x.head))?.[0] ?? 0;
   for (const [i, x] of c.rows) {
     if (x.head === r.head || ready(x, c.options)) continue;
     if (!heads.has(x.head)) defer("finding outside delta history");
-    if (i > first + 1 && scoped(c, r.head)) defer("scoped contained finding");
-    if (i > first + 1 && !ready(r, c.options)) defer("contained recovery target");
+    if (i > first && scoped(c, r.head)) defer("scoped contained finding");
+    if (i > first && !ready(r, c.options)) defer("contained recovery target");
   }
 }
 function evaluate(c: Context, matching: readonly Pair[]) {
@@ -256,7 +257,7 @@ function evaluate(c: Context, matching: readonly Pair[]) {
     }
     if (
       !hasFullCoverage(
-        c.rows.slice(0, n - 1).map(([index, row]): [unknown, rev.Row] => [index, row]),
+        c.rows.filter(([i]) => i < n).map(([index, row]): [unknown, rev.Row] => [index, row]),
         r.base,
         r.delta_from,
       )
@@ -286,20 +287,65 @@ function evaluate(c: Context, matching: readonly Pair[]) {
   }
   return { reviews: unresolved(eligible), inheritedFindings: [...inherited] };
 }
+/** The rows of the landing base. Python keys every delta range by its base, so a plain review of
+ * another base counts only if a range of this walk preserves it or contains its open findings. */
+function sameBase(
+  c: Omit<Context, "rows">,
+  rows: Rows,
+  matching: readonly Pair[],
+  target: { base: string; head: string },
+  probe: boolean,
+): Pair[] {
+  const numbered = rows.map((r, i): Pair => [i + 1, r]);
+  const other = numbered.filter(([, r]) => r.base !== target.base);
+  if (!other.length) return numbered;
+  const same = numbered.filter(([, r]) => r.base === target.base);
+  const sources = same.flatMap(([, r]) =>
+    rev.truthy(r.delta_from) ? [{ base: target.base, head: String(r.delta_from) }] : [],
+  );
+  const commits = (base: string, head: string) => {
+    const out = c.rc.git(["rev-list", base + ".." + head]);
+    if (out.code !== 0) return defer("cross-base delta");
+    return out.text.split("\n").filter(Boolean);
+  };
+  const landed = new Set(commits(target.base, target.head));
+  const reaches = ([n, r]: Pair) => {
+    const old = { base: String(r.base), head: String(r.head) };
+    if (matching.some(([m]) => m === n) || rev.truthy(r.delta_from)) return true;
+    if (Object.hasOwn(r, "resolves") || Object.hasOwn(r, "scope")) return true;
+    const blocks = !ready(r, c.options);
+    const open = blocks ? commits(old.base, old.head) : [];
+    if (open.length && open.every((sha) => landed.has(sha))) return true;
+    return [target, ...sources].some(
+      (s) =>
+        // An unsure probe reaches: delegate here, not after the lock.
+        preserves(c.rc.git, old, s, probe, true) ||
+        // Topology alone: a remerge diff would replay before the lock. Python reads it.
+        (blocks && (preserves(c.rc.git, s, old, probe, true) || mergeUpdate(c.rc.git, s, old))) ||
+        automatic(c.rc.git, old, s, probe, true),
+    );
+  };
+  // The carried and full-review branches below read the rows by position.
+  if (!matching.some(([, r]) => rev.truthy(r.delta_from)) || other.some(reaches))
+    defer("cross-base delta");
+  return same;
+}
 export function landing(
   rc: RC,
   rows: Rows,
   matching: readonly Pair[],
   target: { base: string; head: string },
   lines: string[],
+  probe: boolean,
 ): { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] } {
   if (!matching.length) return defer("stale delta history");
-  const { head, base } = target;
-  if (rows.some((r) => r.base !== base)) defer("cross-base delta");
+  const { head } = target;
   if (rows.some((r) => rev.runKey(r.run_id) === undefined)) defer("missing delta run");
   const options = rc.pol.lp.options as unknown as Options;
-  const c = { rc, options, lines, rows: rows.map((r, i) => [i + 1, r] as const) };
+  const context = { rc, options, lines };
+  const c = { ...context, rows: sameBase(context, rows, matching, target, probe) };
   const directIssue = checkSpans(c, head);
+  if (directIssue && c.rows.length !== rows.length) defer("cross-base delta");
   if (matching.some(([, r]) => r.head !== head) && !directIssue) defer("carried delta");
   const hasDelta = matching.some(([, r]) => rev.truthy(r.delta_from));
   if (matching.length > 1 && hasDelta && !directIssue) defer("multiple delta destinations");

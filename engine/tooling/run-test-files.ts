@@ -321,7 +321,9 @@ export class TestFiles {
     capture: boolean,
   ): Promise<number | undefined> {
     if (this.#stopping) return undefined;
-    const message = `test file timed out after ${timeoutMs}ms: ${file}`;
+    const message =
+      `test file timed out after ${timeoutMs}ms: ${file} ` +
+      "(if it legitimately takes > 60s, add its weight in engine/tooling/test-timing/weights.d/<slug>.json)";
     if (!capture) {
       this.stop(1, message);
       return undefined;

@@ -112,7 +112,7 @@ const cases: Case[] = [
   { name: "a hold without its row", before: held, rewrite: lines(receipt()), defers: true },
   { name: "invalid gate index", files: { "ledger.jsonl.gates.json": "[]" }, defers: true },
   { name: "a ref outside github.com", args: flags({ "--ref": "o/r#12" }), defers: true },
-  { name: "another repository", ledger: lines(receipt({ repo: "s" })), defers: true },
+  { name: "another repository", ledger: lines(receipt({ repo: "s" })) },
   { name: "unreadable rung tier", ledger: lines(receipt({ service_tier: "fast" })), defers: true },
   { name: "bound receipt", before: flags() },
   { name: "implementer", ledger: lines(receipt({ role: "implementer" })) },

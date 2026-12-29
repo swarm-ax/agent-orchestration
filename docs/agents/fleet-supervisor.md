@@ -124,6 +124,52 @@ A single `supervise` run is not faster than `orch.py tick`. The saving is on
 the LLM side: the routine stops reading and routing the tick text, and it sends
 nothing on a quiet hour.
 
+## Delivery and snapshot commands
+
+Both are keys under `preferences.supervision`, default `null`: an argv list of 1
+to 32 non-empty printable strings, never a shell string. The command gets only
+`PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and `XDG_RUNTIME_DIR`. Failure reasons
+never repeat its output.
+
+| Key | Meaning |
+| --- | --- |
+| `delivery_command` | Gets one envelope JSON on stdin; non-zero exit or 30 s timeout means not delivered |
+| `snapshot_command` | Prints the snapshot contract on stdout within 20 s; `takenAt` within 300 s of now |
+
+`snapshot_command` is validated only: no run calls it yet (#1580).
+
+**Single thread.** A caller that only needs one thread runs the same argv with
+`--thread <id>` appended. The command prints the same contract with at most that
+thread. It fails open: a missing or failed command, a defective document, or no
+row for `<id>` reads as "unknown", never as an error for the caller.
+
+**Delivery guarantee: at least once, in order.** A fleet supervisor run drains
+the dir's outbox (`.1`, then the current file) under the tick lock.
+`.supervision.delivery-cursor.json` advances only after a delivery succeeds. A
+failed delivery is retried next run and holds back the envelopes after it. A
+crash between the send and the cursor write, or a damaged cursor, sends an
+envelope again, so the receiver drops duplicates by the envelope `id`. A fully
+delivered `.1` is removed. A line without an envelope `id` is moved to
+`.supervision.rejected.jsonl`. A run stops starting deliveries after 60 seconds;
+the next run continues.
+
+**Snapshot contract:** `{"schema": 1, "takenAt": <ISO with offset>, "source":
+{"kind", "version", "complete": true}, "threads": [{"id", "status",
+"updatedAt"?, "parentId"?, "blockedOnWait"?, "waitingForInput"?,
+"pendingTasks"?: [{"id", "awaited"?}], "children"?: [{"id", "status"}]}]}`. A
+null or absent flag is unknown and reads as false. This is not the
+`.conversations.snapshot.json` format that `tick` reads.
+
+| Code | Meaning |
+| --- | --- |
+| `snapshot-command-missing`, `snapshot-command-invalid` | The key is unset, or not an argv list |
+| `snapshot-timeout`, `snapshot-exit`, `snapshot-output-too-large` | The command missed its deadline, failed, or printed over 8 MiB |
+| `snapshot-invalid-json`, `snapshot-invalid-shape`, `snapshot-schema-mismatch` | Stdout does not follow the contract |
+| `snapshot-incomplete`, `snapshot-stale` | `complete` is not `true`, or `takenAt` is missing or too far from now |
+| `delivery-command-missing`, `delivery-command-invalid` | Envelopes wait; nothing is sent or removed |
+| `delivery-timeout`, `delivery-exit`, `delivery-output-too-large` | Not delivered; retried next run |
+| `outbox-unreadable`, `outbox-cursor-invalid`, `outbox-bad-line` | A state file is a link, FIFO or over 64 MiB (an unreadable outbox or cursor sends nothing; an unwritable rejected file holds the cursor, so later envelopes are sent again each run until it is repaired); the cursor was damaged; a line was set aside |
+
 ## Cutover from an LLM-driven tick
 
 This is the generic route. Keep the existing `assets.yaml` values: plans dirs,
@@ -132,16 +178,18 @@ This is the generic route. Keep the existing `assets.yaml` values: plans dirs,
 Two gaps decide who drives the supervisor:
 
 - **Delivery.** A run prints each envelope it claims once, on stdout. It also
-  appends the envelope to the dir's `.supervision.envelopes.jsonl`. No command
-  reads that outbox yet; a route adapter is future work. A run whose stdout
-  nobody forwards, such as a timer run, still appends its envelopes to the
-  outbox. Whether its stdout is kept anywhere else depends on the scheduler;
-  the cron entry discards it (`>/dev/null`).
+  appends the envelope to the dir's `.supervision.envelopes.jsonl`. A supervisor
+  run also [delivers that outbox](#delivery-and-snapshot-commands) when
+  `preferences.supervision.delivery_command` is set. Without it, a run whose
+  stdout nobody forwards, such as a timer run, only appends to the outbox.
+  Whether its stdout is kept anywhere else depends on the scheduler; the cron
+  entry discards it (`>/dev/null`).
 - **Snapshot.** Some harnesses list conversations only through a tool call
   inside an LLM turn. There, that turn is the only producer of fresh snapshots.
 
-So, until a route adapter exists, run `supervise` in the turn that forwards its
-output. Install the timer only where something forwards the outbox.
+So, until a delivery command is configured, run `supervise` in the turn that
+forwards its output. Install the timer only where something forwards or delivers
+the outbox.
 
 1. **Snapshot.** Make the producer write `<plans dir>/.conversations.snapshot.json`;
    see [conversation snapshot](../../skills/agent-orchestration/references/conversation-snapshot.md).

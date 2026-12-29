@@ -8,7 +8,14 @@ import { text, type Flags } from "./argv.ts";
 import { modelEvents, utcIso, utcStamp } from "./history-model-events.ts";
 import { modelStrata } from "./history-model-strata.ts";
 import { climbs, isAbsent, requireEmptySandbox } from "./sandbox.ts";
-import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+import {
+  deferNow,
+  guarded,
+  handled,
+  refuse,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./types.ts";
 
 const BESIDE_MODELS =
   "--all --check --context --gates --since --quality-events --no-quality-events".split(" ");
@@ -43,7 +50,26 @@ function strataLedger(flags: Flags, ledger: string, cache: boolean): string | un
   return real !== undefined && named(real, fail) !== undefined ? real : undefined;
 }
 
+export function modelViewNoPythonLines(reason: string, board: boolean): string[] {
+  const command = board ? "board --models" : "history --models";
+  return [
+    `model views unavailable without Python (${reason}; deferred to #533 post-PR-5b)`,
+    `action: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py ${command}`,
+  ];
+}
+
 export function modelView(flags: Flags, defaults: LedgerEnv, board = false): LedgerCommandResult {
+  const result = guarded(() => runModelView(flags, defaults, board));
+  if (
+    defaults.env?.AO_ALLOW_PYTHON === "0" &&
+    result.status === "defer" &&
+    !result.reason.startsWith("handler failed:")
+  )
+    return handled(1, modelViewNoPythonLines(result.reason, board));
+  return result;
+}
+
+function runModelView(flags: Flags, defaults: LedgerEnv, board = false): LedgerCommandResult {
   const input = { ...defaults, assetsPath: text(flags, "--assets") || defaults.assetsPath };
   const { cwd, assetsPath, env } = input;
   if (

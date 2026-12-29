@@ -120,7 +120,10 @@ class TestBoard(unittest.TestCase):
         self.assertIn(f"error: plan file {orch._safe_path(os.path.join(self.tmp.name, 'gone.md'))} is not readable", out)
 
     def test_plan_check_reads_the_items_table(self):
-        rc, out = _run_orch(orch.plan_check_cmd, _Args(plan=os.path.join(self.plans, "shop.md"), max_lines=150, max_kb=40, full=False))
+        p = run_cli(ORCH, "plan-check", os.path.join(self.plans, "shop.md"), "--max-lines", "150", "--max-kb", "40",
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, cwd=self.tmp.name)
+        rc, out = p.returncode, p.stdout
+        self.assertEqual(rc, 0, out)
         self.assertIn("items: 3 row(s), 1 need the owner", out)
         self.assertIn('warn: 1 Items row(s) without "no" or "yes: <decision>" in Needs owner: C price rounding', out)
         self.assertTrue(out.strip().splitlines()[-1].startswith('action: write each Needs owner cell as "no" or "yes: <decision>"'), out)

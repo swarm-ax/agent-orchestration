@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from tests import test_repo
 from tests._isolation import isolate_module
-from tests._release_forge import NATIVE_RULES, RULES
+from tests._release_forge import NATIVE_RULES, RULES, lists_pulls
 from tests.test_repo import git, repo, write
 
 setUpModule = isolate_module
@@ -352,8 +352,10 @@ class TestQueuedRelease(unittest.TestCase):
                 return NATIVE_RULES
             if (response := queue(argv)) is not None:
                 return response
-            if argv[:3] in (["env", "GOLDEN_UPDATE=1", sys.executable], ["gh", "pr", "list"]):
+            if argv[:3] == ["env", "GOLDEN_UPDATE=1", sys.executable]:
                 return 0, ""
+            if lists_pulls(argv):
+                return 0, "[[]]"
             if argv[:3] == ["gh", "release", "view"]:
                 return 1, "release not found"
             if argv[:3] == ["gh", "release", "create"]:

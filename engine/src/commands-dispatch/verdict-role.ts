@@ -40,6 +40,12 @@ export function requireRange(
   }
 }
 
+function requireBoundFinalRange(accepted: Accepted, bound: BoundSelect): void {
+  const { role, base, head } = accepted.row;
+  if (role !== "reviewer" || bound.row.base !== base || bound.row.head !== head)
+    deferNow("bound final review");
+}
+
 export function boundCandidate(
   accepted: Accepted,
   ref: string,
@@ -49,10 +55,10 @@ export function boundCandidate(
   if (accepted.selectCount === 0) return undefined;
   if (accepted.selectCount > 1) deferNow("receipt bound");
   const bound = accepted.bound ?? deferNow("receipt bound");
-  if (isFinal) deferNow("bound final review");
+  if (isFinal) requireBoundFinalRange(accepted, bound);
   if (
     bound.row.exact_run !== true &&
-    (!observed || (bound.row.exact_run !== undefined && bound.row.exact_run !== false))
+    (isFinal || !observed || (bound.row.exact_run !== undefined && bound.row.exact_run !== false))
   )
     deferNow("legacy binding");
   if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))

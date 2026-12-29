@@ -7,7 +7,8 @@ import re
 import tempfile
 import time
 
-from .repo_land_queue import LAND_QUEUE, NATIVE_QUEUE, land_fields, land_queue_step, queue_detail, select_queue
+from .repo_github_rest import PollBackoff
+from .repo_land_queue import LAND_QUEUE, LANDED, NATIVE_QUEUE, land_queue_step, poll_pull, queue_detail, read_land_comments
 from .repo_release_notices import release_version_at
 from .repo_versions import SEMVER, git_fetch, git_output
 
@@ -322,35 +323,38 @@ No local execution of downloaded binaries or bundle."""
 
 def admit_pins(root, run, state, active):
     """Land the pin PR through the queue GitHub enforces at each poll; it can change while the release waits."""
-    from .repo_release import SavedQueueReleaseError, enqueue_ready_release, release_pr_status
+    from .repo_release import SavedQueueReleaseError, enqueue_ready_release
     url, head = active["url"], active["sha"]
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
-    admitted = None
+    state, admitted, status, backoff = dict(state), None, None, PollBackoff()
     while True:
         try:
-            pr = release_pr_status(root, run, state, active)
+            pr = poll_pull(root, run, state, active)
         except SavedQueueReleaseError as exc:
             raise ValueError(f"verify pin PR {url}: {exc}") from exc
-        if pr["state"] == "MERGED":
+        queue = state["queue"]
+        merged = pr["state"] == "MERGED"
+        if merged and (queue != LAND_QUEUE or pr["mergeCommit"]):
             return
-        queue = select_queue(root, run, state["repo"], state["branch"])
         if queue == LAND_QUEUE:
-            pr.update(land_fields(root, run, state, url))
-        if pr["state"] != "OPEN":
+            read_land_comments(root, run, state, url, pr)
+        if pr["state"] == "CLOSED":
             raise ValueError(f"pin PR {url} closed without merging{queue_detail(pr, url.rsplit('/', 1)[1], head)}")
-        if queue == LAND_QUEUE:
+        if merged:
+            status = LANDED
+        elif queue == LAND_QUEUE:
             status = land_queue_step(root, run, state, pr, active, admitted == LAND_QUEUE)
             if admitted != LAND_QUEUE:
                 state["out"](f"  engine pins {url} {status} at {head}")
             admitted = LAND_QUEUE
         elif admitted != NATIVE_QUEUE and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
             state["out"](f"  queued engine pins {url} at {head}")
-            admitted = NATIVE_QUEUE
+            admitted, status = NATIVE_QUEUE, None
             continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise EnginePending(f"waiting for engine pins {url} to merge")
-        time.sleep(min(10, remaining))
+        time.sleep(backoff.delay((queue, pr["state"], status), remaining))
 
 
 def publish_engine(root, run, state, version, sha):
@@ -364,10 +368,11 @@ def publish_engine(root, run, state, version, sha):
     if not remote:
         git_output(root, run, "push", "--no-follow-tags", "origin", f"{sha}:refs/tags/{tag}")
     deadline = state.setdefault("deadline", time.monotonic() + state["wait_seconds"])
+    backoff = PollBackoff()
     while (assets := assets_for(root, run, state["repo"], tag)) is None:
         if time.monotonic() >= deadline:
             raise EnginePending(f"waiting for {WORKFLOW} to publish {tag}")
-        time.sleep(min(10, max(0, deadline - time.monotonic())))
+        time.sleep(backoff.delay(tag, deadline - time.monotonic()))
     text, node_bytes, node_pin = verified_pins(root, run, state["repo"], version, sha, assets)
     if has_pin(root, run, sha):
         queue_pins(root, run, state, version, sha, text, node_bytes, node_pin)

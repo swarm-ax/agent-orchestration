@@ -209,6 +209,11 @@ const cases = [
   observed("different prior turn", {}, { ledger: bound("other", true) }),
   observed("historical decoded turn", {}, { ledger: bound("turn:01", false) }),
   observed(
+    "historical decoded turn across repositories",
+    {},
+    { ledger: bound("turn:01", false), repoName: "s" },
+  ),
+  observed(
     "no selection",
     {},
     { args: args.filter((x) => x !== "--selection" && x !== "sel-1"), defers: true, refused: true },

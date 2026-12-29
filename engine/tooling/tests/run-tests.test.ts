@@ -25,6 +25,7 @@ import {
 } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
 import { selectProcessTests } from "../select-process-tests.ts";
+import { loadProcessWeights } from "../test-timing/process-weights.ts";
 
 const runner = join(import.meta.dirname, "../run-tests.ts");
 const engineRoot = join(import.meta.dirname, "../..");
@@ -67,7 +68,107 @@ void test("warns once for at least 30 unweighted process files", (t) => {
   ]);
 });
 
-void test("the four process shards cover and balance the eligible tests", () => {
+function assertProcessWeightHealth(options: {
+  snapshot: ReadonlyMap<string, number>;
+  fragments: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  existing: ReadonlySet<string>;
+  eligible: ReadonlySet<string>;
+}): void {
+  const maxStaleSnapshot = Math.max(25, Math.ceil(options.eligible.size * 0.05));
+  const staleSnapshot = [...options.snapshot.keys()].filter((file) => !options.existing.has(file));
+  assert.ok(
+    staleSnapshot.length <= maxStaleSnapshot,
+    `Base snapshot has ${staleSnapshot.length} stale keys (limit ${maxStaleSnapshot}). ` +
+      `Run \`node engine/tooling/test-timing/refresh-weights.ts\` to prune stale keys: ${staleSnapshot.join(", ")}`,
+  );
+  const invalidSnapshot = [...options.snapshot].filter(
+    ([, weight]) => !Number.isFinite(weight) || weight <= 0,
+  );
+  assert.deepEqual(invalidSnapshot, [], "Process weights must be positive finite numbers");
+  const seenFragmentKeys = new Map<string, string>();
+  for (const [name, entries] of options.fragments) {
+    const disallowedFragment = [...entries.keys()].filter((file) => !options.eligible.has(file));
+    assert.deepEqual(
+      disallowedFragment,
+      [],
+      `Remove non-eligible or stale keys from weights.d/${name}: ${disallowedFragment.join(", ")}`,
+    );
+    const invalidFragment = [...entries].filter(
+      ([, weight]) => !Number.isFinite(weight) || weight <= 0,
+    );
+    assert.deepEqual(
+      invalidFragment,
+      [],
+      `weights.d/${name} weights must be positive finite numbers`,
+    );
+    for (const key of entries.keys()) {
+      const previous = seenFragmentKeys.get(key);
+      assert.equal(
+        previous,
+        undefined,
+        `Duplicate process weight key "${key}" in weights.d/${previous} and weights.d/${name}`,
+      );
+      seenFragmentKeys.set(key, name);
+    }
+  }
+}
+
+void test("snapshot stale drift is bounded while fragment stale, disallowed, and excess drift fail", () => {
+  const existing = new Set([
+    "src/a.process.test.ts",
+    "src/core/policy-native.process.test.ts",
+    "src/daemon.process.test.ts",
+    "src/unit.test.ts",
+  ]);
+  const eligible = new Set([
+    "src/a.process.test.ts",
+    ...Array.from({ length: 99 }, (_, i) => `src/ok-${i}.process.test.ts`),
+  ]);
+  const withinTolerance = new Map<string, number>(
+    Array.from({ length: 25 }, (_, i) => [`src/stale-${i}.process.test.ts`, 1]),
+  );
+  assert.doesNotThrow(() =>
+    assertProcessWeightHealth({
+      snapshot: withinTolerance,
+      fragments: new Map(),
+      existing,
+      eligible,
+    }),
+  );
+
+  const overTolerance = new Map(withinTolerance);
+  overTolerance.set("src/stale-25.process.test.ts", 1);
+  assert.throws(
+    () =>
+      assertProcessWeightHealth({
+        snapshot: overTolerance,
+        fragments: new Map(),
+        existing,
+        eligible,
+      }),
+    /refresh-weights\.ts/u,
+  );
+
+  for (const [name, key] of [
+    ["stale.json", "src/deleted.process.test.ts"],
+    ["native.json", "src/core/policy-native.process.test.ts"],
+    ["exclusive.json", "src/daemon.process.test.ts"],
+    ["unit.json", "src/unit.test.ts"],
+  ] as const) {
+    assert.throws(
+      () =>
+        assertProcessWeightHealth({
+          snapshot: new Map([["src/a.process.test.ts", 1]]),
+          fragments: new Map([[name, new Map([[key, 70]])]]),
+          existing,
+          eligible,
+        }),
+      new RegExp(`weights\\.d/${name.replace(".", "\\.")}`, "u"),
+    );
+  }
+});
+
+void test("the four and eight process shards cover and balance the eligible tests", () => {
   const files = globSync("**/*.test.ts", {
     cwd: engineRoot,
     exclude: ["**/node_modules/**"],
@@ -75,14 +176,17 @@ void test("the four process shards cover and balance the eligible tests", () => 
     .filter((file) => isProcessGroupTest(file))
     .sort();
   const existing = new Set(files);
-  const stale = [...processWeights.keys()].filter((file) => !existing.has(file));
-  assert.deepEqual(stale, [], `Remove stale process weights: ${stale.join(", ")}`);
-  const invalid = [...processWeights].filter(
-    ([, weight]) => !Number.isFinite(weight) || weight <= 0,
-  );
-  assert.deepEqual(invalid, [], "Process weights must be positive finite numbers");
+  const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"), {
+    disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+  });
   // The native and exclusive groups run separately and do not need shard weights.
   const eligible = files.filter((file) => !NATIVE_TESTS.has(file) && !EXCLUSIVE_TESTS.has(file));
+  assertProcessWeightHealth({
+    snapshot: loaded.snapshot,
+    fragments: loaded.fragments,
+    existing,
+    eligible: new Set(eligible),
+  });
   const missing = eligible.filter((file) => !processWeights.has(file));
   assert.ok(
     missing.length <= eligible.length * 0.15,
@@ -92,21 +196,28 @@ void test("the four process shards cover and balance the eligible tests", () => 
       "and update engine/tooling/test-timing/process-weights.json with per-file medians in seconds. " +
       `Unweighted files: ${missing.join(", ")}`,
   );
-  const shards = ["1/4", "2/4", "3/4", "4/4"].map((shard) => processShard(eligible, shard));
-  assert.deepEqual(shards.flat().sort(), eligible);
-  const counts = shards.map((shard) => shard.length);
-  assert.ok(
-    Math.max(...counts) - Math.min(...counts) <= 2,
-    `Files per shard: ${counts.join(", ")}`,
-  );
+  for (const shardCount of [4, 8]) {
+    const shards = Array.from({ length: shardCount }, (_, index) =>
+      processShard(eligible, `${index + 1}/${shardCount}`),
+    );
+    assert.deepEqual(shards.flat().sort(), eligible);
+    const counts = shards.map((shard) => shard.length);
+    assert.ok(
+      Math.max(...counts) - Math.min(...counts) <= 2,
+      `${shardCount}-shard files per shard: ${counts.join(", ")}`,
+    );
 
-  const sums = shards.map((shardFiles) =>
-    shardFiles.reduce((sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT), 0),
-  );
-  assert.ok(
-    Math.max(...sums) - Math.min(...sums) <= 60,
-    `Shard weights in seconds: ${sums.join(", ")}`,
-  );
+    const sums = shards.map((shardFiles) =>
+      shardFiles.reduce(
+        (sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT),
+        0,
+      ),
+    );
+    assert.ok(
+      Math.max(...sums) - Math.min(...sums) <= 60,
+      `${shardCount}-shard weights in seconds: ${sums.join(", ")}`,
+    );
+  }
 });
 
 const preload = `

@@ -7,9 +7,10 @@ import process from "node:process";
 import test from "node:test";
 
 import { readArgs } from "./result.ts";
-import { requireNoCorrection } from "./verdict-correction.ts";
+import { targetCorrection } from "./verdict-correction.ts";
 
-const PROD = "## Orchestration\n\n- Repo-name: r\n- Prod-remote: upstream\n";
+const PLAIN = "## Orchestration\n\n- Repo-name: r\n";
+const PROD = `${PLAIN}- Prod-remote: upstream\n`;
 const ONCE = '- Review-options: {"post_cap_fix_review": "once"}\n';
 
 void test("the Prod-remote target's policy is read", () => {
@@ -35,16 +36,32 @@ void test("the Prod-remote target's policy is read", () => {
     git("remote", "add", "upstream", "git@github.com:o/up.git");
     const base = commit(PROD);
     tracked("origin");
-    commit(PROD + ONCE);
+    commit(PLAIN + ONCE);
     tracked("upstream");
     git("checkout", "-q", "--detach", base);
-    const head = commit("## Orchestration\n\n- Repo-name: r\n");
+    const head = commit(PLAIN);
     const args = ["--ref", "task-1", "--base", base, "--head", head];
     const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
     const parsed = readArgs(args, ["--ref", "--base", "--head"], []);
-    assert.throws(() => requireNoCorrection(new Map(), where, parsed), {
-      message: "target policy needs Python",
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
+      message: "the Prod-remote target is unknown",
     });
+    const confirmed = new Map([["preferences", new Map([["prod_remote", "upstream"]])]]);
+    const { tip, once } = targetCorrection(confirmed, where, parsed);
+    assert.equal(tip, git("rev-parse", "refs/remotes/upstream/main"));
+    assert.deepEqual(once?.policy["Review-options"], { post_cap_fix_review: "once" });
+    git("checkout", "-q", "--detach", base);
+    commit(PROD + ONCE);
+    tracked("origin");
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
+      message: "the Prod-remote target is unknown",
+    });
+    assert.equal(targetCorrection(confirmed, where, parsed).tip, tip);
+    // A target that names itself confirms the redirect without a preference.
+    commit(PROD + ONCE);
+    tracked("upstream");
+    const own = targetCorrection(new Map(), where, parsed);
+    assert.equal(own.tip, git("rev-parse", "refs/remotes/upstream/main"));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

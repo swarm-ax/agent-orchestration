@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { isArgv } from "../../supervision/adapter-command.ts";
 import { validPrefixes } from "../plans/state-prefixes.ts";
 
 export type Rule = (value: YamlValue) => boolean;
@@ -122,6 +123,8 @@ const RULES = new Map<string, Rule>([
   ["handback.summary_bytes", whole(256, 65_536)],
   ["supervision.report_progress", oneOf("on-state-change always")],
   ["release.notify", oneOf("active-only all none")],
+  ["supervision.snapshot_command", (value) => value === null || isArgv(value)],
+  ["supervision.delivery_command", (value) => value === null || isArgv(value)],
   ["evidence_store", plainEvidence],
   ["ledger.layout", oneOf("single")],
   ["review.repo_transfers", emptyMap],

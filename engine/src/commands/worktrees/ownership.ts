@@ -1,33 +1,42 @@
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { assetsPath } from "../../core/assets.ts";
 import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { ledgerClaims, ownershipAssets, planClaims } from "./ownership-local.ts";
-import { bytes, locators, object, text, type Claim, type Row } from "./ownership-source.ts";
+import { ledgerClaims } from "./ownership-ledger.ts";
+import { planClaims } from "./ownership-local.ts";
+import { checkoutMentions } from "./ownership-mentions.ts";
+import {
+  bytes,
+  locators,
+  object,
+  ownershipAssets,
+  text,
+  type Claim,
+  type Row,
+} from "./ownership-source.ts";
 
 const lifetime = 15 * 60_000;
 const usage = "Usage: orch worktrees ownership --repo-dir DIR [--sessions-file PATH] --json";
 const terminal = new Set(["completed", "closed", "cancelled", "failed", "rolled_back"]);
-function sessionClaims(snapshot: Row, repo: string): Claim[] {
+function sessionClaims(snapshot: Row, repo: string) {
   if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
     throw new Error("incomplete sessions export");
-  const ids = new Set<string>();
-  return snapshot.sessions.flatMap((entry: unknown) => {
+  const seen = new Set<string>();
+  const claims = snapshot.sessions.flatMap((entry: unknown) => {
     const row = object(entry);
     const { id, state, settled, resumable, retry } = row;
-    if (!text(id) || !text(state) || ids.has(id)) throw new Error("invalid session");
-    ids.add(id);
+    if (!text(id) || !text(state) || seen.has(id)) throw new Error("invalid session");
     const clear =
       terminal.has(state) &&
       settled === true &&
       [resumable, retry].every((flag) => flag === false || flag === undefined);
+    seen.add(id);
     return locators(row, id, clear ? "clear" : "active", repo);
   });
+  return { claims, ids: seen };
 }
 function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
@@ -58,16 +67,18 @@ function emit(dir: string, sessions: string | undefined): void {
     try {
       claims.push(...read());
       sources.push({ id, status: "ok" });
-    } catch {
+    } catch (error) {
       sources.push({ id, status: "failed" });
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`ownership: ${id}: ${message}\n`);
     }
   };
-  const file = resolve(assetsPath(process.env, homedir()));
-  const config = ownershipAssets(file);
-  collect("plans", () => planClaims(file, repo, config));
-  collect("ledger", () => ledgerClaims(file, repo, config));
+  const { file, config } = ownershipAssets();
+  // Read first: the ledger depends on whether the export is valid. It is still reported last.
+  let live: ReturnType<typeof sessionClaims> | undefined;
+  let failure: unknown;
   if (sessions !== undefined)
-    collect("sessions", () => {
+    try {
       const snapshot = object(
         JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes(sessions))),
       );
@@ -80,7 +91,17 @@ function emit(dir: string, sessions: string | undefined): void {
         throw new Error("invalid sessions observation");
       observed = at;
       if (now >= at + lifetime) throw new Error("stale sessions export");
-      return sessionClaims(snapshot, repo);
+      live = sessionClaims(snapshot, repo);
+    } catch (error) {
+      failure = error;
+    }
+  const host = { mentions: checkoutMentions(dir, repo), ids: live?.ids };
+  collect("plans", () => planClaims(file, repo, config, host));
+  collect("ledger", () => ledgerClaims(file, repo, config, live !== undefined));
+  if (sessions !== undefined)
+    collect("sessions", () => {
+      if (live === undefined) throw failure;
+      return live.claims;
     });
   process.stdout.write(
     JSON.stringify({
@@ -106,7 +127,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;

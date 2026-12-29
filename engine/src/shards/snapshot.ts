@@ -7,7 +7,14 @@ import { LocalShardBackend, type BackendOptions } from "./backend.ts";
 import { decode, onlyChars } from "./hlc.ts";
 import { LOCK_FILE, LOG_FILE, shardDir, shardKey, type ShardId } from "./layout.ts";
 import { origin, readLog, type ShardRecord } from "./log.ts";
-import { checkSidecars, privateDir, withPrivate, type FileInfo, type ShardFs } from "./safe-fs.ts";
+import {
+  checkDir,
+  checkSidecars,
+  privateDir,
+  withPrivate,
+  type FileInfo,
+  type ShardFs,
+} from "./safe-fs.ts";
 
 export const SNAPSHOT_DIR = "snapshots";
 export const SNAPSHOT_SCHEMA = 1;
@@ -31,16 +38,21 @@ export type MonthlySnapshot = SnapshotPayload & {
 export type SealOptions = Omit<BackendOptions, "now"> & {
   readonly shard: ShardId;
   readonly before: string;
+  readonly now?: () => number;
+  readonly allowOpenMonth?: boolean;
 };
 
 export type SealAllOptions = Omit<BackendOptions, "now"> & {
   readonly before: string;
+  readonly now?: () => number;
+  readonly allowOpenMonth?: boolean;
 };
 
 export type SealShardResult = {
   readonly shard: string;
   readonly sealed: MonthlySnapshot[];
   readonly skipped: string[];
+  readonly error?: string;
 };
 
 export type VerifySnapshotResult =
@@ -48,8 +60,64 @@ export type VerifySnapshotResult =
   | { readonly ok: false; readonly reason: string };
 
 const DIGITS = "0123456789";
+const SNAPSHOT_KEYS = new Set([
+  "schema",
+  "shard",
+  "month",
+  "count",
+  "firstHlc",
+  "lastHlc",
+  "sealedUpToHlc",
+  "byKind",
+  "eventsSha256",
+  "sha256",
+]);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
+
+function defineCount(target: Record<string, number>, key: string, value: number): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function monthFromWall(wall: number): string {
+  const date = new Date(wall);
+  const year = date.getUTCFullYear();
+  if (!Number.isFinite(year) || year < 0 || year > 9999)
+    throw new RangeError(
+      `HLC year ${String(year)} out of supported YYYY-MM range (0000-9999); action: fix the source clock`,
+    );
+  return `${String(year).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function assertCutoff(before: string, now: (() => number) | undefined, allowOpen: boolean): void {
+  assertMonth(before);
+  if (allowOpen) return;
+  const current = monthFromWall((now ?? Date.now)());
+  if (before > current)
+    throw new RangeError(
+      `Cannot seal open UTC month (cutoff "${before}" is after current month "${current}"); action: pass before <= "${current}" or set allowOpenMonth: true`,
+    );
+}
+
+/** Extract the `YYYY-MM` month from a snapshot filename `events-YYYY-MM.snap.json`. */
+export function snapshotMonthFromPath(path: string): string | undefined {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (!name.startsWith("events-") || !name.endsWith(".snap.json")) return undefined;
+  const month = name.slice("events-".length, -".snap.json".length);
+  return validMonth(month) ? month : undefined;
+}
+
+function checkSnapshotDir(fs: ShardFs, path: string): void {
+  const slash = path.lastIndexOf("/");
+  if (slash <= 0) return;
+  const dir = path.slice(0, slash);
+  if (dir.endsWith(`/${SNAPSHOT_DIR}`) && fs.lstat(dir) !== undefined) checkDir(fs, dir);
+}
 
 export function validMonth(month: string): boolean {
   if (month.length !== 7 || month.charAt(4) !== "-") return false;
@@ -69,7 +137,7 @@ function assertMonth(month: string): void {
 export function monthOfHlc(hlc: string): string {
   const parsed = decode(hlc);
   if (parsed === undefined) throw new RangeError("Invalid HLC stamp; action: pass an encoded HLC");
-  return new Date(parsed.wall).toISOString().slice(0, 7);
+  return monthFromWall(parsed.wall);
 }
 
 export function snapshotPath(root: string, shard: ShardId, month: string): string {
@@ -128,7 +196,7 @@ export function snapshotSummary(
   for (const [kind, count] of [...counts.entries()].sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0,
   ))
-    byKind[kind] = count;
+    defineCount(byKind, kind, count);
   const first = keyed[0];
   const last = keyed[keyed.length - 1];
   if (first === undefined || last === undefined)
@@ -156,7 +224,23 @@ function isStringRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function extractPayload(raw: Record<string, unknown>): SnapshotPayload | undefined {
+function parseByKind(raw: unknown): Record<string, number> | undefined {
+  if (!isStringRecord(raw)) return undefined;
+  const byKind: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return undefined;
+    defineCount(byKind, key, value);
+  }
+  return byKind;
+}
+
+function extractPayload(raw: Record<string, unknown>, path: string): SnapshotPayload | undefined {
+  for (const key of Object.keys(raw))
+    if (!SNAPSHOT_KEYS.has(key))
+      throw new Error(
+        `Unknown field "${key}" in snapshot ${path}; action: inspect or rebuild the snapshot`,
+      );
+  const byKind = parseByKind(raw.byKind);
   if (
     raw.schema !== SNAPSHOT_SCHEMA ||
     typeof raw.shard !== "string" ||
@@ -169,14 +253,14 @@ function extractPayload(raw: Record<string, unknown>): SnapshotPayload | undefin
     typeof raw.lastHlc !== "string" ||
     typeof raw.sealedUpToHlc !== "string" ||
     typeof raw.eventsSha256 !== "string" ||
-    !isStringRecord(raw.byKind)
+    byKind === undefined
   )
     return undefined;
-  const byKind: Record<string, number> = {};
-  for (const [key, value] of Object.entries(raw.byKind)) {
-    if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return undefined;
-    byKind[key] = value;
-  }
+  const pathMonth = snapshotMonthFromPath(path);
+  if (pathMonth !== undefined && pathMonth !== raw.month)
+    throw new Error(
+      `Snapshot month "${raw.month}" does not match filename month "${pathMonth}" at ${path}; action: inspect or rebuild the snapshot`,
+    );
   return {
     schema: SNAPSHOT_SCHEMA,
     shard: raw.shard,
@@ -192,6 +276,7 @@ function extractPayload(raw: Record<string, unknown>): SnapshotPayload | undefin
 
 /** Read and structurally parse a snapshot file, returning undefined if it is missing. */
 export function readSnapshot(fs: ShardFs, path: string): MonthlySnapshot | undefined {
+  checkSnapshotDir(fs, path);
   return withPrivate(
     fs,
     path,
@@ -201,7 +286,7 @@ export function readSnapshot(fs: ShardFs, path: string): MonthlySnapshot | undef
       const parsed: unknown = JSON.parse(text);
       if (!isStringRecord(parsed) || typeof parsed.sha256 !== "string")
         throw new Error(`Invalid snapshot at ${path}; action: inspect or rebuild the snapshot`);
-      const payload = extractPayload(parsed);
+      const payload = extractPayload(parsed, path);
       if (payload === undefined)
         throw new Error(`Invalid snapshot at ${path}; action: inspect or rebuild the snapshot`);
       return { ...payload, sha256: parsed.sha256 };
@@ -263,7 +348,7 @@ export function sealShard(options: SealOptions): SealShardResult {
   const { fs, settings, root, host, shard, before } = options;
   if (shard.host !== host)
     throw new Error("Peer shards are read-only; action: seal only the local host's shards");
-  assertMonth(before);
+  assertCutoff(before, options.now, options.allowOpenMonth === true);
   const key = shardKey(shard);
   const dir = shardDir(root, shard);
   if (!privateDir(fs, root, dir, false, false)) return { shard: key, sealed: [], skipped: [] };
@@ -306,7 +391,23 @@ export function sealShard(options: SealOptions): SealShardResult {
 
 /** Discover and seal all local host shards for months strictly before `before`. */
 export function sealAllShards(options: SealAllOptions): SealShardResult[] {
-  const backend = new LocalShardBackend({ ...options, now: () => 0 });
+  assertCutoff(options.before, options.now, options.allowOpenMonth === true);
+  const backend = new LocalShardBackend({ ...options, now: options.now ?? (() => 0) });
   const local = backend.discover().filter((shard) => shard.host === options.host);
-  return local.map((shard) => sealShard({ ...options, shard }));
+  return local.map((shard) => {
+    try {
+      return sealShard({ ...options, shard });
+    } catch (error) {
+      const key = shardKey(shard);
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        shard: key,
+        sealed: [],
+        skipped: [],
+        error: reason.includes("action:")
+          ? reason
+          : `Failed to seal ${key}: ${reason}; action: inspect or rebuild the shard snapshot`,
+      };
+    }
+  });
 }

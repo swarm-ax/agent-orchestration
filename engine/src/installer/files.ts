@@ -35,11 +35,16 @@ export function writeStaged(path: string, bytes: string | Uint8Array, mode: numb
   }
 }
 
-/** Replaces `<dir>/<name>` (mode 0600) through a synced staged file, then syncs the directory. */
-export function replaceFile(dir: string, name: string, text: string): void {
+/** Replaces `<dir>/<name>` through a synced staged file, then syncs the directory. */
+export function replaceFile(
+  dir: string,
+  name: string,
+  bytes: string | Uint8Array,
+  mode = 0o600,
+): void {
   const staged = stagePath(dir);
   try {
-    writeStaged(staged, text, 0o600);
+    writeStaged(staged, bytes, mode);
     fs.renameSync(staged, join(dir, name));
   } finally {
     fs.rmSync(staged, { force: true });
