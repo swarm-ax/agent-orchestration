@@ -125,3 +125,66 @@ for (const raw of [
 void test("tip Models defers when Python warns about competing policy files", () => {
   compare("- Models: interface → family:anthropic", "warning");
 });
+
+void test("tip Surface matches Python for valid options, boundaries, and combined fields", () => {
+  compare(
+    '- Surface: {"delegate_high_risk":true,"orchestrator_min_phases":2,"orchestrator_min_children":5,"orchestrator_min_hours":3,"orchestrator_on_stacked":false,"orchestrator_on_other_repo":true,"orchestrator_on_owner_steers":false}',
+  );
+  compare("- Surface: {}");
+  compare(
+    '- Surface: {"orchestrator_min_phases":1,"orchestrator_min_children":2147483647}',
+  );
+  compare('- Surface: {"delegate_high_risk":false,"delegate_high_risk":true}');
+  compare(
+    '- Surface: {"delegate_high_risk":true,"orchestrator_min_phases":4}\n- High risk: src/**\n- Land: squash merge\n- Models: interface → family:anthropic',
+    "valid",
+  );
+});
+
+void test("tip Surface reads .agents/orchestration.md natively under AO_ALLOW_PYTHON=0", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tip-surface-native-"));
+  try {
+    mkdirSync(join(dir, ".agents"));
+    const lines = '- Surface: {"delegate_high_risk":true,"orchestrator_min_hours":2}\n';
+    writeFileSync(join(dir, ".agents", "orchestration.md"), `## Orchestration\n${lines}`);
+    for (const args of [
+      ["init", "-q"],
+      ["add", "."],
+      ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "policy"],
+    ]) {
+      const git = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+      assert.equal(git.status, 0, git.stderr);
+    }
+    const env = { ...process.env, AO_ALLOW_PYTHON: "0" };
+    const py = spawnSync("python3", ["-c", script, root, dir], {
+      encoding: "utf8",
+      env: { ...process.env, AO_ENGINE: "python" },
+    });
+    assert.equal(py.status, 0, py.stderr);
+    const expected = JSON.parse(py.stdout) as { parsed: unknown };
+    const facts = nodePreflightFacts(
+      { env, cwd: dir, out: () => {} },
+      { repoDir: dir, assets: new Map(), emit: () => {}, ledgerPath: join(dir, "ledger") },
+    );
+    assert.deepEqual(facts.identityPolicy("HEAD"), expected.parsed);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("tip Surface defers invalid, malformed, and unknown-key values", () => {
+  for (const raw of [
+    '{"orchestrator_min_phases":0}',
+    '{"orchestrator_min_phases":-1}',
+    '{"orchestrator_min_phases":2147483648}',
+    '{"orchestrator_min_phases":3.0}',
+    '{"orchestrator_min_phases":true}',
+    '{"delegate_high_risk":"yes"}',
+    '{"delegate_high_risk":1}',
+    "[]",
+    "{bad",
+    '{"unknown_option":true}',
+  ]) {
+    assert.throws(() => compare(`- Surface: ${raw}`), Deferral, raw);
+  }
+});
