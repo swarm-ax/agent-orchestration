@@ -48,6 +48,7 @@ jobs:
       build: ${{ steps.release.outputs.build }}
       prebuilt: ${{ steps.release.outputs.prebuilt }}
       already_attested: ${{ steps.existing.outputs.skip_attest }}
+      run_attempt: ${{ steps.target.outputs.run_attempt }}
       source_hash: ${{ steps.release.outputs.source_hash }}
       skill_identity: ${{ steps.identity.outputs.skill_identity }}
       skill_identity_text: ${{ steps.identity.outputs.skill_identity_text }}
@@ -62,7 +63,10 @@ jobs:
           LAND_RUN_ID: ${{ inputs.land_run_id }}
           PREBUILT_ARTIFACT: ${{ inputs.prebuilt_artifact }}
           PREBUILT_DIGEST: ${{ inputs.prebuilt_digest }}
+          REQUEST_ID: ${{ inputs.request_id }}
         run: |
+          [[ -z "${REQUEST_ID:-}" || "$REQUEST_ID" =~ ^[A-Za-z0-9._:-]{1,64}$ ]] ||
+            { echo "::error::request_id must be 1 to 64 characters of A-Z a-z 0-9 . _ : -" >&2; exit 1; }
           sha="$GITHUB_SHA"
           # Prebuilt mode publishes a land queue candidate before main moves to it. Every guard fails closed.
           if [[ -n "$LAND_RUN_ID$PREBUILT_ARTIFACT$PREBUILT_DIGEST" ]]; then
@@ -71,6 +75,8 @@ jobs:
             [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main && "$LAND_RUN_ID" =~ ^[1-9][0-9]*$ ]] ||
               refuse "it needs a workflow_dispatch on main with a numeric land_run_id"
             [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || refuse "ref must be a full commit SHA"
+            [[ "$PREBUILT_ARTIFACT" =~ ^([1-9][0-9]*)?$ && "$PREBUILT_DIGEST" =~ ^([0-9a-f]{64})?$ ]] ||
+              refuse "prebuilt_artifact or prebuilt_digest is malformed"
             sha=$REF
             # Guard 2: a fast-forward of main that a live land batch points at.
             main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
@@ -78,27 +84,43 @@ jobs:
             status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$main_sha...$sha?per_page=1" --jq .status)
             [[ "$status" == ahead ]] || refuse "$sha is not a fast-forward of main"
             batches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/land/batch-" \
-              --jq ".[] | select(.object.sha == \"$sha\") | .ref")
+              --jq ".[] | select(.object.sha == \"$sha\" and .object.type == \"commit\") | .ref
+                | select(type == \"string\" and startswith(\"refs/heads/land/batch-\"))")
             [[ -n "$batches" ]] || refuse "no land/batch-* branch points at $sha"
-            # Guard 3: a land queue run of main whose validation jobs passed.
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID" | jq -e \
-              '(.path | split("@")[0]) == ".github/workflows/land-queue.yml" and .head_branch == "main"
-                and (.event == "workflow_dispatch" or .event == "schedule")' >/dev/null ||
+            # Guard 3: one attempt of a land queue run of main, whose validation jobs passed.
+            attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID" | jq -er \
+              'select((.path | split("@")[0]) == ".github/workflows/land-queue.yml" and .head_branch == "main"
+                and (.event == "workflow_dispatch" or .event == "schedule"))
+                | .run_attempt | select(type == "number" and . >= 1 and . == floor)') ||
               refuse "run $LAND_RUN_ID is not a land queue run of main"
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID/jobs?filter=latest&per_page=100" \
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID/attempts/$attempt/jobs?per_page=100" \
               --jq '.jobs[]' | jq -se '. as $jobs | all(("validate", "typescript", "native-engine");
                 . as $gate | [$jobs[] | select(.name | startswith($gate + " / ")) | .conclusion]
                 | any(. == "success") and all(. == "success" or . == "skipped"))' >/dev/null ||
-              refuse "validate, typescript and native-engine did not all pass in run $LAND_RUN_ID"
+              refuse "validate, typescript and native-engine did not all pass in attempt $attempt of run $LAND_RUN_ID"
             # Guard 4: the newest status of each context is a success of its own app. The status API
-            # names no app ID, so the land App is pinned by its bot account.
-            gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" --jq '.[]' | jq -se '
-              def newest($context): map(select(.context == $context))[0] // {creator: {}, avatar_url: ""};
-              (newest("ao-land-verified") | .state == "success" and .creator.login == "github-actions[bot]"
+            # names no app ID, so each app is pinned by its bot account. Contexts ignore case.
+            statuses=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" --jq '.[]' | jq -s .)
+            newest='def newest($context): map(select((.context | ascii_downcase) == $context))[0] // {creator: {}, avatar_url: ""};'
+            jq -e "$newest"'
+              def by($login; $id): .state == "success" and .creator.login == $login and .creator.id == $id
+                and .creator.type == "Bot";
+              (newest("ao-land-verified") | by("github-actions[bot]"; 41898282)
                 and (.avatar_url | startswith("https://avatars.githubusercontent.com/in/15368?")))
-              and (newest("ao-land-certified") | .state == "success"
-                and .creator.login == "swarm-ax-land-queue[bot]" and .creator.id == 374851420)' >/dev/null ||
+              and (newest("ao-land-certified") | by("swarm-ax-land-queue[bot]"; 374851420))' <<< "$statuses" >/dev/null ||
               refuse "$sha lacks a successful ao-land-verified or ao-land-certified status"
+            # The certificate is also the producer record: the land App names there the run attempt, and
+            # hashes the batch ref and the artifact that it hands over.
+            records=$(while IFS= read -r batch; do
+              sum=$(printf '%s\n' "$batch" "$PREBUILT_ARTIFACT" "$PREBUILT_DIGEST" | sha256sum)
+              echo "ao-producer-v1 ${sum%% *}"
+            done <<< "$batches")
+            jq -e --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$LAND_RUN_ID/attempts/$attempt" \
+              --arg records "$records" "$newest"'
+              newest("ao-land-certified") | .target_url == $url
+                and (.description as $record | $records | split("\n") | index([$record]) != null)' <<< "$statuses" >/dev/null ||
+              refuse "the certificate of $sha records another run attempt, batch ref or artifact"
+            echo "run_attempt=$attempt" >> "$GITHUB_OUTPUT"
             echo "main_sha=$main_sha" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             sha=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" -f sha="${REF:-main}" -F per_page=1 --jq '.[0].sha')
@@ -226,6 +248,44 @@ jobs:
             'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].release_tag == $tag' \
             "$dir/manifest.json" >/dev/null || { echo "::error::Release manifest metadata mismatch: $tag" >&2; exit 1; }
           echo "path=$dir/manifest.json" >> "$GITHUB_OUTPUT"
+      - name: Download the released files
+        if: steps.release.outputs.already_published == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_HASH: ${{ steps.release.outputs.source_hash }}
+        run: |
+          released="$RUNNER_TEMP/released"
+          mkdir -- "$released"
+          gh release download "engine-src-$SOURCE_HASH" --repo "$GITHUB_REPOSITORY" --dir "$released"
+          cd "$released" || exit 1
+          files=(agent-orchestration-{darwin-arm64,linux-arm64-gnu,linux-arm64-musl,linux-x64-gnu,linux-x64-musl,node.mjs} manifest.json)
+          [[ "$(find . -mindepth 1 -type f -printf '%P\n' | LC_ALL=C sort)" == "$(printf '%s\n' "${files[@]}")" &&
+            $(find . -mindepth 1 -printf . | wc -c) == 7 ]] ||
+            { echo "::error::The release does not have exactly the seven expected files" >&2; exit 1; }
+          cmp manifest.json "$RUNNER_TEMP/release-manifest/manifest.json" ||
+            { echo "::error::The release serves another manifest.json than the verified one" >&2; exit 1; }
+      - name: Require the released files that the manifest declares
+        if: steps.release.outputs.already_published == 'true'
+        shell: bash
+        env:
+          FILES: released
+          SOURCE_HASH: ${{ steps.release.outputs.source_hash }}
+        run: &declared-files |
+          [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]]
+          tag="engine-src-$SOURCE_HASH"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
+          cd "$RUNNER_TEMP/$FILES" || exit 1
+          actual=$(for name in linux-{x64,arm64}-{gnu,musl} darwin-arm64 node.mjs; do
+            file="agent-orchestration-$name"
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+            sum=$(sha256sum < "$file")
+            jq -n --arg name "$name" --arg url "$url/$file" --arg sha256 "${sum%% *}" --argjson bytes "$(stat -c %s "$file")" \
+              '{key: $name, value: {url: $url, sha256: $sha256, bytes: $bytes}}'
+          done | jq -s from_entries)
+          jq -se --arg tag "$tag" --argjson actual "$actual" \
+            'length == 1 and .[0].release_tag == $tag and (.[0].assets + {"node.mjs": .[0].node}) == $actual' \
+            manifest.json >/dev/null || { echo "::error::manifest.json does not declare these files: $tag" >&2; exit 1; }
       # A version bump changes the skill identity but not the engine, so this also runs for a published engine.
       - name: Compute the skill identity
         id: identity
@@ -267,7 +327,9 @@ jobs:
           # One count per page.
           pages="$RUNNER_TEMP/attestation-pages.txt"
           if ! gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/attestations/sha256:$SKILL_IDENTITY" \
-            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 --jq '.attestations | length' > "$pages" 2>"$api_err"; then
+            -f predicate_type="$PREDICATE_TYPE" -F per_page=100 \
+            --jq '.attestations | if type == "array" then length else error("attestations is not an array") end' \
+            > "$pages" 2>"$api_err"; then
             # Only a 404 on the first page means that there are none.
             if ! grep -qE '^gh: .* \(HTTP 404\)$' "$api_err" || grep -qE '^[0-9]+$' "$pages"; then
               cat "$api_err" >&2
@@ -332,6 +394,7 @@ jobs:
       SOURCE_HASH: ${{ needs.verify.outputs.source_hash }}
       TARGET_SHA: ${{ needs.verify.outputs.sha }}
       BUILD_RUN_ID: ${{ inputs.land_run_id }}
+      BUILD_RUN_ATTEMPT: ${{ needs.verify.outputs.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -351,7 +414,8 @@ jobs:
           refuse() { echo "::error::Prebuilt publication refused: $1" >&2; exit 1; }
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] ||
             refuse "prebuilt_artifact and prebuilt_digest are required"
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/jobs?filter=latest&per_page=100" \
+          [[ "$BUILD_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || refuse "the attempt of the land run is unknown"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID/attempts/$BUILD_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[]' | jq -se '[.[] | select(.name == "engine-build / engine-assemble") | .conclusion] == ["success"]' >/dev/null ||
             refuse "engine-assemble did not pass in run $BUILD_RUN_ID"
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" | jq -e --arg run "$BUILD_RUN_ID" \
@@ -368,18 +432,34 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           cd "$RUNNER_TEMP" || exit 1
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > assets.zip
-          unzip -q assets.zip -d engine-assets
+          # Every entry is checked before anything is written.
+          python3 -I - assets.zip engine-assets <<'PY'
+          import os, shutil, stat, sys, zipfile
+
+          targets = "linux-x64-gnu linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64 node.mjs".split()
+          names = ["manifest.json"] + ["agent-orchestration-" + target for target in targets]
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              entries = archive.infolist()
+              if sorted(entry.orig_filename for entry in entries) != sorted(names) or any(
+                      stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in entries):
+                  sys.exit("::error::The archive does not hold exactly the seven expected regular files")
+              os.mkdir(sys.argv[2])
+              for entry in entries:
+                  with archive.open(entry) as source, open(os.path.join(sys.argv[2], entry.filename), "xb") as out:
+                      shutil.copyfileobj(source, out)
+          PY
           cd engine-assets || exit 1
-          files=(manifest.json agent-orchestration-{linux-x64-gnu,linux-x64-musl,linux-arm64-gnu,linux-arm64-musl,darwin-arm64,node.mjs})
-          [[ $(find . -mindepth 1 -printf . | wc -c) == 7 ]]
-          for file in "${files[@]}"; do
-            [[ -f "$file" && ! -L "$file" ]]
-          done
           digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
           [[ "$digest" == "$EXPECTED" ]] || { echo "::error::Verified assets changed"; exit 1; }
           jq -se --arg hash "$SOURCE_HASH" --arg sha "$TARGET_SHA" --arg run_id "$BUILD_RUN_ID" \
-            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].head_sha == $sha and .[0].merge_group_run_id == $run_id' \
+            'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash and .[0].head_sha == $sha and .[0].merge_group_run_id == $run_id
+              and .[0].release_tag == "engine-src-" + $hash' \
             manifest.json >/dev/null || { echo "::error::Verified manifest metadata mismatch"; exit 1; }
+      - name: Require the prebuilt files that the manifest declares
+        shell: bash
+        env:
+          FILES: engine-assets
+        run: *declared-files
       - name: Check the identity of the prebuilt executables
         shell: bash
         run: |
@@ -447,6 +527,12 @@ jobs:
           EXPECTED: ${{ needs.build.outputs.digest || inputs.prebuilt_digest }}
           BUILD_RUN_ID: ${{ inputs.land_run_id || github.run_id }}
         run: *seven-files
+      - name: Require the files that the manifest declares
+        if: steps.recheck.outputs.already_published == 'false'
+        shell: bash
+        env:
+          FILES: engine-assets
+        run: *declared-files
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: steps.recheck.outputs.already_published == 'false'
         with:

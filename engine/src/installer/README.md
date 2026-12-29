@@ -128,6 +128,11 @@ run refuses a commit whose build commands differ from those of the workflow on `
 `engine-build.yml` holds the build that `engine-publish.yml` and `engine-release.yml` share. With
 `land_run_id`, `prebuilt_artifact` and `prebuilt_digest`, a dispatch of `engine-publish.yml` publishes
 a land queue candidate before `main` moves to it, without building; the guards are in the workflow.
+The newest `ao-land-certified` status of the candidate must record that dispatch:
+
+- `target_url`: `https://github.com/<repository>/actions/runs/<land_run_id>/attempts/<run attempt>`
+- `description`: `ao-producer-v1 <sha256>`, over the three lines `refs/heads/land/batch-<id>`,
+  `prebuilt_artifact` and `prebuilt_digest`, each ending in a newline and empty when not passed
 
 Live publishing runs while the repository variable `ENGINE_PUBLISH_LIVE` is `true`, on since
 2026-12-28. A skill folder whose identity was never published has no answer.

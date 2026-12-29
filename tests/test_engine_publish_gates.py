@@ -260,8 +260,14 @@ gh() {
                     sha = str(number) * 40
                     manifest = {"schema": 2, "source_hash": HASH, "head_sha": sha, "merge_group_run_id": "42",
                                 "release_tag": f"engine-src-{HASH}"}
-                    files = {"manifest.json": json.dumps(manifest).encode()}
-                    files.update({f"agent-orchestration-{name}": name.encode() for name in sorted([*TARGETS, "node.mjs"])})
+                    binaries = {f"agent-orchestration-{name}": name.encode() for name in sorted([*TARGETS, "node.mjs"])}
+                    base = f"https://github.com/example/repo/releases/download/engine-src-{HASH}"
+                    declared = {name: {"url": f"{base}/agent-orchestration-{name}", "bytes": len(name),
+                                       "sha256": hashlib.sha256(name.encode()).hexdigest()}
+                                for name in [*TARGETS, "node.mjs"]}
+                    manifest["node"] = declared.pop("node.mjs")
+                    manifest["assets"] = declared
+                    files = {"manifest.json": json.dumps(manifest).encode(), **binaries}
                     with zipfile.ZipFile(state / f"{number}.zip", "w") as archive:
                         for name, data in files.items():
                             archive.writestr(name, data)

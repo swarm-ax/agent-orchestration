@@ -5,10 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 import textwrap
 import unittest
+import warnings
 import zipfile
 
 from tests._engine_publish import HASH, PREDICATE, ROOT, TARGETS, EnginePublishCase, yaml
@@ -172,7 +174,7 @@ gh() {
     def test_immutable_attested_release(self):
         self.assertIn('gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"', self.publish)
         self.assertIn('gh release view "$tag"', self.publish)
-        self.assertEqual(self.publish.count("if: steps.recheck.outputs.already_published == 'false'"), 3)
+        self.assertEqual(self.publish.count("if: steps.recheck.outputs.already_published == 'false'"), 4)
         self.assertIn("actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8", self.publish)
         self.assertIn("subject-path: ${{ runner.temp }}/engine-assets/*", self.publish)
         self.assertLess(self.prebuilt.index("Verified assets changed"), self.prebuilt.index("Verified manifest metadata mismatch"))
@@ -200,6 +202,7 @@ gh() {
             [[
                 ("Recheck the release before publication", None),
                 ("Require the exact seven verified files", missing),
+                ("Require the files that the manifest declares", missing),
                 ("actions/attest-build-provenance", missing),
                 ("Create immutable content release", missing),
             ], [
@@ -492,13 +495,119 @@ node() {
                                   EXPECTED=output["digest"])
             self.assertNotEqual(result.returncode, 0)
 
+            expected = sorted(path.name for path in assets.iterdir())
+            link = zipfile.ZipInfo(expected[0])
+            link.external_attr = (stat.S_IFLNK | 0o777) << 16
+            for case, entries in {
+                "traversal": [*expected, "../escape"],
+                "absolute": [*expected, str(root / "escape")],
+                "traversal in place of a file": [*expected[1:], "../" + expected[0]],
+                "duplicate": [*expected, expected[0]],
+                "duplicate in place of a file": [*expected[1:], expected[1]],
+                "symlink": [link, *expected[1:]],
+                "directory": [*expected, "sub/"],
+            }.items():
+                with self.subTest(archive=case):
+                    dest = root / case
+                    dest.mkdir()
+                    with warnings.catch_warnings(), zipfile.ZipFile(dest / "fixture.zip", "w") as archive:
+                        warnings.simplefilter("ignore")
+                        for entry in entries:
+                            archive.writestr(entry, b"x")
+                    result = self.execute(script, dest, ARTIFACT_ID="123", EXPECTED=output["digest"])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("exactly the seven expected regular files", result.stderr)
+                    self.assertFalse((dest / "engine-assets").exists())
+                    self.assertFalse((root / "escape").exists())
+
+            declared = self.script("Require the released files that the manifest declares")
+            for case in ("valid", "swapped bytes", "other tag", "other url", "other size", "missing declaration"):
+                with self.subTest(declared=case):
+                    dest = root / f"declared {case}"
+                    shutil.copytree(assets, dest / "released")
+                    changed = json.loads(json.dumps(manifest))
+                    if case == "swapped bytes":
+                        first, second = (dest / "released" / f"agent-orchestration-{name}" for name in TARGETS[:2])
+                        data = first.read_bytes()
+                        first.write_bytes(second.read_bytes())
+                        second.write_bytes(data)
+                    elif case == "other tag":
+                        changed["release_tag"] = "engine-src-other"
+                    elif case == "other url":
+                        changed["node"]["url"] += "x"
+                    elif case == "other size":
+                        changed["assets"][TARGETS[0]]["bytes"] += 1
+                    elif case == "missing declaration":
+                        del changed["assets"][TARGETS[0]]
+                    (dest / "released/manifest.json").write_text(json.dumps(changed))
+                    result = self.execute(declared, dest, FILES="released")
+                    self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
+
+    def test_released_files_are_verified_before_the_shortcut(self):
+        names = ["Download the released files", "Require the released files that the manifest declares",
+                 "Compute the skill identity", "Check the existing identity attestations"]
+        order = [self.verify.index(f"- name: {name}\n") for name in names]
+        self.assertEqual(order, sorted(order))
+        script = """
+gh() { cp "$RUNNER_TEMP"/source/* "${@: -1}/"; }
+""" + self.script("Download the released files")
+        files = ["manifest.json", *(f"agent-orchestration-{name}" for name in [*TARGETS, "node.mjs"])]
+        for case, served in (("valid", files), ("missing", files[:-1]), ("renamed", [*files[:-1], "other"]),
+                             ("extra", [*files, "other"]), ("other manifest", files)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for directory in ("source", "release-manifest"):
+                    (root / directory).mkdir()
+                for name in served:
+                    (root / "source" / name).write_text(name)
+                (root / "release-manifest/manifest.json").write_text(
+                    "other" if case == "other manifest" else "manifest.json")
+                result = self.execute(script, root)
+                self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
+
+    @unittest.skipUnless(shutil.which("jq"), "requires jq")
+    def test_attestation_list_must_be_an_array(self):
+        script = """
+gh() {
+  local filter="${@: -1}" page
+  for page in "$FIRST" "$SECOND"; do
+    [[ -z $page ]] || jq -r "$filter" <<< "$page" || return 1
+  done
+}
+""" + self.script("Check the existing identity attestations")
+        text = b"1.2.3\n"
+        empty = '{"attestations":[]}'
+        for first, second, valid in (
+            (empty, "", True), ("{}", "", False), ('{"attestations":null}', "", False),
+            ('{"attestations":{}}', "", False), ('{"attestations":""}', "", False), (empty, "{}", False),
+        ):
+            with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result = self.execute(
+                    script, root, FIRST=first, SECOND=second, SKILL_IDENTITY=hashlib.sha256(text).hexdigest(),
+                    SKILL_IDENTITY_TEXT=base64.b64encode(text).decode(), PREDICATE_TYPE=PREDICATE,
+                )
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                self.assertEqual((root / "output").exists(), valid)
+
 
 MAIN_SHA, CANDIDATE = "d" * 40, "c" * 40
-VERIFIED = {"context": "ao-land-verified", "state": "success", "creator": {"login": "github-actions[bot]", "id": 1},
+BATCH = "refs/heads/land/batch-n1"
+ATTEMPT_URL = "https://github.com/example/repo/actions/runs/7/attempts/2"
+
+
+def record(batch=BATCH, artifact="", digest=""):
+    return "ao-producer-v1 " + hashlib.sha256(f"{batch}\n{artifact}\n{digest}\n".encode()).hexdigest()
+
+
+VERIFIED = {"context": "ao-land-verified", "state": "success",
+            "creator": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"},
             "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4"}
 CERTIFIED = {"context": "ao-land-certified", "state": "success", "avatar_url": "",
-             "creator": {"login": "swarm-ax-land-queue[bot]", "id": 374851420}}
-LAND_RUN = {"path": ".github/workflows/land-queue.yml", "head_branch": "main", "event": "workflow_dispatch"}
+             "creator": {"login": "swarm-ax-land-queue[bot]", "id": 374851420, "type": "Bot"},
+             "description": record(), "target_url": ATTEMPT_URL}
+LAND_RUN = {"path": ".github/workflows/land-queue.yml", "head_branch": "main", "event": "workflow_dispatch",
+            "run_attempt": 2}
 JOBS = [{"name": name, "conclusion": "success"} for name in (
     "validate / validate", "typescript / typescript", "native-engine / native", "engine-build / engine-assemble")]
 
@@ -506,15 +615,15 @@ JOBS = [{"name": name, "conclusion": "success"} for name in (
 @unittest.skipUnless(shutil.which("jq"), "requires jq")
 class PrebuiltGuards(EnginePublishCase):
     def resolve(self, **changes):
-        case = {"ref": CANDIDATE, "compare": "ahead", "batch": "refs/heads/land/batch-n1", "run": LAND_RUN,
+        case = {"ref": CANDIDATE, "compare": "ahead", "batch": BATCH, "run": LAND_RUN, "type": "commit",
                 "jobs": JOBS, "statuses": [VERIFIED, CERTIFIED], **changes}
         script = """
 gh() {
   case $* in
     *"/git/ref/heads/main "*) echo "$MAIN" ;;
     *"/compare/$MAIN...$REF?per_page=1 "*) echo "$COMPARE" ;;
-    *"/git/matching-refs/heads/land/batch- "*) [[ -z $BATCH ]] || echo "$BATCH" ;;
-    *"/actions/runs/7/jobs?"*) jq -c '.[]' <<< "$JOBS" ;;
+    *"/git/matching-refs/heads/land/batch- "*) jq -r "${@: -1}" <<< "$REFS" ;;
+    *"/actions/runs/7/attempts/2/jobs?"*) jq -c '.[]' <<< "$JOBS" ;;
     *"/actions/runs/7") echo "$RUN" ;;
     *"/commits/$REF/statuses?"*) jq -c '.[]' <<< "$STATUSES" ;;
     *) return 9 ;;
@@ -523,7 +632,9 @@ gh() {
 """ + self.script("Resolve the commit to verify")
         with tempfile.TemporaryDirectory() as tmp:
             env = {"GITHUB_EVENT_NAME": "workflow_dispatch", "LAND_RUN_ID": "7", "MAIN": MAIN_SHA,
-                   "REF": case["ref"], "COMPARE": case["compare"], "BATCH": case["batch"],
+                   "REF": case["ref"], "COMPARE": case["compare"],
+                   "REFS": json.dumps([{"ref": case["batch"],
+                                        "object": {"sha": case["ref"], "type": case["type"]}}] if case["batch"] else []),
                    "RUN": json.dumps(case["run"]), "JOBS": json.dumps(case["jobs"]),
                    "STATUSES": json.dumps(case["statuses"])}
             env.update(case.get("env", {}))
@@ -536,7 +647,12 @@ gh() {
                                              {**LAND_RUN, "event": "schedule"})):
             result, output = self.resolve(jobs=jobs, run=run)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(output, f"main_sha={MAIN_SHA}\nsha={CANDIDATE}\n")
+            self.assertEqual(output, f"run_attempt=2\nmain_sha={MAIN_SHA}\nsha={CANDIDATE}\n")
+        artifact = {"PREBUILT_ARTIFACT": "9", "PREBUILT_DIGEST": "a" * 64}
+        certified = {**CERTIFIED, "context": "AO-Land-Certified",
+                     "description": record(artifact="9", digest="a" * 64)}
+        result, _ = self.resolve(statuses=[certified, VERIFIED], env={**artifact, "REQUEST_ID": "n1-2.a:b_c"})
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_every_guard_fails_closed(self):
         failed = [*JOBS, {"name": "native-engine / other", "conclusion": "failure"}]
@@ -560,6 +676,26 @@ gh() {
             "newer failure": {"statuses": [{**VERIFIED, "state": "failure"}, VERIFIED, CERTIFIED]},
             "verified by another app": {"statuses": [{**VERIFIED, "avatar_url": CERTIFIED["avatar_url"]}, CERTIFIED]},
             "certified by a user": {"statuses": [VERIFIED, {**CERTIFIED, "creator": {"login": "someone", "id": 2}}]},
+            "newer failure in another case": {"statuses": [
+                {**VERIFIED, "context": "AO-Land-Verified", "state": "failure"}, VERIFIED, CERTIFIED]},
+            "newer certificate failure in another case": {"statuses": [
+                VERIFIED, {**CERTIFIED, "context": "ao-LAND-certified", "state": "failure"}, CERTIFIED]},
+            **{f"{status['context']} creator {field} {value}": {"statuses": [
+                    other, {**status, "creator": {**status["creator"], field: value}}]}
+               for status, other in ((VERIFIED, CERTIFIED), (CERTIFIED, VERIFIED))
+               for field, value in (("type", "User"), ("type", None), ("id", 1))},
+            "other attempt recorded": {"statuses": [VERIFIED, {**CERTIFIED, "target_url": ATTEMPT_URL[:-1] + "1"}]},
+            "later attempt": {"run": {**LAND_RUN, "run_attempt": 3}},
+            "no attempt": {"run": {key: value for key, value in LAND_RUN.items() if key != "run_attempt"}},
+            "no record": {"statuses": [VERIFIED, {**CERTIFIED, "description": None}]},
+            "other batch recorded": {"batch": "refs/heads/land/batch-n2"},
+            "other artifact": {"env": {"PREBUILT_ARTIFACT": "9", "PREBUILT_DIGEST": "a" * 64}},
+            "malformed artifact": {"env": {"PREBUILT_ARTIFACT": "9\n", "PREBUILT_DIGEST": "a" * 64}},
+            "ref of a tag object": {"type": "tag"},
+            "other ref prefix": {"batch": "refs/heads/land/shadow-n1"},
+            "request id with spaces": {"env": {"REQUEST_ID": "a b"}},
+            "request id with a newline": {"env": {"REQUEST_ID": "a\nb"}},
+            "request id too long": {"env": {"REQUEST_ID": "a" * 65}},
         }.items():
             with self.subTest(case=case):
                 result, output = self.resolve(**changes)
@@ -582,20 +718,21 @@ gh() {
     def test_artifact_belongs_to_the_land_run(self):
         script = """
 gh() {
-  if [[ $* == *"/actions/runs/42/jobs?"* ]]; then jq -c '.[]' <<< "$JOBS"; else echo "$META"; fi
+  if [[ $* == *"/actions/runs/42/attempts/2/jobs?"* ]]; then jq -c '.[]' <<< "$JOBS"; else echo "$META"; fi
 }
 """ + self.script("Require the artifact of the land run")
         meta = {"name": "engine-assets", "expired": False, "workflow_run": {"id": 42}}
         for case, changes in {
             "valid": {}, "no artifact": {"ARTIFACT_ID": ""}, "no digest": {"EXPECTED": ""},
             "assemble failed": {"JOBS": json.dumps([{**JOBS[3], "conclusion": "failure"}])},
+            "no attempt": {"BUILD_RUN_ATTEMPT": ""},
             "assemble absent": {"JOBS": json.dumps(JOBS[:3])},
             "other run": {"META": json.dumps({**meta, "workflow_run": {"id": 43}})},
             "other name": {"META": json.dumps({**meta, "name": "engine-build-linux-x64"})},
             "expired": {"META": json.dumps({**meta, "expired": True})},
         }.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
-                env = {"ARTIFACT_ID": "9", "EXPECTED": "a" * 64, "JOBS": json.dumps(JOBS),
+                env = {"ARTIFACT_ID": "9", "EXPECTED": "a" * 64, "BUILD_RUN_ATTEMPT": "2", "JOBS": json.dumps(JOBS),
                        "META": json.dumps(meta), **changes}
                 result = self.execute(script, Path(tmp), **env)
                 self.assertEqual(result.returncode == 0, case == "valid", result.stderr)
