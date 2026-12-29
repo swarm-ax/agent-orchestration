@@ -123,6 +123,33 @@ class ReplayTests(unittest.TestCase):
         results = behaviour.replay_happy_paths(ROOT, smoke_each_command())
         self.assertEqual({failure for _, _, _, failure, _ in results}, {None}, results)
 
+    def test_ported_happy_paths_match_legacy_without_skill_python(self):
+        node = behaviour.replay_node(ROOT)
+        if node is None:
+            self.skipTest("requires Node.js 26+")
+        all_workflows = behaviour.load_happy_paths(ROOT)
+        workflows = [workflow for workflow in all_workflows
+                     if workflow.get("replay_engine") == "ts"]
+        budgets = behaviour.load_budgets(ROOT, behaviour.happy_counts(all_workflows))
+        self.assertTrue(workflows)
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            behaviour, "load_happy_paths", return_value=workflows
+        ), patch.object(behaviour, "load_budgets", return_value=budgets), patch.object(
+            behaviour, "replay_node", return_value=node
+        ):
+            legacy = behaviour.replay_happy_paths(ROOT, smoke_each_command())
+            root = Path(directory)
+            for path in (Path("engine"), Path(behaviour.SKILL_PATH)):
+                shutil.copytree(ROOT / path, root / path,
+                                ignore=shutil.ignore_patterns("node_modules", "*.py", "__pycache__"))
+            (root / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
+            (root / "tools").symlink_to(ROOT / "tools", target_is_directory=True)
+            self.assertFalse((root / behaviour.PYTHON_ENTRY).exists())
+            with patch.object(behaviour, "call_orch", side_effect=AssertionError("ran skill Python")):
+                current = behaviour.replay_happy_paths(root)
+            self.assertEqual(current, legacy)
+            self.assertEqual({failure for _, _, _, failure, _ in current}, {None})
+
     def test_happy_flags_distinguish_commands_and_ignore_values(self):
         workflows = [{"steps": {"example": [
             {"orch": ["--harness", "fixture", "item", "--receipt=one", "--", "--literal"]},

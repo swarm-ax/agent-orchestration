@@ -1,6 +1,7 @@
 """Compare observable gate decisions from two archived CLIs on shared Git histories."""
 
 from collections import Counter, defaultdict
+from functools import partial
 import io
 import json
 import os
@@ -40,9 +41,9 @@ def archive(root, ref, destination, *, paths=(SKILL,)):
     return revision
 
 
-def overlay_worktree(root, destination):
-    tracked = git(root, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--", str(SKILL))
-    untracked = git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", str(SKILL))
+def overlay_worktree(root, destination, *, pathspec=SKILL):
+    tracked = git(root, "diff", "--no-renames", "--name-only", "-z", "HEAD", "--", str(pathspec))
+    untracked = git(root, "ls-files", "-z", "--others", "--exclude-standard", "--", str(pathspec))
     paths = {Path(os.fsdecode(p)) for p in (tracked + untracked).split(b"\0") if p}
     for path in sorted(paths):
         source, target = root / path, destination / path
@@ -57,10 +58,21 @@ def overlay_worktree(root, destination):
 
 
 def stage_trees(root, base, temp):
+    """Keep each revision's Python oracle, or archive its engine after Python retirement."""
     old, new = temp / "base", temp / "branch"
     start = archive(root, base, old)
     end = archive(root, "HEAD", new)
     changed = overlay_worktree(root, new)
+    engine = behaviour.ENGINE_ENTRY.parents[1]
+    for revision, tree in ((start, old), (end, new)):
+        if not (tree / behaviour.PYTHON_ENTRY).is_file() and git(
+            root, "ls-tree", "-r", "--name-only", revision, "--", str(behaviour.ENGINE_ENTRY)
+        ):
+            archive(root, revision, tree, paths=(engine,))
+    if not (new / behaviour.PYTHON_ENTRY).is_file() and (
+        (new / engine).is_dir() or (root / behaviour.ENGINE_ENTRY).is_file()
+    ):
+        changed.update(overlay_worktree(root, new, pathspec=engine))
     return old, new, start, end, changed
 
 
@@ -527,6 +539,10 @@ class ReplayError(ValueError):
 def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=None):
     """Use a stable workspace name for commands that infer the repo from cwd."""
     baseline = tree.name == "base" if baseline is None else baseline
+    script = tree / behaviour.PYTHON_ENTRY
+    if invoke is None and not script.is_file() and (tree / behaviour.ENGINE_ENTRY).is_file():
+        script = tree / behaviour.ENGINE_ENTRY
+        invoke = partial(behaviour.call_engine, root)
     with tempfile.TemporaryDirectory(prefix="gate-story-") as folder:
         workspace = Path(folder).resolve() / "workspace"
         workspace.mkdir()
@@ -534,7 +550,7 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
         rows = []
         for event in story["events"]:
             try:
-                rows.append(history.run(tree / SKILL / "scripts/orch.py", event,
+                rows.append(history.run(script, event,
                                         base=baseline, existing=existing))
             except STORY_ERRORS as exc:
                 detail = str(exc).replace(str(workspace), "<workspace>").replace(str(tree), "<tree>")
@@ -652,7 +668,7 @@ def compare_story(path, story, before, after, modules, *, advisory=False, observ
             delta = ", ".join(f"{key}: {left!r} -> {right!r}" for key, (left, right) in sorted(changes.items()))
             first = first or i
             lines.append(f"warning: {prefix}, first difference {first}, modules {modules}, base -> branch {delta}; "
-                         f"action: assert the intended change in {file} at prefix {i} or restore the base decision in {SKILL}/scripts")
+                         f"action: assert the intended change in {file} at prefix {i} or restore the base decision")
         pinned, unexpected, stale = expectation_errors(event, old, new, prefix)
         if stale:
             recovered.append(f"warning: {prefix} no longer fails {', '.join(stale)}; "
@@ -678,7 +694,10 @@ def evaluate(root, base, temp, advisory):
     if not stories:
         raise ValueError(f"add a story under {STORIES}")
     old, new, start, end, changed = stage_trees(root, base, temp)
-    paths = git(root, "diff", "--name-only", start, end, "--", str(SKILL / "scripts")).decode().splitlines()
+    sources = [SKILL / "scripts"]
+    if (new / behaviour.ENGINE_ENTRY).is_file():
+        sources.append(behaviour.ENGINE_ENTRY.parents[1])
+    paths = git(root, "diff", "--name-only", start, end, "--", *map(str, sources)).decode().splitlines()
     modules = ", ".join(sorted({Path(p).name for p in paths} | {p.name for p in changed})) or "none"
     warnings, errors, unchanged = [], [], []
     observation_counts, observation_stories = Counter(), Counter()
@@ -734,6 +753,7 @@ def evaluate_story(path, story, base_result, branch_result, modules, advisory):
 
 
 def run(root, base, out=print, *, full=False, advisory=False, on_success=None):
+    """Compare gates and publish a reusable proof only for the Python inputs CI hashes."""
     location = [] if Path(root).resolve() == Path.cwd() else ["--root", str(root)]
     retry = shlex.join(["python3", "tools/repo.py", "gate-diff", "--base", base, "--full", *location])
     action = f"correct the reported gate or expectation in {STORIES}, then run {retry}"
@@ -752,7 +772,9 @@ def run(root, base, out=print, *, full=False, advisory=False, on_success=None):
     if len(lines) > 10 and not full:
         out(f"… {len(lines) - 10} more (rerun with --full); action: {retry}")
     if advisory:
-        if on_success is not None and count and not errors:
+        if on_success is not None and count and not errors and (
+            (Path(root) / behaviour.PYTHON_ENTRY).is_file() or not (Path(root) / behaviour.ENGINE_ENTRY).is_file()
+        ):
             on_success()
         return 0
     if errors:
