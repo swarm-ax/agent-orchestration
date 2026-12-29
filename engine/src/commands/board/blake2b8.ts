@@ -107,7 +107,7 @@ export function blake2b8Hex(text: string): string {
   block.set(bytes.subarray(offset));
   compress(h, block, BigInt(bytes.length), true);
   let out = "";
-  const word = h[0];
+  const word = wordAt(h, 0);
   for (let i = 0; i < 8; i++) {
     out += Number((word >> BigInt(i * 8)) & 0xffn)
       .toString(16)

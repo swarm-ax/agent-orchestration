@@ -94,7 +94,7 @@ function page(
       truncated = true;
     }
     if (size + rowSize > DEFAULT_BUDGET) {
-      return handled(1, ["error: use a larger board --limit to fit the plan identifier"]);
+      return handled(1, ["action: use a larger board --limit to fit the plan identifier"]);
     }
     rows.push(row);
     size += rowSize;
