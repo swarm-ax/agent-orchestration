@@ -114,6 +114,20 @@ const refersToIssue = (row: Row): boolean =>
 const reconciles = (row: Row, now: number): boolean =>
   Boolean(row.signature) || (!future(row, now) && (Boolean(row.issue) || refersToIssue(row)));
 
+/** A completion that did not succeed. */
+function unsuccessful({ event, outcome, failure_class: failure }: Row): boolean {
+  if (event !== "complete") return false;
+  return FAILED.has(outcome) || (failure !== undefined && failure !== null && failure !== "");
+}
+
+/** A row the ranking that follows a reconciliation would read. */
+const rankedByReconcile = (row: Row): boolean =>
+  row.event === "failure" ||
+  unsuccessful(row) ||
+  (row.event === "friction" && attributable(row)) ||
+  row.event === "filing" ||
+  row.event === "retro-upstream";
+
 /** Whether the row is backlog evidence. A reconciliation does not rank, so it defers on one. */
 function inspect(
   row: Row,
@@ -121,21 +135,10 @@ function inspect(
   now: number,
   reconcile: boolean,
 ): boolean {
-  const { event, failure_class: failure } = row;
+  const { event } = row;
   if (futureBacklog(row, now)) return false;
-  const unsuccessful =
-    event === "complete" &&
-    (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""));
-  if (
-    reconcile &&
-    (event === "failure" ||
-      unsuccessful ||
-      (event === "friction" && attributable(row)) ||
-      event === "filing" ||
-      event === "retro-upstream")
-  )
-    deferNow("backlog ranking needs Python");
-  if (event === "friction" || event === "failure" || unsuccessful) return true;
+  if (reconcile && rankedByReconcile(row)) deferNow("backlog ranking needs Python");
+  if (event === "friction" || event === "failure" || unsuccessful(row)) return true;
   if (typeof event === "string" && MODEL_EVENTS.includes(event)) {
     const stamp = instant(row.ts);
     if (stamp !== undefined && stamp >= now - DAY && stamp <= now)
