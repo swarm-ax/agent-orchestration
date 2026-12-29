@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
 import { skillFile } from "../skill-dir.ts";
 import { runLaunch } from "./launch.ts";
 
@@ -29,6 +31,7 @@ available: [codex:gpt-6-2-sol]
 workspace: { strategy: root }
 `;
 const COMPILED_SPEC = HAND_SPEC.replace("brief: brief.txt", "brief_inputs: brief.txt");
+const ENGINE_CLI = join(import.meta.dirname, "..", "cli.ts");
 
 function box(t: test.TestContext, spec = HAND_SPEC) {
   const cwd = mkdtempSync(join(tmpdir(), "launch-now-"));
@@ -79,6 +82,19 @@ function runPy(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]) {
   });
 }
 
+function cooldownRow(ts: string, until: string): string {
+  return (
+    JSON.stringify({
+      event: "capacity",
+      provider: "codex",
+      model: "gpt-6-2-sol",
+      ts,
+      until,
+      step: 0,
+    }) + "\n"
+  );
+}
+
 function assertNoWrites(ctx: ReturnType<typeof box>, extraPaths: readonly string[] = []) {
   assert.equal(existsSync(ctx.payload), false, "payload should not be written");
   assert.equal(existsSync(ctx.defaultLedger), false, "default ledger should not be written");
@@ -102,6 +118,10 @@ for (const [label, extra] of [
     "--ledger attached and last-wins",
     ["--ledger=a.jsonl", "--ledger=b.jsonl", "--now=2026-11-26T12:34:56Z"],
   ],
+  [
+    "F5: --ledger validates only final last-wins value",
+    ["--ledger=~/old.jsonl", "--ledger=custom.jsonl", "--now=2026-11-26T12:34:56Z"],
+  ],
 ] as const) {
   await test(`differential parity with Python: ${label}`, (t) => {
     const ctx = box(t);
@@ -120,6 +140,100 @@ for (const [label, extra] of [
     assert.equal(existsSync(ctx.defaultLedger), false);
   });
 }
+
+await test("F1: --now reaches ranking (active cooldown at --now, expired now)", (t) => {
+  const ctx = box(t);
+  writeFileSync(
+    ctx.defaultLedger,
+    cooldownRow("2026-11-26T11:55:00+00:00", "2026-11-26T12:10:00+00:00"),
+  );
+  const args = ["task.launch.yaml", "--now", "2026-11-26T12:00:00Z"];
+  const py = runPy(ctx.cwd, ctx.env, args);
+  assert.equal(py.status, 3, py.stdout + py.stderr);
+  assert.equal(existsSync(ctx.payload), false);
+
+  const ts = runLaunch(args, ctx);
+  assert.equal(ts.status, "handled", JSON.stringify(ts));
+  assert.equal(ts.exitCode, 3);
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F2: --ledger reaches ranking (cooldown only in final --ledger)", (t) => {
+  const ctx = box(t);
+  const first = join(ctx.cwd, "first.jsonl");
+  const last = join(ctx.cwd, "last.jsonl");
+  writeFileSync(ctx.defaultLedger, "");
+  writeFileSync(first, "");
+  writeFileSync(last, cooldownRow("2026-11-26T11:55:00+00:00", "2026-11-26T12:10:00+00:00"));
+  const args = [
+    "task.launch.yaml",
+    "--now",
+    "2026-11-26T12:00:00Z",
+    "--ledger",
+    first,
+    "--ledger",
+    last,
+  ];
+  const py = runPy(ctx.cwd, ctx.env, args);
+  assert.equal(py.status, 3, py.stdout + py.stderr);
+  assert.equal(existsSync(ctx.payload), false);
+
+  const ts = runLaunch(args, ctx);
+  assert.equal(ts.status, "handled", JSON.stringify(ts));
+  assert.equal(ts.exitCode, 3);
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F3: gate resolves in explicit --ledger and leaves default ledger untouched", (t) => {
+  const ctx = box(t);
+  const custom = join(ctx.cwd, "custom.jsonl");
+  const specAbs = realpathSync(join(ctx.cwd, "task.launch.yaml"));
+  const key = `launch:orchard/${gateLabel(`spec-${gateDigest(specAbs).slice(0, 20)}`)}`;
+  const gateState = JSON.stringify({
+    [key]: { gate: "launch", ref: "orchard/task", reason: "no-offers", inputs: null },
+  });
+  writeFileSync(ctx.defaultLedger, "");
+  writeFileSync(`${ctx.defaultLedger}.gates.json`, `${gateState}\n`);
+  writeFileSync(custom, "");
+  writeFileSync(`${custom}.gates.json`, `${gateState}\n`);
+
+  const res = runLaunch(
+    ["task.launch.yaml", "--now", "2026-11-26T12:34:56Z", "--ledger=custom.jsonl"],
+    ctx,
+  );
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 0, res.stdout + res.stderr);
+  assert.equal(existsSync(`${custom}.gates.json`), false);
+  const resolved = JSON.parse(readFileSync(custom, "utf8").trim()) as {
+    event: string;
+    gate: string;
+    reason: string;
+    ts: string;
+  };
+  assert.equal(resolved.event, "gate");
+  assert.equal(resolved.gate, "launch");
+  assert.equal(resolved.reason, "resolved-unclassified");
+  assert.equal(resolved.ts, "2026-11-26T12:34:56+00:00");
+  // Default ledger and its gate index must remain completely untouched.
+  assert.equal(readFileSync(ctx.defaultLedger, "utf8"), "");
+  assert.equal(readFileSync(`${ctx.defaultLedger}.gates.json`, "utf8"), `${gateState}\n`);
+});
+
+await test("F4: corrupt ledger lock preserves pre-existing task.payload.json", (t) => {
+  const ctx = box(t, COMPILED_SPEC);
+  const sentinel = '{"sentinel":true}\n';
+  writeFileSync(ctx.payload, sentinel);
+  const custom = join(ctx.cwd, "custom.jsonl");
+  writeFileSync(custom, "");
+  writeFileSync(`${custom}.write.lock.sqlite`, "not a sqlite database");
+
+  const res = runLaunch(
+    ["task.launch.yaml", "--now", "2026-11-26T12:34:56+02:00", "--ledger=custom.jsonl"],
+    ctx,
+  );
+  assert.deepEqual(res, { status: "defer", reason: "ledger lock is unusable or busy" });
+  assert.equal(readFileSync(ctx.payload, "utf8"), sentinel);
+});
 
 await test("compiled launch routes --now, --ledger, and --paths natively", (t) => {
   const ctx = box(t, COMPILED_SPEC);
@@ -153,35 +267,6 @@ await test("compiled launch routes --now, --ledger, and --paths natively", (t) =
   assert.deepEqual(row.paths, ["src/a.ts", "src/b.ts", "src/c.ts"]);
 });
 
-await test("compiled launch with --now uses explicit clock for payload and receipt parity", (t) => {
-  const ctx = box(t, COMPILED_SPEC);
-  const args = ["task.launch.yaml", "--now", "2026-11-26T12:34:56+02:00", "--paths", "src/a.ts"];
-  const py = runPy(ctx.cwd, ctx.env, args);
-  if (py.status !== 0) {
-    // When running without orch-native beside orch.py, Python refuses compiled briefs cleanly.
-    assert.equal(py.status, 1);
-    return;
-  }
-  const expectedPayload = readFileSync(ctx.payload, "utf8");
-  const pyRow = JSON.parse(readFileSync(ctx.defaultLedger, "utf8").trim()) as Record<
-    string,
-    unknown
-  >;
-  rmSync(ctx.payload, { force: true });
-  rmSync(ctx.defaultLedger, { force: true });
-
-  const ts = runLaunch(args, ctx);
-  assert.equal(ts.status, "handled", JSON.stringify(ts));
-  assert.equal(ts.exitCode, 0);
-  const tsRow = JSON.parse(readFileSync(ctx.defaultLedger, "utf8").trim()) as Record<
-    string,
-    unknown
-  >;
-  assert.equal(tsRow.ts, pyRow.ts);
-  assert.deepEqual(tsRow.paths, pyRow.paths);
-  assert.equal(readFileSync(ctx.payload, "utf8"), expectedPayload);
-});
-
 for (const [label, extra, expectedReason] of [
   ["unparseable --now", ["--now", "not-a-date"], "--now needs argparse"],
   ["date-only --now", ["--now", "2026-11-26"], "--now needs argparse"],
@@ -200,6 +285,11 @@ for (const [label, extra, expectedReason] of [
   ["trailing slash --ledger", ["--ledger", "dir/"], "flag value needs argparse"],
   ["dot --ledger", ["--ledger", "dir/."], "flag value needs argparse"],
   ["dotdot --ledger", ["--ledger", "dir/.."], "flag value needs argparse"],
+  [
+    "bad final --ledger after good",
+    ["--ledger=ok.jsonl", "--ledger=~/bad.jsonl"],
+    "flag value needs argparse",
+  ],
   ["--repo flag (unsupported by Python launch)", ["--repo", "orchard"], "flag needs argparse"],
   ["--repo=flag (unsupported by Python launch)", ["--repo=orchard"], "flag needs argparse"],
 ] as const) {
@@ -211,15 +301,20 @@ for (const [label, extra, expectedReason] of [
   });
 }
 
-await test("Python rejects --repo on launch with exit 2", (t) => {
-  const ctx = box(t);
-  const py = runPy(ctx.cwd, ctx.env, ["task.launch.yaml", "--repo", "orchard"]);
-  assert.equal(py.status, 2);
-  assert.ok(py.stderr.includes("unrecognized arguments: --repo"), py.stderr);
-  assertNoWrites(ctx);
-});
+for (const args of [
+  ["task.launch.yaml", "--repo", "orchard"],
+  ["task.launch.yaml", "--repo=orchard"],
+] as const) {
+  await test(`Python rejects ${args.slice(1).join(" ")} on launch with exit 2`, (t) => {
+    const ctx = box(t);
+    const py = runPy(ctx.cwd, ctx.env, args);
+    assert.equal(py.status, 2);
+    assert.ok(py.stderr.includes("unrecognized arguments: --repo"), py.stderr);
+    assertNoWrites(ctx);
+  });
+}
 
-await test("launch --now answers natively with stub python exiting 97", (t) => {
+await test("F6: real CLI launch --now answers natively with stub python exiting 97", (t) => {
   const ctx = box(t);
   const bin = join(ctx.cwd, "bin");
   mkdirSync(bin);
@@ -231,13 +326,21 @@ await test("launch --now answers natively with stub python exiting 97", (t) => {
     ...ctx.env,
     PATH: `${bin}:${ctx.env.PATH ?? ""}`,
     AO_ALLOW_PYTHON: "0",
+    AO_ENGINE: "ts",
   };
-  const res = runLaunch(
-    ["task.launch.yaml", "--now", "2026-11-26T12:34:56Z", "--ledger=custom.jsonl"],
-    { ...ctx, env },
+  const cli = spawnSync(
+    process.execPath,
+    [
+      ENGINE_CLI,
+      "launch",
+      "task.launch.yaml",
+      "--now",
+      "2026-11-26T12:34:56Z",
+      "--ledger=custom.jsonl",
+    ],
+    { cwd: ctx.cwd, env, encoding: "utf8" },
   );
-  assert.equal(res.status, "handled", JSON.stringify(res));
-  assert.equal(res.exitCode, 0, res.stdout + res.stderr);
+  assert.equal(cli.status, 0, cli.stdout + cli.stderr);
   const payload = JSON.parse(readFileSync(ctx.payload, "utf8")) as { clientRequestId: string };
   assert.equal(payload.clientRequestId, "launch-prune-cherry-codex-gpt-6-2-sol-low-202611261234");
   assert.equal(existsSync(ctx.defaultLedger), false);

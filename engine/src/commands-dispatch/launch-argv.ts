@@ -43,11 +43,7 @@ const plainLedger = (path: string): boolean =>
 
 const LAUNCH_RULES = {
   token: () => {},
-  value: (value: string, name: string): boolean => {
-    if (name === "--paths") return value !== "";
-    if (name === "--ledger") return plainLedger(value);
-    return true;
-  },
+  value: (value: string, name: string): boolean => (name === "--paths" ? value !== "" : true),
 };
 
 export { execution as LAUNCH_EXECUTION_FLAGS, missingOptions as LAUNCH_MISSING_OPTIONS };
@@ -94,11 +90,13 @@ export type ParsedLaunchArgs = {
 
 export function parseLaunchArgs(argv: readonly string[]): ParsedLaunchArgs {
   const args = parseArgsWith(LAUNCH_RULES, LAUNCH_ARGS, expandPaths(argv));
+  const ledger = launchFlag(args.flags, "--ledger");
+  if (ledger !== undefined && !plainLedger(ledger)) deferNow("flag value needs argparse");
   return {
     flags: args.flags,
     paths: args.repeated.get("--paths") ?? [],
     positionals: args.positionals,
     clock: parseClock(launchFlag(args.flags, "--now")),
-    ledger: launchFlag(args.flags, "--ledger"),
+    ledger,
   };
 }

@@ -28,14 +28,26 @@ function readGateState(gatesIndex: string): Record<string, GateEntry> | undefine
  * When the gates lock is unusable, leaves `gates.json` untouched instead of writing unlocked. */
 export function finishLaunchLocks(
   specAbs: string,
-  env: { assetsPath: string; env?: Readonly<Record<string, string | undefined>> | undefined },
+  env: {
+    cwd?: string;
+    assetsPath: string;
+    env?: Readonly<Record<string, string | undefined>> | undefined;
+  },
+  explicitLedger?: string,
+  nowStamp?: string,
 ): void {
   const assetsReal = resolve(env.assetsPath);
   withAssetsLock(assetsReal, () => undefined);
-  const ledger = ledgerPath(assetsReal);
-  const gatesIndex = existsSync(`${ledger}.gates.json`)
-    ? `${ledger}.gates.json`
-    : join(dirname(assetsReal), "ledger.jsonl.gates.json");
+  const ledger =
+    explicitLedger !== undefined
+      ? ledgerPath(resolve(env.cwd ?? process.cwd(), explicitLedger))
+      : ledgerPath(assetsReal);
+  const gatesIndex =
+    explicitLedger !== undefined
+      ? `${ledger}.gates.json`
+      : existsSync(`${ledger}.gates.json`)
+        ? `${ledger}.gates.json`
+        : join(dirname(assetsReal), "ledger.jsonl.gates.json");
   if (!existsSync(gatesIndex)) return;
   let realSpec = specAbs;
   try {
@@ -55,7 +67,7 @@ export function finishLaunchLocks(
       const entry = state[matchKey];
       const ref = typeof entry?.ref === "string" ? entry.ref : "";
       const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
-      const ts = `${new Date().toISOString().slice(0, 19)}+00:00`;
+      const ts = nowStamp ?? `${new Date().toISOString().slice(0, 19)}+00:00`;
       const rowEnv = env.env ?? process.env;
       const realLedger = gatesIndex.slice(0, -".gates.json".length);
       const ver = skillVersion();

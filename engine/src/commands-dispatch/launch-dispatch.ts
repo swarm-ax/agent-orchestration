@@ -268,23 +268,31 @@ function finishDispatch(
   cliHarness: string | undefined,
   slug: string,
   env: DispatchEnv,
+  options: briefs.BriefOptions,
 ): DispatchResult {
   const { payload, compiled, phaseRef, repoBase } = built;
   const outPath = defaultPayloadPath(specAbs, cliHarness ?? (spec.harness || null));
-  try {
+  const writePayload = (): void => {
     writeLaunchPayloadFile(
       outPath,
       renderLaunchPayload(payload, r.harness !== "t3" && r.harness !== "codex"),
     );
-  } catch (e) {
-    return handled(1, [
-      `error: cannot write payload to ${outPath}: ${e instanceof Error ? e.message : String(e)}`,
-      "error: 1 problem(s); action: pass a writable file path to --out and rerun launch",
-    ]);
+  };
+  let report: DispatchResult | undefined;
+  if (compiled !== undefined) {
+    report = compiled.record(outPath, writePayload);
+  } else {
+    try {
+      writePayload();
+    } catch (e) {
+      return handled(1, [
+        `error: cannot write payload to ${outPath}: ${e instanceof Error ? e.message : String(e)}`,
+        "error: 1 problem(s); action: pass a writable file path to --out and rerun launch",
+      ]);
+    }
   }
-  const report = compiled?.record(outPath);
   if (report && report.status === "handled" && report.exitCode !== 0) return report;
-  finishLaunchLocks(specAbs, env);
+  finishLaunchLocks(specAbs, env, options.ledger, options.clock?.stamp);
   if (report) return report;
   const deg = roles.reviewerDegradation(r);
   const out = formatLaunchOutput({
@@ -367,6 +375,8 @@ export function dispatchLaunch(
     excludeProviders,
     noProbe: true,
     briefOutput: false,
+    clock: options.clock,
+    ledger: options.ledger,
   });
   if (r.kind !== "resolved")
     return roles.formatResolveFailure(r, specAbs, cliHarness, spec.harness);
@@ -378,5 +388,5 @@ export function dispatchLaunch(
     planPath,
   );
   if ("status" in built) return built;
-  return finishDispatch(specAbs, spec, r, built, cliHarness, slug, env);
+  return finishDispatch(specAbs, spec, r, built, cliHarness, slug, env, options);
 }

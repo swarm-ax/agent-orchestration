@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { refIdentity, safeRef } from "../commands/ledger/attempt.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
-import { appendLine, hostLine, ledgerPath } from "../commands/ledger/store.ts";
+import { AppendFailed, appendLine, hostLine, ledgerPath } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import {
   buildSelectReceiptRow,
@@ -13,10 +13,20 @@ import {
 } from "./launch-payload.ts";
 import { reviewerDegradation, type ResolvedOffer } from "./launch-roles.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
-import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
+import {
+  action,
+  deferNow,
+  handled,
+  isDeferral,
+  type DispatchEnv,
+  type DispatchResult,
+} from "./result.ts";
 export type { ParsedLaunchSpec };
 export type Offer = ResolvedOffer;
-export type Compiled = { message: string; record: (outPath: string) => DispatchResult };
+export type Compiled = {
+  message: string;
+  record: (outPath: string, writePayload?: () => void) => DispatchResult;
+};
 
 export function selectionLedger(env: DispatchEnv, ref: string, explicitLedger?: string): string {
   if (!safeRef(ref)) deferNow("compiled launch needs Python ref identity");
@@ -71,10 +81,36 @@ export function receipt(
       skill_version: skillVersion(),
     }),
   );
-  return (outPath) => {
+  return (outPath, writePayload) => {
+    const state: { writeError: string | undefined; wrote: boolean } = {
+      writeError: undefined,
+      wrote: false,
+    };
+    const ready =
+      writePayload === undefined
+        ? undefined
+        : (): void => {
+            try {
+              writePayload();
+              state.wrote = true;
+            } catch (error) {
+              state.writeError = error instanceof Error ? error.message : String(error);
+              throw error;
+            }
+          };
     try {
-      appendLine(file, line, true);
-    } catch {
+      appendLine(file, line, true, undefined, ready);
+    } catch (error) {
+      if (state.writeError !== undefined) {
+        return handled(1, [
+          `error: cannot write payload to ${outPath}: ${state.writeError}`,
+          "error: 1 problem(s); action: pass a writable file path to --out and rerun launch",
+        ]);
+      }
+      if (isDeferral(error) || error instanceof AppendFailed) throw error;
+      if (!state.wrote) {
+        return handled(1, [action("restore selection ledger access and rerun launch")]);
+      }
       return failedLaunch(specAbs, r.harness, "restore selection ledger access and rerun launch");
     }
     const degraded = reviewerDegradation(r);
