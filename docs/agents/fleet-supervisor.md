@@ -168,7 +168,7 @@ null or absent flag is unknown and reads as false. This is not the
 | `snapshot-incomplete`, `snapshot-stale` | `complete` is not `true`, or `takenAt` is missing or too far from now |
 | `delivery-command-missing`, `delivery-command-invalid` | Envelopes wait; nothing is sent or removed |
 | `delivery-timeout`, `delivery-exit`, `delivery-output-too-large` | Not delivered; retried next run |
-| `outbox-unreadable`, `outbox-cursor-invalid`, `outbox-bad-line` | A state file is a link, FIFO or over 64 MiB (no envelope is sent for an outbox or cursor file; a rejected file only loses the bad line it could not keep); the cursor was damaged; a line was set aside |
+| `outbox-unreadable`, `outbox-cursor-invalid`, `outbox-bad-line` | A state file is a link, FIFO or over 64 MiB (an unreadable outbox or cursor sends nothing; an unwritable rejected file holds the cursor, so later envelopes are sent again each run until it is repaired); the cursor was damaged; a line was set aside |
 
 ## Cutover from an LLM-driven tick
 

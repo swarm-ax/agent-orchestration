@@ -100,22 +100,26 @@ function resume(bytes: Buffer, ino: string, cursor: Cursor | undefined): number 
   return idOf(bytes.toString("utf8", start, offset - 1)) === lastId ? offset : 0;
 }
 
-/** The complete lines of `path` not delivered yet, or undefined without the file. */
-function undelivered(path: string, cursor: Cursor | undefined): Line[] | undefined {
+/**
+ * The complete lines of `path` not delivered yet, or undefined without the file. A `seal`ed file
+ * (`.1`, never appended to again) is removed once read, so its unterminated tail is a line too.
+ */
+function undelivered(path: string, cursor: Cursor | undefined, seal: boolean): Line[] | undefined {
   const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   if (info === undefined) return undefined;
   const read = readRegular(path, MAX_OUTBOX_BYTES);
   if ("skip" in read) throw new Error(`${path} is ${read.skip}`);
   const ino = info.ino.toString();
   const lines: Line[] = [];
-  let at = resume(read.bytes, ino, cursor);
-  for (let end = read.bytes.indexOf(10, at); end !== -1; end = read.bytes.indexOf(10, at)) {
-    const text = read.bytes.toString("utf8", at, end);
+  // The extra newline ends a torn tail; after a whole line it adds only a blank one.
+  const bytes = seal ? Buffer.concat([read.bytes, Buffer.from("\n")]) : read.bytes;
+  let at = resume(bytes, ino, cursor);
+  for (let end = bytes.indexOf(10, at); end !== -1; end = bytes.indexOf(10, at)) {
+    const text = bytes.toString("utf8", at, end);
     at = end + 1;
-    if (text !== "")
-      lines.push({ text, id: idOf(text), cursor: { offset: at, lastId: null, ino } });
+    const id = idOf(text);
+    if (text !== "") lines.push({ text, id, cursor: { offset: at, lastId: id, ino } });
   }
-  for (const line of lines) line.cursor.lastId = line.id;
   return lines;
 }
 
@@ -124,8 +128,8 @@ function keepRejected(path: string, text: string): void {
   const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = constants;
   const fd = openSync(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o600);
   try {
-    if (!fstatSync(fd).isFile())
-      throw new NotRegularFile(`${path} is not a regular file; remove it`);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.nlink !== 1) throw new NotRegularFile(`${path} is not private`);
     writeFileSync(fd, text + "\n");
   } finally {
     closeSync(fd);
@@ -138,8 +142,9 @@ function setAside(dir: string, line: Line, result: Drain): boolean {
     keepRejected(join(dir, REJECTED), line.text);
   } catch (error) {
     if (!(error instanceof Error)) throw error;
-    const reason = `a line without an envelope id was not kept in ${REJECTED} (${(error as NodeJS.ErrnoException).code ?? error.message}); make it a regular file`;
+    const reason = `a line without an envelope id was not kept in ${REJECTED} (${(error as NodeJS.ErrnoException).code ?? error.message}); remove it`;
     result.failure = { code: "outbox-unreadable", reason };
+    result.notes.push(`outbox-bad-line: ${reason}`); // survives a later delivery failure
     return false;
   }
   result.notes.push(`outbox-bad-line: a line without an envelope id is kept in ${REJECTED}`);
@@ -149,7 +154,7 @@ function setAside(dir: string, line: Line, result: Drain): boolean {
 function drain(dir: string, options: DrainOptions, result: Drain): void {
   const cursor = readCursor(dir, result.notes);
   const paths = [`${join(dir, OUTBOX)}.1`, join(dir, OUTBOX)];
-  const files = paths.map((path) => undelivered(path, cursor));
+  const files = paths.map((path, index) => undelivered(path, cursor, index === 0));
   result.pending = files.reduce((sum, lines) => sum + (lines?.length ?? 0), 0);
   const { command } = options.delivery;
   if (command === undefined) {
@@ -163,11 +168,13 @@ function drain(dir: string, options: DrainOptions, result: Drain): void {
   }
   const clock = options.clock ?? Date.now;
   const started = clock();
+  // The cursor never passes a bad line that was not kept: what follows is sent again each run.
+  let unkept = false;
   for (const [index, lines] of files.entries()) {
     for (const line of lines ?? []) {
       if (line.id === null) {
         if (!setAside(dir, line, result)) {
-          result.pending -= 1;
+          unkept = true;
           continue;
         }
       } else {
@@ -187,11 +194,11 @@ function drain(dir: string, options: DrainOptions, result: Drain): void {
         }
         result.delivered += 1;
       }
-      writeAtomic(join(dir, CURSOR), JSON.stringify(line.cursor) + "\n");
+      if (!unkept) writeAtomic(join(dir, CURSOR), JSON.stringify(line.cursor) + "\n");
       result.pending -= 1;
     }
     // `.1` is delivered in full.
-    if (index === 0 && lines !== undefined) rmSync(paths[0] ?? "", { force: true });
+    if (index === 0 && !unkept && lines !== undefined) rmSync(paths[0] ?? "", { force: true });
   }
 }
 

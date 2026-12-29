@@ -5,6 +5,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  linkSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -311,4 +312,61 @@ void test("outbox: a linked or FIFO cursor stops the drain before any delivery",
     assert.deepEqual(sent(), [], kind);
     assert.equal(readFileSync(join(dir, "victim.txt"), "utf8"), "keep\n");
   }
+});
+
+/** An adapter that delivers envelope `a` and fails on any other. */
+function onlyA(dir: string): string[] {
+  const script = `process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).id === "a" ? 0 : 1);`;
+  writeFileSync(join(dir, "only-a.cjs"), script);
+  return [process.execPath, join(dir, "only-a.cjs")];
+}
+
+void test("outbox: an unkept line is never passed, so every run reports it until repaired", (t) => {
+  for (const rotated of [false, true]) {
+    const dir = scratch(t);
+    const command = onlyA(dir);
+    const rejected = join(dir, ".supervision.rejected.jsonl");
+    writeFileSync(join(dir, "victim.txt"), "keep\n");
+    symlinkSync(join(dir, "victim.txt"), rejected);
+    if (rotated) {
+      writeFileSync(join(dir, `${OUTBOX}.1`), "bad-line-lost-forever\n");
+      writeFileSync(join(dir, OUTBOX), line("b"));
+    } else writeFileSync(join(dir, OUTBOX), "bad-line-lost-forever\n" + line("a") + line("b"));
+    for (const pass of [drainOutbox(dir, options(command)), drainOutbox(dir, options(command))]) {
+      assert.equal(pass.failure?.code, "delivery-exit");
+      assert.ok(pass.notes.join().includes("outbox-bad-line"), `${rotated}: ${pass.notes.join()}`);
+      assert.equal(pass.pending, 2);
+    }
+    rmSync(rejected);
+    drainOutbox(dir, options(command));
+    assert.equal(readFileSync(rejected, "utf8"), "bad-line-lost-forever\n");
+    assert.equal(drainOutbox(dir, options(command)).pending, 1);
+    assert.equal(readFileSync(rejected, "utf8"), "bad-line-lost-forever\n");
+  }
+});
+
+void test("outbox: a tail without a newline in .1 is sent or set aside before .1 goes", (t) => {
+  const dir = scratch(t);
+  const { command, sent } = adapter(dir);
+  const path = join(dir, OUTBOX);
+  writeFileSync(`${path}.1`, line("a") + line("b").trimEnd());
+  drainOutbox(dir, options(command));
+  assert.equal(existsSync(`${path}.1`), false);
+  writeFileSync(`${path}.1`, '{"id":"to');
+  const got = drainOutbox(dir, options(command));
+  assert.ok(got.notes.join().includes("outbox-bad-line"));
+  assert.equal(readFileSync(join(dir, ".supervision.rejected.jsonl"), "utf8"), '{"id":"to\n');
+  assert.deepEqual(sent(), ["a", "b"]);
+});
+
+void test("outbox: a hard-linked rejected file is refused and its target stays", (t) => {
+  const dir = scratch(t);
+  const { command, sent } = adapter(dir);
+  writeFileSync(join(dir, "victim.txt"), "keep\n");
+  linkSync(join(dir, "victim.txt"), join(dir, ".supervision.rejected.jsonl"));
+  writeFileSync(join(dir, OUTBOX), "bad\n" + line("a"));
+  const got = drainOutbox(dir, options(command));
+  assert.equal(got.failure?.code, "outbox-unreadable");
+  assert.equal(readFileSync(join(dir, "victim.txt"), "utf8"), "keep\n");
+  assert.deepEqual(sent(), ["a"]);
 });
