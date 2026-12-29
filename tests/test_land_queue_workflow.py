@@ -36,6 +36,12 @@ def scripts(text):
     return [match[2] for match in re.finditer(r"(?m)^( +)run:((?:.*\n)(?:\1 +.*\n)*)", text)]
 
 
+def coordinator(body):
+    """The one coordinator command of a control job."""
+    [script] = [script for script in scripts(body) if "coordinator.ts" in script]
+    return script
+
+
 class LandQueueWorkflow(unittest.TestCase):
     def setUp(self):
         self.text = read("land-queue")
@@ -66,14 +72,15 @@ class LandQueueWorkflow(unittest.TestCase):
         for name in ("plan", "finalize"):
             self.assertIn(f"          LANE: {LANE}\n", self.jobs[name])
         for name in CONTROL:
-            self.assertIn('--lane="$LANE"', scripts(self.jobs[name])[0])
+            self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *SUITES})
+        self.assertEqual(set(self.jobs), {*CONTROL, *SUITES, "engine-build"})
         for suite in SUITES:
             self.assertIn("    needs: [plan]\n    if: needs.plan.outputs.has_batch == 'true'\n", self.jobs[suite])
-        for name in FINAL:
-            self.assertIn("    needs: [plan, validate, typescript, native-engine]\n", self.jobs[name])
+        self.assertIn("    needs: [plan, validate, typescript, native-engine]\n", self.jobs["finalize"])
+        self.assertIn("    needs: [plan, validate, typescript, native-engine, engine-build]\n",
+                      self.jobs["certify-and-land"])
         for suite in SUITES:
             self.assertIn("${{ needs.%s.result }}" % suite, self.jobs["finalize"])
         self.assertIn("        env: &verdict\n", self.jobs["finalize"])
@@ -92,9 +99,9 @@ class LandQueueWorkflow(unittest.TestCase):
 
     def test_a_bisection_probe_is_pinned_to_its_base_and_tree(self):
         self.assertIn("          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}\n", self.jobs["plan"])
-        self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', scripts(self.jobs["plan"])[0])
+        self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', coordinator(self.jobs["plan"]))
         self.assertIn("          PROBE_TREE: ${{ inputs.probe_tree }}\n", self.jobs["plan"])
-        self.assertIn('--expected-probe-tree="$PROBE_TREE"', scripts(self.jobs["plan"])[0])
+        self.assertIn('--expected-probe-tree="$PROBE_TREE"', coordinator(self.jobs["plan"]))
 
     def test_validation_jobs_get_no_environment_secret_or_token(self):
         self.assertIn("\npermissions: {}\n", self.text)
@@ -129,15 +136,29 @@ class LandQueueWorkflow(unittest.TestCase):
                 for line in ("app-id: ${{ vars.LAND_APP_ID }}", "private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}",
                              "repositories: ${{ github.event.repository.name }}"):
                     self.assertIn(f"          {line}\n", body)
-                self.assertIn("    timeout-minutes: 10\n", body)
+                self.assertIn(f"    timeout-minutes: {15 if name == 'certify-and-land' else 10}", body)
                 self.assertIn(f"coordinator.ts {commands[name]} ", body)
-                self.assertEqual(len(scripts(body)), 1)
+                self.assertEqual(len(scripts(body)), 3 if name == "plan" else 1)
+
+    def test_the_engine_build_runs_candidate_code_without_any_credential(self):
+        body = self.jobs["engine-build"]
+        self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
+        self.assertIn("    if: needs.plan.outputs.engine_build == 'true'\n", body)
+        self.assertNotRegex(body, r"environment|secrets|token")
+        plan = self.jobs["plan"]
+        order = [plan.index(part) for part in (
+            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "actions/create-github-app-token@",
+            "coordinator.ts plan", "engine-publication.ts")]
+        self.assertEqual(order, sorted(order))
+        hashing = plan.split("      - name: Compute the candidate source hash\n", 1)[1]
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
+        self.assertNotIn("steps.app", hashing)
 
     def test_only_the_live_job_token_can_write_and_only_statuses(self):
         granted = {name: re.search(r"(?m)^    permissions: (\{.*?\})", body)[1] for name, body in self.jobs.items()}
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
-            **dict.fromkeys(("plan", *SUITES), reads),
+            **dict.fromkeys(("plan", *SUITES, "engine-build"), reads),
             "finalize": "{ actions: read, checks: read, contents: read }",
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
         })

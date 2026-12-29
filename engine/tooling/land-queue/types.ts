@@ -15,6 +15,8 @@ export const DEFAULT_CONFIG = {
   landLabel: "land",
   urgentLabel: "land-urgent",
   requiredSuites: ["validate", "typescript", "native-engine"] as readonly string[],
+  // Judged like a required suite when it runs; a skipped one blocks nothing.
+  optionalSuites: ["engine-build"] as readonly string[],
 };
 
 export type QueueConfig = typeof DEFAULT_CONFIG;
@@ -87,3 +89,6 @@ export type BisectOutcome = { nextEntries: readonly BatchEntry[]; nextDepth: num
       cascaded: Descendant[];
     }
 );
+
+/** What the queue knows about the engine of its candidate; empty strings for what it does not. */
+export type Prebuilt = Record<"sourceHash" | "artifact" | "digest", string>;

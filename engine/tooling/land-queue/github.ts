@@ -1,3 +1,4 @@
+import { PREDICATE_TYPE } from "../../src/installer/fingerprint.ts";
 import { redact } from "./git-ops.ts";
 import { restReads } from "./rest-reads.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
@@ -9,6 +10,8 @@ type Options = Record<"repo" | "token", string> &
     retryBudgetMs: number;
     baseDelayMs: number;
   }>;
+export type CommitStatus = Record<"state" | "context" | "description", string> &
+  Partial<Record<"target_url", string>>;
 export class GitHubError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -151,6 +154,11 @@ function build(options: Options) {
     await request("POST", workflowPath(file, "dispatches"), { ref });
     return "dispatched";
   }
+  const optional = <T>(path: string): Promise<T | undefined> =>
+    request<T>("GET", path).catch((error: unknown) => {
+      if (error instanceof GitHubError && error.status === 404) return undefined;
+      throw error;
+    });
   const patch = (number: number, body: object) => request("PATCH", `${api}/pulls/${number}`, body);
   const tolerate =
     (status: number, text = `(${status})`) =>
@@ -197,8 +205,21 @@ function build(options: Options) {
       await request("POST", path, { body: body.includes(marker) ? body : `${marker}\n${body}` });
       return true;
     },
-    postStatus: (sha: string, status: Record<"state" | "context" | "description", string>) =>
+    postStatus: (sha: string, status: CommitStatus) =>
       request("POST", `${api}/statuses/${sha}`, status, true),
+    async releasePublished(tag: string): Promise<boolean> {
+      const found = await optional<{ draft: boolean; assets: unknown[] }>(
+        `${api}/releases/tags/${tag}`,
+      );
+      return found?.draft === false && found.assets.length === 7;
+    },
+    async identityAttested(identity: string): Promise<boolean> {
+      const filter = `per_page=1&predicate_type=${encodeURIComponent(PREDICATE_TYPE)}`;
+      const found = await optional<{ attestations: unknown[] }>(
+        `${api}/attestations/sha256:${identity}?${filter}`,
+      );
+      return (found?.attestations.length ?? 0) > 0;
+    },
     deleteBranch: (branch: string) =>
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
   };

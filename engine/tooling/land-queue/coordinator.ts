@@ -10,9 +10,11 @@ import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./liv
 import { planBatch } from "./planner.ts";
 import * as state from "./state.ts";
 import type { ActiveWal, Lane, QueueWal, SaveBatch, WalPull } from "./state.ts";
-import { DEFAULT_CONFIG as CONFIG, type AdmittedPull, type PullSnapshot } from "./types.ts";
+import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
+import type { AdmittedPull, Prebuilt, PullSnapshot } from "./types.ts";
 const FLAGS =
-  "mode lane batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree";
+  "mode lane batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree " +
+  "engine-publish source-hash prebuilt-artifact prebuilt-digest";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
@@ -27,6 +29,8 @@ export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
     lane: Lane;
     prNumbers: number[];
     results: Results;
+    /** Set when the queue publishes the engine before it lands. */
+    engine?: Prebuilt;
   };
 export type Plan = { outputs: Record<string, string>; lines: string[] };
 type Sha = string | null;
@@ -218,7 +222,11 @@ function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
   ];
 }
 async function judge({ actions, now }: Deps, wal: ActiveWal, { runId, results }: Input) {
-  const green = CONFIG.requiredSuites.every((suite) => results[suite] === "success");
+  const green =
+    CONFIG.requiredSuites.every((suite) => results[suite] === "success") &&
+    CONFIG.optionalSuites.every((suite) =>
+      [undefined, "success", "skipped"].includes(results[suite]),
+    );
   const jobs = green ? [] : await actions.badJobs(runId);
   const { infraRetries, pulls } = wal;
   const [steps, nowMs] = [observeJobs(results, jobs), now()];
@@ -275,7 +283,7 @@ export function parseCommand(
   mode = "shadow",
 ): Input {
   const [command, ...args] = argv;
-  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites];
+  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
   if (!args.every((arg) => names.some((name) => arg.startsWith(`--${name}=`))))
     throw new Error(`use only --name=value with ${names.join()}`);
   const read = (name: string, valid: RegExp, fallback = "") => {
@@ -292,8 +300,19 @@ export function parseCommand(
   const csv = read("pr-numbers", /^(?:[1-9]\d{0,8}(?:, ?[1-9]\d{0,8})*)?$/u);
   const optionalSha = /^(?:[0-9a-f]{40})?$/u;
   const result = final ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
-  const results = CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]);
+  const results = [
+    ...CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]),
+    ...CONFIG.optionalSuites
+      .map((suite) => [suite, read(suite, /^(?:success|failure|cancelled|skipped)?$/u)])
+      .filter(([, value]) => value !== ""),
+  ];
+  const engine = {
+    sourceHash: read("source-hash", /^(?:[0-9a-f]{64})?$/u),
+    artifact: read("prebuilt-artifact", /^(?:[1-9]\d{0,19})?$/u),
+    digest: read("prebuilt-digest", /^(?:[0-9a-f]{64})?$/u),
+  };
   return {
+    ...(read("engine-publish", /^(?:true|false)?$/u) === "true" ? { engine } : {}),
     command,
     lane: read("lane", /^[01]$/u, "0") === "1" ? 1 : 0,
     runId,

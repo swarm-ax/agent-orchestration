@@ -36,6 +36,8 @@ jobs:
       batch_id: ${{ steps.plan.outputs.batch_id }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
       candidate_sha: ${{ steps.plan.outputs.candidate_sha }}
+      source_hash: ${{ steps.engine.outputs.source_hash }}
+      engine_build: ${{ steps.engine.outputs.engine_build }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,6 +45,13 @@ jobs:
       - &node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version-file: .nvmrc, package-manager-cache: false }
+      # The source hash needs a parser. It comes from main's lockfile and runs no install script, before
+      # the App token exists.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: vars.LAND_QUEUE_LIVE == 'true' && vars.ENGINE_PUBLISH_LIVE == 'true'
+        with: { package_json_file: engine/package.json }
+      - if: vars.LAND_QUEUE_LIVE == 'true' && vars.ENGINE_PUBLISH_LIVE == 'true'
+        run: pnpm -C engine install --frozen-lockfile --ignore-scripts
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
@@ -69,6 +78,17 @@ jobs:
           node engine/tooling/land-queue/coordinator.ts plan --mode="$MODE" --batch-id="$BATCH_ID"
           --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH" --expected-base-sha="$EXPECTED_BASE_SHA"
           --expected-probe-tree="$PROBE_TREE" --lane="$LANE"
+      # Reads the candidate's Git objects with main's code; nothing of the candidate runs.
+      - name: Compute the candidate source hash
+        id: engine
+        if: >-
+          steps.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_LIVE == 'true' &&
+          vars.ENGINE_PUBLISH_LIVE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.plan.outputs.base_sha }}
+          CANDIDATE_SHA: ${{ steps.plan.outputs.candidate_sha }}
+        run: node engine/tooling/land-queue/engine-publication.ts
 
   validate:
     needs: [plan]
@@ -92,6 +112,16 @@ jobs:
     permissions: { actions: read, contents: read }
     uses: ./.github/workflows/native-engine.yml # zizmor: ignore[self-repository]
     with: *batch
+
+  engine-build:
+    needs: [plan]
+    if: needs.plan.outputs.engine_build == 'true'
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/engine-build.yml # zizmor: ignore[self-repository]
+    with:
+      sha: ${{ needs.plan.outputs.candidate_sha }}
+      source_hash: ${{ needs.plan.outputs.source_hash }}
+      upload: true
 
   finalize:
     needs: [plan, validate, typescript, native-engine]
@@ -133,15 +163,21 @@ jobs:
           --lane="$LANE"
 
   certify-and-land:
-    needs: [plan, validate, typescript, native-engine]
+    needs: [plan, validate, typescript, native-engine, engine-build]
     if: >-
       always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
       needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true'
     concurrency: { group: ao-land-queue-state, cancel-in-progress: false }
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15 # the pre-land engine publication is awaited here
     environment: land-queue-publisher
     permissions: { actions: read, checks: read, contents: read, statuses: write } # ao-land-verified comes from Actions
+    env:
+      ENGINE_PUBLISH: ${{ vars.ENGINE_PUBLISH_LIVE == 'true' }}
+      ENGINE_BUILD_RESULT: ${{ needs.engine-build.result }}
+      SOURCE_HASH: ${{ needs.plan.outputs.source_hash }}
+      PREBUILT_ARTIFACT: ${{ needs.engine-build.outputs.artifact }}
+      PREBUILT_DIGEST: ${{ needs.engine-build.outputs.digest }}
     steps:
       - *checkout
       - *node
@@ -162,4 +198,6 @@ jobs:
           node engine/tooling/land-queue/coordinator.ts finalize --mode=live --batch-id="$BATCH_ID"
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
           --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
-          --lane="$LANE"
+          --lane="$LANE" --engine-build="$ENGINE_BUILD_RESULT" --engine-publish="$ENGINE_PUBLISH"
+          --source-hash="$SOURCE_HASH" --prebuilt-artifact="$PREBUILT_ARTIFACT"
+          --prebuilt-digest="$PREBUILT_DIGEST"

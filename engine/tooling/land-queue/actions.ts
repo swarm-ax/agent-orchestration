@@ -5,12 +5,19 @@ const API = "https://api.github.com";
 const AGGREGATES = ["typescript / typescript", "native-engine / Native engine (ubuntu-22.04)"];
 const LOST = /lost communication|received a shutdown signal|not acquired by Runner|No space left/iu;
 const FINE = [null, "success", "skipped", "neutral"];
+// The steps of engine-build.yml that compile or check the candidate. Any other step of that workflow
+// fetches tools or moves files, so its failure blames no pull request.
+export const COMPILE_STEPS = [
+  "Build the targets of this leg",
+  "Verify executable identities and smoke-test musl and Node",
+  "Write verified content manifest",
+];
 
 export type Results = Record<string, "success" | "failure" | "cancelled" | "skipped">;
 type Outcome = { name: string; conclusion: string | null };
 type RawJob = Outcome & { id: number; html_url: string; steps: Outcome[] };
 export type Job = Omit<RawJob, "id"> & { notes: string[]; annotationsUnavailable: boolean };
-type Run = { status: string; run_attempt: number };
+type Run = { status: string; run_attempt: number; conclusion?: string | null };
 export type Actions = {
   run: (id: number) => Promise<Run | undefined>;
   badJobs: (id: number) => Promise<Job[]>;
@@ -83,11 +90,12 @@ function observeJob(suite: string, job: Job): StepObservation {
   if (!timedOut && job.conclusion !== "failure")
     return { suite, role: "suite", conclusion: "cancelled", infrastructure: unknown };
   const upload = steps.length > 0 && steps.every(({ name }) => name.startsWith("Upload "));
+  const setup = suite === "engine-build" && !steps.some(({ name }) => COMPILE_STEPS.includes(name));
   return {
     suite,
     role: upload && !unknown ? "artifact-upload" : "suite",
     conclusion: "failure",
-    infrastructure: unknown || steps.length === 0 || noted(LOST),
+    infrastructure: unknown || setup || steps.length === 0 || noted(LOST),
     oom: noted(/^Process completed with exit code 137\b/u),
   };
 }

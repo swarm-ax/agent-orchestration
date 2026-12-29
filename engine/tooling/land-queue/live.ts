@@ -1,33 +1,23 @@
 import { admit, cascadeDescendants } from "./admission.ts";
 import { planBisect } from "./bisect.ts";
+import { certify, MAIN, publicationFailure, REMOTE } from "./certify.ts";
+import type { Cycle, Input, LiveDeps, Ops, Plan, Rejection } from "./certify.ts";
 import { formatFailureSummary } from "./classify.ts";
-import type { Deps, Input, Plan, sharedSteps } from "./coordinator.ts";
-import { fetchBaseAndHeads, git, isAncestor, pushAtomicLand } from "./git-ops.ts";
-import { GitHubError, type GitHub } from "./github.ts";
+import { fetchBaseAndHeads, git } from "./git-ops.ts";
+import { GitHubError } from "./github.ts";
 import * as probes from "./probes.ts";
-import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
+import { restoreRetargets, safeBranchesToDelete } from "./retarget.ts";
 import * as state from "./state.ts";
 import type { ActiveWal, PendingBisect, QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
-export const REMOTE = "origin";
-export const MAIN = CONFIG.defaultBranch;
+export { MAIN, REMOTE, type LiveDeps };
 export const SHADOW = "land/shadow-";
 export const WORKFLOW = "land-queue.yml";
 const LIVE = "land/batch-";
 const MERGE_POLLS = 5;
 
-type Writes = "dispatchWorkflow" | "removeLabel" | "commentFailure" | "postStatus";
-export type LiveDeps = Omit<Deps, "github"> & {
-  github: Deps["github"] & Pick<GitHub, "pull" | "retarget" | Writes>;
-  actionsStatus: Pick<GitHub, "postStatus">;
-  steps: typeof sharedSteps;
-  runUrl: string;
-  clean: (text: string) => string;
-  sleep: (ms: number) => Promise<unknown>;
-};
-type Cycle = LiveDeps & { input: Input; log: string[]; own: state.Own };
 type Sha = string | null;
 type Turn = { wal: QueueWal | null; refSha: Sha };
 type Reasons = Map<number, string[]>;
@@ -101,7 +91,6 @@ async function abandon(cycle: Cycle, wal: ActiveWal, refSha: Sha, prefix = LIVE)
   return save(cycle, state.idleWal(wal), refSha);
 }
 
-type Rejection = { open: PullSnapshot[]; reasons: Reasons; jobUrl?: string };
 async function ejectBatch(cycle: Cycle, wal: ActiveWal, refSha: Sha, rejection: Rejection) {
   const { open, jobUrl = cycle.runUrl } = rejection;
   const reasons = new Map(rejection.reasons);
@@ -219,53 +208,16 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   });
 }
 
-async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void> {
-  const { repo, github, actionsStatus, log, steps } = cycle;
-  const { baseSha, candidateSha, batchId } = wal;
-  const land = async (active: ActiveWal, ref: Sha) => {
-    await finishLanded(cycle, active, ref);
-    await continueQueue(cycle, new Set(membersOf(wal).map(({ number }) => number)), active);
-  };
-  const open = await github.openPulls();
-  const mainTip = fetchBaseAndHeads(repo, REMOTE, MAIN, [candidateSha]);
-  if (isAncestor(repo, candidateSha, mainTip)) return land(wal, refSha);
-  const pulls = steps.selectPulls(open, wal, []);
-  const blockers = new Map(steps.blockersOf(wal, pulls).map((b) => [b.number, b.reason]));
-  if (mainTip !== baseSha || blockers.size > 0) {
-    log.push("GREEN but NOT certifiable", ...[...blockers].map(([n, why]) => `- #${n}: ${why}`));
-    if (mainTip !== baseSha) log.push("- main moved during validation");
-    const siblingLanded = mainTip !== baseSha && cycle.own.lane !== undefined;
-    const blamed = admit(pulls).ejected.filter(
-      ({ number, reason }) =>
-        !siblingLanded && blockers.has(number) && reason !== "missing-land-label",
-    );
-    const reasons = new Map(blamed.map(({ number, reason }) => [number, [reason]]));
-    return ejectBatch(cycle, wal, refSha, { open, reasons });
-  }
-  const success = { state: "success", description: `Land queue batch ${batchId}` };
-  await actionsStatus.postStatus(candidateSha, { ...success, context: "ao-land-verified" });
-  await github.postStatus(candidateSha, { ...success, context: "ao-land-certified" });
-  const target = { github, repo, remote: REMOTE, defaultBranch: MAIN };
-  const writeWal = (_repo: string, _remote: string, next: ActiveWal, old: Sha) =>
-    save(cycle, next, old).refSha;
-  const moved = await retargetBeforePush({ ...target, wal, refSha, openPulls: open, writeWal });
-  if (!moved.ok) {
-    const reasons = new Map([[moved.failedPr ?? 0, [`GitHub refused to retarget it to ${MAIN}`]]]);
-    return ejectBatch(cycle, moved.wal, moved.refSha, { open, reasons });
-  }
-  try {
-    pushAtomicLand(repo, REMOTE, candidateSha, baseSha, MAIN, wal.tempBranch);
-  } catch (error) {
-    const tip = fetchBaseAndHeads(repo, REMOTE, MAIN, []);
-    if (!isAncestor(repo, candidateSha, tip)) {
-      await abandon(cycle, moved.wal, moved.refSha);
-      if (tip === baseSha) throw error;
-      log.push("NOT landed: main moved before the push; no pull is blamed");
-      return continueQueue(cycle, new Set(), moved.wal);
-    }
-  }
-  return land(moved.wal, moved.refSha);
-}
+const certification = (cycle: Cycle, members: ActiveWal): Ops => ({
+  land: async (wal, refSha) => {
+    await finishLanded(cycle, wal, refSha);
+    await continueQueue(cycle, new Set(membersOf(members).map(({ number }) => number)), wal);
+  },
+  eject: (wal, refSha, rejection) => ejectBatch(cycle, wal, refSha, rejection),
+  abandon: (wal, refSha) => abandon(cycle, wal, refSha),
+  continueQueue: (wal) => continueQueue(cycle, new Set(), wal),
+  save: (wal, old) => save(cycle, wal, old),
+});
 
 type Bisection = { entries: BatchEntry[]; step: BisectStep; mainTip: string };
 export function bisectStep(repo: string, wal: ActiveWal, depth: number): Bisection {
@@ -329,7 +281,7 @@ async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], d
   return true;
 }
 
-type Verdict = Awaited<ReturnType<typeof sharedSteps.judge>>;
+type Verdict = Awaited<ReturnType<LiveDeps["steps"]["judge"]>>;
 async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl }: Verdict) {
   const { repo, github, input, log, runUrl, own } = cycle;
   const title = `functional-defect in batch ${wal.batchId} (${list(wal.pulls)})`;
@@ -375,19 +327,29 @@ export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<s
   const { wal, own } = held;
   const cycle: Cycle = { ...deps, input, log, own };
   const verdict = await steps.judge(cycle, wal, input);
-  const { decision, nowMs } = verdict;
-  if (decision.action === "pass") await certify(cycle, wal, refSha);
+  const { nowMs } = verdict;
+  let { decision } = verdict;
+  let unpublished: string | undefined;
+  if (decision.action === "pass") {
+    unpublished = await certify(cycle, wal, refSha, certification(cycle, wal));
+    if (unpublished !== undefined) decision = publicationFailure(wal, nowMs);
+  }
+  if (decision.action === "pass") return log;
   else if (decision.action === "bisect" || decision.action === "eject")
     await reject(cycle, wal, refSha, verdict);
   else {
     const backoff = decision.action === "backoff";
-    const change = backoff
-      ? { notBeforeMs: decision.notBeforeMs }
-      : { infraRetries: wal.infraRetries + 1 };
+    const change =
+      decision.action === "backoff"
+        ? { notBeforeMs: decision.notBeforeMs }
+        : { infraRetries: wal.infraRetries + 1 };
     save(cycle, { ...wal, ...change, updatedAt: nowMs }, refSha);
     const verb = backoff ? "BACKOFF" : "RETRY on the next turn";
     log.push(`${verb}: ${decision.failureClass} in batch ${batchId}; no pull is blamed`);
     if (!backoff) await dispatchNext(cycle, own.lane === undefined ? {} : { lane: `${own.lane}` });
   }
+  // A failed job is what lets the next turn rerun this one.
+  if (unpublished !== undefined)
+    throw new Error(`engine not published, nothing landed: ${unpublished}\n${log.join("\n")}`);
   return log;
 }
