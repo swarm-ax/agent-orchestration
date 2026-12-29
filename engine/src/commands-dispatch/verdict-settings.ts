@@ -32,7 +32,13 @@ export type Observed = Record<
   string | undefined
 >;
 
-export type FileObservation = { worker: string | undefined; catalog: Catalog };
+export type FileObservation = {
+  run: string | undefined;
+  supplied: string | undefined;
+  relaxed: boolean;
+  worker: string | undefined;
+  catalog: Catalog;
+};
 
 export type VerifiedSettings = {
   provider: string;

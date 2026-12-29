@@ -29,6 +29,7 @@ import {
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
+  observedIdentity,
   requireAttempt,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
@@ -102,6 +103,35 @@ function checkDispatchHistory(
   return history;
 }
 
+function invalidation(
+  accepted: Accepted,
+  checked: ReturnType<typeof requireAttempt>,
+  rounds: ReturnType<typeof shadowOf>["rounds"],
+  wholeLedger: boolean,
+): TailInvalidates {
+  const { assets, row } = accepted;
+  return wholeLedger
+    ? () => true
+    : buildDispatchInvalidates(
+        assets,
+        row,
+        checked.subject.repo,
+        checked.subject.ref,
+        [row.run_id, checked.run, checked.bound?.workerRun],
+        rounds,
+      );
+}
+
+function observedFlags(args: Args) {
+  return {
+    provider: flagValue(args, "--provider"),
+    model: flagValue(args, "--model"),
+    effort: flagValue(args, "--effort"),
+    tier: flagValue(args, "--service-tier"),
+    executed: flagValue(args, "--executed-model"),
+  };
+}
+
 /** Python holds a recorded final review, then reports identity differences, then the context flags. */
 function historyRefusal(
   args: Args,
@@ -152,15 +182,15 @@ function decide(
   const { assets, assetsPath, row, view, journal } = accepted;
   if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
   const project = reviewProject(args, row.repo, assets, env);
-  const observed = {
-    provider: flagValue(args, "--provider"),
-    model: flagValue(args, "--model"),
-    effort: flagValue(args, "--effort"),
-    tier: flagValue(args, "--service-tier"),
-    executed: flagValue(args, "--executed-model"),
-  };
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = verified(row, observed, assets, assetsPath, file?.catalog, aliasHarness);
+  const settings = verified(
+    row,
+    observedFlags(args),
+    assets,
+    assetsPath,
+    file?.catalog,
+    aliasHarness,
+  );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real, {
@@ -175,14 +205,13 @@ function decide(
   const { shadowed, rounds, claim, stop } = history;
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
-  const refused = historyRefusal(args, row, stop, adviceOf({ shadow, subject: checked.subject }));
+  const refusalAdvice = adviceOf({ shadow, subject: checked.subject });
+  const refused = historyRefusal(args, row, stop, refusalAdvice);
   if (refused !== undefined) return refused;
-  const workerMismatch = boundWorkerMismatch(
-    checked.bound,
-    file,
-    adviceOf({ shadow, subject: checked.subject }),
-  );
+  const workerMismatch = boundWorkerMismatch(checked.bound, file, refusalAdvice);
   if (workerMismatch !== undefined) return workerMismatch;
+  const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
+  if (refusal !== undefined) return handled(1, [...refusalAdvice, action(refusal)]);
   const worker = file?.worker;
   const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
   const plan: ReadyAttempt["plan"] = {
@@ -192,27 +221,17 @@ function decide(
     receipt: checked.receipt,
     settings,
     run: checked.run,
-    ...(worker === undefined ? {} : { worker }),
+    adopted,
+    worker,
     harness,
     shadow,
     slot: final.slot,
     stop,
     ...(claim === undefined ? {} : { claim }),
-    ...(checked.bound === undefined ? {} : { bound: checked.bound }),
+    bound: checked.bound,
     ...(advisory === undefined ? {} : { advisory }),
   };
-  const invalidates: TailInvalidates =
-    // Shorthand admission scans the whole ledger, including unrelated repositories.
-    shorthand
-      ? () => true
-      : buildDispatchInvalidates(
-          assets,
-          row,
-          checked.subject.repo,
-          checked.subject.ref,
-          [row.run_id, checked.run, checked.bound?.workerRun],
-          rounds,
-        );
+  const invalidates = invalidation(accepted, checked, rounds, shorthand || adopted !== undefined);
   return { plan, accepted, invalidates };
 }
 
