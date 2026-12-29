@@ -2209,6 +2209,7 @@
       "{box}/receipt.json"
     ],
     "expect": "handled",
+    "exitCode": 3,
     "stage": 4
   },
   {
