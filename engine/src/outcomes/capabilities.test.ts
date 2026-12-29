@@ -14,8 +14,11 @@ import {
   capabilityState,
   CLEAN_TO_CLEAR,
   diffDiscovery,
+  discoveryPairs,
   isCapabilityEvidenceRow,
   isQuarantined,
+  isT3Discovery,
+  loadDiscovery,
   PageCUSUM,
   probeCapabilityLines,
   quarantines,
@@ -696,4 +699,92 @@ json.dump(out, sys.stdout)
       `diffDiscovery parity: ${spec.name}`,
     );
   });
+});
+
+void test("loadDiscovery, isT3Discovery, and discoveryPairs match Python orch_capabilities", () => {
+  const loadCases: { name: string; path: string; text: string; allowPairs: boolean }[] = [
+    { name: "empty path", path: "  ", text: "{}", allowPairs: false },
+    { name: "legacy pairs file", path: "pairs.txt", text: "acme:m1\n", allowPairs: true },
+    {
+      name: "json suffix forbids pairs fallback",
+      path: "pairs.json",
+      text: "acme:m1\n",
+      allowPairs: true,
+    },
+    {
+      name: "brace text forbids pairs fallback",
+      path: "pairs.txt",
+      text: " {bad",
+      allowPairs: true,
+    },
+    {
+      name: "bracket text forbids pairs fallback",
+      path: "pairs.txt",
+      text: "[bad",
+      allowPairs: true,
+    },
+    { name: "scalar JSON rejected", path: "a.json", text: "42", allowPairs: false },
+    {
+      name: "object without models/providers rejected",
+      path: "a.json",
+      text: "{}",
+      allowPairs: false,
+    },
+    {
+      name: "invalid model label rejected",
+      path: "a.json",
+      text: '{"models": [123]}',
+      allowPairs: false,
+    },
+    { name: "T3 providers valid", path: "t3.json", text: '{"providers": []}', allowPairs: false },
+    {
+      name: "Codex result.data valid",
+      path: "cx.json",
+      text: '{"result":{"data":[{"id":"m1"}]}}',
+      allowPairs: false,
+    },
+    { name: "bare list valid", path: "list.json", text: '["m1"]', allowPairs: false },
+  ];
+  const pyLoad = String.raw`
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch_capabilities as cap
+out = []
+for c in json.load(sys.stdin):
+    try:
+        out.append({"ok": True, "snapshot": cap.load_discovery(c["path"], text=c["text"], allow_pairs=c["allowPairs"])})
+    except cap.DiscoveryUsageError as exc:
+        out.append({"ok": False, "error": str(exc)})
+json.dump(out, sys.stdout)
+`;
+  const expectedLoad = python(pyLoad, repoRoot, loadCases) as unknown[];
+  loadCases.forEach((spec, idx) => {
+    assert.deepEqual(
+      loadDiscovery(spec.path, spec.text, spec.allowPairs),
+      expectedLoad[idx],
+      `loadDiscovery parity: ${spec.name}`,
+    );
+  });
+
+  const t3 = {
+    providers: [
+      {
+        providerInstanceId: "a",
+        canRunChildTask: true,
+        models: [{ id: "m1" }, { id: "h", hidden: true }],
+      },
+      { id: "b", canRunChildTask: true, disabled: true, models: [{ id: "m2" }] },
+      { id: "c", canRunChildTask: false, models: [{ id: "m3" }] },
+    ],
+  };
+  const codex = { provider: "openai", result: { data: [{ id: "m-a" }, { model: "m-b" }] } };
+  const bare = ["m-x", "m-y"];
+  assert.equal(isT3Discovery(t3), true);
+  assert.equal(isT3Discovery(codex), false);
+  assert.equal(isT3Discovery(bare), false);
+  const allow = (p: Readonly<Record<string, unknown>>) =>
+    p.canRunChildTask === true && p.disabled !== true && p.enabled !== false;
+  assert.deepEqual(discoveryPairs(t3, allow), ["a:m1"]);
+  assert.deepEqual(discoveryPairs(codex, allow), ["openai:m-a", "openai:m-b"]);
+  assert.deepEqual(discoveryPairs(bare, allow), ["codex:m-x", "codex:m-y"]);
 });

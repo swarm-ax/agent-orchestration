@@ -18,10 +18,16 @@ import { reviewEvidence } from "./launch-review.ts";
 import { deferNow, type DispatchEnv, type DispatchResult } from "./result.ts";
 export type { Compiled };
 export { reviewExclusions } from "./launch-review.ts";
+export type LaunchClock = {
+  stamp: string;
+  ms: number;
+  offsetMinutes: number;
+};
 export type BriefOptions = {
   paths: readonly string[];
   phase?: string | undefined;
   ref?: string | undefined;
+  clock?: LaunchClock | undefined;
 };
 export function requireBriefPaths(options: BriefOptions): void {
   try {
@@ -163,6 +169,7 @@ export function compileLaunch(
       env,
       file,
       specAbs,
+      options.clock?.stamp,
     ),
   };
 }

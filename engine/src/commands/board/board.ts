@@ -1,9 +1,15 @@
 import { resolve } from "node:path";
 
 import { openPlans } from "../../host/plans.ts";
-import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { deferNow, deferralReason, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
-import { boardPage, boardPageLanguage, emptyPage } from "./board-json.ts";
+import {
+  boardPage,
+  boardPageLanguage,
+  checkJsonRawArgs,
+  emptyPage,
+  hasJsonOnlyFlag,
+} from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
 import {
   boardBacklog,
@@ -17,6 +23,7 @@ import {
   nudgeCandidates,
   nudgeDay,
   nudgeDecisionPart,
+  preflightBoardNudgeState,
   publishBoard,
   publishError,
   requirePortedSections,
@@ -36,9 +43,13 @@ import {
   type BoardEnv,
 } from "./sandbox.ts";
 
-const VALUED = "--mine --plans-dir --publish --now --ack-version --assets --forge-repo".split(" ");
+const VALUED =
+  "--mine --plans-dir --publish --now --ack-version --assets --forge-repo --limit --cursor --fields".split(
+    " ",
+  );
 const SWITCHES = ["--nudge", "--all", "--full", "--json", "--exceptions", "--reconcile"];
 const PATHS = ["--plans-dir", "--publish", "--assets"];
+const PLAN_CHANGED = "a plan changed while the board was read";
 const CONVERSATIONS = ".conversations.tick.json";
 
 /**
@@ -49,7 +60,7 @@ const CONVERSATIONS = ".conversations.tick.json";
  * the native engine install when a health record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const result = decide(argv, env);
+  const result = decideSettled(argv, env);
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
   return {
     kind: "handled",
@@ -80,13 +91,28 @@ function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS, { lastWins: LAST_WINS });
   if (parsed.positionals.length > 0) deferNow("positional needs argparse");
   const json = parsed.flags.has("--json");
-  if (json) checkJsonArgs(parsed, defaultEnv.env ?? process.env);
-  else if (parsed.flags.has("--exceptions") || parsed.flags.has("--assets"))
+  if (json) {
+    checkJsonArgs(parsed, defaultEnv.env ?? process.env);
+    checkJsonRawArgs(argv);
+  } else if (
+    parsed.flags.has("--exceptions") ||
+    parsed.flags.has("--assets") ||
+    hasJsonOnlyFlag(parsed.flags)
+  )
     deferNow("flag needs argparse");
   const assetsFlag = pathFlag(parsed, "--assets");
   if (lexical.test(assetsFlag ?? "")) deferNow("path form needs Python");
   const env = assetsFlag === undefined ? defaultEnv : { ...defaultEnv, assetsPath: assetsFlag };
   return { parsed, env };
+}
+
+function decideSettled(argv: readonly string[], env: BoardEnv): SelectionResult {
+  try {
+    return decide(argv, env);
+  } catch (error) {
+    if (deferralReason(error) !== PLAN_CHANGED) throw error;
+    return decide(argv, env);
+  }
 }
 
 function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult {
@@ -144,6 +170,7 @@ const nudgeHook = (extras: Extras) => ({
   timezone: extras?.nudgeTimezone ?? "UTC",
   usageLedgerEnabled: extras?.usageLedgerEnabled ?? false,
   nudgeDay,
+  preflightBoardNudgeState,
   nudgeCandidates,
   boardNudges,
   nudgeDecisionPart,

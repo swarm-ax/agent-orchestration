@@ -19,9 +19,18 @@ const defaultHalfLifeMs = 30 * 86_400_000;
 const tokenBudget = 120;
 const separator = " | ";
 const oneLineSpace = pythonRegex(String.raw`^[\s\x00-\x1f\x7f-\x9f]+$`);
+const nonprintable = pythonRegex(String.raw`[\p{Cc}\p{Cf}\p{Cn}\p{Cs}\p{Co}\p{Z}]`);
 
 function normalizedPath(path: string): string {
-  if (path.startsWith("/") || path.includes("\0") || path.includes("\\")) return "";
+  if (
+    !path ||
+    path.startsWith("/") ||
+    path.includes("\0") ||
+    path.includes("\\") ||
+    path.includes(":") ||
+    nonprintable.test(path.replaceAll(" ", ""))
+  )
+    return "";
   const parts = path.split("/");
   if (parts.includes("..")) return "";
   return parts.filter((part) => part !== "" && part !== ".").join("/");

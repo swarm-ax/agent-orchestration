@@ -11,6 +11,7 @@ import {
   nodeGatePorts,
   type Gate,
 } from "../review/node-round-io.ts";
+import { assetsUnchanged } from "./assets-watch.ts";
 import * as p8 from "./entry-p8.ts";
 import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
@@ -192,10 +193,13 @@ export function nodeCompositorPorts(
       const state = ld.optStr(a, "forge_state");
       const target = ld.optStr(a, "target")?.toLowerCase() ?? "";
       if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
-      const inputs = [ap];
+      const inputs: string[] = [];
       if (state !== undefined && state !== "") inputs.push(exp(state));
-      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, ld.named(a, "target"));
-      const [as, lr] = [nf.seen(rh.readAssetsFile(ap, true), o.env), files.realpath(lp)];
+      const as = nf.seen(rh.readAssetsFile(ap, true), o.env);
+      const sameAssets = assetsUnchanged(ap, as.text);
+      const forgeTarget = ld.named(a, "target");
+      verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, forgeTarget, sameAssets);
+      const lr = files.realpath(lp);
       nf.checkGlobalPools(as.map);
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
       const owners = nr.validatedOwners(as.map);

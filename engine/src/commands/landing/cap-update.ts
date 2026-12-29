@@ -51,7 +51,7 @@ function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boole
   return undefined;
 }
 
-function selectedReview(rc: RC, row: Row, final: Row) {
+export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   const { lp, ledgerPath } = rc.pol;
   const { options, aliases } = lp;
   if (

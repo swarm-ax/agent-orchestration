@@ -10,7 +10,15 @@ import { deferNow } from "../selection/types.ts";
 import { stamped } from "./check-followups.ts";
 import { retirementWarnings } from "./check-prefs.ts";
 
-export { availabilityLines, availableAssets, availablePairs } from "./check-available.ts";
+export {
+  availabilityLines,
+  availableAssets,
+  availablePairs,
+  discoveryDriftLines,
+  expandDiscovery,
+  readDiscoveryText,
+  type DiscoveryDiff,
+} from "./check-available.ts";
 
 const CAP = 10;
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);

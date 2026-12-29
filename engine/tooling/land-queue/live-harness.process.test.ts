@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { GREEN, OOM, T0 } from "./coordinator-harness.process.test.ts";
@@ -20,7 +27,7 @@ import {
 export const DONE = { status: "completed", run_attempt: 1 };
 type Job = typeof OOM;
 type PullSnapshot = Awaited<ReturnType<LiveDeps["github"]["pull"]>>;
-type Over = Partial<PullSnapshot> & { file?: string };
+type Over = Partial<PullSnapshot> & { file?: string; text?: string };
 type Dispatch = { batchId: string | undefined; inputs: Record<string, string> };
 type Hook = "update" | "post-update";
 type LiveFixture = Record<"repo" | "bare", string> & {
@@ -49,7 +56,7 @@ type LiveFixture = Record<"repo" | "bare", string> & {
   forget: () => void;
   fail: (...found: Job[]) => void;
   hook: (name: Hook, body: string) => void;
-  moveMain: (file?: string) => string;
+  moveMain: (file?: string, text?: string) => string;
   advance: (ms: number) => number;
 };
 const inputOf = (command: Input["command"], runId: number): Input => ({
@@ -82,6 +89,7 @@ export function liveFixture(t: TestContext): LiveFixture {
   const commit = (branch: string, from: string, file: string, text = `${file}\n`) => {
     run(author, "fetch", "-q", "origin");
     run(author, "checkout", "-q", "-B", branch, ...(from === "" ? [] : [`origin/${from}`]));
+    mkdirSync(dirname(join(author, file)), { recursive: true });
     writeFileSync(join(author, file), text);
     run(author, "add", file);
     run(author, "-c", "commit.gpgsign=false", "commit", "-qm", `${file} ${branch}`);
@@ -150,6 +158,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     now: () => clock,
     steps: sharedSteps,
     runUrl: "https://github.test/run",
+    workflowSha: run(bare, "rev-parse", "main"),
     clean: (text) => text.replaceAll("app-secret", "***"),
     sleep: () => Promise.resolve(act("sleep")),
     actions: {
@@ -187,6 +196,7 @@ export function liveFixture(t: TestContext): LiveFixture {
         return Promise.resolve(true);
       },
       postStatus: statusBy("app"),
+      releasePublished: () => Promise.reject(new Error("no publication was configured")),
       dispatchWorkflow: (file, ref, match, inputs) => {
         act("dispatch", `dispatch ${file} ${ref}`);
         dispatches.push({ batchId: match.batchId, inputs: inputs as Record<string, string> });
@@ -225,10 +235,10 @@ export function liveFixture(t: TestContext): LiveFixture {
     git: (...args) => run(bare, ...args),
     edit,
     hook,
-    open: (number, { file = `f${number}`, ...over } = {}) => {
+    open: (number, { file = `f${number}`, text = `${number}\n`, ...over } = {}) => {
       const baseRef = over.baseRef ?? "main";
       const headRef = `b${number}`;
-      const headSha = commit(headRef, baseRef, file, `${number}\n`);
+      const headSha = commit(headRef, baseRef, file, text);
       const pull: PullSnapshot = {
         number,
         title: `PR ${number}`,
@@ -277,7 +287,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     events: () => readFileSync(journal, "utf8").split("\n").filter(Boolean),
     forget: () => writeFileSync(journal, ""),
     fail: (...found) => (jobs = found),
-    moveMain: (file = "outside") => commit("main", "main", file),
+    moveMain: (file = "outside", text) => commit("main", "main", file, text),
     advance: (ms) => (clock += ms),
   };
 }

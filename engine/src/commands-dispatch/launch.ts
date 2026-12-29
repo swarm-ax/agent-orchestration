@@ -1,11 +1,17 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { briefStream } from "../brief.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { loadCatalog } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
-import { printBrief } from "./launch-brief.ts";
+import {
+  type Flags,
+  LAUNCH_EXECUTION_FLAGS as execution,
+  LAUNCH_MISSING_OPTIONS as missingOptions,
+  launchFlag as flagOf,
+  parseLaunchArgs,
+} from "./launch-argv.ts";
+import { missingSpecFile, printBrief } from "./launch-brief.ts";
 import { dispatchLaunch } from "./launch-dispatch.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
 import {
@@ -13,72 +19,32 @@ import {
   deferNow,
   type DispatchEnv,
   type DispatchResult,
-  flagValue,
   guarded,
   handled,
-  readArgs,
 } from "./result.ts";
-
-// argparse extends --paths until the next option. Keep these values out of positional parsing.
-function splitPaths(argv: readonly string[]) {
-  const paths: string[] = [];
-  const rest: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i] ?? "";
-    if (token !== "--paths") {
-      rest.push(token);
-      continue;
-    }
-    const start = paths.length;
-    while (i + 1 < argv.length && !(argv[i + 1] ?? "").startsWith("-")) paths.push(argv[++i] ?? "");
-    if (paths.length === start) deferNow("launch --paths needs a path");
-  }
-  return { paths, rest };
-}
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const missingSpec = "pass SPEC to launch or use launch --check-brief FILE";
-const execution = ["--out", "--run-id", "--resume", "--codex-profile", "--run-resume"];
 const simpleFile = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
 const extension = pythonRegex(String.raw`(?:\.launch)?\.ya?ml\Z`);
 const pairs = pythonRegex(
   String.raw`^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+(?:,[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)*\Z`,
 );
-const missingOptions = ["--available", "--harness", "--phase"];
-
-function absent(path: string): boolean {
-  try {
-    lstatSync(path);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
-  }
-}
 
 function missingFile(spec: string, env: DispatchEnv): boolean {
   if (!simpleFile.test(spec)) return false;
-  const base = spec.replace(extension, "");
-  if (
-    ![spec, `${base}.payload.json`, `${base}.payload.txt`].every((p) => absent(resolve(env.cwd, p)))
-  )
-    return false;
-  try {
-    loadCatalog(skillFile("catalog.yaml"), env.assetsPath);
-  } catch {
-    return false;
-  }
-  return true;
+  return missingSpecFile(spec, spec.replace(extension, ""), env);
 }
 
-function validateMissingOptions(args: ReturnType<typeof readArgs>): void {
-  const harness = flagValue(args, "--harness");
-  const phase = flagValue(args, "--phase");
-  const available = flagValue(args, "--available");
+function validateMissingOptions(flags: Flags): void {
+  const harness = flagOf(flags, "--harness");
+  const phase = flagOf(flags, "--phase");
+  const available = flagOf(flags, "--available");
   if (harness !== undefined && !["t3", "codex"].includes(harness)) deferNow("flag needs argparse");
   if (phase !== undefined && !["prepare", "implement"].includes(phase))
     deferNow("flag needs argparse");
   if (available !== undefined && !pairs.test(available)) deferNow("flag needs argparse");
-  if (args.flags.has("--check-brief") && missingOptions.some((flag) => args.flags.has(flag)))
+  if (flags.has("--check-brief") && missingOptions.some((flag) => flags.has(flag)))
     deferNow("flag needs argparse");
 }
 
@@ -129,25 +95,25 @@ function checkBriefFile(
 }
 
 function runSpecLaunch(
-  args: ReturnType<typeof readArgs>,
+  args: ReturnType<typeof parseLaunchArgs>,
   spec: string,
   used: string[],
   role: string | undefined,
   printing: boolean,
-  paths: readonly string[],
   env: DispatchEnv,
 ): DispatchResult {
+  const { flags, paths, clock } = args;
   const emit = (lines: string[]): DispatchResult =>
     printing ? handled(1, [], lines) : handled(1, lines);
   if (printing && used.length > 0) {
     return emit([action("use --print-brief without --out, --run-id, or Codex execution options")]);
   }
   // `--available` is checked against assets.yaml before the spec is read.
-  if (printing && !args.flags.has("--available")) {
-    return printBrief(spec, flagValue(args, "--harness"), env);
+  if (printing && !flags.has("--available")) {
+    return printBrief(spec, flagOf(flags, "--harness"), env);
   }
   if (
-    missingOptions.some((flag) => args.flags.has(flag)) &&
+    missingOptions.some((flag) => flags.has(flag)) &&
     used.length === 0 &&
     role === undefined &&
     missingFile(spec, env)
@@ -164,35 +130,35 @@ function runSpecLaunch(
   return dispatchLaunch(
     spec,
     skillFile("catalog.yaml"),
-    flagValue(args, "--available"),
-    flagValue(args, "--harness"),
+    flagOf(flags, "--available"),
+    flagOf(flags, "--harness"),
     env,
-    { paths, phase: flagValue(args, "--phase"), ref: flagValue(args, "--ref") },
+    {
+      paths,
+      phase: flagOf(flags, "--phase"),
+      ref: flagOf(flags, "--ref"),
+      clock,
+    },
   );
 }
 
 export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchResult {
   return guarded(() => {
-    const { paths, rest } = splitPaths(argv);
-    const args = readArgs(
-      rest,
-      ["--check-brief", "--brief-role", "--ref", ...execution, ...missingOptions],
-      ["--print-brief"],
-    );
-    const check = flagValue(args, "--check-brief");
-    const role = flagValue(args, "--brief-role");
-    const printing = args.flags.has("--print-brief");
-    validateMissingOptions(args);
-    const first = args.positionals[0];
+    const args = parseLaunchArgs(argv);
+    const { flags, paths, positionals } = args;
+    const check = flagOf(flags, "--check-brief");
+    const role = flagOf(flags, "--brief-role");
+    const printing = flags.has("--print-brief");
+    validateMissingOptions(flags);
+    const first = positionals[0];
     const spec = first === undefined || first === "" ? undefined : first;
-    if (args.positionals.length > 1 || (printing && check !== undefined))
-      deferNow("argparse decides");
+    if (positionals.length > 1 || (printing && check !== undefined)) deferNow("argparse decides");
     if (role !== undefined && !roles.includes(role)) deferNow("role choice");
-    const used = execution.filter((name) => args.flags.has(name));
+    const used = execution.filter((name) => flags.has(name));
     // An empty path flag has its own refusal in Python.
-    if (used.some((name) => args.flags.get(name) === "")) deferNow("empty execution flag");
+    if (used.some((name) => flags.get(name) === "")) deferNow("empty execution flag");
     if (
-      (paths.length || args.flags.has("--ref")) &&
+      (paths.length || flags.has("--ref")) &&
       (check !== undefined || printing || spec === undefined)
     )
       deferNow("compiled launch options require a dispatch");
@@ -204,6 +170,6 @@ export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchRe
     if (spec === undefined) {
       return printing ? handled(1, [], [action(missingSpec)]) : handled(1, [action(missingSpec)]);
     }
-    return runSpecLaunch(args, spec, used, role, printing, paths, env);
+    return runSpecLaunch(args, spec, used, role, printing, env);
   });
 }

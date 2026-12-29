@@ -212,10 +212,13 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   const revision = () => ++sequence;
   const reloadUnlocked = () => {
     invalidate();
-    const journal = guard.createReadJournal();
-    let batch: Batch;
+    const scanOnce = () => {
+      const journal = guard.createReadJournal();
+      return { ...journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env)), journal };
+    };
+    let batch: Omit<View, "invalidates">;
     try {
-      batch = wrapDefer(() => journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env)));
+      batch = wrapDefer(() => guard.rereadOnce(scanOnce));
     } catch (e) {
       if (e instanceof Error && ("code" in e || e.constructor === Error || e instanceof RangeError))
         return defer("unreadable governance ledger");
@@ -225,7 +228,6 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     if (scope) scope.checkNames(entries);
     view = {
       ...batch,
-      journal,
       invalidates: scope ? predicate(scope, entries) : () => true,
     };
     return revision();
@@ -273,8 +275,10 @@ export function watchInputs(
   inputs: string[],
   env: Env,
   forgeTarget = false,
+  sameAssets?: () => boolean,
 ): () => void {
   const journal = guard.createReadJournal();
+  if (sameAssets !== undefined) journal.addCheck(sameAssets);
   for (const path of [
     ...inputs,
     f.pyJoin(root, "AGENTS.md"),

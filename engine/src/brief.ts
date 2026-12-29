@@ -344,13 +344,15 @@ function pathAntibodies(
   matchPaths: readonly string[],
   source?: LaunchSource,
 ): string {
+  if (matchPaths.length === 0) return "";
   if (source === undefined) {
     const records = req.antibodies ?? [];
-    return records.length > 0
-      ? selectPathAntibodies(records, matchPaths, req.nowMs ?? Date.now())
-      : "";
+    if (records.length === 0) return "";
+    if (req.nowMs !== undefined && !Number.isFinite(req.nowMs)) {
+      throw new Error("pass a finite launch reference time");
+    }
+    return selectPathAntibodies(records, matchPaths, req.nowMs ?? Date.now());
   }
-  if (matchPaths.length === 0) return "";
   const ledger = source.ledger;
   if (ledger === undefined) return "";
   if (!Number.isFinite(ledger.nowMs)) throw new Error("pass a finite launch reference time");
