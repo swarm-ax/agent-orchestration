@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { parseAssets } from "../../core/assets.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
+import { Defer, direct, type Held } from "./report-text.ts";
 import { runReviewRound } from "./review-round.ts";
 import type { Finishing, Retries, RoundPorts } from "./review-round.ts";
 import {
@@ -64,6 +65,11 @@ function makeFinish(overrides: Partial<Finishing> = {}): Finishing {
     ...overrides,
   };
 }
+
+const makeOut = (lines: string[], committed?: () => void): Held => ({
+  ...direct((l) => lines.push(l)),
+  commit: () => committed?.(),
+});
 
 const retries: Retries = {
   retry: (_row, _runs) => "orch.py review-round --retry",
@@ -204,7 +210,7 @@ void test("finishAndLand holds findings, dirty, and red CI without invoking land
         landCalls++;
         return { rc: 0, lastReason: undefined };
       },
-      out: { print: (l) => out.push(l), write: (fn) => fn() },
+      out: makeOut(out),
     });
     assert.equal(rc, 3, label);
     assert.equal(landCalls, 0, `${label}: land-check must not be invoked`);
@@ -238,7 +244,7 @@ void test("finishAndLand invokes in-process land-check on clean and nonblocking 
         print(terminal);
         return { rc: 0, lastReason: undefined };
       },
-      out: { print: (l) => out.push(l), write: (fn) => fn() },
+      out: makeOut(out),
     });
     assert.equal(rc, 0, terminal);
     assert.deepEqual(out, [`round: 1/3 for ${REF}`, terminal]);
@@ -281,7 +287,7 @@ void test("finishAndLand invokes in-process land-check on clean and nonblocking 
       print("queued");
       return { rc: 0, lastReason: undefined };
     },
-    out: { print: (l) => nbOut.push(l), write: (fn) => fn() },
+    out: makeOut(nbOut),
   });
   assert.equal(nbRc, 0);
   assert.deepEqual(nbOut, [
@@ -305,7 +311,7 @@ void test("finishAndLand translates land-check waiting_checks and held outcomes"
       print("held: wait for required checks: Validate; action: rerun with --wait-checks");
       return { rc: 3, lastReason: "checks-pending" };
     },
-    out: { print: (l) => waitOut.push(l), write: (fn) => fn() },
+    out: makeOut(waitOut),
   });
   assert.equal(waitRc, 3);
   assert.deepEqual(waitOut, [
@@ -327,7 +333,7 @@ void test("finishAndLand translates land-check waiting_checks and held outcomes"
       print("held: cross-family review required; action: request a cross-family review");
       return { rc: 3, lastReason: "same-family" };
     },
-    out: { print: (l) => holdOut.push(l), write: (fn) => fn() },
+    out: makeOut(holdOut),
   });
   assert.equal(holdRc, 3);
   assert.deepEqual(holdOut, [
@@ -411,4 +417,60 @@ void test("runReviewRound wires finishAndLand through ports.landCheck", () => {
   assert.equal(rc, 0);
   assert.equal(landInvoked, 1);
   assert.deepEqual(out, [`round: 1/3 for ${REF}`, "queued"]);
+});
+
+void test("F1 safety net: Defer from runLandCheck is caught post-write and returns rc 3 with exact land-check action", () => {
+  const out: string[] = [];
+  const rc = finishAndLand({
+    finish: makeFinish({
+      a: { ref: REF, land: true, adapter: "./adapter", risk: "high", target: REF },
+    }),
+    retries,
+    runFinish: (capture) => {
+      capture.print(`round: 1/3 for ${REF}`);
+      capture.print("action: review complete");
+      return { rc: 0, lastReason: undefined };
+    },
+    runLandCheck: () => {
+      throw new Defer("late landing defer");
+    },
+    out: makeOut(out),
+  });
+  assert.equal(rc, 3);
+  assert.equal(out[0], `round: 1/3 for ${REF}`);
+  const last = out.at(-1) ?? "";
+  assert.ok(last.startsWith("held:landing-hold: "), last);
+  assert.ok(last.includes("late landing defer"), last);
+  assert.ok(last.includes("; action: orch.py land-check "), last);
+  assert.ok(last.includes("--adapter ./adapter"), last);
+});
+
+void test("F2 gate ordering: finishAndLand commits held gate writes before calling runLandCheck", () => {
+  const events: string[] = [];
+  const out: string[] = [];
+  const rc = finishAndLand({
+    finish: makeFinish(),
+    retries,
+    runFinish: (capture) => {
+      capture.print(`round: 1/3 for ${REF}`);
+      capture.print("action: review complete");
+      capture.write(() => void events.push("review-round-gate"));
+      return { rc: 0, lastReason: undefined };
+    },
+    runLandCheck: (_args, print) => {
+      events.push("land-check");
+      print("queued");
+      return { rc: 0, lastReason: undefined };
+    },
+    out: {
+      print: (l) => void out.push(l),
+      write: () => void events.push("queued-write"),
+      commit: () => void events.push("commit"),
+    },
+  });
+  assert.equal(rc, 0);
+  assert.ok(
+    events.indexOf("commit") >= 0 && events.indexOf("commit") < events.indexOf("land-check"),
+    JSON.stringify(events),
+  );
 });

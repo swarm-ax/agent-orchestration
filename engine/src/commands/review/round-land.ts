@@ -4,10 +4,11 @@ import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import { landCheckCommand, optStr, type LandArgs } from "../landing/command.ts";
 import { forgeRef, parseForgeItem } from "../landing/forge-item.ts";
+import { deferralReason } from "../shared/result.ts";
 import { reviewOutcome, type ReviewOutcome } from "./outcome.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { Finish } from "./report-round.ts";
-import type { Out } from "./report-text.ts";
+import type { Held, Out } from "./report-text.ts";
 
 export interface LandValidation {
   readonly rc: number;
@@ -16,6 +17,14 @@ export interface LandValidation {
 export interface LandCheckRun {
   readonly rc: number;
   readonly lastReason: string | undefined;
+}
+export interface LandPrecheck {
+  readonly a: Row;
+  readonly path: string;
+  readonly repoDir: string;
+  readonly ref: string;
+  readonly record: Row;
+  readonly assets: Parameters<typeof preference>[0];
 }
 export interface LandFinishInput {
   readonly finish: Omit<Finish, "bundle"> & { readonly path: string };
@@ -28,7 +37,7 @@ export interface LandFinishInput {
     args: Record<string, unknown>,
     print: (l: string) => void,
   ) => LandCheckRun;
-  readonly out: Out;
+  readonly out: Held;
 }
 
 const INVALID_ROUND_LINE =
@@ -137,18 +146,19 @@ function evaluateLandability(finish: LandFinishInput["finish"]): Landability {
 function optOrNull(a: LandArgs, key: string): string | null {
   return optStr(a, key) ?? null;
 }
-
 function resolveLandTarget(a: LandArgs, ref: string): string | null {
   const raw = optStr(a, "target");
   if (raw !== undefined && raw !== "") return raw;
   const parsed = parseForgeItem(ref);
   return parsed === undefined ? null : forgeRef(parsed);
 }
-
 function resolveLandRisk(a: LandArgs, recorded: Row): unknown {
   const argRisk = optStr(a, "risk");
-  if (argRisk !== undefined && argRisk !== "") return argRisk;
-  return truthy(recorded.risk) ? recorded.risk : "low";
+  return argRisk !== undefined && argRisk !== ""
+    ? argRisk
+    : truthy(recorded.risk)
+      ? recorded.risk
+      : "low";
 }
 
 function buildLandArgs(finish: LandFinishInput["finish"]): Record<string, unknown> {
@@ -191,15 +201,25 @@ function buildLandArgs(finish: LandFinishInput["finish"]): Record<string, unknow
   };
 }
 
-function holdReason(
-  lastReason: string | undefined,
-  warnCi: boolean,
-  recorded: Row,
-  outcome: ReviewOutcome,
-): string {
-  if (lastReason !== undefined && lastReason !== "") return lastReason;
-  if (warnCi) return "ci-failed";
-  return truthy(recorded.dirty) ? "dirty-range" : outcome;
+function finishHoldReason(last: string | undefined, warnCi: boolean, rec: Row, out: ReviewOutcome) {
+  if (last !== undefined && last !== "") return last;
+  return warnCi ? "ci-failed" : truthy(rec.dirty) ? "dirty-range" : out;
+}
+
+function emitDeferredLand(
+  preLines: readonly string[],
+  why: string,
+  landArgs: Record<string, unknown>,
+  print: (line: string) => void,
+): number {
+  for (const line of preLines) print(line);
+  return emitHold(
+    [],
+    "landing-hold",
+    `in-process landing check deferred (${why})`,
+    landCheckCommand(landArgs),
+    print,
+  );
 }
 
 /** `orch_review_land.finish_and_land`: report review and, when landable, invoke `land-check`. */
@@ -214,21 +234,29 @@ export function finishAndLand(input: LandFinishInput): number {
   });
   const lines = splitCapturedLines(rawFinish);
   if (rc !== 0 || !landable) {
-    const reason = holdReason(lastReason, warnCi, recorded, outcome);
-    const fallback =
+    const reason = finishHoldReason(lastReason, warnCi, recorded, outcome);
+    const fb =
       outcome === "continue" || outcome === "classify"
         ? retries.fixRetry(recorded)
         : retries.retry(recorded, []);
-    const [detail, action] = extractDetailAndAction(lines, fallback);
+    const [detail, action] = extractDetailAndAction(lines, fb);
     return emitHold(lines.slice(0, -1), reason, detail, action, out.print);
   }
+  out.commit();
   const preLines = lines.slice(0, -1);
   const lastFinish = lines[lines.length - 1];
   if (outcome === "nonblocking" && lastFinish !== undefined && lastFinish.startsWith("action: "))
     preLines.push("advisory: " + lastFinish.slice("action: ".length));
   const landArgs = buildLandArgs(finish);
   const rawLand: string[] = [];
-  const land = runLandCheck(landArgs, (line) => void rawLand.push(line));
+  let land: LandCheckRun;
+  try {
+    land = runLandCheck(landArgs, (line) => void rawLand.push(line));
+  } catch (error) {
+    const why = deferralReason(error);
+    if (why === undefined) throw error;
+    return emitDeferredLand(preLines, why, landArgs, out.print);
+  }
   for (const line of preLines) out.print(line);
   const landLines = splitCapturedLines(rawLand);
   const lastLand = landLines[landLines.length - 1];

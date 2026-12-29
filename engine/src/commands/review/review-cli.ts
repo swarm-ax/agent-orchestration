@@ -19,10 +19,15 @@ import {
   type ReportItem,
 } from "./report.ts";
 import { runKey } from "./resolutions.ts";
-import { finishAndLand, validateLandArgs, type LandCheckRun } from "./round-land.ts";
+import {
+  finishAndLand,
+  validateLandArgs,
+  type LandCheckRun,
+  type LandPrecheck,
+} from "./round-land.ts";
 import { loadSelection, type SelectionPorts } from "./selection-load.ts";
 
-export { finishAndLand, type LandCheckRun };
+export { finishAndLand, type LandCheckRun, type LandPrecheck };
 
 type Args = Readonly<Record<string, unknown>>;
 /** `_load_selection`'s reads for the round's arguments (A2a's SelectionPorts); a round without

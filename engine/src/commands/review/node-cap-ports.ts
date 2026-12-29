@@ -48,6 +48,7 @@ const emptyRetry: rev.Retry = () => "";
 
 export function deferCapFlags(a: rev.Row): void {
   h.deferKey(a);
+  if (h.isStr(a.available)) h.checkInlineAvailable(a.available);
   if (a.land === true && validateLandArgs(a) !== undefined) return;
   for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
   if (a.merge_from !== undefined && a.merge_from !== null) h.defer("--merge-from is not ported");

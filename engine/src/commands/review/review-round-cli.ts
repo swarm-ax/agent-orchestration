@@ -1,5 +1,5 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
-import { landCheckNamespace } from "../landing/entry-p9b.ts";
+import { landCheckNamespace, precheckLandBeforeWrite } from "../landing/entry-p9b.ts";
 import { helpText } from "../shared/help.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
@@ -61,6 +61,7 @@ export function runReviewRoundCommand(
         cwd: ctx.cwd,
         print: (l) => void out.push(l),
         warn: (l) => void err.push(l),
+        precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env: ctx.env }),
         landCheck: (landArgs, print) =>
           landCheckNamespace(
             landArgs,

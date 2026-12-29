@@ -19,6 +19,7 @@ export interface NodeRoundOptions {
   readonly cwd: string;
   readonly print: h.Print;
   readonly warn?: h.Print;
+  readonly precheckLand?: ad.RoundPorts<io.Gate>["precheckLand"];
   readonly landCheck?: ad.RoundPorts<io.Gate>["landCheck"];
 }
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
@@ -184,6 +185,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       );
     },
     gateLastReason: () => lastGateReason,
+    ...(opts.precheckLand === undefined ? {} : { precheckLand: opts.precheckLand }),
     ...(opts.landCheck === undefined ? {} : { landCheck: opts.landCheck }),
     lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
       ...(ledgerPath === undefined ? {} : { ledgerPath }),
