@@ -1,0 +1,153 @@
+import { safeRef } from "../commands/ledger/attempt.ts";
+import * as models from "../reviewer-selection/entry.ts";
+import { text, type Flags } from "./argv.ts";
+import { fix, matchOffer, unpaired } from "./escalate-approved.ts";
+import { shown, type Current, type Escalation } from "./escalate-step.ts";
+import {
+  badPairs,
+  badPairsNote,
+  offeredPairs,
+  parseRung,
+  requireInlineText,
+  type Rung,
+} from "./inputs.ts";
+import { deferNow, type RoutingResult } from "./types.ts";
+
+export function invalidOffers(pairs: readonly string[]): RoutingResult | undefined {
+  const bad = badPairs(pairs);
+  if (bad.length > 0)
+    return fix(
+      "--available entries are not provider:model: " + badPairsNote(bad),
+      "--available (comma-separated <provider>:<model-id> pairs as discovery lists them)",
+    );
+  return undefined;
+}
+
+/** The flags each role needs, in the order `_escalation_inputs` asks for them. */
+function missing(
+  flags: Flags,
+  catalog: models.Catalog,
+  lookup: models.Resolve,
+): RoutingResult | null {
+  const role = text(flags, "--role");
+  if (text(flags, "--ref") === "")
+    return fix(
+      "--role, --cause and --ref are required",
+      "--role implementer|reviewer|orchestrator, --cause rework|findings|status and --ref ITEM",
+    );
+  if (role !== "implementer" && text(flags, "--cause") === "findings" && !flags.has("--findings"))
+    return fix(
+      "--findings N is required for --cause findings",
+      "--findings (required for --cause findings)",
+    );
+  const lone = unpaired(flags.has("--approved"), text(flags, "--to"), lookup);
+  if (lone !== undefined) return lone;
+  if (role === "orchestrator")
+    return text(flags, "--coordination") === ""
+      ? fix(
+          "--coordination 0|1|2 is required for --role orchestrator",
+          "--coordination (0|1|2 required for --role orchestrator)",
+        )
+      : null;
+  if (text(flags, "--complexity") === "" || text(flags, "--risk") === "")
+    return fix(
+      `--complexity and --risk are required for --role ${role}`,
+      `--complexity/--risk (required for --role ${role})`,
+    );
+  if (role !== "reviewer") return null;
+  const implementer = requireInlineText(text(flags, "--implementer"));
+  if (models.resolveImplementer(catalog, implementer) !== undefined) return null;
+  return fix(
+    "--implementer (the implementing model) is required for --role reviewer and must be in the catalog",
+    "--implementer (required for --role reviewer; the implementing <model-id>)",
+  );
+}
+
+/** Input refusals precede capacity notes, review holds and history. */
+export function escalationRoute(
+  flags: Flags,
+  pairs: readonly string[],
+  catalog: models.Catalog,
+  lookup: models.Resolve,
+): { route: Current; refusal?: never } | { route?: never; refusal: RoutingResult } {
+  const rung = parseRung(text(flags, "--current"));
+  const model = rung === undefined ? undefined : lookup(rung.model, true, true)[0];
+  if (rung === undefined || model === undefined)
+    return {
+      refusal: fix(
+        "--current is not a catalog provider:model@effort",
+        "--current (provider:model@effort, as log --requested takes it)",
+      ),
+    };
+  const refusal = missing(flags, catalog, lookup);
+  if (refusal !== null) return { refusal };
+  const { pair, ambiguous } = matchOffer(pairs, lookup, rung);
+  if (ambiguous)
+    return {
+      refusal: fix(
+        "--current pair is ambiguous",
+        "--current (an exact provider:model@effort from --available)",
+      ),
+    };
+  if (pair === undefined)
+    return {
+      refusal: fix(
+        "--current does not match current discovery",
+        "--current or run select with current discovery",
+      ),
+    };
+  const cut = pair.indexOf(":");
+  const advertised = {
+    provider: pair.slice(0, cut),
+    model: pair.slice(cut + 1).trim(),
+    effort: rung.effort,
+  };
+  return {
+    route: {
+      rung: advertised,
+      pair,
+      model,
+      label: shown(`${advertised.provider}:${advertised.model}`, rung.effort).label,
+    },
+  };
+}
+
+export function ignoredRoleFlags(flags: Flags, role: string): string[] {
+  const cross =
+    role === "orchestrator"
+      ? ["--implementer"]
+      : role === "reviewer"
+        ? ["--coordination"]
+        : ["--coordination", "--implementer"];
+  const ignored = cross.filter((key) => text(flags, key) !== "");
+  return ignored.length === 0 ? [] : [`note: ignored for --role ${role}: ${ignored.join(", ")}`];
+}
+
+export function inputs(flags: Flags, current: Rung): Escalation {
+  const role = text(flags, "--role");
+  const rawFindings = text(flags, "--findings");
+  const findings = rawFindings === "" ? undefined : Number(rawFindings);
+  if (findings !== undefined && !Number.isSafeInteger(findings))
+    deferNow("escalation role inputs need Python");
+  const ref = text(flags, "--ref");
+  if (!safeRef(ref)) deferNow("escalation ref or checkout");
+  const toRaw = text(flags, "--to");
+  return {
+    role,
+    ref,
+    cause: text(flags, "--cause"),
+    complexity: text(flags, "--complexity"),
+    risk: text(flags, "--risk"),
+    coordination: text(flags, "--coordination"),
+    implementer: role === "reviewer" ? requireInlineText(text(flags, "--implementer")) : "",
+    findings,
+    current,
+    approved: flags.has("--approved"),
+    toRaw,
+    to: parseRung(toRaw),
+  };
+}
+
+/** Discovery file handling belongs to the bridge. */
+export const hostedOffers = (flags: Flags): string[] =>
+  offeredPairs(requireInlineText(text(flags, "--available")));

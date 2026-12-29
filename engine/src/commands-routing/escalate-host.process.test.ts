@@ -22,6 +22,33 @@ import {
 } from "./escalate-harness.process.test.ts";
 
 const cases: Case[] = [
+  {
+    name: "missing worker complexity is refused",
+    flags: { "--complexity": null },
+    quiet: true,
+    code: 1,
+    says: "--complexity and --risk are required",
+  },
+  {
+    name: "unknown reviewer implementer is refused",
+    flags: { "--role": "reviewer", "--implementer": "not-a-model" },
+    quiet: true,
+    code: 1,
+    says: "must be in the catalog",
+  },
+  {
+    name: "missing reviewer findings are refused",
+    flags: { "--role": "reviewer", "--cause": "findings" },
+    quiet: true,
+    code: 1,
+    says: "--findings N is required",
+  },
+  {
+    name: "cross-role flags are ignored in Python order",
+    flags: { "--coordination": "0", "--implementer": "not-a-model" },
+    append: ["--dry-run"],
+    says: "note: ignored for --role implementer: --coordination, --implementer",
+  },
   { name: "the target item is paused", edit: pause("item item-7"), reason: "pause this ref" },
   { name: "the target plan is paused", edit: pause("plan"), reason: "pause this ref" },
   {
@@ -94,9 +121,10 @@ const cases: Case[] = [
   },
   { name: "the next effort must meet the configured floor", edit: pref("tier_floors: {T2: 55}") },
   {
-    name: "a zero escalation cap needs Python to record its friction signal",
+    name: "a zero escalation cap records its friction signal",
     edit: pref("escalation: {max: 0}"),
-    reason: "the escalation cap records a friction signal",
+    code: 3,
+    says: "escalation cap reached (0 of 0) for item-7",
   },
   {
     name: "findings below the configured threshold hold",
