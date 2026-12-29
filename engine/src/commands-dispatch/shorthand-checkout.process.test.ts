@@ -115,3 +115,20 @@ void test("dispatch-check defers when `..` after a symlink names another directo
     assert.deepEqual(box.state(), before);
   });
 });
+
+void test("dispatch-check defers when the named path does not decode exactly", () => {
+  const prepare: Case["prepare"] = ({ work }) => {
+    const base = dirname(work);
+    mkdirSync(join(base, "o\uFFFD", "p"), { recursive: true });
+    symlinkSync(join(base, "o\uFFFD", "p"), join(base, "ln"));
+    mkdirSync(join(base, "o\uFFFD", "work"));
+  };
+  withCaller({ prepare }, (box, dispatch) => {
+    const before = box.state();
+    assert.deepEqual(dispatch("../ln/../work"), {
+      status: "defer",
+      reason: "--repo-dir is not exact text",
+    });
+    assert.deepEqual(box.state(), before);
+  });
+});

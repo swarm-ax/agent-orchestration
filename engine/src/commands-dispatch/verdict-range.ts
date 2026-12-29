@@ -39,11 +39,13 @@ export function finalCheckout(args: Args, env: DispatchEnv): DispatchEnv {
 }
 
 function kernelPath(path: string): string {
+  let real: string;
   try {
-    return realpathSync.native(path);
+    real = realpathSync.native(path);
   } catch {
     return deferNow("--repo-dir does not resolve");
   }
+  return real.includes("\uFFFD") ? deferNow("--repo-dir is not exact text") : real;
 }
 
 export type Slot = { base: string; head: string; run: string; selection: string };
