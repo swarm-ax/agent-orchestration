@@ -4,7 +4,7 @@
  */
 import * as fs from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
 import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
@@ -17,24 +17,103 @@ import type { WorktreePolicy } from "./worktree-policy.ts";
 /** A 0700 directory for one run's private files. The caller removes it. */
 export const createScratch = (): string => fs.mkdtempSync(join(tmpdir(), "ao-swarmready-"));
 
+const configMaxBytes = 65_536;
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export type Registered = {
+  /** The checkout, the git common directory and every registered worktree. */
+  roots: string[];
+  /** Whether a registration has a path or branch that is not UTF-8. */
+  nonUtf8: boolean;
+};
+
+/** What git registers for the repository. It throws, so nothing is retired unlisted. */
+export function registered(root: string, env: NodeJS.ProcessEnv): Registered {
+  const git = (...args: string[]) => {
+    const result = runGit(spawnTextExec, args, { cwd: root, env });
+    if (result.code !== 0) throw new Error(`git ${args[0]} failed`);
+    return result;
+  };
+  const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const roots = [root, common.stdout.trimEnd()];
+  let nonUtf8 = false;
+  const listing = git("worktree", "list", "--porcelain", "-z").stdoutBytes;
+  for (let start = 0, end = 0; end < listing.length; end++) {
+    if (listing[end] !== 0) continue;
+    const bytes = listing.subarray(start, end);
+    start = end + 1;
+    let field: string;
+    try {
+      field = utf8.decode(bytes);
+    } catch {
+      nonUtf8 = true;
+      continue;
+    }
+    if (field.startsWith("worktree ")) roots.push(field.slice("worktree ".length));
+  }
+  return { roots, nonUtf8 };
+}
+
+/** `path` with the symlinks of its existing part resolved. */
+function canonical(path: string): string {
+  if (fs.lstatSync(path, { throwIfNoEntry: false }) !== undefined) return fs.realpathSync(path);
+  const parent = dirname(path);
+  return parent === path ? path : join(canonical(parent), path.slice(parent.length));
+}
+
+function within(path: string, roots: string[]): boolean {
+  return roots.some((root) => path === root || path.startsWith(root + sep));
+}
+
+/** Reads the file through one descriptor, so what is checked is what is read. */
+function trustedBytes(path: string, roots: string[]): Uint8Array | undefined {
+  const reject = () => new Error(`fix or remove ${path}`);
+  const listed = fs.lstatSync(path, { throwIfNoEntry: false });
+  if (listed === undefined) return undefined;
+  const safe = (info: fs.Stats) =>
+    info.isFile() &&
+    info.uid === process.getuid?.() &&
+    (info.mode & 0o022) === 0 &&
+    info.size <= configMaxBytes;
+  if (!safe(listed)) throw reject();
+  const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+  const fd = fs.openSync(path, flags);
+  try {
+    const opened = fs.fstatSync(fd);
+    const same = opened.dev === listed.dev && opened.ino === listed.ino;
+    if (!safe(opened) || !same || opened.nlink !== 1) throw reject();
+    if (process.platform === "linux" && within(fs.readlinkSync(`/proc/self/fd/${fd}`), roots))
+      throw reject();
+    const bytes = fs.readFileSync(fd);
+    if (bytes.length > configMaxBytes) throw reject();
+    return bytes;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * The user's own `swarmready` preferences, which `--user-config` would otherwise replace. A file
  * `swarmready` would reject is rejected here too, so a copy never makes it trusted.
  */
-export function userPreferences(env: NodeJS.ProcessEnv): Record<string, unknown> {
+export function userPreferences(
+  env: NodeJS.ProcessEnv,
+  excluded: string[],
+): Record<string, unknown> {
   const xdg = env.XDG_CONFIG_HOME ?? "";
   const home = env.HOME ?? "";
   const base = xdg === "" ? join(home === "" ? homedir() : home, ".config") : xdg;
   const path = join(base, "swarmready", "worktree.json");
   const reject = () => new Error(`fix or remove ${path}`);
   if (!isAbsolute(base)) throw reject();
-  const info = fs.lstatSync(path, { throwIfNoEntry: false });
-  if (info === undefined) return {};
-  const owned = info.isFile() && info.uid === process.getuid?.() && (info.mode & 0o022) === 0;
-  if (!owned || info.size > 65536) throw reject();
+  const roots = excluded.flatMap((root) => [resolve(root), canonical(resolve(root))]);
+  if (within(path, roots) || within(join(canonical(dirname(path)), "worktree.json"), roots))
+    throw new Error(`move ${path} outside the repository and its worktrees`);
+  const bytes = trustedBytes(path, roots);
+  if (bytes === undefined) return {};
   let found: unknown;
   try {
-    found = JSON.parse(fs.readFileSync(path, "utf8"));
+    found = JSON.parse(utf8.decode(bytes));
   } catch {
     throw reject();
   }
@@ -42,6 +121,9 @@ export function userPreferences(env: NodeJS.ProcessEnv): Record<string, unknown>
   const user = found as Record<string, unknown>;
   const known = [undefined, "advise", "auto", "off"].includes(user.retire as string | undefined);
   if (!known || !["undefined", "boolean"].includes(typeof user.autoRetireEnabled)) throw reject();
+  // The private copy overwrites this key on macOS, which would hide a value swarmready rejects.
+  const visibility = user.darwinProcessVisibility;
+  if (visibility !== undefined && visibility !== "same-uid-visible") throw reject();
   return user;
 }
 

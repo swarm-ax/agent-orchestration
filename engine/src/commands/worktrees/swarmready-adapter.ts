@@ -18,12 +18,12 @@ import {
   type Run,
   type SwarmreadyRow,
 } from "./swarmready-call.ts";
-import { configure, createScratch, userPreferences } from "./swarmready-config.ts";
-import { candidates, isRetired, lineFor } from "./swarmready-report.ts";
+import { configure, createScratch, registered, userPreferences } from "./swarmready-config.ts";
+import { candidates, isRetired, lineFor, nonUtf8 } from "./swarmready-report.ts";
 import { readWorktreePolicy, type WorktreePolicy } from "./worktree-policy.ts";
 
 export type RetireReport = {
-  /** False when `swarmready` did not answer; then `line` says why. */
+  /** False when `swarmready` did not answer, or an automatic run failed; `line` says why. */
   ok: boolean;
   rows: SwarmreadyRow[];
   retired: number;
@@ -34,6 +34,8 @@ export type RetireReport = {
 /** Rows the request's filters select; `swarmready` cannot filter an inventory by branch. */
 function filtered(run: Run, rows: SwarmreadyRow[]): SwarmreadyRow[] {
   const { branch, detached } = run.request;
+  // It blocks every worktree, so it is read before the filter can drop its row.
+  run.nonUtf8 ||= nonUtf8(rows);
   return rows.filter(
     (row) =>
       (branch === undefined || row.branch === branch) &&
@@ -41,13 +43,17 @@ function filtered(run: Run, rows: SwarmreadyRow[]): SwarmreadyRow[] {
   );
 }
 
-/** A read-only listing. Only an unfiltered Linux `retire` preview also refreshes the advisory. */
-function preview(run: Run, allowBulk: boolean): Answer {
-  const { path, branch, detached } = run.request;
+/**
+ * A read-only listing. `bulk` lists through a Linux `retire` preview without a selector, the only
+ * listing with `retire` verdicts; it also refreshes the advisory.
+ */
+function preview(run: Run, bulk: boolean): Answer {
+  const { path, detached } = run.request;
   const selected = detached === true ? ["--detached"] : [];
-  if (allowBulk && !run.darwin && path === undefined && branch === undefined)
-    return call(run, "retire", selected);
-  const answer = call(run, "inventory", path === undefined ? selected : ["--path", path]);
+  const answer =
+    bulk && !run.darwin && path === undefined
+      ? call(run, "retire", selected)
+      : call(run, "inventory", path === undefined ? selected : ["--path", path]);
   return { rows: filtered(run, answer.rows), failure: answer.failure };
 }
 
@@ -69,17 +75,33 @@ function apply(run: Run, paths: string[]): Answer {
   const rows: SwarmreadyRow[] = [];
   let failure: string | undefined;
   for (const group of groups) {
-    const answer = call(run, "retire", [...group.flatMap((path) => ["--path", path]), ...flags]);
+    let answer: Answer;
+    try {
+      answer = call(run, "retire", [...group.flatMap((path) => ["--path", path]), ...flags]);
+    } catch (error) {
+      if (rows.length === 0) throw error;
+      // Earlier calls already answered; only this group's outcome is unknown.
+      const cause = `${messageOf(error)}; check git worktree list, then rerun`;
+      const unknown = { verdict: "indeterminate", reason: "indeterminate", message: cause };
+      rows.push(...group.map((path) => ({ ...unknown, path })));
+      failure = cause;
+      break;
+    }
     rows.push(...answer.rows);
     failure ??= answer.failure;
   }
   return { rows, failure };
 }
 
+/** Read again after a listing, which may have set the flag. */
+const blocked = (run: Run): boolean => run.nonUtf8;
+
 function retire(run: Run, policy: WorktreePolicy): Answer {
   const { mode, path, branch, detached } = run.request;
+  const unfiltered = path === undefined && branch === undefined;
+  if (run.nonUtf8) return preview(run, unfiltered);
   if (mode === "auto") {
-    if (policy.retire !== "auto" || run.darwin) return preview(run, !run.darwin);
+    if (policy.retire !== "auto" || run.darwin) return preview(run, branch === undefined);
     if (path === undefined) {
       const scope = branch === undefined ? [] : ["--branch", branch];
       if (detached === true) scope.push("--detached");
@@ -89,21 +111,29 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
       return answer;
     }
   }
-  let paths = path === undefined ? [] : [path];
-  if (path === undefined) {
-    const listed = preview(run, branch === undefined);
-    const blocked = listed.rows.some((row) => row.reason === "non-utf8-registration");
-    paths = blocked ? [] : candidates(run, listed.rows);
-    if (paths.length === 0) return listed;
-    const answer = apply(run, paths);
+  if (path !== undefined) {
+    const answer = apply(run, [path]);
     if (answer.rows.some(isRetired)) refresh(run);
-    const done = new Set(answer.rows.map((row) => row.path));
-    const kept = listed.rows.filter((row) => !done.has(row.path));
-    return { rows: [...kept, ...answer.rows], failure: answer.failure ?? listed.failure };
+    return answer;
   }
+  const listed = preview(run, true);
+  const paths = blocked(run) ? [] : candidates(run, listed.rows);
+  if (paths.length === 0) return listed;
   const answer = apply(run, paths);
   if (answer.rows.some(isRetired)) refresh(run);
-  return answer;
+  const done = new Set(answer.rows.map((row) => row.path));
+  const kept = listed.rows.filter((row) => !done.has(row.path));
+  return { rows: [...kept, ...answer.rows], failure: answer.failure ?? listed.failure };
+}
+
+function reportOf(run: Run, policy: WorktreePolicy, answer: Answer): RetireReport {
+  const line = lineFor(run, policy, answer);
+  return {
+    ok: !(run.request.mode === "auto" && answer.failure !== undefined),
+    rows: answer.rows,
+    retired: answer.rows.filter(isRetired).length,
+    ...(line === undefined ? {} : { line }),
+  };
 }
 
 /** Lists or retires the worktrees of a repository through the pinned `swarmready`. */
@@ -122,7 +152,8 @@ export async function retireWorktrees(input: RetireRequest): Promise<RetireRepor
     const read = readWorktreePolicy(request.assetsFile, root);
     if (!read.ok) return stop(read.action.replace("action:", prefix));
     const { policy } = read;
-    const user = userPreferences(env);
+    const git = registered(root, env);
+    const user = userPreferences(env, git.roots);
     const offBy =
       policy.offBy ?? (user.retire === "off" ? "retire in swarmready/worktree.json" : undefined);
     if (request.operation === "retire" && offBy !== undefined)
@@ -130,9 +161,10 @@ export async function retireWorktrees(input: RetireRequest): Promise<RetireRepor
     const locate = request.locate ?? ((mode, found) => locateSwarmready({ mode, env: found }));
     const located = await locate(request.mode, env);
     if (!located.ok) return stop(located.message);
-    if (request.mode === "auto" && located.unverified === true)
+    // An unknown binary may only answer a manual query.
+    if (located.unverified === true && (request.mode === "auto" || request.operation === "retire"))
       return stop(
-        "note: AO_SWARMREADY_BIN has no verifiable version, so nothing is retired automatically",
+        `${prefix} AO_SWARMREADY_BIN has no verifiable version, so nothing is retired; unset it or point it at a released swarmready, then rerun`,
       );
     dir = createScratch();
     const run: Run = {
@@ -141,19 +173,16 @@ export async function retireWorktrees(input: RetireRequest): Promise<RetireRepor
       binary: located.path,
       root,
       darwin: platform === "darwin",
+      nonUtf8: git.nonUtf8,
       ...configure(dir, root, policy, request, env, user),
     };
     const path = request.path === undefined ? undefined : resolve(request.path);
     run.request = path === undefined ? request : { ...request, path };
     const answer =
-      request.operation === "retire" ? retire(run, policy) : preview(run, offBy === undefined);
-    const line = lineFor(run, policy, answer);
-    return {
-      ok: true,
-      rows: answer.rows,
-      retired: answer.rows.filter(isRetired).length,
-      ...(line === undefined ? {} : { line }),
-    };
+      request.operation === "retire"
+        ? retire(run, policy)
+        : preview(run, offBy === undefined && request.branch === undefined);
+    return reportOf(run, policy, answer);
   } catch (error) {
     const cause = messageOf(error).replaceAll("\n", " ");
     return stop(
