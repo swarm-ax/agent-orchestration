@@ -6,13 +6,12 @@ import { statSync } from "node:fs";
 import { graphRows, heights, project, type GraphRow } from "../plans/item-graph.ts";
 import { viewPlan } from "../plans/plan-file.ts";
 import {
-  held,
   holdOf,
-  itemHolds,
+  pauseMatcher,
+  pauseScope,
   pendingRequests,
   readReceipts,
-  threadsOf,
-  type Records,
+  readRecords,
 } from "../plans/records.ts";
 import { isClosed, itemsLayout, stateKind } from "../plans/table.ts";
 import { deferNow } from "../selection/types.ts";
@@ -23,7 +22,7 @@ const STALE_SECONDS = 24 * 3600;
 
 export type OpenPlan = {
   rows: GraphRow[];
-  records: Records;
+  heldIds: ReadonlySet<string>;
   holds: string[];
   paused: boolean;
   closed: boolean;
@@ -48,12 +47,12 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
   if (file.span === undefined) return deferNow("plan needs Python");
   const closed = isClosed(file);
   const layout = itemsLayout(file);
-  const records = itemHolds(file, layout);
+  const { records } = readRecords(file);
   const paused = records.has("plan");
   if (paused) {
     return {
       rows: [],
-      records,
+      heldIds: new Set(),
       holds: [holdOf(path, "plan")],
       paused: true,
       closed,
@@ -65,22 +64,17 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
     return deferNow("unsupported Items table");
   const rows = graphRows(layout);
   project(rows, host.assets?.board.folded);
-  const threads = threadsOf(layout);
-  const rowIds = new Set(layout.rows.map((row) => row.id));
-  const heldThreads = new Set<string>();
-  for (const row of layout.rows) {
-    const cell = threads(row);
-    if (held(records, row.id)) {
-      for (const id of cell) heldThreads.add(id);
-    }
-  }
+  const matchItem = pauseMatcher(file, layout, records);
+  const heldIds = new Set(
+    rows.filter((row) => matchItem(row.id) !== undefined).map((row) => row.id),
+  );
   const openThreads = snap.threads.filter(
-    (t) => !(rowIds.has(t.ref) && held(records, t.ref)) && !heldThreads.has(t.id),
+    (t) => pauseScope(file, layout, records, t.ref, t.id) === undefined,
   );
   const holds = [...records.keys()].map((key) => holdOf(path, key));
   return {
     rows,
-    records,
+    heldIds,
     holds,
     paused: false,
     closed,
@@ -92,7 +86,7 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
 /** `_managed_tick`: finished state, pending dispatch receipts and ready key. */
 export function managedTick(
   plan: string,
-  { rows, records, closed }: OpenPlan,
+  { rows, heldIds, closed }: OpenPlan,
   threads: readonly Thread[],
   host: TickHost,
 ): ManagedTick {
@@ -100,11 +94,11 @@ export function managedTick(
   if (rows.length === 0) return deferNow("unsupported Items table");
   const receipts = readReceipts(plan);
   const folded = host.assets?.board.folded;
-  const unheldRows = rows.filter((row) => !held(records, row.id));
+  const unheldRows = rows.filter((row) => !heldIds.has(row.id));
   if (unheldRows.length === 0) return { finished: true, pending: false, key: undefined };
   const closedIds = new Set(
     rows
-      .filter((row) => held(records, row.id) || stateKind(row.state, folded) === "done")
+      .filter((row) => heldIds.has(row.id) || stateKind(row.state, folded) === "done")
       .map((row) => row.id),
   );
   const pending = pendingRequests(receipts).filter((req) => !closedIds.has(req.item));
@@ -114,7 +108,7 @@ export function managedTick(
     return { finished: true, pending: false, key: undefined };
   const height = heights(rows);
   const ids = rows
-    .filter((row) => row.readiness === "ready" && !held(records, row.id) && !reserved.has(row.id))
+    .filter((row) => row.readiness === "ready" && !heldIds.has(row.id) && !reserved.has(row.id))
     .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0))
     .map((row) => row.id)
     .sort();
@@ -146,7 +140,7 @@ export function stalePlan(
       (open.rows.length === 0 ||
         open.rows.some(
           (row) =>
-            !held(open.records, row.id) && (row.asks || stateKind(row.state, folded) !== "done"),
+            !open.heldIds.has(row.id) && (row.asks || stateKind(row.state, folded) !== "done"),
         )));
   if (!active) return undefined;
   const day = new Date(Date.parse(when.stamp)).toISOString().slice(0, 10);

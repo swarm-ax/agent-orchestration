@@ -11,7 +11,7 @@ import {
 } from "../commands/plans/item-meta.ts";
 import { locateNamed, viewPlan, type Plan, type PlansEnv } from "../commands/plans/plan-file.ts";
 import { readHost } from "../commands/plans/read-host.ts";
-import { held, itemHolds, openRequests } from "../commands/plans/records.ts";
+import { openRequests, pauseMatcher, readRecords } from "../commands/plans/records.ts";
 import {
   isClosed,
   itemsLayout,
@@ -40,11 +40,11 @@ function precomputeIndependent(
   const host = readHost(penv);
   const rows = graphRows(layout);
   project(rows, host.folded);
-  const paused = itemHolds(file, layout);
+  const { records: paused } = readRecords(file);
+  const matchPause = pauseMatcher(file, layout, paused);
+  const isHeld = (id: string): boolean => matchPause(id) !== undefined;
   const closed = new Set(
-    rows
-      .filter((r) => stateKind(r.state, host.folded) === "done" || held(paused, r.id))
-      .map((r) => r.id),
+    rows.filter((r) => stateKind(r.state, host.folded) === "done" || isHeld(r.id)).map((r) => r.id),
   );
   // Parse and validate `<plan>.dispatch.json` here so broken receipts defer before any write.
   const reserved = new Set(
@@ -54,9 +54,7 @@ function precomputeIndependent(
   );
   const height = heights(rows);
   const ready = rows
-    .filter(
-      (r) => r.readiness === "ready" && !reserved.has(r.id) && !held(paused, r.id) && r.id !== ref,
-    )
+    .filter((r) => r.readiness === "ready" && !reserved.has(r.id) && !isHeld(r.id) && r.id !== ref)
     .sort((a, b) => (height.get(b.id) ?? 0) - (height.get(a.id) ?? 0));
   const independentLines = ready
     .slice(0, 10)
