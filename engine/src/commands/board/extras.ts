@@ -25,6 +25,7 @@ export {
   nudgeCandidates,
   nudgeDay,
   nudgeDecisionPart,
+  preflightBoardNudgeState,
 } from "./nudge.ts";
 export { clock } from "./state.ts";
 

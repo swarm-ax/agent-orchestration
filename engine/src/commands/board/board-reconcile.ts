@@ -66,7 +66,7 @@ function summarizeViews(
 export const makeBoardReconcile = (
   env: { cwd: string; assetsPath: string; env?: NodeJS.ProcessEnv },
   flags: Flags,
-  nudgeExists: boolean,
+  _nudgeExists: boolean,
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
@@ -114,8 +114,6 @@ export const makeBoardReconcile = (
         if (createdMicros(rf.map(rf.map(pre.get(repo)).get(String(n))).get("created_at")) === null)
           rf.deferNow("a cached issue creation time needs Python");
     });
-    if (nudgeExists && views.some((v) => v.plan.owner !== null))
-      rf.deferNow("nudge state needs Python");
     const flow = rf.planFlow(fctx, pre, flowRecs, explicitRaw, instant.micros, opts);
     // Every query and date the report reads is admitted before the first write.
     const signatures =

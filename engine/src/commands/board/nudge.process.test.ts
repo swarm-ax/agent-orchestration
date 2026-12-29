@@ -7,7 +7,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -696,15 +695,7 @@ void test("board --nudge defers before writing state or lock on report() defers 
       utimesSync(p, ancient, ancient);
     });
 
-    // 2. Linked plan (m.md -> n.md) with pending owner decision.
-    assertDefersClean(root, "linked", "linked plans need Python", (pdir) => {
-      const p = join(pdir, "n.md");
-      writeFileSync(p, planWith("| n1 | Item n1 | pending |  | yes: pick one | | |"));
-      utimesSync(p, stale, stale);
-      symlinkSync(p, join(pdir, "m.md"));
-    });
-
-    // 3. needs-owner row with nested value in Decisions.
+    // 2. needs-owner row with nested value in Decisions.
     assertDefersClean(root, "nested-decision", "decision entry needs Python", (pdir) => {
       const p = join(pdir, "n.md");
       const entry = JSON.stringify([

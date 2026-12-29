@@ -1,5 +1,6 @@
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { HARNESS_ID, PROVIDER_ID } from "../../host/text.ts";
+import { aliasOwners, aliasTargets, type AliasTargets } from "../../host/harness-view.ts";
+import { PROVIDER_ID } from "../../host/text.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 
@@ -14,28 +15,10 @@ export function detectHarness(env: Env): string | undefined {
   return codex !== "" ? "codex" : undefined;
 }
 
-function addAlias(
-  targets: Map<string | undefined, Map<string, Set<string>>>,
-  scope: string | undefined,
-  names: YamlValue,
-  poolId: string,
-): void {
-  if (!Array.isArray(names)) deferNow("invalid provider aliases");
-  for (const name of names) {
-    if (typeof name !== "string" || !PROVIDER_ID.test(name)) deferNow("invalid provider aliases");
-    const byAlias = targets.get(scope) ?? new Map<string, Set<string>>();
-    const key = casefold(name);
-    byAlias.set(key, (byAlias.get(key) ?? new Set<string>()).add(poolId));
-    targets.set(scope, byAlias);
-  }
-}
-type AliasIndex = {
-  targets: Map<string | undefined, Map<string, Set<string>>>;
-  byFold: Map<string, string>;
-};
+type AliasIndex = { targets: AliasTargets; byFold: Map<string, string> };
 function buildAliasIndex(providers: readonly YamlValue[]): AliasIndex {
-  const targets = new Map<string | undefined, Map<string, Set<string>>>();
   const byFold = new Map<string, string>();
+  const pools: { id: string; aliases: YamlValue | undefined }[] = [];
   for (const entry of providers) {
     const id = entry instanceof Map ? entry.get("id") : undefined;
     if (!(entry instanceof Map) || typeof id !== "string" || id === "") continue;
@@ -43,16 +26,9 @@ function buildAliasIndex(providers: readonly YamlValue[]): AliasIndex {
     const folded = casefold(id);
     if (byFold.has(folded)) deferNow("duplicate provider id");
     byFold.set(folded, id);
-    const aliases = entry.get("aliases");
-    if (aliases === undefined) continue;
-    if (!(aliases instanceof Map)) addAlias(targets, undefined, aliases, id);
-    else
-      for (const [scope, raw] of Array.from(aliases)) {
-        if (!HARNESS_ID.test(scope)) deferNow("invalid provider alias scope");
-        addAlias(targets, scope, typeof raw === "string" ? [raw] : raw, id);
-      }
+    pools.push({ id, aliases: entry.get("aliases") });
   }
-  return { targets, byFold };
+  return { targets: aliasTargets(pools), byFold };
 }
 function validateAliasIndex(idx: AliasIndex, harness: string | undefined): void {
   for (const [scope, byAlias] of Array.from(idx.targets)) {
@@ -61,23 +37,13 @@ function validateAliasIndex(idx: AliasIndex, harness: string | undefined): void 
       if (owners.size > 1) deferNow("ambiguous provider alias");
       if (
         active &&
-        lookupAliasOwners(idx, aliasKey, harness).size +
+        aliasOwners(idx.targets, harness, aliasKey).size +
           Number(idx.byFold.has(aliasKey) && !owners.has(idx.byFold.get(aliasKey) as string)) >
           1
       )
         deferNow("ambiguous provider alias");
     }
   }
-}
-function lookupAliasOwners(idx: AliasIndex, key: string, harness: string | undefined): Set<string> {
-  const out = new Set<string>();
-  const first = idx.targets.get(undefined)?.get(key);
-  if (first !== undefined) for (const owner of first) out.add(owner);
-  if (harness !== undefined) {
-    const second = idx.targets.get(harness)?.get(key);
-    if (second !== undefined) for (const owner of second) out.add(owner);
-  }
-  return out;
 }
 export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: string): string {
   const providers = assets.get("providers");
@@ -88,7 +54,7 @@ export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: 
 }
 function resolveIndexed(idx: AliasIndex, pid: string, harness?: string): string {
   const key = casefold(pid);
-  const found = lookupAliasOwners(idx, key, harness);
+  const found = aliasOwners(idx.targets, harness, key);
   const own = idx.byFold.get(key);
   if (found.size > 0 && own !== undefined) found.add(own);
   if (found.size > 1) deferNow("ambiguous provider alias");
