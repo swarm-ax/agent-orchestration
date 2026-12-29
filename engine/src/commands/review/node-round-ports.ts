@@ -47,14 +47,7 @@ export function nodeRoundPorts(
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
   const gatePorts = (path: string) =>
-    io.nodeGatePorts(
-      path,
-      last,
-      env,
-      cwd,
-      print,
-      a.dirty === true ? admission?.differences : undefined,
-    );
+    io.nodeGatePorts(path, last, env, cwd, print, admission?.differences);
   let last: h.RoundAssets = { map: new Map(), text: "" };
   let lastGateReason: string | undefined;
   const recordGateSafe = (
@@ -163,7 +156,7 @@ export function nodeRoundPorts(
       label: typeof a.ref === "string" ? a.ref : null,
       repo: () => repo,
       now: () => io.parseStamp(now),
-      inputs: () => new Map(),
+      inputs: () => null,
       retryAfter: null,
       grants: new Map(),
     }),
