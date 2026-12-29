@@ -204,7 +204,7 @@ function verifyDeferredParity(opts: {
   const cli = spawnSync(
     process.execPath,
     [join(ROOT, "engine/src/cli.ts"), "review-round", ...tail(sbCli)],
-    { cwd: opts.cwd, env: { ...sbCli.env, AO_ENGINE: "node" }, encoding: "utf8" },
+    { cwd: opts.cwd, env: { ...sbCli.env, AO_ENGINE: "ts" }, encoding: "utf8" },
   );
   const py = spawnSync("python3", ["-B", ORCH, "review-round", ...tail(sbPy)], {
     cwd: opts.cwd,

@@ -562,7 +562,7 @@ void test("F8: unbound review after matching range defers pre-lock (0 rows writt
   const cli = spawnSync(
     process.execPath,
     [join(ROOT, "engine/src/cli.ts"), "review-round", ...f8Tail(sbCli)],
-    { cwd: r.cwd, env: { ...sbCli.env, AO_ENGINE: "node" }, encoding: "utf8" },
+    { cwd: r.cwd, env: { ...sbCli.env, AO_ENGINE: "ts" }, encoding: "utf8" },
   );
   const py = spawnSync("python3", ["-B", ORCH, "review-round", ...f8Tail(sbPy)], {
     cwd: r.cwd,
