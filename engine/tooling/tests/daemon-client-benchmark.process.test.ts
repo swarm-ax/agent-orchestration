@@ -51,6 +51,7 @@ function createBenchFixture(t: TestContext, options: { realNativeBuild?: boolean
     "cgroup.ts",
     "local-priority.ts",
     "slot-holders.ts",
+    "local-slot-queue.ts",
   ]) {
     copyFileSync(join(engineRoot, "tooling", file), join(engine, "tooling", file));
   }

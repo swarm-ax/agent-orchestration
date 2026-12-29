@@ -45,6 +45,7 @@ function checkout(t: TestContext, version: string) {
     "cgroup.ts",
     "local-priority.ts",
     "slot-holders.ts",
+    "local-slot-queue.ts",
     "scratch-dir.ts",
     "scratch-place.ts",
     "scratch-root.ts",

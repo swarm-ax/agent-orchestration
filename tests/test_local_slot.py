@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools import local_slot, slot_holders
+from tools import local_slot, local_slot_queue, slot_holders
 
 
 def no_wait(_):
@@ -293,7 +293,7 @@ class LocalSlot(unittest.TestCase):
                 with local_slot.verify_slot(kind, sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
                 for wakes, expected in (
-                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override\n")):
+                        (5, ""), (6, f"[verify-slot] waiting for {message}AO_VERIFY_SLOT=0 to override; 1 waiting\n")):
                     self.stderr.seek(0)
                     self.stderr.truncate()
                     clock = Clock(self.lock(name), wakes)
@@ -301,6 +301,21 @@ class LocalSlot(unittest.TestCase):
                         self.assertEqual(waited, wakes)
                     self.assertEqual(re.sub(r"; holders: [^\n]+", "", self.stderr.getvalue()), expected)
                     self.assertTrue(all(0.15 <= seconds <= 0.35 for seconds in clock.sleeps))
+
+    def test_old_waiter_pid_now_owned_by_another_user_is_discarded(self):
+        self.dir.mkdir()
+        queue = local_slot_queue.enter_slot_queue(self.dir, "verify")
+        self.addCleanup(queue.leave)
+        stale = self.dir / ".queue-verify" / "0000000000000-1-abcdef"
+        stale.mkdir()
+
+        def check_pid(pid, _):
+            if pid != os.getpid():
+                raise PermissionError()
+
+        with patch.object(os, "kill", side_effect=check_pid):
+            self.assertEqual(queue.waiting(), 1)
+        self.assertFalse(stale.exists())
 
     @unittest.skipUnless(hasattr(os, "major"), "requires device numbers")
     def test_holder_details_fall_back_when_unavailable(self):
@@ -336,7 +351,7 @@ class LocalSlot(unittest.TestCase):
                                             short if len(sleeps) < 7 else enough) as waited:
                     self.assertEqual(waited, 7)
                 self.assertEqual(stderr.getvalue(), f"[verify-slot] waiting for memory (cgroup at {text}); "
-                                                    "set AO_VERIFY_SLOT=0 to override\n")
+                                                    "set AO_VERIFY_SLOT=0 to override; 1 waiting\n")
 
     def test_memory_thresholds_have_overrides(self):
         os.environ.update(AO_VERIFY_MEM_MAX_RATIO="0.9", AO_VERIFY_MEM_PSI_FULL="30")

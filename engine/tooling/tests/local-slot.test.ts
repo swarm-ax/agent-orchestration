@@ -255,17 +255,17 @@ const notices = [
   [
     "verify",
     "slot-0",
-    "[verify-slot] waiting for a free verification slot (1 of 1 busy); set AO_VERIFY_SLOTS=N or AO_VERIFY_SLOT=0 to override\n",
+    "[verify-slot] waiting for a free verification slot (1 of 1 busy); set AO_VERIFY_SLOTS=N or AO_VERIFY_SLOT=0 to override; 1 waiting\n",
   ],
   [
     "native-build",
     "native-build",
-    "[verify-slot] waiting for the native-build slot (1 of 1 busy); set AO_VERIFY_SLOT=0 to override\n",
+    "[verify-slot] waiting for the native-build slot (1 of 1 busy); set AO_VERIFY_SLOT=0 to override; 1 waiting\n",
   ],
   [
     "replay",
     "replay",
-    "[verify-slot] waiting for the replay slot (1 of 1 busy); set AO_VERIFY_SLOT=0 to override\n",
+    "[verify-slot] waiting for the replay slot (1 of 1 busy); set AO_VERIFY_SLOT=0 to override; 1 waiting\n",
   ],
 ] as const;
 for (const [kind, file, message] of notices)
@@ -386,7 +386,7 @@ for (const [short, enough, text] of shortages)
     slot.release();
     assert.equal(slot.waitedMs, 7_000);
     assert.deepEqual(lines, [
-      `[verify-slot] waiting for memory (cgroup at ${text}); set AO_VERIFY_SLOT=0 to override\n`,
+      `[verify-slot] waiting for memory (cgroup at ${text}); set AO_VERIFY_SLOT=0 to override; 1 waiting\n`,
     ]);
   });
 

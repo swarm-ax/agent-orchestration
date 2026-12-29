@@ -396,6 +396,7 @@ jobs:
               'engine/tooling/cross/'
               'engine/tooling/local-priority.ts'
               'engine/tooling/slot-holders.ts'
+              'engine/tooling/local-slot-queue.ts'
               'engine/tooling/native-build*'
               'engine/tooling/parity/scriptc-map-iter-guard.ts'
               'engine/tooling/scratch-dir.ts'
