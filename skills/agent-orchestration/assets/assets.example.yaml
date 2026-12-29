@@ -199,6 +199,10 @@ preferences:
     signals: {}  # e.g. {memory: [memory-guard, status, "32"]}
   supervision:
     report_progress: on-state-change
+    external_wait_minutes: 15  # idle minutes on external waits before the engine advises (0 disables)
+    # Argv lists (1 to 32 strings, no shell) for the engine supervisor; see docs/agents/fleet-supervisor.md.
+    snapshot_command: null
+    delivery_command: null
     child_health:  # set to off to disable the child health summary
       window_hours: 24
       cap_closures: 2

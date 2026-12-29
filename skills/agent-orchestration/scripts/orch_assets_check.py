@@ -489,6 +489,7 @@ def model_policy_notes(core, catalog, assets, path):
 
 def _process_preference_errors(core, assets):
     retro = core._PROCESS_MAPS["Retro"]
+    argv = lambda v: type(v) is list and 0 < len(v) <= 32 and all(type(x) is str and x and x.isprintable() for x in v)  # noqa: E731
     fields = (
         ("severity_scale", core._preference(assets, "severity_scale"), core._valid_severity_scale, "map of P0 through P4 to non-empty one-line definitions"),
         ("catalog.stale_days", core._preference(assets, "catalog.stale_days"), core._NONNEGATIVE_INT, "non-negative integer"),
@@ -508,6 +509,9 @@ def _process_preference_errors(core, assets):
         ("followups.expire_after_days", core._preference(assets, "followups.expire_after_days"), core._NONNEGATIVE_INT, "non-negative integer"),
         ("supervision.report_progress", core._preference(assets, "supervision.report_progress"),
          core._PROCESS_MAPS["Supervision"]["report_progress"], "on-state-change or always"),
+        ("supervision.external_wait_minutes", core._preference(assets, "supervision.external_wait_minutes"), core._NONNEGATIVE_INT, "non-negative integer"),
+        ("supervision.snapshot_command", core._preference(assets, "supervision.snapshot_command"), argv, "list of 1 to 32 non-empty printable strings"),
+        ("supervision.delivery_command", core._preference(assets, "supervision.delivery_command"), argv, "list of 1 to 32 non-empty printable strings"),
         ("release.notify", core._preference(assets, "release.notify"),
          core._PROCESS_MAPS["Release"]["notify"], "active-only, all, or none"),
         *core._ledger.ledger_preference_fields(core, assets),

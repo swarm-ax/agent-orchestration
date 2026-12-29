@@ -12,7 +12,9 @@ import { dirname, join, resolve } from "node:path";
 
 import { preference } from "../core/assets.ts";
 import { fleetSettings, switchError } from "./fleet-settings.ts";
+import { drainInto } from "./outbox-reader.ts";
 import { LLM_ONLY, localTick, prepare, type TickResult } from "./run.ts";
+import { supervisionSettings } from "./settings.ts";
 import { sha256, superviseAll, type FleetOptions, type FleetRun } from "./supervise-dir.ts";
 import { timerMinutes } from "./timer-units.ts";
 
@@ -47,6 +49,7 @@ export function runFleetTick(options: FleetOptions, verb: "tick" | "supervise"):
     return { status: "error", action };
   }
   const minutes = timerMinutes(preference(ready.assets, "tick.timer_minutes")).minutes;
+  const { delivery } = supervisionSettings(ready.assets, []);
   const stats = { dirs: 0, plans: 0, read: 0, parsed: 0 };
   const run: FleetRun = { status: "fleet", envelopes: [], notes, errors: [], stats };
   return superviseAll(
@@ -57,6 +60,7 @@ export function runFleetTick(options: FleetOptions, verb: "tick" | "supervise"):
       ttl: Math.min(2 * minutes * 60, 900),
       owner: `supervisor:${process.pid}@${sha256(hostname()).slice(0, 8)}`,
       started: (options.clock ?? Date.now)(),
+      drain: (dir, fresh) => drainInto(dir, { delivery, env: options.env }, fresh, run),
       run,
     },
     dirs,

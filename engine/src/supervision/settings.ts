@@ -10,6 +10,7 @@ import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseStatePrefixes, type StatePrefixes } from "../plan-catalog/states.ts";
+import { isArgv, type CommandSettings } from "./adapter-command.ts";
 import type { StallLimits } from "./model.ts";
 import { consultsLocal, tickSources, type TickSources } from "./sources.ts";
 
@@ -71,6 +72,29 @@ function externalWaitMinutes(assets: YamlMap, notes: string[]): number {
     `supervision.external_wait_minutes must be a non-negative integer; using ${EXTERNAL_WAIT_MINUTES}`,
   );
   return EXTERNAL_WAIT_MINUTES;
+}
+
+function commandSetting(assets: YamlMap, kind: "snapshot" | "delivery"): CommandSettings {
+  const value = preference(assets, `supervision.${kind}_command`);
+  if (value === undefined || value === null) return { command: undefined, invalid: undefined };
+  if (Array.isArray(value) && isArgv(value)) return { command: value.filter((arg) => typeof arg === "string"), invalid: undefined };
+  const reason = `set preferences.supervision.${kind}_command to a list of 1 to 32 non-empty printable strings; no shell is used`;
+  return { command: undefined, invalid: { code: `${kind}-command-invalid`, reason } };
+}
+
+export interface SupervisionSettings {
+  externalWaitMinutes: number;
+  snapshot: CommandSettings;
+  delivery: CommandSettings;
+}
+
+/** Every `preferences.supervision.*` key the engine reads for the supervisor, in one place. */
+export function supervisionSettings(assets: YamlMap, notes: string[]): SupervisionSettings {
+  return {
+    externalWaitMinutes: externalWaitMinutes(assets, notes),
+    snapshot: commandSetting(assets, "snapshot"),
+    delivery: commandSetting(assets, "delivery"),
+  };
 }
 
 function toScope(entry: YamlMap): Scope {
@@ -137,7 +161,7 @@ export function tickSettings(assets: YamlMap): TickSettings {
     maxChars: preferenceNumber(assets, "board.thread_id_max_chars", 200),
     statePrefixes: prefixes(assets),
     outboxBytes: outbox ?? OUTBOX_BYTES,
-    externalWaitMinutes: externalWaitMinutes(assets, notes),
+    externalWaitMinutes: supervisionSettings(assets, notes).externalWaitMinutes,
   };
 }
 
