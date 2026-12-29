@@ -1,22 +1,14 @@
 import { dirname, join, resolve } from "node:path";
 
 import { logAssets, namedLedger } from "../commands/ledger/log-assets.ts";
-import {
-  explicitRepo,
-  logCheckout,
-  logCheckoutRepo,
-  toplevel,
-  type Where,
-} from "../commands/ledger/log-repo.ts";
+import { explicitRepo, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { preference } from "../core/assets.ts";
 import { queryReceipt, type Query } from "../receipt.ts";
+import { handbackCheckout, handbackRef } from "./handback-checkout.ts";
 import { handbackReceiptLines } from "./handback-projection.ts";
-import { plainRef } from "./history.ts";
 import { climbs, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
-
-export { plainRef };
 
 const MISSING = "submit a receipt with handback --ref ITEM --report FILE before querying it";
 const RESTORE =
@@ -107,24 +99,9 @@ type QueryScope = {
   ledger: string;
 };
 
-/** `_log_repo` as `handback` calls it: `--repo` as given, else the selected checkout's identity. */
-function queryRepo(
-  where: Where,
-  given: QueryScope,
-  aliases: ReadonlyMap<string, string>,
-): string | undefined {
-  if (given.repo !== "") return explicitRepo(given.repo, aliases);
-  const root =
-    given.repoDir === ""
-      ? (toplevel(where) ?? where.cwd)
-      : (logCheckout(given.repoDir, where) ?? deferNow("repo-dir changed during the query")).root
-          .cwd;
-  return logCheckoutRepo({ ...where, cwd: root }, aliases);
-}
-
 export function handbackQuery(
   env: LedgerEnv,
-  ref: string,
+  raw: string,
   mode: Query["mode"],
   given: QueryScope,
 ): LedgerCommandResult {
@@ -144,12 +121,17 @@ export function handbackQuery(
     return refuse(MISSING);
   }
   const ledger = named ?? join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
-  const where: Where = { cwd: env.cwd, env: vars };
+  let root: ReturnType<typeof handbackCheckout> | undefined;
+  const checkout = () => (root ??= handbackCheckout(env, given.repoDir));
+  const ref = handbackRef(raw, checkout);
   const row = latestReceipt(
     ledger,
     ref,
     given.run,
-    () => queryRepo(where, given, assets.aliases),
+    () =>
+      given.repo === ""
+        ? logCheckoutRepo(checkout(), assets.aliases)
+        : explicitRepo(given.repo, assets.aliases),
     useIndex,
     vars,
   );

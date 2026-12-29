@@ -730,21 +730,6 @@ await test("F3: concurrent receipt writers append at most one ledger row", async
   }
 });
 
-await test("F4: handback.auto_classify: false defers cleanly with zero writes", () => {
-  const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
-  const box = sandbox(reportText, {
-    assets: `${REAL_ASSETS}  handback:\n    auto_classify: false\n`,
-  });
-  try {
-    const args = ["--ref", "task-1", "--report", "r.md"];
-    const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
-    assert.equal(result.status, "defer");
-    assert.deepEqual(readdirSync(box.home), ["assets.yaml"]);
-  } finally {
-    rmSync(box.dir, { recursive: true, force: true });
-  }
-});
-
 await test("HB2: --receipt with a regular file at ledger.jsonl.receipts defers without write lock", () => {
   const box = sandbox("STATUS: BLOCKED\n", { assets: REAL_ASSETS });
   try {

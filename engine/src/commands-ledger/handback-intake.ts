@@ -12,6 +12,7 @@ import { Deferral } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { intakeReceipt, parseReport, type IntakeResult } from "../receipt.ts";
 import {
+  autoClassify,
   localStamp,
   preference,
   preferenceInt,
@@ -35,6 +36,7 @@ export type IntakeRequest = {
   runId: string;
   receipt: string;
   repo?: string;
+  repoDir: string;
   flags: Parameters<typeof logCommand>[0]["flags"];
 };
 
@@ -94,6 +96,7 @@ function formatIntake(
   request: IntakeRequest,
   repo: string,
   firstLine: number,
+  auto: boolean,
 ): LedgerCommandResult {
   if (result.check === "invalid")
     return handled(1, [
@@ -102,7 +105,11 @@ function formatIntake(
     ]);
   return handled(0, [
     summary,
-    `advisory: ${request.ref}: complete the missing or ambiguous receipt fields`,
+    `advisory: ${request.ref}: ${
+      auto
+        ? "complete the missing or ambiguous receipt fields"
+        : "preferences.handback.auto_classify is false; record this handback manually"
+    }`,
     `advisory: blocker at ${pyRepr(request.report)}:${firstLine}`,
     `action: ${logCommand(request, repo, request.ref, "", "")}`,
   ]);
@@ -134,7 +141,13 @@ export function handbackIntake(
 ): LedgerCommandResult {
   const { vars, skillVersion } = validateIntakeEnv(env, request);
   requirePlainRef(request.ref);
-  const { assets, root, repo, ledger } = prepareIntakeContext(env, vars, request.repo ?? "");
+  const { assets, root, repo, ledger } = prepareIntakeContext(
+    env,
+    vars,
+    request.repo ?? "",
+    request.repoDir,
+  );
+  const auto = autoClassify(assets.assets);
   if (raw.length > REPORT_BYTES) deferNow("report present but not a small UTF-8 file");
   const body = decodeStrict(raw);
   const sidecar = loadSidecar(env, request.receipt);
@@ -181,5 +194,5 @@ export function handbackIntake(
     request.ref,
     seal,
   );
-  return formatIntake(result, summary, request, repo, firstLine);
+  return formatIntake(result, summary, request, repo, firstLine, auto);
 }
