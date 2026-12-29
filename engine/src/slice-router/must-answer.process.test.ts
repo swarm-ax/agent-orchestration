@@ -317,7 +317,7 @@ void test("an unbound dispatch mismatch defers before any write", () => {
     "low",
   ];
   const initial = tree(box);
-  assert.equal(port("dispatch-check", argv).status, "defer");
+  assert.equal(port("dispatch-check", argv, env).status, "defer");
   assert.deepEqual(tree(box), initial);
 });
 
