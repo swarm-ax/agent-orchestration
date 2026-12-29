@@ -137,6 +137,7 @@ export type Case = {
   /** orch.py, run on the same sandbox, does not pass the call either. */
   refused?: boolean;
   oracleOutput?: RegExp;
+  oracleExitCode?: number;
   env?: Record<string, string>;
   /** The policy's `Repo-name` (`r`). */
   repoName?: string;
@@ -307,6 +308,8 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           return;
         }
         const expected = oracle.python(args);
+        if (spec.oracleOutput !== undefined) assert.match(expected.stdout, spec.oracleOutput);
+        if (spec.oracleExitCode !== undefined) assert.equal(expected.status, spec.oracleExitCode);
         assert.equal(
           actual.status,
           "handled",
