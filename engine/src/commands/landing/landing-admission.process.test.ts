@@ -114,7 +114,7 @@ void test("only a read-only plan admits a numbered forge ref, and only without r
   assert.equal(admit({ ref: forge, plan: true }, "item-7"), null);
   assert.throws(() => admit({ ref: forge }), refused);
   assert.throws(() => admit({ ref: forge, plan: true, plan_ref: "item-7" }), refused);
-  for (const other of ["#7", "PR-7", "demo#7", " " + forge])
+  for (const other of ["#7", "demo#7", " " + forge])
     assert.throws(() => admit({ ref: other, plan: true }), refused, other);
   for (const spelled of [forge, "PR-7", "#7"])
     assert.throws(() => admit({ ref: forge, plan: true }, spelled), {

@@ -4,6 +4,7 @@ import { defer } from "../review/node-round-helpers.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import { reviewRow } from "../review/row-types.ts";
 import { given, optStr, orchCommand, type LandArgs } from "./command.ts";
+import { parseForgeItem } from "./forge-item.ts";
 import { HOLD } from "./stop.ts";
 
 type Row = Readonly<Record<string, unknown>>;
@@ -94,7 +95,10 @@ export function unnamedAdmission(
 ): string | null {
   const raw = optStr(a, "ref") ?? "";
   const ref = cleanRef(raw);
-  if (ref === null || capRefKey(ref) !== ref || given(a, "plan_ref"))
+  if (ref === null || given(a, "plan_ref")) return defer("unnamed landing ref");
+  // A numbered forge ref has another cap key than its cleaned label. Only a read-only plan is
+  // modelled for it: `needsProject` and the plan's identity reads still defer on related rows.
+  if (capRefKey(ref) !== ref && !(given(a, "plan") && parseForgeItem(raw) !== undefined))
     return defer("unnamed landing ref");
   if (!needsProject(entries, ref, limit)) return null;
   if (current() !== undefined) return defer("verified landing project");
