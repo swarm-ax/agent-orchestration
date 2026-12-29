@@ -11,10 +11,11 @@ import {
   type VersionTarget,
 } from "../landing/version-observation.ts";
 import { nodeCapHistory } from "./node-cap-step.ts";
+import { createCorrectionPorts } from "./node-correction-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 
-export { nodeCapHistory };
+export { createCorrectionPorts, nodeCapHistory };
 
 const IDX = pythonRegex(String.raw`^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?\n`);
 const HUNK = pythonRegex(String.raw`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`);
@@ -151,8 +152,23 @@ export const nodeCapHooks = (
   inp: ad.RecordInput,
   env: h.Env,
   retry: (r: h.Row, runs: readonly string[]) => string,
+  assets: h.RoundAssets = { map: new Map(), text: "" },
+  cwd?: string,
 ): ad.CapHooks => {
   const p5 = () => h.defer("cap step is handled in P5");
+  const ref = h.isStr(inp.record.ref) ? inp.record.ref : h.isStr(a.ref) ? a.ref : "";
+  const correction = createCorrectionPorts({
+    a,
+    root: dir,
+    repo,
+    path: inp.path,
+    now: inp.now,
+    aliases: inp.aliases,
+    assets,
+    env,
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(inp.target === undefined ? {} : { initialTarget: inp.target }),
+  });
   const roundPolicy = () => {
     // `_round_policy_dict`: a target policy that says anything wins over the checkout's.
     const policy = inp.target?.policy;
@@ -171,9 +187,16 @@ export const nodeCapHooks = (
     roundPolicy,
     capCommand: p5,
     capAction: p5,
-    replayCycle: p5,
-    validateCycle: p5,
-    acceptVerdict: p5,
+    replayCycle: (history, options) => {
+      try {
+        return correction.replayCycle(ref, history, options);
+      } catch (error) {
+        if (error instanceof ad.PyValueError) return error.message;
+        throw error;
+      }
+    },
+    validateCycle: correction.validateCycle,
+    acceptVerdict: correction.acceptVerdict,
     checkCapRebase: p5,
     selectedReview: p5,
     updatedRangeAction: p5,
@@ -186,8 +209,8 @@ export const nodeCapHooks = (
         roundPolicy(),
       ),
     history: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases),
-    correctionPolicy: (o) => o,
+    correctionPolicy: correction.correctionPolicy,
     unresolvedSlot: () => false,
-    prCoordinates: () => h.defer("correction coordinates are not ported"),
+    prCoordinates: () => correction.prCoordinates(ref),
   };
 };

@@ -50,8 +50,7 @@ function classify(a: h.Row) {
 }
 
 function checkPost(value: unknown) {
-  if (value === "once") h.defer("post_cap_fix_review=once is not ported");
-  if (value !== undefined && value !== "never") h.defer("post_cap_fix_review");
+  if (value !== undefined && value !== "never" && value !== "once") h.defer("post_cap_fix_review");
 }
 function checkOptions(raw: string | undefined) {
   if (raw === undefined) return;

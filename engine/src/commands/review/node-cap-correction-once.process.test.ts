@@ -1,0 +1,355 @@
+// O18-2: differential parity tests comparing TS (AO_ALLOW_PYTHON=0) vs Python (AO_ENGINE=python)
+// across r1..r3, --cap reservation & cycle exhaustion, and bound post-cap correction verdicts.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { refIdentity } from "../ledger/attempt.ts";
+import type { Row } from "./projection.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
+const ORCH_PY = join(REPO_ROOT, "skills/agent-orchestration/scripts/orch.py");
+const TEMP = realpathSync(mkdtempSync(join(tmpdir(), "ao-o18-2-diff-")));
+after(() => rmSync(TEMP, { recursive: true, force: true }));
+
+const NOW = "2026-12-25T10:00:00Z";
+const TS_BASE = "2026-12-25T09:00:00+00:00";
+const BASE_ENV: Record<string, string> = {
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  LC_ALL: "C.UTF-8",
+  AO_HOST_ID: "host-o18-2-diff",
+  AO_LEDGER_INDEX: "0",
+  AO_NO_DAEMON: "1",
+};
+const COMMIT_ENV: Record<string, string> = {
+  ...BASE_ENV,
+  GIT_AUTHOR_NAME: "T",
+  GIT_AUTHOR_EMAIL: "t@example.invalid",
+  GIT_COMMITTER_NAME: "T",
+  GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+const ASSETS_YAML = [
+  "version: 1",
+  "providers:",
+  "  codex:",
+  "    type: codex",
+  "    models: [gpt-6-2-sol]",
+  "  claude:",
+  "    type: claude",
+  "    models: [claude-opus-5-5]",
+  "preferences:",
+  "  review:",
+  "    max_rounds: 3",
+  "",
+].join("\n");
+
+function makeRepo(name: string, forgeUrl?: string) {
+  const cwd = join(TEMP, name);
+  const remote = forgeUrl ?? join(TEMP, `${name}-origin.git`);
+  mkdirSync(cwd, { recursive: true });
+  if (forgeUrl === undefined)
+    assert.equal(spawnSync("git", ["init", "--bare", remote], { env: COMMIT_ENV }).status, 0);
+  const git = (...args: string[]) => {
+    const res = spawnSync("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  git("init", "-b", "main");
+  git("remote", "add", "origin", remote);
+  writeFileSync(
+    join(cwd, "AGENTS.md"),
+    '## Orchestration\n- Repo-name: demo\n- Review-options: {"post_cap_fix_review": "once", "on_cap": "final-review", "max_rounds": 3}\n',
+  );
+  writeFileSync(join(cwd, "app.ts"), "export const v = 1;\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
+  const step = (val: string, msg: string) => {
+    writeFileSync(join(cwd, "app.ts"), `export const v = ${val};\n`);
+    git("add", "app.ts");
+    git("commit", "-m", msg);
+    return git("rev-parse", "HEAD");
+  };
+  const h1 = step("2", "r1");
+  const h2 = step("3", "r2");
+  const h3 = step("4", "r3");
+  const hFix = step("5", "fix");
+  const hFix2 = step("6", "fix2");
+  return { cwd, base, h1, h2, h3, hFix, hFix2 };
+}
+
+function makeTwin(name: string) {
+  const home = join(TEMP, `sb-${name}`, "home");
+  const cfg = join(home, ".config/agent-orchestration");
+  mkdirSync(cfg, { recursive: true });
+  const assets = join(cfg, "assets.yaml");
+  const pyLedger = join(cfg, "py-ledger.jsonl");
+  const tsLedger = join(cfg, "ts-ledger.jsonl");
+  writeFileSync(assets, ASSETS_YAML);
+  writeFileSync(pyLedger, "");
+  writeFileSync(tsLedger, "");
+  const env: Record<string, string> = {
+    ...BASE_ENV,
+    HOME: home,
+    XDG_STATE_HOME: join(home, "state"),
+    AGENT_ORCHESTRATION_ASSETS: assets,
+  };
+  return { home, assets, pyLedger, tsLedger, env };
+}
+
+const isHex32 = (s: string): boolean =>
+  s.length === 32 && Array.from(s).every((c) => (c >= "0" && c <= "9") || (c >= "a" && c <= "f"));
+const normRow = (row: Row, ledgerPath: string): Row => {
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(row).sort()) {
+    const v = row[k];
+    if ((k === "cycle" || k === "idempotency_key") && typeof v === "string" && isHex32(v))
+      out[k] = `<${k}>`;
+    else if (typeof v === "string") out[k] = v.replaceAll(ledgerPath, "<ledger>");
+    else out[k] = v;
+  }
+  return out;
+};
+
+const withoutPaths = ({ paths, ...row }: Row): Row => {
+  if (paths === undefined) return row;
+  const list = paths as readonly string[];
+  assert.ok(list.length > 0 && list.every((p) => typeof p === "string" && p !== ""));
+  assert.deepEqual(list, [...new Set(list)].sort());
+  assert.ok(row.event === "review-round" && row.result !== "clean");
+  return row;
+};
+
+const readNorm = (path: string, stripPaths = false): Row[] =>
+  !existsSync(path)
+    ? []
+    : readFileSync(path, "utf8")
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => {
+          const row = JSON.parse(l) as Row;
+          return normRow(stripPaths ? withoutPaths(row) : row, path);
+        });
+
+function comparePair(repoDir: string, sb: ReturnType<typeof makeTwin>, argv: readonly string[]) {
+  const common = [...argv, "--repo-dir", repoDir, "--assets", sb.assets, "--now", NOW];
+  const py = spawnSync("python3", [ORCH_PY, "review-round", ...common, "--ledger", sb.pyLedger], {
+    cwd: repoDir,
+    env: { ...sb.env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  const ts = runReviewRoundCommand([...common, "--ledger", sb.tsLedger], {
+    cwd: repoDir,
+    env: { ...sb.env, AO_ALLOW_PYTHON: "0" },
+    home: sb.home,
+  });
+  assert.equal(ts.status, "handled", `TS deferred: ${JSON.stringify(ts)}\nPY: ${py.stdout}`);
+  assert.equal(ts.exitCode, py.status, `exit mismatch:\nTS: ${ts.stdout}\nPY: ${py.stdout}`);
+  assert.equal(
+    ts.stdout.replaceAll(sb.tsLedger, "<ledger>"),
+    py.stdout.replaceAll(sb.pyLedger, "<ledger>"),
+  );
+  assert.deepEqual(readNorm(sb.tsLedger, true), readNorm(sb.pyLedger));
+  return { py, ts };
+}
+
+function appendBound(
+  ledgers: readonly string[],
+  opts: {
+    ref: string;
+    cycle: string;
+    base: string;
+    head: string;
+    selection: string;
+    workerRun: string;
+  },
+) {
+  const id = refIdentity("demo", opts.ref);
+  const rung = "codex:gpt-6-2-sol@high";
+  const rows: Row[] = [
+    {
+      event: "select-receipt",
+      repo: "demo",
+      ref: opts.ref,
+      run_id: opts.selection,
+      role: "reviewer",
+      complexity: "hard",
+      risk: "high",
+      provisional: false,
+      service_tier: "default",
+      rubric: null,
+      rung,
+      candidates: [rung],
+      score_breakdown: { [rung]: { capability: 50 } },
+      cycle: opts.cycle,
+      base: opts.base,
+      head: opts.head,
+      review_families: ["openai", "anthropic"],
+      usable_review_families: ["openai", "anthropic"],
+      ts: TS_BASE,
+      ref_identity: id,
+    },
+    {
+      event: "select",
+      repo: "demo",
+      ref: opts.ref,
+      run_id: opts.selection,
+      role: "reviewer",
+      complexity: "hard",
+      risk: "high",
+      rung,
+      requested: rung,
+      provider: "codex",
+      model: "gpt-6-2-sol",
+      effort: "high",
+      service_tier: "default",
+      worker_run: opts.workerRun,
+      cycle: opts.cycle,
+      base: opts.base,
+      head: opts.head,
+      ts: TS_BASE,
+      ref_identity: id,
+    },
+    {
+      event: "review-cap",
+      repo: "demo",
+      ref: opts.ref,
+      decision: "final-review",
+      cycle: opts.cycle,
+      cap_v1: 1,
+      spend_run: "r3",
+      candidate: "FIX",
+      fix_origin: [opts.base, opts.head],
+      base: opts.base,
+      head: opts.head,
+      selection: opts.selection,
+      worker_run: opts.workerRun,
+      ts: TS_BASE,
+      ref_identity: id,
+    },
+  ];
+  const suffix = `${rows.map((r) => JSON.stringify(r)).join("\n")}\n`;
+  for (const path of ledgers) writeFileSync(path, readFileSync(path, "utf8") + suffix);
+}
+
+void test("O18-2 parity: r1..r3, --cap ORIGINAL/FIX/exhaustion, and bound FIX verdicts match Python", () => {
+  const [repo, sb] = [
+    makeRepo("diff-full", "https://github.com/acme/demo.git"),
+    makeTwin("diff-full"),
+  ];
+  const ref = "github.com/acme/demo#401";
+  const roundArgs = (id: string, head: string, extra: readonly string[]) => [
+    "--ref",
+    ref,
+    "--run-id",
+    id,
+    "--reviewer",
+    "codex:gpt-6-2-sol@high",
+    "--implementer",
+    "claude-opus-5-5",
+    "--base",
+    repo.base,
+    "--head",
+    head,
+    "--evidence",
+    `ev-${id}`,
+    ...extra,
+  ];
+  comparePair(
+    repo.cwd,
+    sb,
+    roundArgs("r1", repo.h1, ["--result", "findings", "--finding-class", "security=1"]),
+  );
+  comparePair(
+    repo.cwd,
+    sb,
+    roundArgs("r2", repo.h2, ["--result", "findings", "--finding-class", "security=1"]),
+  );
+  comparePair(
+    repo.cwd,
+    sb,
+    roundArgs("r3", repo.h3, ["--result", "findings", "--finding-class", "security=1"]),
+  );
+  comparePair(repo.cwd, sb, ["--cap", "--ref", ref]);
+  comparePair(repo.cwd, sb, ["--cap", "--ref", ref, "--base", repo.base, "--head", repo.h3]);
+  comparePair(repo.cwd, sb, ["--cap", "--ref", ref, "--base", repo.base, "--head", repo.hFix]);
+  comparePair(repo.cwd, sb, ["--cap", "--ref", ref, "--base", repo.base, "--head", repo.hFix2]);
+
+  // Bound FIX verdicts parity (clean, non-blocking follow-up, blocking security).
+  for (const [label, extra] of [
+    ["clean", ["--result", "clean"]],
+    ["followup", ["--result", "findings", "--finding-class", "follow-up=1"]],
+    ["blocking", ["--result", "findings", "--finding-class", "security=1"]],
+  ] as const) {
+    const [r, twin] = [makeRepo(`diff-${label}`), makeTwin(`diff-${label}`)];
+    const pRef = `PR-50-${label}`;
+    for (const [id, head] of [
+      ["r1", r.h1],
+      ["r2", r.h2],
+      ["r3", r.h3],
+    ] as const) {
+      comparePair(r.cwd, twin, [
+        "--ref",
+        pRef,
+        "--run-id",
+        id,
+        "--reviewer",
+        "codex:gpt-6-2-sol@high",
+        "--implementer",
+        "claude-opus-5-5",
+        "--result",
+        "findings",
+        "--finding-class",
+        "security=1",
+        "--base",
+        r.base,
+        "--head",
+        head,
+        "--evidence",
+        `ev-${id}`,
+      ]);
+    }
+    const fixedCycle = "a".repeat(32);
+    appendBound([twin.pyLedger, twin.tsLedger], {
+      ref: pRef,
+      cycle: fixedCycle,
+      base: r.base,
+      head: r.hFix,
+      selection: "sel-fix-1",
+      workerRun: "w-fix-1",
+    });
+    comparePair(r.cwd, twin, [
+      "--ref",
+      pRef,
+      "--selection",
+      "sel-fix-1",
+      "--implementer",
+      "claude-opus-5-5",
+      ...extra,
+      "--base",
+      r.base,
+      "--head",
+      r.hFix,
+      "--evidence",
+      "ev-final",
+    ]);
+  }
+});

@@ -1,7 +1,7 @@
 // #617 B7a P5: real RoundPorts / DecideHooks / CapHooks wiring --cap, --resolves (#1117), and linked port.
 import { randomUUID } from "node:crypto";
 
-import { nodeCapHooks } from "./node-cap-hooks.ts";
+import { createCorrectionPorts, nodeCapHooks } from "./node-cap-hooks.ts";
 import * as st from "./node-cap-step.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
@@ -41,7 +41,6 @@ type RI = rev.RecordInput;
 type Strs = readonly string[];
 type SSet = ReadonlySet<string>;
 const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only,delta_from,rebase_from".split(",");
-const once = (): never => h.defer("post_cap_fix_review=once is not ported");
 const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";
@@ -56,7 +55,6 @@ export function deferCapFlags(a: rev.Row): void {
 }
 
 function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): void {
-  if (rev.correctionEnabled(t.options)) once();
   io.check();
   const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
   const ref = rev.recordedRef(seen.rounds, seen.decision, t.ref);
@@ -74,6 +72,7 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): 
     const b = rev.truthy(t.a.base) ? t.a.base : f.base;
     if (st.patchHold(hc, ref, f, b, t.a.head) === undefined) h.defer("updated_range_action");
   }
+  if (rev.correctionEnabled(t.options)) return;
   const pin = !rev.truthy(d) && t.options.on_cap === "final-review";
   const hasR = rev.truthy(t.a.base) || rev.truthy(t.a.head);
   if (pin || (d.decision === "final-review" && !rev.truthy(d.worker_run) && !rev.truthy(f) && hasR))
@@ -83,6 +82,17 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): 
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env, o.admission);
+  const correction = createCorrectionPorts({
+    a: t.a,
+    root: t.root,
+    repo: t.repo,
+    path: t.path,
+    now: t.now,
+    aliases: io.al,
+    assets: t.assets,
+    env: o.env,
+    cwd: o.cwd,
+  });
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
   let staged: (() => void) | undefined;
@@ -114,13 +124,13 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     },
     refreshScope: () => undefined,
     history: () => st.nodeCapHistory(t.path, t.repo, t.ref, io.al),
-    correctionPolicy: (x) => x,
+    correctionPolicy: correction.correctionPolicy,
     observeDecision: () => undefined,
     patchHold: (ref, fin, b, hd) => (patch ??= { value: st.patchHold(hc, ref, fin, b, hd) }).value,
-    updatedRangeAction: () => h.defer("updated_range_action is not ported"),
-    replayCycle: once,
-    projectCap: once,
-    rangeImplementer: once,
+    updatedRangeAction: correction.updatedRangeAction,
+    replayCycle: correction.replayCycle,
+    projectCap: correction.projectCap,
+    rangeImplementer: correction.rangeImplementer,
     pinRange: (ref, dec) => (pin ??= st.pinRange(t, ref, dec, o.env, o.admission)),
     redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al).rounds,
     cycleId: () => randomUUID().replaceAll("-", ""),
@@ -168,7 +178,6 @@ function precheckEvidence(
 
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
-  if (rev.correctionEnabled(inp.options)) once();
   if (h.isSet(inp.rebaseFrom) || h.isSet(r.delta_from)) h.defer("delta/rebase is not ported");
   const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases);
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
@@ -177,7 +186,6 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
     asOpts(inp.options),
     String(r.ref),
   ];
-  if (prev !== undefined && rev.truthy(prev.cap_cycle)) once();
   if (prev === undefined) {
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
@@ -189,11 +197,18 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   precheckEvidence(inp, o, { ...prev, ...r }, n, seen.rounds, options);
 }
 
-export function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {
+export function capFlow(
+  hc: st.HoldCtx,
+  inp: RI,
+  retry: rev.Retry,
+  names: SSet,
+  assets?: h.RoundAssets,
+  cwd?: string,
+): rev.CapHooks {
   const key = (l: unknown) => rev.capRefKey(l) ?? null;
   const ar = { strict: true, roles: ["implementer", "orchestrator"], key };
   return {
-    ...nodeCapHooks(hc.a, hc.root, hc.repo, inp, hc.env, retry),
+    ...nodeCapHooks(hc.a, hc.root, hc.repo, inp, hc.env, retry, assets, cwd),
     capCommand: (r, rp) => st.capCmd(hc.a, r, rp, hc.root),
     capAction: (r, rp, opts) => {
       const cmd = st.capCmd(hc.a, r, rp, hc.a.repo_dir);
@@ -226,7 +241,7 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
           ? checkLinked(inp, eff, ex, o, ctx.retry, names)
           : br.tail.evidence(eff, t, v);
       };
-      const cap = capFlow(hc, inp, ctx.retry, names);
+      const cap = capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd);
       return runNodeRecord(inp, {
         ...br,
         preflight: (lines, current) => {

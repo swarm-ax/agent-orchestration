@@ -470,9 +470,9 @@ void test("Check #62 write guard: every Defer leaves 0 output, unmutated ns, 0 w
     ["idempotency-key", ["--ref", "PR-1", "--cap", "--idempotency-key", "k1"]],
     ["adjudicate", ["--ref", "PR-1", "--run-id", "r1", "--result", "clean", "--adjudicate"]],
     [
-      "post-cap-once",
-      ["--ref", "PR-1", "--cap"],
-      "preferences:\n  review:\n    max_rounds: 1\n    post_cap_fix_review: once\n",
+      "non-local-cap-ref",
+      ["--ref", "github.com/acme/demo#1", "--cap"],
+      "preferences:\n  review:\n    max_rounds: 1\n",
     ],
     ["brief", ["--ref", "PR-1", "--brief"]],
     ["text-only", ["--ref", "PR-1", "--text-only"]],

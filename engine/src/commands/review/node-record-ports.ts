@@ -303,7 +303,7 @@ export function nodeRecordPorts(
     entries,
     shadowMatch: (_r, ok) => ok,
     turn,
-    cap: nodeCapHooks(a, dir, repo, inp, env, retry),
+    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),
     tail,
     redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
     decorate: (row) => io.decorateLocal(row, a.ref, o.admission?.identity),

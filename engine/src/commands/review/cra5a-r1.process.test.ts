@@ -108,7 +108,7 @@ for (const kind of ["padding", "overlay", "policy"]) {
     if (kind === "policy")
       writeFileSync(
         join(cwd, "AGENTS.md"),
-        '## Orchestration\n- Repo-name: widget\n- Review-options: {"post_cap_fix_review":"once"}\n',
+        '## Orchestration\n- Repo-name: widget\n- Review-options: {"post_cap_fix_review":"always"}\n',
       );
     const { run, gitCalls, tsLedger } = setup(cwd, kind === "overlay" ? "harnesses: {}\n" : "");
     const result = run([
