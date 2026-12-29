@@ -1,0 +1,284 @@
+// #618 LA-2: without Python, an identity admission defer is an actionable hold (exit 3, no writes).
+// With Python allowed the same call still defers.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { cleanRow, makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
+import { makeBox, makeRepo, NOW } from "../commands/review/cra5a-fixtures.process.test.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
+import { identityAction } from "./identity-holds.ts";
+import { runNodePorted } from "./wire-node.ts";
+
+type Row = Record<string, unknown>;
+type Env = Readonly<Record<string, string>>;
+const target = "github.com/org/demo#7";
+const jsonl = (rows: readonly Row[]): string => rows.map((r) => JSON.stringify(r) + "\n").join("");
+
+/** Every file under `dir` with its bytes: locks, receipts and ledgers all show up. */
+function tree(dir: string): [string, string][] {
+  return readdirSync(dir, { recursive: true })
+    .map(String)
+    .filter((name) => !name.split("/").includes(".git"))
+    .sort()
+    .map((name) => {
+      const path = join(dir, name);
+      const file = statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+      return [name, file ? readFileSync(path, "latin1") : "/"];
+    });
+}
+
+async function call(argv: readonly string[], cwd: string, env: Env, allowPython: boolean) {
+  let [out, err] = ["", ""];
+  const code = await runNodePorted(argv, {
+    defaultEngine: "ts",
+    allowPython,
+    cwd,
+    env: allowPython ? { ...env, AO_ENGINE: "ts" } : env,
+    stdout: (text) => (out += text),
+    stderr: (text) => (err += text),
+    follow: new Map(),
+    beforeRun: undefined,
+  });
+  return { code, out, err };
+}
+
+/** The same call defers while Python is allowed and holds without it, and neither writes. */
+async function holds(argv: readonly string[], cwd: string, env: Env, dir: string, action: RegExp) {
+  const before = tree(dir);
+  const bridged = await call(argv, cwd, env, true);
+  assert.deepEqual(bridged, { code: undefined, out: "", err: "" });
+  const held = await call(argv, cwd, env, false);
+  assert.equal(held.code, 3, held.out + held.err);
+  assert.equal(held.err, "");
+  assert.match(held.out, /^action: [^\n]+\n$/);
+  assert.match(held.out, action);
+  assert.ok(!held.out.includes("correct-identity"), held.out);
+  assert.deepEqual(tree(dir), before);
+  return held.out;
+}
+
+function landing(t: TestContext, ref = target, assetsExtra = "") {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { repo, dir, base, head, assets } = fx;
+  writeFileSync(assets, readFileSync(assets, "utf8") + assetsExtra);
+  const [state, ledger] = [join(dir, "state.json"), join(dir, "ledger.jsonl")];
+  writeFileSync(
+    state,
+    JSON.stringify({
+      repo: "github.com/org/demo",
+      target,
+      base,
+      head,
+      base_ref: "main",
+      draft: false,
+      merge_queue: false,
+    }),
+  );
+  const forge = ref === target ? ["--target", target, "--forge-state", state] : [];
+  const argv = [
+    "land-check",
+    ...forge,
+    ...["--ref", ref, "--repo-dir", repo, "--risk", "low", "--base", base, "--head", head],
+    ...["--ledger", ledger, "--assets", assets],
+  ];
+  if (forge.length > 0) argv.push("--write-receipt", join(dir, "receipt"));
+  const round = (run: string): Row => cleanRow(ref, base, head, run);
+  const env = { ...fx.env, AGENT_ORCHESTRATION_ASSETS: assets };
+  const rows = (list: readonly Row[]) => writeFileSync(ledger, jsonl(list));
+  return { repo, dir, base, head, env, argv, round, rows };
+}
+
+const AFFIRM = /pass --repo-name .*preferences\.ledger\.repo_aliases.*canonical ref/;
+const identityRows: Record<string, (round: Row) => readonly Row[]> = {
+  "a same-ref row of another project": (round) => [{ ...round, repo: "demo-fork" }],
+  "a row without a project": (round) => [{ ...round, repo: undefined }],
+  "a dirty round": (round) => [{ ...round, dirty: true }],
+  "an unproved identity": (round) => [{ ...round, ref_identity: { version: 1, kind: "pr" } }],
+};
+for (const [name, make] of Object.entries(identityRows)) {
+  void test(`land-check holds on ${name}`, async (t) => {
+    const { repo, dir, env, argv, round, rows } = landing(t);
+    rows(make(round("one")));
+    const out = await holds(argv, repo, env, dir, AFFIRM);
+    assert.ok(out.startsWith("action: hold landing; "), out);
+    assert.match(out, /orch\.py land-check .*--repo-name "\$CANONICAL_PROJECT"/);
+  });
+}
+
+void test("land-check names the local plan to pass with --plan-ref", async (t) => {
+  const { repo, dir, base, head, env, argv, round, rows } = landing(t);
+  const plan = { repo: "demo", ref: "step-400", base, head };
+  rows([{ ...plan, event: "implementation" }, { ...round("local"), ...plan }, round("own")]);
+  const out = await holds(argv, repo, env, dir, /local plan step-400 .*--plan-ref step-400\b/);
+  assert.match(out, new RegExp(`--ref '${target}' .*--adapter github --target '${target}'`));
+  assert.ok(!out.includes("--forge-state"), out);
+});
+
+void test("land-check asks to migrate repo_transfers", async (t) => {
+  const extra = "    repo_transfers:\n      github.com/org/old: github.com/org/demo\n";
+  const { repo, dir, env, argv, round, rows } = landing(t, target, extra);
+  rows([round("one")]);
+  await holds(argv, repo, env, dir, /repo_transfers to preferences\.ledger\.repo_aliases/);
+});
+
+for (const ref of [target, "item-7"]) {
+  void test(`land-check without Python passes over an identity correction on ${ref}`, async (t) => {
+    const { repo, env, argv, round, rows } = landing(t, ref);
+    rows([round("one")]);
+    const plain = await call(argv, repo, env, false);
+    assert.notEqual(plain.code, undefined);
+    assert.equal(plain.err, "");
+    rows([{ event: "identity-correction", repo: "demo", ref }, round("one")]);
+    assert.equal((await call(argv, repo, env, true)).code, undefined);
+    assert.deepEqual(await call(argv, repo, env, false), plain);
+  });
+}
+
+void test("land-check without Python passes over benign own rows of a local item", async (t) => {
+  const { repo, env, argv, round, rows } = landing(t, "item-7");
+  rows([round("one")]);
+  const plain = await call(argv, repo, env, false);
+  assert.equal(plain.err, "");
+  const own = { repo: "demo", ref: "item-7" };
+  rows([{ ...own, event: "implementation" }, { ...own, event: "select" }, round("one")]);
+  assert.equal((await call(argv, repo, env, true)).code, undefined);
+  const skipped = await call(argv, repo, env, false);
+  assert.equal(skipped.err, "");
+  assert.ok(!skipped.out.includes("action: hold landing; cannot prove"), skipped.out);
+});
+
+void test("land-check holds on an own row with a blocking field", async (t) => {
+  const { repo, dir, env, argv, round, rows } = landing(t, "item-7");
+  const own = { repo: "demo", ref: "item-7", event: "implementation", disputed_authorship: true };
+  rows([own, round("one")]);
+  await holds(argv, repo, env, dir, AFFIRM);
+});
+
+const checkout = makeRepo({ remote: "https://github.com/acme/widget.git" });
+const TRANSFERS = "preferences:\n  review:\n    repo_transfers:\n      grove: orchard\n";
+
+function reviewRound(assets: string, rows: readonly Row[]) {
+  const box = makeBox(assets, jsonl(rows));
+  const argv = ["review-round", "--ref", "item-7", "--run-id", "x1", "--result", "clean"];
+  argv.push("--repo-dir", checkout.cwd, "--assets", box.assets, "--ledger", box.tsLedger);
+  argv.push("--now", NOW);
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  return { box, argv, env };
+}
+
+const foreign: Row = {
+  event: "review-round",
+  repo: "zzz",
+  ref: "item-7",
+  run_id: "r0",
+  role: "reviewer",
+  result: "clean",
+  ts: "2026-12-25T09:00:00+00:00",
+};
+
+void test("review-round holds on a row from another project that shares a commit", async () => {
+  const head = checkout.git("rev-parse", "HEAD");
+  const { box, argv, env } = reviewRound("", [{ ...foreign, head }]);
+  const out = await holds(argv, checkout.cwd, env, box.box, AFFIRM);
+  assert.ok(out.startsWith("action: hold review-round; "), out);
+});
+
+void test("review-round asks to migrate repo_transfers", async () => {
+  const { box, argv, env } = reviewRound(TRANSFERS, []);
+  await holds(argv, checkout.cwd, env, box.box, /^action: hold review-round; .*repo_aliases/);
+});
+
+const identity = {
+  version: 1,
+  authority: "github.com",
+  repo_path: "o/r",
+  kind: "pr",
+  item_id: "12",
+  proof: { fetch: "github.com/o/r" },
+};
+const pull = "github.com/o/r#12";
+const receipt: Row = {
+  event: "select-receipt",
+  ts: new Date(Date.parse(NOW) - 3_600_000).toISOString().replace(".000Z", "+00:00"),
+  repo: "r",
+  ref: cleanRef(pull),
+  run_id: "sel-1",
+  role: "reviewer",
+  complexity: "standard",
+  risk: "low",
+  rubric: null,
+  rung: "claude:claude-opus-5-5@high",
+  service_tier: "default",
+  candidates: ["claude:claude-opus-5-5@high"],
+  provider_instance: "claude",
+  score_breakdown: { "claude:claude-opus-5-5@high": { capability: 2, measured_cost: [1, 2.5] } },
+  provisional: false,
+  ref_identity: identity,
+};
+
+const OFFERS = `version: 1
+preferences:
+  pay_per_use: never
+providers:
+  - id: claude
+    models: [claude-opus-5-5]
+`;
+
+const withTransfers = OFFERS.replace(
+  "  pay_per_use: never\n",
+  "  pay_per_use: never\n  review:\n    repo_transfers:\n      grove: orchard\n",
+);
+
+function dispatchCheck(ref: string, assets = OFFERS) {
+  const box = makeBox(assets, "");
+  const ledger = join(box.box, "home/.config/agent-orchestration/ledger.jsonl");
+  writeFileSync(ledger, jsonl([receipt]));
+  const work = join(box.box, "work");
+  mkdirSync(work);
+  const argv = ["dispatch-check", "--ref", ref, "--selection", "sel-1", "--now", NOW];
+  argv.push("--worker-run", "run-1", "--provider", "claude", "--model", "claude-opus-5-5");
+  argv.push("--effort", "high", "--service-tier", "default");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  return { box, work, argv, env };
+}
+
+void test("dispatch-check holds on a receipt for another ref", async () => {
+  const { box, work, argv, env } = dispatchCheck("github.com/o/r#13");
+  spawnSync("git", ["init", "-q", work]);
+  const action = /^action: hold dispatch; .*repo_aliases.*select.*canonical ref/;
+  await holds(argv, work, env, box.box, action);
+});
+
+void test("dispatch-check asks to migrate repo_transfers", async () => {
+  const { box, work, argv, env } = dispatchCheck(pull, withTransfers);
+  spawnSync("git", ["init", "-q", work]);
+  await holds(argv, work, env, box.box, /^action: hold dispatch; .*repo_aliases/);
+});
+
+void test("select asks to migrate repo_transfers", async () => {
+  const box = makeBox(withTransfers, "");
+  const argv = ["select", "--role", "reviewer", "--ref", "item-7", "--assets", box.assets];
+  argv.push("--implementer", "claude-opus-5-5", "--available", "claude:claude-opus-5-5");
+  argv.push("--complexity", "standard", "--risk", "low");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  await holds(argv, checkout.cwd, env, box.box, /^action: hold selection; .*repo_aliases/);
+});
+
+void test("each identity defer maps to a hold and nothing else does", () => {
+  const action = (command: string, reason: string) =>
+    identityAction([command, "--ref", "x", "--risk", "low"], reason, undefined, {
+      cwd: "/",
+      env: {},
+    });
+  for (const reason of ["review-cap label", "complex ref", "unnamed landing spend limit"])
+    assert.match(action("land-check", reason) ?? "", AFFIRM);
+  for (const reason of ["a local plan may move its rounds here"])
+    assert.match(action("select", reason) ?? "", /--plan-ref/);
+  assert.equal(action("land-check", "cross-range"), undefined);
+  assert.equal(action("select", "handler failed: boom"), undefined);
+  assert.equal(action("log", "complex ref"), undefined);
+});
