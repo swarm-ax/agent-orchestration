@@ -125,13 +125,14 @@ export function linkedResolutions(
 ): string | undefined {
   if (runs.length === 0) return undefined;
   const [own, earlier] = [new Set(linked.pr), linkedRows(linked.pr, linked.issues)];
-  const rounds = [...earlier, turn];
+  const rounds: Pick<Recorded, "ref" | "row">[] = earlier.map(({ ref, row }) => ({ ref, row }));
+  rounds.push({ ref: turn.ref, row: turn.row });
   distinctRuns(rounds);
   const rows = rounds.map(({ row }) => row);
   const counts = refRounds(
     rows,
     rounds.map(({ ref }) => ref),
-    options,
+    { round_counting: options.round_counting },
   );
   const check = checkResolutions(
     turn.row,

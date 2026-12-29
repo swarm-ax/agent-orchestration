@@ -11,7 +11,7 @@ import * as ss from "../../state-store/entry.ts";
 import type { LineageAccess, NoLineageReason } from "../../state-store/entry.ts";
 import { independenceReader } from "./independence.ts";
 import { certifyRound, lineageNotice, lineageOff, withoutLineage } from "./lineage-round.ts";
-import type { CertifyPorts, LineageStart, LineageWriter } from "./lineage-round.ts";
+import type { CertifyInput, CertifyPorts, LineageStart, LineageWriter } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions, ReviewOutcome } from "./outcome.ts";
 import type { Row } from "./projection.ts";
@@ -194,12 +194,14 @@ export const roundLineage =
         return;
       }
       const lk = "the state store is locked";
-      if (line.includes(`(${lk})`) && !line.includes("action:"))
-        return once(`${lk}\0${L.locked}`) ? warn(`${line}; action: ${L.locked}`) : undefined;
+      if (line.includes(`(${lk})`) && !line.includes("action:")) {
+        if (once(`${lk}\0${L.locked}`)) warn(`${line}; action: ${L.locked}`);
+        return;
+      }
       warn(line);
     };
     const metrics = (b: string, h: string) => collectMetrics(hermeticRange(b, h, git));
-    const certify = { writer, observe: rangeObserve(git), nowMs };
+    const certify: CertifyPorts = { writer, observe: rangeObserve(git), nowMs };
     const close = { writer, metrics, nowMs };
     return { start, certify, close, warn: formatWarn };
   };
@@ -214,8 +216,10 @@ export function judged(
   round: { readonly path: string; readonly ap: string },
 ): RoundLineage | undefined {
   if (lineage === undefined) return undefined;
-  const catalog = typeof a.catalog === "string" && a.catalog !== "" ? { catalog: a.catalog } : {};
-  const independence = independenceReader({ ledger: round.path, assets: round.ap, ...catalog });
+  const independence =
+    typeof a.catalog === "string" && a.catalog !== ""
+      ? independenceReader({ ledger: round.path, assets: round.ap, catalog: a.catalog })
+      : independenceReader({ ledger: round.path, assets: round.ap });
   return { ...lineage, certify: { ...lineage.certify, independence } };
 }
 
@@ -247,9 +251,17 @@ export function lineageRun(lineage: RoundLineage | undefined): LineageRun {
     } catch {
       return; // The report raises it next, as Python's does.
     }
-    const rows = [...earlier, row].map((review, index) => [index, review] as const);
+    const rows = [...earlier, row].map((review, index): readonly [unknown, Row] => [index, review]);
     // A recorded run ID never certifies again: its amend writes the earlier row's range (r1 F1).
-    const input = { repo, prRef: ref, row, outcome, replayed: repeated, rows, options };
+    const input: CertifyInput = {
+      repo,
+      prRef: ref,
+      row,
+      outcome,
+      replayed: repeated,
+      rows,
+      options,
+    };
     const certified = certifyRound(input, lineage.certify);
     if (certified.kind === "warning") lineage.warn(certified.message);
     // A replayed closing closes again: a stored closing at the same head writes nothing.

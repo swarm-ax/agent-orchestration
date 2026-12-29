@@ -12,7 +12,6 @@ import { PyValueError } from "../landing/forge/errors.ts";
 import { CORRECTION_DISABLED, recordedRef } from "./cap-flow.ts";
 import type { CapHistory } from "./cap-flow.ts";
 import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
-import type { ReviewOptions } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { capOutcome, pendingCorrection, reportCapDecision } from "./report-cap.ts";
@@ -125,7 +124,11 @@ interface Seen {
 /** `ordinary_budget`, its policy repair raised as Python's ValueError. */
 function budget(rounds: readonly Row[], options: Row) {
   try {
-    return ordinaryBudget(rounds, options as unknown as ReviewOptions);
+    return ordinaryBudget(rounds, {
+      max_rounds: options.max_rounds as number,
+      round_counting:
+        typeof options.round_counting === "string" ? options.round_counting : undefined,
+    });
   } catch (error) {
     if (error instanceof TypeError || !(error instanceof Error)) throw error;
     throw new PyValueError(error.message);
