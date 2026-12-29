@@ -13,6 +13,9 @@ import {
   runNodeRecord,
   type NodeRoundOptions,
 } from "./node-round-ports.ts";
+import { validateLandArgs } from "./round-land.ts";
+
+export { deferralReason } from "./node-round-helpers.ts";
 
 export { withArchiveMemo } from "./entry-e1.ts";
 // The CLI adapter takes the lock budget from here, to stay within its import limit.
@@ -45,9 +48,9 @@ const emptyRetry: rev.Retry = () => "";
 
 export function deferCapFlags(a: rev.Row): void {
   h.deferKey(a);
+  if (a.land === true && validateLandArgs(a) !== undefined) return;
   for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
   if (a.merge_from !== undefined && a.merge_from !== null) h.defer("--merge-from is not ported");
-  if (a.land === true) h.defer("--land is not ported");
 }
 
 function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): void {

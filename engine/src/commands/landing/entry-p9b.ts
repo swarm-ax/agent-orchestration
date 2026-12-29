@@ -19,6 +19,35 @@ type Env = nf.p9a.NodeLandingEnv;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{ home: string; closing: f.ClosingPorts; private: Record<string, unknown> }>;
 
+/** Runs `land-check` in-process over a pre-built namespace (used by `review-round --land`). */
+export function landCheckNamespace(
+  landArgs: Record<string, unknown>,
+  opts: LandCheckCmdOptions,
+  print: (line: string) => void,
+  observation?: { meter?: f.LockMeter | undefined },
+): { readonly rc: number; readonly lastReason: string | undefined } {
+  const co: NodeCompositorOptions = { lockMeter: observation?.meter };
+  if (opts.closing) co.closing = opts.closing;
+  const env: Env = Object.assign({}, opts, { out: print });
+  const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
+  const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
+  try {
+    rh.checkInlineAvailable(optStr(landArgs, "available") ?? "");
+    const invalid = nf.offersAssetsError(landArgs, env);
+    if (invalid !== undefined) {
+      for (const line of invalid.stdout.split("\n")) if (line !== "") print(line);
+      return { rc: invalid.exitCode, lastReason: undefined };
+    }
+    const rc = p8.landCheckCmd(landArgs, ports, (a) =>
+      p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
+    );
+    const reason = landArgs["_last_hold_reason"];
+    return { rc, lastReason: typeof reason === "string" && reason !== "" ? reason : undefined };
+  } finally {
+    replay.close();
+  }
+}
+
 export function landCheckCmd(
   argv: readonly string[],
   opts: LandCheckCmdOptions,
