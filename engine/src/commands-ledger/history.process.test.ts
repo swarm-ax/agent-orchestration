@@ -337,6 +337,14 @@ const handled: [string, string[], Setup][] = [
   ["grouping across archives with capping", BY_MODEL, GROUPED],
   ["full grouping", [...BY_MODEL, "--full"], GROUPED],
   ["empty grouping", BY_MODEL, {}],
+  [
+    "grouping orders tied effort lists by Unicode code point",
+    BY_MODEL,
+    ledger(
+      select("a", { provider: "p", model: "m", effort: ["🚀"] }) +
+        select("b", { provider: "p", model: "m", effort: ["！"] }),
+    ),
+  ],
   ["grouping with legacy incomplete model fields", BY_MODEL, rich],
   [
     "grouping with tiered implementer usage",

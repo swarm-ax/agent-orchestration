@@ -7,7 +7,12 @@ import { openCatalog } from "../host/catalog.ts";
 import { parseEntryLine, retention, type Row } from "../host/ledger.ts";
 import { roundHalfEven } from "../outcomes/entry.ts";
 import { norm, resolver, type Resolve } from "../reviewer-selection/entry.ts";
-import { needsTierActionCheck, floatRepr, stringRepr } from "./history-shared.ts";
+import {
+  compareCodePoints,
+  needsTierActionCheck,
+  floatRepr,
+  stringRepr,
+} from "./history-shared.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const EVENTS = ["select", "complete", "escalate", "usage"];
@@ -283,7 +288,7 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
   }
   for (const attempt of attempts) countFinish(attempt);
   return Array.from(groups.values()).sort(
-    (a, b) => b.refs.size - a.refs.size || (a.key < b.key ? -1 : Number(a.key > b.key)),
+    (a, b) => b.refs.size - a.refs.size || compareCodePoints(a.key, b.key),
   );
 }
 

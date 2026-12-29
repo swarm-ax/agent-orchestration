@@ -1,6 +1,5 @@
 import { isPrintableText } from "../commands/landing/forge/forge-text.ts";
 import { parseFlagsWith, type Spec } from "../commands/shared/argv.ts";
-import { strip } from "../core/yaml.ts";
 import { joinAttempts, type Attempt, type Canonical } from "../outcomes/entry.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
 import { text } from "./argv.ts";
@@ -17,6 +16,7 @@ import {
   outcomeTime,
   type Arms,
 } from "./history-compare-metrics.ts";
+import { compareCodePoints, strip } from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 type Selector = { label: string; model: string; provider: string; effort: string };
@@ -109,7 +109,7 @@ function collect(
       groups.set(key, arms);
     }
   }
-  const sorted = [...groups].sort(([a], [b]) => compareStrata(a, b));
+  const sorted = [...groups].sort(([a], [b]) => compareCodePoints(a, b));
   return { sorted, unattributed, unqualified };
 }
 
@@ -175,16 +175,4 @@ function comparisonLines(selectors: Selectors, groups: ReturnType<typeof collect
       `advisory: ${unqualified} attempt(s) with a completion lack provider or effort required by --compare`,
     );
   return [...lines, `ok: ${sorted.length} stratum/strata`];
-}
-
-// Python orders strings by Unicode code point, including supplementary characters.
-function compareStrata(a: string, b: string): number {
-  let index = 0;
-  while (index < a.length && index < b.length) {
-    const left = a.codePointAt(index) ?? 0;
-    const right = b.codePointAt(index) ?? 0;
-    if (left !== right) return left - right;
-    index += left > 0xffff ? 2 : 1;
-  }
-  return a.length - b.length;
 }

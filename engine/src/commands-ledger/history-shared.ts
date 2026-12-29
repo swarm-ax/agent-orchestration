@@ -1,6 +1,8 @@
 import type { Row } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
+export { strip } from "../core/yaml.ts";
+
 const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z`);
 const PROVIDER_ID = pythonRegex(String.raw`^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z`);
 const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
@@ -52,3 +54,15 @@ export const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}
 export const ODD_WINDOW = pythonRegex(
   String.raw`context_window(?!["']?[ \t]*:[ \t]*[0-9]+[ \t]*(?:[,}\]#\r\n]|\Z))`,
 );
+
+// Python orders strings by Unicode code point, including supplementary characters.
+export function compareCodePoints(a: string, b: string): number {
+  let index = 0;
+  while (index < a.length && index < b.length) {
+    const left = a.codePointAt(index) ?? 0;
+    const right = b.codePointAt(index) ?? 0;
+    if (left !== right) return left - right;
+    index += left > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
+}
