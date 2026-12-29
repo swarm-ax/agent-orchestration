@@ -9,6 +9,7 @@ import test from "node:test";
 import { setRpcNoStdin } from "../stdin-handover.ts";
 import { readArgs } from "./result.ts";
 import { targetCorrection } from "./verdict-correction.ts";
+import { recordedCycle } from "./verdict-final-cycle.ts";
 
 const PLAIN = "## Orchestration\n\n- Repo-name: r\n";
 const PROD = `${PLAIN}- Prod-remote: upstream\n`;
@@ -91,9 +92,36 @@ void test("the correction check refuses a special checkout policy", () => {
     const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
     const args = ["--ref", "task-1", "--base", head, "--head", head];
     const parsed = readArgs(args, ["--ref", "--base", "--head"], []);
-    assert.throws(() => requireNoCorrection(new Map(), where, parsed), {
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
       message: "unreadable repo policy",
     });
+  } finally {
+    setRpcNoStdin(prior);
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+void test("the recorded correction cycle refuses special assets", () => {
+  const work = mkdtempSync("/tmp/dispatch-cycle-");
+  const assetsPath = join(work, "assets.yaml");
+  // A character device reads as empty, so only the descriptor check can refuse it.
+  symlinkSync("/dev/null", assetsPath);
+  const prior = setRpcNoStdin(true);
+  const target = { error: "", rangeError: "", fresh: true, policy: {}, capPolicy: {} };
+  const history = { caps: [], rounds: [], repo: "o/r", ref: "beds" };
+  const source = { assets: new Map(), assetsPath };
+  try {
+    assert.throws(
+      () =>
+        recordedCycle(
+          target as unknown as Parameters<typeof recordedCycle>[0],
+          { base: "a", head: "b" } as Parameters<typeof recordedCycle>[1],
+          history,
+          source,
+          { cwd: work, repoRoot: work, assetsPath: source.assetsPath, env: {} },
+        ),
+      { code: "EINVAL" },
+    );
   } finally {
     setRpcNoStdin(prior);
     rmSync(work, { recursive: true, force: true });

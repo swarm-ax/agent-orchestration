@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { readRegularFile } from "../../regular-file.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { archivesOf, suffixesOf } from "../ledger/reader.ts";
 import {
@@ -17,7 +16,7 @@ import {
 } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
-import { skillFile, textOf } from "./files.ts";
+import { readBounded, skillFile, textOf } from "./files.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -104,7 +103,7 @@ export function physical(path: string): string {
 export function skillVersion(): string {
   let text = "";
   try {
-    text = readRegularFile(skillFile("SKILL.md"), "utf8");
+    text = textOf(readBounded(skillFile("SKILL.md"), 1 << 20), 1 << 20) ?? deferNow("unreadable");
   } catch {
     return deferNow("skill version needs Python");
   }
