@@ -67,7 +67,8 @@ function checkCombination(flags: Flags): void {
 
 /**
  * `orch.py history`: the default listing, `--gates` and `--context` over a single-file ledger, the
- * usage summaries, flag-combination refusals and read-only model events. It never writes.
+ * usage summaries, flag-combination refusals and read-only model events. Only probes the write lock
+ * via `tryLockDb` when reporting already-recorded fast service-tier runs (never writes ledger rows).
  */
 export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
@@ -92,7 +93,7 @@ export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerComma
     if (flags.has("--gates")) return gateView(flags, source);
     if (flags.has("--since") || flags.has("--repo"))
       refuse("use --since with history --gates or --compare, and --repo with --gates");
-    if (usage) return usageView(flags, source.folder, () => source.checkTiers());
+    if (usage) return usageView(flags, source.folder, source);
     if (flags.has("--context")) return contextView(flags, source, env);
     if (flags.has("--hide-amounts")) refuse("use --hide-amounts with history --usage or --context");
     const { code, lines } = listHistory(source, {
