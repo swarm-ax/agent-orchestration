@@ -45,7 +45,12 @@ void test("pythonOracleMode skips only on exact AO_ALLOW_PYTHON=0", () => {
 void test("runPythonOracle throws clear error when python3 is missing and returns raw bytes", () => {
   assert.throws(
     () => runPythonOracle(["-c", "pass"], { env: MISSING_ENV }),
-    /python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly/u,
+    (error: NodeJS.ErrnoException & { cause?: unknown }) =>
+      /python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly/u.test(
+        error.message,
+      ) &&
+      error.code === "ENOENT" &&
+      error.cause !== undefined,
   );
   const stub = makeStub(`printf 'ok\\n'`);
   try {
@@ -93,6 +98,10 @@ void test("readGolden rejects BOM, invalid UTF-8, host paths, and dates", () => 
       '["/var"]',
       '["/tmp"]',
       '["/Users"]',
+      JSON.stringify([`${"/dev"}/shm/agent-473/run`]),
+      '["/proc/17947/cwd"]',
+      '["/sys/fs/cgroup/ci"]',
+      '["/srv/agent/cache"]',
       '["config;/home/alice/file"]',
       '["</home/alice/a>"]',
       '["path->/opt/a"]',
@@ -159,14 +168,54 @@ void test("writeGoldenAtomically preserves previous golden and cleans temp on wr
   }
 });
 
-void test("no engine test imports regen-golden", () => {
-  const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
-  const grep = spawnSync(
-    "git",
-    ["grep", "-n", "-E", `from ['"][^'"]*regen-golden`, "--", "engine/**/*.test.ts"],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  assert.equal(grep.stdout.trim(), "");
+const REGEN_IMPORT_RE =
+  /(?:\b(?:import|export)\s+(?:[^;"']*?\s+from\s+)?|\b(?:import|require)\s*\(\s*)["'`][^"'`]*regen-golden[^"'`]*["'`]/u;
+
+function walkTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkTsFiles(full));
+    else if (entry.isFile() && entry.name.endsWith(".ts")) out.push(full);
+  }
+  return out;
+}
+
+void test("no engine source or test file imports regen-golden", () => {
+  for (const sample of [
+    `import { x } from "./regen-golden.ts";`,
+    `import "./regen-golden.ts";`,
+    `export { x } from "./regen-golden.ts";`,
+    `await import("./regen-golden.ts");`,
+    `require("./regen-golden.ts");`,
+  ]) {
+    assert.ok(REGEN_IMPORT_RE.test(sample), `expected guard to catch: ${sample}`);
+  }
+  const engineRoot = fileURLToPath(new URL("..", import.meta.url));
+  const files = [
+    ...walkTsFiles(join(engineRoot, "src")),
+    ...walkTsFiles(join(engineRoot, "tooling")),
+  ].filter((f) => !f.endsWith("/regen-golden.ts") && !f.endsWith("/python-oracle.test.ts"));
+  assert.ok(files.length > 0, "expected to scan engine TypeScript files");
+  const hits = files.filter((f) => REGEN_IMPORT_RE.test(readFileSync(f, "utf8")));
+  assert.deepStrictEqual(hits, []);
+});
+
+void test("regen-golden CLI refuses CI=true and CI= without python3", () => {
+  const engineRoot = fileURLToPath(new URL("..", import.meta.url));
+  const golden = join(engineRoot, "src/commands-routing/fixtures/rank-notes.golden.json");
+  const before = readFileSync(golden);
+  for (const ci of ["true", ""]) {
+    const res = spawnSync(process.execPath, ["tooling/regen-golden.ts", "rank-notes"], {
+      cwd: engineRoot,
+      env: { CI: ci, PATH: "/nonexistent" },
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    assert.notEqual(res.status, 0, `expected non-zero exit for CI=${JSON.stringify(ci)}`);
+    assert.match(res.stderr, /forbidden when CI is set/u);
+  }
+  assert.deepStrictEqual(readFileSync(golden), before);
 });
 
 void test("writeGoldenAtomically normalizes dotdot paths and rejects non-regular targets", () => {
@@ -178,7 +227,7 @@ void test("writeGoldenAtomically normalizes dotdot paths and rejects non-regular
     mkdirSync(join(outside, "deep"), { recursive: true });
     writeFileSync(join(outside, "fixture.json"), '["outside-old"]\n', "utf8");
     symlinkSync(join(outside, "deep"), join(root, "hop"));
-    writeGoldenAtomically(join(root, "hop", "..", "fixture.json"), '["repo-new"]\n', root);
+    writeGoldenAtomically(`${root}/hop/../fixture.json`, '["repo-new"]\n', root);
     assert.equal(readFileSync(join(outside, "fixture.json"), "utf8"), '["outside-old"]\n');
     assert.equal(readFileSync(join(root, "fixture.json"), "utf8"), '["repo-new"]\n');
 
