@@ -178,7 +178,7 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
   if (expectedBaseSha !== "" && baseSha !== expectedBaseSha)
     return none(`bisect probe invalidated: main advanced from ${expectedBaseSha} to ${baseSha}`);
-  const batch = steps.planUnjudged(repo, baseSha, pulls, []);
+  const batch = steps.planUnjudged(repo, baseSha, pulls, [], deps.sealEnabled);
   const { entries, mergeTipSha, conflicts, ejected } = batch;
   log.push(...steps.explain(batch, queued));
   const same = entries.length === prNumbers.length;

@@ -21,6 +21,7 @@ export type Deps = {
   github: Pick<GitHub, "openPulls" | "findDispatchedRun" | "rerunFailedJobs">;
   actions: Actions;
   now: () => number;
+  sealEnabled?: boolean;
 };
 type Ids = "batchId" | "candidateSha" | "expectedBaseSha" | "expectedProbeTree";
 export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
@@ -87,7 +88,13 @@ async function recover(deps: Deps, wal: ActiveWal, runId: number, prefix = SHADO
   }
   return `batch ${wal.batchId}: asked run ${prior} to rerun its failed jobs`;
 }
-function planUnjudged(repo: string, baseSha: string, pulls: PullSnapshot[], judged: string[]) {
+function planUnjudged(
+  repo: string,
+  baseSha: string,
+  pulls: PullSnapshot[],
+  judged: string[],
+  sealEnabled = false,
+) {
   const { admitted } = admit(pulls);
   const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
   const lineage = (item?: AdmittedPull): number[] =>
@@ -97,7 +104,7 @@ function planUnjudged(repo: string, baseSha: string, pulls: PullSnapshot[], judg
   for (;;) {
     const kept = new Set(fresh.flatMap(lineage));
     const wanted = pulls.filter(({ number }) => kept.has(number) || !byNumber.has(number));
-    const batch = planBatch({ repo, baseSha, pulls: wanted });
+    const batch = planBatch({ repo, baseSha, pulls: wanted, sealEnabled });
     const merged = new Set(batch.entries.map((entry) => entry.number));
     const failed = new Map(batch.conflicts.map((conflict) => [conflict.number, conflict]));
     const stuck =
@@ -115,6 +122,7 @@ function explain(batch: ReturnType<typeof planBatch>, queued: ReadonlySet<number
   const { conflicts, overCap } = batch;
   const refused = [...batch.waiting, ...batch.ejected].filter(({ number }) => queued.has(number));
   return [
+    ...batch.notes,
     ...refused.map(({ number, reason }) => `- #${number} not admitted: ${reason}`),
     ...conflicts.map((c) => `- #${c.number} ${c.action}: ${c.reason} ${JSON.stringify(c.files)}`),
     ...overCap.map((number) => `- #${number} is over the batch cap`),
@@ -142,7 +150,7 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const open = new Map(pulls.map((pull) => [judgedKey(baseSha, pull), pull.baseRef]));
   const shadowJudged = (wal?.shadowJudged ?? []).filter((key) => open.has(key));
   const skip = prNumbers.length === 0 ? shadowJudged : [];
-  const batch = planUnjudged(repo, baseSha, pulls, skip);
+  const batch = planUnjudged(repo, baseSha, pulls, skip, deps.sealEnabled);
   const { entries, mergeTipSha } = batch;
   lines.push(...explain(batch, queued));
   const probed =
@@ -333,6 +341,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   const actionsToken = need("ACTIONS_TOKEN");
   const deps: live.LiveDeps = {
     repo: process.cwd(),
+    sealEnabled: env["LAND_QUEUE_SEAL"] === "true",
     now: Date.now,
     steps: sharedSteps,
     github,

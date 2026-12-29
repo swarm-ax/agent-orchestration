@@ -147,20 +147,23 @@ function batchChain(root: string, options: MarkerOptions) {
 }
 
 /** A sealed batch holds exactly the marker of its own engine sources. */
-function checkSeal(root: string, options: MarkerOptions): MarkerRunResult {
+function checkSeal(root: string, options: MarkerOptions, allowNewRules = false): MarkerRunResult {
   const headRef = options.headRef ?? "HEAD";
   const { headFullHash } = evaluateMarker(root, options);
-  const mergeBase = findMergeBase(root, options.baseRef, headRef);
   const listed = hashMod.runGit(root, ["ls-tree", "-z", headRef, "--", `${MARKER_DIR}/`]);
   const markers = [...readMarkers(root, headRef)];
   const [name = ""] = markers;
   // The queue hashes with main's rules and this check with the batch's own, so a batch that changes
   // the rules may hold any new 64-hex name; the next batch is sealed by the new rules.
   const rules = "engine/tooling/engine-source-hash.ts";
-  const newRules = () =>
-    hashMod.runGit(root, ["diff", "--name-only", mergeBase, headRef, "--", rules]) !== "" &&
-    name.length === 64 &&
-    !readMarkers(root, mergeBase).has(name);
+  const newRules = () => {
+    if (!allowNewRules || name.length !== 64) return false;
+    const mergeBase = findMergeBase(root, options.baseRef, headRef);
+    return (
+      hashMod.runGit(root, ["diff", "--name-only", mergeBase, headRef, "--", rules]) !== "" &&
+      !readMarkers(root, mergeBase).has(name)
+    );
+  };
   const single = listed.split("\0").filter(Boolean).length === 1 && markers.length === 1;
   if (single && (name === headFullHash || newRules())) return { exitCode: 0, output: "" };
   return {
@@ -174,7 +177,7 @@ function checkBatch(root: string, options: MarkerOptions): MarkerRunResult | und
   const { merges, tails } = batchChain(root, options);
   const [tail] = tails;
   if (tail !== undefined) {
-    if (tails.length === 1 && isSealCommit(root, tail)) return checkSeal(root, options);
+    if (tails.length === 1 && isSealCommit(root, tail)) return checkSeal(root, options, true);
     const touches = (commit: string) =>
       hashMod.runGit(root, ["diff", "--name-only", `${commit}^`, commit, "--", MARKER_DIR]) !== "";
     if (!tails.some(touches)) return undefined;
@@ -185,6 +188,8 @@ function checkBatch(root: string, options: MarkerOptions): MarkerRunResult | und
     return { exitCode: 1, output };
   }
   if (merges.length < 2) return undefined;
+  // A batch can already have the exact seal tree, so the planner skips an empty tail.
+  if (checkSeal(root, options).exitCode === 0) return { exitCode: 0, output: "" };
   const missing = merges.filter((range) => evaluateMarker(root, range).status === "missing");
   const lines = missing.map(
     ({ headRef }) =>
