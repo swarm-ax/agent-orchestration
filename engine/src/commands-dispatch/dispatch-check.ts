@@ -28,6 +28,7 @@ import {
   type readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
+import { claimRefusal } from "./verdict-claim.ts";
 import {
   finalCheckout,
   mismatchedImplementerRange,
@@ -139,7 +140,9 @@ function selectionRefusal(
         deferNow("the receipt is for another repository");
     }
     if (!attemptArgs.flags.has("--final-review")) {
-      const refusal = refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+      const refusal =
+        claimRefusal(ref, found, attemptArgs.flags) ??
+        refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };

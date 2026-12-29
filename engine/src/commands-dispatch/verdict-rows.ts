@@ -62,7 +62,8 @@ export function inheritLegacyCapIdentity(claim: Map<string, PyJson>): void {
 }
 
 /** Built on the parsed receipt, so that its floats stay floats. */
-export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan): Row {
+export function boundRow(plan: Plan): Row {
+  const { receipt, subject, now, settings, run, worker, shadow } = plan;
   if (receipt === null) throw new Error("no receipt to bind");
   const { provider, model, effort, executed, requested, missing } = settings;
   const isOk = missing.length === 0;
@@ -77,7 +78,7 @@ export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan):
   const bound: Record<string, unknown> = {
     event: "select",
     ts: now,
-    ref: cleanRef(receipt.get("ref") as string),
+    ref: cleanRef(subject.ref),
     worker_run: run,
     exact_run: true,
     requested: receipt.get("rung"),
