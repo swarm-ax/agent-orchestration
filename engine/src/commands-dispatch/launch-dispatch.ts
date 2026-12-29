@@ -138,17 +138,42 @@ export function dispatchLaunch(
   if ("status" in ready) return ready;
   const { spec, specAbs, target } = ready;
   const slug = slugOf(spec.title);
-  const planPath = spec.plan !== undefined ? roles.resolvePlanPath(specAbs, spec.plan) : undefined;
-  const planFailure = roles.checkLaunchPlan(
-    planPath,
-    spec,
-    specAbs,
-    options,
+  const path =
+    spec.plan === undefined
+      ? undefined
+      : roles.resolvePlanPath(specAbs, spec.plan, env.env?.HOME ?? process.env.HOME);
+  const plan = roles.checkLaunchPlan(path, spec.multiItem, options, target, env, spec.title);
+  if (plan.report !== undefined) return plan.report;
+  const dispatch = dispatchCheckedPlan(
+    ready,
+    slug,
+    plan.path,
+    cliAvailable,
     cliHarness,
     env,
-    slug,
+    options,
   );
-  if (planFailure !== undefined) return planFailure;
+  if (dispatch.status === "defer" || plan.notes.length === 0) return dispatch;
+  const notes = plan.notes.join("\n") + "\n";
+  const preview = options.printBrief === true;
+  return {
+    status: "handled",
+    exitCode: dispatch.exitCode,
+    stdout: preview ? dispatch.stdout : notes + dispatch.stdout,
+    stderr: preview ? notes + dispatch.stderr : dispatch.stderr,
+  };
+}
+
+function dispatchCheckedPlan(
+  ready: Exclude<ReturnType<typeof prepareLaunch>, DispatchResult>,
+  slug: string,
+  planPath: string | undefined,
+  cliAvailable: string | undefined,
+  cliHarness: string | undefined,
+  env: DispatchEnv,
+  options: briefs.BriefOptions,
+): DispatchResult {
+  const { spec, specAbs, target } = ready;
   requireSupportedSpec(spec, options);
   const assets = staticLaunchAssets(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");

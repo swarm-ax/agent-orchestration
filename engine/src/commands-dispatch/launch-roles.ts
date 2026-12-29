@@ -2,13 +2,32 @@
 import { createHash } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 
-import { safeRealPath } from "./launch-payload.ts";
+import { cleanupStaleLaunchPayloads, safeRealPath } from "./launch-payload.ts";
 import type { LaunchResolveResult } from "./launch-resolve.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
 import { shellQuote } from "./pycompat.ts";
-import type { DispatchEnv } from "./result.ts";
+import { action, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
-export { checkLaunchPlan, formatResolveFailure, resolvePlanPath } from "./launch-plan-gate.ts";
+export { checkLaunchPlan } from "./launch-plan-gate.ts";
+export { resolvePlanPath } from "./launch-plan-read.ts";
+
+type ResolveFailure = Exclude<LaunchResolveResult, { kind: "resolved" }>;
+export function formatResolveFailure(
+  r: ResolveFailure,
+  specAbs: string,
+  cliHarness: string | undefined,
+  specHarness: string,
+): DispatchResult {
+  if (r.kind === "missing-effort-key") {
+    const cleaned = cleanupStaleLaunchPayloads(specAbs, cliHarness ?? (specHarness || "t3"));
+    return handled(r.exitCode, [
+      ...(r.errors ?? []),
+      ...cleaned,
+      `error: 1 problem(s); action: ${r.action}`,
+    ]);
+  }
+  return handled(r.exitCode, [...r.preNotes, ...r.notes, ...(r.errors ?? []), action(r.action)]);
+}
 
 export type ResolvedOffer = Extract<LaunchResolveResult, { kind: "resolved" }>;
 

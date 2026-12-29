@@ -148,11 +148,37 @@ function runNativeCli(args: readonly string[], ctx: ReturnType<typeof fixture>) 
   return { status: "handled", exitCode: cli.status, stdout: cli.stdout, stderr: cli.stderr };
 }
 
+const VALID_PLAN = "# Wave\n\n## Current state\n\n- State: running\n- Owner: coordinator\n";
+const ITEM_PAUSE =
+  VALID_PLAN +
+  '<!-- orch:paused {"item slice": "wait"} -->\n\n' +
+  "| ID | Item | State | PR / issue | Needs owner |\n" +
+  "| --- | --- | --- | --- | --- |\n" +
+  "| slice | Slice | running | prune-cherry | no |\n";
+const MANAGED_PREVIEW =
+  COMPILED.replace("role: implementer", "role: orchestrator") + "plan: plan.md\n";
+
 for (const [name, spec, flags, status] of [
   ["Codex resume payload", SPEC, RESUME, 0],
   ["resume with empty gate index", SPEC, RESUME, 0],
   ["resume preserves an unrelated gate with Unicode metadata", SPEC, RESUME, 0],
   ["resume with custom output", SPEC, [...RESUME, "--out", "new/resume.json"], 0],
+  ["managed resume", MANAGED, RESUME, 0],
+  ["managed custom output", MANAGED, ["--out", "new/managed.json"], 0],
+  ["managed preview", MANAGED_PREVIEW, ["--print-brief"], 0],
+  ["held preview", MANAGED_PREVIEW, ["--print-brief"], 0],
+  ["invalid preview plan", MANAGED_PREVIEW, ["--print-brief"], 1],
+  ["held item by title ref", MANAGED, [], 0],
+  ["held resume by sidecar", MANAGED, RESUME, 0],
+  ["unrelated resume sidecar", MANAGED, RESUME, 0],
+  ["held resume by scanned sidecar", SPEC, RESUME, 0],
+  ["unrelated scanned resume pause", SPEC, RESUME, 0],
+  [
+    "punctuation title ignores the fallback payload slug for pause matching",
+    SPEC.replace("prune cherry", '"***"'),
+    [],
+    0,
+  ],
   ["compiled print brief", COMPILED, ["--print-brief"], 0],
   ["invalid compiled brief to stderr", COMPILED, ["--print-brief"], 1],
   ["resume requires Codex", SPEC, ["--resume", UUID], 1],
@@ -180,6 +206,46 @@ for (const [name, spec, flags, status] of [
     const ctx = fixture(t, spec);
     const args = command(flags);
     const setup = () => {
+      if (spec === MANAGED || spec === MANAGED_PREVIEW) {
+        const content =
+          name === "held preview"
+            ? VALID_PLAN + '<!-- orch:paused {"plan": "wait"} -->\n'
+            : name === "invalid preview plan"
+              ? "# Missing state\n"
+              : name === "held item by title ref"
+                ? ITEM_PAUSE
+                : VALID_PLAN;
+        writeFileSync(join(ctx.cwd, "plan.md"), content);
+      }
+      if (name.includes("sidecar") || name === "unrelated scanned resume pause") {
+        const scanned = spec === SPEC;
+        const folder = scanned ? join(ctx.cwd, STATE, "plans") : ctx.cwd;
+        if (scanned) mkdirSync(folder);
+        const plan = ITEM_PAUSE.replace("prune-cherry", "elsewhere");
+        writeFileSync(join(folder, "plan.md"), plan);
+        writeFileSync(
+          join(folder, "plan.threads.json"),
+          JSON.stringify({
+            repo: "orchard",
+            threads: [
+              {
+                id: UUID,
+                ref: name.startsWith("held") ? "elsewhere" : "unrelated",
+                state: "running",
+                role: "implementer",
+              },
+            ],
+          }),
+        );
+      }
+      if (name.startsWith("punctuation title")) {
+        const folder = join(ctx.cwd, STATE, "plans");
+        mkdirSync(folder);
+        writeFileSync(
+          join(folder, "task.md"),
+          VALID_PLAN + '<!-- orch:paused {"plan": "wait"} -->\n',
+        );
+      }
       if (name === "resume with empty gate index")
         writeFileSync(join(ctx.cwd, STATE, "ledger.jsonl.gates.json"), "{}\n");
       if (name === "resume preserves an unrelated gate with Unicode metadata") {
@@ -207,6 +273,14 @@ for (const [name, spec, flags, status] of [
     });
     assert.ifError(python.error);
     assert.equal(python.status, status, python.stdout + python.stderr);
+    if (name.startsWith("held"))
+      assert.ok(
+        (python.stdout + python.stderr).includes(
+          name === "held preview" ? "action: hold plan plan" : "action: hold item plan",
+        ),
+      );
+    if (name.startsWith("unrelated"))
+      assert.ok(python.stdout.includes("action: run command from the payload"));
     const expected = snapshot(ctx.cwd, true);
     ctx.reset();
     setup();
@@ -246,20 +320,7 @@ for (const [name, spec, flags, reason] of [
     ["--run-id", "selection-2"],
     "compiled launch with run ID",
   ],
-  [
-    "managed preview",
-    COMPILED.replace("role: implementer", "role: orchestrator") + "plan: plan.md\n",
-    ["--print-brief"],
-    "managed brief preview needs Python",
-  ],
-  [
-    "session pause",
-    SPEC,
-    ["--harness", "codex", "--resume", UUID, "--out", "new/payload.json"],
-    "a plan may pause this Codex session",
-  ],
   ["compiled resume", COMPILED, RESUME, "compiled Codex resume needs Python"],
-  ["managed resume", MANAGED, RESUME, "managed Codex resume needs Python"],
   [
     "preview with discovery",
     COMPILED,
@@ -293,11 +354,6 @@ for (const [name, spec, flags, reason] of [
 ] as const) {
   await test(`${name} defers before any write or lock`, (t) => {
     const ctx = fixture(t, spec);
-    if (name === "session pause") {
-      const folder = join(ctx.cwd, STATE, "plans");
-      mkdirSync(folder);
-      writeFileSync(join(folder, "another-task.md"), "# Another task\n<!-- orch:paused plan -->\n");
-    }
     if (name === "unsupported lock") mkdirSync(ctx.assetsPath + ".lock.sqlite");
     if (name === "unrecognized gate")
       writeFileSync(join(ctx.cwd, STATE, "ledger.jsonl.gates.json"), '{"invalid":{}}');

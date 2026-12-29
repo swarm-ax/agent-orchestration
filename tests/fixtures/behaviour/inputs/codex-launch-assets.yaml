@@ -1,0 +1,10 @@
+version: 1
+providers:
+  - id: codex
+    status: ok
+    groups:
+      - name: fixture
+        models: [gpt-6-2-sol]
+        status: ok
+        used_percent: 10
+        resets_at: 2030-01-02T00:00:00Z

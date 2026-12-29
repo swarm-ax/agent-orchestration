@@ -82,16 +82,21 @@ function makeBox(t: test.TestContext): {
   };
 }
 
-await test("finding 1: owner pause matching slug defers without writing payload", (t) => {
+await test("finding 1: owner pause matching slug holds without writing payload", (t) => {
   const { work, state, env } = makeBox(t);
   writeFileSync(
     join(state, "plans/orchard.md"),
     '# Orchard\n\n## Current state\n\n<!-- orch:paused {"ref prune-cherry": "hold"} -->\n',
     "utf8",
   );
-  assert.throws(
-    () => dispatchLaunch("task.launch.yaml", skillFile("catalog.yaml"), undefined, undefined, env),
-    { message: "a plan may pause this ref" },
+  assert.deepEqual(
+    dispatchLaunch("task.launch.yaml", skillFile("catalog.yaml"), undefined, undefined, env),
+    {
+      status: "handled",
+      exitCode: 0,
+      stdout: "action: hold ref orchard/prune-cherry until the owner resumes it\n",
+      stderr: "",
+    },
   );
   assert.equal(existsSync(join(work, "task.payload.json")), false);
 });
