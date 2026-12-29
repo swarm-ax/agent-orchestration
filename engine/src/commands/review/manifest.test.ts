@@ -22,6 +22,7 @@ import {
   DELETED_DIGEST,
   DELETED_MODE,
   ignoredPaths,
+  manifestDigest,
   ManifestError,
   rangeManifest,
   validDigest,
@@ -265,6 +266,15 @@ void test("attachManifest and nodeTailHooks attach digest on dirty first round a
     assert.deepEqual(attachManifest(repo, { dirty: false, base, head: base, result: "clean" }), {});
     assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base, delta_from: base }), {});
     assert.deepEqual(attachManifest(repo, { dirty: true, base, head: "0".repeat(40) }), {});
+    assert.deepEqual(
+      attachManifest(repo, { dirty: true, base, head: base, candidate_sha256: "b".repeat(64) }),
+      {},
+    );
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base, resolves: ["r0"] }), {});
+    assert.deepEqual(
+      attachManifest(repo, { dirty: true, base, head: base, scope: "range-diff" }),
+      {},
+    );
 
     git(repo, "update-index", "--assume-unchanged", "keep.txt");
     try {
@@ -272,5 +282,57 @@ void test("attachManifest and nodeTailHooks attach digest on dirty first round a
     } finally {
       git(repo, "update-index", "--no-assume-unchanged", "keep.txt");
     }
+
+    git(repo, "checkout", "--", "keep.txt");
+    assert.deepEqual(attachManifest(repo, { dirty: true, base, head: base, result: "clean" }), {});
+  });
+});
+
+void test("manifestDigest matches pinned orch-review-manifest-v1 golden vector", () => {
+  const digest = manifestDigest("a".repeat(40), [
+    { path: Buffer.from("gone.txt"), mode: DELETED_MODE, digest: DELETED_DIGEST },
+    { path: Buffer.from("a.txt"), mode: "100644", digest: sha256("hello\n") },
+  ]);
+  assert.equal(digest, "21affd09495498295ca5f923586ef0e507f27c648b8fc5e1d43775d1d7c04068");
+});
+
+void test("non-UTF-8 symlink target hashes raw bytes without U+FFFD collision", () => {
+  withRepo((repo, base) => {
+    const rawTarget = Buffer.from([0x74, 0x61, 0x72, 0x67, 0x65, 0x74, 0x2d, 0xff]);
+    const replacementTarget = Buffer.from("target-\ufffd", "utf8");
+    const linkPath = join(repo, "badlink");
+
+    symlinkSync(replacementTarget, linkPath);
+    const replacementDigest = workingTreeManifest(repo, base);
+    unlinkSync(linkPath);
+
+    symlinkSync(rawTarget, linkPath);
+    const rawEntries = workingTreeEntries(repo, base);
+    const rawDigest = workingTreeManifest(repo, base);
+    assert.equal(hasEntry(rawEntries, "badlink", "120000", sha256(rawTarget)), true);
+    assert.notEqual(rawDigest, replacementDigest);
+
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "commit raw symlink");
+    const head = git(repo, "rev-parse", "HEAD");
+    assert.equal(rawDigest, committedManifest(repo, base, head));
+  });
+});
+
+void test("scanUntrackedHazards rejects untracked nested fifo and nested .git but prunes ignored dir", () => {
+  withRepo((repo, base) => {
+    mkdirSync(join(repo, "sub"));
+    mkfifo(join(repo, "sub", "hidden.fifo"));
+    assert.throws(() => workingTreeManifest(repo, base), ManifestError);
+    unlinkSync(join(repo, "sub", "hidden.fifo"));
+
+    mkdirSync(join(repo, "sub", ".git"));
+    assert.throws(() => workingTreeManifest(repo, base), ManifestError);
+    rmSync(join(repo, "sub"), { recursive: true, force: true });
+
+    writeFileSync(join(repo, ".gitignore"), "ignored_dir/\n");
+    mkdirSync(join(repo, "ignored_dir"));
+    mkfifo(join(repo, "ignored_dir", "nested.fifo"));
+    assert.equal(validDigest(workingTreeManifest(repo, base)), true);
   });
 });

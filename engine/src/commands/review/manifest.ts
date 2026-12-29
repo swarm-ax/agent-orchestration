@@ -168,9 +168,7 @@ function statWorkingEntry(fsPath: string, oldMode: string) {
       return {
         kind: "present",
         mode: "120000",
-        digest: createHash("sha256")
-          .update(Buffer.from(readlinkSync(fsPath), "utf8"))
-          .digest(),
+        digest: createHash("sha256").update(readlinkSync(fsPath, "buffer")).digest(),
       } as const;
     } catch {
       throw new ManifestError("unreadable symlink");
