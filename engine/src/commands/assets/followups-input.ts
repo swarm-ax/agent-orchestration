@@ -5,7 +5,7 @@ import {
 } from "../../commands-routing/types.ts";
 import { strip } from "../../core/yaml.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
-import { finish, handled } from "../shared/result.ts";
+import { finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { detectHarness } from "./provider-aliases.ts";
 
 export function readDiscovery(
@@ -19,7 +19,7 @@ export function readDiscovery(
     const result = guardedRouting(() => {
       pairs = offeredPairs(
         raw,
-        { env, cwd, assetsPath: "", repoRoot: "" },
+        { cwd, assetsPath: "", repoRoot: "", env },
         "followups",
         undefined,
         source,
@@ -41,9 +41,9 @@ export function readDiscovery(
   return { available: pairs, harness };
 }
 
-export const refAdvisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+const refAdvisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
 
-export function cleanRefArgs(argv: readonly string[]): {
+function cleanRefArgs(argv: readonly string[]): {
   argv: readonly string[];
   changed: boolean;
 } {
@@ -68,4 +68,19 @@ export function cleanRefArgs(argv: readonly string[]): {
     changed = true;
   }
   return { argv: safe, changed };
+}
+
+export function withFollowupRefs(
+  argv: readonly string[],
+  run: (safe: readonly string[]) => CommandResult,
+): CommandResult {
+  const safe = cleanRefArgs(argv);
+  const result = guarded(() => run(safe.argv));
+  if (!safe.changed || result.status !== "handled") return result;
+  return {
+    status: "handled",
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: refAdvisory + result.stderr,
+  };
 }

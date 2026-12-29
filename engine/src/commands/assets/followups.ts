@@ -18,7 +18,7 @@ import {
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
-import { cleanRefArgs, readDiscovery, refAdvisory } from "./followups-input.ts";
+import { readDiscovery, withFollowupRefs } from "./followups-input.ts";
 import * as listing from "./followups-read.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
@@ -389,10 +389,6 @@ function prepareFollowups(
 export function runFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
   return guarded(() => {
     if (argv[0] !== "followups") deferNow("not a followups command");
-    const safe = cleanRefArgs(argv);
-    const result = guarded(() => execFollowups(parseArgs(safe.argv), safe.argv, options));
-    return safe.changed && result.status === "handled"
-      ? { ...result, stderr: refAdvisory + result.stderr }
-      : result;
+    return withFollowupRefs(argv, (safe) => execFollowups(parseArgs(safe), safe, options));
   });
 }
