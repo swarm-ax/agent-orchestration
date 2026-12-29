@@ -1,7 +1,7 @@
 // Pure TypeScript port of the uncovered real-path scenarios from tests/test_concurrency_contract.py
 // (Part of #618, PR 5b prep). No Python subprocesses are spawned here.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
   existsSync,
@@ -22,6 +22,8 @@ import { runBoard, runTick } from "../commands/board/entry.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 
 const LEDGER_LOCK = ".write.lock.sqlite";
+const ORCH = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
 const isHex64 = (value: string): boolean => {
   if (value.length !== 64) return false;
   for (let i = 0; i < value.length; i++) {
@@ -457,17 +459,20 @@ await test("TS board, tick, and retro-check read growing repository fleets", (t)
     writeFileSync(ledger, ledgerAppend, { flag: "a" });
     previous = count;
 
-    // With friction rows present, TS board defers backlog ranking to Python.
-    const boardWithFriction = runBoard(["--full", "--now", NOW], {
+    // With friction rows present, TS board ranks the backlog over the whole fleet, as Python does.
+    // The earlier tick's conversation alerts add recovery steps, which defer: drop them first.
+    rmSync(join(plansDir, ".conversations.tick.json"), { force: true });
+    const ranked = boardText(dir, assets, env);
+    const python = spawnSync("python3", ["-I", ORCH, "board", "--full", "--now", NOW], {
       cwd: dir,
-      home: dir,
-      assetsPath: assets,
-      env,
+      encoding: "utf8",
+      env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
     });
-    assert.deepEqual(boardWithFriction, {
-      status: "defer",
-      reason: "backlog ranking needs Python",
-    });
+    assert.equal(python.status, 0, python.stderr);
+    assert.equal(ranked, python.stdout);
+    for (let i = 0; i < count; i++) {
+      assert.ok(ranked.includes(`fixture-${i}`), `board missing fixture-${i}`);
+    }
 
     const tick = runTick(["--snapshot", snapshot, "--now", NOW], {
       cwd: dir,
@@ -478,6 +483,13 @@ await test("TS board, tick, and retro-check read growing repository fleets", (t)
     assert.equal(tick.status, "handled", tick.status === "defer" ? tick.reason : "");
     assert.equal(tick.exitCode, 0, tick.stderr + tick.stdout);
     assert.ok(tick.stdout.includes(`conversations: ${count} no-thread`), tick.stdout);
+    assert.deepEqual(
+      runBoard(["--full", "--now", NOW], { cwd: dir, home: dir, assetsPath: assets, env }),
+      {
+        status: "defer",
+        reason: "conversation recovery needs Python",
+      },
+    );
 
     // Non-sandbox retro-check with assets.yaml present currently defers to Python.
     const retro = runRetroCommand("retro-check", ["--repo", `fixture-${count - 1}`], {

@@ -9,6 +9,7 @@ import type { Row } from "./board-plans.ts";
 import { isMap, own, type Json } from "./listing.ts";
 import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
+import { skillVersionNotes } from "./skill-version.ts";
 
 export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
 
@@ -57,7 +58,9 @@ export function prepareDelivery(
   nowIso: string,
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
-): { kind: "ok"; commit: () => DelOut } | { kind: "exit"; result: SelectionResult } {
+):
+  | { kind: "ok"; change: lock.Change; done: (error: string | undefined) => DelOut }
+  | { kind: "exit"; result: SelectionResult } {
   const flock = lock.findFlock();
   const path = join(pdir, ".board-nudges.json");
   lock.checkLockFile(path + ".lock");
@@ -109,14 +112,31 @@ export function prepareDelivery(
   const first = compute(loaded);
   if (first.kind === "exit") return (lock.touchLock(flock, path + ".lock"), first);
   const err = "Permission denied or write failed";
-  const commit = (): DelOut => {
-    let [fresh, last]: [DelOut, DelOk] = [first, first];
-    const next = (cur: Json) => (
-      (fresh = compute(cur)),
-      fresh.kind === "ok" ? ((last = fresh), body) : undefined
-    );
-    const e = lock.casCommit(flock, path, '{"days": {}}', raw, loaded, next, err);
-    return e === undefined ? fresh : ((last.error = e), last);
-  };
-  return { kind: "ok", commit };
+  let [fresh, last]: [DelOut, DelOk] = [first, first];
+  const build = (cur: Json) => (
+    (fresh = compute(cur)),
+    fresh.kind === "ok" ? ((last = fresh), body) : undefined
+  );
+  const done = (error: string | undefined) =>
+    error === undefined ? fresh : ((last.error = error), last);
+  const change = { path, missing: '{"days": {}}', raw, loaded, build, errMsg: err };
+  return { kind: "ok", change, done };
+}
+
+type Version = Extract<ReturnType<typeof skillVersionNotes>, { kind: "ok" }>;
+
+/**
+ * Write the version acknowledgement and the delivery record in one commit, so a deferral leaves
+ * neither. Without a delivery the version is written alone, as Python does before it fails.
+ */
+export function commitOwner(
+  ver: Version,
+  del: ReturnType<typeof prepareDelivery>,
+): { version: ReturnType<Version["done"]>; delivery: DelOut } {
+  const changes = del.kind === "ok" ? [ver.change, del.change] : [ver.change];
+  const failed = lock.casCommitAll(lock.findFlock(), changes);
+  const version = ver.done(failed?.at === 0 ? failed.message : undefined);
+  const delivery =
+    del.kind === "ok" ? del.done(failed?.at === 1 ? failed.message : undefined) : del;
+  return { version, delivery };
 }

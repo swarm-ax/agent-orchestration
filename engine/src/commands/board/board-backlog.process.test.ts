@@ -42,6 +42,21 @@ const answers: Spec[] = [
   },
 ];
 
+// Python reads `st_mtime` as a float and rounds it to the microsecond before it truncates.
+const stamps: Spec[] = [
+  "2026-03-04 00:00:00.999999800 UTC",
+  "2026-03-04 00:00:00.999999400 UTC",
+  "2026-03-03 23:59:59.999999900 UTC",
+].flatMap((touched) =>
+  [["--json"], ["--full"]].map((args) => ({
+    name: `a plan written ${touched}, ${args.join()}`,
+    plans: PLANS,
+    home,
+    args,
+    touched,
+  })),
+);
+
 const defers: Spec[] = [
   {
     name: "a repository Priority override",
@@ -56,6 +71,10 @@ const defers: Spec[] = [
 
 void test("board ranks ledger friction as Python does", async (t) => {
   for (const spec of answers) await t.test(spec.name, () => check(spec));
+});
+
+void test("board dates a plan as Python does", async (t) => {
+  for (const spec of stamps) await t.test(spec.name, () => check(spec));
 });
 
 void test("board defers a ranking it does not model", async (t) => {

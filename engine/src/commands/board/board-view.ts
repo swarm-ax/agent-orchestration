@@ -17,7 +17,12 @@ import type { Parsed } from "./args.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
-import { prepareDelivery, skillVersionNotes, type OwnerOpts } from "./owner-delivery.ts";
+import {
+  commitOwner,
+  prepareDelivery,
+  skillVersionNotes,
+  type OwnerOpts,
+} from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
 
@@ -265,10 +270,8 @@ function ownerSection(
     .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
   const cap = ctx.full ? undefined : CAP;
   const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
-  const vc = ver.commit();
+  const { version: vc, delivery: dc } = commitOwner(ver, del);
   if (vc.kind === "exit") return { exit: vc.result };
-  if (del.kind === "exit") return { exit: del.result };
-  const dc = del.commit();
   if (dc.kind === "exit") return { exit: dc.result };
   const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
   const ack = vc.ack === undefined ? undefined : "acknowledge: " + vc.ack;

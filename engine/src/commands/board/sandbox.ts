@@ -116,14 +116,27 @@ export function safePath(env: BoardEnv, path: string): string {
   return shown;
 }
 
+/**
+ * `datetime.fromtimestamp(st_mtime)` in seconds: `st_mtime` is the nearest double, and its
+ * fraction rounds half to even at the microsecond.
+ */
+function pythonMtime(ns: bigint): number {
+  const stamp = Number(ns / 1_000_000_000n) + 1e-9 * Number(ns % 1_000_000_000n);
+  const whole = Math.trunc(stamp);
+  const scaled = (stamp - whole) * 1e6;
+  let micros = Math.round(scaled);
+  if (micros - scaled === 0.5 && micros % 2 !== 0) micros -= 1;
+  return whole + micros / 1e6;
+}
+
 /** Content and modification time (seconds) from one descriptor, never a link or FIFO. */
 export function planSnapshot(path: string, maxBytes: number): { bytes: Buffer; mtime: number } {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const info = fstatSync(fd);
+    const info = fstatSync(fd, { bigint: true });
     const bytes = info.isFile() ? readBounded(fd, maxBytes) : undefined;
     if (bytes === undefined) return deferNow("plan is not a small regular file");
-    return { bytes, mtime: info.mtimeMs / 1000 };
+    return { bytes, mtime: pythonMtime(info.mtimeNs) };
   } finally {
     closeSync(fd);
   }
