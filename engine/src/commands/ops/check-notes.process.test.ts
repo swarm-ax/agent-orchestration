@@ -120,6 +120,19 @@ const HANDLED: Case[] = [
     local: LOCAL("{high: 40.0}", ", replaces: gpt-6-luna"),
   },
   { name: "emergency empty", assets: prefs("  approved_emergency: []\n") },
+  { name: "fast listed and unlisted", assets: prefs("  approved_fast: [acme, zed, zed]\n") },
+  {
+    name: "fast maps",
+    assets: prefs(
+      "  approved_fast: [{target: zed, tier: ultrafast}, {target: acme, until: reset:weekly}]\n",
+    ),
+  },
+  { name: "bad emergency string", assets: emergency("nope", "nope@max") },
+  { name: "bad fast string", assets: prefs('  approved_fast: ["bad target"]\n') },
+  {
+    name: "approval and escalation errors",
+    assets: prefs('  approved_fast: ["bad target"]\n  escalation: {max: 9}\n'),
+  },
   { name: "emergency ids", assets: emergency("claude-opus-5-5", "claude-opus-5-5@max", "acme:*") },
   { name: "emergency unlisted", assets: emergency("zed:*", "other/pool:*", "zed:*", "other:*") },
   {
@@ -182,9 +195,6 @@ const REFUSED: Case[] = [
   { name: "emergency null", assets: prefs("  approved_emergency: null\n") },
   { name: "emergency text", assets: prefs("  approved_emergency: claude\n") },
   ...[
-    "nope",
-    "claude-opus-5-5@high",
-    "nope@max",
     "3",
     "{target: nope}",
     "{until: reset}",
@@ -234,6 +244,22 @@ await test("well-formed preferences answer as Python does", { timeout: 600_000 }
   assert.deepEqual(
     HANDLED.filter((_, at) => results[at] !== true).map((spec) => spec.name),
     [],
+  );
+});
+
+await test("approval reports match Python", { timeout: 120_000 }, () => {
+  const cases = HANDLED.filter((spec) =>
+    [
+      "fast listed and unlisted",
+      "fast maps",
+      "bad emergency string",
+      "bad fast string",
+      "approval and escalation errors",
+    ].includes(spec.name),
+  );
+  assert.deepEqual(
+    answered(cases),
+    cases.map(() => true),
   );
 });
 

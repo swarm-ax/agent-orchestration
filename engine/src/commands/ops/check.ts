@@ -21,6 +21,8 @@ import {
   expandDiscovery,
   plainCatalog,
   preferenceWarnings,
+  approvalErrors,
+  safeApprovalPath,
   readDiscoveryText,
   type DiscoveryDiff,
 } from "./check-notes.ts";
@@ -40,6 +42,28 @@ const MAX_LIST = 1 << 20;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
+
+function reportAssets(checked: Yaml): Yaml {
+  const safe = escalationPreferences(checked).assets;
+  const prefs = safe.get("preferences");
+  if (!(prefs instanceof Map)) return safe;
+  const copy = new Map(prefs);
+  copy.delete("approved_fast");
+  return new Map(safe).set("preferences", copy);
+}
+
+function reportErrors(assets: Yaml, catalog: Yaml, path: string): string[] {
+  const approvals = approvalErrors(assets, catalog);
+  const errors = [...approvals, ...escalationPreferences(assets).errors];
+  if (approvals.length > 0 && (!safeApprovalPath(path) || errors.length > 10))
+    deferNow("approval error path needs Python's report");
+  if (errors.length === 0) return [];
+  const action =
+    approvals.length === errors.length
+      ? `action: fix ${errors[0]?.split(":", 1)[0]} and rerun orch.py check --assets ${path}`
+      : `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`;
+  return [...errors.map((error) => `error: ${error}`), action];
+}
 
 /**
  * The validated assets and merged catalog shared by `check` and the routing commands.
@@ -67,7 +91,7 @@ export function checkedAssets(
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, routingNow)) deferNow("the catalog needs Python's report");
-  const safe = validateEscalation ? escalationPreferences(checked).assets : checked;
+  const safe = validateEscalation ? reportAssets(checked) : checked;
   if (!plainAssets(safe, example, catalog))
     deferNow(
       transferring(assets) ? "repository transfers" : "the assets file needs the full check",
@@ -102,15 +126,12 @@ function cleanCheck(
     catalogPath,
     true,
   );
-  // Defers on an approval Python reports as an error, before the errors below are counted.
   const hygiene = catalogHygiene(pairs, assets, catalog, day, every);
-  const warnings = preferenceWarnings(assets, catalog, path, every, hygiene);
-  const errors = escalationPreferences(assets).errors;
-  if (errors.length > 0)
-    return handled(1, [
-      ...errors.map((error) => `error: ${error}`),
-      `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`,
-    ]);
+  const errors = reportErrors(assets, catalog, path);
+  const warnings = errors.some((line) => line.startsWith("error: assets preferences.approved_"))
+    ? []
+    : preferenceWarnings(assets, catalog, path, every, hygiene);
+  if (errors.length > 0) return handled(1, errors);
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
     pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
