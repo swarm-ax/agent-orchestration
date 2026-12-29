@@ -29,6 +29,7 @@ export type DispatchLedgerView = {
   real: string;
   entries: readonly LedgerEntry[];
   lineCount: number;
+  archived?: boolean;
   incompleteRunHistory?: boolean;
   malformed: 0 | 1 | 2;
   pending: GovernanceArchiveBatch["pending"];
@@ -113,6 +114,7 @@ export function loadDispatchLedger(
     if (carry.length > 0) consumeBlock(carry, entries, hold, state);
     return {
       real: scan.real,
+      archived: scan.archives.length > 0,
       entries,
       lineCount: state.pos,
       incompleteRunHistory: batch.entries.length !== batch.lineCount,

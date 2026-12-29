@@ -38,7 +38,7 @@ import {
   rangeRetry,
   unprovenForeignPull,
 } from "./verdict-final.ts";
-import { runVerdict, type LoadedAttempt } from "./verdict.ts";
+import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
   "--worker-run",
@@ -196,6 +196,16 @@ export function runDispatchCheck(
     );
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
+    if (
+      args.flags.has("--observed") &&
+      args.flags.has("--expected") &&
+      !args.flags.has("--worker-run")
+    ) {
+      checkContextChoices(args);
+      earlyArgDefers(args, flagValue(args, "--ref") ?? "");
+      exclusiveObservation(args);
+      return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
+    }
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
     const plain = [...args.flags.keys()].every(
