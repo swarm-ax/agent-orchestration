@@ -1,7 +1,7 @@
 import { fstatSync, lstatSync } from "node:fs";
 import process from "node:process";
 
-import { holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
+import { deferOnUnsafeLock, holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 const DESCRIPTOR = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
@@ -25,6 +25,10 @@ function lentByHolder(lockPath: string, env: Env): boolean {
   } catch {
     return false;
   }
+}
+
+export function checkLockPath(planPath: string): void {
+  deferOnUnsafeLock(planPath + ".items.lock.sqlite");
 }
 
 /** Takes the plan's Items lock, shared with Python, and returns its release. */

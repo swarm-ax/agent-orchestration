@@ -41,8 +41,8 @@ const cases: Case[] = [
   close("of another item for a row already done", receipts(receipt("b")), {
     files: { "p.md": plan([DONE], REPO), "p.md.dispatch.json": receipts(receipt("b")) },
   }),
-  defers("of the item unsettled", receipts(receipt("b"), receipt("a")), "retires its dispatch"),
-  defers("of the item for a row already done", receipts(receipt("a")), "retires its dispatch", {
+  close("of the item unsettled", receipts(receipt("b"), receipt("a"))),
+  close("of the item for a row already done", receipts(receipt("a")), {
     files: { "p.md": plan([DONE], REPO), "p.md.dispatch.json": receipts(receipt("a")) },
   }),
   defers("that are not an object", "[]\n", "invalid dispatch receipts"),

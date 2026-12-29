@@ -1,9 +1,12 @@
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
+import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
 import { isOpaqueText, opaqueText } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { planRepoText } from "./plan-fields.ts";
 import type { Plan } from "./plan-file.ts";
 import { itemsLayout, unescape } from "./table.ts";
+
+export type { PlansBase };
 
 /** `readlines()` of text read with `newline=""`: a line ends at `\n`, `\r` or `\r\n` and keeps it. */
 function splitLines(text: string): string[] {

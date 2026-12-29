@@ -103,14 +103,9 @@ await runCases([
     "argparse",
   ),
   defers("a thread value that starts a flag", untagged, ["--thread=-x"], "argparse"),
-  defers("a tags cell that is not JSON", tagged("{"), ["--thread=t-2"], "Thread harnesses cell"),
-  defers("--json beside a tags column", tagged(""), ["--note", "x", "--json"], "Thread harnesses"),
-  defers(
-    "--json that would add tags",
-    untagged,
-    ["--thread=t", "--thread-harness=t3", "--json"],
-    "Thread harnesses",
-  ),
+  on("a tags cell that is not JSON", tagged("{"), ["--thread=t-2"]),
+  on("--json beside a tags column", tagged(""), ["--note", "x", "--json"]),
+  on("--json that would add tags", untagged, ["--thread=t", "--thread-harness=t3", "--json"]),
 ]);
 
 const ASSETS = "preferences: {}\n";

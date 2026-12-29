@@ -224,12 +224,6 @@ await runCases([
     defers: true,
   },
   {
-    name: "lifecycle defer unreadable file",
-    args: ["lifecycle", "p.md", "--snapshot", "missing.json", ...NOW],
-    files: basePlan,
-    defers: true,
-  },
-  {
     name: "lifecycle defer unsupported flag",
     args: ["lifecycle", "p.md", "--snapshot", "s.json", "--json", ...NOW],
     files: { ...basePlan, "s.json": emptySnap },

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { noteHandlerError } from "../commands/shared/handler-error.ts";
 import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
 import { ASCII, pyPrintable } from "../host/text.ts";
+export { rstrip } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */

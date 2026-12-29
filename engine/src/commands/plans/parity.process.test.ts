@@ -46,6 +46,7 @@ type Case = {
   /** Extra preparation of the working directory (FIFOs, modes, large files). */
   setup?: (work: string) => void;
   defers?: boolean;
+  preflightRefusal?: boolean;
 };
 
 const WORK = "<work>";
@@ -270,9 +271,12 @@ for (const [what, record] of [
   cases.push(
     pause(`invalid record: ${what}`, withReason("--reason", "r"), {
       files: { "p.md": state([record]) },
-      defers: true,
+      preflightRefusal: true,
     }),
-    resume(`invalid record: ${what}`, P, { files: { "p.md": state([record]) }, defers: true }),
+    resume(`invalid record: ${what}`, P, {
+      files: { "p.md": state([record]) },
+      preflightRefusal: true,
+    }),
   );
 cases.push(
   resume("another scope is paused", P, {
@@ -415,9 +419,9 @@ cases.push(
       "p.md": state([mark('{"plan": "x", "item __proto__": "a", "item constructor": "b"}')]),
     },
   }),
-  pause("a __proto__ key defers", withReason("--reason", "r"), {
+  pause("a __proto__ key", withReason("--reason", "r"), {
     files: { "p.md": state([mark('{"__proto__": "a"}')]) },
-    defers: true,
+    preflightRefusal: true,
   }),
   pause("an item named constructor", withReason("--reason", "r"), {
     files: { "p.md": plain.replace("| a |", "| constructor |") },
@@ -558,7 +562,11 @@ for (const spec of cases) {
       assert.equal(swap(actual.stderr, mine.dir), swap(expected.stderr, theirs.dir));
       assert.equal(actual.exitCode, expected.status);
       assert.deepEqual(tree(mine.home), tree(theirs.home));
-      assert.deepEqual(tree(mine.work), tree(theirs.work));
+      if (spec.preflightRefusal === true) {
+        assert.deepEqual([tree(mine.home), tree(mine.work)], before);
+      } else {
+        assert.deepEqual(tree(mine.work), tree(theirs.work));
+      }
     } finally {
       release(mine.dir);
       release(theirs.dir);

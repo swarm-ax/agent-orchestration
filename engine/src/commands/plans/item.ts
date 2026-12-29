@@ -11,7 +11,7 @@ import {
   reviseQuestion,
   stripValues,
 } from "./item-changes.ts";
-import { completeEvent, reserveDispatch } from "./item-dispatch.ts";
+import { completeEvent, reserveDispatch, retireDispatches } from "./item-dispatch.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,
@@ -26,8 +26,7 @@ import {
 } from "./item-threads.ts";
 import {
   editPlan,
-  locateNamed,
-  plainName,
+  locateItem,
   readPlan,
   type Edit,
   type Plan,
@@ -79,15 +78,7 @@ const SPEC: Spec = {
 
 function ownerAction(plan: Plan, env: PlansEnv, decision: string, owner?: string): string {
   if (m.findPlanOwner(plan) !== undefined) return decision;
-  const e = env.env;
-  if (
-    owner === undefined &&
-    (e.T3CODE_THREAD_ID !== undefined ||
-      e.CODEX_THREAD_ID !== undefined ||
-      e.AGENT_ORCHESTRATION_HARNESS !== undefined)
-  )
-    deferNow("harness thread env present");
-  const value = owner !== undefined && m.isThreadId(owner) ? owner : "<owning-thread-id>";
+  const value = owner ?? m.harnessOwner(env) ?? "<owning-thread-id>";
   const act = `add Owner thread: ${value} as the first field under Current state in ${m.shown(basename(plan.path))}`;
   return decision === "none" ? act : `${act}; then ${decision}`;
 }
@@ -113,15 +104,6 @@ function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): 
   return undefined;
 }
 
-/** Defers unported state-change side effects; true when the retro advisory reads the ledger. */
-function stateEffects(host: m.Host, plan: Plan, row: Row, nextKind: string | undefined): boolean {
-  const wasDone = stateKind(row.state, host.folded) === "done";
-  if (nextKind !== "done") return false;
-  if (m.openRequests(plan.path).some((request) => request.item === row.id))
-    deferNow("closing the item retires its dispatch receipts");
-  return host.ledger && !wasDone;
-}
-
 /** Default pending state when `--new` is passed or `sel` is a title (not an `ITEM_ID`). */
 const pendingFor = (host: m.Host, sel: string, creates: boolean): string | undefined =>
   creates || !m.ITEM_ID.test(sel) ? (host.prefixes.pending?.[0] ?? "pending") : undefined;
@@ -143,7 +125,7 @@ function validateItem(
   const state = changes.get("state");
   if (state !== undefined && stateKind(state, host.folded) === undefined)
     return { result: handled(1, ["action: use a state from preferences.board.state_prefixes"]) };
-  if (!m.ITEM_ID.test(found.row.id))
+  if (!found.row.wide || !m.ITEM_ID.test(found.row.id))
     return {
       result: handled(1, ["action: repair the item's column count or ID, then rerun item"]),
     };
@@ -156,9 +138,10 @@ function validateItem(
   const blocked =
     asksOwner(changes) ||
     (state !== undefined && (nextKind === "blocked" || nextKind === "needs-owner"));
-  const retro = state !== undefined && stateEffects(host, plan, found.row, nextKind);
+  const closing = state !== undefined && nextKind === "done";
+  const retro = closing && host.ledger && stateKind(found.row.state, host.folded) !== "done";
   const reopens = nextKind !== "done" && stateKind(found.row.state, host.folded) === "done";
-  return { found, nextState: state ?? found.row.state, nextKind, retro, blocked, reopens };
+  return { found, nextState: state ?? found.row.state, nextKind, retro, blocked, reopens, closing };
 }
 
 /** `"; ".join(filter(None, (blocked, retro)))`: the blocked advisory, then the retro advisory. */
@@ -189,9 +172,8 @@ function applyItem(
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
       return { result: handled(1, ["action: use an open plan with a Current state section"]) };
-    const layout = itemsLayout(plan);
-    if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
-      deferNow("unsupported Items table");
+    const layout = itemsLayout(plan, true);
+    if (layout === undefined) deferNow("unsupported Items table");
     const extra = m.extraColumns(layout);
     // Each attempt (unlocked, then locked) starts from the flags: the thread steps rewrite them.
     const fields = new Map(changes);
@@ -202,9 +184,6 @@ function applyItem(
     const ref = fields.get("ref") ?? m.cellOf(c.found.row, layout.columns, "ref");
     if (!json && (fields.has("state") || fields.has("owner")))
       m.requireNoRoute(env, plan, ref, host);
-    // `--json` reports the tags too, which only the oracle prints.
-    if (json && (extra.has("thread_harnesses") || fields.has("thread_harnesses")))
-      deferNow("Thread harnesses column");
     const raw = m.cellOf(c.found.row, extra, "decisions");
     const decisions = fields.size === 0 || json ? m.parseDecisions(raw) : [];
     const threads = m.afterIds(fields.get("threads") ?? m.cellOf(c.found.row, extra, "threads"));
@@ -215,12 +194,32 @@ function applyItem(
       created,
       folded: host.folded,
       unblocks: host.unblocks,
+      repairColumns: true,
     });
     const at = [plan, layout, c.found.row, ref] as const;
     const advisory = joined(c.blocked ? warn(at) : undefined, c.retro ? advise(plan) : undefined);
-    const answer = answerOf(env, plan, c, threads, decisions, json, advisory, owner);
-    return { result: answer, lines };
+    const tags = itemTags(json, fields, c.found.row, extra, threads);
+    const retirement = c.closing
+      ? retireDispatches(plan.path, new Set([c.found.row.id]))
+      : undefined;
+    const extraOutput = { advisory, tags, retired: retirement?.count ?? 0 };
+    const answer = answerOf(env, plan, c, threads, decisions, json, extraOutput, owner);
+    return { result: answer, lines, commit: retirement?.commit };
   };
+}
+
+function itemTags(
+  json: boolean,
+  fields: ReadonlyMap<string, string>,
+  row: Row,
+  extra: ReadonlyMap<string, number>,
+  threads: readonly string[],
+): ReadonlyMap<string, string> | undefined {
+  if (!json) return undefined;
+  return storedTags(
+    fields.get("thread_harnesses") ?? m.cellOf(row, extra, "thread_harnesses"),
+    threads,
+  );
 }
 
 type Answer = {
@@ -245,8 +244,14 @@ function jsonAnswer(
 ): CommandResult {
   const data = m.itemData(c.found.row.id, c.found.title, c.nextState, threads, decisions, extra);
   const page = m.jsonPage(true, action, data);
-  if (Buffer.byteLength(page) >= JSON_LIMIT) deferNow("JSON page past the byte budget");
-  return handled(0, [page]);
+  if (Buffer.byteLength(page + "\n") <= JSON_LIMIT) return handled(0, [page]);
+  const hint = "rerun with --fields or a larger --limit for omitted data";
+  const omitted = m.jsonPage(true, action, "{}", [hint], true);
+  return handled(0, [
+    Buffer.byteLength(omitted + "\n") <= JSON_LIMIT
+      ? omitted
+      : m.jsonPage(true, hint, "{}", [], true),
+  ]);
 }
 
 /** What the edit prints: the `--json` page, or the row line, the owner decision and the next action. */
@@ -257,15 +262,18 @@ function answerOf(
   threads: string[],
   decisions: m.DecisionEntry[],
   json: boolean,
-  advisory: string | undefined,
+  extra: m.ItemExtra & { retired: number },
   owner?: string,
 ): CommandResult {
   const act = nextAction(plan, env, c, threads);
-  if (json)
-    return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act, owner), { advisory });
+  if (json) return jsonAnswer(c, threads, decisions, ownerAction(plan, env, act, owner), extra);
+  const { advisory, retired } = extra;
   const last = decisions[decisions.length - 1];
   return handled(0, [
     ...(advisory === undefined ? [] : [`advisory: ${advisory}`]),
+    ...(retired === 0
+      ? []
+      : [`note: retired ${retired} pending dispatch receipt(s) for the closed item`]),
     `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
     ...(last === undefined ? [] : [`owner decision: ${m.shown(last.text, 135)}`]),
     `action: ${ownerAction(plan, env, act, owner)}`,
@@ -277,15 +285,16 @@ function answerOf(
  * that is not written gets no Owner thread advice (`_item_owner_action`).
  */
 function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): CommandResult {
-  const layout = itemsLayout(plan);
-  if (
-    plan.span === undefined ||
-    isClosed(plan) ||
-    layout === undefined ||
-    !layout.columns.has("id") ||
-    layout.rows.some((r) => !r.wide)
-  )
-    deferNow("item --json reads a plan the port does not model");
+  const layout = itemsLayout(plan, true);
+  if (layout === undefined)
+    return handled(1, [
+      m.missingItem(
+        sel,
+        plan.path,
+        env.home,
+        "action: use a readable item row or pass --new to create it",
+      ),
+    ]);
   const extra = m.extraColumns(layout);
   const found = m.findMatch(layout, sel, undefined);
   if (found === "ambiguous") return handled(1, ["action: use a unique item ID"]);
@@ -293,7 +302,8 @@ function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): Command
     const title = "action: use a readable item row or pass --new to create it";
     return handled(1, [m.missingItem(sel, plan.path, env.home, title)]);
   }
-  if (!m.ITEM_ID.test(found.row.id)) deferNow("item ID needs Python");
+  if (!found.row.wide)
+    return handled(1, ["action: use a readable item row or pass --new to create it"]);
   const threads = m.afterIds(m.cellOf(found.row, extra, "threads"));
   const tags = storedTags(m.cellOf(found.row, extra, "thread_harnesses"), threads);
   const decisions = m.parseDecisions(m.cellOf(found.row, extra, "decisions"));
@@ -383,8 +393,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (extras.length > 0) return advise(unrecognized(sel, extras, env));
     const now = m.parseNow(flags.get("--now"), env);
     const host = m.itemHost(env);
-    const path = locateNamed(env, name);
-    if (path === undefined && !plainName(name)) return runItem(argv, env);
+    const path = locateItem(env, name);
     const changes = changesOf(flags, taken.ids, now.local);
     const bad = badValue(changes, threads);
     if (bad !== undefined) return fin(handled(1, [`action: ${bad}`]));

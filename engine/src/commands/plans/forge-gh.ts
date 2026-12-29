@@ -28,6 +28,54 @@ export const map = (value: PyJson | undefined): PyObject => (isDict(value) ? val
 export const merged = <V = PyJson>(...parts: ReadonlyMap<string, V>[]): Map<string, V> =>
   new Map(parts.flatMap((part) => [...part]));
 
+function maybeUtf32(bytes: Uint8Array): string | undefined {
+  if (bytes.length < 4) return undefined;
+  const a = bytes[0];
+  const b = bytes[1];
+  const c = bytes[2];
+  const d = bytes[3];
+  const bom32le = a === 255 && b === 254 && c === 0 && d === 0;
+  const bom32be = a === 0 && b === 0 && c === 254 && d === 255;
+  const little = bom32le || (a !== 0 && b === 0 && c === 0 && d === 0);
+  if (little || bom32be || (a === 0 && b === 0)) {
+    return decodeUtf32(bytes, little, bom32le || bom32be ? 4 : 0);
+  }
+  return undefined;
+}
+
+function decodeUtf32(bytes: Uint8Array, little: boolean, start: number): string {
+  if ((bytes.length - start) % 4 !== 0) return "";
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const points: string[] = [];
+  try {
+    for (let at = start; at + 4 <= bytes.length; at += 4)
+      points.push(String.fromCodePoint(view.getUint32(at, little)));
+  } catch {
+    return "";
+  }
+  return points.join("");
+}
+
+/** The encodings detected by Python's json.loads on bytes. */
+function decodeJsonBytes(bytes: Uint8Array): string {
+  const utf32 = maybeUtf32(bytes);
+  if (utf32 !== undefined) return utf32;
+  if (bytes.length < 2) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const a = bytes[0];
+  const b = bytes[1];
+  const bom16 = (a === 255 && b === 254) || (a === 254 && b === 255);
+  const encoding = bom16
+    ? a === 255
+      ? "utf-16le"
+      : "utf-16be"
+    : a === 0
+      ? "utf-16be"
+      : b === 0
+        ? "utf-16le"
+        : "utf-8";
+  return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+}
+
 /** One `gh api graphql` run: its exit status and JSON object, or nothing when there is none. */
 function runGh(
   ctx: ForgeContext,
@@ -58,12 +106,10 @@ function runGh(
   if (outcome.kind !== "exit") return undefined;
   let payload: PyObject;
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(outcome.stdout);
-    if (text.includes("\0")) return deferNow("Python may read this gh output as UTF-16");
+    const text = decodeJsonBytes(outcome.stdout);
     payload = map(pyJsonLoads(text));
   } catch (error) {
-    if (error instanceof JsonDecodeError) return undefined;
-    if (error instanceof TypeError) return deferNow("gh output is not UTF-8");
+    if (error instanceof JsonDecodeError || error instanceof TypeError) return undefined;
     throw error;
   }
   return { status: outcome.status, payload };

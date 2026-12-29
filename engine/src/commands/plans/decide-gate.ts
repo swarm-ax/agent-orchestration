@@ -25,15 +25,14 @@ export function plansHaveDecisions(
   let entries: string[];
   try {
     entries = readdirSync(pdir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    return deferNow("plans directory unreadable");
+  } catch {
+    return false;
   }
   for (const name of entries) {
     if (!name.endsWith(".md") || name.endsWith(".log.md")) continue;
     const read = readBounded(join(pdir, name), MAX_PLAN_BYTES);
-    if (typeof read === "string" || read.length > MAX_PLAN_BYTES)
-      return deferNow("plan unreadable during reject scan");
+    if (typeof read === "string") continue;
+    if (read.length > MAX_PLAN_BYTES) return deferNow("plan unreadable during reject scan");
     try {
       if (hasDecisions(scanPlanText(read.toString("utf8")))) return true;
     } catch {

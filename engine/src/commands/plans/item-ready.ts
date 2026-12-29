@@ -1,10 +1,10 @@
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { handled, type CommandResult } from "../shared/result.ts";
 import { handoffText } from "./handoff-text.ts";
 import { holdRules } from "./hold-args.ts";
 import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
 import { jsonPage, shown } from "./item-meta.ts";
-import { locateNamed, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
+import { locateItem, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readHost, show, type ReadHost } from "./read-host.ts";
 import {
   holdOf,
@@ -19,6 +19,13 @@ import { isClosed, itemsLayout, stateKind, type Layout } from "./table.ts";
 const SPEC: Spec = { command: "item", valued: {}, switches: [], required: [] };
 const CAP = 10;
 const JSON_LIMIT = 16_384;
+const queuePage = (data: string): string => {
+  const prefix = '{"schema":1,"ok":true,"decision":{"kind":"ok","code":0,"summary":"","next":null}';
+  const full = `${prefix},"warnings":[],"data":${data},"truncated":false,"next_cursor":null}`;
+  return Buffer.byteLength(full + "\n") <= JSON_LIMIT
+    ? full
+    : `${prefix},"warnings":["rerun with --fields or a larger --limit for omitted data"],"data":{},"truncated":true,"next_cursor":null}`;
+};
 const compact = (value: unknown): string => JSON.stringify(value);
 
 /** The refusal as the oracle prints it: a line, or under `--json` an `ok: false` schema-1 page. */
@@ -46,20 +53,35 @@ export function readQueue(
   | CommandResult {
   const flags = parseFlagsWith(holdRules(env), { ...SPEC, switches, lastWins: switches }, rest);
   const host = readHost(env);
-  const path = locateNamed(env, plan) ?? deferNow("item mode");
+  const path = locateItem(env, plan);
+  if (path === undefined)
+    return refuse(
+      "use a readable plan file and grant write access for item updates",
+      flags.has("--json"),
+    );
   const file = viewPlan(path);
   if (file.span === undefined || isClosed(file))
     return refuse("use an open plan with a Current state section", flags.has("--json"));
-  const layout = itemsLayout(file);
-  if (layout !== undefined && (!layout.columns.has("id") || layout.rows.some((r) => !r.wide)))
-    deferNow("unsupported Items table");
-  return { path, file, flags, host, ...projectQueue(file, layout, host, openRequests(path)) };
+  const layout = itemsLayout(file, true);
+  return {
+    path,
+    file,
+    flags,
+    host,
+    ...projectQueue(file, layout, host, openRequests(path), flags.has("--json")),
+  };
 }
 
-function projectQueue(file: Plan, layout: Layout | undefined, host: ReadHost, requests: Request[]) {
+function projectQueue(
+  file: Plan,
+  layout: Layout | undefined,
+  host: ReadHost,
+  requests: Request[],
+  json = false,
+) {
   const rows = layout === undefined ? [] : graphRows(layout);
   project(rows, host.folded);
-  const { records: paused } = readRecords(file);
+  const { records: paused } = readRecords(file, json);
   const matchPause = pauseMatcher(file, layout, paused);
   const heldIds = new Set(rows.filter((r) => matchPause(r.id) !== undefined).map((r) => r.id));
   const closed = new Set(
@@ -78,11 +100,8 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
   const { path, rows, flags, host, paused, heldIds, pending } = queue;
   const { height, ready } = readyRows(rows, heldIds, pending);
   if (flags.has("--json")) {
-    if (pending.length > 0 || paused.size > 0) deferNow("JSON page of a paused or dispatched plan");
-    const data = `{"plan":${compact(path)},"ready":${compact(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":[],"state_prefixes":${compact(host.prefixes)},"state_prefixes_folded":${compact(host.folded)}}`;
-    const out = `{"schema":1,"ok":true,"decision":{"kind":"ok","code":0,"summary":"","next":null},"warnings":[],"data":${data},"truncated":false,"next_cursor":null}`;
-    if (Buffer.byteLength(out + "\n") > JSON_LIMIT) deferNow("JSON page past the byte budget");
-    return show(env, [out]);
+    const data = `{"plan":${compact(path)},"ready":${compact(ready.map((r) => ({ id: r.id, title: r.title, height: height.get(r.id) ?? 0 })))},"pending":${compact(pending.map((r) => ({ request: r.key, item: r.item, step: r.step })))},"state_prefixes":${compact(host.prefixes)},"state_prefixes_folded":${compact(host.folded)}}`;
+    return show(env, [queuePage(data)]);
   }
   return show(env, queueLines(path, paused, pending, ready.map(readyLine)));
 }

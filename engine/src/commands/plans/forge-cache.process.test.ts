@@ -191,3 +191,18 @@ void test("a write that fails under the lock still answers the states read", (t)
     chmodSync(dirname(path), 0o700);
   }
 });
+
+void test("forge replies in Python's JSON encodings refresh the cache", (t) => {
+  const payload = JSON.stringify({ data: { repository: { r1: { issueState: "CLOSED" } } } });
+  const utf32be = Buffer.alloc(payload.length * 4);
+  for (let at = 0; at < payload.length; at++) utf32be.writeUInt32BE(payload.charCodeAt(at), at * 4);
+  for (const stdout of [Buffer.from(payload, "utf16le"), utf32be]) {
+    const { ctx } = sandbox(t, () => ({
+      kind: "exit",
+      status: 0,
+      stdout,
+      stderr: new Uint8Array(),
+    }));
+    assert.deepEqual([...forgeStates(ctx, one, OPTIONS, NOW)], [["o/r#1", "closed"]]);
+  }
+});

@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 
-import { pyStrip } from "../../commands-plans/types.ts";
+import { absent, pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
@@ -15,7 +15,7 @@ import {
 } from "../../plan-catalog/pauses.ts";
 import { readRegularFile, lstatSync } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { invalidPause } from "./hold-args.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 import { itemsLayout, unescape, type Layout, type Row } from "./table.ts";
 
@@ -104,18 +104,18 @@ function parseSnapshotThread(entry: unknown): SnapshotThread | undefined {
 }
 
 export function pauseLayout(plan: Plan): Layout | undefined {
-  const layout = itemsLayout(plan);
-  if (layout !== undefined && !layout.columns.has("id"))
-    deferNow("a paused plan has legacy item rows");
-  return layout;
+  return itemsLayout(plan, true);
 }
 
 /**
  * `orch_pause._records`: the one `<!-- orch:paused {...} -->` line inside Current state. A broken
  * record makes the oracle raise, so it defers here; a legal one is read into an ordered map.
  */
-export function readRecords(plan: Plan): { index: number | undefined; records: Records } {
-  const [start, end] = plan.span ?? deferNow("no Current state");
+export function readRecords(
+  plan: Plan,
+  json = false,
+): { index: number | undefined; records: Records } {
+  const [start, end] = plan.span ?? [0, 0];
   const found: Array<[number, string]> = [];
   for (let at = start + 1; at < end; at++) {
     const line = rstrip(plan.plain[at] ?? "");
@@ -123,23 +123,25 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   }
   const first = found[0];
   if (first === undefined) return { index: undefined, records: new Map() };
-  if (found.length > 1 || !first[1].endsWith(END)) deferNow("invalid pause record");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(first[1].slice(MARKER.length, first[1].length - END.length));
-  } catch {
-    return deferNow("invalid pause record");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    deferNow("invalid pause record");
+  if (found.length > 1 || !first[1].endsWith(END)) return invalidPause(plan.path, json);
+  const parsed = parseRecordJson(first[1].slice(MARKER.length, first[1].length - END.length));
+  if (!isPlainObject(parsed)) return invalidPause(plan.path, json);
   const records: Records = new Map();
   for (const [key, reason] of Object.entries(parsed)) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
-    if (!scoped || typeof reason !== "string") deferNow("invalid pause record");
-    pyPrintable(key); // a `\\u` escape can name text the plan's bytes did not
+    if (!scoped || typeof reason !== "string") return invalidPause(plan.path, json);
+    pyPrintable(key); // A JSON escape can name text absent from the plan bytes.
     records.set(key, reason);
   }
   return { index: first[0], records };
+}
+
+function parseRecordJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /** `json.dumps(records, ensure_ascii=True)` with `--` written as `\u002d\u002d`. */
@@ -177,7 +179,7 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
 /** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
 export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
-  if (isAbsent(path)) return { ownerThread: undefined, threads: new Map() };
+  if (absent(path)) return { ownerThread: undefined, threads: new Map() };
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
   let parsed: unknown;
@@ -550,7 +552,7 @@ function request(key: string, record: unknown): Request | undefined {
 
 export function readReceipts(plan: string): Record<string, unknown> {
   const path = `${plan}.dispatch.json`;
-  if (isAbsent(path)) return {};
+  if (absent(path)) return {};
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
   let parsed: unknown;

@@ -1,5 +1,6 @@
-import { pyStrip } from "../../commands-plans/types.ts";
-import { rstrip } from "../../host/text.ts";
+import { createHash } from "node:crypto";
+
+import { pyStrip, rstrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   defaultStatePrefixes,
@@ -33,7 +34,16 @@ const SOURCES: ReadonlyArray<readonly [string, string]> = [
 const COLUMNS = SOURCES.map(
   ([key, pattern]) => [key, pythonRegex(String.raw`\b(?:${pattern})\b`)] as const,
 );
-const REQUIRED = ["owner", "id", "item", "state", "ref", "note", "after", "updated"];
+const REQUIRED = new Map([
+  ["id", "ID"],
+  ["item", "Item"],
+  ["state", "State"],
+  ["ref", "PR / issue"],
+  ["owner", "Needs owner"],
+  ["note", "Note"],
+  ["after", "After"],
+  ["updated", "Updated"],
+]);
 const PIPE = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
 const SEPARATOR = pythonRegex(String.raw`^:?-+:?\Z`);
 const EXTRA_HEADERS = new Map([
@@ -52,6 +62,8 @@ const ENDS = pythonRegex(String.raw`[\r\n]\Z`);
 /** A plan shape the port leaves to `commands-plans`: its caller answers as before (it defers an existing plan). */
 export class Unsupported extends Error {}
 
+const LEGACY_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
+
 export type Row = {
   id: string;
   state: string;
@@ -60,6 +72,7 @@ export type Row = {
   cells: string[];
   line: number;
   wide: boolean;
+  legacyLabel?: string;
 };
 export type Layout = {
   start: number;
@@ -80,6 +93,7 @@ export type RenderOpts = {
   folded?: StatePrefixes;
   /** False when the host turns the `orch:unblocked` marker off. */
   unblocks?: boolean;
+  repairColumns?: boolean;
 };
 
 const starts = (line: string | undefined): boolean => pyStrip(line ?? "", false).startsWith("|");
@@ -148,7 +162,17 @@ export const isClosed = (plan: Pick<Plan, "plain" | "span">): boolean =>
   plan.plain.slice(plan.span[0] + 1, plan.span[1]).some((line) => CLOSED.test(line));
 
 /** `_items_layout`: the first table under Current state with a "Needs owner" column. */
-export function itemsLayout(plan: Pick<Plan, "plain" | "span">): Layout | undefined {
+export function itemsLayout(
+  plan: Pick<Plan, "plain" | "span">,
+  legacy = false,
+): Layout | undefined {
+  const layout = rawItemsLayout(plan);
+  if (layout !== undefined && legacy && !layout.columns.has("id"))
+    assignLegacyIds(layout.rows, layout.columns);
+  return layout;
+}
+
+function rawItemsLayout(plan: Pick<Plan, "plain" | "span">): Layout | undefined {
   const [from, to] = plan.span ?? [0, 0];
   for (let at = from; at < to; at++) {
     const head = starts(plan.plain[at]) ? cells(plan.plain[at] ?? "") : [];
@@ -186,6 +210,28 @@ export function itemsLayout(plan: Pick<Plan, "plain" | "span">): Layout | undefi
   return undefined;
 }
 
+export function nextItemId(title: string, used: ReadonlySet<string>): string {
+  const base = `i-${createHash("sha256").update(title).digest("hex").slice(0, 8)}`;
+  let id = base;
+  for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+function assignLegacyIds(rows: Row[], columns: ReadonlyMap<string, number>): void {
+  const labels = rows.map((row) => {
+    const item = unescape(row.cells[columns.get("item") ?? -1] ?? "");
+    const what = unescape(row.cells[columns.get("what") ?? -1] ?? "");
+    const label = item || unescape(row.cells[0] ?? "");
+    return { row, label, title: what || label, key: what ? label : "" };
+  });
+  const used = new Set(labels.map((entry) => entry.key).filter((key) => LEGACY_ID.test(key)));
+  for (const { row, label, title, key } of labels) {
+    row.id = LEGACY_ID.test(key) ? key : nextItemId(title, used);
+    row.legacyLabel = label;
+    used.add(row.id);
+  }
+}
+
 /** `_record_unblocks`: merges the rows that stop being blocked into the first `orch:unblocked`
  * marker of `result`, or adds one first in Current state. */
 function markUnblocked(
@@ -220,15 +266,45 @@ function markUnblocked(
  * marker and note first in Current state.
  */
 function buildHead(layout: Layout, opts?: RenderOpts) {
+  if (
+    opts?.repairColumns !== true &&
+    !Array.from(REQUIRED.keys()).every((key) => layout.columns.has(key))
+  )
+    throw new Unsupported("the Items table needs more columns");
   const columns = new Map<string, number>(layout.columns);
   if (opts?.extra !== undefined) for (const [k, v] of Array.from(opts.extra)) columns.set(k, v);
   const head = [...layout.head];
+  if (opts?.repairColumns === true)
+    REQUIRED.forEach((label, key) => {
+      if (columns.has(key)) return;
+      columns.set(key, head.length);
+      head.push(label);
+    });
   for (const k of opts?.addColumns ?? [])
     if (!columns.has(k)) {
       columns.set(k, head.length);
       head.push(EXTRA_HEADERS.get(k) ?? deferNow("unsupported column"));
     }
   return { columns, head, same: head.length === layout.head.length };
+}
+
+function migratedCells(
+  layout: Layout,
+  row: Row,
+  width: number,
+  columns: ReadonlyMap<string, number>,
+  same: boolean,
+): string[] {
+  const fill = width - (row.wide ? row.cells.length : layout.head.length);
+  const parts = [...row.cells, ...Array<string>(fill).fill("")];
+  if (same || !row.wide) return parts;
+  parts[columns.get("id") ?? -1] = row.id;
+  if (!layout.columns.has("item")) {
+    const what = unescape(row.cells[layout.columns.get("what") ?? -1] ?? "");
+    const title = what !== "" ? what : (row.legacyLabel ?? row.id);
+    parts[columns.get("item") ?? -1] = escape(title);
+  }
+  return parts;
 }
 
 export function render(
@@ -242,8 +318,6 @@ export function render(
   const { start, end, rows } = layout;
   const folded = opts?.folded ?? DEFAULT;
   const [open] = plan.span ?? deferNow("no Current state");
-  if (!REQUIRED.every((key) => layout.columns.has(key)))
-    throw new Unsupported("the Items table needs more columns");
   const { columns, head, same } = buildHead(layout, opts);
   const eol = plan.lines.map((line) => TERMINATOR.exec(line)?.[0] ?? "").find(Boolean) ?? "\n";
   const table = (parts: readonly string[]): string => `| ${parts.join(" | ")} |${eol}`;
@@ -252,9 +326,8 @@ export function render(
   const body = [...rows, ...(made === undefined ? [] : [made.row])].map((row) => {
     const changes = changed.get(row);
     if (changes === undefined && same) return plan.lines[row.line] ?? "";
-    const parts = [...row.cells, ...Array<string>(head.length - row.cells.length).fill("")];
-    // A new header makes the oracle write every row's parsed ID back into its cell.
-    if (!same) parts[columns.get("id") ?? -1] = row.id;
+    const parts = migratedCells(layout, row, head.length, columns, same);
+    if (!row.wide) return table(parts);
     if (made?.row === row)
       for (const [key, value] of [
         [columns.has("what") ? "what" : "item", made.title],

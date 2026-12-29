@@ -314,3 +314,79 @@ await test("unset AO_ALLOW_PYTHON and AO_ALLOW_PYTHON=1 preserve Python fallback
     });
   }
 });
+
+await test("plan queues, legacy item edits and refusals run without Python", () => {
+  withPythonStub((baseEnv, logPath) => {
+    const cwd = baseEnv.HOME ?? "";
+    const path = join(cwd, "legacy.md");
+    const plan = [
+      "## Current state",
+      "### Owner thread",
+      "- owner-1",
+      "",
+      "| Item | State | Needs owner |",
+      "| --- | --- | --- |",
+      "| First | pending | no |",
+      "| Second | pending | no |",
+      "",
+    ].join("\n");
+    writeFileSync(path, plan);
+    const ready = "i-a151ceb1";
+    const request = `launch-${"0".repeat(32)}`;
+    writeFileSync(
+      path + ".dispatch.json",
+      JSON.stringify({ [request]: { item: ready, step: "review", state: "pending" } }),
+    );
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, [fileURLToPath(cli), ...args], {
+        cwd,
+        env: {
+          ...baseEnv,
+          AO_ENGINE: "ts",
+          AO_ALLOW_PYTHON: "0",
+          AGENT_ORCHESTRATION_ASSETS: join(cwd, "assets.yaml"),
+        },
+        encoding: "utf8",
+      });
+    const queue = run("item", "ready", "./legacy.md", "--json");
+    assert.equal(queue.status, 0, queue.stderr);
+    const page = JSON.parse(queue.stdout) as {
+      data: { ready: { title: string }[]; pending: unknown[] };
+    };
+    assert.deepEqual(page.data.pending, [{ request, item: ready, step: "review" }]);
+    assert.deepEqual(
+      page.data.ready.map((entry: { title: string }) => entry.title),
+      ["Second"],
+    );
+    const edit = run(
+      "item",
+      "legacy.md",
+      "First",
+      "--state",
+      "done",
+      "--now",
+      "2026-01-02T00:00:00Z",
+    );
+    assert.equal(edit.status, 0, edit.stderr);
+    assert.ok(edit.stdout.includes("retired 1 pending dispatch"));
+    assert.ok(readFileSync(path, "utf8").includes("| First | done |"));
+    assert.ok(readFileSync(path + ".dispatch.json", "utf8").includes('"retired": "item closed"'));
+    const invalidPlan = join(cwd, "invalid.md");
+    writeFileSync(
+      invalidPlan,
+      plan.replace("### Owner thread", '<!-- orch:paused {"broken": 1} -->\n### Owner thread'),
+    );
+    const bad = run("item", "ready", "invalid.md");
+    assert.equal(bad.status, 1, bad.stderr);
+    assert.ok(bad.stdout.startsWith("error: cannot check owner pause scope "));
+    assert.ok(bad.stdout.includes("\naction: ${EDITOR:-vi}"));
+    assert.equal(existsSync(invalidPlan + ".items.lock.sqlite"), false);
+    const missing = run("item", "lifecycle", "legacy.md", "--snapshot", "missing.json");
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.equal(
+      missing.stdout,
+      "action: use a readable plan file and grant write access for item updates\n",
+    );
+    assert.equal(existsSync(logPath), false);
+  });
+});

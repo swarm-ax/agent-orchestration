@@ -130,9 +130,8 @@ const cases: Case[] = [
     files: { "p.md": plan([openRow], { tail: false }) },
   }),
   item("idempotent note update still writes stamp", ["p.md", "a", "--note", "old", ...NOW]),
-  // F1: valid Items tables without an ID column defer to Python legacy ID derivation
-  item("no ID column 1-row defers", ["p.md", "First", "--note", "x", ...NOW], {
-    defers: true,
+  // Legacy IDs are derived from the row titles.
+  item("no ID column 1-row", ["p.md", "First", "--note", "x", ...NOW], {
     files: {
       "p.md": plan(["| First | pending | #1 | no | old |  |  |"], {
         head: "| Item | State | PR / issue | Needs owner | Note | After | Updated |",
@@ -140,8 +139,7 @@ const cases: Case[] = [
       }),
     },
   }),
-  item("no ID column 2-row defers", ["p.md", "First", "--note", "x", ...NOW], {
-    defers: true,
+  item("no ID column 2-row", ["p.md", "First", "--note", "x", ...NOW], {
     files: {
       "p.md": plan(
         ["| First | pending | #1 | no | old |  |  |", "| Second | pending | #2 | no | old |  |  |"],
@@ -152,23 +150,17 @@ const cases: Case[] = [
       ),
     },
   }),
-  // F2: nested bullet under single-line Owner thread defers (blank line does not end field)
-  item("nested bullet under Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
+  // A blank line does not end the Owner thread field.
+  item("nested bullet under Owner thread", ["p.md", "a", "--note", "x", ...NOW], {
     files: {
       "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "  - since monday"] }),
     },
   }),
-  item(
-    "nested bullet after blank line under Owner thread defers",
-    ["p.md", "a", "--note", "x", ...NOW],
-    {
-      defers: true,
-      files: {
-        "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
-      },
+  item("nested bullet after blank line under Owner thread", ["p.md", "a", "--note", "x", ...NOW], {
+    files: {
+      "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
     },
-  ),
+  }),
   // F3: bare plan file without .md in cwd uses bare slug in in-progress action
   item(
     "in-progress action for bare plan file without .md",
@@ -297,7 +289,6 @@ const cases: Case[] = [
   item("a blocked state outside a checkout", ["p.md", "a", "--state", "blocked", ...NOW]),
   item("a needs-owner state outside a checkout", ["p.md", "a", "--state", "needs owner", ...NOW]),
   item("an unsettled dispatch receipt defers on done", ["p.md", "a", "--state", "done", ...NOW], {
-    defers: true,
     files: {
       "p.md": base,
       "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "a", "step": "s", "state": "p"}}`,
@@ -306,8 +297,7 @@ const cases: Case[] = [
   item("existing unblock marker takes the ID", ["p.md", "b", "--no-needs-owner", ...NOW], {
     files: { "p.md": plan([askRow], { extra: ["Owner thread: t-1", unblockMark] }) },
   }),
-  item("harness env without Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
+  item("harness env without Owner thread", ["p.md", "a", "--note", "x", ...NOW], {
     files: { "p.md": plan([openRow], { extra: [] }) },
     env: { PATH, T3CODE_THREAD_ID: "t-9" },
   }),
@@ -331,8 +321,7 @@ const cases: Case[] = [
   decide("host: answer without a gate index", ["p.md", "b", "yes", "--source", "t-9", ...NOW], {
     home: { "assets.yaml": HOST },
   }),
-  item("multiline Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
+  item("multiline Owner thread", ["p.md", "a", "--note", "x", ...NOW], {
     files: { "p.md": plan([openRow], { extra: ["Owner thread:", "  - t-1"] }) },
   }),
   decide("--reject with --now matches Python", ["p.md", "b", "--reject", ...NOW]),
@@ -498,13 +487,13 @@ const cases: Case[] = [
     },
   ),
   // F2: nested bullet under single-line Owner thread defers (records decision-owner hold in Python)
-  decide("nested bullet under Owner thread defers", ["p.md", "b", "go", ...NOW], {
+  decide("nested bullet under Owner thread", ["p.md", "b", "go", ...NOW], {
     defers: true,
     files: {
       "p.md": plan([askRow], { extra: ["- Owner thread: t-1", "  - since monday"] }),
     },
   }),
-  decide("nested bullet after blank line under Owner thread defers", ["p.md", "b", "go", ...NOW], {
+  decide("nested bullet after blank line under Owner thread", ["p.md", "b", "go", ...NOW], {
     defers: true,
     files: {
       "p.md": plan([askRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
@@ -584,6 +573,7 @@ for (const c of cases) {
           HOME: refBox.home,
           PATH,
           AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+          ...c.env,
           _AO_HANDED_OFF: "1",
         },
       });

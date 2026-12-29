@@ -23,6 +23,8 @@ import {
   watchGatesIndex,
 } from "./dispatch-selection-deps.ts";
 
+export { runKey } from "../shared/run-id.ts";
+
 export const THREAD_HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 export const OWNER_RE = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 export const WORK_TYPE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);

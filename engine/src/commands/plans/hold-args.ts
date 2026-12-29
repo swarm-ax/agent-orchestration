@@ -1,8 +1,10 @@
+import { pyRepr } from "../../core/entry.ts";
 import { opaqueArgument } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { usageError, parseFlagsWith, type Rules, type Spec } from "../shared/argv.ts";
 import { finish, handled } from "../shared/result.ts";
+import { jsonPage } from "./item-meta.ts";
 import type { PlansEnv } from "./plan-file.ts";
 
 export const holdRules = (env: PlansEnv): Rules => ({
@@ -25,6 +27,14 @@ const spec = (command: string, names: string[]): Spec => ({
 /** `shlex.quote`, for the `--plans-dir` value the oracle echoes. */
 export const quoted = (text: string): string =>
   SHELL_SAFE.test(text) ? text : `'${text.replaceAll("'", `'"'"'`)}'`;
+
+export function invalidPause(path: string, json = false): never {
+  const warning = `error: cannot check owner pause scope in ${pyRepr(path)}`;
+  const action = `\${EDITOR:-vi} ${quoted(path)}`;
+  return finish(
+    handled(1, json ? [jsonPage(false, action, "{}", [warning])] : [warning, `action: ${action}`]),
+  );
+}
 
 function argumentError(command: string, problem: string): never {
   const cli = quoted(skillFile("scripts/orch.py"));

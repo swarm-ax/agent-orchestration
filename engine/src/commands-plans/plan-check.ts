@@ -26,7 +26,7 @@ const MAX_LINES = 150;
 const MAX_KB = 40;
 const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 const CAP = 10;
-const digits = pythonRegex(String.raw`^[0-9]{1,9}\Z`);
+const digits = pythonRegex(String.raw`^[\t-\r ]*[+-]?[0-9](?:_?[0-9]){0,8}[\t-\r ]*\Z`);
 const escaped = pythonRegex(String.raw`\\([\\|])`);
 
 const pipe = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
@@ -294,17 +294,16 @@ function readPlan(file: string): Buffer | undefined {
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
-    if (!absent(file)) deferNow("plan unreadable for a reason other than absence");
     return undefined;
   }
   try {
     const info = fstatSync(fd);
+    if (info.isDirectory()) return undefined;
     if (!info.isFile() || info.size > MAX_PLAN_BYTES)
       deferNow("plan is not a plain file of sane size");
     const buffer = Buffer.alloc(info.size + 1);
-    if (readSync(fd, buffer, 0, buffer.length, null) !== info.size)
-      deferNow("plan changed or read short");
-    return buffer.subarray(0, info.size);
+    const count = readSync(fd, buffer, 0, buffer.length, null);
+    return count === info.size ? buffer.subarray(0, count) : deferNow("plan changed or read short");
   } finally {
     closeSync(fd);
   }
@@ -312,7 +311,8 @@ function readPlan(file: string): Buffer | undefined {
 
 function limitFlag(text: string | undefined, fallback: number): number {
   if (text === undefined) return fallback;
-  return digits.test(text) ? Number(text) : deferNow("bound needs argparse");
+  if (!digits.test(text)) return deferNow("bound needs argparse");
+  return Number(text.replaceAll("_", ""));
 }
 
 /** A directory flag as Python spells it; blank, `~`, `..` and non-ASCII spellings defer. */

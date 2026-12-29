@@ -157,7 +157,7 @@ const cases: Case[] = [
     ]),
   ),
   handoff("no home folder defers", plan(rows, fields), { noHome: true, defers: true }),
-  handoff("plan missing", "", { files: {}, defers: true }),
+  handoff("plan missing", "", { files: {} }),
   handoff("empty receipts", plan(rows, fields), {
     files: { "p.md": plan(rows, fields), "p.md.dispatch.json": "{}" },
   }),
