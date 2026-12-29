@@ -32,7 +32,7 @@ void test("projects blocking findings and skips invalid rows", () => {
   withTempDir((dir) => {
     const file = join(dir, "ledger.jsonl");
     writeRows(file, [
-      "not valid json\n",
+      '{"event":"review-round" broken\n',
       {
         event: "select",
         repo: "demo",
@@ -148,10 +148,10 @@ void test("respects limit and returns the most recent antibodies", () => {
         finding_classes: { "data-loss": 1 },
       })),
     );
-    const got = recentPathAntibodies(ledgerFor(file), 2);
+    const got = recentPathAntibodies(ledgerFor(file), 3);
     assert.deepEqual(
       got.map((item) => item.path),
-      ["src/f3.py", "src/f4.py"],
+      ["src/f2.py", "src/f3.py", "src/f4.py"],
     );
   });
 });
