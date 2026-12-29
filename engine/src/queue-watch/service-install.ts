@@ -73,8 +73,10 @@ Description=agent-orchestration queue watch
 StartLimitIntervalSec=0
 
 [Service]
-MemoryMax=96M
-CPUQuota=10%
+# Room for the service and the notifier it starts; a child is never killed with its parent.
+MemoryMax=512M
+CPUQuota=50%
+KillMode=process
 Restart=always
 RestartSec=30
 UMask=0077
@@ -96,6 +98,7 @@ WantedBy=default.target
 <plist version="1.0"><dict>
 <key>Label</key><string>${LABEL}</string>
 <key>KeepAlive</key><true/>
+<key>AbandonProcessGroup</key><true/>
 <key>ThrottleInterval</key><integer>30</integer>
 <key>Umask</key><integer>63</integer>
 <key>ProgramArguments</key><array>${argv.join("")}</array>
