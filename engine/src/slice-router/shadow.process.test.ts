@@ -195,15 +195,18 @@ await test("the hybrid CLI prints Python's bytes, records same and reaches no wr
     if (!name.startsWith("engine-calls-") || !name.endsWith(".jsonl") || name.length !== 29)
       return false;
     const day = name.slice(13, 23);
-    return (
-      day[4] === "-" &&
-      day[7] === "-" &&
-      day
-        .replaceAll("-", "")
-        .split("")
-        .every((ch) => ch >= "0" && ch <= "9")
-    );
+    const digits = [0, 1, 2, 3, 5, 6, 8, 9];
+    const isDigit = (ch: string | undefined): boolean => ch !== undefined && ch >= "0" && ch <= "9";
+    if (day[4] !== "-" || day[7] !== "-" || !digits.every((i) => isDigit(day[i]))) return false;
+    const [year, month, date] = day.split("-").map(Number);
+    if (year === undefined || month === undefined || date === undefined) return false;
+    const parsed = new Date(Date.UTC(year, month - 1, date));
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
   };
+  assert.equal(isDayFile("engine-calls-2026-12-29.jsonl"), true);
+  assert.equal(isDayFile("engine-calls-2026-02-30.jsonl"), false);
+  assert.equal(isDayFile("engine-calls-2026-13-01.jsonl"), false);
+  assert.equal(isDayFile("engine-calls-2026--1-29.jsonl"), false);
   const entries = readdirSync(state).toSorted();
   const days = entries.filter(isDayFile);
   assert.deepEqual(
