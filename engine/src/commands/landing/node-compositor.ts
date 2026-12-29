@@ -22,6 +22,7 @@ export type NodeCompositorOptions = Partial<{
   lockMeter: f.LockMeter | undefined;
   onLockTimeout: () => void;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
+  unsavedCi: f.UnsavedCi;
 }>;
 export function nodeCompositorPorts(
   o: Env,
@@ -216,7 +217,7 @@ export function nodeCompositorPorts(
       });
       [plan, direct] = sessions;
       const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared, plan };
-      const facts = nf.nodePreflightFacts(env, { ...ports });
+      const facts = nf.nodePreflightFacts(env, { ...ports, unsavedCi: opts.unsavedCi });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
       const res = ld.landingInputs(lIn);
       if ("rc" in res) return nr.stopHold<NodeGate>(a, gate, res, "preflight", emit);

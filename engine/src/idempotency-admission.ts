@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 
+import { flock } from "./commands/landing/forge/file-lock.ts";
 import { Defer } from "./commands/review/report-text.ts";
 import {
   isInvalid,
@@ -22,8 +23,6 @@ import { pythonRegex } from "./parity/regex.ts";
  * and `stop` the same refusal once the sweep has written its mark.
  */
 export type Admission = "run" | "refuse" | "stop" | "python";
-
-export const flock = "/usr/bin/flock";
 
 const receiptName = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const { R_OK, W_OK, X_OK } = fs.constants;

@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
 import { readRegularFile } from "../../../regular-file.ts";
-import { markWrite } from "../../../slice-router/wrote.ts";
+import { markWrite, recordOutput } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
 import { PyOSError } from "./errors.ts";
@@ -19,8 +19,9 @@ export { pyJoin, pyNormpath, sharedExpandUser };
 export interface StateFiles {
   /** `core._read_json`: `PyOSError`, or a `PyValueError` for bad UTF-8 or JSON. */
   readJson(path: string): PyJson;
-  /** `core._atomic_text(path, text, mode=0o600)`: a private temp file beside it, then a replace. */
-  atomicText(path: string, text: string): void;
+  /** `core._atomic_text(path, text, mode=0o600, transient=not kept)`: a private temp file beside it,
+   * then a replace. A keyed call's receipt needs a `kept` file to be there at a later replay. */
+  atomicText(path: string, text: string, kept?: boolean): void;
   /** `os.unlink`. */
   unlink(path: string): void;
   /** `os.path.exists`: links followed, any error false. */
@@ -141,7 +142,12 @@ function linkTarget(path: string): string | undefined {
 }
 
 /** Writes a private file beside `path`; only `replace`, called inside `commit`, moves it there. */
-export type StageText = (path: string, text: string, commit: (replace: () => void) => void) => void;
+export type StageText = (
+  path: string,
+  text: string,
+  commit: (replace: () => void) => void,
+  kept?: boolean,
+) => void;
 
 /** The state files of a process whose current directory is `cwd`. */
 export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stageText: StageText } {
@@ -200,7 +206,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stag
       if (!isDir(name)) throw osError(error, name);
     }
   };
-  const stageText: StageText = (path, text, commit) => {
+  const stageText: StageText = (path, text, commit, kept = false) => {
     const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
     const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
     try {
@@ -213,6 +219,8 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stag
       const replace = () => {
         markWrite(at(path));
         fsCall(() => fs.renameSync(temp, at(path)), temp, path);
+        // Python names a file once it is in place: none that failed, and none that it removes.
+        recordOutput(abspath(path), !kept);
       };
       commit(replace);
     } finally {
@@ -222,7 +230,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles & { stag
   return {
     readJson: (path) => pyJsonLoads(decode(fsCall(() => readRegularFile(at(path)), path))),
     stageText,
-    atomicText: (path, text) => stageText(path, text, (replace) => replace()),
+    atomicText: (path, text, kept) => stageText(path, text, (replace) => replace(), kept),
     unlink: (path) => {
       markWrite(at(path));
       return fsCall(() => fs.unlinkSync(at(path)), path);

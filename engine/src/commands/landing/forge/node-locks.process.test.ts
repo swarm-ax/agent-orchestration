@@ -2,13 +2,26 @@
 // for the other's holder, and an unusable file gives both runtimes the same text.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
-import { nodeLocks } from "./entry.ts";
+import { beforeEffects, rehearse } from "../../../slice-router/wrote.ts";
+import { Defer } from "../../review/report-text.ts";
+import { nodeLocks, peekFileLocked, PyOSError, useFileLock } from "./entry.ts";
+import { flock, holdFile } from "./file-lock.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
 const ORACLE = String.raw`
@@ -112,4 +125,66 @@ void test("an unusable lock file reads as Python reads it", (t) => {
     }
     assert.equal(actual, python("try", path), name);
   }
+});
+
+void test("a lock that is no lock database is the flock that Python takes on the same file", (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
+  const root = scratch(t);
+  const path = join(root, "land.x.lock");
+  const locks = nodeLocks(clock);
+  // The compiled engine has no such lock.
+  assert.throws(() => locks.lock(path, () => 1), Defer);
+  useFileLock(holdFile);
+  t.after(() => useFileLock(undefined));
+  // A caller that only reads makes no file, and asks for a folder where Python could make it.
+  assert.equal(
+    peekFileLocked(path, () => "read"),
+    "read",
+  );
+  assert.deepEqual(readdirSync(root), []);
+  assert.throws(() => peekFileLocked(join(root, "none/x.lock"), () => 1), PyOSError);
+  const busy = "TimeoutError: wait-checks budget expired while waiting for lock";
+  assert.equal(
+    locks.lock(path, () => python("try", path)),
+    busy,
+  );
+  // Asked from Python: a lock that was not released would make this process wait for itself.
+  assert.equal(python("try", path), "held");
+  // The file is there now, so a reader takes it too.
+  assert.equal(
+    peekFileLocked(path, () => python("try", path)),
+    busy,
+  );
+  assert.equal(python("try", path), "held");
+  assert.throws(() => locks.lock(join(root, "none/x.lock"), () => 1), PyOSError);
+  assert.throws(() => locks.tryLock(path, () => 1), Defer);
+  // Ahead of admission no lock file is made.
+  const other = join(root, "other.lock");
+  assert.equal(
+    rehearse(() => peekFileLocked(other, () => "read")),
+    "read",
+  );
+  // What may take no lock stops there.
+  assert.equal(
+    beforeEffects(() => locks.lock(other, () => "ran")),
+    undefined,
+  );
+  assert.ok(!existsSync(other));
+});
+
+void test("a lock file replaced while this process waits is locked again", async (t) => {
+  // capability: the host has no /usr/bin/flock, so Python takes this lock
+  if (!existsSync(flock)) return t.skip("the host has no /usr/bin/flock");
+  const root = scratch(t);
+  const [path, log] = [join(root, "x.lock"), join(root, "log")];
+  // The first holder replaces the file, whose new inode a second one holds after the first is gone.
+  const second = `flock -x x.lock sh -c 'sleep 1; echo done > log' &`;
+  const script = `echo ready; sleep 0.7; rm x.lock; ${second} sleep 0.3`;
+  const first = spawn("flock", ["-o", "-x", "x.lock", "sh", "-c", script], { cwd: root, env });
+  t.after(() => first.kill());
+  await new Promise((ready) => first.stdout.once("data", ready));
+  const release = holdFile(path, true);
+  assert.equal(readFileSync(log, "utf8"), "done\n");
+  release();
 });

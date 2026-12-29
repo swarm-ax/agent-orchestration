@@ -54,6 +54,7 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
   closing?: f.ClosingPorts;
   onPrepared?: (pf: f.LandingPreflight) => void;
   plan?: PlanSession | undefined;
+  unsavedCi?: f.UnsavedCi | undefined;
 };
 
 export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.PreflightFacts {
@@ -70,6 +71,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     env,
     full: opts.full === true,
     out,
+    unsaved: opts.unsavedCi,
   };
   const prepGit = p9a.nodeLocalGit(o);
   const range = (a: ld.LandArgs): f.RangeReadPorts => {

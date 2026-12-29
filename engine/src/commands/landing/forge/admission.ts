@@ -45,7 +45,7 @@ export function saveAdmission(
       ]),
     ) + "\n";
   try {
-    ports.files.atomicText(admissionPath(admission.raw, admission.ledgerRealpath), text);
+    ports.files.atomicText(admissionPath(admission.raw, admission.ledgerRealpath), text, true);
   } catch (error) {
     if (!(error instanceof PyOSError)) throw error;
     ports.out("advisory: restore ledger write access to remember the admitted reviewed head");

@@ -2,12 +2,17 @@
 // tables decide, the advisory cache inside its lock, the live range's checks, and the GitHub rollup
 // read once per replay. ci-report.process.test.ts checks the same functions against Python.
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
+import { recordedOutputs, rehearse, resetWrite, runInBatch } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { ForgeRange } from "../ports.ts";
 import {
   newCiAdvisories,
+  nodeLocks,
   nodeStateFiles,
   PyFloat,
   PyOSError,
@@ -16,8 +21,10 @@ import {
   reportRangeCi,
   reprJson,
   reviewForgeCi,
+  saveCiAdvisories,
+  useFileLock,
 } from "./entry.ts";
-import type { Check, CiPorts, PyJson, RollupCache } from "./entry.ts";
+import type { Check, CiPorts, PyJson, RollupCache, UnsavedCi } from "./entry.ts";
 
 const SHA = "a".repeat(40);
 
@@ -222,4 +229,63 @@ void test("a cache limit below 1 or int() cannot read keeps the newest 500 finge
     () => newCiAdvisories(long, "/l/ledger.jsonl", state([]), new Map([["m", "x"]])),
     Defer,
   );
+});
+
+void test("a command saves its advisories at its end, and its second report knows the first", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ci-report-")));
+  const ledger = join(root, "ledger.jsonl");
+  const cache = ledger + ".ci-advisories.json";
+  const events: string[] = [];
+  useFileLock((path, create) => {
+    events.push(`${create ? "take" : "peek"} ${path.slice(ledger.length)}`);
+    return () => events.push("release");
+  });
+  t.after(() => {
+    useFileLock(undefined);
+    rmSync(root, { recursive: true });
+  });
+  const shown: string[] = [];
+  const unsaved: UnsavedCi = { texts: new Map(), saves: [] };
+  const files = nodeStateFiles(root);
+  const out = (line: string) => void shown.push(line.split("'")[1] ?? line);
+  const locks = nodeLocks({ sleep: () => assert.fail("no wait expected") });
+  const ports: CiPorts = { files, locks, env: {}, full: false, out, unsaved };
+  const report = (...names: string[]) =>
+    reportRangeCi(ports, ledger, {
+      repo: "github.com/o/r",
+      target: "github.com/o/r#12",
+      base: "c".repeat(40),
+      base_ref: "main",
+      head: SHA,
+      draft: true,
+      checks: names.map((name) => ({ name, status: "odd" })),
+    });
+  report("lint");
+  report("lint", "build");
+  assert.deepEqual(shown, ["lint", "build"]);
+  const peeks = ["peek .ci-advisories.json.lock", "release"];
+  assert.deepEqual([events, readdirSync(root)], [[...peeks, ...peeks], []]);
+  // Nor is anything saved ahead of admission, or in a batch that a later step can leave to Python.
+  rehearse(() => saveCiAdvisories(unsaved));
+  runInBatch(() => saveCiAdvisories(unsaved));
+  assert.deepEqual(readdirSync(root), []);
+  events.length = 0;
+  resetWrite();
+  saveCiAdvisories(unsaved);
+  assert.deepEqual(recordedOutputs(), [{ path: cache, transient: false }]);
+  assert.deepEqual(events.slice(0, 2), ["take .ci-advisories.json.lock", "release"]);
+  assert.equal((JSON.parse(readFileSync(cache, "utf8")) as string[]).length, 2);
+  // In a folder that takes no file, no report knows what an earlier one printed.
+  rmSync(cache);
+  chmodSync(root, 0o500);
+  shown.length = 0;
+  report("unit");
+  report("unit");
+  chmodSync(root, 0o700);
+  assert.deepEqual(shown, ["unit", "unit"]);
+  // The command has answered: a cache that cannot be saved only prints an advisory again.
+  useFileLock(() => {
+    throw new Error("no lock");
+  });
+  saveCiAdvisories(unsaved);
 });

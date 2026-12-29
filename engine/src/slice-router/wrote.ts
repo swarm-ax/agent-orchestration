@@ -46,6 +46,30 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
   return deferSync ? withSyncMode("all", run) : run();
 }
 
+let checking = false;
+/** `work`, which checks a stored result: it writes nothing but the caches it refreshes. */
+export function checkStored<T>(work: () => T): T {
+  checking = true;
+  try {
+    return withBeforeWrite(() => {
+      throw new Error("a stored result is checked without writing");
+    }, work);
+  } finally {
+    checking = false;
+  }
+}
+
+/** `work`, which saves a cache. The check of a stored result may refresh it, as in Python. */
+export function refreshCache(work: () => void): void {
+  const prior = beforeWrite;
+  if (checking) beforeWrite = undefined;
+  try {
+    work();
+  } finally {
+    beforeWrite = prior;
+  }
+}
+
 let wrote = false;
 let effects = 0;
 /**
@@ -62,7 +86,7 @@ export function newRowId(): string {
   return randomUUID().replaceAll("-", "");
 }
 let target = "";
-let created: string[] = [];
+let created = new Map<string, boolean>();
 let targets = new Set<string>();
 
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
@@ -181,11 +205,14 @@ export function writeTarget(): string | undefined {
   return target === "" ? undefined : target;
 }
 
-/** `_record_output`: a file this call created beside its target, for a keyed call's receipt. */
-export function recordOutput(path: string): void {
-  created.push(path);
+/** `_record_output`: a file this call put in place, for a keyed call's receipt. A later replay may
+ * find a `transient` one gone. */
+export function recordOutput(path: string, transient = false): void {
+  created.set(path, transient);
 }
-export const recordedOutputs = (): readonly string[] => created;
+/** Those files, as a receipt lists them. */
+export const recordedOutputs = (): { path: string; transient: boolean }[] =>
+  [...created.keys()].sort().map((path) => ({ path, transient: created.get(path) === true }));
 
 /** Every named domain write in this guard. */
 export const writeTargets = (): string[] => [...targets];
@@ -193,7 +220,7 @@ export const writeTargets = (): string[] => [...targets];
 export function resetWrite(): void {
   wrote = false;
   target = "";
-  created = [];
+  created = new Map();
   targets = new Set();
 }
 
