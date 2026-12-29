@@ -1,0 +1,547 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { runBoard } from "./entry.ts";
+
+const orch = fileURLToPath(
+  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
+);
+const NOW = "2026-03-20T12:00:00+00:00";
+const MTIME = new Date("2026-03-20T11:00:00Z");
+
+const plan = (repo: string, rows: string[], header = ""): string =>
+  [
+    "# Plan",
+    "",
+    ...(repo === "" ? [] : [`Repo: ${repo}`, ""]),
+    "## Current state",
+    "",
+    ...(header === "" ? [] : [header, ""]),
+    "### Items",
+    "",
+    "| ID | Item | State | PR / issue | Needs owner | Updated |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...rows,
+    "",
+  ].join("\n");
+
+const row = (id: string, state: string, ref: string, updated = ""): string =>
+  `| ${id} | Item ${id} | ${state} | ${ref} | no | ${updated} |`;
+
+const ghStub = (body: string): string =>
+  `#!/usr/bin/env node\nconst args = process.argv.slice(2);\nconst q = (args.find((a) => a.startsWith("query=")) || "").slice(6);\n${body}\n`;
+
+type Fixture = {
+  plans?: Record<string, string>;
+  assets?: string;
+  cache?: string;
+  ledger?: string;
+  nudges?: string;
+  gh?: string;
+  mtime?: Date;
+  env?: Record<string, string>;
+};
+
+function runPair(args: string[], fixture: Fixture) {
+  const mk = (tag: string) => {
+    const box = mkdtempSync(join(tmpdir(), `board-rec-${tag}-`));
+    const home = join(box, "home");
+    const work = join(box, "work");
+    const bin = join(box, "bin");
+    mkdirSync(join(home, "plans"), { recursive: true });
+    mkdirSync(work);
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), fixture.gh ?? "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    chmodSync(join(bin, "gh"), 0o755);
+    const assetsPath = join(home, "assets.yaml");
+    if (fixture.assets !== undefined) writeFileSync(assetsPath, fixture.assets);
+    if (fixture.cache !== undefined) writeFileSync(join(home, ".forge-states.json"), fixture.cache);
+    if (fixture.ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), fixture.ledger);
+    if (fixture.nudges !== undefined)
+      writeFileSync(join(home, "plans", ".board-nudges.json"), fixture.nudges);
+    for (const [name, text] of Object.entries(fixture.plans ?? {})) {
+      const p = join(home, "plans", name);
+      writeFileSync(p, text);
+      const m = fixture.mtime ?? MTIME;
+      utimesSync(p, m, m);
+    }
+    const env = {
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      HOME: home,
+      LANG: "C.UTF-8",
+      ...fixture.env,
+    };
+    return { box, home, work, assetsPath, env };
+  };
+  const tsBox = mk("ts");
+  const pyBox = mk("py");
+  try {
+    const tsRes = guardDefer(["board", ...args], () =>
+      runBoard(args, {
+        cwd: tsBox.work,
+        assetsPath: tsBox.assetsPath,
+        home: tsBox.home,
+        env: tsBox.env,
+      }),
+    );
+    const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
+      cwd: pyBox.work,
+      encoding: "utf8",
+      env: {
+        ...pyBox.env,
+        AGENT_ORCHESTRATION_ASSETS: pyBox.assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
+    });
+    const readOpt = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : undefined);
+    return {
+      tsRes,
+      pyRes,
+      tsCache: readOpt(join(tsBox.home, ".forge-states.json")),
+      pyCache: readOpt(join(pyBox.home, ".forge-states.json")),
+      tsLockExists: existsSync(join(tsBox.home, ".forge-states.json.lock.sqlite")),
+      tsHome: tsBox.home,
+      pyHome: pyBox.home,
+    };
+  } finally {
+    rmSync(tsBox.box, { recursive: true, force: true });
+    rmSync(pyBox.box, { recursive: true, force: true });
+  }
+}
+
+void test("board --reconcile matches Python on lagging, open-done, quiet, signatures and live issue flow", () => {
+  const gh = ghStub(`
+if (q.includes("issueOrPullRequest")) {
+  console.log(JSON.stringify({ data: { repository: {
+    r1: { issueState: "CLOSED", createdAt: "2026-03-01T00:00:00Z", body: "" },
+    r2: { issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "Priority: P1" },
+    r3: { issueState: "OPEN", createdAt: "2026-03-19T00:00:00Z", body: "" },
+  }}}));
+} else if (q.includes("ISSUE_ADVANCED")) {
+  console.log(JSON.stringify({ data: {
+    repository: { openIssues: { totalCount: 2 } },
+    search: {
+      issueCount: 3,
+      pageInfo: { hasNextPage: false, endCursor: null },
+      nodes: [
+        { __typename: "Issue", number: 1, state: "CLOSED", createdAt: "2026-03-15T10:00:00Z", closedAt: "2026-03-16T10:00:00Z", body: "", labels: { nodes: [] } },
+        { __typename: "Issue", number: 2, state: "OPEN", createdAt: "2026-03-18T10:00:00Z", closedAt: null, body: "Priority: P1", labels: { nodes: [] } },
+        { __typename: "Issue", number: 3, state: "OPEN", createdAt: "2026-03-19T10:00:00Z", closedAt: null, body: "", labels: { nodes: [{ name: "P2" }] } },
+      ],
+    },
+  }}));
+} else if (q.includes("states:OPEN")) {
+  console.log(JSON.stringify({ data: { repository: { issues: {
+    nodes: [
+      { number: 2, issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z", body: "<!-- orch:friction-signature sig-a -->\\nPriority: P1" },
+    ],
+    pageInfo: { hasNextPage: false, endCursor: null },
+  }}}}));
+} else {
+  process.exit(1);
+}
+`);
+  const res = runPair(["--reconcile", "--forge-repo", "acme/widgets", "--now", NOW], {
+    assets: "version: 1\n",
+    plans: {
+      "alpha.md": plan(
+        "acme/widgets",
+        [
+          row("a1", "in progress", "#1"),
+          row("a2", "pending", "#2"),
+          row("a3", "done", "#3", "2026-03-01T00:00:00Z"),
+        ],
+        "- Owner thread: owner-1",
+      ),
+    },
+    gh,
+  });
+  assert.equal(res.tsRes.status, "handled");
+  assert.equal(res.tsRes.exitCode, res.pyRes.status);
+  assert.equal(
+    res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+    res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+  );
+  assert.equal(res.tsRes.stderr, res.pyRes.stderr);
+  assert.deepEqual(JSON.parse(res.tsCache ?? "null"), JSON.parse(res.pyCache ?? "null"));
+  assert.equal(res.tsCache, res.pyCache);
+});
+
+void test("board --reconcile refuses invalid --forge-repo with exact Python parity", () => {
+  const res = runPair(["--reconcile", "--forge-repo", "not a repo", "--now", NOW], {
+    assets: "version: 1\n",
+  });
+  assert.equal(res.tsRes.status, "handled");
+  assert.equal(res.tsRes.exitCode, 1);
+  assert.equal(res.tsRes.stdout, res.pyRes.stdout);
+  assert.equal(res.tsRes.stderr, res.pyRes.stderr);
+  assert.equal(res.tsCache, undefined);
+  assert.equal(res.tsLockExists, false);
+});
+
+void test("board --reconcile defers cleanly before any write or lock on unsupported inputs", () => {
+  const cases: { name: string; args: string[]; fixture: Fixture }[] = [
+    {
+      name: "corrupt forge cache",
+      args: ["--reconcile", "--now", NOW],
+      fixture: {
+        assets: "version: 1\n",
+        cache: "{not json",
+        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
+      },
+    },
+    {
+      name: "observer cache env set",
+      args: ["--reconcile", "--now", NOW],
+      fixture: {
+        assets: "version: 1\n",
+        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
+        env: { AO_FORGE_OBSERVER_CACHE: "/tmp/obs.json" },
+      },
+    },
+    {
+      name: "existing nudge state with owned plan",
+      args: ["--reconcile", "--now", NOW],
+      fixture: {
+        assets: "version: 1\n",
+        nudges: '{"days":{}}\n',
+        plans: {
+          "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1"),
+        },
+      },
+    },
+    {
+      name: "attributable friction ledger row",
+      args: ["--reconcile", "--now", NOW],
+      fixture: {
+        assets: "version: 1\n",
+        ledger: '{"ts":"2026-03-19T00:00:00+00:00","event":"friction","signature":"sig-1"}\n',
+        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
+      },
+    },
+    {
+      name: "very old plan age >= 1e4 hours",
+      args: ["--reconcile", "--now", NOW],
+      fixture: {
+        assets: "version: 1\n",
+        mtime: new Date("2020-01-01T00:00:00Z"),
+        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
+      },
+    },
+    {
+      name: "reconcile with --json",
+      args: ["--reconcile", "--json", "--now", NOW],
+      fixture: {
+        assets: "version: 1\n",
+        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
+      },
+    },
+  ];
+  for (const c of cases) {
+    const res = runPair(c.args, c.fixture);
+    assert.equal(res.tsRes.status, "defer", c.name);
+    assert.equal(res.tsCache, c.fixture.cache, `${c.name}: cache must not be written`);
+    assert.equal(res.tsLockExists, false, `${c.name}: lock file must not be created`);
+  }
+});
+
+const ALPHA = { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) };
+const openStates = (created: string): string => `
+  console.log(JSON.stringify({ data: { repository: {
+    r1: { issueState: "OPEN", createdAt: "${created}", body: "" },
+  }}}));`;
+const flowReply = (created: string): string => `
+  console.log(JSON.stringify({ data: {
+    repository: { openIssues: { totalCount: 1 } },
+    search: { issueCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+      { __typename: "Issue", number: 1, state: "OPEN", createdAt: "${created}", closedAt: null, body: "", labels: { nodes: [] } },
+    ] },
+  }}));`;
+const forge = (states: string, flow = "process.exit(1);"): string =>
+  ghStub(`if (q.includes("issueOrPullRequest")) {${states}}
+else if (q.includes("ISSUE_ADVANCED")) {${flow}}
+else process.exit(1);`);
+
+/** A defer leaves the fixture as it was, so the router can hand the run to Python. */
+function assertCleanDefer(args: string[], fixture: Fixture, name: string): void {
+  const res = runPair(args, fixture);
+  assert.equal(res.tsRes.status, "defer", name);
+  assert.equal(res.pyRes.status, 0, `${name}: Python answers`);
+  assert.equal(res.tsCache, fixture.cache, `${name}: cache must not be written`);
+  assert.equal(res.tsLockExists, false, `${name}: lock file must not be created`);
+}
+
+function assertParity(args: string[], fixture: Fixture, name: string) {
+  const res = runPair(args, fixture);
+  assert.equal(res.tsRes.status, "handled", name);
+  assert.equal(res.tsRes.exitCode, res.pyRes.status, name);
+  assert.equal(
+    res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+    res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+    name,
+  );
+  assert.equal(res.tsRes.stderr, res.pyRes.stderr, name);
+  assert.equal(res.tsCache, res.pyCache, name);
+  return res.pyRes.stdout;
+}
+
+void test("an admitted flow summary Python alone renders defers before any write", () => {
+  const seeded = (repo: string) =>
+    JSON.stringify({
+      _board_issue_flow: {
+        [`github.com/${repo}`]: {
+          days: 7,
+          ts: "2026-03-20T11:55:00+00:00",
+          summary: { totals: { opened: 1 }, priorities: { PÉ: { opened: 1 } }, streak: 0 },
+        },
+      },
+    });
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", cache: seeded("acme/widgets"), plans: ALPHA },
+    "after forge states",
+  );
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      cache: seeded("zeta/widgets"),
+      plans: { "a.md": plan("acme/widgets", []), "z.md": plan("zeta/widgets", []) },
+    },
+    "after another repository's backoff",
+  );
+});
+
+void test("board --reconcile --nudge defers without assets, before any write", () => {
+  assertCleanDefer(
+    ["--reconcile", "--nudge", "--now", NOW],
+    {
+      plans: {
+        "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: owner-1"),
+      },
+      gh: forge(`console.log(JSON.stringify({ data: { repository: {
+        r1: { issueState: "CLOSED", createdAt: "2026-03-01T00:00:00Z", body: "" } } } }));`),
+    },
+    "no assets",
+  );
+});
+
+void test("ledger rows the reconciliation reads defer", () => {
+  for (const [name, extra] of [
+    ["gate issue", '"event":"gate","issue":"acme/widgets#3"'],
+    ["dispatch issue", '"event":"dispatch","issue":"acme/widgets#3"'],
+    ["select signature", '"event":"select","signature":"sig-1"'],
+  ] as const)
+    assertCleanDefer(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        ledger: `{"ts":"2026-03-19T00:00:00+00:00",${extra}}\n`,
+        plans: ALPHA,
+      },
+      name,
+    );
+});
+
+void test("quiet follows the ranking: offsets Python reads, no pull request URLs", () => {
+  const offset = assertParity(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", plans: ALPHA, gh: forge(openStates("2026-03-01T00:00:00+0000")) },
+    "+0000 offset",
+  );
+  assert.ok(offset.includes("quiet: acme/widgets#1"));
+  const pull = assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      plans: {
+        "a.md": plan("acme/widgets", [
+          row("a1", "pending", "https://github.com/acme/widgets/pull/1"),
+        ]),
+      },
+      gh: forge(openStates("2026-03-01T00:00:00Z")),
+    },
+    "pull URL",
+  );
+  assert.ok(!pull.includes("quiet:"));
+});
+
+void test("a flow reply only Python reads defers instead of caching a failure", () => {
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      plans: ALPHA,
+      gh: forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-19T11:00:00+0000")),
+    },
+    "+0000 in the flow reply",
+  );
+});
+
+const signatureIssue = (lines: string): string =>
+  ghStub(`if (q.includes("issueOrPullRequest")) {${openStates("2026-03-01T00:00:00Z")}}
+else if (q.includes("states:OPEN")) {
+  console.log(JSON.stringify({ data: { repository: { issues: {
+    nodes: [{ number: 2, issueState: "OPEN", createdAt: "2026-03-01T00:00:00Z",
+      body: ${JSON.stringify(`<!-- orch:friction-signature board:review:sample -->\n${lines}`)} }],
+    pageInfo: { hasNextPage: false, endCursor: null },
+  }}}}));
+} else process.exit(1);`);
+
+const FORGE_ARGS = ["--reconcile", "--forge-repo", "acme/widgets", "--now", NOW];
+
+void test("a signature body only Python reads defers before any write", () => {
+  assertCleanDefer(
+    FORGE_ARGS,
+    {
+      assets: "version: 1\n",
+      plans: ALPHA,
+      gh: signatureIssue("Pr\u0131ority: P1\nPr\u0131ority: P2"),
+    },
+    "Unicode issue field label",
+  );
+});
+
+void test("an ISO basic cached date defers for blocked and pending rows alike", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": {
+      "1": { state: "open", created_at: "20260301T000000Z", ts: "2026-03-20T11:55:00+00:00" },
+    },
+  });
+  for (const state of ["blocked", "pending"])
+    assertCleanDefer(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        cache,
+        plans: { "a.md": plan("acme/widgets", [row("a1", state, "#1")]) },
+      },
+      state,
+    );
+});
+
+void test("quiet includes issues the reconciliation links by signature", () => {
+  for (const [name, lines, quiet] of [
+    ["filed priority", "Priority: P1", "quiet: acme/widgets#2, acme/widgets#1"],
+    ["no priority", "", "quiet: acme/widgets#1, acme/widgets#2"],
+    ["skill reach", "Reach: skill", "quiet: acme/widgets#2, acme/widgets#1"],
+  ] as const) {
+    const out = assertParity(
+      FORGE_ARGS,
+      { assets: "version: 1\n", plans: ALPHA, gh: signatureIssue(lines) },
+      name,
+    );
+    assert.ok(out.includes(`${quiet}\n`), `${name}: ${out}`);
+  }
+});
+
+void test("quiet leaves out repositories other than --forge-repo", () => {
+  const out = assertParity(
+    FORGE_ARGS,
+    {
+      assets: "version: 1\n",
+      plans: { ...ALPHA, "z.md": plan("zeta/widgets", [row("z1", "pending", "#1")]) },
+      gh: forge(openStates("2026-03-01T00:00:00Z")).replace(
+        "else process.exit(1);",
+        `else if (q.includes("states:OPEN")) console.log(JSON.stringify({ data: { repository: {
+          issues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+        else process.exit(1);`,
+      ),
+    },
+    "other repository",
+  );
+  assert.ok(out.includes("quiet: acme/widgets#1\n"), out);
+});
+
+const seen = (created: string, ts = "2026-03-20T11:55:00+00:00") => ({
+  state: "open",
+  created_at: created,
+  ts,
+});
+
+void test("a signature issue outside the plans with a stamp only Python reads defers", () => {
+  const cache = JSON.stringify({
+    "other/widgets2": {
+      "2": {
+        ...seen("2026-03-01T00:00:00Z", "20260320T115500Z"),
+        signatures: ["board:review:sample"],
+      },
+    },
+  });
+  assertCleanDefer(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", cache, plans: ALPHA, gh: forge(openStates("2026-03-01T00:00:00Z")) },
+    "ISO basic observation time",
+  );
+});
+
+void test("a citation in a blocked row weighs an existing candidate and adds none", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": {
+      "1": seen("2026-03-01T00:00:00Z"),
+      "2": seen("2026-03-01T00:00:00Z"),
+    },
+  });
+  const waiting = "| b1 | Item b1 | blocked |  | no |  | Waiting on #2 |";
+  const noted = (rows: string[]) =>
+    plan("acme/widgets", [waiting, ...rows.map((r) => `${r}  |`)])
+      .replace("| Updated |", "| Updated | Note |")
+      .replace("| --- |\n", "| --- | --- |\n");
+  const alone = assertParity(
+    ["--reconcile", "--now", NOW],
+    { assets: "version: 1\n", cache, plans: { "a.md": noted([]) } },
+    "citation alone",
+  );
+  assert.ok(!alone.includes("quiet:"), alone);
+  const weighed = assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      cache,
+      plans: { "a.md": noted([row("a1", "pending", "#1"), row("a2", "pending", "#2")]) },
+    },
+    "citation of a candidate",
+  );
+  assert.ok(weighed.includes("quiet: acme/widgets#2, acme/widgets#1\n"), weighed);
+});
+
+void test("a dated ledger row that names an issue by ref defers", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": { "1": seen("2026-03-01T00:00:00Z"), "2": seen("2026-03-01T00:00:00Z") },
+  });
+  const plans = {
+    "a.md": plan("acme/widgets", [row("a1", "pending", "#1"), row("a2", "pending", "#2")]),
+  };
+  for (const [name, extra] of [
+    [
+      "review round",
+      '"event":"review-round","ref":"#2","repo":"acme/widgets","thread":"reviewer","run_id":"r","result":"clean"',
+    ],
+    ["escalation", '"event":"escalate","ref":"acme/widgets#2","repo":"acme/widgets"'],
+  ] as const)
+    assertCleanDefer(
+      ["--reconcile", "--now", NOW],
+      {
+        assets: "version: 1\n",
+        cache,
+        plans,
+        ledger: `{"ts":"2026-03-20T11:55:00+00:00",${extra}}\n`,
+      },
+      name,
+    );
+});

@@ -40,9 +40,9 @@ const SEARCH_QUERY = `query($owner:String!,$name:String!,$search:String!,$search
   repository(owner:$owner,name:$name) { __typename }
   ${SEARCH_FIELD}\n}`;
 
-function signatures(body: string): string[] {
+function signatures(body: string): PyJson[] {
   const found = [...body.matchAll(SIGNATURE_MARKER)].map((match) => match[1]);
-  return [...new Set(found.filter(validSignature))].sort();
+  return [...new Set(found.filter(validSignature))].sort().map((s): PyJson => s);
 }
 
 interface Issue {
@@ -198,22 +198,25 @@ function reconciled(
   return existing;
 }
 
-/** `reconcile_issue_signatures`: every repository is read before one locked write. Returns the
- * notes for what could not be reconciled. */
-export function reconcileIssueSignatures(
+/** What the signature queries saw, before anything is written. */
+export interface SignatureRead {
+  incomplete: Set<string>;
+  seen: [string, Map<string, PyObject>, boolean][];
+}
+
+/** The forge half of `reconcile_issue_signatures`: the cache is admitted, then every repository is
+ * read. Every defer it raises precedes any write. */
+export function readIssueSignatures(
   ctx: ForgeContext,
   options: ForgeOptions,
-  now: Instant,
   repos: Iterable<string>,
   oldest?: string,
-): Set<string> {
+): SignatureRead {
   const incomplete = new Set<string>();
-  const sorted = [...new Set(repos)].sort();
-  if (sorted.length === 0) return incomplete;
-  const path = cachePath(ctx);
-  admitCache(path, sorted);
   const seen: [string, Map<string, PyObject>, boolean][] = [];
-  for (const repo of sorted) {
+  const wanted = new Set(repos);
+  if (wanted.size > 0) admitCache(cachePath(ctx), wanted);
+  for (const repo of [...wanted].sort()) {
     const found = openIssues(ctx, options, repo, oldest);
     if (found === undefined) {
       incomplete.add(`forge reconciliation incomplete for ${repo}`);
@@ -225,11 +228,22 @@ export function reconcileIssueSignatures(
       );
     seen.push([repo, found.issues, found.searched]);
   }
+  return { incomplete, seen };
+}
+
+/** One locked write of what was read. Returns the notes for what could not be reconciled. */
+export function writeIssueSignatures(
+  ctx: ForgeContext,
+  { incomplete, seen }: SignatureRead,
+  now: Instant,
+  oldest?: string,
+): Set<string> {
   if (seen.length === 0) return incomplete;
+  const path = cachePath(ctx);
   let unwritten = seen.map(([repo]) => repo);
   const stored = updateCache(
     path,
-    () => admitCache(path, sorted),
+    () => undefined,
     (latest) => {
       const cache = merged(latest);
       const changed: string[] = [];

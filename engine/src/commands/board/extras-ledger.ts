@@ -17,15 +17,36 @@ const MODEL_EVENTS = [
   "effort-promotion",
 ];
 const EVENTS = ["friction", "failure", "complete", "select", ...MODEL_EVENTS];
+/** `BACKLOG_EVENTS` (orch_selection_history.py): every row the reconciliation reads. */
+const RECONCILE_EVENTS = [
+  ...EVENTS,
+  "filing",
+  "retro-upstream",
+  "review-round",
+  "review-cap",
+  "escalate",
+  "gate",
+  "dispatch",
+  "dispatch-exempt",
+  "dispatch-hold",
+];
 const FAILED = new Set<unknown>(["failed", "quota", "stall", "rework"]);
 /** A line that holds none of these cannot add a line to the report. */
 const MAYBE = pythonRegex(
-  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|\\`,
+  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|\\`,
+);
+const RECONCILE_MAYBE = pythonRegex(
+  String.raw`friction|failure|failed|quota|stall|rework|model-|capability-quarantine|effort-promotion|executed_model|filing|retro-upstream|issue|signature|#|\\`,
 );
 /** What `json.loads` may read and `JSON.parse` rejects. */
 const UNLIKE = pythonRegex(String.raw`NaN|Infinity|\x00|^\ufeff`);
 const FUTURE_FORM = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+);
+/** The `ref` forms `issue_ref(legacy=True)` reads. */
+const ISSUE_REF = pythonRegex(
+  String.raw`^\s*(?:(?:(?:[\w.-]+/)?[\w.-]+)?#|https://(?:redirect\.)?github\.com/[^/]+/[^/]+/issues/|https:-github\.com-[\w.-]+-issues-)[1-9][0-9]{0,9}/?\s*\Z`,
+  "i",
 );
 const DAY = 86_400;
 
@@ -64,19 +85,47 @@ function sight(sightings: Map<string, Sighting>, row: Row, now: number): void {
   sightings.set(key, seen);
 }
 
-// Future events cannot contribute to backlog ranking or child-health windows.
-function futureBacklog(row: Row, now: number): boolean {
-  if (row.event !== "friction" && row.event !== "failure" && row.event !== "complete") return false;
+function future(row: Row, now: number): boolean {
   if (typeof row.ts !== "string" || !FUTURE_FORM.test(row.ts)) return false;
   const stamp = seconds(row.ts);
   return stamp !== undefined && stamp > now;
 }
 
-function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void {
-  const { event } = row;
-  const failure = row.failure_class;
+// Future events cannot contribute to backlog ranking or child-health windows.
+const futureBacklog = (row: Row, now: number): boolean =>
+  (row.event === "friction" || row.event === "failure" || row.event === "complete") &&
+  future(row, now);
+
+const attributable = (row: Row): boolean =>
+  ["signature", "issue", "group", "cause"].some((k) => Boolean(row[k])) ||
+  (typeof row.ref === "string" && (row.ref.includes("#") || row.ref.includes("/issues/")));
+
+/** A dated row whose `ref` names an issue adds reach or cost to it in the ranking. */
+const refersToIssue = (row: Row): boolean =>
+  row.unlinked !== true &&
+  row.ts !== undefined &&
+  row.ts !== null &&
+  typeof row.ref === "string" &&
+  ISSUE_REF.test(row.ref);
+
+/** Python reconciles the signatures of any row, and the issue or `ref` of one dated up to now. */
+const reconciles = (row: Row, now: number): boolean =>
+  Boolean(row.signature) || (!future(row, now) && (Boolean(row.issue) || refersToIssue(row)));
+
+function inspect(
+  row: Row,
+  sightings: Map<string, Sighting>,
+  now: number,
+  reconcile: boolean,
+): void {
+  const { event, failure_class: failure } = row;
   if (futureBacklog(row, now)) return;
-  if (event === "friction" || event === "failure") deferNow("backlog ranking needs Python");
+  if (
+    event === "failure" ||
+    (event === "friction" && (!reconcile || attributable(row))) ||
+    (reconcile && (event === "filing" || event === "retro-upstream"))
+  )
+    deferNow("backlog ranking needs Python");
   if (
     event === "complete" &&
     (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""))
@@ -90,14 +139,16 @@ function inspect(row: Row, sightings: Map<string, Sighting>, now: number): void 
   if (event === "select") sight(sightings, row, now);
 }
 
-export function quietLedger(assets: YamlMap, path: string, now: number): void {
+export function quietLedger(assets: YamlMap, path: string, now: number, reconcile = false): void {
   checkStorage(assets);
   if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
   const sightings = new Map<string, Sighting>();
-  for (const { text } of ledgerLines(path, { events: EVENTS })) {
-    if (!MAYBE.test(text)) continue;
+  for (const { text } of ledgerLines(path, { events: reconcile ? RECONCILE_EVENTS : EVENTS })) {
+    if (!(reconcile ? RECONCILE_MAYBE : MAYBE).test(text)) continue;
     const row = parsed(text);
-    if (row !== undefined) inspect(row, sightings, now);
+    if (row === undefined) continue;
+    if (reconcile && reconciles(row, now)) deferNow("backlog reconciliation needs Python");
+    inspect(row, sightings, now, reconcile);
   }
   if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
     deferNow("model events need Python");

@@ -5,7 +5,7 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { boardPage, boardPageLanguage, emptyPage } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
-import { boardFlow, noAlerts, requirePortedSections } from "./extras.ts";
+import { boardFlow, makeBoardReconcile, noAlerts, requirePortedSections } from "./extras.ts";
 import { boardChildHealth, healthNote } from "./health.ts";
 import { checkJsonArgs, refusal, requireRealHost } from "./refusals.ts";
 import {
@@ -19,8 +19,8 @@ import {
   type BoardEnv,
 } from "./sandbox.ts";
 
-const VALUED = ["--mine", "--plans-dir", "--publish", "--now", "--ack-version", "--assets"];
-const SWITCHES = ["--nudge", "--all", "--full", "--json", "--exceptions"];
+const VALUED = "--mine --plans-dir --publish --now --ack-version --assets --forge-repo".split(" ");
+const SWITCHES = ["--nudge", "--all", "--full", "--json", "--exceptions", "--reconcile"];
 const PATHS = ["--plans-dir", "--publish", "--assets"];
 const CONVERSATIONS = ".conversations.tick.json";
 
@@ -86,6 +86,13 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   const extras = assets !== undefined ? requirePortedSections(env, parsed, assets) : undefined;
   if (assets !== undefined) noAlerts(pdir);
   if (parsed.flags.has("--publish")) deferNow("board publish writes a file");
+  if (parsed.flags.has("--forge-repo") && !parsed.flags.has("--reconcile"))
+    deferNow("--forge-repo without --reconcile needs Python");
+  // A host without assets has no other guard, and the claim writes the nudge state.
+  if (parsed.flags.has("--reconcile") && parsed.flags.has("--nudge"))
+    deferNow("nudge claims need Python");
+  if (parsed.flags.has("--reconcile") && parsed.flags.has("--mine"))
+    deferNow("board reconcile with --mine needs Python");
   return showBoard(env, parsed, flag, pdir, assets, extras);
 }
 
@@ -99,16 +106,23 @@ function showBoard(
 ): SelectionResult {
   const advisory = extras?.advisory;
   const language = parsed.flags.has("--json") ? boardPageLanguage(env, assets) : undefined;
+  const reconcile = parsed.flags.has("--reconcile");
+  const hasForgeRepo =
+    typeof parsed.flags.get("--forge-repo") === "string" && parsed.flags.get("--forge-repo") !== "";
   const names = plansEntries(pdir);
-  if (names === undefined) return emptyBoard(env, parsed, pdir, language, advisory, false);
+  if (names === undefined)
+    return reconcile && hasForgeRepo
+      ? deferNow("reconcile without plans folder needs Python")
+      : emptyBoard(env, parsed, pdir, language, advisory, false);
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
   const hasPlans = names.some(
     (name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS,
   );
-  if (!hasPlans && owner === undefined)
+  if (!hasPlans && owner === undefined && !(reconcile && hasForgeRepo))
     return emptyBoard(env, parsed, pdir, language, advisory, true);
   if (assets === undefined && hasPlans) noAlerts(pdir);
+  const rec = reconcile ? reconcileHook(env, parsed, pdir, assets) : undefined;
   return planBoard(
     env,
     parsed,
@@ -129,8 +143,24 @@ function showBoard(
       ? undefined
       : (projection) => boardPage(env, parsed, pdir, language, projection),
     boardFlow(env, assets),
+    rec,
   );
 }
+
+const reconcileHook = (
+  env: BoardEnv,
+  parsed: ReturnType<typeof parseArgs>,
+  pdir: string,
+  assets: ReturnType<typeof requireRealHost> | undefined,
+) =>
+  makeBoardReconcile(
+    env,
+    parsed.flags,
+    !absent(resolve(pdir, ".board-nudges.json")),
+    assets?.raw,
+    assets?.board.folded,
+    assets?.board.prefixes.pending?.[0] ?? "pending",
+  );
 
 function emptyBoard(
   env: BoardEnv,

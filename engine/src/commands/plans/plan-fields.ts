@@ -116,10 +116,13 @@ export function forgeRefs(
   text: string,
   fallback: string | undefined,
   limit: number,
+  issuesOnly = false,
 ): { refs: Set<string>; complete: boolean } {
   const refs = new Set<string>();
   let complete = true;
   for (const m of text.replace(MD_LINK, "$1").matchAll(FORGE_REF)) {
+    // The backlog ranking leaves pull request URLs out.
+    if (issuesOnly && m[1] !== undefined && m[0].toLowerCase().includes("/pull/")) continue;
     const repo = forgeRepo(m[1] ?? m[2] ?? fallback ?? "");
     const [lo = "", hi = lo] = [m[3], m[4]];
     const [a, b] = [Number(lo), Number(hi)];
