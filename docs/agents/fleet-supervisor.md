@@ -285,3 +285,80 @@ the outbox.
 
    Python's tick does not read the engine's claims. On the rollback day it may
    route a block the engine already claimed, once.
+
+## Event-driven Stop hook (`orch hook stop`)
+
+`orch hook stop` runs when a harness turn ends. It reads the harness payload on
+stdin and prints one JSON line, always exiting 0 (fail-open). Fast exits
+(missing `T3CODE_THREAD_ID`, `AO_HOOK_STOP=off`, `snapshot_command` unconfigured,
+continuation guard active, error/cancelled/interrupted `terminationReason`, or
+Antigravity `fullyIdle === false`) print `{}` without calling the snapshot.
+
+Otherwise it invokes `preferences.supervision.snapshot_command` with
+`--thread <id>` (8 s hard budget) and reuses the `waiting-external` evaluator
+logic for that single thread. When the thread has no active children or
+subagents, waits only on external tasks, a non-exhausted provider exists, and
+independent ready work exists, it asks the harness to continue once:
+
+- Claude Code and Codex: `{"decision":"block","reason":"Ready work remains: <ids>. Continue with it before waiting."}`
+- Antigravity: `{"decision":"continue","reason":"Ready work remains: <ids>. Continue with it before waiting."}`
+
+The `reason` contains only sanitized ready item IDs—never message text, paths,
+or thread IDs. Optional flag `--harness claude|codex|antigravity` overrides
+payload-key detection.
+
+### Install snippets
+
+Replace `<orch>` with the absolute path to your installed `orch` binary/launcher.
+
+- **Claude Code** (`~/.claude/settings.json` under `hooks.Stop`):
+
+  ```json
+  {
+    "hooks": {
+      "Stop": [
+        { "hooks": [{ "type": "command", "command": "<orch> hook stop --harness claude" }] }
+      ]
+    }
+  }
+  ```
+
+- **Codex** (`~/.codex/hooks.json` under `hooks.Stop`):
+
+  ```json
+  {
+    "hooks": {
+      "Stop": [
+        { "hooks": [{ "type": "command", "command": "<orch> hook stop --harness codex" }] }
+      ]
+    }
+  }
+  ```
+
+- **Antigravity** (`hooks.json` under `Stop`):
+
+  ```json
+  {
+    "Stop": [
+      { "command": "<orch> hook stop --harness antigravity" }
+    ]
+  }
+  ```
+
+### Verify and disable
+
+- **Verify it ran:** `<orch> hook stop --status` prints integer counts
+  (`invocations`, `fast_exits`, `snapshot_failures`, `continuations_emitted`)
+  and `last_invocation_at` (ISO timestamp or `none`) without calling the
+  snapshot command.
+- **Disable:** remove the hook entry from the harness config, or export
+  `AO_HOOK_STOP=off`.
+
+### Verification status
+
+| Harness | Status |
+| --- | --- |
+| Claude Code | verified under T3 (block-once test in real T3 threads: guard false then true, `T3CODE_THREAD_ID` present, continues once then stops) |
+| Codex | NOT verified, requires the user to approve/trust the hook (Codex skips non-managed hooks until trusted; in a real T3 Codex thread the probe logged nothing, which is consistent with that but not confirmed) |
+| Antigravity | documented behavior only (decision `continue`, `fullyIdle`, `continuationActive`, `terminationReason`), not verified live |
+

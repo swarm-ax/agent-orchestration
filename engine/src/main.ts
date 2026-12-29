@@ -60,6 +60,18 @@ async function lifecycleHook(): Promise<number> {
   return 0;
 }
 
+// `hook stop [--harness claude|codex|antigravity] [--status] < event.json`: AO_HOOK_STOP=off
+// skips all work. Always prints one JSON line (except --status) and exits 0 (fail-open).
+async function stopHook(): Promise<number> {
+  try {
+    const { runStopHookCli } = await import("./supervision/stop-hook.ts");
+    return await runStopHookCli(process.argv.slice(4), process.env);
+  } catch {
+    process.stdout.write("{}\n");
+    return 0;
+  }
+}
+
 // `hook pre-tool-use < event.json`: AO_CMD_GUARD=0 skips all work. Exit 2 blocks the call, so
 // unexpected arguments print usage and exit 1, which harnesses treat as allow.
 async function preToolUseHook(): Promise<number> {
@@ -206,6 +218,7 @@ function hook(): number | Promise<number> {
   // Harness hooks: each loads its module lazily and always exits 0 unless the guard blocks (2).
   if (subcommand === "lifecycle") return lifecycleHook();
   if (subcommand === "pre-tool-use") return preToolUseHook();
+  if (subcommand === "stop") return stopHook();
   if (process.argv.length === 4) {
     if (subcommand === "probe") return probe();
   }

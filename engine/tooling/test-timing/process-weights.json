@@ -685,6 +685,7 @@
   "src/supervision/parity.process.test.ts": 6.8,
   "src/supervision/readers.process.test.ts": 0.3,
   "src/supervision/snapshot-command.process.test.ts": 2,
+  "src/supervision/stop-hook.process.test.ts": 10,
   "src/supervision/supervisor-parity.process.test.ts": 20.4,
   "src/supervision/timestamps.process.test.ts": 0.3,
   "src/supervision/turn.process.test.ts": 1.7,
