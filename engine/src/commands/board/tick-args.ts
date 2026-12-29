@@ -6,6 +6,7 @@ import { closestMatch } from "../ledger/log-refusals.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { helpText } from "../shared/help.ts";
 import { isAmbiguousArgparseValue, isArgparseValue, isAsciiText, type Parsed } from "./args.ts";
+import { unrecognized } from "./snapshot-tick-hints.ts";
 
 export { isThreadId, lexical, pathArg, pathFlag, type Parsed } from "./args.ts";
 
@@ -14,6 +15,7 @@ const SWITCHES = ["--managed", "--full"];
 const PATHS = ["--snapshot", "--plans-dir"];
 const UNPORTED = ["--repo", "--repo-dir", "--assets", "--idempotency-key"];
 const ALL_LONG = [...VALUED, ...SWITCHES, ...UNPORTED];
+const VISIBLE = ["-h", "--help", ...VALUED, ...SWITCHES, "--repo", "--assets"];
 const HARNESSES = ["codex", "t3"];
 const USAGE = "usage: orch.py tick [options]";
 const ROOT = "usage: orch.py [-h] <command> ...";
@@ -38,7 +40,7 @@ function isAbbreviatedOption(token: string): boolean {
   const name = token.split("=", 1)[0] ?? "";
   return (
     name.startsWith("--") &&
-    name !== "--" &&
+    token !== "--" &&
     name !== "--help" &&
     !ALL_LONG.includes(name) &&
     (ALL_LONG.some((opt) => opt.startsWith(name)) || "--help".startsWith(name))
@@ -101,8 +103,10 @@ function readTickOption(state: ParseState, token: string): SelectionResult | und
   state.runEnded = state.positionals.length > 0;
   const cut = token.indexOf("=");
   const name = cut < 0 ? token : token.slice(0, cut);
-  if (!name.startsWith("--")) {
-    if (!isAsciiText(token) || name.startsWith("-h") || token.startsWith("-="))
+  if ((name === "--help" || name === "-h") && state.plain && isAsciiText(token))
+    return usage(`argument -h/--help: ignored explicit argument ${pyRepr(token.slice(cut + 1))}`);
+  if (!ALL_LONG.includes(name)) {
+    if (!isAsciiText(token) || name.startsWith("-h") || name === "--help" || token.startsWith("-="))
       deferNow("flag needs argparse");
     state.extras.push(token);
     return undefined;
@@ -117,7 +121,6 @@ function readTickOption(state: ParseState, token: string): SelectionResult | und
     state.flags.set(name, true);
     return undefined;
   }
-  if (!VALUED.includes(name)) deferNow("flag needs argparse");
   return readTickValued(state, name, cut, token);
 }
 
@@ -168,9 +171,9 @@ export function parseTickArgs(
     if (err !== undefined) return err;
   }
   if (state.extras.length > 0) {
-    if (!state.plain || state.extras.some((t) => !isAsciiText(t) || t.startsWith("--")))
+    if (!state.plain || state.extras.some((t) => !isAsciiText(t) || t === "--"))
       return deferNow("positional or short flag needs argparse");
-    return usage(`unrecognized arguments: ${state.extras.join(" ")}`, true);
+    return usage(unrecognized(state.extras, VISIBLE, tickCommand("--help")), true);
   }
   return { flags: state.flags, positionals: state.positionals };
 }
