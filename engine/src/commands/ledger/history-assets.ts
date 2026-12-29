@@ -9,13 +9,7 @@ import { repoKey } from "../landing/identity.ts";
 import { fromCwd } from "../ops/files.ts";
 import { checkoutRoot, readPolicy } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
-import {
-  aliased,
-  assetView,
-  openAssets,
-  requirePlainProviders,
-  requireStandardTiers,
-} from "./history-host.ts";
+import { aliased, assetView, requirePlainProviders, requireStandardTiers } from "./history-host.ts";
 import { logAssets, type LogAssets } from "./log-assets.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -92,27 +86,22 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
 }
 
 /**
- * assets.yaml, only in the shapes that change nothing but the pending follow-ups. `guard` sees every
- * file this opens before it is opened, and throws to leave it closed. With `aliases`, repository and
- * provider aliases are admitted through the host layer.
+ * assets.yaml as the calling harness sees it, only in the shapes that change nothing but the pending
+ * follow-ups. `guard` sees every file this opens before it is opened, and throws to leave it closed.
  */
 export function historyAssets(
   cwd: string,
   given: string,
   env: Env,
   guard: (file: string) => void = () => {},
-  aliases = false,
-  scoped = false,
   validateProviders = true,
 ): HistoryAssets &
   Pick<LogAssets, "assets" | "rotateAt"> & { text?: string; hasLedgerPolicy?: boolean } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
-  const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, aliases, scoped);
+  const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, true, true);
   const host = { cwd, assetsPath: given, env };
-  const view =
-    aliases && aliased(assets) ? (scoped ? assetView(host, assets) : openAssets(host)) : undefined;
-  if (assets.has("harnesses")) deferNow("harness overlays need Python");
+  const view = aliased(assets) ? assetView(host, assets) : undefined;
   const providers = assets.get("providers");
   const auditAssets =
     !validateProviders && Array.isArray(providers)
@@ -137,10 +126,8 @@ export function historyAssets(
     const flag = preference(assets, "usage.flag_unapproved_fast");
     if (flag !== undefined && typeof flag !== "boolean") deferNow("usage.flag_unapproved_fast");
     if (present) {
-      if (scoped) {
-        parseAssets(text, path, plainNode, false, true);
-        assetView(host, assets);
-      } else openAssets(host);
+      parseAssets(text, path, plainNode, false, true);
+      assetView(host, assets);
     }
     requireStandardTiers(host);
   };

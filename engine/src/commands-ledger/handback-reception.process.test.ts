@@ -182,3 +182,27 @@ await runCases([
     setup: receipts("ledger.jsonl"),
   }),
 ]);
+
+const overlay = (preferences: string): Partial<Case> => ({
+  ...blocked,
+  home: { "assets.yaml": `${assets}harnesses:\n  t3:\n    preferences: ${preferences}\n` },
+  env: () => ({ T3CODE_THREAD_ID: "t-1" }),
+});
+await intake(
+  c("intake under a harness overlay", [run("r.md")], overlay("{board: {language: en}}")),
+);
+await intake(
+  c(
+    "intake under a harness's early handback limit",
+    [run("r.md")],
+    overlay("{select: {early_handback_limit: 1}}"),
+  ),
+);
+
+await runCases([
+  d(
+    "intake defers when the harness turns auto classification off",
+    [run("r.md")],
+    overlay("{handback: {auto_classify: false}}"),
+  ),
+]);

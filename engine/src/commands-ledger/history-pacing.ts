@@ -119,7 +119,7 @@ export function pacingHistory(argv: readonly string[], env: LedgerEnv): LedgerCo
   const flags = parseFlags(PACING, argv);
   const locale = env.env ?? {};
   utf8Io(locale);
-  const { assets } = historyAssets(env.cwd, env.assetsPath, locale, undefined, true, true);
+  const { assets } = historyAssets(env.cwd, env.assetsPath, locale);
   checkModels(preference(assets, "models"));
   const stamp = text(flags, "--now");
   const now = flags.has("--now") ? Date.parse(flagStamp(stamp)) : Date.now();

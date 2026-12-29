@@ -20,7 +20,7 @@ export function auditReport(
   const vars = env.env ?? {};
   // Days are counted in this process's zone, so the caller's `TZ` must match it.
   if (vars.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
-  const assets = historyAssets(env.cwd, scope.assetsPath, vars, () => {}, true, false, false);
+  const assets = historyAssets(env.cwd, scope.assetsPath, vars, () => {}, false);
   requireDailyDefaults(assets.assets);
   if (assets.hasLedgerPolicy === true) deferNow("a repository Ledger policy");
   const found = reportAudit(entries, new Date(now), {

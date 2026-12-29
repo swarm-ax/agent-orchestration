@@ -14,11 +14,11 @@ import { intakeReceipt, parseReport, type IntakeResult } from "../receipt.ts";
 import {
   localStamp,
   preference,
+  preferenceInt,
   prepareIntakeContext,
   prepareSeal,
   pyRepr,
   requirePlainRef,
-  type YamlMap,
 } from "./handback-intake-ctx.ts";
 import { commitReceipt, scanLedger } from "./handback-intake-io.ts";
 import { userPath } from "./handback-text.ts";
@@ -88,11 +88,6 @@ function loadSidecar(
   return readSmallFile(resolve(env.cwd, path), "sidecar");
 }
 
-function windowHours(assets: YamlMap): number {
-  const raw = preference(assets, "select.early_handback_window_hours");
-  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 24;
-}
-
 function formatIntake(
   result: IntakeResult,
   summary: string,
@@ -155,7 +150,7 @@ export function handbackIntake(
     repo,
     assets.assets,
     now.getTime(),
-    windowHours(assets.assets) * 3600 * 1000,
+    preferenceInt(assets.assets, "select.early_handback_window_hours", 1, 24) * 3600 * 1000,
   );
   if (hasPr || (preview === "no-head" && hasActive))
     deferNow("receipt intake needs ledger resolution");

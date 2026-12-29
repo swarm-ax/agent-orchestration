@@ -9,6 +9,7 @@ import {
   parseYaml,
   preference,
   preferenceBoolean,
+  preferenceInt,
   preferenceNumber,
   preferenceString,
   preferenceStrings,
@@ -61,6 +62,15 @@ void test("keeps mapping keys such as __proto__ as data", () => {
   const assets = mapping("__proto__: 1\nconstructor: {a: 2}\n");
   assert.deepEqual([...assets.keys()], ["__proto__", "constructor"]);
   assert.equal(Object.getPrototypeOf({}), Object.prototype);
+});
+
+void test("an integer preference outside Python's bounds takes the fallback", () => {
+  const read = (value: string): number =>
+    preferenceInt(mapping(`preferences: {select: {n: ${value}}}\n`), "select.n", 1, 24);
+  assert.deepEqual(
+    ["1", "2147483647", "2147483648", "0", "-1", "null"].map(read),
+    [1, 2147483647, 24, 24, 24, 24],
+  );
 });
 
 void test("reads typed preferences with fallbacks for absent or mistyped values", () => {

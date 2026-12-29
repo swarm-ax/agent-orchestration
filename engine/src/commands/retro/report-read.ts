@@ -38,7 +38,9 @@ export function readReport(argv: readonly string[], env: RetroEnv): ReportRead {
   const inputs = reportInputs(argv);
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
   const assetsPath = resolveAssets(env);
-  requirePlainAssets(assetsPath, inputs.repo);
+  const assets = requirePlainAssets(assetsPath, inputs.repo);
+  // Python validates harness settings before any report outcome, even an already-running retro.
+  if (assets?.has("harnesses") === true) deferNow("harness overlays need Python");
   requirePlainPolicy(resolve(env.cwd), env.env);
   const folder = dirname(assetsPath);
   const ledger = join(folder, "ledger.jsonl");

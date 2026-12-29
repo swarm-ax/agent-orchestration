@@ -115,19 +115,15 @@ export function calibrationInputs(
   const margin = preference(assets, "select.tie_margin");
   const pacingMargin =
     typeof margin === "number" && Number.isFinite(margin) && margin >= 0 ? margin : 0.5;
-  const providers = assets.get("providers");
-  const pool = (provider: string): string => {
-    const id = source.pool(provider);
-    if (
-      assets.has("harnesses") &&
-      Array.isArray(providers) &&
-      providers.length > 0 &&
-      !providers.some((row) => row instanceof Map && row.get("id") === id)
-    )
-      deferNow("unmapped replay provider needs Python");
-    return id;
+  return {
+    ledger,
+    settings,
+    catalog,
+    canonical,
+    aliases: repoAliases(assets),
+    pool: source.pool,
+    pacingMargin,
   };
-  return { ledger, settings, catalog, canonical, aliases: repoAliases(assets), pool, pacingMargin };
 }
 
 export function calibrationRows(

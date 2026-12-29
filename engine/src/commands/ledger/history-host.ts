@@ -6,7 +6,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { plainPool } from "../ops/check-data.ts";
 import { deferNow } from "../shared/result.ts";
 
-export { assetView, openAssets } from "../../host/assets.ts";
+export { assetView } from "../../host/assets.ts";
 
 const STANDARD_TIERS = ["default", "standard", "auto"];
 
