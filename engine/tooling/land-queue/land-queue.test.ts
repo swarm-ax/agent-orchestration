@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { admit, cascadeDescendants, parseLandHead } from "./admission.ts";
-import { planBisect, resolveBisectProbe } from "./bisect.ts";
+import { canBisectInParallel, planBisect, resolveBisectProbe } from "./bisect.ts";
 import { classifyFailure, formatFailureSummary } from "./classify.ts";
 import { selectBatch } from "./planner.ts";
+import { canAttach } from "./probes.ts";
+import type { ProbingWal } from "./state.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 import type { BatchEntry, PullSnapshot, StepObservation } from "./types.ts";
 
@@ -445,4 +447,33 @@ void test("rejects an invalid requeue cap instead of disabling it", () => {
 
 void test("reports an empty bisection batch", () => {
   assert.deepEqual(planBisect([], 0), { kind: "empty-batch" });
+});
+
+void test("bisects in parallel only when no suffix pull is stacked on the prefix", () => {
+  const split = (pulls: PullSnapshot[], mid = 2) => {
+    const all = entries(4);
+    return canBisectInParallel(all.slice(0, mid), all.slice(mid), pulls);
+  };
+  assert.equal(split([pull(1), pull(2), pull(3), pull(4)]), true);
+  assert.equal(split([pull(1), pull(2, on(1)), pull(3), pull(4, on(3))]), true);
+  assert.equal(split([pull(1), pull(2), pull(3, on(2)), pull(4)]), false);
+  const through = [pull(1), pull(2), pull(9, { ...on(1), labels: [] }), pull(3), pull(4, on(9))];
+  assert.equal(split(through), false);
+  assert.equal(split([pull(1)], 0), false);
+  assert.equal(split([pull(1)], 4), false);
+  const trunk = pull(3, { baseRef: "trunk" });
+  assert.equal(canBisectInParallel(entries(2), entries(4).slice(2), [trunk], "trunk"), true);
+});
+
+void test("a probe attaches only beside a disjoint probe on the other lane and the same base", () => {
+  const pulls = [{ number: 1, headSha: SHA, originalBase: "main", retargeted: false }];
+  const shas = { baseSha: SHA, candidateSha: SHA, attempt: 1, infraRetries: 0 };
+  const slot = { lane: 0 as const, batchId: "b1", tempBranch: "land/batch-b1", ...shas, pulls };
+  const wal: ProbingWal = { version: 2, probes: [slot], requeueCounts: {}, updatedAt: 1 };
+  const probe = { lane: 1 as const, baseSha: SHA, prNumbers: [2] };
+  assert.equal(canAttach(wal, probe), true);
+  assert.equal(canAttach(null, probe), true);
+  assert.equal(canAttach(wal, { ...probe, lane: 0 }), false);
+  assert.equal(canAttach(wal, { ...probe, baseSha: "b".repeat(40) }), false);
+  assert.equal(canAttach(wal, { ...probe, prNumbers: [2, 1] }), false);
 });

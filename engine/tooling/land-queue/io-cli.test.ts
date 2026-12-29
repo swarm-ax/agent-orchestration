@@ -545,7 +545,7 @@ function stack(reject: Record<number, number> = {}) {
     retargeted: false,
   });
   const bases = new Map(openPulls.map((pull) => [pull.number, pull.baseRef]));
-  const writes: QueueWal[] = [];
+  const writes: ActiveWal[] = [];
   const github = {
     pull: (number: number) =>
       Promise.resolve(snapshot(node({ number, baseRef: bases.get(number) }))),
@@ -568,7 +568,6 @@ function stack(reject: Record<number, number> = {}) {
       openPulls,
       wal: wal({ pulls: [layer(1, "main"), layer(2, "branch-1"), layer(3, "branch-2")] }),
       writeWal: (_repo, _remote, state) => {
-        assert.ok(state.batchId !== null);
         const flagged = state.pulls.filter((pull) => pull.retargeted).map((pull) => pull.number);
         events.push(`wal ${flagged.join()}`);
         writes.push(structuredClone(state));

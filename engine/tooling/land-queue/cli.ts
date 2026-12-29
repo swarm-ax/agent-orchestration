@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { admit } from "./admission.ts";
 import { git, isSha, redact } from "./git-ops.ts";
 import { createGitHub, type GitHub } from "./github.ts";
-import { readWal, type QueueWal } from "./state.ts";
+import { readWal, type ActiveWal, type ProbeSlot, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
 export type CliDeps = {
   github: Pick<
@@ -57,8 +57,15 @@ async function wake(
     return 1;
   }
 }
+const isIdle = (wal: QueueWal | null | undefined) =>
+  (wal ?? null) === null || wal?.batchId === null;
+const describe = (batch: ActiveWal | ProbeSlot) => {
+  const lane = "lane" in batch ? ` lane=${batch.lane}` : "";
+  const pulls = batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join();
+  return `${batch.batchId}${lane} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${pulls}`;
+};
 const othersIdle = async ({ github, readState }: CliDeps, number: number) =>
-  (readState?.()?.batchId ?? null) === null &&
+  isIdle(readState?.()) &&
   (await github.openPulls()).some((o) => o.number !== number && queueLabels(o).length > 0);
 async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
   const { github, readState, out } = deps;
@@ -101,10 +108,11 @@ async function status({ github, readState, out }: CliDeps, json: boolean) {
     out(JSON.stringify({ active: wal === undefined ? "unknown" : batch, queued }));
     return 0;
   }
-  const active =
-    batch &&
-    `${batch.batchId} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join()}`;
-  out(`active: ${active ?? (wal === undefined ? "unknown" : "none")}`);
+  const none = wal === undefined ? "unknown" : "none";
+  if (batch === null) out(`active: ${none}`);
+  else
+    for (const item of batch.version === 2 ? batch.probes : [batch])
+      out(`active: ${describe(item)}`);
   out(`queued: ${queued.length}`);
   for (const q of queued) out(`#${q.number} ${q.priority} base=${q.base} ${q.state}`);
   return 0;

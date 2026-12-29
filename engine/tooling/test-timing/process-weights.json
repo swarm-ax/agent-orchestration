@@ -766,6 +766,7 @@
   "tooling/land-queue/coordinator-harness.process.test.ts": 0.3,
   "tooling/land-queue/coordinator-isolation.process.test.ts": 10.1,
   "tooling/land-queue/coordinator.process.test.ts": 23.4,
+  "tooling/land-queue/live-bisect.process.test.ts": 15.0,
   "tooling/land-queue/live-cli.process.test.ts": 1.7,
   "tooling/land-queue/live-harness.process.test.ts": 0.2,
   "tooling/land-queue/live.process.test.ts": 29.7,
