@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -47,6 +48,7 @@ const show = <T>(o: CutPointOutcome<T>): string =>
 
 let activeOwner: "none" | "sync" | "async" = "none";
 let asyncTail: Promise<void> = Promise.resolve();
+const asyncContext = new AsyncLocalStorage<boolean>();
 
 function captureSync<T>(fn: () => T): CutPointOutcome<T> {
   try {
@@ -69,18 +71,22 @@ function withBox<S, T>(
   hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
   fn: (b: ReturnType<SandboxSetup<S>>) => T,
 ): T {
-  if (activeOwner !== "none") throw new Error("Concurrent cut-point interceptor already active");
-  const box = setup();
+  if (activeOwner !== "none" || asyncContext.getStore() === true)
+    throw new Error("Concurrent cut-point interceptor already active");
+  let box: ReturnType<SandboxSetup<S>> | undefined;
+  let off: (() => void) | undefined;
   activeOwner = "sync";
-  const off = installInterceptors(box.root, (cut) => hook(box, cut));
   try {
-    return fn(box);
+    box = setup();
+    const activeBox = box;
+    off = installInterceptors(activeBox.root, (cut) => hook(activeBox, cut));
+    return fn(activeBox);
   } finally {
     try {
-      off();
+      off?.();
     } finally {
       activeOwner = "none";
-      box.cleanup();
+      box?.cleanup();
     }
   }
 }
@@ -96,25 +102,34 @@ async function execAsyncHook<S, T>(
   run: (s: S, r: string) => Promise<T>,
   hook: (b: ReturnType<SandboxSetup<S>>, c: CutPoint) => void,
 ): Promise<CutPointOutcome<T>> {
-  if (activeOwner === "sync") throw new Error("Concurrent cut-point interceptor already active");
+  if (activeOwner === "sync" || asyncContext.getStore() === true)
+    throw new Error("Concurrent cut-point interceptor already active");
   const prev = asyncTail;
   let release: (() => void) | undefined;
   asyncTail = new Promise<void>((resolve) => {
     release = resolve;
-  });
+  }).catch(() => {});
   await prev;
-  const box = setup();
+  let box: ReturnType<SandboxSetup<S>> | undefined;
+  let off: (() => void) | undefined;
   activeOwner = "async";
-  const off = installInterceptors(box.root, (cut) => hook(box, cut));
   try {
-    return await captureAsync(() => run(box.state, box.root));
+    box = setup();
+    const activeBox = box;
+    off = installInterceptors(activeBox.root, (cut) => hook(activeBox, cut));
+    return await asyncContext.run(true, () =>
+      captureAsync(() => run(activeBox.state, activeBox.root)),
+    );
   } finally {
     try {
-      off();
+      off?.();
     } finally {
       activeOwner = "none";
-      box.cleanup();
-      release?.();
+      try {
+        box?.cleanup();
+      } finally {
+        release?.();
+      }
     }
   }
 }
@@ -196,10 +211,15 @@ export function runPersistentMutation<S, T>(
   maxMutations = 16,
 ): PersistentResult<T> {
   let mutations = 0;
+  let budgetExceeded: MutationBudgetExceededError | undefined;
   const outcome = execSyncHook(setup, run, (box) => {
-    if (mutations >= maxMutations) throw new MutationBudgetExceededError(maxMutations);
+    if (mutations >= maxMutations) {
+      budgetExceeded = new MutationBudgetExceededError(maxMutations);
+      throw budgetExceeded;
+    }
     mutate(box.state, box.root, ++mutations);
   });
+  if (budgetExceeded !== undefined) throw budgetExceeded;
   return { mutations, outcome };
 }
 
@@ -210,10 +230,15 @@ export async function runPersistentMutationAsync<S, T>(
   maxMutations = 16,
 ): Promise<PersistentResult<T>> {
   let mutations = 0;
+  let budgetExceeded: MutationBudgetExceededError | undefined;
   const outcome = await execAsyncHook(setup, run, (box) => {
-    if (mutations >= maxMutations) throw new MutationBudgetExceededError(maxMutations);
+    if (mutations >= maxMutations) {
+      budgetExceeded = new MutationBudgetExceededError(maxMutations);
+      throw budgetExceeded;
+    }
     mutate(box.state, box.root, ++mutations);
   });
+  if (budgetExceeded !== undefined) throw budgetExceeded;
   return { mutations, outcome };
 }
 

@@ -24,31 +24,55 @@ const FS_PATH_OPS = [
 ] as const;
 const BEGIN_IMMEDIATE_RE = /\bBEGIN\s+IMMEDIATE\b/iu;
 
+const MAX_SYMLINK_HOPS = 40;
+
 function pathText(raw: unknown): string | undefined {
   if (typeof raw === "string") return raw;
   if (Buffer.isBuffer(raw)) return raw.toString("utf8");
   return raw instanceof URL ? fileURLToPath(raw) : undefined;
 }
 
-function insideRoot(raw: unknown, realRoot: string): string | undefined {
-  const text = pathText(raw);
-  if (text === undefined) return undefined;
-  let probe = resolve(text);
+function resolveFollowingDangling(rawPath: string): string | undefined {
+  let probe = resolve(rawPath);
   const suffix: string[] = [];
+  let hops = 0;
   for (;;) {
     try {
       const base = fs.realpathSync(probe);
-      const real = suffix.length === 0 ? base : join(base, ...suffix.reverse());
-      return real === realRoot || real.startsWith(`${realRoot}/`)
-        ? real.slice(realRoot.length) || "."
-        : undefined;
+      return suffix.length === 0 ? base : join(base, ...suffix.reverse());
     } catch {
+      let linked: string | undefined;
+      try {
+        if (fs.lstatSync(probe).isSymbolicLink()) linked = fs.readlinkSync(probe);
+      } catch {
+        linked = undefined;
+      }
+      if (linked !== undefined) {
+        if (++hops > MAX_SYMLINK_HOPS) return undefined;
+        probe = resolve(dirname(probe), linked);
+        continue;
+      }
       const parent = dirname(probe);
       if (parent === probe) return undefined;
       suffix.push(basename(probe));
       probe = parent;
     }
   }
+}
+
+function insideRoot(raw: unknown, realRoot: string): string | undefined {
+  const text = pathText(raw);
+  if (text === undefined) return undefined;
+  const real = resolveFollowingDangling(text);
+  if (real === undefined) return undefined;
+  return real === realRoot || real.startsWith(`${realRoot}/`)
+    ? real.slice(realRoot.length) || "."
+    : undefined;
+}
+
+function isGitCommand(command: unknown): boolean {
+  const name = basename(String(command)).toLowerCase();
+  return name === "git" || name === "git.exe";
 }
 
 function childTarget(
@@ -63,7 +87,7 @@ function childTarget(
     rawOpts !== null && typeof rawOpts === "object"
       ? (rawOpts as Record<string, unknown>)
       : undefined;
-  const cIdx = list.indexOf("-C");
+  const cIdx = isGitCommand(command) ? list.indexOf("-C") : -1;
   const cwdRaw = cIdx >= 0 && list[cIdx + 1] !== undefined ? list[cIdx + 1] : opts?.cwd;
   if (cwdRaw !== undefined) {
     if (insideRoot(cwdRaw, realRoot) === undefined) return undefined;

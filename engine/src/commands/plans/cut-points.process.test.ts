@@ -231,7 +231,9 @@ void test("PlanCatalog update preserves linearizable cell/SQLite state and enter
       assert.equal(persisted, "ready");
       assert.equal(disk, PLAN_V1.replace("| pending |", "| ready |"));
     } else if (run.cutPoint.index === renameIdx) {
+      assert.equal(status.status, "synced");
       assert.equal(persisted, "ready");
+      assert.equal(disk, PLAN_V1.replace("| pending |", "| ready |"));
     } else if (status.status === "synced") {
       assert.equal(persisted, "ready");
       assert.ok(disk.includes("| a | First title | ready | no | #101 |"));
@@ -298,6 +300,10 @@ void test("PlanCatalog commit holds cooperative lock at renameSync and fails clo
   const renameRun = lockCheck.runs.find((r) => r.cutPoint.index === renameIdx);
   assert.ok(renameRun !== undefined && renameRun.fired);
   assert.equal(heldAtRename, true);
+  const commitAtRename = report.runs[renameIdx];
+  assert.ok(commitAtRename !== undefined && commitAtRename.fired && commitAtRename.outcome.ok);
+  assert.equal(commitAtRename.outcome.value.status.status, "synced");
+  assert.equal(commitAtRename.outcome.value.disk, PLAN_COMMIT);
 
   const afterCommitReadIdx = report.cutPoints.length - 1;
   assert.equal(report.cutPoints[afterCommitReadIdx]?.op, "readFileSync");

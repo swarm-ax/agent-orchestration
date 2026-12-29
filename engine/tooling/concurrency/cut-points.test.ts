@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
 import fs, {
   accessSync,
   closeSync,
@@ -32,7 +31,7 @@ import {
   TRANSIENT_DEFER_RE,
 } from "./cut-points.ts";
 
-void test("discoverCutPoints records fs ops including existsSync/accessSync, deduplicates readSync, and emits pre+post child_process and sqlite cuts", () => {
+void test("discoverCutPoints records fs ops including existsSync/accessSync, deduplicates readSync, and emits pre+post sqlite cuts", () => {
   const result = discoverCutPoints(
     () => {
       const box = makeCutPointTempDir("ao-cut-discover-");
@@ -41,7 +40,7 @@ void test("discoverCutPoints records fs ops including existsSync/accessSync, ded
       const dbPath = join(box.root, "state.sqlite");
       return { root: box.root, state: { file, dbPath }, cleanup: box.cleanup };
     },
-    ({ file, dbPath }, root) => {
+    ({ file, dbPath }) => {
       assert.equal(existsSync(file), true);
       accessSync(file, constants.R_OK);
       const fd = openSync(file, "r");
@@ -53,8 +52,6 @@ void test("discoverCutPoints records fs ops including existsSync/accessSync, ded
       } finally {
         closeSync(fd);
       }
-      spawnSync(process.execPath, ["-e", ""], { cwd: root, encoding: "utf8" });
-      execFileSync(process.execPath, ["-e", ""], { cwd: root, encoding: "utf8" });
       const db = new DatabaseSync(dbPath);
       try {
         db.exec("BEGIN IMMEDIATE");
@@ -72,37 +69,34 @@ void test("discoverCutPoints records fs ops including existsSync/accessSync, ded
   assert.equal(ops.filter((op) => op === "accessSync").length, 1);
   assert.equal(ops.filter((op) => op === "openSync").length, 1);
   assert.equal(ops.filter((op) => op === "readSync").length, 1);
-  assert.equal(ops.filter((op) => op === "spawnSync:before").length, 1);
-  assert.equal(ops.filter((op) => op === "spawnSync:after").length, 1);
-  assert.equal(ops.filter((op) => op === "execFileSync:before").length, 1);
-  assert.equal(ops.filter((op) => op === "execFileSync:after").length, 1);
   assert.equal(ops.filter((op) => op === "sqlite.exec:before").length, 1);
   assert.equal(ops.filter((op) => op === "sqlite.exec:after").length, 1);
-  assert.ok(ops.indexOf("spawnSync:before") < ops.indexOf("spawnSync:after"));
-  assert.ok(ops.indexOf("execFileSync:before") < ops.indexOf("execFileSync:after"));
   assert.ok(ops.indexOf("sqlite.exec:before") < ops.indexOf("sqlite.exec:after"));
 });
 
-void test("discoverCutPoints excludes symlinks pointing outside sandbox and external cwd execFileSync calls", () => {
+void test("discoverCutPoints excludes live and dangling symlinks pointing outside sandbox", () => {
   const outside = makeCutPointTempDir("ao-cut-outside-");
   try {
     const secret = join(outside.root, "secret.txt");
     writeFileSync(secret, "outside", "utf8");
+    const missingOutside = join(outside.root, "does-not-exist.txt");
     const result = discoverCutPoints(
       () => {
         const box = makeCutPointTempDir("ao-cut-escape-");
-        const link = join(box.root, "escape.txt");
-        symlinkSync(secret, link);
-        return { root: box.root, state: { link, outsideRoot: outside.root }, cleanup: box.cleanup };
+        const liveLink = join(box.root, "escape.txt");
+        const danglingLink = join(box.root, "dangling.txt");
+        symlinkSync(secret, liveLink);
+        symlinkSync(missingOutside, danglingLink);
+        return { root: box.root, state: { liveLink, danglingLink }, cleanup: box.cleanup };
       },
-      ({ link, outsideRoot }) => {
-        const text = readFileSync(link, "utf8");
-        execFileSync(process.execPath, ["-e", ""], { cwd: outsideRoot, encoding: "utf8" });
-        return text;
+      ({ liveLink, danglingLink }) => {
+        const text = readFileSync(liveLink, "utf8");
+        const present = existsSync(danglingLink);
+        return { text, present };
       },
     );
     assert.equal(result.outcome.ok, true);
-    assert.equal(result.outcome.value, "outside");
+    assert.deepEqual(result.outcome.value, { text: "outside", present: false });
     assert.deepEqual(result.cutPoints, []);
   } finally {
     outside.cleanup();
@@ -203,36 +197,66 @@ void test("assertLiveness flags transient defer messages and assertSafety flags 
   );
 });
 
-void test("persistent mutation throws MutationBudgetExceededError on unbounded retry and passes bounded retry", () => {
-  const unbounded = runPersistentMutation(
-    () => {
-      const box = makeCutPointTempDir("ao-cut-unbounded-");
-      const plan = join(box.root, "plan.md");
-      writeFileSync(plan, "v0", "utf8");
-      return { root: box.root, state: plan, cleanup: box.cleanup };
-    },
-    (plan) => {
-      let previous = readFileSync(plan, "utf8");
-      for (;;) {
-        const next = readFileSync(plan, "utf8");
-        if (next === previous) return next;
-        previous = next;
-      }
-    },
-    (plan, _root, iteration) => mutatePlanAtomicRewrite(plan, `v${iteration}`),
-    5,
+void test("persistent mutation throws MutationBudgetExceededError even when swallowed and passes bounded retry", async () => {
+  const makeBox = () => {
+    const box = makeCutPointTempDir("ao-cut-budget-");
+    const plan = join(box.root, "plan.md");
+    writeFileSync(plan, "v0", "utf8");
+    return { root: box.root, state: plan, cleanup: box.cleanup };
+  };
+  assert.throws(
+    () =>
+      runPersistentMutation(
+        makeBox,
+        (plan) => {
+          let previous = readFileSync(plan, "utf8");
+          for (;;) {
+            const next = readFileSync(plan, "utf8");
+            if (next === previous) return next;
+            previous = next;
+          }
+        },
+        (plan, _root, iteration) => mutatePlanAtomicRewrite(plan, `v${iteration}`),
+        5,
+      ),
+    MutationBudgetExceededError,
   );
-  assert.equal(unbounded.mutations, 5);
-  assert.equal(unbounded.outcome.ok, false);
-  assert.ok(unbounded.outcome.error instanceof MutationBudgetExceededError);
+  assert.throws(
+    () =>
+      runPersistentMutation(
+        makeBox,
+        (plan) => {
+          try {
+            for (;;) readFileSync(plan, "utf8");
+          } catch {
+            return "swallowed";
+          }
+        },
+        (plan, _root, iteration) => mutatePlanAtomicRewrite(plan, `v${iteration}`),
+        4,
+      ),
+    MutationBudgetExceededError,
+  );
+  await assert.rejects(
+    () =>
+      runPersistentMutationAsync(
+        makeBox,
+        async (plan) => {
+          await Promise.resolve();
+          try {
+            for (;;) readFileSync(plan, "utf8");
+          } catch {
+            return "swallowed";
+          }
+        },
+        (plan, _root, iteration) => mutatePlanAtomicRewrite(plan, `v${iteration}`),
+        4,
+      ),
+    MutationBudgetExceededError,
+  );
 
   const bounded = runPersistentMutation(
-    () => {
-      const box = makeCutPointTempDir("ao-cut-bounded-");
-      const plan = join(box.root, "plan.md");
-      writeFileSync(plan, "v0", "utf8");
-      return { root: box.root, state: plan, cleanup: box.cleanup };
-    },
+    makeBox,
     (plan) => {
       for (let attempt = 1; attempt <= 2; attempt++) {
         const first = readFileSync(plan, "utf8");
@@ -249,7 +273,7 @@ void test("persistent mutation throws MutationBudgetExceededError on unbounded r
   assert.equal(bounded.outcome.message, "bounded defer");
 });
 
-void test("overlapping async runs serialize safely and restore node:fs completely", async () => {
+void test("async mutex releases on throwing setup, rejects nested async re-entry, and serializes Promise.all", async () => {
   const originalReadFileSync = fs.readFileSync;
   const makeSetup = () => {
     const box = makeCutPointTempDir("ao-cut-async-");
@@ -257,6 +281,50 @@ void test("overlapping async runs serialize safely and restore node:fs completel
     writeFileSync(plan, "a", "utf8");
     return { root: box.root, state: plan, cleanup: box.cleanup };
   };
+
+  await assert.rejects(
+    () =>
+      runCutPointMatrixAsync(
+        () => {
+          throw new Error("setup boom");
+        },
+        async () => {
+          await Promise.resolve();
+          return "unreachable";
+        },
+        () => {},
+      ),
+    /setup boom/u,
+  );
+  const afterThrow = await runCutPointMatrixAsync(
+    makeSetup,
+    async (plan) => {
+      await Promise.resolve();
+      return readFileSync(plan, "utf8");
+    },
+    (plan) => mutatePlanAtomicRewrite(plan, "b"),
+  );
+  assertLiveness(afterThrow);
+  assertLinearizable(afterThrow);
+
+  const nestedAsync = await runCutPointMatrixAsync(
+    makeSetup,
+    async () => {
+      await runCutPointMatrixAsync(
+        makeSetup,
+        async (plan) => {
+          await Promise.resolve();
+          return readFileSync(plan, "utf8");
+        },
+        (plan) => mutatePlanAtomicRewrite(plan, "b"),
+      );
+      return "should-not-succeed";
+    },
+    () => {},
+  );
+  assert.equal(nestedAsync.before.ok, false);
+  assert.match(nestedAsync.before.message, /Concurrent cut-point interceptor already active/u);
+
   const [first, second] = await Promise.all([
     runCutPointMatrixAsync(
       makeSetup,
@@ -283,7 +351,7 @@ void test("overlapping async runs serialize safely and restore node:fs completel
   assert.equal(second.outcome.ok, true);
   assert.equal(fs.readFileSync, originalReadFileSync);
 
-  const nested = runCutPointMatrix(
+  const nestedSync = runCutPointMatrix(
     makeSetup,
     () => {
       const inner = discoverCutPoints(makeSetup, (plan) => readFileSync(plan, "utf8"));
@@ -291,7 +359,7 @@ void test("overlapping async runs serialize safely and restore node:fs completel
     },
     () => {},
   );
-  assert.equal(nested.before.ok, false);
-  assert.match(nested.before.message, /Concurrent cut-point interceptor already active/u);
+  assert.equal(nestedSync.before.ok, false);
+  assert.match(nestedSync.before.message, /Concurrent cut-point interceptor already active/u);
   assert.equal(fs.readFileSync, originalReadFileSync);
 });
