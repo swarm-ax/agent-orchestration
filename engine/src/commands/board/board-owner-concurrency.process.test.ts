@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { tryLockDb } from "../shared/lock-db.ts";
@@ -11,6 +19,7 @@ import {
   fp,
   NOW,
   nudges,
+  orch,
   OWNED,
   versions,
   writeFile,
@@ -322,3 +331,144 @@ for (const [label, initial] of [
     }
   });
 }
+
+async function holdPythonSqliteLock(lockPath: string) {
+  const py = [
+    "import json, pathlib, sys",
+    "sys.path.insert(0, sys.argv[1])",
+    "import orch_ledger as core",
+    "with core._sqlite_lock(sys.argv[2]):",
+    "    print('locked', flush=True)",
+    "    update = sys.stdin.read()",
+    "    if update:",
+    "        path, contents = json.loads(update)",
+    "        pathlib.Path(path).write_text(contents, encoding='utf-8')",
+  ].join("\n");
+  const child = spawn("python3", ["-I", "-c", py, dirname(orch), lockPath], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let err = "";
+  child.stderr.on("data", (d: Buffer) => {
+    err += d.toString("utf8");
+  });
+  const exit = new Promise<number | null>((r) => child.once("exit", r));
+  await new Promise<void>((resolveReady, rejectReady) => {
+    let buf = "";
+    child.stdout.on("data", (c: Buffer) => {
+      if ((buf += c.toString("utf8")).includes("locked")) resolveReady();
+    });
+    child.once("error", rejectReady);
+    child.once("exit", (code) => {
+      if (!buf.includes("locked")) rejectReady(new Error(`python holder exited ${code}: ${err}`));
+    });
+  });
+  return {
+    async release(update?: readonly [path: string, contents: string]) {
+      child.stdin.end(update === undefined ? "" : JSON.stringify(update));
+      assert.equal(await exit, 0, err);
+    },
+    kill() {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    },
+  };
+}
+
+void test("Option A: Python and TS share .lock.sqlite for skill-versions and board-nudges without lost writes", async () => {
+  const { box, pdir, env } = makeFixture(
+    CURRENT_VERSION,
+    CHANGELOG,
+    versions({ "owner-0": CURRENT_VERSION }),
+  );
+  const versionsPath = join(pdir, ".skill-versions.json");
+  const nudgesPath = join(pdir, ".board-nudges.json");
+  const verHolder = await holdPythonSqliteLock(versionsPath + ".lock.sqlite");
+  let nudgeHolder: Awaited<ReturnType<typeof holdPythonSqliteLock>> | undefined;
+  const children: BoardChild[] = [];
+  try {
+    const verWriter = spawnBoard(
+      ["--mine", "owner-1", "--ack-version", CURRENT_VERSION, "--now", NOW],
+      env,
+    );
+    children.push(verWriter);
+    await verWriter.ready;
+    await verWriter.waitForLock(versionsPath + ".lock.sqlite");
+    await verHolder.release([
+      versionsPath,
+      versions({ "owner-0": CURRENT_VERSION, "owner-py": CURRENT_VERSION }),
+    ]);
+    const verRes = await verWriter.result;
+    assert.equal(verRes.status, "handled", JSON.stringify(verRes));
+    assert.equal(verRes.exitCode, 0, verRes.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(versionsPath, "utf8")), {
+      "owner-0": CURRENT_VERSION,
+      "owner-1": CURRENT_VERSION,
+      "owner-py": CURRENT_VERSION,
+    });
+
+    const initialNudges = nudges(
+      { "owner-0": { '["beta", "b1"]': { fingerprint: fp(["old", "pending"]), ts: NOW } } },
+      { legacy: "2026-03-03" },
+    );
+    writeFileSync(nudgesPath, initialNudges);
+    nudgeHolder = await holdPythonSqliteLock(nudgesPath + ".lock.sqlite");
+    const nudgeWriter = spawnBoard(["--mine", "owner-1", "--now", NOW], env);
+    children.push(nudgeWriter);
+    await nudgeWriter.ready;
+    await nudgeWriter.waitForLock(nudgesPath + ".lock.sqlite");
+    await nudgeHolder.release([
+      nudgesPath,
+      nudges(
+        {
+          "owner-0": { '["beta", "b1"]': { fingerprint: fp(["old", "pending"]), ts: NOW } },
+          "owner-py": { '["beta", "b2"]': { fingerprint: fp(["py", "pending"]), ts: NOW } },
+        },
+        { legacy: "2026-03-03", alpha: "2026-03-04" },
+      ),
+    ]);
+    const nudgeRes = await nudgeWriter.result;
+    assert.equal(nudgeRes.status, "handled", JSON.stringify(nudgeRes));
+    assert.equal(nudgeRes.exitCode, 0, nudgeRes.stderr);
+    const merged = JSON.parse(readFileSync(nudgesPath, "utf8")) as {
+      days: Record<string, string>;
+      owner_questions: Record<string, Record<string, { ts: string }>>;
+    };
+    assert.deepEqual(merged.days, { legacy: "2026-03-03", alpha: "2026-03-04" });
+    assert.ok(merged.owner_questions["owner-0"]?.['["beta", "b1"]']);
+    assert.ok(merged.owner_questions["owner-py"]?.['["beta", "b2"]']);
+    assert.equal(merged.owner_questions["owner-1"]?.['["alpha", "a2"]']?.ts, NOW);
+  } finally {
+    verHolder.kill();
+    nudgeHolder?.kill();
+    for (const c of children) c.kill();
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("Option A: Python board --publish refuses owner .lock.sqlite files and sidecars", () => {
+  const { box, pdir, env } = makeFixture(CURRENT_VERSION, CHANGELOG, ACKNOWLEDGED);
+  try {
+    for (const base of [".board-nudges.json.lock.sqlite", ".skill-versions.json.lock.sqlite"]) {
+      for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+        const target = join(pdir, base + suffix);
+        const res = spawnSync("python3", ["-I", orch, "board", "--publish", target, "--now", NOW], {
+          cwd: env.cwd,
+          encoding: "utf8",
+          env: {
+            ...env.env,
+            AGENT_ORCHESTRATION_ASSETS: env.assetsPath,
+            PYTHONDONTWRITEBYTECODE: "1",
+            _AO_HANDED_OFF: "1",
+          },
+        });
+        assert.equal(res.status, 1, `expected refusal for ${base + suffix}: ${res.stdout}`);
+        assert.ok(
+          res.stdout.includes("pass a writable board --publish file"),
+          `unexpected output for ${base + suffix}: ${res.stdout}`,
+        );
+        assert.equal(existsSync(target), false, `${base + suffix} should not be created`);
+      }
+    }
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
