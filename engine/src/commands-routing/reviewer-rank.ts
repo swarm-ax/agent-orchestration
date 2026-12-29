@@ -305,6 +305,18 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   };
 }
 
+export function overrideOffers(
+  call: RankCall,
+  host: SelectHost,
+): ReturnType<typeof scanItemOffers> {
+  const result = scanItemOffers(call, host, call.implementer === "");
+  const row = result.scan.rows[0];
+  // A cross-family reviewer cannot weaken the baseline's independence.
+  if (result.author !== undefined && (row === undefined || stageOf(result.author, row.model) !== 1))
+    deferNow("override target needs Python");
+  return result;
+}
+
 export function implementerOffers(
   call: RankCall,
   host: SelectHost,
