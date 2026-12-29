@@ -142,6 +142,14 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         inputs: () => io.forge.toPy(inputs as never),
         ...(manual === undefined ? {} : { manual }),
       });
+      const record = (data: io.Gate, hold: Parameters<typeof io.recordGate>[2]) => {
+        try {
+          io.recordGate(gates, data, hold);
+        } catch (error) {
+          if (!(error instanceof h.Defer) && h.deferralReason(error) === undefined) throw error;
+          gates.print(io.GATE_RECORD_WARNING);
+        }
+      };
       return ad.finishRecording(
         { ...input, bundle: () => undefined },
         {
@@ -149,8 +157,8 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
           write: out.write,
           fixRetry: retries.fixRetry,
           observe: () => undefined,
-          hold: (reason, inputs) => io.recordGate(gates, g(inputs), { reason }),
-          passed: (inputs, manual) => io.recordGate(gates, g(inputs, manual), null),
+          hold: (reason, inputs) => record(g(inputs), { reason }),
+          passed: (inputs, manual) => record(g(inputs, manual), null),
         },
       );
     },
