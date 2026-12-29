@@ -140,6 +140,7 @@
         "src/commands/landing/forge/state-files.ts",
         "src/commands/ledger/store.ts",
         "src/commands/ops/turn-files.ts",
+        "src/commands/ops/usage-spool.ts",
         "src/commands/ops/usage-store.ts",
         "src/plan-catalog/files.ts"
       ],
