@@ -132,6 +132,7 @@ const observed = (withRunFlag: boolean): Case => {
   });
   return made({
     name: `final review with observed T3 launch (${withRunFlag ? "explicit" : "inferred"} run)`,
+    files: { "ledger.jsonl.gates.json": "{}" },
     args: [...args, "--repo-dir", ".", "--observed", "observed.json"],
     prepare(repo) {
       fetched(repo);
@@ -141,9 +142,10 @@ const observed = (withRunFlag: boolean): Case => {
           structuredContent: {
             childRunId: withRunFlag ? "run-1" : "observed-run",
             childThreadId: "observed-worker",
+            ...(!withRunFlag ? { executedModel: "claude-opus-5-5" } : {}),
             modelSelection: {
               providerInstanceId: "claude",
-              model: "claude-opus-5-5",
+              model: withRunFlag ? "claude-opus-5-5" : undefined,
               options: [
                 { id: "effort", value: "high" },
                 { id: "fastMode", value: false },
