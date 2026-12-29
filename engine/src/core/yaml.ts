@@ -2,6 +2,7 @@
 // (parse_assets_yaml without diagnostics). Mappings are Maps so key order and keys such as
 // "__proto__" survive exactly as Python dicts keep them.
 import { pythonRegex } from "../parity/regex.ts";
+import { markExactInteger } from "./yaml-decimals.ts";
 
 export type YamlValue = null | boolean | number | string | YamlValue[] | YamlMap;
 export type YamlMap = Map<string, YamlValue>;
@@ -11,6 +12,8 @@ export type YamlMap = Map<string, YamlValue>;
  */
 export type YamlOptions = {
   pythonNumerals?: boolean;
+  /** Keep integer literals outside JS’s safe range when reading Python gate inputs. */
+  exactIntegers?: boolean;
   /** Sees each unquoted string key and scalar, which a caller cannot tell apart afterwards. */
   plain?: (text: string) => void;
   /** Sees each unquoted numeric literal before conversion. */
@@ -38,6 +41,7 @@ const nodePrefix = pythonRegex(String.raw`^(?:(?:&\S+|!\S+)\s+)+`);
 const flowNodePrefix = pythonRegex(String.raw`^(?:(?:&\S+|!\S+)\s+)+(?=[\[{])`);
 const nestedItem = pythonRegex(String.raw`^[^\s"'{\[][^:]*:(\s|$)`);
 const anyDigit = pythonRegex(String.raw`\d`);
+const allDigits = pythonRegex(String.raw`\d`, "g");
 const unicodeInteger = pythonRegex(String.raw`^-?\d+\Z`);
 const unicodeDecimal = pythonRegex(String.raw`^-?\d+\.\d+\Z`);
 const indentSpaces = pythonRegex("^ +");
@@ -111,8 +115,7 @@ function asciiDigit(char: string): string {
   return String((code - start) % 10);
 }
 
-const unicodeNumber = (text: string): number =>
-  Number(Array.from(text, (char) => (anyDigit.test(char) ? asciiDigit(char) : char)).join(""));
+export const asciiDigits = (text: string): string => text.replaceAll(allDigits, asciiDigit);
 
 function scalar(raw: string, options: YamlOptions): YamlValue {
   const text = strip(raw);
@@ -122,7 +125,7 @@ function scalar(raw: string, options: YamlOptions): YamlValue {
   if (text === "true" || text === "false") return text === "true";
   if (options.pythonNumerals === true && (unicodeInteger.test(text) || unicodeDecimal.test(text))) {
     options.number?.(text);
-    const n = unicodeNumber(text);
+    const n = Number(asciiDigits(text));
     return text.includes(".") ? n : n || 0;
   }
   if (integer.test(text) || decimal.test(text)) {
@@ -178,14 +181,25 @@ function flowPair(raw: string, options: YamlOptions): [string, string] | undefin
 
 function slotted(raw: string, options: YamlOptions, parent: object, key: string): YamlValue {
   const item = value(raw, options);
-  if (typeof item === "number") {
-    const text = strip(raw);
-    options.numberSlot?.(parent, key, text);
-    if (options.wholeDecimal) {
-      const pattern = options.pythonNumerals === true ? unicodeDecimal : decimal;
-      options.wholeDecimal(parent, key, Number.isInteger(item) && pattern.test(text));
-    }
-  } else options.wholeDecimal?.(parent, key, false);
+  const text = strip(raw);
+  if (typeof item === "number") options.numberSlot?.(parent, key, text);
+  if (options.exactIntegers === true) {
+    const exact =
+      typeof item === "number" && !Number.isSafeInteger(item) && unicodeInteger.test(text)
+        ? BigInt(asciiDigits(text))
+        : undefined;
+    markExactInteger(parent, key, exact);
+  }
+  if (options.wholeDecimal) {
+    const pattern = options.pythonNumerals === true ? unicodeDecimal : decimal;
+    options.wholeDecimal(
+      parent,
+      key,
+      typeof item === "number" &&
+        (Number.isInteger(item) || options.exactIntegers === true) &&
+        pattern.test(text),
+    );
+  }
   return item;
 }
 
@@ -358,6 +372,7 @@ function block(
     if (map.has(key)) options.discarded?.();
     const text = strip(rawValue);
     const next = lines[++i];
+    if (options.exactIntegers === true) markExactInteger(map, key, undefined);
     if (text !== "") {
       map.set(key, slotted(text, options, map, key));
     } else if (next && (next[0] > indent || (next[0] === indent && next[1].startsWith("- ")))) {

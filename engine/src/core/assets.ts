@@ -1,6 +1,6 @@
 // Assets lookup and tolerant loading, matching def_assets and _read_assets (without
 // validation) in skills/agent-orchestration/scripts/orch_assets.py. I/O is injected.
-import { isWholeDecimal, markDecimal } from "./yaml-decimals.ts";
+import { copyNumberSpelling, markDecimal } from "./yaml-decimals.ts";
 import { parseYaml, strip } from "./yaml.ts";
 import type { YamlMap, YamlOptions, YamlValue } from "./yaml.ts";
 
@@ -109,11 +109,10 @@ export function preferenceStrings(
 /** Merge preference maps recursively and preserve the spelling of numeric leaves. */
 export function mergePreferences(base: YamlValue | undefined, overlay: YamlMap): YamlMap {
   const result = base instanceof Map ? new Map(base) : new Map<string, YamlValue>();
-  if (base instanceof Map)
-    for (const key of base.keys()) markDecimal(result, key, isWholeDecimal(base, key));
+  if (base instanceof Map) for (const key of base.keys()) copyNumberSpelling(result, key, base);
   for (const [key, value] of Array.from(overlay)) {
     result.set(key, value instanceof Map ? mergePreferences(result.get(key), value) : value);
-    markDecimal(result, key, isWholeDecimal(overlay, key));
+    copyNumberSpelling(result, key, overlay);
   }
   return result;
 }

@@ -4,7 +4,7 @@ import { realPath } from "../commands/selection/policy-links.ts";
 import { expandUser, pyJoin } from "../commands/shared/paths.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { isWholeDecimal, mergePreferences } from "../core/assets.ts";
-import { markDecimal } from "../core/yaml-decimals.ts";
+import { copyNumberSpelling, markDecimal, markExactInteger } from "../core/yaml-decimals.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { inferProbe, UNPROVEN } from "./quirks.ts";
@@ -216,7 +216,7 @@ export function callerLookup(
 function copyValue(value: YamlValue): YamlValue {
   if (Array.isArray(value)) {
     const copy = value.map(copyValue);
-    for (const at of value.keys()) markDecimal(copy, String(at), isWholeDecimal(value, String(at)));
+    for (const at of value.keys()) copyNumberSpelling(copy, String(at), value);
     return copy;
   }
   return value instanceof Map ? copyMap(value) : value;
@@ -226,7 +226,7 @@ function copyMap(value: YamlMap): YamlMap {
   const copy: YamlMap = new Map();
   for (const [key, item] of Array.from(value)) {
     copy.set(key, copyValue(item));
-    markDecimal(copy, key, isWholeDecimal(value, key));
+    copyNumberSpelling(copy, key, value);
   }
   return copy;
 }
@@ -261,6 +261,7 @@ export function effectiveAssets(source: YamlMap, harness: string | undefined): H
     );
     // The slot holds a map now, whatever scalar the file wrote there.
     markDecimal(raw, "preferences", false);
+    markExactInteger(raw, "preferences", undefined);
   }
   // Aliases as they were on opening: a later edit of the view does not reach the index.
   const { index, owners, canonicalProvider } = poolLookup(

@@ -63,7 +63,8 @@ export function safeRef(
 ): string {
   if (!isFlatRef(ref)) return ref;
   const named = dirs.filter((dir): dir is string => typeof dir === "string" && dir !== "");
-  const places = [...named.map((dir) => ({ cwd: resolve(cwd, dir), env })), { cwd, env }];
+  const places = named.map((dir): Where => ({ cwd: resolve(cwd, dir), env }));
+  places.push({ cwd, env });
   return originalUrl(ref, places) ?? ref;
 }
 

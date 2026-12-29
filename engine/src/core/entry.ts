@@ -34,3 +34,4 @@ export type { Exec, ExecOutcome, ExecRequest, GitOptions, GitResult } from "./gi
 export { spawnOutcome } from "./git-outcome.ts";
 export { spawnTextExec, spawnUtf8Exec } from "./git-text.ts";
 export { spawnExec } from "./git-node.ts";
+export { exactInteger, markDecimal } from "./yaml-decimals.ts";

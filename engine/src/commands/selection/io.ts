@@ -4,14 +4,17 @@ import { join, resolve } from "node:path";
 import {
   loadAssets,
   loadPolicy,
+  markDecimal,
   runGit,
   spawnTextExec,
+  type AssetsLoad,
   type FieldCheck,
   type Policy,
   type PolicyFile,
   type YamlMap,
+  type YamlValue,
 } from "../../core/entry.ts";
-import { strip } from "../../core/yaml.ts";
+import { parseYaml, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { readRegularFile } from "../../regular-file.ts";
@@ -41,17 +44,16 @@ const quoteFloats = (text: string): string =>
     .join("");
 
 /** Reads raw bytes once; missing files yield `undefined`, read errors defer cleanly. */
-function readOptionalBytes(file: string): Buffer | undefined {
+function readOptionalBytes(file: string, missing = absent): Buffer | undefined {
   try {
     return readRegularFile(file);
   } catch (error) {
-    if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    if (missing.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
     return deferNow("assets need Python to read");
   }
 }
 
-function parseAssets(path: string, reader: (file: string) => Buffer | undefined): YamlMap {
-  const load = loadAssets(path, reader, true);
+function assetsMapping(load: AssetsLoad): YamlMap {
   // Python's own message names the path, which the call record must not hold.
   if (!load.ok)
     return deferNow(
@@ -61,28 +63,53 @@ function parseAssets(path: string, reader: (file: string) => Buffer | undefined)
   return load.assets;
 }
 
-/** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
-export function readAssets(path: string): YamlMap {
-  return readAssetsPair(path).quoted;
+function checkThresholdSyntax(text: string): void {
+  if (oddThreshold.test(text)) deferNow("surface threshold form");
 }
 
-/** Reads assets.yaml once and returns both the surface float-quoted view and raw view. */
-export function readAssetsPair(path: string): { quoted: YamlMap; raw: YamlMap } {
-  let bytes: Buffer | undefined;
-  let quotedBytes: Buffer | undefined;
-  const quoted = parseAssets(path, (file) => {
-    bytes = readOptionalBytes(file);
-    quotedBytes = bytes;
-    if (bytes !== undefined) {
-      const text = bytes.toString("utf8");
-      if (oddThreshold.test(text)) deferNow("surface threshold form");
-      const next = quoteFloats(text);
-      if (next !== text) quotedBytes = Buffer.from(next);
-    }
-    return quotedBytes;
+/** Parsed assets.yaml; a missing file is empty, and anything Python would reject defers. */
+export function readAssets(path: string): YamlMap {
+  return assetsMapping(
+    loadAssets(
+      path,
+      (file) => {
+        const bytes = readOptionalBytes(file);
+        if (bytes === undefined) return undefined;
+        const text = bytes.toString("utf8");
+        checkThresholdSyntax(text);
+        const quoted = quoteFloats(text);
+        return quoted === text ? bytes : Buffer.from(quoted);
+      },
+      true,
+    ),
+  );
+}
+
+/** Surface consumes typed preferences and passes the source along to the gate writer. */
+export function readSurfaceAssets(path: string): { map: YamlMap; text: string } {
+  const bytes = readOptionalBytes(path, new Set(["ENOENT"]));
+  if (bytes === undefined) return { map: new Map(), text: "" };
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return {
+      map: assetsMapping({ ok: false, reason: "unreadable", message: "" }),
+      text: "",
+    };
+  }
+  checkThresholdSyntax(text);
+  const value = parseYaml(text, {
+    pythonNumerals: true,
+    exactIntegers: true,
+    wholeDecimal: markDecimal,
   });
-  const raw = quotedBytes === bytes ? quoted : parseAssets(path, () => bytes);
-  return { quoted, raw };
+  const map = assetsMapping(
+    value === null || value instanceof Map
+      ? { ok: true, assets: value instanceof Map ? value : new Map<string, YamlValue>() }
+      : { ok: false, reason: "not-a-mapping", message: "" },
+  );
+  return { map, text };
 }
 
 /** Python refuses a provider id listed twice, ignoring case. */
@@ -95,10 +122,15 @@ function requireDistinctPools(providers: unknown): void {
 }
 
 /** Git checkout root of `cwd`, or `cwd` itself outside a checkout (`_default_repo_dir`). */
-export function checkoutRoot(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+export function checkoutRoot(
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+  keepEnv?: readonly string[],
+): string {
   const result = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
     cwd: resolve(cwd),
     env,
+    ...(keepEnv === undefined ? {} : { keepEnv }),
   });
   const root = result.code === 0 ? strip(result.stdout) : "";
   return statSync(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve(cwd);
