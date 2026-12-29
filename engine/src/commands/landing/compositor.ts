@@ -265,6 +265,11 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
 
 /** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch. */
 export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>, discover?: (a: Ns) => number): number {
+  // Lock reloads and one-call passes read the same archives again.
+  return ld.withArchiveMemo(() => dispatchLandCheck(a, p, discover));
+}
+
+function dispatchLandCheck<E, A>(a: Ns, p: Ports<E, A>, discover?: (a: Ns) => number): number {
   const qc = ld.queueConfirmationStop(a);
   if (qc !== undefined) {
     if (qc.action !== null) p.out(`action: ${qc.action}`);
