@@ -30,6 +30,7 @@ sys.path.insert(0, "skills/agent-orchestration/scripts")
 import orch
 core = orch._review_outcome.args[0]
 base = orch._sibling_module("orch_landing_base")
+base.random = types.SimpleNamespace(uniform=lambda low, high: float("inf"))
 qr = orch._sibling_module("orch_landing_queue_receipt")
 req = json.load(sys.stdin)
 os.chdir(req["cwd"])
@@ -50,12 +51,15 @@ def env(values):
             os.environ[key] = value
 
 def bounded(script, clock, deadline):
-    calls, sleeps, readings = [], [], list(clock)
+    # Until L2a ports Python's jittered backoff, the wait polls here as boundedLock does: every
+    # 50 ms, within the deadline. Python also reads the clock once for the ceiling a deadline replaces.
+    calls, sleeps, readings = [], [], ([] if deadline is None else [0.0]) + list(clock)
     @contextlib.contextmanager
     def lock(path, blocking=True):
         calls.append([path, blocking])
         yield script.pop(0) if not blocking else None
-    fake_time = types.SimpleNamespace(monotonic=lambda: readings.pop(0), sleep=sleeps.append)
+    fake_time = types.SimpleNamespace(monotonic=lambda: readings.pop(0),
+                                      sleep=lambda remaining: sleeps.append(min(0.05, remaining)))
     saved_lock, saved_time = core._file_lock, base.time
     core._file_lock, base.time = lock, fake_time
     try:

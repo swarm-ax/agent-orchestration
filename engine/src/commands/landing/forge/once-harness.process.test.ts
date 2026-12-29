@@ -500,6 +500,12 @@ core._sqlite_lock = sqlite_lock
 core._review_fix_command = fix
 core._default_repo_dir = lambda directory=".": "repo" if directory == "." else directory
 time.sleep = sleep
+# Until L2a ports Python's jittered backoff, its lock wait polls here as the engine's does: every
+# 50 ms, within the deadline. An infinite jitter makes each poll ask for all that remains.
+import types
+base.random = types.SimpleNamespace(uniform=lambda low, high: float("inf"))
+base.time = types.SimpleNamespace(monotonic=lambda: time.monotonic(),
+                                  sleep=lambda remaining: sleep(min(0.05, remaining)))
 os.environ["HOME"] = "/home/u"
 os.environ.pop("AGENT_ORCHESTRATION_ASSETS", None)
 PLAIN = (str, bool, int, float, list, dict)

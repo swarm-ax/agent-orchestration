@@ -118,7 +118,7 @@ def _check_landing(core, a):
                     a._landing_invalidates = a._refresh_landing_invalidates()
                 pinned = (snap, store, lambda: a._landing_invalidates, reload)
                 with landing_base.reviews_lock(core, path, vars(a).get("_wait_checks_deadline"), pinned) as rc:
-                    a._landing_evidence_revision = snap._revision
+                    a._landing_evidence_revision = None if rc else snap._revision
                 if rc is not None:
                     return rc
             except TimeoutError:
