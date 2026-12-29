@@ -266,17 +266,20 @@ void test("holds nothing but warns or repairs the minimum skill version", () => 
 
 void test("keeps the other commands' parsers deferring what only policy answers", () => {
   const cases: [string, string, string][] = [
-    ["Board", '{"state_prefixes":{}}', "unknown policy option"],
     ["Board", '{"state_prefixes":{"later":["n"]}}', "unknown policy option"],
     ["Supervision", '{"child_health":{"enabled":true}}', "unknown policy option"],
     ["Surface", '{"nope":1}', "unknown policy option"],
     ["Review-options", '{"looser_review":true}', "unknown policy option"],
+    ["Review-options", '{"by_harness":{"codex":{"extra":true}}}', "unknown policy option"],
+    ["Priority", '{"thresholds":{"P3":1}}', "unknown policy option"],
     ["Review-options", '{"post_cap_fix_review":true}', "strict policy options"],
     ["Skill-version", ">=99.0.0", "typed policy field"],
   ];
   for (const [key, value, message] of cases)
     for (const read of [parseField, dispatchPolicyField])
       assert.throws(() => read(key, value, "."), { message }, `${key}: ${value}`);
+  for (const read of [parseField, dispatchPolicyField])
+    assert.deepEqual(read("Board", '{"state_prefixes":{}}', "."), { errors: [] });
 });
 
 void test("accepts an empty state prefix map and defers a HOME the lock path could escape", () => {

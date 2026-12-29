@@ -4,12 +4,20 @@ import { realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
-import { pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { globRegExp } from "../review/glob.ts";
-import { shellWords } from "../shared/shell-words.ts";
 import { parseJson } from "./io.ts";
 import { models } from "./models-field.ts";
+import {
+  crossFamilyHighRisk,
+  hasUnknownNestedOption,
+  retroLandCommand,
+  reviewHarnessScopes,
+  reviewSignal,
+  validForgeRepo,
+  validPriorityThreshold,
+  validStatePrefixes,
+} from "./policy-options.ts";
 import { deferNow } from "./types.ts";
 
 export type Field = {
@@ -60,15 +68,6 @@ const prefixed = pythonRegex(String.raw`^(source|class):(.*)$`, "s");
 const outsidePath = re(String.raw`[\\*?]|^[/~]|(^|/)\.\.(/|$)`);
 const autoActivating = pythonRegex(String.raw`auto[-_ ]*activat`, "i");
 const trailingSlashes = re(String.raw`/+\Z`);
-const outerTicks = re("^`([^`]+)`\\Z");
-
-function retroLandCommand(raw: string): boolean {
-  const inner = outerTicks.exec(raw)?.[1];
-  const command = inner === undefined ? raw : strip(inner);
-  if (command === "" || command.includes("`") || !pyPrintable(command)) return false;
-  const argv = shellWords(command);
-  return Array.isArray(argv) && (argv[0] ?? "") !== "";
-}
 
 function sourceFile(path: string, dir: string): boolean {
   const target = join(dir, path);
@@ -90,12 +89,14 @@ function riskItem(item: string, dir: string, allowAutoActivating = false): [stri
       : kind === "class"
         ? (allowAutoActivating && value === "auto-activating") ||
           (value !== "" && !autoActivating.test(value))
-        : cleanGlob(value);
+        : allowAutoActivating
+          ? targetGlob(value)
+          : cleanGlob(value);
   return valid ? [kind, value] : deferNow("High risk diagnostics");
 }
 
-// A class with ASCII letters, digits and ranges compiles alike in both engines.
-const simpleClass = pythonRegex(String.raw`\[[!^]?(?:[a-zA-Z0-9](?:-[a-zA-Z0-9])?)+\]`, "g");
+// A class with ASCII letters, digits, `.`, `_`, `-` and ranges compiles alike in both engines.
+const simpleClass = pythonRegex(String.raw`\[[!^]?[a-zA-Z0-9._-]+\]`, "g");
 const invalidTargetGlob = re(String.raw`[\s,{}:\[\]]|\*\*\*|^[/~]|(^|/)\.\.(/|$)`);
 
 export function targetGlob(glob: string): boolean {
@@ -271,6 +272,8 @@ const MAPS = new Map<string, Record<string, Check>>([
       language: matches(re(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`)),
       stale_hours: count,
       owner_question_reminder_hours: count,
+      state_prefixes: validStatePrefixes,
+      default_repo: (value) => value === null || validForgeRepo(value),
       reconcile: flag,
       forge_cache_ttl_seconds: nonnegative,
       forge_batch_size: count,
@@ -294,37 +297,44 @@ const MAPS = new Map<string, Record<string, Check>>([
       post_cap_fix_review: oneOf("never", "once"),
       followup_target: (value) => matches(target)(value) && strip(String(value)) !== "",
       changelog_fragment_dir: textPath,
+      auto_activating_exclude: (value) => exclusionGlobs(value),
+      hygiene_paths: (value) => exclusionGlobs(value),
+      cross_family_high_risk: crossFamilyHighRisk,
+      by_harness: reviewHarnessScopes,
       stop_on_regression: flag,
       reviewer_runs_ci_suites: flag,
     },
   ],
   ["Refusal", { retries: whole, reword_first: flag, max_families: count }],
-  ["Priority", { enabled: flag, default_reach: oneOf("repo", "skill") }],
+  [
+    "Priority",
+    {
+      enabled: flag,
+      default_reach: oneOf("repo", "skill"),
+      skill_reach: (value) => count(value) && Number(value) > 1,
+      thresholds: (value) =>
+        mapValues(
+          value,
+          (key, item) => ["P0", "P1", "P2"].includes(key) && validPriorityThreshold(item),
+        ),
+    },
+  ],
   [
     "Retro",
     {
+      advise_on_land: flag,
+      advise_on_item_done: flag,
       gate_manual_clear_ratio: ratio,
       gate_min_resolved: count,
       max_groups_per_day: count,
+      min_gap_hours: nonnegative,
+      bypass_severity: oneOf("off", "critical", "high", "medium", "low"),
+      reservation_hours: count,
+      hold_dedupe_minutes: nonnegative,
       cap_exempt_severity: CAP_EXEMPT,
     },
   ],
 ]);
-const reviewSignal: Check = (value) => {
-  if (typeof value !== "string") return false;
-  if (value.startsWith("status:review/cross-family/") || value.includes("<PR>"))
-    return value === "status:review/cross-family/<PR>";
-  const colon = value.indexOf(":");
-  const name = value.slice(colon + 1);
-  return (
-    value === "none" ||
-    (colon >= 0 &&
-      ["status", "label"].includes(value.slice(0, colon)) &&
-      name !== "" &&
-      pyPrintable(name) &&
-      strip(name) === name)
-  );
-};
 const negatedGlob = (glob: string): boolean => {
   for (let i = 0; i < glob.length; i += 1) {
     if (glob[i] !== "[") continue;
@@ -400,14 +410,7 @@ function mapField(key: string, raw: string, spec: Record<string, Check>, drop?: 
   const parsed = (object ? values : {}) as Record<string, unknown>;
   const record = drop === undefined ? parsed : drop(key, parsed);
   const names = Object.keys(record);
-  if (
-    key === "Supervision" &&
-    isRecord(record.child_health) &&
-    Object.keys(record.child_health as Record<string, unknown>).some(
-      (name) => !["window_hours", "cap_closures", "repeat_friction", "escalations"].includes(name),
-    )
-  )
-    deferNow("unknown policy option");
+  if (hasUnknownNestedOption(key, record)) deferNow("unknown policy option");
   if (names.some((name) => !Object.hasOwn(spec, name))) deferNow("unknown policy option");
   const capFix = record.post_cap_fix_review;
   if (drop !== undefined && key === "Review-options" && capFix !== undefined)
@@ -482,7 +485,7 @@ const exclusionGlobs: Check = (value) =>
 const dispatchReviewOptions = {
   ...MAPS.get("Review-options"),
   auto_activating_exclude: exclusionGlobs,
-  cross_family_high_risk: (value: unknown) => flag(value) || value === "strict",
+  cross_family_high_risk: crossFamilyHighRisk,
 };
 
 /** Dispatch validates these fields for compatibility and cap reads. It neither matches landing
