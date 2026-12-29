@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-import { isGitStateEnv, preference, type Policy, type YamlMap } from "../../core/entry.ts";
+import { hasDroppedGitStateEnv, preference, type Policy, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { logCheckoutRepo } from "../ledger/log-repo.ts";
@@ -74,19 +74,14 @@ function hoursFrom(expected: string): number {
 }
 
 function surfaceAssets(cwd: string, path: string): string {
-  if (
-    path.startsWith("~") ||
-    path.endsWith("/") ||
-    path.endsWith("/.") ||
-    path.split("/").includes("..")
-  )
+  if (path.endsWith("/") || path.endsWith("/.") || path.split("/").includes(".."))
     return deferNow("surface assets path needs Python");
   return resolve(cwd, path);
 }
 
 function surfaceRoot(env: SelectionEnv): string {
   const gitEnv = env.env ?? process.env;
-  if (Object.entries(gitEnv).some(([name, value]) => value !== undefined && isGitStateEnv(name)))
+  if (hasDroppedGitStateEnv(gitEnv))
     return deferNow("Git state variables need Python before selecting repository policy");
   return checkoutRoot(env.cwd, gitEnv);
 }
@@ -105,8 +100,6 @@ function validRepo(repo: string): boolean {
 }
 
 function foldedAliases(prefs: YamlMap): ReadonlyMap<string, string> {
-  const raw = preference(prefs, "ledger.repo_aliases");
-  if (raw !== undefined && !(raw instanceof Map)) deferNow("malformed ledger.repo_aliases");
   const folded = new Map<string, string>();
   repoAliases(prefs).forEach((name, alias) => {
     if (nonAscii.test(alias) || nonAscii.test(name)) deferNow("non-ASCII repository alias");
@@ -151,8 +144,6 @@ function surfaceFlags(argv: readonly string[]): ReturnType<typeof readFlags> {
     ["--phases", "--children", "--expected-hours", "--assets", "--repo", "--now"],
     ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
   );
-  const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
-  if (new Set(names).size !== names.length) deferNow("repeated flag");
   return flags;
 }
 
