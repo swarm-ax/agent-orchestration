@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
 import * as slices from "./entry.ts";
 import { gateCall, keyedGates } from "./keyed-gates.ts";
+import { given } from "./keyed-stands.ts";
 import { optedIn, readFile } from "./wire-assets.ts";
 
 export { keyedGates };
@@ -56,6 +57,12 @@ export function rpcMutation(
     return;
   }
   if (!gate) return;
+  if (
+    (command === "review-round" || command === "land-check") &&
+    !given(gate.ns.now) &&
+    env.TZ !== process.env.TZ
+  )
+    return;
   const { assets } = gate.ns;
   if (
     typeof assets === "string" &&

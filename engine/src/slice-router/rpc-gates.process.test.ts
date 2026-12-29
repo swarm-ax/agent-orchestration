@@ -5,7 +5,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 
-import { makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
+import {
+  appendRow,
+  cleanRow,
+  makeRepoFixture,
+} from "../commands/landing/node-compositor-fixture.test.ts";
 import { workerProcess } from "../daemon-worker.ts";
 import { transportSend } from "../mcp/proxy.ts";
 import { defaultRunner } from "../pipe/step-runner.ts";
@@ -37,6 +41,7 @@ beforeEach(() => {
 });
 const env = {
   ...fx.env,
+  TZ: process.env.TZ,
   LANG: "C.UTF-8",
   AO_ENGINE: "ts",
   AGENT_ORCHESTRATION_ASSETS: fx.assets,
@@ -300,3 +305,63 @@ void test("RPC refuses an empty key or defers to argparse after a boolean", asyn
   assert.equal(existsSync(store), false);
   assert.equal(read(ledger), "");
 });
+
+for (const command of ["review-round", "land-check"] as const)
+  void test(command + " checks the caller time zone before reserving a key", async (t) => {
+    const original = process.env.TZ;
+    t.after(() => {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    });
+    const req = request(command, gates[command]);
+    process.env.TZ = "UTC";
+    assert.equal(await rpc(req, { TZ: "Pacific/Auckland" }), undefined);
+    assert.equal(
+      await rpc(request(command, [...gates[command], "--now="]), { TZ: "Pacific/Auckland" }),
+      undefined,
+    );
+    assert.equal(await rpc(req, { TZ: undefined }), undefined);
+    delete process.env.TZ;
+    assert.equal(await rpc(req, { TZ: "UTC" }), undefined);
+    assert.equal(existsSync(store), false);
+    assert.equal(read(ledger), "");
+    process.env.TZ = "UTC";
+    const answer = await rpc(req, { TZ: "UTC" });
+    assert.notEqual(answer, undefined);
+    assert.deepEqual(answer, child(req, true));
+  });
+
+void test("RPC rechecks a stored landing approval after a later review finds problems", async () => {
+  const ref = "github.com/org/demo#15";
+  appendRow(ledger, {
+    ...cleanRow(ref, fx.base, fx.head, "first"),
+    ref_identity: {
+      version: 1,
+      kind: "pr",
+      authority: "github.com",
+      repo_path: "org/demo",
+      item_id: "15",
+      proof: { fetch: "github.com/org/demo" },
+    },
+  });
+  const req = request("land-check", gates["land-check"]);
+  assert.partialDeepStrictEqual(await rpc(req), { result: { status: 0 } });
+  appendRow(ledger, {
+    ...cleanRow(ref, fx.base, fx.head, "second"),
+    result: "findings",
+    ts: "2026-12-26T10:00:00Z",
+  });
+  const before = read(ledger);
+  const held = await rpc(req);
+  assert.partialDeepStrictEqual(held, { result: { status: 3 } });
+  assert.deepEqual(held, child(req, true));
+  assert.equal(read(ledger), before);
+});
+
+for (const command of ["review-round", "land-check"] as const)
+  void test(command + " uses an explicit timestamp across time zones", async () => {
+    const req = request(command, [...gates[command], "--now", "2026-12-29T16:37:19+13:00"]);
+    const answer = await rpc(req, { TZ: process.env.TZ === "UTC" ? "Pacific/Auckland" : "UTC" });
+    assert.notEqual(answer, undefined);
+    assert.deepEqual(answer, child(req, true));
+  });
