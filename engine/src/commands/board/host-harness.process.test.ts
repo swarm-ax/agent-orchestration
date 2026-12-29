@@ -52,6 +52,8 @@ export type Spec = {
   env?: Record<string, string>;
   now?: string;
   git?: boolean;
+  /** A `touch -d` date for every plan, to the nanosecond; `utimesSync` stops at microseconds. */
+  touched?: string;
   work?: Record<string, string>;
   /** The defer reason; without it the report must match Python's. */
   defers?: string;
@@ -101,6 +103,12 @@ function writeHomeEntry(home: string, work: string, name: string, text: string):
   if (isSummary) chmodSync(target, 0o600);
 }
 
+function touchPlans({ touched, plans }: Spec, dir: string): void {
+  if (touched === undefined) return;
+  for (const name of Object.keys(plans ?? {}))
+    assert.equal(spawnSync("touch", ["-d", touched, join(dir, name)]).status, 0);
+}
+
 export function check(spec: Spec): void {
   const box = mkdtempSync(join(tmpdir(), "board-host-"));
   try {
@@ -124,6 +132,7 @@ export function check(spec: Spec): void {
     if (spec.assets !== null) write(assetsPath, spec.assets ?? ASSETS);
     for (const [name, text] of Object.entries(spec.plans ?? {}))
       write(join(home, "plans", name), text);
+    touchPlans(spec, join(home, "plans"));
     for (const [name, target] of Object.entries(spec.links ?? {}))
       symlinkSync(target, join(home, "plans", name));
     for (const [name, text] of Object.entries(spec.home ?? {}))

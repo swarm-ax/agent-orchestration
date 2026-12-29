@@ -1,5 +1,5 @@
-// The ledger rows behind the backlog ranking lines and model events of `board_cmd`, which are not
-// ported: a row that could add one defers.
+// The ledger rows behind `board_cmd`: whether one adds backlog evidence, which the ranking reads,
+// and whether one adds a model event, which is not ported and defers.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -7,6 +7,8 @@ import { checkStorage } from "../ledger/log-assets.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../selection/types.ts";
 import { seconds } from "./board-plans.ts";
+
+export { checkPriorityPolicy } from "./extras-worktree.ts";
 
 const MODEL_EVENTS = [
   "model-open",
@@ -112,44 +114,66 @@ const refersToIssue = (row: Row): boolean =>
 const reconciles = (row: Row, now: number): boolean =>
   Boolean(row.signature) || (!future(row, now) && (Boolean(row.issue) || refersToIssue(row)));
 
+/** Whether the row is backlog evidence. A reconciliation does not rank, so it defers on one. */
 function inspect(
   row: Row,
   sightings: Map<string, Sighting>,
   now: number,
   reconcile: boolean,
-): void {
+): boolean {
   const { event, failure_class: failure } = row;
-  if (futureBacklog(row, now)) return;
-  if (
-    event === "failure" ||
-    (event === "friction" && (!reconcile || attributable(row))) ||
-    (reconcile && (event === "filing" || event === "retro-upstream"))
-  )
-    deferNow("backlog ranking needs Python");
-  if (
+  if (futureBacklog(row, now)) return false;
+  const unsuccessful =
     event === "complete" &&
-    (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""))
+    (FAILED.has(row.outcome) || (failure !== undefined && failure !== null && failure !== ""));
+  if (
+    reconcile &&
+    (event === "failure" ||
+      unsuccessful ||
+      (event === "friction" && attributable(row)) ||
+      event === "filing" ||
+      event === "retro-upstream")
   )
     deferNow("backlog ranking needs Python");
+  if (event === "friction" || event === "failure" || unsuccessful) return true;
   if (typeof event === "string" && MODEL_EVENTS.includes(event)) {
     const stamp = instant(row.ts);
     if (stamp !== undefined && stamp >= now - DAY && stamp <= now)
       deferNow("model events need Python");
   }
   if (event === "select") sight(sightings, row, now);
+  return false;
 }
 
-export function quietLedger(assets: YamlMap, path: string, now: number, reconcile = false): void {
-  checkStorage(assets);
-  if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
+/** Whether the rows hold backlog evidence. A model event among them defers. */
+export function quietRows(rows: Iterable<Row>, now: number, reconcile = false): boolean {
   const sightings = new Map<string, Sighting>();
-  for (const { text } of ledgerLines(path, { events: reconcile ? RECONCILE_EVENTS : EVENTS })) {
-    if (!(reconcile ? RECONCILE_MAYBE : MAYBE).test(text)) continue;
-    const row = parsed(text);
-    if (row === undefined) continue;
+  let evidence = false;
+  for (const row of rows) {
     if (reconcile && reconciles(row, now)) deferNow("backlog reconciliation needs Python");
-    inspect(row, sightings, now, reconcile);
+    if (inspect(row, sightings, now, reconcile)) evidence = true;
   }
   if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
     deferNow("model events need Python");
+  return evidence;
+}
+
+function* candidates(path: string, reconcile: boolean): Generator<Row> {
+  for (const { text } of ledgerLines(path, { events: reconcile ? RECONCILE_EVENTS : EVENTS })) {
+    if (!(reconcile ? RECONCILE_MAYBE : MAYBE).test(text)) continue;
+    const row = parsed(text);
+    if (row !== undefined) yield row;
+  }
+}
+
+/** Whether the ledger holds backlog evidence. */
+export function quietLedger(
+  assets: YamlMap,
+  path: string,
+  now: number,
+  reconcile = false,
+): boolean {
+  checkStorage(assets);
+  if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
+  return quietRows(candidates(path, reconcile), now, reconcile);
 }
