@@ -21,6 +21,7 @@ import { logAssets, type LogAssets } from "./log-assets.ts";
 type Env = Readonly<Record<string, string | undefined>>;
 
 export { repoKey };
+export { namedLedger } from "./log-assets.ts";
 
 export type HistoryAssets = {
   folder: string;

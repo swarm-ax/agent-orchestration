@@ -11,14 +11,13 @@ import {
   receiptTtlHours,
   requireDailyDefaults,
 } from "../commands/ledger/audit.ts";
-import { historyAssets } from "../commands/ledger/history-assets.ts";
+import { historyAssets, namedLedger } from "../commands/ledger/history-assets.ts";
 import {
   databaseGuard,
   ensureLockBeforeRotate,
   requireFreeLock,
   requirePlainLock,
 } from "../commands/ledger/lock-probe.ts";
-import { namedLedger } from "../commands/ledger/log-assets.ts";
 import { hasOddArchive, LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";

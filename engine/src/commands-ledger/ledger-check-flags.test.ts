@@ -53,8 +53,7 @@ function exercise(explicit: boolean, clock: boolean, warning: boolean, oracle: b
       return;
     }
     assert.equal(result.status, "handled", JSON.stringify(result));
-    if (result.status !== "handled") return;
-    assert.match(result.stdout, /select\(s\) without complete/);
+    assert.ok(result.stdout.includes("select(s) without complete"));
     if (oracle) {
       const expected = spawnSync(
         "python3",
@@ -73,15 +72,15 @@ function exercise(explicit: boolean, clock: boolean, warning: boolean, oracle: b
 
 for (const explicit of [false, true])
   for (const clock of [false, true]) {
-    test(`ledger-check answers with explicit=${explicit} and now=${clock}`, () =>
+    await test(`ledger-check answers with explicit=${explicit} and now=${clock}`, () =>
       exercise(explicit, clock, false, false));
-    test(`ledger-check matches Python with explicit=${explicit} and now=${clock}`, () =>
+    await test(`ledger-check matches Python with explicit=${explicit} and now=${clock}`, () =>
       exercise(explicit, clock, false, true));
-    test(`ledger-check defers warning-prone providers with explicit=${explicit} and now=${clock}`, () =>
+    await test(`ledger-check defers warning-prone providers with explicit=${explicit} and now=${clock}`, () =>
       exercise(explicit, clock, true, false));
   }
 
-test("ledger-check answers for a provider when the default ledger is absent", () => {
+await test("ledger-check answers for a provider when the default ledger is absent", () => {
   const home = mkdtempSync(join(tmpdir(), "ledger-empty-"));
   try {
     const assetsPath = join(home, "assets.yaml");
