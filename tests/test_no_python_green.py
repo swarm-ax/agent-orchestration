@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import no_python_green as green
+from tools import no_python_green_shim as green_shim
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -100,7 +101,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
                 green._build_engine_shim(Path(td), REPO_ROOT)
 
     def test_block_orch_imports_finder(self):
-        blocker = green._BlockOrchImports()
+        blocker = green_shim._BlockOrchImports()
         with self.assertRaisesRegex(ImportError, "orch"):
             blocker.find_spec("orch")
         with self.assertRaisesRegex(ImportError, "orch_gate"):
@@ -284,7 +285,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
         defer_engine = [
             "/bin/sh",
             "-c",
-            f'printf \'{{"kind":"defer","command":"check","reason":"unported"}}\\n\' >> "${green._DEFER_LOG_ENV}"; '
+            f'printf \'{{"kind":"defer","command":"check","reason":"unported"}}\\n\' >> "${green_shim._DEFER_LOG_ENV}"; '
             "printf 'error: unported\\n' >&2; exit 1",
         ]
         rc, out, err, _ = self._run_synthetic_suite(
@@ -352,7 +353,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
         defer_engine = [
             "/bin/sh",
             "-c",
-            f'printf \'{{"kind":"defer","command":"check","reason":"unported"}}\\n\' >> "${green._DEFER_LOG_ENV}"; '
+            f'printf \'{{"kind":"defer","command":"check","reason":"unported"}}\\n\' >> "${green_shim._DEFER_LOG_ENV}"; '
             "exit 0",
         ]
         rc, out, err, _ = self._run_synthetic_suite(

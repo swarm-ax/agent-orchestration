@@ -34,16 +34,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools.no_python_green_shim import (
     _BROKEN_ENGINE_EXEC,
-    _BlockOrchImports,
-    _CALL_LOG_ENV,
-    _DEFER_LOG_ENV,
-    _FALLBACK_LOG_ENV,
     _build_engine_shim,
     _run_file_worker,
     _run_one_file,
     _write_launcher_wrapper,
     _write_python_stubs,
-    case_entry_from_id,
 )
 from tools.test_scratch import test_scratch
 
