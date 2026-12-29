@@ -10,6 +10,7 @@ import { action, handled, type DispatchEnv, type DispatchResult } from "./result
 
 export { checkLaunchPlan } from "./launch-plan-gate.ts";
 export { resolvePlanPath } from "./launch-plan-read.ts";
+export { finishLaunchRefusal } from "./launch-refusal.ts";
 
 type ResolveFailure = Exclude<LaunchResolveResult, { kind: "resolved" }>;
 export function formatResolveFailure(

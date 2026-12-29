@@ -1,5 +1,5 @@
 import { rankLaunchLadder } from "../commands-routing/launch-ladder.ts";
-import { candRef, offerRef } from "../commands-routing/rank.ts";
+import { candRef, capNotes, noteLines, offerRef } from "../commands-routing/rank.ts";
 import { rankReviewer, sameFamily } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
@@ -83,7 +83,12 @@ type LaunchOffer = OfferFields &
     maxEscalations: number;
     preNotes: readonly string[];
   };
-type LaunchResolveRefusal = {
+type LaunchGateInputs = {
+  offers: readonly string[];
+  catalog: Catalog;
+  providers?: (SelectHost["assets"] extends Map<string, infer V> ? V : never) | undefined;
+};
+export type LaunchResolveRefusal = {
   kind: "no-offers" | "no-dispatchable-model" | "missing-effort-key" | "malformed-offers";
   exitCode: 1 | 2 | 3;
   gateReason?: "no-offers" | "no-dispatchable-model" | undefined;
@@ -91,6 +96,7 @@ type LaunchResolveRefusal = {
   preNotes: readonly string[];
   notes: readonly string[];
   errors?: readonly string[] | undefined;
+  gate?: LaunchGateInputs | undefined;
 };
 export type LaunchResolveResult = LaunchOffer | LaunchResolveRefusal;
 type ResolveCtx = Pick<LaunchOffer, "harness" | "isCodex" | "preNotes"> & {
@@ -113,13 +119,21 @@ const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock, ledger?: string): 
   ledgerPath: ledger,
   clock,
 });
-const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
+const noDispatch = (
+  selCmd: string,
+  preNotes: string[],
+  notes: readonly string[],
+  offers: readonly string[],
+  ctx: ResolveCtx,
+  providers?: LaunchGateInputs["providers"],
+): LaunchResolveRefusal => ({
   kind: "no-dispatchable-model",
   exitCode: 3,
   gateReason: "no-dispatchable-model",
   action: `run ${selCmd} and follow its action line; launch only resolves a dispatchable model`,
   preNotes,
-  notes: [],
+  notes,
+  gate: { offers, catalog: ctx.host.catalog, providers },
 });
 
 function modelFamily(catalog: Catalog, id: string): string | undefined {
@@ -192,6 +206,9 @@ function resolveOrchestrator(
     return noDispatch(
       `select --role orchestrator --coordination ${coord} --available ${ctx.availArg}`,
       ctx.preNotes,
+      [],
+      avail,
+      ctx,
     );
   const ladder = rankLaunchLadder(
     {
@@ -294,20 +311,39 @@ function resolveWorker(
   const { complexity, risk } = ctx.info;
   const bump = risk === "high" ? 1 : 0;
   if (spec.role !== "implementer") return resolveReviewer(spec, avail, ctx, cliAvailable);
+  type EmptyOffers = Parameters<NonNullable<Parameters<typeof rankImplementer>[0]["onEmpty"]>>[0];
+  let empty: EmptyOffers | undefined;
   const ranked =
     avail.length === 0
       ? undefined
       : rankImplementer(
-          { available: avail, implementer: "", complexity, risk, untracked: true },
+          {
+            available: avail,
+            implementer: "",
+            complexity,
+            risk,
+            untracked: true,
+            onEmpty: (offers) => {
+              empty = offers;
+            },
+          },
           ctx.host,
           ctx.harness,
           "launch",
         );
-  if (ranked === undefined)
+  if (ranked === undefined) {
+    const preNotes =
+      empty === undefined ? ctx.preNotes : [...ctx.preNotes, ...capNotes([...empty.scan.granted])];
+    const notes = empty === undefined ? [] : noteLines(empty.scan.notes);
     return noDispatch(
       `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
-      ctx.preNotes,
+      preNotes,
+      notes,
+      avail,
+      ctx,
+      empty?.hasCooldown === true ? empty.assets.get("providers") : undefined,
     );
+  }
   const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
   if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");
   const { row } = ranked;

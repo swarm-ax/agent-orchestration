@@ -196,6 +196,19 @@ function dispatchCheckedPlan(
       deferNow("execution mode model refusal needs Python");
     if (options.out !== undefined)
       deferNow("explicit output cleanup after model selection needs Python");
+    if (r.kind === "no-dispatchable-model" || r.kind === "no-offers") {
+      return roles.finishLaunchRefusal(
+        { ...r, kind: r.kind },
+        spec,
+        specAbs,
+        target,
+        repoDir,
+        assets,
+        policy.fields,
+        env,
+        options,
+      );
+    }
     return roles.formatResolveFailure(r, specAbs, cliHarness, spec.harness);
   }
   const { fields } = policy;
