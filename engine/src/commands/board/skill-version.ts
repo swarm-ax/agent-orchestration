@@ -65,9 +65,7 @@ export function skillVersionNotes(
   pdir: string,
   opts: OwnerOpts,
   tracked: boolean,
-):
-  | { kind: "ok"; change: lock.Change; done: (error: string | undefined) => VerOut }
-  | { kind: "exit"; result: SelectionResult } {
+): { kind: "ok"; commit: () => VerOut } | { kind: "exit"; result: SelectionResult } {
   const flock = lock.findFlock();
   let skill: { version: string; entries: Map<string, string[]> };
   try {
@@ -125,10 +123,11 @@ export function skillVersionNotes(
   };
   const first = compute(loaded);
   if (first.kind === "exit") return (lock.touchLock(flock, state + ".lock"), first);
-  let fresh: VerOut = first;
-  const build = (cur: Json) => ((fresh = compute(cur)), fresh.kind === "ok" ? body : false);
-  const done = (error: string | undefined) =>
-    error === undefined ? fresh : lock.failResult(error);
-  const change = { path: state, missing: "{}", raw, loaded, build, errMsg: ACCESS_ERR };
-  return { kind: "ok", change, done };
+  const commit = (): VerOut => {
+    let fresh: VerOut = first;
+    const next = (cur: Json) => ((fresh = compute(cur)), fresh.kind === "ok" ? body : undefined);
+    const e = lock.casCommit(flock, state, "{}", raw, loaded, next, ACCESS_ERR);
+    return e !== undefined ? lock.failResult(e) : fresh;
+  };
+  return { kind: "ok", commit };
 }

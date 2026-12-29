@@ -5,6 +5,7 @@ import {
   lstatSync,
   openSync,
   opendirSync,
+  statSync,
   readdirSync,
   type Dir,
 } from "node:fs";
@@ -114,6 +115,18 @@ export function safePath(env: BoardEnv, path: string): string {
       : (trimSlashes(path).split("/").pop() ?? "") || "?";
   if (unprintable.test(shown) || shown.length > SHOWN_MAX) deferNow("path text needs Python");
   return shown;
+}
+
+/** Every plan file with its identity and change times, to tell whether one changed. */
+export function planStamps(pdir: string): string {
+  return (plansEntries(pdir) ?? [])
+    .filter(planFile)
+    .sort()
+    .map((name) => {
+      const at = statSync(join(pdir, name), { bigint: true, throwIfNoEntry: false });
+      return `${name}/${at?.dev}:${at?.ino}:${at?.size}:${at?.mtimeNs}:${at?.ctimeNs}`;
+    })
+    .join("/");
 }
 
 /**

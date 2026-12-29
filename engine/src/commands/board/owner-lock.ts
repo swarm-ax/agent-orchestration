@@ -24,14 +24,10 @@ import { parseJson, readState, type RawState } from "./read.ts";
 const FLOCK_PATHS = ["/usr/bin/flock", "/bin/flock"];
 const SHELL_PATH = "/bin/sh";
 const CAS_RETRIES = 16;
-// Arguments are groups of target, temp, mode and expected. Every group is compared before any is
-// moved; a failed move exits 43 plus its group.
 const CAS_SCRIPT =
-  'n=$(($# / 4)); i=0; while [ "$i" -lt "$n" ]; do ' +
   'if [ "$3" = "absent" ]; then [ ! -e "$1" ] && [ ! -L "$1" ] || exit 42; ' +
   'else [ -f "$1" ] && [ ! -L "$1" ] && cmp -s -- "$4" "$1" || exit 42; fi; ' +
-  'set -- "$@" "$1" "$2" "$3" "$4"; shift 4; i=$((i + 1)); done; i=0; while [ "$i" -lt "$n" ]; do ' +
-  '[ -z "$2" ] || mv -f -- "$2" "$1" || exit $((43 + i)); shift 4; i=$((i + 1)); done';
+  '[ -z "$2" ] || mv -f -- "$2" "$1" || exit 43';
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 const UNPRINTABLE = pythonRegex(String.raw`[^\x20-\x7e]`);
 const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
@@ -93,49 +89,39 @@ function writeTemp(dir: string, bytes: Buffer): string {
   }
 }
 
-type Target = { path: string; raw: RawState; text?: string | undefined };
-/** `failed` is the target whose replacement did not complete. */
-type Outcome = "ok" | "retry" | "defer" | { failed: number };
-
-/** The nested `flock` call over every target; the temp files it needs are added to `temps`. */
-function lockedArgs(flock: string, targets: readonly Target[], temps: string[]): string[] {
-  const groups: string[] = [];
-  for (const { path, raw, text } of targets) {
-    const dir = dirname(path);
-    const temp = text === undefined ? "" : writeTemp(dir, Buffer.from(text, "utf8"));
-    if (temp !== "") temps.push(temp);
-    const expected = raw.exists ? writeTemp(dir, raw.bytes) : "";
-    if (expected !== "") temps.push(expected);
-    groups.push(path, temp, raw.exists ? "match" : "absent", expected);
-  }
-  // `flock` creates a missing lock file. The existing ones are taken first, so that one which
-  // cannot be had stops the call before anything is created.
-  const absent = ({ path }: Target): number =>
-    Number(lstatSync(path + ".lock", { throwIfNoEntry: false }) === undefined);
-  const locks = [...targets]
-    .sort((a, b) => absent(a) - absent(b))
-    .flatMap(({ path }) => [flock, "-x", "-n", path + ".lock"]);
-  return [...locks.slice(1), SHELL_PATH, "-c", CAS_SCRIPT, "sh", ...groups];
-}
-
-/** Replace every target while all their locks are held, or none. */
-function casWriteAll(flock: string, targets: readonly Target[]): Outcome {
-  const temps: string[] = [];
+export function casWrite(
+  flock: string,
+  path: string,
+  raw: RawState,
+  text?: string,
+): "ok" | "retry" | "err" | "defer" {
+  const dir = dirname(path);
+  let temp: string | undefined;
+  let expected: string | undefined;
   try {
-    const args = lockedArgs(flock, targets, temps);
-    const mark = (out: Outcome): Outcome => {
-      for (const { path, text } of targets) if (text !== undefined) markWrite(path);
-      return out;
-    };
+    if (text !== undefined) temp = writeTemp(dir, Buffer.from(text, "utf8"));
+    if (raw.exists) expected = writeTemp(dir, raw.bytes);
+    const args = [
+      "-x",
+      "-n",
+      path + ".lock",
+      SHELL_PATH,
+      "-c",
+      CAS_SCRIPT,
+      "sh",
+      path,
+      temp ?? "",
+      raw.exists ? "match" : "absent",
+      expected ?? "",
+    ];
+    const mark = (out: "ok" | "err") => (text !== undefined && markWrite(path), out);
     const end = Date.now() + 30_000;
     for (;;) {
       const res = spawnSync(flock, args, { stdio: "pipe", shell: false, timeout: 5_000 });
       if (res.status === 42) return "retry";
       if (res.status === 0) return mark("ok");
-      if (res.error !== undefined || res.status === null || res.status > 128)
-        return mark({ failed: 0 });
-      if (res.status >= 43 && res.status < 43 + targets.length)
-        return mark({ failed: res.status - 43 });
+      if (res.error !== undefined || res.status === null || res.status === 43 || res.status > 128)
+        return mark("err");
       if (res.status !== 1 || res.stderr.toString("utf8").trim() !== "" || Date.now() >= end)
         return "defer";
       Atomics.wait(SLEEPER, 0, 0, 20);
@@ -143,7 +129,8 @@ function casWriteAll(flock: string, targets: readonly Target[]): Outcome {
   } catch {
     return "defer";
   } finally {
-    for (const file of temps) {
+    for (const file of [temp, expected]) {
+      if (file === undefined) continue;
       try {
         unlinkSync(file);
       } catch {
@@ -151,54 +138,6 @@ function casWriteAll(flock: string, targets: readonly Target[]): Outcome {
       }
     }
   }
-}
-
-export function casWrite(
-  flock: string,
-  path: string,
-  raw: RawState,
-  text?: string,
-): "ok" | "retry" | "err" | "defer" {
-  const out = casWriteAll(flock, [{ path, raw, text }]);
-  return typeof out === "string" ? out : "err";
-}
-
-/** One state file of a joint commit. `build` returns `false` to stop this write and the later ones. */
-export type Change = {
-  path: string;
-  missing: string;
-  raw: RawState;
-  loaded: unknown;
-  build: (cur: Json) => string | false | undefined;
-  errMsg: string;
-};
-
-/** Commit the changes as one replacement: a deferral leaves every file as it was. */
-export function casCommitAll(
-  flock: string,
-  changes: readonly Change[],
-): { at: number; message: string } | undefined {
-  for (let i = 0; i < CAS_RETRIES; i++) {
-    const targets: Target[] = [];
-    let [stopped, broken] = [false, -1];
-    for (const [at, change] of changes.entries()) {
-      const raw = i === 0 ? change.raw : readState(change.path, change.missing);
-      const cur = i === 0 ? change.loaded : parseJson(raw.text);
-      let text: string | false | undefined = false;
-      if (!isMap(cur)) broken = at;
-      else if (!stopped && broken < 0) text = change.build(cur);
-      if (broken === 0) return { at: 0, message: change.errMsg };
-      stopped ||= text === false;
-      targets.push({ path: change.path, raw, text: text === false ? undefined : text });
-    }
-    const out = casWriteAll(flock, targets);
-    if (out === "defer") return deferNow("owner lock or write failed before replace");
-    if (out === "retry") continue;
-    const at = out === "ok" ? broken : out.failed;
-    const message = changes[at]?.errMsg;
-    return message === undefined ? undefined : { at, message };
-  }
-  return deferNow("owner state changed concurrently");
 }
 
 export function casCommit(
@@ -210,8 +149,19 @@ export function casCommit(
   build: (cur: Json) => string | undefined,
   errMsg: string,
 ): string | undefined {
-  return casCommitAll(flock, [{ path, missing, raw, loaded, build, errMsg }])?.message;
+  for (let i = 0; i < CAS_RETRIES; i++) {
+    const curRaw = i === 0 ? raw : readState(path, missing);
+    const cur = i === 0 ? loaded : parseJson(curRaw.text);
+    if (!isMap(cur)) return errMsg;
+    const body = build(cur);
+    const out = casWrite(flock, path, curRaw, body);
+    if (out === "ok") return undefined;
+    if (out === "defer") return deferNow("owner lock or write failed before replace");
+    if (out === "err") return errMsg;
+  }
+  return deferNow("owner state changed concurrently");
 }
+
 function cmpCodePoints(a: string, b: string): number {
   let i = 0;
   for (let j = 0; i < a.length && j < b.length;) {

@@ -938,7 +938,7 @@
   },
   {
     "args": ["board", "--mine", "t-1"],
-    "expect": "handled",
+    "expect": "deferred: backlog ranking needs Python",
     "stage": 2
   },
   {

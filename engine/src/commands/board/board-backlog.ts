@@ -1,5 +1,5 @@
-// `board_ranking` for `board_cmd`: the recurring, `--mine` and quiet lines and the filing
-// proposal. A forge cache and `--reconcile` defer before this.
+// `board_ranking` for `board_cmd`: the recurring and quiet lines and the filing proposal. A forge
+// cache and `--reconcile` defer before this, and so does a `--mine` view that would rank.
 import { dirname, join, resolve } from "node:path";
 
 import { assetsText, backlogRows } from "../../backlog/host-files.ts";
@@ -9,59 +9,48 @@ import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { boardRanking } from "./board-ranking.ts";
 import type { Rank } from "./board-view.ts";
-import { checkPriorityPolicy } from "./extras-worktree.ts";
-import type { BoardEnv } from "./sandbox.ts";
+import { checkPriorityPolicy, quietRows } from "./extras-ledger.ts";
+import { planStamps, type BoardEnv } from "./sandbox.ts";
 
 type Ask = {
   pdir: string;
   /** The ledger holds a row the ranking counts. */
   evidence: boolean;
-  /** The `--mine` owner, whose open plans are the only ones ranked. */
-  mine: string | undefined;
-  priorityEnabled: boolean;
   full: boolean;
 };
 
-type Plan = Parameters<Rank>[0][number];
-
-/** `_board_records`: the open plans, of the owner with `--mine`. */
-const listed = (plan: Plan, mine: string | undefined): boolean =>
-  plan.span && !plan.closed && (mine === undefined || plan.owner === mine);
-
-/** A row the `--mine` lines could list. */
-const openRef = (plan: Plan): boolean =>
-  (plan.rows ?? []).some(
-    (row) => row.group !== "done" && (row.ref.includes("#") || row.ref.includes("/")),
-  );
-
+/** Call before the board reads its plans: the ranking reads them again. */
 export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask: Ask): Rank {
+  const seen = ask.evidence ? planStamps(ask.pdir) : "";
   return (plans, now) => {
-    const { mine } = ask;
-    // Without ledger evidence or a forge cache, only the owner view can print a line.
-    const owned =
-      mine !== undefined &&
-      ask.priorityEnabled &&
-      plans.some((plan) => listed(plan, mine) && openRef(plan));
-    if (!ask.evidence && !owned) return { lines: [], proposal: null };
+    // Without ledger evidence or a forge cache, a view that does not defer prints no line.
+    if (!ask.evidence) return { lines: [], proposal: null };
     checkPriorityPolicy(env);
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
+    const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
     const rows = backlogRows(join(dirname(assetsPath), "ledger.jsonl"));
+    // A model event appended since the first ledger read is among these rows.
+    quietRows(
+      rows.map(({ row }) => row),
+      at / 1e6,
+    );
     const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
     const records =
       plans.length === 0 ? [] : (openPlans(input, assets, ask.pdir, "backlog").plans ?? []);
+    if (planStamps(ask.pdir) !== seen) deferNow("a plan changed while the board was read");
     const { lines, proposal } = boardRanking({
       entries: rows.map(({ line, row }) => [line - 1, row] as const),
       ledgerSources: new Map(rows.map(({ line, source }) => [line - 1, source])),
       plans: new Map(
         records
-          .filter((plan) => listed(plan, mine))
+          .filter((plan) => plan.span && !plan.closed)
           .map((plan) => [plan.slug, [plan, {}] as const]),
       ),
       assetsText: assetsText(assetsPath),
-      now: parseInstant(now)?.micros ?? deferNow("time needs Python"),
+      now: at,
       options: { reconcile: false },
-      flags: { mine: mine !== undefined, full: ask.full },
+      flags: { full: ask.full },
       locale: vars,
     });
     return { lines, proposal };

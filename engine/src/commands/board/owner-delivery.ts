@@ -1,21 +1,20 @@
 // `_deliver_owner_questions` for `board --mine`.
 import { createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { forgeMatches } from "../../plan-catalog/pauses.ts";
 import { parseInstant, pyDumps } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Row } from "./board-plans.ts";
 import { isMap, own, type Json } from "./listing.ts";
 import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
-import { skillVersionNotes } from "./skill-version.ts";
 
 export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
 
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const SHA256 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
-const NUDGES = ".board-nudges.json";
 type OwnerLine = { slug: string; row: Row; held: boolean };
 type DelOk = {
   kind: "ok";
@@ -32,6 +31,16 @@ const stamped = (v: unknown): number | undefined => {
   const at = parseInstant(v);
   return at?.offset === true ? at.micros / 1e6 : undefined;
 };
+
+export const hasQualifiedRef = (rows: readonly Row[]): boolean =>
+  rows.some(
+    (r) =>
+      r.group !== "done" &&
+      forgeMatches(r.ref).hits.some(
+        ({ m }) =>
+          m[2] !== undefined || (m[1] !== undefined && !m[0].toLowerCase().includes("/pull/")),
+      ),
+  );
 
 function checkState(loaded: unknown, mine: string, path: string) {
   const [r, err] = [lock.pyRepr, (msg: string) => lock.failResult(`${msg} in ${path}`)];
@@ -59,10 +68,9 @@ export function prepareDelivery(
   nowIso: string,
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
-):
-  | { kind: "ok"; change: lock.Change; done: (error: string | undefined) => DelOut }
-  | { kind: "exit"; result: SelectionResult } {
-  const path = join(pdir, NUDGES);
+): { kind: "ok"; commit: () => DelOut } | { kind: "exit"; result: SelectionResult } {
+  const flock = lock.findFlock();
+  const path = join(pdir, ".board-nudges.json");
   lock.checkLockFile(path + ".lock");
   const raw = readState(path, '{"days": {}}');
   const loaded = parseJson(raw.text);
@@ -110,38 +118,16 @@ export function prepareDelivery(
     return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return first;
+  if (first.kind === "exit") return (lock.touchLock(flock, path + ".lock"), first);
   const err = "Permission denied or write failed";
-  let [fresh, last]: [DelOut, DelOk] = [first, first];
-  const build = (cur: Json) => (
-    (fresh = compute(cur)),
-    fresh.kind === "ok" ? ((last = fresh), body) : undefined
-  );
-  const done = (error: string | undefined) =>
-    error === undefined ? fresh : ((last.error = error), last);
-  const change = { path, missing: '{"days": {}}', raw, loaded, build, errMsg: err };
-  return { kind: "ok", change, done };
-}
-
-type Version = Extract<ReturnType<typeof skillVersionNotes>, { kind: "ok" }>;
-
-/**
- * Write the version acknowledgement and the delivery record in one commit, so a deferral leaves
- * neither. Without a delivery the version is written alone, as Python does before it fails.
- */
-export function commitOwner(
-  ver: Version,
-  del: ReturnType<typeof prepareDelivery>,
-): { version: ReturnType<Version["done"]>; delivery: DelOut } {
-  const changes = del.kind === "ok" ? [ver.change, del.change] : [ver.change];
-  const flock = lock.findFlock();
-  const failed = lock.casCommitAll(flock, changes);
-  const version = ver.done(failed?.at === 0 ? failed.message : undefined);
-  // Python creates the delivery lock before it rejects the state. Here it waits for the commit,
-  // which may defer.
-  if (del.kind === "exit" && version.kind !== "exit")
-    lock.touchLock(flock, join(dirname(ver.change.path), NUDGES + ".lock"));
-  const delivery =
-    del.kind === "ok" ? del.done(failed?.at === 1 ? failed.message : undefined) : del;
-  return { version, delivery };
+  const commit = (): DelOut => {
+    let [fresh, last]: [DelOut, DelOk] = [first, first];
+    const next = (cur: Json) => (
+      (fresh = compute(cur)),
+      fresh.kind === "ok" ? ((last = fresh), body) : undefined
+    );
+    const e = lock.casCommit(flock, path, '{"days": {}}', raw, loaded, next, err);
+    return e === undefined ? fresh : ((last.error = e), last);
+  };
+  return { kind: "ok", commit };
 }

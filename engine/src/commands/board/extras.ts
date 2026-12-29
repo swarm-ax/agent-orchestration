@@ -52,6 +52,8 @@ export function requirePortedSections(
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   const evidence = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now);
+  // The `--mine` view writes, and is not ported with a ranking over ledger rows.
+  if (evidence && args.flags.has("--mine")) deferNow("backlog ranking needs Python");
   return {
     evidence,
     advisory,

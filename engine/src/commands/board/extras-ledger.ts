@@ -8,6 +8,8 @@ import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../selection/types.ts";
 import { seconds } from "./board-plans.ts";
 
+export { checkPriorityPolicy } from "./extras-worktree.ts";
+
 const MODEL_EVENTS = [
   "model-open",
   "model-rollback",
@@ -92,18 +94,27 @@ function inspect(row: Row, sightings: Map<string, Sighting>, now: number): boole
   return false;
 }
 
+/** Whether the rows hold backlog evidence. A model event among them defers. */
+export function quietRows(rows: Iterable<Row>, now: number): boolean {
+  const sightings = new Map<string, Sighting>();
+  let evidence = false;
+  for (const row of rows) if (inspect(row, sightings, now)) evidence = true;
+  if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
+    deferNow("model events need Python");
+  return evidence;
+}
+
+function* candidates(path: string): Generator<Row> {
+  for (const { text } of ledgerLines(path, { events: EVENTS })) {
+    if (!MAYBE.test(text)) continue;
+    const row = parsed(text);
+    if (row !== undefined) yield row;
+  }
+}
+
 /** Whether the ledger holds backlog evidence. */
 export function quietLedger(assets: YamlMap, path: string, now: number): boolean {
   checkStorage(assets);
   if (preference(assets, "ledger.layout") === "split") deferNow("split ledger needs Python");
-  const sightings = new Map<string, Sighting>();
-  let evidence = false;
-  for (const { text } of ledgerLines(path, { events: EVENTS })) {
-    if (!MAYBE.test(text)) continue;
-    const row = parsed(text);
-    if (row !== undefined && inspect(row, sightings, now)) evidence = true;
-  }
-  if ([...sightings.values()].some((seen) => seen.changed && seen.recent))
-    deferNow("model events need Python");
-  return evidence;
+  return quietRows(candidates(path), now);
 }

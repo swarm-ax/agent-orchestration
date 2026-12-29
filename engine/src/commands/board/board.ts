@@ -107,12 +107,9 @@ function showBoard(
   const advisory = extras?.advisory;
   const language = parsed.flags.has("--json") ? boardPageLanguage(env, assets) : undefined;
   const names = plansEntries(pdir);
-  const mine = parsed.flags.get("--mine");
   const rank = boardBacklog(env, assets, {
     pdir,
     evidence: extras?.evidence === true,
-    mine: typeof mine === "string" ? mine : undefined,
-    priorityEnabled: extras?.priorityEnabled !== false,
     full: parsed.flags.has("--full"),
   });
   const empty = (exists: boolean) =>

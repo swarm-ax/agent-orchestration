@@ -154,6 +154,8 @@ const cases: Spec[] = [
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },
   { name: "exceptions", args: ["--exceptions", ...SOON], defers: true },
+  { name: "owner", args: ["--mine", "owner-1", ...SOON], defers: true },
+  { name: "owner as JSON", args: ["--mine", "owner-1", "--json", ...SOON], defers: true },
   { name: "publish", args: ["--publish", "out.json", ...SOON], defers: true },
   { name: "reconcile", args: ["--reconcile", ...SOON], defers: true },
   {

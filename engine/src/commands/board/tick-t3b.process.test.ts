@@ -244,7 +244,7 @@ const cases: Case[] = [
     ledger: [...caps, ...escalations, ...rounds],
   }),
   view("t3b full rows", family(rows), { ledger: caps, args: ["--full"] }),
-  view("t3b friction rows are ranked", family(rows), { ledger: frictions }),
+  view("t3b friction defers on the board", family(rows), { ledger: frictions, defers: true }),
 ];
 
 void runCases(cases);

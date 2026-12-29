@@ -18,7 +18,7 @@ import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
 import {
-  commitOwner,
+  hasQualifiedRef,
   prepareDelivery,
   skillVersionNotes,
   type OwnerOpts,
@@ -187,6 +187,13 @@ export function planBoard(
       views.map((view) => view.plan),
       now,
     ) ?? [];
+  // A plan repository qualifies bare `#N` refs, which the ranking then reads.
+  const ranks = (rows: readonly Row[]) =>
+    hasQualifiedRef(rows) ||
+    (flowed.length > 0 && rows.some((row) => row.group !== "done" && row.ref.includes("#")));
+  // The `--mine` view ranks before its writes, which are not ported with a ranking.
+  if (owner?.priorityEnabled === true && views.some((view) => ranks(view.rows)))
+    deferNow("backlog ranking needs Python");
   const ranked = rank?.(all, nowIso);
   return report(ctx, pdir, vars, all, views, advisory, owner, {
     lines: [...flowed, ...(ranked?.lines ?? []), ...health.lines],
@@ -270,8 +277,10 @@ function ownerSection(
     .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
   const cap = ctx.full ? undefined : CAP;
   const del = prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, cap);
-  const { version: vc, delivery: dc } = commitOwner(ver, del);
+  const vc = ver.commit();
   if (vc.kind === "exit") return { exit: vc.result };
+  if (del.kind === "exit") return { exit: del.result };
+  const dc = del.commit();
   if (dc.kind === "exit") return { exit: dc.result };
   const hint = "acknowledge: rerun board with --full to show the acknowledgement command";
   const ack = vc.ack === undefined ? undefined : "acknowledge: " + vc.ack;

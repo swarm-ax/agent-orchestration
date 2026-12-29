@@ -1,6 +1,13 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
+import { openPlans } from "../../host/plans.ts";
+import { boardBacklog } from "./board-backlog.ts";
 import { check, PLANS, type Spec } from "./host-harness.process.test.ts";
+import { plan, row } from "./owner-harness.process.test.ts";
 
 // The ranking lines and filing proposal of `board` over ledger friction, against Python's.
 const friction = (signature: string, ref: string, extra: object = {}) =>
@@ -94,4 +101,44 @@ void test("board dates a plan as Python does", async (t) => {
 
 void test("board defers a ranking it does not model", async (t) => {
   for (const spec of defers) await t.test(spec.name, () => check(spec));
+});
+
+// The ranking reads the plans and the ledger again after the board has: a change between defers.
+const ranked = (ref: string): string => plan([row("a1", "running", ref)]);
+const opened = JSON.stringify({ event: "model-open", ts: "2026-03-04T01:00:00+00:00" }) + "\n";
+const raced = [
+  {
+    name: "a plan edit",
+    file: "plans/a.md",
+    text: ranked("acme/widgets#13"),
+    reason: "a plan changed while the board was read",
+  },
+  {
+    name: "a model event",
+    file: "ledger.jsonl",
+    text: unlinked + opened,
+    reason: "model events need Python",
+  },
+];
+
+void test("board defers a change between its two reads", async (t) => {
+  for (const { name, file, text, reason } of raced)
+    await t.test(name, () => {
+      const box = mkdtempSync(join(tmpdir(), "board-raced-"));
+      try {
+        const pdir = join(box, "plans");
+        mkdirSync(pdir);
+        writeFileSync(join(pdir, "a.md"), ranked("acme/widgets#12"));
+        writeFileSync(join(box, "ledger.jsonl"), unlinked);
+        const assetsPath = join(box, "assets.yaml");
+        const vars = { PATH: process.env.PATH ?? "", HOME: box, LANG: "C.UTF-8" };
+        const env = { cwd: box, assetsPath, home: box, env: vars };
+        const rank = boardBacklog(env, undefined, { pdir, evidence: true, full: false });
+        const plans = openPlans(env, undefined, pdir, "board").plans ?? [];
+        writeFileSync(join(box, file), text);
+        assert.throws(() => rank(plans, "2026-03-04T05:06:07+00:00"), { message: reason });
+      } finally {
+        rmSync(box, { recursive: true, force: true });
+      }
+    });
 });
