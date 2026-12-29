@@ -39,7 +39,50 @@ export type Case = {
   setup?: (work: string, home: string) => void;
   path?: string;
   defers?: boolean;
+  /** Keys in `p.md.dispatch.json` that TS intentionally retires beyond frozen Python (`#3475`). */
+  retiredThreadKeys?: readonly string[];
+  /** `"unchanged"` when Python leaves the fixture untouched (default `"600"` when Python rewrites). */
+  oracleDispatchMode?: "600" | "unchanged";
 };
+
+function parseRegularFile(
+  entry: string | undefined,
+  label: string,
+): { mode: string; body: string } {
+  assert.notEqual(entry, undefined, `${label} must exist`);
+  const text = entry ?? "";
+  const space = text.startsWith("file ") ? text.indexOf(" ", 5) : -1;
+  const mode = space > 5 ? text.slice(5, space) : "";
+  assert.ok(
+    mode.length > 0 && mode.split("").every((ch) => ch >= "0" && ch <= "7"),
+    `${label} must be a regular file, got: ${entry}`,
+  );
+  return { mode, body: text.slice(space + 1) };
+}
+
+/** Strict check for `p.md.dispatch.json` when TS retires `thread`-bearing receipts beyond frozen Python. */
+export function assertRetiredDispatch(
+  leftEntry: string | undefined,
+  rightEntry: string | undefined,
+  keys: readonly string[],
+  oracleMode = "600",
+): void {
+  const actualFile = parseRegularFile(leftEntry, "TS p.md.dispatch.json");
+  const oracleFile = parseRegularFile(rightEntry, "Python p.md.dispatch.json");
+  assert.equal(actualFile.mode, "600", "TS p.md.dispatch.json must have mode 600");
+  assert.equal(
+    oracleFile.mode,
+    oracleMode,
+    `Python p.md.dispatch.json must have mode ${oracleMode}`,
+  );
+  const oracleBook = JSON.parse(oracleFile.body) as Record<string, Record<string, unknown>>;
+  for (const k of keys) {
+    assert.equal(Object.hasOwn(oracleBook, k), true, `missing oracle receipt ${k}`);
+    assert.equal(oracleBook[k]?.retired, undefined, `oracle receipt ${k} must be unretired`);
+    oracleBook[k] = { ...oracleBook[k], retired: "item closed" };
+  }
+  assert.equal(actualFile.body, JSON.stringify(oracleBook, null, 2) + "\n");
+}
 type Tree = Record<string, string>;
 const content = (path: string): string => {
   try {
@@ -135,6 +178,10 @@ export function compare(spec: Case, variant: Variant = {}): void {
       return;
     }
     assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const oracleDispatchMode =
+      spec.retiredThreadKeys !== undefined && spec.oracleDispatchMode === "unchanged"
+        ? (lstatSync(join(theirs.work, "p.md.dispatch.json")).mode & 0o7777).toString(8)
+        : "600";
     const expected = runOracle(theirs, sub(theirs), variant);
     // Without --now both read their own clock: only the seconds they stamp may differ.
     const clock = !spec.args.some((arg) => arg.startsWith("--now"));
@@ -148,7 +195,18 @@ export function compare(spec: Case, variant: Variant = {}): void {
     const [left, right] = [tree(mine.work), tree(theirs.work)];
     const norm = (found: Tree): Tree =>
       Object.fromEntries(Object.entries(found).map(([key, text]) => [key, same(text, mine)]));
-    assert.deepEqual(norm(left), norm(right));
+    const [leftNorm, rightNorm] = [norm(left), norm(right)];
+    if (spec.retiredThreadKeys !== undefined) {
+      assertRetiredDispatch(
+        leftNorm["p.md.dispatch.json"],
+        rightNorm["p.md.dispatch.json"],
+        spec.retiredThreadKeys,
+        oracleDispatchMode,
+      );
+      delete leftNorm["p.md.dispatch.json"];
+      delete rightNorm["p.md.dispatch.json"];
+    }
+    assert.deepEqual(leftNorm, rightNorm);
     assert.deepEqual(tree(mine.home), tree(theirs.home));
   } finally {
     process.umask(before);
