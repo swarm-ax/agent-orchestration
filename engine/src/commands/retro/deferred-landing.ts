@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
 import { GIT_TIMEOUT_CODE, spawnTextExec, type Policy } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { policyAtCommit } from "../review/policy-at-commit.ts";
 import { reviewCommit, reviewGit, type Git } from "../review/refs.ts";
@@ -14,6 +15,9 @@ const LANDING_NO_POLICY =
   "action: hold landing; configure Retro lanes and Retro land in the trusted base, then rerun retro-check --landing-lane";
 
 const PROMISOR = String.raw`^(extensions\.partialclone|remote\..*\.promisor)$`;
+
+const EOL = pythonRegex(String.raw`\n\Z`);
+const PADDED = pythonRegex(String.raw`^\s|\s\Z`);
 
 const LANDING_SPEC: Spec = {
   command: "retro-check",
@@ -32,6 +36,8 @@ const LANDING_SPEC: Spec = {
 
 function basePolicy(root: string, base: string, git: Git): Policy | CommandResult {
   if (git(["rev-parse", "--show-prefix"]).stdout !== "\n") deferNow("not at the checkout root");
+  const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(EOL, "");
+  if (PADDED.test(top)) deferNow("checkout root with edge whitespace");
   const bounded: Git = (args) => {
     const result = git(args);
     if (result.code === GIT_TIMEOUT_CODE) deferNow("git timed out");

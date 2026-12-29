@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -207,6 +215,10 @@ void test("landing-lane holds when the trusted base tree is missing", () => {
     };
     assert.deepEqual(run(work), { status: "handled", ...expected });
     assert.deepEqual(py(work, argv, env), expected);
+
+    const padded = `${work} `;
+    cpSync(work, padded, { recursive: true });
+    assert.equal(run(padded).status, "defer");
 
     execFileSync("git", ["config", "remote.origin.promisor", "true"], { cwd: work, env });
     assert.equal(run(work).status, "defer");
