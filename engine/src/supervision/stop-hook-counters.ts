@@ -1,7 +1,8 @@
-// Best-effort atomic counters and safe regular-file config reads for `orch hook stop`.
+// Best-effort atomic counters (lock-serialized) and safe regular-file config reads for `orch hook stop`.
 import {
   closeSync,
   constants,
+  lstatSync,
   mkdirSync,
   openSync,
   realpathSync,
@@ -16,6 +17,9 @@ import { parseInstant } from "./text.ts";
 
 const MAX_ASSETS_BYTES = 1024 * 1024;
 const MAX_COUNTERS_BYTES = 64 * 1024;
+const LOCK_WAIT_MS = 1000;
+const LOCK_STALE_MS = 5000;
+const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
 interface Counters {
   invocations: number;
@@ -84,7 +88,6 @@ function readCounters(path: string): Counters {
 function writeCounters(path: string, counters: Counters): void {
   const tmp = `${path}.${process.pid}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {
-    mkdirSync(dirname(path), { recursive: true });
     const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
     try {
       writeSync(fd, JSON.stringify(counters) + "\n");
@@ -101,14 +104,57 @@ function writeCounters(path: string, counters: Counters): void {
   }
 }
 
+function acquireLock(lockPath: string): boolean {
+  const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      closeSync(openSync(lockPath, flags, 0o600));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+      try {
+        const info = lstatSync(lockPath);
+        if (!info.isFile()) return false;
+        if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+          rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code === "ENOENT" && Date.now() < deadline)
+          continue;
+        return false;
+      }
+      const rem = deadline - Date.now();
+      if (rem <= 0) return false;
+      Atomics.wait(SLEEPER, 0, 0, Math.min(5 + Math.floor(Math.random() * 15), rem));
+    }
+  }
+}
+
 export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome): void {
-  const next = readCounters(path);
-  next.invocations += 1;
-  if (outcome === "fast_exit") next.fast_exits += 1;
-  else if (outcome === "snapshot_failure") next.snapshot_failures += 1;
-  else if (outcome === "continuation") next.continuations_emitted += 1;
-  next.last_invocation_at = nowIso;
-  writeCounters(path, next);
+  const lockPath = `${path}.lock`;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+  } catch {
+    return;
+  }
+  if (!acquireLock(lockPath)) return;
+  try {
+    const next = readCounters(path);
+    next.invocations += 1;
+    if (outcome === "fast_exit") next.fast_exits += 1;
+    else if (outcome === "snapshot_failure") next.snapshot_failures += 1;
+    else if (outcome === "continuation") next.continuations_emitted += 1;
+    next.last_invocation_at = nowIso;
+    writeCounters(path, next);
+  } finally {
+    try {
+      rmSync(lockPath, { force: true });
+    } catch {
+      // Best-effort unlock; stale locks expire after 5 s.
+    }
+  }
 }
 
 export function formatStatus(path: string): string {

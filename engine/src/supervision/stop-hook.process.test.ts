@@ -271,7 +271,7 @@ void test("emits block for Claude/Codex and continue for Antigravity with own-pl
   });
 });
 
-void test("emits continuation for coordinator-linked thread with external-only wait", (t) => {
+void test("coordinator-linked plans stay quiet (follow-up)", (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const cmd = writeStubSnapshot(
@@ -279,29 +279,13 @@ void test("emits continuation for coordinator-linked thread with external-only w
     `process.stdout.write(${JSON.stringify(contractJson("t-lane-1"))});`,
   );
   const noReady = makeEnv(t, { snapshotCmd: cmd, plan: COORDINATOR_PLAN, threadId: "t-lane-1" });
-  const r0 = runHook(noReady.env, JSON.stringify({ stop_hook_active: false }));
-  assert.equal(r0.status, 0);
-  assert.equal(r0.stdout, "{}\n", "in-progress linked rows alone must not block");
+  assert.equal(runHook(noReady.env, JSON.stringify({ stop_hook_active: false })).stdout, "{}\n");
 
-  const withBlocked = `${COORDINATOR_PLAN}| BLOCKED | pending | no | | C1 |\n`;
-  const blocked = makeEnv(t, { snapshotCmd: cmd, plan: withBlocked, threadId: "t-lane-1" });
-  assert.equal(runHook(blocked.env, JSON.stringify({ stop_hook_active: false })).stdout, "{}\n");
-
-  const withReady = `${COORDINATOR_PLAN}| P_THREADED | pending | no | t-other | |\n| READY | pending | no | | |\n`;
+  const withReady = `${COORDINATOR_PLAN}| READY | pending | no | | |\n`;
   const ready = makeEnv(t, { snapshotCmd: cmd, plan: withReady, threadId: "t-lane-1" });
   const r1 = runHook(ready.env, JSON.stringify({ stop_hook_active: false }));
   assert.equal(r1.status, 0);
-  assert.deepEqual(JSON.parse(r1.stdout), {
-    decision: "block",
-    reason: "Ready work remains: READY. Continue with it before waiting.",
-  });
-
-  writeFileSync(
-    join(ready.configDir, "assets.yaml"),
-    assetsYaml(ready.plansDir, cmd, ["followups:", "  - kind: resume", "    ref: READY"]),
-    "utf8",
-  );
-  assert.equal(runHook(ready.env, JSON.stringify({ stop_hook_active: false })).stdout, "{}\n");
+  assert.equal(r1.stdout, "{}\n");
 });
 
 void test("active child subagent or running child row suppresses continuation", (t) => {

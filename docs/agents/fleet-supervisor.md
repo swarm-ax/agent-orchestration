@@ -301,13 +301,16 @@ continuation guard active, error/cancelled/interrupted `terminationReason`, or
 Antigravity `fullyIdle === false`) print `{}` without calling the snapshot.
 
 Otherwise it invokes `preferences.supervision.snapshot_command` with
-`--thread <id>` (8 s hard budget) and reuses the `waiting-external` evaluator
-logic for that single thread (reading plans with `write: false`, so it never
-writes `.supervision.index.json`). When every child has a terminal status
-(`idle`, `completed`, `failed`, `interrupted`, `cancelled`, `rolled_back`),
-every pending task has `"kind": "monitor"` and no non-empty `"childThreadId"`
-(matching `commands/board/listing.ts`), a non-exhausted provider exists, and
-independent ready work exists, it asks the harness to continue once:
+`--thread <id>` (8 s hard budget) and checks every plan owned by the thread
+(reading plans directly with `readPlans`, so it never writes
+`.supervision.index.json`, and applying each plan file's dispatch receipts via
+`reservedItems`/`withReserved`). Coordinator-linked (non-owner) plans currently
+answer `{}` and are tracked as a follow-up. When every child has a terminal
+status (`idle`, `completed`, `failed`, `interrupted`, `cancelled`,
+`rolled_back`), every pending task has `"kind": "monitor"` and no non-empty
+`"childThreadId"` (matching `commands/board/listing.ts`), a non-exhausted
+provider exists, and independent ready work exists, it asks the harness to
+continue once:
 
 - Claude Code and Codex: `{"decision":"block","reason":"Ready work remains: <id>. Continue with it before waiting."}`
 - Antigravity: `{"decision":"continue","reason":"Ready work remains: <id>. Continue with it before waiting."}`
@@ -329,13 +332,30 @@ exits `2`—ignoring `stop_hook_active` and `AO_HOOK_STOP=off`. In Claude Code,
 exit `2` blocks the Stop hook on every turn.
 
 `<cache>/current/orch` is a moving symlink: after installing another engine
-version, calling it directly can start exiting `2` on every Stop. Either:
+version, calling it directly can start exiting `2` on every Stop. Save this
+wrapper script to `~/.local/bin/ao-hook-stop` (`chmod 755 ~/.local/bin/ao-hook-stop`):
 
-- wrap it with the per-run fail-open check below (same pattern as
-  `hook lifecycle` in `engine/src/lifecycle-install-command.ts`), which prints
-  `{}` and exits `0` whenever `AO_HOOK_STOP=off` or `--status` fails; or
-- point directly to a version-pinned absolute path (not `current`) that passed
-  the support check.
+```sh
+#!/bin/sh
+set -u
+target="${AO_HOOK_STOP_BIN:-$HOME/.cache/agent-orchestration/bin/current/orch}"
+[ "${AO_HOOK_STOP:-on}" != off ] || { printf '{}\n'; exit 0; }
+b=$(readlink -f -- "$target" 2>/dev/null) || b=$target
+[ -n "$b" ] && [ -f "$b" ] && [ -x "$b" ] || { printf '{}\n'; exit 0; }
+"$b" hook stop --status </dev/null >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+out=$("$b" hook stop "$@") || { printf '{}\n'; exit 0; }
+[ -n "$out" ] || { printf '{}\n'; exit 0; }
+printf '%s\n' "$out"
+exit 0
+```
+
+It resolves the target once (so rotating `current` between `--status` and
+`hook stop` cannot swap binaries), never interpolates the binary path into
+JSON or `sh -c` (safe for spaces and `"`), and prints `{}` with exit `0` if
+`AO_HOOK_STOP=off`, the binary is missing, `--status` fails, or `hook stop`
+exits non-zero or prints nothing. To pin a specific versioned binary (instead
+of `current`), edit `target='/abs/path/to/orch'` in the script using single
+quotes (escape `'` inside a path as `'\''`), or set `AO_HOOK_STOP_BIN`.
 
 Before installing, run the support check:
 
@@ -349,10 +369,8 @@ means `hook stop` is **not supported—do not install**.
 
 ### Install snippets
 
-Replace `<orch-native>` with the native engine path that passed the support
-check above (never the shell launcher or `orch.py`). Each snippet guards
-every run and fails open with `{}` and exit `0` if `<orch-native>` rotates to
-an older version or `AO_HOOK_STOP=off` is set.
+Register the plain wrapper script path (replace `<wrapper>` with the absolute
+path to `~/.local/bin/ao-hook-stop`; nothing needs JSON or shell escaping):
 
 - **Claude Code** (`~/.claude/settings.json` under `hooks.Stop`):
 
@@ -362,10 +380,7 @@ an older version or `AO_HOOK_STOP=off` is set.
       "Stop": [
         {
           "hooks": [
-            {
-              "type": "command",
-              "command": "sh -c 'b=$1; h=$2; [ \"${AO_HOOK_STOP:-on}\" != off ] && \"$b\" hook stop --status </dev/null >/dev/null 2>&1 && exec \"$b\" hook stop --harness \"$h\"; printf \"{}\\n\"' _ \"<orch-native>\" claude"
-            }
+            { "type": "command", "command": "<wrapper> --harness claude" }
           ]
         }
       ]
@@ -381,10 +396,7 @@ an older version or `AO_HOOK_STOP=off` is set.
       "Stop": [
         {
           "hooks": [
-            {
-              "type": "command",
-              "command": "sh -c 'b=$1; h=$2; [ \"${AO_HOOK_STOP:-on}\" != off ] && \"$b\" hook stop --status </dev/null >/dev/null 2>&1 && exec \"$b\" hook stop --harness \"$h\"; printf \"{}\\n\"' _ \"<orch-native>\" codex"
-            }
+            { "type": "command", "command": "<wrapper> --harness codex" }
           ]
         }
       ]
@@ -398,9 +410,7 @@ an older version or `AO_HOOK_STOP=off` is set.
   {
     "orch-stop": {
       "Stop": [
-        {
-          "command": "sh -c 'b=$1; h=$2; [ \"${AO_HOOK_STOP:-on}\" != off ] && \"$b\" hook stop --status </dev/null >/dev/null 2>&1 && exec \"$b\" hook stop --harness \"$h\"; printf \"{}\\n\"' _ \"<orch-native>\" antigravity"
-        }
+        { "command": "<wrapper> --harness antigravity" }
       ]
     }
   }
@@ -411,7 +421,8 @@ an older version or `AO_HOOK_STOP=off` is set.
 - **Verify it ran:** `<orch-native> hook stop --status` prints integer counts
   (`invocations`, `fast_exits`, `snapshot_failures`, `continuations_emitted`)
   and `last_invocation_at` (ISO timestamp or `none`) without calling the
-  snapshot command.
+  snapshot command. Updates are serialized with a lock file (1 s retry, 5 s stale
+  expiry), so counts are exact unless a lock timeout occurs.
 - **Disable:** remove the hook entry from the harness config, or export
   `AO_HOOK_STOP=off`.
 

@@ -1,6 +1,7 @@
 // Event-driven Stop hook (`orch hook stop`): reads the harness payload on stdin and prints ONE
-// JSON line (always exit 0, fail-open). Reuses `observe()`'s `waiting-external` classification.
-// `--status` prints integer/ISO counters only without calling the snapshot command.
+// JSON line (always exit 0, fail-open). Evaluates every plan the thread owns (with dispatch
+// receipts via `reservedItems`/`withReserved`) using `observe()`'s `waiting-external` rules.
+// Coordinator-linked plans answer `{}` until a follow-up PR adds them.
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -8,7 +9,7 @@ import { assetsPath, loadAssets } from "../core/assets.ts";
 import { readStdin } from "../lifecycle-stdin.ts";
 import { observe } from "./classify.ts";
 import { fleetSettings } from "./fleet-settings.ts";
-import { indexPlans } from "./plan-index.ts";
+import { readPlans, reservedItems, withReserved } from "./plans.ts";
 import {
   hasAvailableProvider,
   pendingResumeRefs,
@@ -102,22 +103,25 @@ function isExternalOnlyWaiting(row: SnapshotThread): boolean {
   );
 }
 
-function loadPlans(
+function loadOwnedPlans(
   assetsFile: string,
   assets: Assets,
   env: Env,
   home: string,
   maxChars: number,
-): Plan[] {
+  threadId: string,
+): { path: string; plan: Plan }[] {
   const fleet = fleetSettings(assets, assetsFile, env, home);
   const dirs =
     !("error" in fleet) && fleet.plansDirs.length > 0
       ? fleet.plansDirs
       : [join(dirname(assetsFile), "plans")];
-  const plans: Plan[] = [];
+  const plans: { path: string; plan: Plan }[] = [];
   for (const dir of dirs) {
     try {
-      plans.push(...indexPlans(dir, { maxChars, home, rebuild: false, write: false }).plans);
+      for (const plan of readPlans(dir, maxChars, home).plans) {
+        if (plan.owner === threadId) plans.push({ path: join(dir, `${plan.slug}.md`), plan });
+      }
     } catch {
       // Skip unreadable dirs; fail-open.
     }
@@ -138,68 +142,6 @@ async function readHookPayload(): Promise<Record<string, unknown> | undefined> {
   }
 }
 
-type EvalCtx = {
-  threadId: string;
-  conv: ConvRow;
-  settings: ReturnType<typeof tickSettings>;
-  resumeRefs: ReadonlySet<string>;
-  nowMs: number;
-  nowIso: string;
-};
-
-function observeExternal(plans: readonly Plan[], ctx: EvalCtx) {
-  const { observations } = observe({
-    input: {
-      now: ctx.nowIso,
-      day: ctx.nowIso.slice(0, 10),
-      plans,
-      threads: [ctx.conv],
-      stall: ctx.settings.stall,
-      statePrefixes: ctx.settings.statePrefixes,
-      hasAvailableProvider: true,
-      resumeRefs: ctx.resumeRefs,
-    },
-    threads: new Map([[ctx.threadId, ctx.conv]]),
-    prefixes: ctx.settings.statePrefixes,
-    now: { iso: ctx.nowIso, micros: ctx.nowMs * 1000, offset: true },
-  });
-  return observations.find(
-    (e) => e.classification === "waiting-external" && e.thread === ctx.threadId,
-  );
-}
-
-function linkedCandidate(plan: Plan, threadId: string): Plan {
-  // Exclude pending items already assigned to a thread while keeping done deps intact; no spreads (SC6014).
-  const items = plan.items.map((item) =>
-    item.threads.length === 0
-      ? item
-      : {
-          id: item.id,
-          state: item.state,
-          needs: item.needs,
-          threads: item.threads,
-          ...(item.thread_harnesses === undefined
-            ? {}
-            : { thread_harnesses: item.thread_harnesses }),
-          held: true,
-          ...(item.after === undefined ? {} : { after: item.after }),
-          ...(item.prIssue === undefined ? {} : { prIssue: item.prIssue }),
-        },
-  );
-  return {
-    slug: plan.slug,
-    owner: threadId,
-    ...(plan.holds === undefined ? {} : { holds: plan.holds }),
-    ...(plan.planHeld === undefined ? {} : { planHeld: plan.planHeld }),
-    ...(plan.reserved === undefined ? {} : { reserved: plan.reserved }),
-    ...(plan.dispatchUnreadable === undefined
-      ? {}
-      : { dispatchUnreadable: plan.dispatchUnreadable }),
-    items,
-    ...(plan.repo === undefined ? {} : { repo: plan.repo }),
-  };
-}
-
 function readyItemId(
   file: string,
   assets: Assets,
@@ -210,7 +152,7 @@ function readyItemId(
   nowIso: string,
 ): string | undefined {
   const settings = tickSettings(assets);
-  const plans = loadPlans(file, assets, env, home, settings.maxChars);
+  const resumeRefs = pendingResumeRefs(assets, nowMs);
   const conv: ConvRow = {
     id: threadId,
     status: "waiting",
@@ -219,22 +161,36 @@ function readyItemId(
     pending_background_work: true,
     waiting_on: "external",
   };
-  const ctx: EvalCtx = {
+  for (const { path, plan } of loadOwnedPlans(
+    file,
+    assets,
+    env,
+    home,
+    settings.maxChars,
     threadId,
-    conv,
-    settings,
-    resumeRefs: pendingResumeRefs(assets, nowMs),
-    nowMs,
-    nowIso,
-  };
-  const obs = observeExternal(plans, ctx);
-  const plan = obs === undefined ? undefined : plans.find((entry) => entry.slug === obs.plan);
-  if (obs === undefined || plan === undefined) return undefined;
-  const itemId =
-    plan.owner === threadId
-      ? obs.item
-      : observeExternal([linkedCandidate(plan, threadId)], ctx)?.item;
-  return itemId !== undefined && isSafeItemId(itemId) ? itemId : undefined;
+  )) {
+    const readyPlan = withReserved(plan, reservedItems(path));
+    const { observations } = observe({
+      input: {
+        now: nowIso,
+        day: nowIso.slice(0, 10),
+        plans: [readyPlan],
+        threads: [conv],
+        stall: settings.stall,
+        statePrefixes: settings.statePrefixes,
+        hasAvailableProvider: true,
+        resumeRefs,
+      },
+      threads: new Map([[threadId, conv]]),
+      prefixes: settings.statePrefixes,
+      now: { iso: nowIso, micros: nowMs * 1000, offset: true },
+    });
+    const obs = observations.find(
+      (e) => e.classification === "waiting-external" && e.thread === threadId,
+    );
+    if (obs !== undefined && isSafeItemId(obs.item)) return obs.item;
+  }
+  return undefined;
 }
 
 function loadEligibleConfig(env: Env, home: string, nowMs: number) {
