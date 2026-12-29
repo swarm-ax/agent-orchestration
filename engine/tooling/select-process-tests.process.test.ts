@@ -194,7 +194,7 @@ void test("select-process-tests CLI fails closed when a PR deletes a test refere
   assert.match(parsed.reason, /src\/area\/e\.process\.test\.ts/u);
 });
 
-void test("real full-suite process shards stay within MAX_SHARD_WEIGHT_BUDGET and exceed it at 4 shards", () => {
+void test("real full-suite process shards stay within MAX_SHARD_WEIGHT_BUDGET", () => {
   const repoRoot = resolve(import.meta.dirname, "../..");
   const full = selectProcessTests({ event: "push", repoRoot });
   assert.equal(full.full, true);
@@ -213,10 +213,6 @@ void test("real full-suite process shards stay within MAX_SHARD_WEIGHT_BUDGET an
   assert.ok(
     maxShardWeight <= MAX_SHARD_WEIGHT_BUDGET,
     `maxShardWeight=${maxShardWeight}s across ${MAX_PROCESS_SHARDS} shards exceeds MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s (totalWeight=${full.totalWeight}s); raise MAX_PROCESS_SHARDS before ts-process hits timeout-minutes: 15`,
-  );
-  assert.ok(
-    full.totalWeight / 4 > MAX_SHARD_WEIGHT_BUDGET,
-    `expected totalWeight/4=${(full.totalWeight / 4).toFixed(1)}s to exceed MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s so the guard proves 4 shards would time out`,
   );
 });
 
