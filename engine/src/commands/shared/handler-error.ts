@@ -5,8 +5,8 @@
  */
 import { pythonRegex } from "../../parity/regex.ts";
 
-const SAFE_CLASS = pythonRegex(String.raw`^[A-Za-z_$][A-Za-z0-9_$]{0,63}$`);
-const SAFE_CODE = pythonRegex(String.raw`^[A-Z0-9_]{1,32}$`);
+const SAFE_CLASS = pythonRegex(String.raw`\A[A-Za-z_$][A-Za-z0-9_$]{0,63}\Z`);
+const SAFE_CODE = pythonRegex(String.raw`\A[A-Z0-9_]{1,32}\Z`);
 
 export interface HandlerErrorInfo {
   errClass: string;
@@ -17,10 +17,14 @@ let lastHandlerError: HandlerErrorInfo | undefined;
 
 /**
  * Extracts only the bounded error class name (`NonError` if not an `Error` instance) and an
- * errno-style string `code` matching `/^[A-Z0-9_]{1,32}$/`. Never reads `message` or `stack`.
+ * errno-style string `code` matching `\A[A-Z0-9_]{1,32}\Z`. Never reads `message` or `stack`.
  */
-export function classifyHandlerError(error: unknown): HandlerErrorInfo {
-  if (!(error instanceof Error)) return { errClass: "NonError" };
+function classifyHandlerError(error: unknown): HandlerErrorInfo {
+  try {
+    if (!(error instanceof Error)) return { errClass: "NonError" };
+  } catch {
+    return { errClass: "NonError" };
+  }
   let errClass = "Error";
   let errCode: string | undefined;
   try {
