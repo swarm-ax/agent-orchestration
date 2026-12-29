@@ -9,6 +9,7 @@ import { detectHarness, scopedProviders } from "./followups-actions.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
 export { expandAvailable } from "./exhaust-offers.ts";
+export { duplicateProviderIdAction } from "./exhaust-duplicates.ts";
 export { capacityRedirect, redirect } from "./exhaust-select.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export function exhaustReader(
