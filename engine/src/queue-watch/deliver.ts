@@ -1,5 +1,8 @@
-import { isRequeued, parsePulls, pullDetailPath, requestState } from "./check.ts";
-import type { Reply, Transport } from "./github.ts";
+import { Buffer } from "node:buffer";
+
+import { pullDetailPath, requestState } from "./check.ts";
+import { deliveryForge, forgeState } from "./deliver-forge.ts";
+import type { Transport } from "./github.ts";
 import { decideNotice } from "./notice-decision.ts";
 import {
   dropNotice,
@@ -17,12 +20,23 @@ type Safety = Pick<Input, "target" | "listener"> & Partial<Pick<Input, "proof">>
 type ReadSafety = (thread: string) => Safety | null;
 type Send = (thread: string, text: string) => Promise<boolean>;
 type Result = { error: string; pauseMs: number };
+type Entry = { path: string; notice: Notice };
+type Prepared = Entry & { start: Input; section: string; bytes: number };
+type Checked = Prepared & { forge: Input["forge"]; observedAt: number };
+type Decision = ReturnType<typeof decideNotice>;
 
+const HEADER = "Automatic tool notice. This answers no question.";
+const MESSAGE_BYTES = 16 * 1024;
+const PAYLOAD_BYTES = MESSAGE_BYTES - Buffer.byteLength(HEADER);
+const FORGE_FRESH_MS = 1000;
+const INSPECT_BYTES = 512;
 const HOST = "github.com"; // ghTransport pins this host and removes GH_HOST.
 const STATE_ERROR =
   "queue notice state unavailable; action: check queue-watch status and state permissions";
 const SEND_ERROR =
   "queue notice delivery unconfirmed; action: check the thread and queue-watch status";
+const SIZE_ERROR =
+  "queue notice exceeds the delivery size limit; action: check queue-watch state and thread identity";
 const UNREADABLE: Safety = { target: "snapshot-unreadable", listener: "unknown" };
 
 function factOf(notice: Notice): Fact | null {
@@ -43,30 +57,13 @@ function messageOf(
   inspect: string,
 ): string {
   return [
-    "Automatic tool notice. This answers no question.",
     `Queue-watch outcome: ${outcome} for https://${host}/${repo}/pull/${pr}.`,
     "Before acting, confirm that the watched head is still current.",
     `Fact key: ${JSON.stringify([thread, host, repo, pr, head, visit, outcome])}`,
-    inspect === ""
+    inspect === "" || Buffer.byteLength(inspect) > INSPECT_BYTES
       ? "Inspect the pull request at the URL above."
       : `Watch inspect command: ${inspect}`,
   ].join("\n");
-}
-
-function forgeState(reply: Reply | undefined, notice: Notice): Input["forge"] {
-  if (reply?.status === 404 && notice.outcome === "unavailable") return "current";
-  if (reply?.status !== 200) return "unknown";
-  try {
-    const pull = parsePulls(reply.body, notice.pr)[0];
-    if (pull?.merged === true || typeof pull?.merged_at === "string") return "merged";
-    if (pull === undefined || (pull.merged !== false && pull.merged_at !== null)) return "unknown";
-    if (pull.state === "open" && notice.outcome === "closed") return "reopened";
-    if (notice.head !== null && pull.head.sha !== notice.head) return "head-changed";
-    if (isRequeued(pull, notice)) return "requeued";
-    return "current";
-  } catch {
-    return "unknown";
-  }
 }
 
 function observeSafety(readSafety: ReadSafety, thread: string): Safety {
@@ -77,19 +74,45 @@ function observeSafety(readSafety: ReadSafety, thread: string): Safety {
   }
 }
 
+function fresh(time: number, observedAt: number): boolean {
+  const age = time - observedAt;
+  return age >= 0 && age < FORGE_FRESH_MS;
+}
+
+function planBatch(current: Checked[], safety: Safety, time: number) {
+  const deferred: { notice: Notice; decision: Decision }[] = [];
+  const sending: Notice[] = [];
+  const expired: string[] = [];
+  let text = HEADER;
+  for (const { notice, start, forge, section, observedAt } of current) {
+    const decision = decideNotice({
+      ...start,
+      ...safety,
+      forge: deliveryForge(forge, notice),
+      now: time,
+      proof: safety.proof ?? null,
+    });
+    if (!fresh(time, observedAt)) {
+      if (decision.action === "send") expired.push(notice.id);
+      continue;
+    }
+    if (decision.action !== "send") {
+      deferred.push({ notice, decision });
+      continue;
+    }
+    text += section;
+    sending.push(notice);
+  }
+
+  return { text, sending, deferred, expired };
+}
+
 function restored(dir: string, notice: Notice, time: number): boolean {
   try {
     return restoreRequeuedWatch(dir, notice, time);
   } catch {
     return false;
   }
-}
-
-function deliveryForge(forge: Input["forge"], notice: Notice): Input["forge"] {
-  // A failed rearm or an unavailable forge read leaves the dequeue eligible for delivery.
-  if (forge === "requeued" || (forge === "unknown" && notice.outcome === "dequeued"))
-    return "current";
-  return forge;
 }
 
 /** Runs one delivery pass at a time for the service that owns this evaluator. */
@@ -104,6 +127,7 @@ export function createDelivery(
 ) {
   let active: Promise<Result> | undefined;
   const accepted = new Map<string, Notice>();
+  const refreshFirst = new Set<string>();
   const failures = new Map<string, { delay: number; until: number; error: string }>();
 
   const recordAcceptance = (notice: Notice, time: number): void => {
@@ -125,7 +149,7 @@ export function createDelivery(
     failures.set(notice.id, { delay, until: now() + delay, error });
   };
 
-  const evaluate = async (path: string, notice: Notice): Promise<string> => {
+  const prepare = ({ path, notice }: Entry, remaining: number): Prepared | string => {
     const detectedAt = Date.parse(notice.detectedAt);
     const fact = factOf(notice);
     const start: Input = {
@@ -157,46 +181,162 @@ export function createDelivery(
     const retry = failures.get(notice.id);
     if (retry !== undefined && retry.until > now()) return retry.error;
 
-    const forge = await readForge(notice);
-    const pending = readRecord(path)?.pending.find(({ id }) => id === notice.id);
-    if (pending === undefined || signal?.aborted === true) return "";
+    if (fact === null) return "";
+    const section = "\n\n" + messageOf(fact, notice.inspect);
+    const bytes = Buffer.byteLength(section);
+    if (bytes > remaining) {
+      // The local hold cleared. Keep any forge hold until a fresh read can resolve it.
+      if (notice.held !== undefined && notice.held.reason !== "forge")
+        setNoticeHold(dir, notice, local, start.now);
+      return bytes > PAYLOAD_BYTES ? SIZE_ERROR : "";
+    }
+    return { path, notice, start, section, bytes };
+  };
 
-    const time = now();
-    const text = fact === null ? "" : messageOf(fact, pending.inspect);
-    const safety = observeSafety(readSafety, pending.thread);
-    if (forge === "requeued" && safety.target !== "gone" && restored(dir, pending, time)) return "";
-    const decision = decideNotice({
-      ...start,
-      ...safety,
-      forge: deliveryForge(forge, pending),
-      now: time,
-      proof: safety.proof ?? null,
-    });
+  const settle = (notice: Notice, decision: Decision, time: number): void => {
     switch (decision.action) {
       case "hold":
-        if (decision.reason === "forge") backOff(pending, "");
-        else failures.delete(pending.id);
-        setNoticeHold(dir, pending, decision, time);
+        if (decision.reason === "forge") backOff(notice, "");
+        else failures.delete(notice.id);
+        setNoticeHold(dir, notice, decision, time);
         break;
       case "drop":
-        dropNotice(dir, pending, time);
+        dropNotice(dir, notice, time);
         break;
       case "suppress":
-        markDelivered(dir, pending, time);
+        markDelivered(dir, notice, time);
         break;
       case "send":
-        if ((await send(pending.thread, text).catch(() => false)) === true) {
-          failures.delete(pending.id);
-          accepted.set(pending.id, pending);
-          recordAcceptance(pending, time);
-        } else {
-          backOff(pending, SEND_ERROR);
-          setNoticeHold(dir, pending, decision, time);
-          return SEND_ERROR;
-        }
+        backOff(notice, SEND_ERROR);
+        setNoticeHold(dir, notice, decision, time);
         break;
     }
-    return "";
+  };
+
+  const sendBatch = async (
+    thread: string,
+    text: string,
+    notices: Notice[],
+    time: number,
+  ): Promise<string> => {
+    let error = "";
+    let sent = false;
+    try {
+      sent = await send(thread, text);
+    } catch {
+      // The transport did not confirm delivery.
+    }
+    if (!sent) error = SEND_ERROR;
+    // Remember every ID before attempting any writes. A failed mark must not replay the batch.
+    if (sent) {
+      for (const notice of notices) {
+        failures.delete(notice.id);
+        accepted.set(notice.id, notice);
+      }
+    }
+    for (const notice of notices) {
+      try {
+        if (sent) recordAcceptance(notice, time);
+        else settle(notice, { action: "send", reason: "unconfirmed" }, time);
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return error;
+  };
+
+  const checkThread = async (entries: Entry[]) => {
+    let error = "";
+    let remaining = PAYLOAD_BYTES;
+    const checked: Checked[] = [];
+    const skipped: Entry[] = [];
+    const ordered = entries.toSorted(
+      (a, b) => Number(refreshFirst.has(b.notice.id)) - Number(refreshFirst.has(a.notice.id)),
+    );
+    for (const entry of ordered) {
+      if (signal?.aborted === true) break;
+      const first = checked[0];
+      if (first !== undefined && now() - first.observedAt >= FORGE_FRESH_MS) remaining = 0;
+      if (remaining === 0) {
+        skipped.push(entry);
+        continue;
+      }
+      try {
+        const prepared = prepare(entry, remaining);
+        if (typeof prepared === "string") {
+          if (prepared !== "") error = prepared;
+          continue;
+        }
+        const refreshing = refreshFirst.delete(prepared.notice.id);
+        const forge = await readForge(prepared.notice);
+        // Give a previously expired notice a chance to send before another slow forge read.
+        const result = deliveryForge(forge, prepared.notice);
+        if (result !== "unknown" && result !== "merged")
+          remaining = refreshing ? 0 : remaining - prepared.bytes;
+        checked.push({ ...prepared, forge, observedAt: now() });
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return { checked, skipped, error };
+  };
+
+  const restoreWatches = (current: Checked[], thread: string): Checked[] => {
+    if (!current.some(({ forge }) => forge === "requeued")) return current;
+    if (observeSafety(readSafety, thread).target === "gone") return current;
+    return current.filter(({ forge, notice, observedAt }) => {
+      const time = now();
+      return forge !== "requeued" || !fresh(time, observedAt) || !restored(dir, notice, time);
+    });
+  };
+
+  const finishThread = async (thread: string, checked: Checked[]): Promise<string> => {
+    let error = "";
+    const current: Checked[] = [];
+    for (const entry of checked) {
+      try {
+        const notice = readRecord(entry.path)?.pending.find(({ id }) => id === entry.notice.id);
+        if (notice !== undefined) current.push({ ...entry, notice });
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    if (current.length === 0 || signal?.aborted === true) return error;
+
+    const ready = restoreWatches(current, thread);
+    // Read question safety after every forge and pending-record read for this thread.
+    const safety = observeSafety(readSafety, thread);
+    const time = now();
+    const batch = planBatch(ready, safety, time);
+    for (const id of batch.expired) refreshFirst.add(id);
+    if (batch.sending.length > 0) {
+      const problem = await sendBatch(thread, batch.text, batch.sending, time);
+      if (problem !== "") error = problem;
+    }
+    for (const { notice, decision } of batch.deferred) {
+      try {
+        settle(notice, decision, time);
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return error;
+  };
+
+  const deliverThread = async (thread: string, entries: Entry[]): Promise<string> => {
+    const { checked, skipped, error: checkError } = await checkThread(entries);
+    let error = (await finishThread(thread, checked)) || checkError;
+    // Reconcile local holds without putting their I/O between the final forge read and send.
+    for (const entry of skipped) {
+      if (signal?.aborted === true) break;
+      try {
+        const problem = prepare(entry, 0);
+        if (typeof problem === "string" && problem !== "") error = problem;
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
+    return error;
   };
 
   const pass = async (): Promise<Result> => {
@@ -215,17 +355,24 @@ export function createDelivery(
         records.flatMap(({ record }) => record?.pending.map(({ id }) => id) ?? []),
       );
       for (const id of failures.keys()) if (!pending.has(id)) failures.delete(id);
+      for (const id of refreshFirst) if (!pending.has(id)) refreshFirst.delete(id);
+      const threads = new Map<string, Entry[]>();
       for (const { path, record } of records) {
         if (record === undefined) {
           error = STATE_ERROR;
           continue;
         }
         for (const notice of record.pending) {
-          if (signal?.aborted === true) return { error, pauseMs: reader.pause() };
           if (accepted.has(notice.id)) continue;
-          const problem = await evaluate(path, notice).catch(() => STATE_ERROR);
-          if (problem !== "") error = problem;
+          const entries = threads.get(notice.thread);
+          if (entries === undefined) threads.set(notice.thread, [{ path, notice }]);
+          else entries.push({ path, notice });
         }
+      }
+      for (const [thread, entries] of Array.from(threads)) {
+        if (signal?.aborted === true) break;
+        const problem = await deliverThread(thread, entries).catch(() => STATE_ERROR);
+        if (problem !== "") error = problem;
       }
     } catch {
       error = STATE_ERROR;

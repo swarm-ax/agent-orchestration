@@ -1,43 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { renameSync, writeFileSync } from "node:fs";
+import { test } from "node:test";
 
 import { createCheck, requestState } from "./check.ts";
+import { fixture, HEAD, pull, registration, reply, START } from "./deliver.fixture.ts";
 import { createDelivery } from "./deliver.ts";
-import type { Reply } from "./github.ts";
 import { applyQueueHook } from "./hook-record.ts";
-import { addWatch, endWatch, readRecord, recordPath, removeWatch } from "./store.ts";
-
-type Safety = NonNullable<ReturnType<Parameters<typeof createDelivery>[3]>>;
-
-const HEAD = "a".repeat(40);
-const START = Date.parse("2026-01-01T00:00:00Z");
-const registration = {
-  repo: "o/r",
-  pr: 1,
-  head: HEAD,
-  thread: "test-thread",
-  labels: ["land"],
-  inspect: "orch land-queue inspect 1",
-};
-const pull = {
-  number: 1,
-  state: "open",
-  merged: false,
-  head: { sha: HEAD },
-  labels: [],
-  html_url: "https://github.com/o/r/pull/1",
-  body: "untrusted PR description",
-};
-const reply = (data: unknown = pull, status = 200): Reply => ({
-  status,
-  etag: "",
-  error: "",
-  pauseMs: undefined,
-  body: JSON.stringify(data),
-});
+import { addWatch, endWatch, recordPath, removeWatch } from "./store.ts";
 
 /*
  * Route                         Answers          Defers unchanged         Never
@@ -55,59 +24,6 @@ const reply = (data: unknown = pull, status = 200): Reply => ({
  * One unreadable record         Report problem   Unreadable record       Stop other notices or overwrite corruption
  * Persistent absence           Send unavailable Null head and visit     Include untrusted forge text
  */
-function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "ao-queue-delivery-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let clock = START + 60_000;
-  const events: string[] = [];
-  const messages: string[] = [];
-  const f = {
-    dir,
-    events,
-    messages,
-    safety: { target: "clear", listener: "none", proof: null } as Safety | null,
-    forge: (pr: number) => reply({ ...pull, number: pr }),
-    accept: () => true,
-    readSafety: (): Safety | null => f.safety,
-    time: (value: number) => {
-      clock = value;
-    },
-    register: (changes = {}) => addWatch(dir, { ...registration, ...changes }, START),
-    end: (outcome = "dequeued", changes = {}, at = START) => {
-      const watch = addWatch(dir, { ...registration, ...changes }, at);
-      assert.equal(endWatch(dir, watch, { outcome, url: "" }, at), true);
-      return watch;
-    },
-    record: (pr = 1) => readRecord(recordPath(dir, registration.repo, pr)),
-  };
-  const evaluator = () =>
-    createDelivery(
-      dir,
-      {
-        cancel: () => assert.fail("delivery does not own the transport"),
-        get: (path, etag) => {
-          assert.equal(etag, "");
-          events.push("forge");
-          const pr = Number(path.split("/").at(-1));
-          assert.equal(path, `/repos/o/r/pulls/${pr}`);
-          return Promise.resolve(f.forge(pr));
-        },
-      },
-      () => clock,
-      () => {
-        events.push("safety");
-        return f.readSafety();
-      },
-      (thread, message) => {
-        assert.equal(thread, registration.thread);
-        events.push("send");
-        messages.push(message);
-        return Promise.resolve(f.accept());
-      },
-    );
-  return { ...f, f, run: evaluator(), evaluator };
-}
-
 void test("a question opened during the fresh forge observation holds a dequeued or closed notice", async (t) => {
   for (const outcome of ["dequeued", "closed"]) {
     const { f, end, run, record, events } = fixture(t);
@@ -227,14 +143,20 @@ void test("only a fresh same-head queue label makes a dequeued notice obsolete",
 void test("a GitHub-only requeue restores the watch and its next dequeue is announced once", async (t) => {
   const { f, dir, end, run, record, messages, time } = fixture(t);
   const first = end();
-  f.forge = () => reply({ ...pull, labels: [{ name: "land" }] });
+  const siblings = [end("closed", { pr: 2 }), end("closed", { pr: 3 })];
+  f.forge = (pr) => reply({ ...pull, number: pr, labels: pr === 1 ? [{ name: "land" }] : [] });
   await run();
   const second = record()?.watch;
   assert.ok(second);
   assert.notEqual(second.id, first.id);
   assert.deepEqual({ ...second, id: first.id }, first);
   assert.deepEqual(record()?.pending, []);
-  assert.deepEqual(messages, []);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.includes(first.id), false);
+  for (const sibling of siblings) {
+    assert.equal(messages[0].includes(sibling.id), true);
+    assert.equal(record(sibling.pr)?.delivered[0]?.notice.id, sibling.id);
+  }
 
   const check = createCheck(
     dir,
@@ -250,7 +172,7 @@ void test("a GitHub-only requeue restores the watch and its next dequeue is anno
   f.forge = () => reply();
   await run();
   await run();
-  assert.equal(messages.length, 1);
+  assert.equal(messages.length, 2);
   assert.equal(record()?.delivered[0]?.notice.id, second.id);
 });
 
@@ -295,7 +217,7 @@ void test("actual re-enqueue removes all pending notices and keeps distinct visi
   assert.equal(record()?.delivered[0]?.notice.id, delivered.id);
   assert.equal(endWatch(dir, second, { outcome: "dequeued", url: "" }, START + 2), true);
   await run();
-  assert.equal(messages.length, 3);
+  assert.equal(messages.length, 2);
   assert.deepEqual(
     record()?.delivered.map(({ notice }) => notice.id),
     [delivered.id, second.id],
@@ -406,9 +328,10 @@ void test("a drop racing with replacement only removes the observed notice ID", 
   assert.equal(messages.length, 0);
 });
 
-void test("an accepted send only retries the record within the same evaluator", async (t) => {
+void test("an accepted batch only retries the failed mark within the same evaluator", async (t) => {
   const { f, dir, end, run, record, messages, events } = fixture(t);
   const watch = end();
+  const sibling = end("closed", { pr: 2 });
   const path = recordPath(dir, watch.repo, watch.pr);
   f.accept = () => {
     renameSync(path, path + ".saved");
@@ -416,9 +339,10 @@ void test("an accepted send only retries the record within the same evaluator", 
     return true;
   };
   assert.notEqual((await run()).error, "");
+  assert.equal(record(2)?.delivered[0]?.notice.id, sibling.id);
   assert.notEqual((await run()).error, "");
   renameSync(path + ".saved", path);
-  f.accept = () => assert.fail("the notice was already accepted");
+  f.accept = () => assert.fail("the batch was already accepted");
   events.length = 0;
   assert.equal((await run()).error, "");
   assert.deepEqual(events, []);
@@ -426,20 +350,26 @@ void test("an accepted send only retries the record within the same evaluator", 
   assert.equal(record()?.delivered[0]?.notice.id, watch.id);
 });
 
-void test("refused send backs off one notice while the next notice remains eligible", async (t) => {
+void test("a refused batch backs off each member while a new notice stays eligible", async (t) => {
   const { f, end, record, run, messages, time } = fixture(t);
   end();
-  f.accept = () => false;
-  await run();
   end("closed", { pr: 2 });
+  f.accept = () => false;
+  assert.notEqual((await run()).error, "");
+  assert.equal(messages.length, 1);
+  end("closed", { pr: 3 });
   f.accept = () => true;
   await run();
   assert.equal(messages.length, 2);
   assert.equal(record()?.pending.length, 1);
-  assert.equal(record(2)?.delivered.length, 1);
+  assert.equal(record(2)?.pending.length, 1);
+  assert.equal(record(3)?.delivered.length, 1);
   time(START + 90_000);
   await run();
+  assert.equal(messages.length, 3);
+  assert.equal(messages[2], messages[0]);
   assert.equal(record()?.delivered.length, 1);
+  assert.equal(record(2)?.delivered.length, 1);
 });
 
 // Nine held notices per pass would exhaust the watches' shared hourly budget.
@@ -500,4 +430,146 @@ void test("unknown forge backs off without suppressing the local question check"
   time(START + 90_000);
   await run();
   assert.equal(record()?.delivered.length, 1);
+});
+
+void test("one thread receives one notice with both fact keys and each ID is recorded", async (t) => {
+  const { end, run, record, messages } = fixture(t);
+  const watches = [end(), end("closed", { pr: 2 })];
+  assert.equal((await run()).error, "");
+  assert.equal(messages.length, 1);
+  const lines = messages[0]?.split("\n") ?? [];
+  assert.deepEqual(
+    lines.filter((line) => line === "Automatic tool notice. This answers no question."),
+    ["Automatic tool notice. This answers no question."],
+  );
+  const keys = lines.filter((line) => line.startsWith("Fact key: "));
+  assert.equal(keys.length, 2);
+  for (const watch of watches) {
+    assert.ok(keys.some((key) => key.includes(watch.id)));
+    assert.equal(record(watch.pr)?.pending.length, 0);
+    assert.equal(record(watch.pr)?.delivered[0]?.notice.id, watch.id);
+  }
+});
+
+void test("a notice that is still within its batching margin stays pending", async (t) => {
+  const { end, run, record, messages } = fixture(t);
+  const ready = end();
+  const young = end("closed", { pr: 2 }, START + 55_000);
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.includes(ready.id), true);
+  assert.equal(messages[0].includes(young.id), false);
+  assert.equal(record(2)?.pending[0]?.id, young.id);
+});
+
+void test("a later sibling's forge read can invalidate an earlier pending ID and reveal a question", async (t) => {
+  const { f, dir, end, run, record, messages } = fixture(t);
+  const removed = end();
+  const held = end("closed", { pr: 2 });
+  f.forge = (pr) => {
+    if (pr === 2) {
+      removeWatch(dir, removed.repo, removed.pr, START);
+      f.safety = { target: "question", listener: "none" };
+    }
+    return reply({ ...pull, number: pr });
+  };
+  await run();
+  assert.equal(messages.length, 0);
+  assert.equal(record(), undefined);
+  assert.equal(record(2)?.pending[0]?.held?.reason, "question");
+  f.forge = (pr) => reply({ ...pull, number: pr });
+  f.safety = { target: "clear", listener: "none" };
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.includes(removed.id), false);
+  assert.equal(record(2)?.delivered[0]?.notice.id, held.id);
+});
+
+void test("a slow sibling forge read cannot make an earlier observation deliverable after it expires", async (t) => {
+  const { f, end, run, record, messages } = fixture(t);
+  const first = end();
+  const second = end("closed", { pr: 2 });
+  let merged = false;
+  let clock = START + 60_000;
+  f.forge = (pr) => {
+    if (pr === 2) {
+      merged = true;
+      f.time((clock += 3000));
+    }
+    return reply({ ...pull, number: pr, merged: pr === 1 && merged });
+  };
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0]?.includes(second.id), true);
+  assert.equal(messages[0].includes(first.id), false);
+  assert.equal(record()?.pending[0]?.id, first.id);
+  await run();
+  assert.equal(messages.length, 1);
+  assert.equal(record(), undefined);
+});
+
+void test("the byte limit defers excess notices with their fact keys intact", async (t) => {
+  const { f, end, run, record, events, messages } = fixture(t);
+  const watches = Array.from({ length: 25 }, (_, i) =>
+    end("closed", { pr: i + 1, inspect: "é".repeat(250) }),
+  );
+  f.safety = { target: "question", listener: "none" };
+  await run();
+  assert.equal(record()?.pending[0]?.held?.reason, "question");
+  f.safety = { target: "clear", listener: "none" };
+  await run();
+  assert.equal(messages.length, 1);
+  assert.ok(new TextEncoder().encode(messages[0]).byteLength <= 16 * 1024);
+  const deferred = watches.filter(({ pr }) => record(pr)?.pending.length === 1);
+  assert.ok(deferred.length > 0 && deferred.length < watches.length);
+  assert.equal(
+    events.filter((event) => event === "forge").length,
+    watches.length - deferred.length,
+  );
+  for (const { pr } of deferred) assert.equal(record(pr)?.pending[0]?.held, undefined);
+  await run();
+  assert.equal(messages.length, 2);
+  for (const { id, pr } of watches) {
+    assert.equal(messages.filter((message) => message.includes(id)).length, 1);
+    assert.equal(record(pr)?.delivered[0]?.notice.id, id);
+  }
+});
+
+void test("a ready notice survives slow permanent forge failures, even when its own read is slow", async (t) => {
+  for (const delay of [0, 1500]) {
+    const { f, end, run, record, messages } = fixture(t);
+    const ready = end();
+    for (let pr = 2; pr <= 6; pr++) end("closed", { pr });
+    f.safety = { target: "question", listener: "none" };
+    await run();
+    f.safety = { target: "clear", listener: "none" };
+    let clock = START + 60_000;
+    f.forge = (pr) => {
+      clock += pr === 1 ? delay : 1500;
+      f.time(clock);
+      return pr === 1 ? reply() : reply({}, 404);
+    };
+    await run();
+    await run();
+    assert.equal(messages.length, 1);
+    assert.equal(record()?.delivered[0]?.notice.id, ready.id);
+    assert.equal(record(6)?.pending.length, 1);
+    assert.notEqual(record(6)?.pending[0]?.held?.reason, "question");
+  }
+});
+
+void test("when every ready notice has a slow forge read, each pass makes progress", async (t) => {
+  const { f, end, run, record, messages } = fixture(t);
+  const watches = Array.from({ length: 6 }, (_, i) => end("closed", { pr: i + 1 }));
+  let clock = START + 60_000;
+  f.forge = (pr) => {
+    clock += 1500;
+    f.time(clock);
+    return reply({ ...pull, number: pr });
+  };
+  for (let pass = 0; pass < watches.length; pass++) {
+    await run();
+    assert.equal(messages.length, pass + 1);
+  }
+  for (const { id, pr } of watches) assert.equal(record(pr)?.delivered[0]?.notice.id, id);
 });
