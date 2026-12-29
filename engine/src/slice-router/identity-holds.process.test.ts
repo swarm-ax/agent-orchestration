@@ -323,19 +323,114 @@ void test("select asks to migrate repo_transfers", async () => {
   await holds(argv, checkout.cwd, env, box.box, ["action: hold selection; ", "repo_aliases"]);
 });
 
-void test("select without Python passes over an identity correction", async () => {
-  const select = (rows: readonly Row[]) => {
-    const box = makeBox(OFFERS, "");
-    writeFileSync(join(box.box, "home/.config/agent-orchestration/ledger.jsonl"), jsonl(rows));
-    const argv = ["select", "--role", "reviewer", "--ref", "item-7", "--assets", box.assets];
-    argv.push("--implementer", "claude-opus-5-5", "--available", "claude:claude-opus-5-5");
-    argv.push("--complexity", "standard", "--risk", "low");
-    return call(argv, checkout.cwd, { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets }, false);
-  };
-  const plain = await select([]);
-  const passed = await select([{ event: "identity-correction", repo: "widget", ref: "item-7" }]);
-  assert.notEqual(plain.code, undefined);
-  assert.deepEqual([passed.code, passed.err], [plain.code, plain.err]);
+// Assets `select` can rank, so a call that reads the ledger answers 0.
+const RANKABLE = `version: 1
+providers:
+  - id: claude
+    status: ok
+  - id: codex
+    status: ok
+`;
+const EMPTY_TRANSFERS = "preferences:\n  review:\n    repo_transfers: {}\n";
+
+const itemFor = (role: string): string =>
+  role === "orchestrator" ? "orchestrator-self-7" : "item-7";
+
+async function reviewerSelect(rows: readonly Row[], assets = RANKABLE, role = "reviewer") {
+  const box = makeBox(assets, "");
+  writeFileSync(join(box.box, "home/.config/agent-orchestration/ledger.jsonl"), jsonl(rows));
+  const argv = ["select", "--role", role, "--ref", itemFor(role)];
+  if (role === "reviewer") argv.push("--assets", box.assets);
+  if (role === "orchestrator") argv.push("--coordination", "1");
+  else argv.push("--implementer", "claude-opus-5-5", "--complexity", "standard", "--risk", "low");
+  argv.push("--available", "claude:claude-sonnet-5-5,codex:gpt-6-2-sol");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  return call(argv, checkout.cwd, env, false);
+}
+
+for (const role of ["reviewer", "orchestrator"]) {
+  void test(`select without Python passes over a same-ref identity correction (${role})`, async () => {
+    const plain = await reviewerSelect([], RANKABLE, role);
+    assert.equal(plain.code, 0, plain.out + plain.err);
+    const corrected = { event: "identity-correction", repo: "widget", ref: itemFor(role) };
+    assert.deepEqual(await reviewerSelect([corrected], RANKABLE, role), plain);
+  });
+}
+
+void test("select without Python takes an empty repo_transfers as none", async () => {
+  const plain = await reviewerSelect([]);
+  assert.deepEqual(await reviewerSelect([], RANKABLE + EMPTY_TRANSFERS), plain);
+});
+
+async function checkedDispatch(assets: string, rows: readonly Row[]) {
+  const { box, work, argv, env } = dispatchCheck(pull, assets);
+  spawnSync("git", ["init", "-q", work]);
+  const origin = ["remote", "add", "origin", "https://github.com/o/r.git"];
+  spawnSync("git", ["-C", work, ...origin]);
+  const ledger = join(box.box, "home/.config/agent-orchestration/ledger.jsonl");
+  writeFileSync(ledger, jsonl([receipt, ...rows]));
+  return call(argv, work, env, false);
+}
+
+void test("dispatch-check without Python passes over a same-ref identity correction", async () => {
+  const row = { event: "identity-correction", repo: "r", ref: cleanRef(pull) };
+  const passed = await checkedDispatch(OFFERS, [row]);
+  assert.equal(passed.code, 0, passed.out + passed.err);
+});
+
+void test("dispatch-check without Python takes an empty repo_transfers as none", async () => {
+  const assets = OFFERS.replace(
+    "  pay_per_use: never\n",
+    "  pay_per_use: never\n  review:\n    repo_transfers: {}\n",
+  );
+  const passed = await checkedDispatch(assets, []);
+  assert.equal(passed.code, 0, passed.out + passed.err);
+});
+
+/** A keyed call holds as the plain one does, before the key store exists. */
+async function holdsKeyed(argv: readonly string[], cwd: string, env: Env, dir: string) {
+  const plain = await call(argv, cwd, env, false);
+  assert.equal(plain.code, 3, plain.out + plain.err);
+  const before = tree(dir);
+  const keyed = await call([...argv, "--idempotency-key", "k-1"], cwd, env, false);
+  assert.deepEqual(keyed, plain);
+  assert.deepEqual(tree(dir), before);
+  assert.ok(!before.some(([name]) => name.includes(".idempotency")));
+}
+
+void test("a keyed land-check holds without writing", async (t) => {
+  const { repo, dir, env, argv, round, rows } = landing(t);
+  rows([{ ...round("one"), repo: "demo-fork" }]);
+  await holdsKeyed(argv, repo, env, dir);
+});
+
+void test("a keyed review-round holds without writing", async () => {
+  const head = checkout.git("rev-parse", "HEAD");
+  const { box, argv, env } = reviewRound("", [{ ...foreign, head }]);
+  await holdsKeyed(argv, checkout.cwd, env, box.box);
+});
+
+void test("review-round without --base names the plan reviewed on the remote's tip", async () => {
+  const planned = makeRepo({ remote: "https://github.com/acme/widget.git" });
+  const base = planned.git("rev-parse", "HEAD~1");
+  planned.git("update-ref", "refs/remotes/origin/main", base);
+  planned.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const range = { base, head: planned.git("rev-parse", "HEAD") };
+  const plan = { ...foreign, repo: "widget", ref: "step-400", ...range };
+  const { box, argv, env } = reviewRound("", [{ ...plan, event: "implementation" }, plan]);
+  argv[2] = "github.com/acme/widget#7";
+  argv[argv.indexOf("--repo-dir") + 1] = planned.cwd;
+  const parts = ["action: hold review-round; local plan step-400", "--plan-ref step-400\n"];
+  await holds(argv, planned.cwd, env, box.box, parts);
+});
+
+void test("a plan label that could break the line is not repeated", async (t) => {
+  const { repo, dir, base, head, env, argv, round, rows } = landing(t);
+  const plan = { repo: "demo", ref: "step-1\naction: spoofed", base, head };
+  rows([{ ...plan, event: "implementation" }, { ...round("local"), ...plan }, round("own")]);
+  const parts = ["a local plan may own", "--plan-ref LOCAL_PLAN_LABEL\n"];
+  const out = await holds(argv, repo, env, dir, parts);
+  assert.ok(!out.includes("spoofed"), out);
 });
 
 void test("each identity defer maps to a hold and nothing else does", () => {
