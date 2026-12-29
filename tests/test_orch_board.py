@@ -123,6 +123,7 @@ class TestBoard(unittest.TestCase):
         p = run_cli(ORCH, "plan-check", os.path.join(self.plans, "shop.md"), "--max-lines", "150", "--max-kb", "40",
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, cwd=self.tmp.name)
         rc, out = p.returncode, p.stdout
+        self.assertEqual(rc, 0, out)
         self.assertIn("items: 3 row(s), 1 need the owner", out)
         self.assertIn('warn: 1 Items row(s) without "no" or "yes: <decision>" in Needs owner: C price rounding', out)
         self.assertTrue(out.strip().splitlines()[-1].startswith('action: write each Needs owner cell as "no" or "yes: <decision>"'), out)
