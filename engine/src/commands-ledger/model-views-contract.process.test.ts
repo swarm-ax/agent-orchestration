@@ -5,6 +5,7 @@ import test from "node:test";
 import contract from "../../contracts/model-views-v1.json" with { type: "json" };
 import { environment, inBox, orch } from "../../tooling/parity/history-fixture.ts";
 import { boardModels } from "../commands/board/board-models.ts";
+import { runBoard } from "../commands/board/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runLedgerCommand } from "./entry.ts";
 
@@ -174,4 +175,87 @@ void test("model-views-v1.json matches TS and Python board --models summary form
       );
     }
   });
+});
+
+void test("model-views-v1.json records row 2 deferred-stub metadata for #533", () => {
+  assert.equal(contract.schema, 1);
+  assert.equal(contract.row, 2);
+  assert.equal(contract.status, "deferred-stub");
+  assert.equal(contract.tracking_issue, "#533");
+  assert.equal(contract.deferred_until, "post-PR-5b");
+  assert.ok(contract.top_level_keys.includes("strata"));
+  assert.ok(contract.stratum_keys.includes("gate"));
+  assert.ok(contract.gate_keys.includes("status"));
+  assert.ok(contract.event_keys.includes("kind"));
+});
+
+void test("history --models emits honest #533 refusal with AO_ALLOW_PYTHON=0 and defers otherwise", () => {
+  const withEvent =
+    STRATUM_LEDGER + line({ ts: stamp(10), event: "model-open", model: "claude-opus-5-5" });
+  const cases: { name: string; argv: string[]; ledger: string }[] = [
+    { name: "--all", argv: ["--models", "--all"], ledger: STRATUM_LEDGER },
+    { name: "model-open event", argv: ["--models"], ledger: withEvent },
+    {
+      name: "pinned --now with ledger",
+      argv: ["--models", "--now", "2026-02-01T00:00:00Z"],
+      ledger: STRATUM_LEDGER,
+    },
+  ];
+  for (const c of cases) {
+    inBox(
+      { pythonCaches: true, home: { "assets.yaml": ASSETS, "ledger.jsonl": c.ledger } },
+      (home, work, assetsPath) => {
+        const env = environment(home, assetsPath);
+        const refused = runLedgerCommand("history", c.argv, {
+          cwd: work,
+          assetsPath,
+          env: { ...env, AO_ALLOW_PYTHON: "0" },
+        });
+        assert.equal(refused.status, "handled", c.name);
+        assert.equal(refused.exitCode, 1, c.name);
+        assert.ok(refused.stdout.includes("#533"), c.name);
+        assert.ok(refused.stdout.includes("post-PR-5b"), c.name);
+        assert.ok(refused.stdout.includes("action: "), c.name);
+        assert.ok(refused.stdout.includes("orch.py history --models"), c.name);
+        assert.equal(refused.stderr, "", c.name);
+
+        const deferred = runLedgerCommand("history", c.argv, { cwd: work, assetsPath, env });
+        assert.equal(deferred.status, "defer", c.name);
+      },
+    );
+  }
+});
+
+void test("board --models emits honest #533 refusal with AO_ALLOW_PYTHON=0 and defers otherwise", () => {
+  const withEvent =
+    STRATUM_LEDGER + line({ ts: stamp(10), event: "model-open", model: "claude-opus-5-5" });
+  const cases: { name: string; argv: string[]; ledger: string }[] = [
+    { name: "lone with model-open event", argv: ["--models"], ledger: withEvent },
+    { name: "--models --all", argv: ["--models", "--all"], ledger: STRATUM_LEDGER },
+    { name: "--models --json", argv: ["--models", "--json"], ledger: STRATUM_LEDGER },
+  ];
+  for (const c of cases) {
+    inBox(
+      { pythonCaches: true, home: { "assets.yaml": ASSETS, "ledger.jsonl": c.ledger } },
+      (home, work, assetsPath) => {
+        const env = environment(home, assetsPath);
+        const refused = runBoard(c.argv, {
+          cwd: work,
+          assetsPath,
+          home,
+          env: { ...env, AO_ALLOW_PYTHON: "0" },
+        });
+        assert.equal(refused.status, "handled", c.name);
+        assert.equal(refused.exitCode, 1, c.name);
+        assert.ok(refused.stdout.includes("#533"), c.name);
+        assert.ok(refused.stdout.includes("post-PR-5b"), c.name);
+        assert.ok(refused.stdout.includes("action: "), c.name);
+        assert.ok(refused.stdout.includes("orch.py board --models"), c.name);
+        assert.equal(refused.stderr, "", c.name);
+
+        const deferred = runBoard(c.argv, { cwd: work, assetsPath, home, env });
+        assert.equal(deferred.status, "defer", c.name);
+      },
+    );
+  }
 });

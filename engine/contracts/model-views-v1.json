@@ -1,5 +1,9 @@
 {
   "schema": 1,
+  "row": 2,
+  "status": "deferred-stub",
+  "tracking_issue": "#533",
+  "deferred_until": "post-PR-5b",
   "description": "Frozen schema-1 contract for `history --models` and `board --models` outputs (orch_model_views.py / engine/src/commands-ledger/history-models.ts).",
   "tolerance": 1e-9,
   "top_level_keys": ["schema", "as_of", "global_e_value", "strata", "empty_strata", "events"],
