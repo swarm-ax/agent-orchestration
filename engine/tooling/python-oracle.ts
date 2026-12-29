@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const HOST_PATH_RE =
-  /(?:^|[\s"'`(=:[\],{}<>-])(?:file:\/\/(?:localhost|127\.0\.0\.1)?(?=\/))?(?:\/(?:home|Users|tmp|var|opt|root|private|mnt|run)\/|[A-Za-z]:[\\/])/u;
+  /(?:^|[^A-Za-z0-9_.~-])(?:file:\/\/(?:localhost|127\.0\.0\.1)?(?=\/))?(?:\/(?:home|var|tmp|Users|root|etc|opt|usr|mnt|run|private)(?:\/|$|[^A-Za-z0-9_.-])|[A-Za-z]:[\\/])/u;
 const DATE_RE =
   /(?:^|[^0-9])\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?=[^0-9]|$)/u;
 const DEFAULT_TIMEOUT_MS = 10_000;

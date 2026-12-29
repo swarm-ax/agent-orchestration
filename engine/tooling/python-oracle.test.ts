@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +20,7 @@ import {
   readGolden,
   runPythonOracle,
 } from "./python-oracle.ts";
+import { writeGoldenAtomically } from "./regen-golden.ts";
 
 const MISSING_ENV: NodeJS.ProcessEnv = { PATH: "/nonexistent" };
 
@@ -76,6 +87,11 @@ void test("readGolden rejects BOM, invalid UTF-8, host paths, and dates", () => 
     writeFileSync(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("[]\n")]));
     assert.throws(() => readGolden(file), /BOM/u);
     for (const bad of [
+      '["/home"]',
+      '["/var"]',
+      '["/tmp"]',
+      '["/Users"]',
+      '["config;/home/alice/file"]',
       '["</home/alice/a>"]',
       '["path->/opt/a"]',
       '["file://127.0.0.1/tmp/user"]',
@@ -92,8 +108,50 @@ void test("readGolden rejects BOM, invalid UTF-8, host paths, and dates", () => 
       writeFileSync(file, `${bad}\n`);
       assert.throws(() => readGolden(file), /host path or date/u, bad);
     }
-    writeFileSync(file, '["https://example.org/home/help"]\n');
-    assert.deepStrictEqual(readGolden(file), ["https://example.org/home/help"]);
+    for (const ok of ['["https://example.org/home/help"]', '["and/or"]', '["foo/home"]']) {
+      writeFileSync(file, `${ok}\n`);
+      assert.deepStrictEqual(readGolden(file), JSON.parse(ok));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("writeGoldenAtomically refuses symlinked ancestor directories", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-sym-"));
+  try {
+    const root = join(dir, "repo");
+    const outside = join(dir, "outside");
+    const sentinel = join(outside, "rank-notes.golden.json");
+    mkdirSync(join(root, "engine", "src"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(sentinel, '["sentinel"]\n', "utf8");
+    symlinkSync(outside, join(root, "engine", "src", "commands-routing"));
+    const target = join(root, "engine", "src", "commands-routing", "rank-notes.golden.json");
+    assert.throws(() => writeGoldenAtomically(target, '["new"]\n', root), /symlink/u);
+    assert.equal(readFileSync(sentinel, "utf8"), '["sentinel"]\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("writeGoldenAtomically preserves previous golden and cleans temp on write failure", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-atom-"));
+  try {
+    const fixtures = join(dir, "fixtures");
+    const target = join(fixtures, "sample.golden.json");
+    mkdirSync(fixtures, { recursive: true });
+    writeFileSync(target, '["previous"]\n', "utf8");
+    assert.throws(
+      () =>
+        writeGoldenAtomically(target, '["partial"]\n', dir, (fd) => {
+          writeFileSync(fd, '["part', "utf8");
+          throw Object.assign(new Error("EFBIG"), { code: "EFBIG" });
+        }),
+      /EFBIG/u,
+    );
+    assert.equal(readFileSync(target, "utf8"), '["previous"]\n');
+    assert.deepStrictEqual(readdirSync(fixtures), ["sample.golden.json"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
