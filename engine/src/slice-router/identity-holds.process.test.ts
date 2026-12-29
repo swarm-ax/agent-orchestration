@@ -399,9 +399,56 @@ async function holdsKeyed(argv: readonly string[], cwd: string, env: Env, dir: s
 }
 
 void test("a keyed land-check holds without writing", async (t) => {
-  const { repo, dir, env, argv, round, rows } = landing(t);
+  const { repo, dir, env, argv, round, rows } = landing(t, "item-7");
   rows([{ ...round("one"), repo: "demo-fork" }]);
   await holdsKeyed(argv, repo, env, dir);
+});
+
+void test("a keyed dispatch-check holds without writing", async () => {
+  const { box, work, argv, env } = dispatchCheck("github.com/o/r#13");
+  spawnSync("git", ["init", "-q", work]);
+  await holdsKeyed(argv, work, env, box.box);
+});
+
+void test("an invalid key on a holding ref is refused before any lock or forge call", async (t) => {
+  const { repo, dir, env, argv, round, rows } = landing(t);
+  rows([{ ...round("one"), repo: "demo-fork" }]);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\ntouch '${join(dir, "forge-called")}'\n`, {
+    mode: 0o755,
+  });
+  const path = `${bin}:${env.PATH ?? process.env.PATH ?? ""}`;
+  // A merge takes neither a saved forge state nor a receipt to write.
+  const own = argv.filter(
+    (arg, at) =>
+      ![arg, argv[at - 1]].some((flag) => flag === "--forge-state" || flag === "--write-receipt"),
+  );
+  const merge = [...own, "--adapter", "github", "--operation", "merge"];
+  const before = tree(dir);
+  const bad = [...merge, "--idempotency-key", "invalid key!"];
+  const refused = await call(bad, repo, { ...env, PATH: path }, false);
+  assert.equal(refused.code, 1, refused.out + refused.err);
+  says(refused.out, "128 character --idempotency-key");
+  assert.deepEqual(tree(dir), before);
+});
+
+void test("a committed key still replays through its check and refuses other arguments", async (t) => {
+  const { repo, env, argv, round, rows } = landing(t, "item-7");
+  rows([round("one")]);
+  const keyed = [...argv, "--idempotency-key", "k-1"];
+  const first = await call(keyed, repo, env, false);
+  assert.equal(first.code, 0, first.out + first.err);
+  rows([round("one"), { ...round("two"), result: "findings", outcome: "findings" }]);
+  const replay = await call(keyed, repo, env, false);
+  assert.notEqual(replay.code, 0, replay.out);
+  says(replay.out, "use a new --idempotency-key");
+  rows([{ ...round("one"), repo: "demo-fork" }]);
+  const other = [...keyed];
+  other[other.indexOf("--risk") + 1] = "high";
+  const conflict = await call(other, repo, env, false);
+  assert.equal(conflict.code, 1, conflict.out + conflict.err);
+  says(conflict.out, "reuse the original command and arguments");
 });
 
 void test("a keyed review-round holds without writing", async () => {
@@ -431,6 +478,19 @@ void test("a plan label that could break the line is not repeated", async (t) =>
   const parts = ["a local plan may own", "--plan-ref LOCAL_PLAN_LABEL\n"];
   const out = await holds(argv, repo, env, dir, parts);
   assert.ok(!out.includes("spoofed"), out);
+});
+
+void test("land-check at the review cap takes an empty repo_transfers as none", async (t) => {
+  const run = async (extra: string) => {
+    const { repo, env, argv, round, rows } = landing(t, "item-7", extra);
+    const findings = { result: "findings", outcome: "findings" };
+    rows(["one", "two", "three"].map((id) => ({ ...round(id), ...findings })));
+    const answer = await call(argv, repo, env, false);
+    return { code: answer.code, err: answer.err };
+  };
+  const plain = await run("");
+  assert.equal(plain.err, "");
+  assert.deepEqual(await run("    repo_transfers: {}\n"), plain);
 });
 
 void test("each identity defer maps to a hold and nothing else does", () => {
