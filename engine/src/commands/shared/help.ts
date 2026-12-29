@@ -3,6 +3,7 @@
  * texts are argparse's output at its fixed width, checked by the help process tests.
  */
 import { printable, pythonOutputIsUtf8, utf8Output } from "../../host/text.ts";
+import { canonicalHelp } from "./canonical-help.ts";
 import { hookHelp } from "./hook-help.ts";
 import { selectionHelp } from "./selection-help.ts";
 import { workflowHelp } from "./workflow-help.ts";
@@ -259,13 +260,17 @@ const lone = (command: string, argv: readonly string[]): readonly string[] =>
 /**
  * The help to print when `argv` is exactly `--help` or `-h`, else `undefined`: the caller parses
  * on and defers, because argparse may reject an earlier argument or add the severity scale. Help
- * Python may colour or write in another encoding than UTF-8 is `undefined` too.
+ * Python may colour or write in another encoding than UTF-8 is `undefined` too. Without Python
+ * there is nothing to defer to, so the version-sensitive commands print their canonical text.
  */
 export function helpText(
   command: string,
   argv: readonly string[],
   env: Vars = host.env,
+  allowPython = true,
 ): string | undefined {
+  const canonical = allowPython ? undefined : canonicalHelp(command, argv);
+  if (canonical !== undefined) return canonical;
   const [flag, ...rest] = lone(command, argv);
   if (rest.length > 0 || (flag !== "--help" && flag !== "-h")) return undefined;
   if (
