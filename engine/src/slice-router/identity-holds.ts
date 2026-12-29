@@ -128,7 +128,10 @@ function identityAction(
 }
 
 /** Without Python: what `dispatch` answers, with `held` when an identity defer became the answer. */
-export function identityHold(dispatch: Dispatch, ...[command, argv, ctx]: Parameters<Dispatch>) {
+export function identityHold(
+  dispatch: Dispatch,
+  ...[command, argv, ctx]: Parameters<Dispatch>
+): { result: ReturnType<Dispatch>; held: boolean } {
   const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx));
   const full = [command, ...argv];
   // A defer after a write stays one: the write guard reports it.
@@ -137,7 +140,7 @@ export function identityHold(dispatch: Dispatch, ...[command, argv, ctx]: Parame
   const action = identityAction(full, result.reason, plan, at);
   if (action === undefined) return { result, held: false };
   const stdout = `action: ${action}\n`;
-  return { result: { status: "handled" as const, exitCode: 3, stdout, stderr: "" }, held: true };
+  return { result: { status: "handled", exitCode: 3, stdout, stderr: "" }, held: true };
 }
 
 /** `dispatch`, holding on identity defers when Python is not allowed. */
