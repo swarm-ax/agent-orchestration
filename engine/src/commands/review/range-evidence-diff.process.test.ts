@@ -132,7 +132,7 @@ function makeRepo(name: string) {
   };
 }
 
-function makeSandbox(name: string, seedText: string) {
+function makeSandbox(name: string, seedText: string, maxRounds = 3) {
   const home = join(TEMP, `sb-${name}`, "home");
   const cfg = join(home, ".config/agent-orchestration");
   mkdirSync(cfg, { recursive: true });
@@ -141,7 +141,7 @@ function makeSandbox(name: string, seedText: string) {
     join(cfg, "ledger.jsonl"),
     join(cfg, "catalog.yaml"),
   ];
-  writeFileSync(assets, "preferences:\n  review:\n    max_rounds: 3\n");
+  writeFileSync(assets, `preferences:\n  review:\n    max_rounds: ${maxRounds}\n`);
   writeFileSync(ledger, seedText);
   writeFileSync(catalog, TEST_CATALOG);
   const env: Record<string, string> = {
@@ -209,8 +209,13 @@ function compareCase(
   seedText: string,
   argv: readonly string[],
   expectRc?: number,
+  extra?: { maxRounds?: number; expectOut?: string },
 ) {
-  const [sbTs, sbPy] = [makeSandbox(`${label}-ts`, seedText), makeSandbox(`${label}-py`, seedText)];
+  const maxR = extra?.maxRounds ?? 3;
+  const [sbTs, sbPy] = [
+    makeSandbox(`${label}-ts`, seedText, maxR),
+    makeSandbox(`${label}-py`, seedText, maxR),
+  ];
   const tsArgs = tailArgs(cwd, sbTs, argv);
   const parsed = parseReviewRound(["review-round", ...tsArgs], { cwd, home: sbTs.home });
   assert.equal(parsed.status, "ok", `${label}: ${JSON.stringify(parsed)}`);
@@ -238,6 +243,11 @@ function compareCase(
     `${label}: stdout/rc mismatch (stderr=${py.stderr})`,
   );
   if (expectRc !== undefined) assert.equal(tsRc, expectRc, `${label}: expected rc=${expectRc}`);
+  if (extra?.expectOut !== undefined)
+    assert.ok(
+      tsStdout.includes(extra.expectOut),
+      `${label}: missing ${extra.expectOut}: ${tsStdout}`,
+    );
   assert.deepEqual(readRows(sbTs.ledger), readRows(sbPy.ledger), `${label}: ledger rows mismatch`);
 }
 
@@ -442,7 +452,7 @@ void test("NP-1c-2 differential parity against AO_ENGINE=python across rebase-fr
     rebaseBase("rx", r.newBase, r.rebasedH2, `${r.base}..${r.head2}`),
     1,
   );
-  // F1: late finding on delta predecessor after clean delta must block --rebase-from
+  // F1/F3: late finding on delta predecessor after clean delta must block --rebase-from naming r3
   compareCase(
     "f1-late-delta-finding",
     r.cwd,
@@ -455,6 +465,7 @@ void test("NP-1c-2 differential parity against AO_ENGINE=python across rebase-fr
     ]),
     rebaseBase("rx", r.newBase, r.rebasedH2, `${r.base}..${r.head2}`),
     1,
+    { maxRounds: 10, expectOut: "r3" },
   );
   // F3: rebase after automatic merge under default chain_automatic_merges=True reads author from b0..h1
   compareCase(

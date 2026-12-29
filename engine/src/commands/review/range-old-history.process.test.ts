@@ -97,7 +97,7 @@ function makeSandbox(name: string, seedText: string) {
     join(cfg, "ledger.jsonl"),
     join(cfg, "catalog.yaml"),
   ];
-  writeFileSync(assets, "providers: []\n");
+  writeFileSync(assets, "providers: []\npreferences:\n  review:\n    max_rounds: 10\n");
   writeFileSync(catalog, TEST_CATALOG);
   writeFileSync(ledger, seedText);
   return {
@@ -369,4 +369,105 @@ void test("O18-3 interaction: --rebase-from --land and --delta-from --land defer
     ],
     "--delta-from --land",
   );
+});
+
+function makeChainRepo(name: string) {
+  const cwd = join(TEMP, name);
+  mkdirSync(cwd, { recursive: true });
+  const git = (...args: string[]) => {
+    const res = spawnSync("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  const commit = (file: string, content: string, msg: string) => {
+    writeFileSync(join(cwd, file), content);
+    git("add", file);
+    git("commit", "-m", msg);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-b", "main");
+  writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+  writeFileSync(join(cwd, "app.ts"), "export const v = 0;\n");
+  writeFileSync(join(cwd, "other.ts"), "export const o = 0;\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  const base = git("rev-parse", "HEAD");
+  const h1 = commit("app.ts", "export const v = 1;\n", "c1");
+  const h2 = commit("app.ts", "export const v = 2;\n", "c2");
+  const h3 = commit("app.ts", "export const v = 3;\n", "c3");
+  const h4 = commit("app.ts", "export const v = 4;\n", "c4");
+  git("checkout", "-b", "rebased", base);
+  const newBase = commit("other.ts", "export const o = 1;\n", "main-advance");
+  commit("app.ts", "export const v = 1;\n", "c1-r");
+  commit("app.ts", "export const v = 2;\n", "c2-r");
+  const r3 = commit("app.ts", "export const v = 3;\n", "c3-r");
+  const r4 = commit("app.ts", "export const v = 4;\n", "c4-r");
+  return { cwd, base, h1, h2, h3, h4, newBase, r3, r4 };
+}
+
+void test("R1 F1: inherited multi-hop delta resolution defers pre-lock and matches Python (unreceipted reject + receipted accept)", () => {
+  const r = makeChainRepo("r1-f1-chain");
+  const ref = "feat-r1-f1";
+  const finding = { result: "findings", finding_classes: { security: 1 } };
+  const baseRows = [
+    implRow(ref, r.base, r.h3),
+    revRow(ref, "r1", r.base, r.h1, finding),
+    revRow(ref, "r2", r.base, r.h2, {
+      delta_from: r.h1,
+      resolves: ["r1"],
+      ts: "2026-12-25T09:06:00+00:00",
+    }),
+    revRow(ref, "r3", r.base, r.h3, { delta_from: r.h2, ts: "2026-12-25T09:07:00+00:00" }),
+    implRow(ref, r.newBase, r.r3),
+  ];
+  verifyDeferredParity({
+    label: "r1-f1-unreceipted",
+    cwd: r.cwd,
+    seedText: seed(baseRows),
+    seedCount: baseRows.length,
+    argv: rebaseArgs(ref, r.newBase, r.r3, `${r.base}..${r.h3}`),
+    deferSubstr: "inherited delta resolution",
+    expectRc: 1,
+    expectOutSubstr: "r1",
+  });
+  const receipted = [implRow(ref, r.base, r.h2), ...baseRows];
+  verifyDeferredParity({
+    label: "r1-f1-receipted",
+    cwd: r.cwd,
+    seedText: seed(receipted),
+    seedCount: receipted.length,
+    argv: rebaseArgs(ref, r.newBase, r.r3, `${r.base}..${r.h3}`),
+    deferSubstr: "inherited delta resolution",
+    expectRc: 0,
+    expectOutSubstr: "action: review complete",
+  });
+});
+
+void test("R1 F2: nested resolution inside wide delta defers pre-lock and matches Python", () => {
+  const r = makeChainRepo("r1-f2-nested");
+  const ref = "feat-r1-f2";
+  const finding = { result: "findings", finding_classes: { security: 1 } };
+  const rows = [
+    implRow(ref, r.base, r.h3),
+    implRow(ref, r.base, r.h4),
+    revRow(ref, "r0", r.base, r.h1),
+    revRow(ref, "r1", r.base, r.h2, { ...finding, ts: "2026-12-25T09:06:00+00:00" }),
+    revRow(ref, "r2", r.base, r.h3, {
+      delta_from: r.h2,
+      resolves: ["r1"],
+      ts: "2026-12-25T09:07:00+00:00",
+    }),
+    revRow(ref, "r3", r.base, r.h4, { delta_from: r.h1, ts: "2026-12-25T09:08:00+00:00" }),
+    implRow(ref, r.newBase, r.r4),
+  ];
+  verifyDeferredParity({
+    label: "r1-f2-nested",
+    cwd: r.cwd,
+    seedText: seed(rows),
+    seedCount: rows.length,
+    argv: rebaseArgs(ref, r.newBase, r.r4, `${r.base}..${r.h4}`),
+    deferSubstr: "nested delta resolution",
+    expectRc: 0,
+    expectOutSubstr: "action: review complete",
+  });
 });

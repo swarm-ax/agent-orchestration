@@ -22,25 +22,27 @@ export type OldRangeCtx = rd.PairCtx & {
   readonly hasTextOnlyPaths?: boolean;
 };
 
+type FixArgs = Parameters<typeof g.reviewFixCommand>[1];
 function defer(msg: string): never {
   throw new Defer(msg);
 }
-const strOr = (v: unknown, fallback: string): string =>
-  typeof v === "string" && v !== "" ? v : fallback;
+const strOr = (v: unknown, fallback: string) => (typeof v === "string" && v !== "" ? v : fallback);
 const sameRange = (r: Row, span: Range) => r.base === span[0] && r.head === span[1];
+const rowRange = (r: Row): Range => [String(r.base), typeof r.head === "string" ? r.head : ""];
+const hasRes = (r: Row) => g.resList(r).length > 0 || g.truthy(r.resolves_added);
 
 function mergeChainSource(earlier: readonly NumRow[], target: Range): Range | undefined {
   const verified = earlier.filter(
     ([, r]) => r.dirty === false && !g.truthy(r._implementer_run) && reviewRowShape(r),
   );
-  if (
-    verified.some(([, r]) => sameRange(r, target) && !g.truthy(r.delta_from) && !g.hasRangeDiff(r))
-  )
-    return undefined;
+  const fullTarget = ([, r]: NumRow) =>
+    sameRange(r, target) && !g.truthy(r.delta_from) && !g.hasRangeDiff(r);
+  if (verified.some(fullTarget)) return undefined;
   const clean = verified.filter(([, r]) => r.result === "clean");
   if (clean.some(([, r]) => sameRange(r, target))) return undefined;
-  const sources = clean.length > 0 ? clean : verified.filter(([, r]) => !sameRange(r, target));
-  const last = sources.at(-1)?.[1];
+  const last = (clean.length > 0 ? clean : verified.filter(([, r]) => !sameRange(r, target))).at(
+    -1,
+  )?.[1];
   return last !== undefined && g.isSha(last.base) && g.isSha(last.head)
     ? [last.base, last.head]
     : undefined;
@@ -96,30 +98,37 @@ function deltaRequirements(
   n: number,
   row: Row,
   options: Options,
-): { required: Set<string>; resolved: Set<string> } {
+): Set<string> {
   const [base, head, delta] = [String(row.base), String(row.head), String(row.delta_from)];
-  const before = earlier.filter(([m]) => m < n);
   const rows = earlier.map(([, r]) => r);
   const ranges = g.deltaCoverage(ctx.git, ctx.repoDir, rows, base, delta, head);
-  const resolved = new Set<string>();
-  const seenRanges = new Set<string>([g.rKey(base, delta)]);
-  for (const [m, prior] of [...before].reverse()) {
-    if (prior.dirty !== false || !seenRanges.has(g.rKey(prior.base, prior.head))) continue;
-    if (g.truthy(prior.delta_from)) seenRanges.add(g.rKey(prior.base, prior.delta_from));
-    if (g.blocks(prior, m, options)) continue;
-    for (const run of g.resList(prior)) {
-      const k = runKey(run);
-      if (k !== undefined) resolved.add(k);
-    }
+  const seen = new Set<string>([g.rKey(base, delta)]);
+  for (let i = earlier.length - 1; i >= 0; i--) {
+    const [m, p] = earlier[i] ?? [0, {}];
+    if (m >= n || p.dirty !== false || !seen.has(g.rKey(p.base, p.head))) continue;
+    if (g.truthy(p.delta_from)) seen.add(g.rKey(p.base, p.delta_from));
+    if (!g.blocks(p, m, options) && hasRes(p))
+      defer("inherited delta resolution qualification needs Python");
   }
   const required = new Set<string>();
-  for (const [m, prior] of earlier) {
-    if (prior.dirty !== false || !ranges.has(g.rKey(prior.base, prior.head))) continue;
-    const k = runKey(prior.run_id);
-    if (k !== undefined && g.blocks(prior, m, options) && !resolved.has(k))
-      required.add(String(prior.run_id));
+  for (const [m, p] of earlier) {
+    if (p.dirty === false && ranges.has(g.rKey(p.base, p.head))) {
+      if (runKey(p.run_id) !== undefined && g.blocks(p, m, options)) required.add(String(p.run_id));
+    }
   }
-  return { required, resolved };
+  const listed = new Set(g.resList(row));
+  const miss = new Set([...required].filter((id) => !listed.has(id)).map((id) => runKey(id) ?? id));
+  const nested =
+    miss.size > 0 &&
+    earlier.some(
+      ([m, p]) =>
+        m !== n &&
+        p.dirty === false &&
+        !g.blocks(p, m, options) &&
+        g.resList(p).some((id) => miss.has(runKey(id) ?? "")),
+    );
+  if (nested) defer("nested delta resolution needs Python");
+  return required;
 }
 
 function deltaReviewAction(
@@ -132,16 +141,8 @@ function deltaReviewAction(
 ): never {
   const [base, head, delta] = [String(row.base), String(row.head), String(row.delta_from)];
   const [repo, ref, repoDir] = [String(row.repo), String(row.ref), ctx.repoDir];
-  const fix = (
-    p: {
-      base: string | null;
-      head: string | null;
-      delta: string | null;
-      rebase: readonly [unknown, unknown] | null;
-      resolves: readonly string[];
-    },
-    amend?: string,
-  ) => g.reviewFixCommand(ctx.commandArgs, { repoDir, repo, ref, ...p }, amend);
+  const fix = (p: Omit<FixArgs, "repoDir" | "repo" | "ref">, amend?: string) =>
+    g.reviewFixCommand(ctx.commandArgs, { repoDir, repo, ref, ...p }, amend);
   if (runs === null) {
     const cmd = fix({ base, head, delta: null, rebase: null, resolves: [] });
     g.fail(`restore the review of ${delta} or review the full range and record with ${cmd}`);
@@ -150,13 +151,8 @@ function deltaReviewAction(
   const targets = earlier.filter(
     ([, p]) => runKeys.has(runKey(p.run_id) ?? "") && resolutionTarget(p),
   );
-  const empty = rd.emptyDeltaAction(
-    ctx,
-    row,
-    targets,
-    options,
-    earlier.map(([, r]) => r),
-  );
+  const rows = earlier.map(([, r]) => r);
+  const empty = rd.emptyDeltaAction(ctx, row, targets, options, rows);
   if (empty !== undefined) g.fail(empty);
   const rebase: readonly [unknown, unknown] | null =
     row.scope === "range-diff" ? [String(row.old_base), String(row.old_head)] : null;
@@ -164,14 +160,15 @@ function deltaReviewAction(
   const action = `re-review ${delta}..${head} for ${runs.join(", ")} and record with ${cmd}`;
   const listed = new Set(g.resList(row));
   const missing = runs.filter((id) => !listed.has(id)).sort();
-  if (
+  const canTryAmend =
     missing.length > 0 &&
     typeof row.run_id === "string" &&
     row.run_id !== "" &&
     !g.truthy(row._implementer_run) &&
-    resolutionSourceReady(row, n, options)
-  ) {
-    const canAmend = missing.every((id) =>
+    resolutionSourceReady(row, n, options);
+  const amendable =
+    canTryAmend &&
+    missing.every((id) =>
       earlier.some(
         ([m, p]) =>
           m < n &&
@@ -180,15 +177,14 @@ function deltaReviewAction(
           resolutionIssue(row, p, m, options) === undefined,
       ),
     );
-    if (canAmend) {
-      const amend = fix(
-        { base: null, head: null, delta: null, rebase: null, resolves: missing },
-        row.run_id,
-      );
-      g.fail(
-        `if review ${row.run_id} verified ${missing.join(", ")}, amend with ${amend}; otherwise ${action}`,
-      );
-    }
+  if (amendable) {
+    const amend = fix(
+      { base: null, head: null, delta: null, rebase: null, resolves: missing },
+      String(row.run_id),
+    );
+    g.fail(
+      `if review ${String(row.run_id)} verified ${missing.join(", ")}, amend with ${amend}; otherwise ${action}`,
+    );
   }
   g.fail(action);
 }
@@ -216,8 +212,7 @@ function checkLandingDeltas(
       pending = { n, row: r, runs: null };
       continue;
     }
-    const { required, resolved } = deltaRequirements(ctx, earlier, n, r, options);
-    for (const k of resolved) deltaResolved.add(k);
+    const required = deltaRequirements(ctx, earlier, n, r, options);
     const listed = new Set(g.resList(r));
     if ([...required].some((id) => !listed.has(id))) {
       pending = { n, row: r, runs: [...required].sort() };
@@ -269,7 +264,7 @@ function orderedCoverage(
   for (let i = bound.length - 1; i >= 0; i--) {
     const [n, r] = bound[i] ?? [0, {}];
     if (r.dirty !== false) continue;
-    const examined: Range = [String(r.base), typeof r.head === "string" ? r.head : ""];
+    const examined = rowRange(r);
     if (!matches(examined, cursor)) {
       if (ignore !== undefined && ignore(examined)) continue;
       break;
@@ -296,20 +291,23 @@ function matchOldRange(
           (g.blocks(p, m, options) && chain.mergeHeads.has(String(p.head)))),
     );
   const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
-  const matches = (examined: Range, target: Range): boolean =>
-    (examined[0] === target[0] && examined[1] === target[1]) ||
-    (g.isSha(examined[0]) &&
-      g.isSha(examined[1]) &&
-      (obs.preserves(examined, target) || g.automaticMerge(ctx.git, examined, target)));
+  const matches = (a: Range, b: Range): boolean =>
+    (a[0] === b[0] && a[1] === b[1]) ||
+    (g.isSha(a[0]) && g.isSha(a[1]) && (obs.preserves(a, b) || g.automaticMerge(ctx.git, a, b)));
   const current: Range = [String(row.base), String(row.head)];
-  const ignore = old[0] !== current[0] ? strictPrefixOf(ctx.git, current) : undefined;
-  const carried = orderedCoverage(old, bound, matches, ignore);
-  return bound.filter(([m, p]) => {
-    if (p.dirty !== false) return false;
-    const examined: Range = [String(p.base), typeof p.head === "string" ? p.head : ""];
-    if (sameRange(p, old) || carried.has(m)) return true;
-    return g.blocks(p, m, options) && matches(examined, old);
-  });
+  const carried = orderedCoverage(
+    old,
+    bound,
+    matches,
+    old[0] !== current[0] ? strictPrefixOf(ctx.git, current) : undefined,
+  );
+  return bound.filter(
+    ([m, p]) =>
+      p.dirty === false &&
+      (sameRange(p, old) ||
+        carried.has(m) ||
+        (g.blocks(p, m, options) && matches(rowRange(p), old))),
+  );
 }
 
 function checkStrayOpen(
