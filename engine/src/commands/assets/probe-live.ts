@@ -222,6 +222,11 @@ function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): bo
     else defaults.appendQuotaSamples(ledger, samples, st.nowIso, min, st.env);
   } catch (error) {
     if (res.deferralReason(error) !== undefined) return false;
+    // Preserve a decided command result without exposing the private Finished class.
+    const outcome = res.guarded(() => {
+      throw error;
+    }, "quota history failure");
+    if (outcome.status === "handled") throw error;
     emits.push({
       text: "advisory: quota history could not be saved; restore ledger access and rerun probe",
       compact: true,
