@@ -66,7 +66,7 @@ const ESC = [
 
 type Fx = { dir: string; sib: string; noSib: string; spec: string; partialSpec: string };
 
-async function withFixtures(fn: (fx: Fx) => Promise<void>): Promise<void> {
+async function withFixtures(fn: (fx: Fx) => Promise<void> | void): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "ao-bridge-r2-"));
   try {
     const sib = join(dir, "sibling.yaml");
@@ -94,6 +94,9 @@ function isoEnv(
 ): NodeJS.ProcessEnv {
   const out: Record<string, string | undefined> = {
     ...process.env,
+    T3_ACP_MCP_ENDPOINT: undefined,
+    T3_ACP_MCP_NODE: undefined,
+    T3_ACP_MCP_CALL: undefined,
     HOME: dir,
     XDG_STATE_HOME: join(dir, "state"),
     XDG_CONFIG_HOME: join(dir, "config"),
@@ -513,5 +516,55 @@ void test("ACP discovers the T3 capture and the bridge holds on differing local 
     assert.ok(result.stdout.includes(cache), result.stdout);
     assert.ok(result.stdout.includes(local), result.stdout);
     assert.ok(result.stdout.includes("AGENT_ORCHESTRATION_HARNESS=t3 scripts/orch select"));
+  });
+});
+
+void test("ACP bridge refresh checks new export offers against the local capture", async () => {
+  await withFixtures(({ dir, noSib }) => {
+    const file = join(dir, "export.json");
+    const env = isoEnv(dir, noSib, {
+      AO_ENGINE: "ts",
+      AO_HARNESS_DISCOVERY_FILE: file,
+      AO_DISCOVERY_FILE: undefined,
+      T3CODE_THREAD_ID: undefined,
+      T3_ACP_MCP_ENDPOINT: "http://localhost",
+      T3_ACP_MCP_NODE: "fixture",
+      CODEX_THREAD_ID: "local-thread",
+    });
+    const argv = ["select", "--ref", URL_REF, "--complexity", "standard", "--risk", "low"];
+    const host = discoveryCachePath({ harness: "t3", env });
+    const local = discoveryCachePath({ harness: "codex", env });
+    const providers = [
+      { id: "codex", canRunChildTask: true, models: ["gpt-6-2-sol"] },
+      { id: "claude", canRunChildTask: true, models: ["claude-opus-5-5"] },
+    ];
+    const assets = parseYaml(NO_SIB_ASSETS) as YamlMap;
+    writeDiscoveryCache(
+      local,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "hook",
+        assets,
+        providers: providers.map((row) => ({ ...row, can_run_child: true })),
+      }),
+    );
+    writeFileSync(file, JSON.stringify({ providers }));
+    assertInjects(argv, dir, env, host, "first export");
+    writeFileSync(
+      file,
+      JSON.stringify({ providers: [{ ...providers[0], models: ["updated"] }, providers[1]] }),
+    );
+    let stdout = "";
+    const result = applyDiscoveryBridge(argv, {
+      env,
+      cwd: dir,
+      stdout: (value) => {
+        stdout += value;
+      },
+      stderr: () => {},
+    });
+    assert.deepEqual(result, { status: "exit", code: 1 });
+    assert.ok(stdout.includes(host), stdout);
+    assert.ok(stdout.includes(local), stdout);
   });
 });

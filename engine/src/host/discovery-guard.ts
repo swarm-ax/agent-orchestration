@@ -387,7 +387,7 @@ function cacheHit(ctx: Ctx, cmd: string): DiscoveryAdmission | undefined {
   if (ex === undefined || path === undefined) return undefined;
   const fresh = disc.isDiscoveryCacheFresh(ex, { now: ctx.now, assets: ctx.assets });
   const offline = ctx.env.AO_OFFLINE === "1";
-  if (!ctx.hosted && !offline && needsRefresh(ctx, ex.harness, fresh))
+  if (!offline && needsRefresh(ctx, ex.harness, fresh))
     return cmd === "select" ? undefined : { kind: "passthrough", refresh: true };
   const pairs = cacheOffers(ex, ctx, fresh || usable(ex, ctx.assets, ctx.now, offline));
   if (pairs.length === 0) return undefined;
@@ -617,7 +617,6 @@ function makeCtx(opts: AdmissionOptions) {
     cwd,
     now,
     cross,
-    hosted,
     conflict,
     readInput: opts.readInput,
     attempted: opts.attempted === true || opts.stagedCache !== undefined,

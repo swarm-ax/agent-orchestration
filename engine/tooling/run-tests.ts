@@ -246,6 +246,9 @@ async function withTestSession(
     withScratchDir("ao-engine-", ENGINE_TEST_SCRATCH_BYTES, async (scratch) => {
       const env = {
         ...process.env,
+        T3_ACP_MCP_ENDPOINT: undefined,
+        T3_ACP_MCP_NODE: undefined,
+        T3_ACP_MCP_CALL: undefined,
         PATH: keepEngineBin ? process.env.PATH : testPath(process.env.PATH),
         // A harness may export its own engine choice; a test names the engine it needs.
         AO_ENGINE: undefined,

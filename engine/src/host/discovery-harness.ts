@@ -22,7 +22,8 @@ const dispatchHosts = [
     // ACP supplies both parts of the session's MCP connection. Service launch metadata
     // can be inherited outside a hosted session.
     hostsSession: (env: Env) =>
-      trimOpt(env.T3_ACP_MCP_ENDPOINT) !== undefined && trimOpt(env.T3_ACP_MCP_NODE) !== undefined,
+      trimOpt(env.T3_ACP_MCP_ENDPOINT) !== undefined &&
+      (trimOpt(env.T3_ACP_MCP_NODE) ?? trimOpt(env.T3_ACP_MCP_CALL)) !== undefined,
   },
 ];
 
@@ -30,13 +31,19 @@ const dispatchHosts = [
 export function discoveryHarnessContext(
   env: Env,
   explicit?: string,
-): { harness: string | undefined; hosted: boolean; local?: string | undefined } {
+): {
+  harness: string | undefined;
+  hosted: boolean;
+  freshOnly?: boolean;
+  local?: string | undefined;
+} {
   const direct = trimOpt(explicit) ?? trimOpt(env.AGENT_ORCHESTRATION_HARNESS);
   if (direct !== undefined) return { harness: direct, hosted: false };
   const local = detectSessionHarness(env);
   for (const host of dispatchHosts) {
-    if (host.hostsSession(env)) return { harness: host.harness, hosted: true, local };
-    if (host.identifiesThread(env)) return { harness: host.harness, hosted: false };
+    if (host.identifiesThread(env)) return { harness: host.harness, hosted: true, local };
+    if (host.hostsSession(env))
+      return { harness: host.harness, hosted: true, freshOnly: true, local };
   }
   return { harness: local, hosted: false };
 }

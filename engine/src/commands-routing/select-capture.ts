@@ -18,7 +18,7 @@ export function stageSelectDiscovery({
   assetsPath,
   selectCapture,
 }: RoutingEnv): PreparedDiscovery | undefined {
-  const { harness, hosted } = discoveryHarnessContext(env);
+  const { harness, freshOnly } = discoveryHarnessContext(env);
   if (harness === undefined) return undefined;
   const explicit = assetsPath === defaultAssetsPath(env, env.HOME ?? "") ? undefined : assetsPath;
   const assets = tryLoadAssetsMap(env, cwd, explicit, readAssetsBytes);
@@ -31,7 +31,7 @@ export function stageSelectDiscovery({
   const captured = "exitCode" in prepared ? undefined : prepared;
   if (selectCapture !== undefined) selectCapture.attempt = { prepared: captured };
   if (captured === undefined) {
-    if (hosted) return undefined;
+    if (freshOnly === true) return undefined;
     const cachePath = discoveryCachePath({
       harness,
       env,

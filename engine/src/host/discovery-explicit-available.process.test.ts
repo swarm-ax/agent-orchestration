@@ -59,6 +59,9 @@ function isoEnv(
 ): NodeJS.ProcessEnv {
   const out: Record<string, string | undefined> = {
     ...process.env,
+    T3_ACP_MCP_ENDPOINT: undefined,
+    T3_ACP_MCP_NODE: undefined,
+    T3_ACP_MCP_CALL: undefined,
     HOME: dir,
     XDG_STATE_HOME: join(dir, "state"),
     XDG_CONFIG_HOME: join(dir, "config"),

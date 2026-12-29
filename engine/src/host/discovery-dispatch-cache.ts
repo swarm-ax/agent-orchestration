@@ -17,8 +17,7 @@ function matchesHostedScope(
     cache !== undefined &&
     cache.harness === harness &&
     cache.environment_id === disc.trimOpt(scope.environmentId) &&
-    cache.pairs.length > 0 &&
-    disc.isDiscoveryCacheFresh(cache, scope)
+    cache.pairs.length > 0
   );
 }
 
@@ -36,16 +35,14 @@ export function conflictMessage(
   );
 }
 
-function competingCapture(harness: string, cache: disc.DiscoveryCache, scope: CaptureScope) {
+function competingCapture(harness: string, scope: CaptureScope) {
   const path = disc.discoveryCachePath({ ...scope, harness });
-  const local = disc.readDiscoveryCache(path, scope.read);
-  if (!matchesHostedScope(local, harness, scope)) return;
-  const localPairs = new Set(local.pairs);
-  const hostPairs = new Set(cache.pairs);
-  if (localPairs.size !== hostPairs.size || !localPairs.isSubsetOf(hostPairs))
-    return { harness, path };
-  return undefined;
+  const cache = disc.readDiscoveryCache(path, scope.read);
+  if (!matchesHostedScope(cache, harness, scope) || !disc.isDiscoveryCacheFresh(cache, scope))
+    return undefined;
+  return { path, harness, cache };
 }
+
 export function resolveHostedCapture(
   dispatch: ReturnType<typeof disc.discoveryHarnessContext>,
   found: disc.DiscoveryCache | undefined,
@@ -53,11 +50,18 @@ export function resolveHostedCapture(
   compare: boolean,
 ): { ex?: disc.DiscoveryCache | undefined; conflict?: { harness: string; path: string } } {
   if (!matchesHostedScope(found, dispatch.harness, scope)) return {};
-  const conflict =
+  const local =
     compare &&
     dispatch.local !== undefined &&
     disc.trimOpt(scope.env.AO_DISCOVERY_FILE) === undefined
-      ? competingCapture(dispatch.local, found, scope)
+      ? competingCapture(dispatch.local, scope)
       : undefined;
-  return conflict === undefined ? { ex: found } : { ex: found, conflict };
+  if (!disc.isDiscoveryCacheFresh(found, scope))
+    return dispatch.freshOnly === true || local !== undefined ? {} : { ex: found };
+  if (local === undefined) return { ex: found };
+  const localPairs = new Set(local.cache.pairs);
+  const hostPairs = new Set(found.pairs);
+  return localPairs.size === hostPairs.size && localPairs.isSubsetOf(hostPairs)
+    ? { ex: found }
+    : { ex: found, conflict: local };
 }

@@ -86,11 +86,12 @@ void test("hosted discovery holds without a readable dispatch capture", (t) => {
 void test("a legacy thread binding preserves T3 offline capture behavior", (t) => {
   const box = fixture(t, { T3CODE_THREAD_ID: "host", CODEX_THREAD_ID: "local", AO_OFFLINE: "1" });
   box.capture("t3", ["host"], true);
-  box.capture("codex", ["local"]);
   const selected = box.select();
   assert.equal(selected.kind, "admitted");
   assert.equal(selected.cachePath, box.path("t3"));
   assert.equal(selected.offlineNote, "note: using expired t3 discovery cache under AO_OFFLINE=1\n");
+  box.capture("codex", ["local"]);
+  assert.equal(box.select().kind, "held");
 });
 
 void test("conflicting fresh captures require a choice and explicit harnesses win", (t) => {
@@ -131,4 +132,41 @@ void test("agreement and stale local captures keep the host, a stale host holds"
   box.capture("t3", ["stale-host"], true);
   box.capture("claude", ["fresh-local"]);
   assert.equal(box.select().kind, "held");
+});
+
+for (const [harness, signals] of [
+  ["codex", { CODEX_THREAD_ID: "local" }],
+  ["claude", { CLAUDECODE: "1" }],
+] as const) {
+  void test(`native T3 checks the ${harness} capture before dispatch`, (t) => {
+    const box = fixture(t, { T3CODE_THREAD_ID: "host", ...signals });
+    box.capture("t3", ["host"]);
+    box.capture(harness, ["local"]);
+    const result = box.select();
+    assert.equal(result.kind, "held");
+    assert.ok(result.stdout.includes(box.path("t3")));
+    assert.ok(result.stdout.includes(box.path(harness)));
+    assert.ok(result.stdout.includes(`AGENT_ORCHESTRATION_HARNESS=${harness} scripts/orch select`));
+  });
+}
+
+void test("native T3 validates cache identity even with ACP signals and offline reuse", (t) => {
+  const box = fixture(t, { T3CODE_THREAD_ID: "host", ...ACP, AO_OFFLINE: "1" });
+  const stale = box.capture("t3", ["host"], true);
+  assert.equal(box.select().kind, "admitted");
+  writeDiscoveryCache(box.path("t3"), { ...stale, harness: "codex" });
+  assert.equal(box.select().kind, "held");
+  writeDiscoveryCache(box.path("t3"), { ...stale, environment_id: "other" });
+  assert.equal(box.select().kind, "held");
+});
+
+void test("ACP can identify the dispatch host through its call transport", () => {
+  assert.equal(
+    detectDiscoveryHarness({
+      T3_ACP_MCP_ENDPOINT: "http://localhost",
+      T3_ACP_MCP_CALL: "fixture",
+      CLAUDECODE: "1",
+    }),
+    "t3",
+  );
 });
