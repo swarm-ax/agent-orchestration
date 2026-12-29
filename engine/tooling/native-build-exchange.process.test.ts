@@ -62,6 +62,18 @@ await test("static Linux helper exchanges inodes and rejects malformed arguments
     assert.equal(spawnSync(bin, args).status, 2);
   assert.equal(atomicExchange(a, b + "missing").code, "ENOENT");
   assert.deepEqual(inodes(), original);
+  for (const name of ["lock-fff", ".sweep.lock"]) {
+    const file = join(a, name);
+    const args = ["--scan", a, name];
+    assert.equal(spawnSync(bin, args).status, 1);
+    writeFileSync(file, "", { flag: "wx" });
+    assert.equal(spawnSync(bin, args).status, 0);
+    assert.equal(spawnSync("/usr/bin/flock", [file, bin, ...args]).status, 4);
+    writeFileSync(file, "foreign");
+    assert.equal(spawnSync(bin, args).status, 1);
+    rmSync(file);
+  }
+  assert.equal(spawnSync(bin, ["--scan", a, "../lock-fff"]).status, 2);
   for (const files of [[], ["one", "two"]]) {
     for (const name of files) writeFileSync(join(a, name), name);
     assert.equal(atomicExchange(a, b).ok, true);
