@@ -12,6 +12,7 @@ import {
   identity,
   lines,
   NOW,
+  paused,
   receipt,
   ref,
   round,
@@ -158,6 +159,19 @@ const observed = (withRunFlag: boolean): Case => {
   });
 };
 
+const directFinal = {
+  ...observed(false),
+  name: "observed final without selection",
+  ledger: lines(...rounds(3), cap()),
+  args: [
+    ...(observed(false).args ?? []).filter((value) => !["--selection", "sel-1"].includes(value)),
+    "--expected",
+    "claude:claude-opus-5-5@high",
+    "--role",
+    "reviewer",
+  ],
+};
+
 const urlRef = "https://github.com/o/r/pull/12";
 const urlIdentity = { ...identity, proof: { fetch: "github.com/o/r", route: "pull" } };
 const urlRows = () =>
@@ -223,6 +237,28 @@ const cases: Case[] = [
   }),
   observed(true),
   observed(false),
+  directFinal,
+  {
+    ...directFinal,
+    name: "already claimed without selection",
+    ledger: lines(...rounds(3), cap({ worker_run: "other", selection: null, exact_run: true })),
+    defers: true,
+    refused: true,
+  },
+  {
+    ...directFinal,
+    name: "paused final without selection",
+    files: paused("item A", "#12"),
+    defers: true,
+    refused: true,
+  },
+  {
+    ...directFinal,
+    name: "missing final decision without selection",
+    ledger: "",
+    defers: true,
+    refused: true,
+  },
   made({ name: "a final review" }),
   made({ name: "with its repository", args: [...final(), "--repo-dir", "."] }),
   made({
@@ -468,5 +504,41 @@ await test("unmodeled URL processes match Python after deferring", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+await test("a competing final claim invalidates an unselected dispatch before it writes", () => {
+  const dir = mkdtempSync("/tmp/dispatch-final-race-");
+  try {
+    const box = sandbox(directFinal, dir);
+    const args = directFinal.args;
+    let after;
+    const result = runDispatchCheck(
+      args,
+      {
+        cwd: box.cwd,
+        repoRoot: box.work,
+        assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
+        env: box.env,
+      },
+      {
+        beforeLock() {
+          const { status, stdout, stderr } = box.python(args);
+          assert.deepEqual(
+            { status, stdout, stderr },
+            {
+              status: 0,
+              stdout: "dispatch-check: ok\naction: none; dispatch verified\n",
+              stderr: "",
+            },
+          );
+          after = box.state();
+        },
+      },
+    );
+    assert.equal(result.status, "defer");
+    assert.deepEqual(box.state(), after);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

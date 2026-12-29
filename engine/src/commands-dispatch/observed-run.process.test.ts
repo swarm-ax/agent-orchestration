@@ -7,6 +7,8 @@ import { promisify } from "node:util";
 
 import {
   lines,
+  paused,
+  rounds,
   NOW,
   receipt,
   ref,
@@ -290,6 +292,107 @@ for (const ledger of ["active", "empty", "absent", "explicit", "replay"]) {
       assert.deepEqual(results.filter(Boolean), [{ status, stdout, stderr }]);
       assert.equal(state["home/ledger.jsonl"]?.split('"event":"select"').length, 2);
       assert.deepEqual(state, oracle.state());
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
+
+const direct = [
+  ...args.filter((value) => !["--selection", "sel-1"].includes(value)),
+  "--expected",
+  "claude:claude-opus-5-5@high",
+];
+void test("observed without selection", () =>
+  runCases([
+    observed("ignores the observed turn", {}, { args: direct, ledger: "", strictState: true }),
+    observed(
+      "local work without a receipt",
+      { executedModel: "claude-opus-5-5" },
+      { args: direct.map((v) => (v === ref ? "topic" : v)), ledger: "" },
+    ),
+    observed(
+      "incomplete settings omit the observed turn",
+      { effort: undefined },
+      { args: direct, ledger: "" },
+    ),
+    observed(
+      "a held dispatch",
+      {},
+      {
+        args: direct,
+        before: direct.map((v) => (v.endsWith("@high") ? v.replace("@high", "@low") : v)),
+        defers: true,
+      },
+    ),
+    observed(
+      "no turn or tier",
+      { childRunId: undefined, serviceTier: undefined },
+      { args: direct, ledger: "" },
+    ),
+    observed(
+      "explicit reviewer",
+      {},
+      { args: [...direct, "--role", "reviewer"], ledger: lines(...rounds(2)) },
+    ),
+    observed(
+      "capped",
+      {},
+      { args: direct, ledger: lines(...rounds(3)), defers: true, refused: true },
+    ),
+    observed(
+      "paused",
+      {},
+      { args: direct, files: paused("item A", "#12"), defers: true, refused: true },
+    ),
+    observed(
+      "generated item",
+      {},
+      {
+        args: direct.map((v) => (v === ref ? "i-01234567" : v)),
+        files: {
+          "plans/p.md": paused("item A")["plans/p.md"]?.replace("| ID |", "| Task |") ?? "",
+        },
+        defers: true,
+      },
+    ),
+    observed("mismatch", { effort: "low" }, { args: direct, defers: true, refused: true }),
+  ]));
+for (const archived of [false, true]) {
+  void test(`concurrent direct dispatch without active ledger, archived=${archived}`, async () => {
+    const base = mkdtempSync("/tmp/observed-direct-");
+    try {
+      const setup = (name: string) => {
+        const dir = join(base, name);
+        mkdirSync(dir);
+        const box = sandbox(
+          observed(
+            name,
+            {},
+            {
+              files: archived ? { "ledger.jsonl.archive-0000000000000001": lines(receipt()) } : {},
+            },
+          ),
+          dir,
+        );
+        rmSync(join(box.home, "ledger.jsonl"));
+        return box;
+      };
+      const native = setup("native");
+      const oracle = setup("oracle");
+      const before = native.state();
+      const results = await Promise.all([writer(native, direct), writer(native, direct)]);
+      if (archived) {
+        assert.deepEqual(results, [undefined, undefined]);
+        assert.deepEqual(native.state(), before);
+        return;
+      }
+      const expected = [0, 1].map(() => {
+        const { status, stdout, stderr } = oracle.python(direct);
+        return { status, stdout, stderr };
+      });
+      assert.deepEqual(results, expected);
+      assert.deepEqual(native.state(), oracle.state());
     } finally {
       rmSync(base, { recursive: true, force: true });
     }

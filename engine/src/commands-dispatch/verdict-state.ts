@@ -64,7 +64,7 @@ function unverifiedIdentity(row: Accepted["row"]): boolean {
   );
 }
 
-function workerSubject(
+export function workerSubject(
   ref: string,
   repo: string,
   assets: Accepted["assets"],

@@ -34,11 +34,17 @@ const RETRY_HOLD = "__tail_changed__";
 
 export type ReadyAttempt = {
   plan: Plan;
-  accepted: Accepted;
+  accepted: Pick<Accepted, "assets" | "assetsPath" | "view" | "journal">;
   invalidates: TailInvalidates;
 };
 export type PreparedAttempt = ReadyAttempt | DispatchResult;
-type Committed = { status: "done"; current: ReadyAttempt; write: ReviewWrite; notes: string[] };
+type Committed = {
+  checkFailed?: boolean;
+  status: "done";
+  current: ReadyAttempt;
+  write: ReviewWrite;
+  notes: string[];
+};
 type LoopOutcome = DispatchResult | Committed;
 
 export function adviceOf({ shadow, subject }: Pick<Plan, "shadow" | "subject">): string[] {
@@ -55,7 +61,11 @@ const missingTurn = (p: Plan): DispatchResult =>
     action("pass the worker turn ID in --observed or with --worker-run"),
   ]);
 
-function makeWriter({ assets, assetsPath }: Accepted, real: string, env: DispatchEnv): ReviewWrite {
+function makeWriter(
+  { assets, assetsPath }: ReadyAttempt["accepted"],
+  real: string,
+  env: DispatchEnv,
+): ReviewWrite {
   const write = reviewWriter(
     real,
     { map: assets, text: readFileSync(assetsPath, "utf8") },
@@ -71,10 +81,10 @@ const verifyJournal = (cur: ReadyAttempt): boolean =>
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
   cur.plan.bound !== undefined ||
   w(
-    boundRow(cur.plan),
+    cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
     () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
     undefined,
-    cur.plan.claim,
+    cur.plan.receipt === null ? undefined : cur.plan.claim,
   ) !== RETRY_HOLD;
 
 function bind(
@@ -123,6 +133,31 @@ function serialized(
   return box.out;
 }
 
+function directCheck(
+  cur: ReadyAttempt,
+  write: ReviewWrite,
+  env: WriteEnv,
+  hooks?: DispatchHooks,
+): Committed | undefined {
+  let checkFailed = false;
+  const append = () => {
+    try {
+      return (
+        write(checkRow(cur.plan), () => (verifyJournal(cur) ? undefined : RETRY_HOLD)) !==
+        RETRY_HOLD
+      );
+    } catch (error) {
+      if (!(error instanceof AppendFailed)) throw error;
+      checkFailed = true;
+      return true;
+    }
+  };
+  const notes = commitDispatchGate(cur, env, append, hooks?.beforeGateLock);
+  return notes === undefined
+    ? undefined
+    : { status: "done", current: cur, write, notes, checkFailed };
+}
+
 function commitLocked(
   initial: ReadyAttempt,
   rebuild: () => PreparedAttempt,
@@ -135,12 +170,17 @@ function commitLocked(
     if (attempt > 0) hooks?.onReload?.(attempt, false);
     const cur = attempt === 0 ? initial : rebuild();
     if ("status" in cur) return cur;
-    if (cur.plan.run === "") return missingTurn(cur.plan);
+    if (cur.plan.run === "" && cur.plan.receipt !== null) return missingTurn(cur.plan);
     const real = cur.accepted.view.real;
     const write = makeWriter(cur.accepted, real, env);
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
     const box: { out?: Committed | undefined } = {};
+    if (cur.plan.receipt === null && cur.plan.slot === undefined) {
+      const committed = directCheck(cur, write, env, hooks);
+      if (committed !== undefined) return committed;
+      continue;
+    }
     withDispatchLocks(real, cur.plan.role === "implementer", env.lockBudget, () => {
       hooks?.insideLock?.(attempt);
       const tracked = trackConflict(initial, cur, () => conflicts++);
@@ -180,9 +220,10 @@ export function record(
     missing.length === 0
       ? "dispatch-check: ok"
       : `dispatch-check: unverified (${missing.join(", ")})`;
-  let checkFailed = false;
+  let checkFailed = outcome.checkFailed === true;
   try {
-    outcome.write(checkRow(plan), () => undefined);
+    if (plan.receipt !== null || plan.slot !== undefined)
+      outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;
   }

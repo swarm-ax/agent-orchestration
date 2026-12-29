@@ -16,7 +16,12 @@ import {
 } from "./result.ts";
 import { finalSlot, mismatchedImplementerRange, otherRef, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate } from "./verdict-holds.ts";
-import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
+import {
+  type FileObservation,
+  observedFlags,
+  observationAdvisory,
+  verified,
+} from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
   buildDispatchInvalidates,
@@ -26,6 +31,8 @@ import {
   requireAttempt,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+
+export { directObserved } from "./direct-observed.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
@@ -90,16 +97,6 @@ function invalidation(
         [row.run_id, checked.run, checked.bound?.workerRun],
         rounds,
       );
-}
-
-function observedFlags(args: Args) {
-  return {
-    provider: flagValue(args, "--provider"),
-    model: flagValue(args, "--model"),
-    effort: flagValue(args, "--effort"),
-    tier: flagValue(args, "--service-tier"),
-    executed: flagValue(args, "--executed-model"),
-  };
 }
 
 function decide(

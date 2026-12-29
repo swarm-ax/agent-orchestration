@@ -60,7 +60,7 @@ function claimSlot(
   );
   const bound = {
     cycle,
-    selection: slot.selection,
+    selection: slot.selection || null,
     worker_run: slot.run,
     exact_run: true,
     ts: now,
