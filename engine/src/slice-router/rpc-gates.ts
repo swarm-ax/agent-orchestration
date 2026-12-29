@@ -8,7 +8,7 @@ export { keyedGates };
 export { takeKey } from "./keyed-cli.ts";
 const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 export type Permit = (command: string, argv: readonly string[]) => boolean;
-type Caller = Parameters<KeyedRun>[2] & { permit?: Permit };
+type Caller = Parameters<KeyedRun>[2];
 export function rpcHandler(command: string): Dispatch {
   return sliceA.has(command)
     ? slices.dispatchSliceA
@@ -30,12 +30,9 @@ export function rpcMutation(
   key: string,
 ): ReturnType<typeof keyedMutation> {
   if (!keyedGates.has(command)) return keyedMutation(command, argv, caller, key);
-  const { cwd, env, permit } = caller;
+  const { cwd, env } = caller;
   if (env.AO_DAEMON_BACKEND === "python" || argv.includes("--json")) return;
-  // The executor already checked an injected permit, including explicit assets.
-  const route = permit
-    ? { env, assets: {}, nativeAvailable: false, nodeAvailable: true }
-    : nodeRoute(command, argv, env);
+  const route = nodeRoute(command, argv, env);
   if (!route) return;
   const handler = rpcHandler(command);
   let gate;
@@ -47,7 +44,6 @@ export function rpcMutation(
   if (!gate) return;
   const { assets } = gate.ns;
   if (
-    !permit &&
     typeof assets === "string" &&
     !nodeRoute(command, argv, { ...env, AGENT_ORCHESTRATION_ASSETS: assets })
   )

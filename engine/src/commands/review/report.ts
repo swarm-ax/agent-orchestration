@@ -1,10 +1,10 @@
 // Reviewer report headers for `review-round --from-report`: review_report_result in
 // orch_review_report.py, _review_finding_counts in orch_review_identity_reporting.py and parse_items
 // in orch_review_adjudicate.py. Pure; the CLI layer prints the example and the action.
-import { readFileSync } from "node:fs";
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import {
   Defer,
   expandUser,
@@ -319,7 +319,7 @@ export function parseReviewReport(bytes: Uint8Array): ReportOutcome {
 export function readReviewReport(path: string, home: string | undefined): ReportOutcome {
   let bytes: Buffer;
   try {
-    bytes = readFileSync(expandUser(path, home));
+    bytes = readRegularFile(expandUser(path, home));
   } catch (error) {
     if (error instanceof Defer) return { kind: "defer", reason: error.message };
     return invalid(new ReportError(UNREADABLE), undefined, []);

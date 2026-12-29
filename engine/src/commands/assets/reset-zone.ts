@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
 
 export type Zone = (ms: number) => number;
@@ -33,7 +34,7 @@ export function resetZone(value: unknown): Zone | undefined {
       deferNow("reset zone database unavailable");
     return undefined;
   }
-  if (!info.isFile() || readFileSync(path).toString("ascii", 0, 4) !== "TZif") return undefined;
+  if (!info.isFile() || readRegularFile(path).toString("ascii", 0, 4) !== "TZif") return undefined;
   const cache = new Map<number, number>();
   return (ms) => {
     const seconds = Math.floor(ms / 1000);

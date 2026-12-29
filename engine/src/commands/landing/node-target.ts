@@ -1,6 +1,5 @@
 // The tip policy and target reads of land-check, shared with `review-round`. It imports review leaves
 // only: `review/entry.ts` exports the round ports, which read their target here.
-import { readFileSync } from "node:fs";
 
 import {
   assetsPath,
@@ -9,6 +8,7 @@ import {
   spawnUtf8Exec,
   type YamlMap,
 } from "../../core/entry.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { defer, Defer, installedVersion } from "../review/node-round-helpers.ts";
 import * as rev from "../review/round-adapters.ts";
 import * as p9a from "./entry-p9a.ts";
@@ -53,7 +53,7 @@ export const nodeReadJson =
   (raw) => {
     const abs = f.pyJoin(cwd, f.expandUser(raw, env));
     try {
-      return plain(f.pyJsonLoads(f.decode(readFileSync(abs)), true));
+      return plain(f.pyJsonLoads(f.decode(readRegularFile(abs)), true));
     } catch (e) {
       if (e instanceof f.DupKeyError) defer("dup key");
       if (e instanceof f.PyValueError || e instanceof Defer) throw e;

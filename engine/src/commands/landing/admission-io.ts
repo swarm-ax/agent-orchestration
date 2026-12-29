@@ -1,10 +1,11 @@
 // Command-local resources for land-check. Keep the admission stamps independent of the
 // review journal: a changed identity at the effect boundary is a hold, not a retry.
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import type { Exec, ExecRequest } from "../../core/git-exec.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { gitConfigSemantic } from "../review/git-config-watch.ts";
 import { defer } from "../review/node-round-helpers.ts";
 import { nodeTempTree } from "./forge/entry.ts";
@@ -14,20 +15,20 @@ function checkoutRevision(root: string): string {
   let git = resolve(root, ".git");
   if (statSync(git, { throwIfNoEntry: false })?.isFile() === true) {
     paths.push(git);
-    const line = readFileSync(git, "utf8").trim();
+    const line = readRegularFile(git, "utf8").trim();
     git = resolve(root, line.startsWith("gitdir: ") ? line.slice(8) : line);
   }
   let common = git;
   const link = resolve(git, "commondir");
   if (statSync(link, { throwIfNoEntry: false })?.isFile() === true) {
     paths.push(link);
-    common = resolve(git, readFileSync(link, "utf8").trim());
+    common = resolve(git, readRegularFile(link, "utf8").trim());
   }
   paths.push(resolve(git, "config.worktree"), resolve(common, "packed-refs"));
   for (const ref of [resolve(git, "HEAD"), resolve(common, "refs/remotes/origin/HEAD")]) {
     paths.push(ref);
     if (statSync(ref, { throwIfNoEntry: false })?.isFile() === true) {
-      const target = readFileSync(ref, "utf8").trim();
+      const target = readRegularFile(ref, "utf8").trim();
       if (target.startsWith("ref: refs/") && !target.includes(".."))
         paths.push(resolve(common, target.slice(5)));
     }

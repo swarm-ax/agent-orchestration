@@ -1,11 +1,11 @@
 // `history --context` (`_usage_history` and `context_report` in Python). Read only.
-import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { openCatalog } from "../host/catalog.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile, statSync } from "../regular-file.ts";
 import { resolver, type CatalogModel, type Resolve } from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import * as ev from "./history-context-evidence.ts";
@@ -55,7 +55,7 @@ function modelLookup(env: LedgerEnv): (model: string) => CatalogModel | undefine
       const info = statSync(local, { throwIfNoEntry: false });
       if (info !== undefined && (!info.isFile() || info.size > MAX_LOCAL))
         deferNow("local catalog is not a plain file");
-      if (info !== undefined && ODD_WINDOW.test(strictUtf8.decode(readFileSync(local))))
+      if (info !== undefined && ODD_WINDOW.test(strictUtf8.decode(readRegularFile(local))))
         deferNow("this context_window form needs Python");
       resolveModel = resolver(
         openCatalog({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? {} }),

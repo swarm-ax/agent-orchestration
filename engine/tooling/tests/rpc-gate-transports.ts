@@ -2,17 +2,17 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-import { LanePool } from "../daemon-pool.ts";
-import { workerProcess } from "../daemon-worker.ts";
-import { transportSend } from "../mcp/proxy.ts";
+import { LanePool } from "../../src/daemon-pool.ts";
+import { workerProcess } from "../../src/daemon-worker.ts";
+import { transportSend } from "../../src/mcp/proxy.ts";
 import {
   dispatchSliceA,
   dispatchSliceB,
   dispatchSliceC,
   isSliceB,
   SLICE_A_COMMANDS,
-} from "./entry.ts";
-import { runKeyed } from "./keyed-cli.ts";
+} from "../../src/slice-router/entry.ts";
+import { runKeyed } from "../../src/slice-router/keyed-cli.ts";
 
 export const transports = ["frame", "daemon", "pool", "MCP"] as const;
 type Transport = (typeof transports)[number];
@@ -40,7 +40,7 @@ export async function send(transport: Transport, req: Request, caller: Caller): 
   if (transport === "frame") {
     const out = spawnSync(
       process.execPath,
-      [join(import.meta.dirname, "../cli.ts"), "--rpc-worker"],
+      [join(import.meta.dirname, "../../src/cli.ts"), "--rpc-worker"],
       { input: frame + "\n", encoding: "utf8", timeout: 30000 },
     );
     assert.equal(out.status, 0, out.stderr);

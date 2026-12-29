@@ -1,4 +1,3 @@
-import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
@@ -6,6 +5,7 @@ import { deferNow } from "../commands/shared/result.ts";
 import { mergePreferences, parseAssets, preference } from "../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
+import { readRegularFile, lstatSync } from "../regular-file.ts";
 import {
   admit,
   ASCII,
@@ -130,7 +130,7 @@ export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = 
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
-  const text = assetsText(readFileSync(path));
+  const text = assetsText(readRegularFile(path));
   if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
   const loaded = parseAssets(text, path, plainNode, trackDecimals);
   if (!loaded.ok) return deferNow("assets are not a mapping");

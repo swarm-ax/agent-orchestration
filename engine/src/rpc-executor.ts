@@ -6,14 +6,13 @@ import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import {
-  directory,
   encode,
   deferOptions,
   keyedCommands,
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
-import { resetWrite, writeGuard, withCallerProcessState, validArgs } from "./rpc-process-state.ts";
+import { directory, resetWrite, writeGuard, withCallerProcessState } from "./rpc-process-state.ts";
 import {
   type Permit,
   rpcHandler,
@@ -141,6 +140,10 @@ function invoke(
   }
 }
 
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((arg: unknown) => typeof arg === "string");
+}
+
 function prepare(
   method: string,
   params: unknown,
@@ -159,7 +162,7 @@ function prepare(
   if (
     typeof command !== "string" ||
     !Object.hasOwn(cli.orch, command) ||
-    !validArgs(argv, caller.env) ||
+    !strings(argv) ||
     (harness !== null && typeof harness !== "string")
   )
     return paramsError(id);
@@ -176,7 +179,7 @@ function prepare(
 
 function withHarness(caller: Caller, harness: string | null): Caller {
   if (harness === null || harness.trim() === "") return caller;
-  return { cwd: caller.cwd, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
+  return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {

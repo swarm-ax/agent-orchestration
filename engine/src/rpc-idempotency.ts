@@ -12,18 +12,6 @@ import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-ro
 
 export { encode };
 
-export function directory(cwd: unknown): string | undefined {
-  if (cwd === undefined || cwd === null) return process.cwd();
-  if (typeof cwd !== "string" || !cwd || !cwd.isWellFormed()) return undefined;
-  try {
-    fs.accessSync(cwd, fs.constants.X_OK);
-    if (fs.statSync(cwd).isDirectory()) return fs.realpathSync.native(cwd);
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }

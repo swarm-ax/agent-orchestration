@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { markWrite } from "../../slice-router/wrote.ts";
 import { archivesOf, suffixesOf } from "../ledger/reader.ts";
 import {
@@ -103,7 +104,7 @@ export function physical(path: string): string {
 export function skillVersion(): string {
   let text = "";
   try {
-    text = fs.readFileSync(skillFile("SKILL.md"), "utf8");
+    text = readRegularFile(skillFile("SKILL.md"), "utf8");
   } catch {
     return deferNow("skill version needs Python");
   }

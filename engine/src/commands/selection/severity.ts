@@ -1,12 +1,13 @@
 // `orch.py severity` (`severity_cmd` / `_severity_text` in orch_core.py), and the harness overlay
 // of `effective_asset_view` for the preferences the selection commands read.
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { readAssets } from "./io.ts";
 import {
   deferNow,
@@ -69,7 +70,7 @@ export function assetsFile(flags: ReturnType<typeof readFlags>, env: SelectionEn
   try {
     if (
       regularFile(path) &&
-      foreignDigit.test(readFileSync(path, "utf8").replaceAll(commentLine, ""))
+      foreignDigit.test(readRegularFile(path, "utf8").replaceAll(commentLine, ""))
     )
       deferNow("non-ASCII digits");
   } catch {

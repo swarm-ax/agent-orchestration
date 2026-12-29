@@ -1,7 +1,7 @@
-import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { spawnTextExec, type Exec } from "../../core/entry.ts";
+import { readRegularFile, statSync } from "../../regular-file.ts";
 import { parseScope } from "../shared/namespace.ts";
 import { globRegExp } from "./glob.ts";
 import { isSafeRef, reviewGit } from "./refs.ts";
@@ -26,7 +26,7 @@ const defer = (reason: string): ScopeCommandResult => ({ status: "defer", reason
 function readUntracked(root: string, path: string): Uint8Array {
   const target = join(root, path);
   if (!statSync(target).isFile()) throw new Error("not a regular file");
-  return readFileSync(target);
+  return readRegularFile(target);
 }
 
 function readExpect(value: unknown): string[] | undefined {

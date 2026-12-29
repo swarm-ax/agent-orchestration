@@ -1,9 +1,9 @@
-import { lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { RoutingEnv } from "../../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
+import { readRegularFile, lstatSync } from "../../regular-file.ts";
 import { nodeStateFiles } from "../landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../landing/identity.ts";
 import { deferNow } from "../shared/result.ts";
@@ -33,7 +33,7 @@ export function gateContext(scope: Scope, root: string, named?: string): Context
   const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
   const assets = {
     map: missing ? new Map<string, YamlValue>() : openAssets(scope).raw,
-    text: missing ? "" : readFileSync(scope.assetsPath, "utf8"),
+    text: missing ? "" : readRegularFile(scope.assetsPath, "utf8"),
   };
   const aliases = repoAliases(assets.map);
   // The checkout helper supplies the alias key. Applying repoKey again could change the scope.

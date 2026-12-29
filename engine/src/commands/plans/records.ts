@@ -1,4 +1,3 @@
-import { lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
@@ -12,6 +11,7 @@ import {
   refKey,
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
+import { readRegularFile, lstatSync } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
@@ -323,7 +323,7 @@ export function readReceipts(plan: string): Record<string, unknown> {
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(utf8.decode(readFileSync(path)));
+    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
   } catch {
     return deferNow("dispatch receipts need Python");
   }
