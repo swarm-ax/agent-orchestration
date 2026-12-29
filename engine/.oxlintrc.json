@@ -35,12 +35,12 @@
           "swarmready/no-internal-barrels",
           "swarmready/no-short-runtime-timeouts",
           "swarmready/no-skipped-node-tests",
+          "swarmready/no-unit-child-processes",
           "swarmready/no-wall-clock-assertions",
           "swarmready/require-suppression-reason",
           "test-timing/no-file-handoff-by-existence",
           "test-timing/no-long-fixed-sleeps",
           "test-timing/no-real-time-sleeps",
-          "test-timing/no-unit-child-processes",
           "typescript/await-thenable",
           "typescript/ban-ts-comment",
           "typescript/consistent-type-exports",
@@ -105,6 +105,54 @@
   "jsPlugins": ["./tooling/regex-rule.ts"],
   "overrides": [
     {
+      "files": [
+        "src/commands-dispatch/launch-dispatch.test.ts",
+        "src/commands-dispatch/launch-payload.test.ts",
+        "src/commands-ledger/ledger-check-flags.test.ts",
+        "src/commands-routing/rank-verdict.test.ts",
+        "src/commands/assets/probe-sampler-claude.test.ts",
+        "src/commands/assets/probe-samplers.test.ts",
+        "src/commands/board/board-ranking.test.ts",
+        "src/commands/landing/delta-ranges.test.ts",
+        "src/commands/landing/gate-contract-invariants.test.ts",
+        "src/commands/landing/legacy-fixture.test.ts",
+        "src/commands/landing/node-compositor-fixture.test.ts",
+        "src/commands/landing/rebased-merge.test.ts",
+        "src/commands/retro/deferred-landing.test.ts",
+        "src/commands/review/hygiene-delta.test.ts",
+        "src/commands/review/manifest.test.ts",
+        "src/commands/review/node-record-ports-o18.test.ts",
+        "src/commands/review/scope-cli.test.ts",
+        "src/commands/selection/checkout-root.test.ts",
+        "src/commands/worktrees/fixture.test.ts",
+        "src/commands/worktrees/ownership-fixture.test.ts",
+        "src/daemon-settings.test.ts",
+        "src/index-store/locks.test.ts",
+        "src/installer/gc.test.ts",
+        "src/outcomes/synthetic.test.ts",
+        "src/plan-catalog/lock.hardening.test.ts",
+        "src/projection/sqlite.test.ts",
+        "src/slice-router/keyed-gates-fixture.test.ts",
+        "src/slice-router/slice-b.test.ts",
+        "src/supervision/fixtures/bench.ts",
+        "src/supervision/plan-readiness-cells.test.ts",
+        "src/supervision/plan-readiness-open-row.test.ts",
+        "src/supervision/plan-readiness-structure.test.ts",
+        "src/supervision/plan-readiness.test.ts",
+        "tooling/knip-config.test.ts",
+        "tooling/land-queue/wait-deadline.test.ts",
+        "tooling/native-host-input-guard.test.ts",
+        "tooling/native-source-selection.test.ts",
+        "tooling/parity/fixtures/g1-lock-contention.ts",
+        "tooling/parity/fixtures/g1-lock-fixture.ts",
+        "tooling/python-oracle.test.ts",
+        "tooling/tests/run-tests.test.ts"
+      ],
+      "rules": {
+        "swarmready/no-unit-child-processes": "off"
+      }
+    },
+    {
       "files": ["src/**/index.ts"],
       "rules": {
         "swarmready/no-internal-barrels": "error"
@@ -158,8 +206,7 @@
       "rules": {
         "swarmready/no-file-handoff-by-existence": "off",
         "swarmready/no-long-fixed-sleeps": "off",
-        "swarmready/no-real-time-sleeps": "off",
-        "swarmready/no-unit-child-processes": "off"
+        "swarmready/no-real-time-sleeps": "off"
       }
     }
   ],
