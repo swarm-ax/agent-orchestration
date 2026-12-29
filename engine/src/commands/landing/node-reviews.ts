@@ -40,6 +40,7 @@ export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
 export { governanceSnapshot, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
+export { transfersSet } from "../shared/standalone.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;

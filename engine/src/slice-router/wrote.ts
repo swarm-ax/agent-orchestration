@@ -35,6 +35,31 @@ let targets = new Set<string>();
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
 
+let barred = false;
+let tripped = false;
+
+/** Called before a lock file is opened: inside `beforeEffects` it may not be. */
+export function markLock(): void {
+  if (!barred) return;
+  tripped = true;
+  throw new Error("nothing is written or locked ahead of admission");
+}
+
+/** What `work` answers before its first write or lock, or `undefined` when it gets that far. */
+export function beforeEffects<T>(work: () => T): T | undefined {
+  [barred, tripped] = [true, false];
+  try {
+    const answer = withBeforeWrite(markLock, work);
+    return tripped ? undefined : answer;
+  } catch (error) {
+    if (!tripped) throw error;
+    return undefined;
+  } finally {
+    barred = false;
+    resetWrite();
+  }
+}
+
 export function markWrite(path = ""): void {
   beforeWrite?.();
   wrote = true;

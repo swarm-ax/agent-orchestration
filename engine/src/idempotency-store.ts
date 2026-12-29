@@ -118,8 +118,10 @@ export const fileFlock: IdempotencyBackend = (
   const path = join(root, name + ".json");
   const now = Date.now(),
     expiry = now - days * 86400000;
+  const { admit } = options;
   const outcome = attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
+    if (admit && !fs.lstatSync(path, { throwIfNoEntry: false }) && !admit()) return;
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
       try {
         fs.mkdirSync(root, { mode: 0o700 });

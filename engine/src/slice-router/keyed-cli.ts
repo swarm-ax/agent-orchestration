@@ -1,9 +1,7 @@
 import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
-import { identityHold } from "./identity-holds.ts";
 import { gateCall, keyedGates } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
-import { resetWrite, withBeforeWrite } from "./wrote.ts";
 
 /** The key and the other arguments, or `undefined` when only argparse can tell them apart. */
 function takeKey(argv: readonly string[], isGate: boolean) {
@@ -25,35 +23,10 @@ function takeKey(argv: readonly string[], isGate: boolean) {
 }
 
 /**
- * Without Python, the identity hold of a keyed gate, found without its key and without a write:
- * the key store writes its directory and lock before the handler runs.
- */
-export function heldWithoutKey(
-  plain: Dispatch,
-  ...[command, argv, context]: Parameters<Dispatch>
-): ReturnType<Dispatch> | undefined {
-  const holds = context.route.allowPython === false && keyedGates.has(command);
-  const taken = holds ? takeKey(argv, true) : undefined;
-  if (taken === undefined) return undefined;
-  const refuse = () => {
-    throw new Error("an identity hold is looked for without writing");
-  };
-  try {
-    const probe = () => identityHold(plain, command, taken.rest, context);
-    const { result, held } = withBeforeWrite(refuse, probe);
-    return held ? result : undefined;
-  } catch {
-    // The handler got as far as a write, so it holds on nothing.
-    return undefined;
-  } finally {
-    resetWrite();
-  }
-}
-
-/**
  * A CLI mutation with `--idempotency-key`, run once behind the receipts and lock Python shares
  * (`orch_idempotency.py`). `undefined` when the form is not covered or its handler defers: nothing
  * was written, and the plain handler then names its own reason, which it does before any effect.
+ * Without Python a gate that defers on a fresh key returns that defer, so it can become a hold.
  * Under `hybrid` Python keeps every keyed call: no shadow count has proven these forms (`stages.ts`).
  */
 export function runKeyed(
@@ -77,8 +50,18 @@ export function runKeyed(
   const caller = { cwd, env: route.env };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;
-  const reply = keyedMutation(command, rest, caller, key, run, gate);
-  if (reply === undefined) return undefined;
+  // Without Python a gate's own defer answers a fresh key, before the store writes anything.
+  let deferred: ReturnType<Dispatch> | undefined;
+  const probe = route.allowPython === false ? gate?.probe : undefined;
+  const admit =
+    probe &&
+    (() => {
+      const seen = probe();
+      if (seen?.status === "defer") deferred = seen;
+      return deferred === undefined;
+    });
+  const reply = keyedMutation(command, rest, caller, key, run, gate && { ...gate, admit });
+  if (reply === undefined) return deferred;
   if (!("result" in reply))
     return { status: "handled", exitCode: 1, stdout: `action: ${reply.message}\n`, stderr: "" };
   const { status, stdout, stderr } = reply.result;
