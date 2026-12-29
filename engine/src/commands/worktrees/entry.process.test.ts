@@ -78,6 +78,48 @@ void test("orch worktrees --adapter github names the origin repository", (t) => 
   assert.ok(other.stderr.includes("needs an origin on github.com"), other.stderr);
 });
 
+void test("orch worktrees requires sessions from a file or the configured command", (t) => {
+  const host = fakeHost(
+    t,
+    `
+    while [ "$#" -gt 1 ] && [ "$1" != "--ownership" ]; do shift; done
+    cat "$2" > "$CALLS.ownership"
+    ${answers([])}
+  `,
+  );
+  for (const file of [true, false]) {
+    const args = file ? ["--sessions-file", "../sessions.json"] : [];
+    const result = orch(host, args, { AO_WORKTREES_SESSIONS_COMMAND: '["exporter"]' });
+    assert.equal(result.status, 0, result.stderr);
+    const { command, requiredSources } = JSON.parse(
+      fs.readFileSync(join(host.top, "calls.ownership"), "utf8"),
+    ) as { command: string[]; requiredSources: string[] };
+    assert.deepEqual(requiredSources, ["plans", "ledger", "sessions"]);
+    assert.equal(command.includes("--sessions-file"), file);
+    if (file)
+      assert.equal(
+        command[command.indexOf("--sessions-file") + 1],
+        join(host.top, "sessions.json"),
+      );
+  }
+});
+
+void test("orch worktrees rejects a saved sessions snapshot for retirement", (t) => {
+  const host = fakeHost(t, answers([]));
+  const run = orch(host, ["--retire", "--sessions-file", "sessions.json"], {
+    AO_WORKTREES_SESSIONS_COMMAND: '["exporter"]',
+  });
+  assert.deepEqual([run.status, run.stdout], [2, ""]);
+  assert.ok(
+    run.stderr.includes("remove --sessions-file and set AO_WORKTREES_SESSIONS_COMMAND"),
+    run.stderr,
+  );
+  const help = orch(host, ["--help"]).stdout;
+  assert.ok(help.includes("read a saved sessions snapshot for preview only"), help);
+  assert.deepEqual(host.calls(), []);
+  assert.ok(fs.existsSync(host.tree));
+});
+
 void test("orch worktrees refuses unusable arguments before any call", (t) => {
   const host = fakeHost(t, answers([]));
   for (const args of [

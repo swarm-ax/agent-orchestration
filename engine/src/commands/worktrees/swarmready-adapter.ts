@@ -23,6 +23,7 @@ import { configure, createScratch, registered, userPreferences } from "./swarmre
 import { candidates, isRetired, lineFor, nonUtf8 } from "./swarmready-report.ts";
 import { readWorktreePolicy, type WorktreePolicy } from "./worktree-policy.ts";
 
+export { sessionsCommandEnv } from "./ownership-source.ts";
 export type { RetireRequest, SwarmreadyRow } from "./swarmready-call.ts";
 
 export type RetireReport = {

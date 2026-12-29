@@ -20,6 +20,7 @@ export function retireBranch(
   retire: Retire = retireInstalled,
 ): RetireReport {
   const child: NodeJS.ProcessEnv = { AO_SWARMREADY_AUTO_INSTALL: "0" };
+  // Keep the caller's AO_WORKTREES_SESSIONS_COMMAND for the ownership check after landing.
   for (const [key, value] of Object.entries(env))
     if (key !== "AO_SWARMREADY_AUTO_INSTALL" && !isGitStateEnv(key)) child[key] = value;
   const request: RetireRequest = {

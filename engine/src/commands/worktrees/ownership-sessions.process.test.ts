@@ -1,0 +1,257 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+
+import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
+import { sessionsCommandEnv } from "./ownership-source.ts";
+
+type Fixture = ReturnType<typeof fixture>;
+const active = { id: "thread", state: "completed" };
+const closed = { ...active, settled: true };
+const fileArgs = (fx: Fixture) => ["--sessions-file", fx.sessions];
+const orch = resolve(import.meta.dirname, "../../../../bin/orch");
+
+function probe(fx: Fixture, args = fileArgs(fx), command?: string) {
+  const child = spawnSync(
+    orch,
+    ["worktrees", "ownership", "--repo-dir", fx.repo, "--json", ...args],
+    {
+      env: { ...fx.env, [sessionsCommandEnv]: command },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  return { snapshot: JSON.parse(child.stdout) as Snapshot, stderr: child.stderr };
+}
+
+function failed(snapshot: Snapshot) {
+  assert.equal(snapshot.complete, false);
+  assert.deepEqual(snapshot.sources.at(-1), { id: "sessions", status: "failed" });
+}
+
+void test("sessions preserve ownership for live, pending and resumable sessions", (t) => {
+  const fx = fixture(t);
+  const variants = [
+    { ...closed, run: "running" },
+    { ...closed, pendingBackgroundTasks: [{ taskId: "job" }] },
+    { ...closed, state: "paused" },
+    active,
+    { ...closed, resumable: true },
+    { ...closed, retry: true },
+  ];
+  fx.exportSessions(variants.map((row, id) => ({ ...row, id: String(id), branch: "topic" })));
+  const { snapshot } = probe(fx);
+  assert.equal(snapshot.complete, true);
+  assert.deepEqual(
+    snapshot.claims,
+    variants.map((_, id) => ({
+      owner_ref: String(id),
+      state: "active",
+      branch: "refs/heads/topic",
+    })),
+  );
+});
+
+void test("sessions recognize a coordinator without a checkout and retain a missing checkout's branch", (t) => {
+  const fx = fixture(t);
+  const path = join(fx.root, "gone");
+  fx.exportSessions([
+    { ...active, id: "coordinator", state: "running", checkout: "none" },
+    { ...active, id: "stopped", path, branch: "topic" },
+    { ...active, id: "unlocated", path },
+    { ...active, id: "running", run: "running", path, branch: "another" },
+  ]);
+  const { snapshot, stderr } = probe(fx);
+  assert.equal(snapshot.complete, true, stderr);
+  assert.deepEqual(snapshot.claims, [
+    { owner_ref: "stopped", state: "active", branch: "refs/heads/topic" },
+    { owner_ref: "running", state: "active", branch: "refs/heads/another" },
+  ]);
+  assert.ok(stderr.includes("note: sessions: checkout for unlocated is missing"), stderr);
+});
+
+void test("sessions fail closed when a running session's locator vanishes or its child is unresolved", (t) => {
+  const fx = fixture(t);
+  for (const row of [
+    { ...closed, run: "running", path: join(fx.root, "gone") },
+    { ...active, state: "running", kind: "subagent", child_thread_id: null, branch: "topic" },
+  ]) {
+    fx.exportSessions([row]);
+    failed(probe(fx).snapshot);
+  }
+});
+
+void test("a successful SwarmReady envelope accepts both terminal states and rejects contradictory checkout claims", (t) => {
+  const fx = fixture(t);
+  const data = { repo: fx.repo, complete: true, observed_at: new Date().toISOString() };
+  const envelope = {
+    schema: 1,
+    ok: true,
+    command: "swarmready worktree sessions",
+    warnings: [],
+    error: null,
+  };
+  const terminal = ["completed", "closed"].map((state) => ({
+    ...closed,
+    id: state,
+    state,
+    path: fx.repo,
+  }));
+  const inspect = (sessions: object[], extra?: object) => {
+    writeFileSync(
+      fx.sessions,
+      JSON.stringify({ ...envelope, data: { ...data, sessions }, ...extra }),
+    );
+    return probe(fx).snapshot;
+  };
+  assert.deepEqual(
+    inspect(terminal).claims,
+    terminal.map(({ id, path }) => ({ owner_ref: id, state: "clear", path })),
+  );
+  failed(inspect(terminal, { ok: false }));
+  failed(inspect(terminal, { schema: 2 }));
+  for (const locator of [
+    { path: fx.repo },
+    { admin_dir: fx.repo },
+    { branch: "topic" },
+    { pr: {} },
+  ])
+    failed(inspect([{ ...active, checkout: "none", ...locator }]));
+});
+
+void test("sessions fail closed for path errors other than ENOENT, even with a valid branch", (t) => {
+  const fx = fixture(t);
+  const loop = join(fx.root, "loop");
+  symlinkSync(loop, loop);
+  const denied = join(fx.root, "denied");
+  mkdirSync(join(denied, "child"), { recursive: true });
+  chmodSync(denied, 0o600);
+  try {
+    for (const [path, code] of [
+      [loop, "ELOOP"],
+      [join(denied, "child"), "EACCES"],
+    ] as const) {
+      if (code === "EACCES" && process.getuid?.() === 0) continue;
+      fx.exportSessions([{ ...active, path, branch: "topic" }]);
+      const { snapshot, stderr } = probe(fx);
+      failed(snapshot);
+      assert.ok(stderr.includes(code), stderr);
+    }
+  } finally {
+    chmodSync(denied, 0o700);
+  }
+});
+
+void test("sessions fail closed for future, foreign or corrupt exports", (t) => {
+  const fx = fixture(t);
+  for (const overrides of [
+    { observed_at: new Date(Date.now() + 60_000).toISOString() },
+    { repo: "example.test/other/repo" },
+  ]) {
+    fx.exportSessions([], overrides);
+    failed(probe(fx).snapshot);
+  }
+  for (const content of ["{", Buffer.from([0xff])]) {
+    writeFileSync(fx.sessions, content);
+    failed(probe(fx).snapshot);
+  }
+});
+
+void test("the sessions command receives the repo as argv and its timeout or failure keeps ownership unknown", (t) => {
+  const fx = fixture(t);
+  const stub = join(fx.root, "stub exporter.cjs");
+  const userdata = join(fx.root, "custom userdata");
+  fx.env.T3_USERDATA_DIR = userdata;
+  writeFileSync(
+    stub,
+    `
+    const [mode, userdata, flag, repo, json] = process.argv.slice(2);
+    if (flag !== "--repo-dir" || json !== "--json" || process.cwd() !== repo) process.exit(9);
+    if (process.env.T3_USERDATA_DIR !== userdata) process.exit(10);
+    if (mode === "timeout") setInterval(() => {}, 100);
+    const data = {
+      repo, complete: true, observed_at: new Date().toISOString(),
+      sessions: [{ id: "stub", state: "running", checkout: "none" }],
+    };
+    console.log(mode === "invalid" ? "{" : JSON.stringify({ schema: 1, ok: true, data }));
+    if (mode === "fail") process.exit(1);
+  `,
+  );
+  const command = (mode: string) => JSON.stringify([process.execPath, stub, mode, userdata]);
+  assert.equal(probe(fx, [], command("ok")).snapshot.complete, true);
+  for (const mode of ["fail", "invalid", "timeout"]) {
+    const { snapshot, stderr } = probe(fx, [], command(mode));
+    failed(snapshot);
+    if (mode === "timeout") assert.ok(stderr.includes("exporter timed out"), stderr);
+  }
+  failed(probe(fx, [], "not argv").snapshot);
+  fx.exportSessions([]);
+  assert.equal(probe(fx, fileArgs(fx), command("fail")).snapshot.complete, true);
+});
+
+void test("the pinned SwarmReady ownership check keeps a checkout on active claims, conflict or source failure", async (t) => {
+  const fx = fixture(t);
+  const path = join(fx.root, "linked");
+  fx.git("worktree", "add", "-b", "topic", path);
+  fx.exportSessions([{ ...closed, path }]);
+  const module = "../../../node_modules/@swarm-ax/swarmready-tools/dist/worktree/ownership.js";
+  const { ownershipPass } = (await import(module)) as {
+    ownershipPass: (
+      options: { repo: string; ownership: string },
+      length: number,
+    ) => Promise<{ check(candidate: { entry: { branch: string }; target: string }): string }>;
+  };
+  const file = join(fx.root, "snapshot.json");
+  const ownership = join(fx.root, "ownership.json");
+  writeFileSync(
+    ownership,
+    JSON.stringify({
+      repo: fx.repo,
+      file,
+      maxAgeMs: 900_000,
+      requiredSources: ["plans", "ledger", "sessions"],
+    }),
+    { mode: 0o600 },
+  );
+  const live =
+    JSON.stringify({
+      event: "dispatch-check",
+      result: "ok",
+      repo: "repo",
+      run_id: "live",
+      path,
+    }) + "\n";
+  for (const [ledger, expected] of [
+    ["", "clear"],
+    [live, "unknown"],
+    ["{", "unknown"],
+  ]) {
+    writeFileSync(fx.ledger, ledger ?? "");
+    writeFileSync(file, fx.orch(...fileArgs(fx)), { mode: 0o600 });
+    const pass = await ownershipPass({ repo: fx.repo, ownership }, 40);
+    assert.equal(pass.check({ entry: { branch: "topic" }, target: path }), expected);
+  }
+  writeFileSync(fx.ledger, "");
+  const subagent = { id: "delegate", state: "running", kind: "subagent", path };
+  const child = { id: "child", state: "running", checkout: "none" };
+  for (const [child_thread_id, expected] of [
+    [child.id, "active"],
+    ["unlisted", "unknown"],
+    [subagent.id, "unknown"],
+  ]) {
+    fx.exportSessions([{ ...subagent, child_thread_id }, child]);
+    const { snapshot, stderr } = probe(fx);
+    if (expected === "active") {
+      assert.equal(snapshot.complete, true, stderr);
+      assert.deepEqual(snapshot.claims, [{ owner_ref: subagent.id, state: "active", path }]);
+    } else {
+      failed(snapshot);
+      assert.ok(stderr.includes("unresolved running subagent"), stderr);
+    }
+    writeFileSync(file, JSON.stringify(snapshot), { mode: 0o600 });
+    const pass = await ownershipPass({ repo: fx.repo, ownership }, 40);
+    assert.equal(pass.check({ entry: { branch: "topic" }, target: path }), expected);
+  }
+});

@@ -1,8 +1,10 @@
 import { closeSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 import { assetsPath, loadAssets, preference, type AssetsLoad } from "../../core/assets.ts";
+import { runGit } from "../../core/git-exec.ts";
+import { spawnTextExec } from "../../core/git-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { openSegment } from "../ledger/reader.ts";
@@ -37,6 +39,8 @@ export function bytes(path: string): Buffer {
     closeSync(segment.fd);
   }
 }
+export const sessionsCommandEnv = "AO_WORKTREES_SESSIONS_COMMAND";
+
 /** The assets file in use, beside which the ledger and plans live, and its content. */
 export function ownershipAssets(): { file: string; config: AssetsLoad } {
   const file = resolve(assetsPath(process.env, homedir()));
@@ -58,14 +62,21 @@ function prClaim(value: unknown, repo: string): PR {
     throw new Error("invalid ownership PR");
   return { forge, repo, id, head_sha };
 }
-function canonicalPath(path: unknown, gone: boolean): string | undefined {
+function canonicalPath(
+  path: unknown,
+  gone: boolean,
+  onMissing?: (path: string) => void,
+): string | undefined {
   if (!text(path) || !isAbsolute(path)) throw new Error("invalid ownership path");
   try {
     const resolved = realpathSync(path);
     if (!text(resolved)) throw new Error("invalid canonical path");
     return resolved;
   } catch (error) {
-    if (gone && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((gone || onMissing !== undefined) && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      onMissing?.(path);
+      return undefined;
+    }
     throw error;
   }
 }
@@ -78,11 +89,18 @@ export function locators(
   owner_ref: string,
   state: "active" | "clear",
   repo: string,
+  missingPath?: (path: string) => void,
 ): Claim[] {
   const claims: Claim[] = [];
+  let gone = false;
   for (const key of ["path", "admin_dir"] as const) {
     if (row[key] === undefined) continue;
-    const path = canonicalPath(row[key], state === "clear");
+    const path = canonicalPath(
+      row[key],
+      state === "clear",
+      key === "path" ? missingPath : undefined,
+    );
+    if (key === "path" && path === undefined) gone = true;
     if (path !== undefined)
       claims.push(
         key === "path" ? { owner_ref, state, path } : { owner_ref, state, admin_dir: path },
@@ -95,7 +113,8 @@ export function locators(
     claims.push({ owner_ref, state, branch });
   }
   if (row.pr !== undefined) claims.push({ owner_ref, state, pr: prClaim(row.pr, repo) });
-  if (state === "active" && claims.length === 0) throw new Error("no verified ownership locator");
+  if (state === "active" && claims.length === 0 && !gone)
+    throw new Error("no verified ownership locator");
   return claims;
 }
 
@@ -106,4 +125,29 @@ export function planPrefixes(config: AssetsLoad): StatePrefixes {
   const prefixes = validPrefixes(configured);
   if (prefixes === undefined) throw new Error("invalid plan state prefixes");
   return prefixes;
+}
+
+/** A path git printed, without its delimiter only: a directory name may end in a space. */
+export function printedPath(stdout: Uint8Array): string {
+  const end = stdout[stdout.length - 1] === 0x0a ? stdout.length - 1 : stdout.length;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(stdout.subarray(0, end));
+}
+
+export function repository(dir: string): string {
+  const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
+  const git = (...args: string[]) => runGit(spawnTextExec, args, options);
+  const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  if (result.code !== 0) throw new Error("repository unavailable");
+  const common = realpathSync(printedPath(result.stdoutBytes));
+  const origin = git("config", "--get", "remote.origin.url");
+  if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
+  if (origin.code !== 0) throw new Error("origin unavailable");
+  const remote = origin.stdout.trimEnd();
+  const match = pythonRegex(
+    String.raw`^(?:(?:https?|ssh|git)://(?:[^/@]+@)?([^/]+)/|[^@/]+@([^:/]+):)([^\s?#]+)\Z`,
+  ).exec(remote);
+  if (match === null && remote.includes(":")) throw new Error("unsupported origin");
+  if (match === null) return dirname(common);
+  const [, host, scpHost, path] = match;
+  return `${host ?? scpHost}/${path?.replace(pythonRegex(String.raw`(?:\.git)?/?\Z`), "")}`.toLowerCase();
 }
