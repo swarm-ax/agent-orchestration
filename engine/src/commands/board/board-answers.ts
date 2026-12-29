@@ -49,7 +49,7 @@ export function answersOf(
   const days = new Map<string, number>();
   const [first] = pending;
   if (first === undefined) return { asked, commands, days };
-  // Python indexes a file that two plan names reach once; open plans win over closed duplicates.
+  // Python indexes a file that two plan names reach once; last open plan wins, open over closed.
   const realCache = new Map<Plan, string>();
   const real = (plan: Plan): string => {
     let cached = realCache.get(plan);
@@ -61,10 +61,7 @@ export function answersOf(
   };
   const open = new Set(views.map((view) => view.plan));
   const byReal = new Map<string, Plan>();
-  for (const plan of open) {
-    const key = real(plan);
-    if (!byReal.has(key)) byReal.set(key, plan);
-  }
+  for (const plan of open) byReal.set(real(plan), plan);
   for (const plan of all) {
     if (open.has(plan)) continue;
     const key = real(plan);

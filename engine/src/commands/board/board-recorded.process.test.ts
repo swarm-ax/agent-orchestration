@@ -161,6 +161,15 @@ const recorded: Spec[] = [
     plans: { "a.md": decided([asks("a1")]) },
     links: { "b.md": "a.md" },
   },
+  {
+    name: "two open linked plans sharing a ref with a third plan",
+    plans: {
+      "a.md": decided([asks("a1", { ref: "acme/widgets#7" })]),
+      "c.md": decided([asks("c1", { ref: "acme/widgets#7" })]),
+    },
+    links: { "b.md": "a.md" },
+    python: "also: b/a1",
+  },
 ];
 
 const unported: Spec[] = [
