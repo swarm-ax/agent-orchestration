@@ -41,7 +41,14 @@ export function trackedQuotaHold(
       if (!host.journal.verify()) conflictDefer("the host changed meanwhile");
     };
     const { ref, runId } = call;
-    const at = { ledger: ledgerOf(host), ref, runId, nowMs: host.now.ms, verify };
+    const at = {
+      ledger: ledgerOf(host),
+      ref,
+      runId,
+      nowMs: host.now.ms,
+      verify,
+      capMarks: held.capMarks,
+    };
     written = writeQuotaHold({ ...holdInputs(call, host, env), ...at }, hold, env);
   } catch (error) {
     if (mustSurface(error)) throw error;
