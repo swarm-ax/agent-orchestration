@@ -33,19 +33,16 @@ await runCases([
   {
     name: "resumed provider mismatch",
     args: [...flags({ "--provider": "codex" }), "--resumed"],
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
     name: "resumed model mismatch",
     args: [...flags({ "--model": "gpt-6-2-sol" }), "--resumed"],
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
     name: "resumed effort mismatch",
-    args: [...flags({ "--effort": "low" }), "--resumed"],
-    defers: true,
-    refused: true,
+    args: [...flags({ "--effort": "low", "--assets": "../home/assets.yaml" }), "--resumed"],
+    oracleExitCode: 3,
   },
 ]);

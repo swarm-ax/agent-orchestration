@@ -15,6 +15,7 @@ export type Plan = {
   subject: Pick<Subject, "repo" | "ref" | "identity">;
   receipt: PyObject | null;
   settings: DispatchSettings;
+  resolution?: string | null | undefined;
   run: string;
   worker?: string | undefined;
   adopted?: string | undefined;

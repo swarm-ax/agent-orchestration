@@ -6,6 +6,30 @@ import { modelSnapshotBase } from "../reviewer-selection/text.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { deferNow, effectiveAssets, flagValue, type readArgs } from "./result.ts";
 
+export type T3Pool = { id: string; canonical: string; pool: YamlMap | undefined };
+
+export const t3EffortOptions = ["effort", "reasoningEffort", "thought_level"];
+
+export function effortKey({ id, canonical, pool: configuredPool }: T3Pool): string | undefined {
+  const explicit = configuredPool?.get("effort_key");
+  if (typeof explicit === "string" && pyStrip(explicit) !== "") return pyStrip(explicit);
+  const prefixes = ["claudeAgent", "codex", "antigravity"];
+  return t3EffortOptions[
+    prefixes.findIndex((prefix) => id.startsWith(prefix) || canonical.startsWith(prefix))
+  ];
+}
+
+export function tierKey(
+  { id, canonical, pool: configuredPool }: T3Pool,
+  catalog: Catalog,
+): string | undefined {
+  const value: unknown = providerQuirk(catalog, configuredPool, id, canonical, "t3_tier_option");
+  if (value === UNPROVEN) deferNow("observed settings need Python: pool policy");
+  if (value !== undefined && value !== null && typeof value !== "string")
+    deferNow("observed settings need Python: t3_tier_option");
+  return value === null || value === "" ? undefined : value;
+}
+
 export const efforts = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 export const fields = ["provider", "model", "effort", "service_tier"] as const;

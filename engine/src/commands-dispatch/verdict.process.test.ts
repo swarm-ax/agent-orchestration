@@ -126,8 +126,8 @@ const cases: Case[] = [
     name: "rows of another number",
     ledger: lines(receipt(), round({ ref: "github.com/o/r#120", ref_identity: null })),
   },
-  { name: "a held dispatch", before: held, defers: true },
-  { name: "a hold without its row", before: held, rewrite: lines(receipt()), defers: true },
+  { name: "a held dispatch", before: held, oracleExitCode: 0 },
+  { name: "a hold without its row", before: held, rewrite: lines(receipt()), oracleExitCode: 0 },
   { name: "invalid gate index", files: { "ledger.jsonl.gates.json": "[]" }, defers: true },
   { name: "a ref outside github.com", args: flags({ "--ref": "o/r#12" }), defers: true },
   { name: "another repository", ledger: lines(receipt({ repo: "s" })) },
@@ -154,7 +154,11 @@ const cases: Case[] = [
   { name: "other provider", args: flags({ "--provider": "codex" }), oracleExitCode: 3 },
   { name: "other model", args: flags({ "--model": "claude-sonnet-5-5" }), oracleExitCode: 3 },
   { name: "other executed", args: flags({ "--executed-model": "nothing" }), oracleExitCode: 3 },
-  { name: "other effort", args: flags({ "--effort": "low" }), defers: true },
+  {
+    name: "other effort",
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
+    oracleExitCode: 3,
+  },
   { name: "fast tier", args: flags({ "--service-tier": "fast" }), oracleExitCode: 3 },
   { name: "unknown model", args: flags({ "--model": "unknown" }) },
   {

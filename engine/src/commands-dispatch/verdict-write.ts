@@ -29,6 +29,8 @@ import {
 } from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 
+export { prepareDispatchGate } from "./verdict-gate.ts";
+
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";
 
@@ -160,7 +162,11 @@ function directCheck(
 ): Committed | undefined {
   let checkFailed = false;
   const append = () => {
-    if (cur.plan.settings.off === true || cur.plan.settings.hold !== undefined)
+    if (
+      cur.plan.settings.off === true ||
+      cur.plan.settings.hold !== undefined ||
+      cur.plan.resolution !== undefined
+    )
       return verifyJournal(cur);
     try {
       return (
@@ -233,6 +239,14 @@ function finishHold(
   ]);
 }
 
+function recordsCheckAfterGate(plan: Plan): boolean {
+  return (
+    plan.settings.off !== true &&
+    plan.replayed !== true &&
+    (plan.receipt !== null || plan.slot !== undefined || plan.resolution !== undefined)
+  );
+}
+
 export function record(
   initial: ReadyAttempt,
   rebuild: () => PreparedAttempt,
@@ -266,8 +280,7 @@ export function record(
   const status = off ? "dispatch-check: off" : verdict;
   let checkFailed = outcome.checkFailed === true;
   try {
-    if (!off && plan.replayed !== true && (plan.receipt !== null || plan.slot !== undefined))
-      outcome.write(checkRow(plan), () => undefined);
+    if (recordsCheckAfterGate(plan)) outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;
   }

@@ -113,10 +113,16 @@ const matrix: Case[] = [
     name: "resumed model reconfiguration",
     args: [...flags({ "--model": "gpt-6-2-sol" }), "--resumed"],
   },
-  { name: "resumed effort edit", args: [...flags({ "--effort": "low" }), "--resumed"] },
+  {
+    name: "resumed effort edit",
+    args: [...flags({ "--effort": "low", "--assets": "../home/assets.yaml" }), "--resumed"],
+  },
   { name: "provider mismatch", args: flags({ "--provider": "codex" }) },
   { name: "model mismatch", args: flags({ "--model": "gpt-6-2-sol" }) },
-  { name: "effort mismatch", args: flags({ "--effort": "low" }) },
+  {
+    name: "effort mismatch",
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
+  },
   { name: "service_tier mismatch", args: flags({ "--service-tier": "fast" }) },
   { name: "stale receipt", ledger: lines(receipt({ ts: "2026-02-28T11:00:00+00:00" })) },
   { name: "missing receipt", args: flags({ "--selection": "sel-missing" }) },
@@ -140,8 +146,8 @@ const matrix: Case[] = [
     ledger: lines(receipt({ repo: "other", ref: "#12", exact_shorthand: true })),
   },
   {
-    name: "requireNoHold held gate index with mismatch",
-    args: flags({ "--effort": "low" }),
+    name: "held gate index with mismatch",
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
     files: { "ledger.jsonl.gates.json": heldGate },
   },
   {
@@ -254,9 +260,12 @@ for (const spec of matrix) {
   });
 }
 
-await test("a held gate index defers without writing", () => {
+await test("a malformed held gate index defers without writing", () => {
   for (const spec of [
-    { name: "held gate index", files: { "ledger.jsonl.gates.json": heldGate } },
+    {
+      name: "malformed held gate index",
+      files: { "ledger.jsonl.gates.json": heldGate.slice(0, -1) },
+    },
   ]) {
     const folder = realpathSync(mkdtempSync("/tmp/dispatch-nofalse-defer-"));
     try {

@@ -25,10 +25,11 @@ import {
   ownPolicy,
   shadowOf,
 } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
   checkedSettings,
+  type CheckedSettings,
   type DispatchSettings,
   type FileObservation,
   offSettings,
@@ -36,6 +37,7 @@ import {
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
+  type BoundGuard,
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
@@ -43,7 +45,13 @@ import {
   requireAttempt,
   requireSettledOldRows,
 } from "./verdict-state.ts";
-import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+import {
+  adviceOf,
+  prepareDispatchGate,
+  record,
+  type PreparedAttempt,
+  type ReadyAttempt,
+} from "./verdict-write.ts";
 
 export { directObserved } from "./direct-observed.ts";
 
@@ -198,15 +206,28 @@ function settingsOf(
   { row, assets, assetsPath, journal }: Accepted,
   env: DispatchEnv,
   aliasHarness: string | undefined,
-  binding: { run: string; worker: string | undefined },
+  binding: { run: string; prior: BoundGuard | undefined },
   file?: FileObservation,
-): DispatchSettings {
+): CheckedSettings {
   if (!verificationOff(assets)) {
     const catalog = catalogOf(file, args, env.cwd, assetsPath, journal);
-    return checkedSettings(args, row, { assets, assetsPath, catalog, aliasHarness }, binding);
+    return checkedSettings(
+      args,
+      row,
+      { assets, assetsPath, catalog, aliasHarness },
+      {
+        run: file?.run ?? binding.run,
+        worker: file?.rawWorker ?? binding.prior?.worker,
+        legacyReplay: binding.prior?.legacy === true,
+      },
+      file,
+    );
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");
-  return offSettings(row.rung, flagValue(args, "--executed-model"));
+  return {
+    settings: offSettings(row.rung, flagValue(args, "--executed-model")),
+    fingerprint: undefined,
+  };
 }
 
 function decide(
@@ -224,12 +245,12 @@ function decide(
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const project = reviewProject(args, row.repo, assets, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = settingsOf(
+  const comparison = settingsOf(
     args,
     accepted,
     env,
     aliasHarness,
-    { run: checked.run, worker: checked.bound?.worker },
+    { run: checked.run, prior: checked.bound },
     file,
   );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
@@ -239,7 +260,14 @@ function decide(
     repo: checked.subject.repo,
     ref: checked.subject.ref,
   });
-  precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
+  const { settings } = comparison;
+  const { resolution } = prepareDispatchGate(
+    comparison,
+    view.real,
+    { repo: checked.subject.repo, ref: checked.subject.ref },
+    args.flags.has("--final-review"),
+    checked.bound,
+  );
   if (view.malformed !== 0) deferNow("ledger line needs Python");
   const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;
@@ -268,6 +296,7 @@ function decide(
     subject: checked.subject,
     receipt: checked.receipt,
     settings,
+    resolution,
     run: checked.run,
     adopted,
     worker,

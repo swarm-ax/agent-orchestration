@@ -307,8 +307,9 @@ for (const form of forms) {
   });
 }
 
-void test("an unbound dispatch mismatch defers before any write", () => {
+void test("an unbound dispatch with a malformed gate index defers before any write", () => {
   build(false);
+  writeFileSync(join(home, ".config/agent-orchestration/ledger.jsonl.gates.json"), "{");
   const argv = [
     "--ref",
     "item-7",

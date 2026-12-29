@@ -206,12 +206,12 @@ const pausedCases: Case[] = [short, issue].map((form) => ({
   files: paused("item A", form.ref),
 }));
 
-// Python settles the gate; the engine leaves a held one to it, as for a pull URL.
+// A verified observation resolves the existing gate under either ref spelling.
 const gated: Case[] = [short, issue].map((form) => ({
   name: `${form.ref} beside its own held dispatch-check`,
   ...of(form),
   before: flags({ "--ref": form.ref, "--effort": "low" }),
-  defers: true,
+  oracleExitCode: 0,
 }));
 
 const capped: Case[] = [short, issue].map((form) => ({

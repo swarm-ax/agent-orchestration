@@ -223,8 +223,7 @@ void test("flag-based observation records a mismatch for the fast tier, matching
   assert.equal(assertMatchesPython(liveArgs({ "--service-tier": "fast" })), 3);
 });
 
-void test("flag-based observation defers safely on effort edits and a held gate", () => {
-  assertDefers(liveArgs({ "--effort": "low" }));
+void test("flag-based observation defers safely on a malformed gate index", () => {
   assertDefers(liveArgs(), {
     homeFiles: {
       "ledger.jsonl.gates.json": JSON.stringify({

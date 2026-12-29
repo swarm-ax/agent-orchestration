@@ -88,21 +88,21 @@ await runCases([
     oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(approved_fast\)`),
   },
   {
-    name: "lower effort alone defers for the effort edit",
-    args: flags({ "--effort": "low" }),
-    defers: true,
+    name: "lower effort alone records the effort edit",
+    args: flags({ "--effort": "low", "--assets": "../home/assets.yaml" }),
+    oracleExitCode: 3,
     oracleOutput: pythonRegex(String.raw`then rerun select`),
   },
   {
-    name: "resumed mismatch defers for the reconfiguration",
+    name: "resumed mismatch records the reconfiguration",
     args: [...flags({ "--effort": "xhigh" }), "--resumed"],
-    defers: true,
+    oracleExitCode: 3,
     oracleOutput: pythonRegex(String.raw`reconfigure the same thread`),
   },
   {
-    name: "an already held gate defers without writes",
+    name: "an already held gate is resolved",
     before: flags({ "--effort": "xhigh" }),
     args: flags(),
-    defers: true,
+    oracleExitCode: 0,
   },
 ]);

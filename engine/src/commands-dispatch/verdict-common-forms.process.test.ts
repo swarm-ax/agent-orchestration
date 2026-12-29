@@ -292,10 +292,9 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "unverified with supplied effort mismatch defers",
-    args: t3({ "--model": null, "--effort": "low" }),
-    defers: true,
-    refused: true,
+    name: "unverified with supplied effort mismatch records a hold",
+    args: t3({ "--model": null, "--effort": "low", "--assets": "../home/assets.yaml" }),
+    oracleExitCode: 3,
   },
   {
     name: "unverified with fast tier",

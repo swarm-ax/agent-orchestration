@@ -1,13 +1,12 @@
 // The mismatch result of _check_dispatch and the inputs Python records for its gate.
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import { gateDigest } from "../commands/ledger/gate-rows.ts";
-import { preference, type YamlMap } from "../core/entry.ts";
+import { preference } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { type Catalog, truthy } from "../reviewer-selection/catalog.ts";
 import { modelPolicy } from "../reviewer-selection/policy.ts";
 import { norm } from "../reviewer-selection/text.ts";
 import { isAscii, pyRepr, serviceTiers } from "./pycompat.ts";
 import { deferNow, flagValue, type readArgs } from "./result.ts";
+import { grants, holdDigest, type Binding } from "./settings-fingerprint.ts";
 import {
   canonicalPool,
   isStandardTier,
@@ -19,13 +18,11 @@ import {
   fields,
   type VerifiedSettings,
 } from "./settings-normalize.ts";
+import { recoveryFor, type Selection, type SettingsScope as Scope } from "./settings-recovery.ts";
 
 const poolId = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
-type Selection = Record<(typeof fields)[number], string>;
-type Scope = { assets: YamlMap; catalog: Catalog; aliasHarness: string | undefined };
 type Args = ReturnType<typeof readArgs>;
-type Binding = { run: string; worker: string | undefined };
-
+export type { Binding } from "./settings-fingerprint.ts";
 type SettingsHold = {
   mismatches: string[];
   reason: string;
@@ -33,13 +30,10 @@ type SettingsHold = {
   decision: string;
 };
 export type DispatchSettings = VerifiedSettings & { hold?: SettingsHold };
-
-function grants(raw: unknown): string[] {
-  if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw) || !raw.every((item) => typeof item === "string" && isAscii(item)))
-    deferNow("dispatch approval needs Python");
-  return raw as string[];
-}
+export type CheckedSettings = {
+  settings: DispatchSettings;
+  fingerprint: (() => string) | undefined;
+};
 
 function isFast(scope: Scope, provider: string, tier: string): boolean {
   const [id, pool] = canonicalPool(scope.assets, provider, scope.aliasHarness);
@@ -155,12 +149,15 @@ function compare(
     tier !== null && !isFast(scope, rawProvider ?? expected.provider, tier)
       ? "default"
       : normalizedTier;
+  const target = { ...expected };
   expected.provider = canonicalPool(scope.assets, expected.provider, scope.aliasHarness)[0];
+  if (provider === expected.provider && rawProvider !== null) target.provider = rawProvider;
   if (model !== null) expected.model = canonical(expected.model);
   return {
     reported: { provider, model: model === null ? null : canonical(model), effort, service_tier },
     executed,
     avoidNames,
+    target,
   };
 }
 
@@ -192,7 +189,7 @@ function reasonsFor(
   allowed: boolean,
   resolve: ReturnType<typeof snapshotResolver>,
   hasAvoid: boolean,
-): string[] {
+) {
   const { assets, aliasHarness } = scope;
   const mismatches: string[] = fields.filter((key) => effective[key] !== expected[key]);
   const actualTier = serviceTiers.indexOf(effective.service_tier);
@@ -210,9 +207,9 @@ function reasonsFor(
     mismatches.push(
       ...spend(scope, effective, false, resolve).filter((reason) => !denied.includes(reason)),
     );
+  if (hasAvoid) denied.push("model_policy");
   mismatches.push(...denied);
-  if (hasAvoid) mismatches.push("model_policy");
-  return mismatches;
+  return { mismatches, denied };
 }
 
 export function hold(
@@ -221,6 +218,8 @@ export function hold(
   scope: Scope,
   binding: Binding | undefined,
   assetsPath: string,
+  candidates: unknown,
+  observedWorker: string | undefined,
 ): DispatchSettings {
   const { assets, catalog } = scope;
   const resolve = snapshotResolver(catalog);
@@ -236,7 +235,7 @@ export function hold(
   const metered = args.flags.has("--pay-per-use-approved");
   const pay = preference(assets, "pay_per_use") ?? null;
   const avoid = avoided(scope, resolve, avoidNames);
-  const mismatches = reasonsFor(
+  const { mismatches, denied } = reasonsFor(
     scope,
     expected,
     effective,
@@ -245,13 +244,19 @@ export function hold(
     avoid.length > 0,
   );
   if (mismatches.length === 0) deferNow("dispatch settings need Python");
-  const effort = efforts.indexOf(effective.effort);
-  const effortEdit = effort >= 0 && effort < efforts.indexOf(expected.effort);
-  if (effortEdit && mismatches.length === 1 && mismatches[0] === "effort")
-    deferNow("dispatch effort edit needs Python");
-
-  const edit = avoidEdit(avoid, flagValue(args, "--assets") ?? assetsPath);
-  const digest = holdDigest(scope, expected, observation, metered, binding, edit);
+  const path = flagValue(args, "--assets") ?? assetsPath;
+  const edit = avoidEdit(avoid, path);
+  const { decision, effortChange } = recoveryFor(scope, expected, {
+    target: observation.target,
+    observedEffort: effective.effort,
+    observedWorker,
+    path,
+    candidates,
+    mismatches,
+    resumed: args.flags.has("--resumed"),
+    denied: denied.length > 0,
+  });
+  const digest = holdDigest(scope, expected, observation, metered, binding, edit, effortChange);
   const reason =
     edit !== undefined
       ? "model-policy"
@@ -260,16 +265,18 @@ export function hold(
           )
         ? "spend-approval"
         : "settings-mismatch";
-  const decision =
-    "stop the worker using the harness cancellation control; confirm it stopped, then rerun select and redispatch" +
-    (edit === undefined ? "" : "; " + edit);
   return {
     ...expected,
     executed,
     requested: { provider: expected.provider, model: expected.model, effort: expected.effort },
     reported,
     missing,
-    hold: { mismatches, reason, digest, decision },
+    hold: {
+      mismatches,
+      reason,
+      digest,
+      decision: decision + (edit === undefined ? "" : "; " + edit),
+    },
   };
 }
 
@@ -278,46 +285,23 @@ function avoidEdit(avoid: string[], path: string): string | undefined {
   return `if the owner lifts the restriction, remove ${avoid.map(pyRepr).join(", ")} from preferences.models.avoid in ${path}; rerun select`;
 }
 
-function holdDigest(
-  { assets, aliasHarness }: Scope,
+/** The fingerprint of a verified observation is only needed when a matching gate is held. */
+export function passDigest(
+  args: Args,
+  verified: VerifiedSettings["reported"],
+  scope: Scope,
   expected: Selection,
-  { reported, executed }: ReturnType<typeof compare>,
-  metered: boolean,
   binding: Binding | undefined,
-  edit: string | undefined,
 ): string {
-  const pay = preference(assets, "pay_per_use") ?? null;
-  const approved = (key: "approved_fast" | "approved_emergency"): PyJson => {
-    const raw = preference(assets, key) ?? null;
-    return raw === null ? null : grants(raw).map((target): PyJson => target);
-  };
-  const meteredPolicy =
-    typeof pay === "string"
-      ? pay
-      : pay === null
-        ? null
-        : deferNow("dispatch metered preference needs Python");
-  const inputs = new Map<string, PyJson>([
-    ["expected", selectionMap(expected)],
-    ["reported", selectionMap(reported)],
-    ["harness", aliasHarness ?? null],
-    ["spend", [approved("approved_fast"), approved("approved_emergency"), meteredPolicy]],
-    ["metered_approved", metered],
-  ]);
-  if (binding !== undefined)
-    inputs.set(
-      "binding",
-      selectionMap({ run: binding.run || null, worker: binding.worker ?? null, executed }),
-    );
-  if (edit !== undefined) inputs.set("model_avoid_edit", edit);
-  return gateDigest(inputs);
-}
-
-function selectionMap(selected: Record<string, string | null>): PyObject {
-  const map = new Map<string, PyJson>();
-  for (const [key, value] of Object.entries(selected)) {
-    if (typeof value === "string") map.set(key, value);
-    else map.set(key, null);
-  }
-  return map;
+  const reported = compare(args, expected, scope, snapshotResolver(scope.catalog));
+  if (fields.some((field) => reported.reported[field] !== verified[field]))
+    deferNow("dispatch resolution settings need Python");
+  return holdDigest(
+    scope,
+    expected,
+    reported,
+    args.flags.has("--pay-per-use-approved"),
+    binding,
+    undefined,
+  );
 }
