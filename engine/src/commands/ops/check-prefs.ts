@@ -104,6 +104,7 @@ const RULES = new Map<string, Rule>([
       (value instanceof Map && [...value.values()].every((floor) => typeof floor === "number")),
   ],
   ["daemon.mode", oneOf("off auto on")],
+  ["queue_watch.delivery", oneOf("off t3")],
   ["daemon.durability", oneOf("off on")],
   ["daemon.event_capacity", whole(1, 65_536)],
   ["daemon.http_port", whole(0, 65_535)],

@@ -1,4 +1,4 @@
-import type { Transport } from "./github.ts";
+import type { Reply, Transport } from "./github.ts";
 import { adoptHead, endWatch, readRecords, readWatch, SHA, tidy, type Watch } from "./store.ts";
 
 const HOUR = 3_600_000;
@@ -68,14 +68,25 @@ export function parsePulls(body: string, pr: number | undefined): Pull[] {
   }));
 }
 
-function requestState(github: Transport, now: () => number) {
+type Reader = {
+  cache: Map<string, Cached>;
+  pause(): number;
+  get(
+    path: string,
+    pr: number | undefined,
+    signal: AbortSignal,
+  ): Promise<Pull[] | null | undefined>;
+  request(path: string, etag: string, signal?: AbortSignal): Promise<Reply | undefined>;
+};
+
+export function requestState(github: Transport, now: () => number): Reader {
   const cache = new Map<string, Cached>();
   let until = 0;
   let hourStart = now();
   let spent = 0;
   const pause = () => Math.max(0, until - now());
-  const get = async (path: string, pr: number | undefined, signal: AbortSignal) => {
-    if (stopped(signal) || pause() > 0) return undefined;
+  const request = async (path: string, etag: string, signal?: AbortSignal) => {
+    if ((signal !== undefined && stopped(signal)) || pause() > 0) return undefined;
     if (now() - hourStart >= HOUR) {
       hourStart = now();
       spent = 0;
@@ -84,11 +95,15 @@ function requestState(github: Transport, now: () => number) {
       until = hourStart + HOUR;
       return undefined;
     }
-    const prior = cache.get(path);
-    const response = await github.get(path, prior?.etag ?? "");
+    const response = await github.get(path, etag);
     until = response.pauseMs === undefined ? 0 : now() + Math.max(response.pauseMs, 1000);
-    if (stopped(signal)) return undefined;
     if (response.status !== 304) spent++;
+    return signal !== undefined && stopped(signal) ? undefined : response;
+  };
+  const get = async (path: string, pr: number | undefined, signal: AbortSignal) => {
+    const prior = cache.get(path);
+    const response = await request(path, prior?.etag ?? "", signal);
+    if (response === undefined) return undefined;
     if (response.status === 304 && prior !== undefined) {
       cache.set(path, { pulls: prior.pulls, etag: response.etag });
       return prior.pulls;
@@ -99,10 +114,9 @@ function requestState(github: Transport, now: () => number) {
     cache.set(path, { pulls, etag: response.etag });
     return pulls;
   };
-  return { cache, pause, get };
+  return { cache, pause, get, request };
 }
 
-type Reader = ReturnType<typeof requestState>;
 async function list(reader: Reader, repo: string, watches: Watch[], signal: AbortSignal) {
   const found = new Map<number, Pull>();
   for (let page = 1; page <= MAX_PAGES; page++) {
@@ -145,8 +159,12 @@ function byRepository(dir: string): { repos: Map<string, Watch[]>; error: string
   return { repos, error };
 }
 
-export function createCheck(dir: string, github: Transport, now: () => number) {
-  const reader = requestState(github, now);
+export function createCheck(
+  dir: string,
+  github: Transport,
+  now: () => number,
+  reader = requestState(github, now),
+) {
   const missing = new Map<string, { since: number; next: number }>();
   let tidyAt = Number.NEGATIVE_INFINITY;
   const inspect = async (

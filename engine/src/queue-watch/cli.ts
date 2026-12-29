@@ -27,7 +27,7 @@ function status(dir: string, env: Env): number {
   out(`notices waiting for delivery: ${waiting}`);
   const held = heldNoticeLine(env, now, records);
   if (held !== "") console.error(held);
-  else if (health !== "running") out(RETRY_ACTION);
+  if (health !== "running") out(RETRY_ACTION);
   const problems = listed.filter(({ problem }) => problem !== "");
   for (const { problem } of problems) console.error(`error: ${problem}`);
   return problems.length === 0 && held === "" ? 0 : 2;

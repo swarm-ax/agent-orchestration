@@ -57,16 +57,16 @@ function fixture(t: TestContext, customHome = false) {
   };
 }
 
-void test("an absent or invalid installation is silent", async (t) => {
+void test("an absent or invalid installation is silent", (t) => {
   const fx = fixture(t);
-  assert.equal(await fx.create(), null);
+  assert.equal(fx.create(), null);
   writeFileSync(fx.state, "{");
-  assert.equal(await fx.create(), null);
+  assert.equal(fx.create(), null);
   fx.install("../outside", "process.exit(0)");
   fx.activate("../outside");
-  assert.equal(await fx.create(), null);
+  assert.equal(fx.create(), null);
   fx.activate("1.0.0");
-  assert.equal(await fx.create(), null);
+  assert.equal(fx.create(), null);
   assert.deepEqual(fx.reasons, []);
 });
 
@@ -81,7 +81,7 @@ void test("the custom home supplies both the child context and the canonical dat
   `,
   );
   fx.activate("1.0.0");
-  const first = await fx.create();
+  const first = fx.create();
   assert.ok(first);
   assert.equal(first.database, null);
   const db = join(fx.root, "actual.sqlite");
@@ -89,7 +89,7 @@ void test("the custom home supplies both the child context and the canonical dat
   mkdirSync(join(fx.home, "userdata"));
   symlinkSync(db, join(fx.home, "userdata", "statev2.sqlite"));
 
-  const adapter = await fx.create();
+  const adapter = fx.create();
   assert.ok(adapter);
   assert.equal(adapter.database, db);
   const notice = "- café\n`literal` $(exit 42) ' \"\n";
@@ -107,7 +107,7 @@ void test("a live adapter follows activeVersion and never falls back after it di
   fx.install("1.0.0", 'fs.writeFileSync(process.env.RESULT, "old");');
   const current = fx.install("2.0.0-nightly.123", 'fs.writeFileSync(process.env.RESULT, "new");');
   fx.activate("1.0.0");
-  const adapter = await fx.create();
+  const adapter = fx.create();
   assert.ok(adapter);
   assert.equal(await adapter.send("thread-id", "first"), true);
   assert.equal(readFileSync(fx.result, "utf8"), "old");
@@ -123,7 +123,7 @@ void test("unsafe thread arguments and process failures produce fixed diagnostic
   const fx = fixture(t);
   const binary = fx.install("1.0.0", "process.stderr.write(fs.readFileSync(0)); process.exit(7);");
   fx.activate("1.0.0");
-  const adapter = await fx.create();
+  const adapter = fx.create();
   assert.ok(adapter);
   assert.equal(await adapter.send("--help", "private notice"), false);
   assert.equal(await adapter.send("thread-id", "private notice"), false);
@@ -154,7 +154,7 @@ for (const ignoresTerm of [false, true]) {
     `,
     );
     fx.activate("1.0.0");
-    const adapter = await fx.create({ timeoutMs: 500, graceMs: 100 });
+    const adapter = fx.create({ timeoutMs: 500, graceMs: 100 });
     assert.ok(adapter);
     assert.equal(await adapter.send("thread-id", "notice"), false);
     assert.deepEqual(fx.reasons, ["T3 send timed out"]);

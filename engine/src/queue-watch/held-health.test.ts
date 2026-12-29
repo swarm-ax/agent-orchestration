@@ -74,7 +74,7 @@ void test("status and board share one line for observed active holds", (t) => {
   assert.ok(status.stdout.includes("notices waiting for delivery: 3"));
   assert.equal(
     status.stdout.some((line) => line.startsWith("action:")),
-    false,
+    true,
   );
   assert.deepEqual(f.board(), { ...text, stderr: LINE + "\n" });
   assert.deepEqual(f.board(["--json"]), { ...json, stderr: LINE + "\n" });

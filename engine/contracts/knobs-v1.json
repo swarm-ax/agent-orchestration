@@ -103,6 +103,7 @@
     "prod_changes",
     "prod_remote",
     "prod_window_override",
+    "queue_watch.delivery",
     "quota.high_risk_reserve_percent",
     "quota.pacing",
     "quota.reading_max_age_minutes",

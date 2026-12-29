@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { addWatch, readRecords, stateDir, tryLock } from "./store.ts";
+import { CLI, fixture, until } from "./service.fixture.ts";
+import { addWatch, endWatch, readRecords, tryLock } from "./store.ts";
 
-const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const ENTRIES = [CLI, fileURLToPath(new URL("../native.ts", import.meta.url))];
 const HEAD = "a".repeat(40);
 const PR = { number: 1, head: { sha: HEAD }, state: "closed", labels: [], html_url: "" };
@@ -22,35 +20,6 @@ const WATCH = {
   labels: [],
   inspect: "",
 };
-
-function fixture(t: TestContext, gh: string) {
-  const home = mkdtempSync(join(tmpdir(), "ao-queue-service-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const env = { HOME: home, PATH: `${home}${delimiter}/usr/bin${delimiter}/bin` };
-  const dir = stateDir(env);
-  assert.ok(dir !== undefined);
-  writeFileSync(join(home, "gh"), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
-  const args = (entry: string, argv: string[]) => [entry, "queue-watch", ...argv];
-  const run = (argv: string[], entry = CLI, nodeArgs: string[] = []) =>
-    spawnSync(process.execPath, [...nodeArgs, ...args(entry, argv)], {
-      env,
-      encoding: "utf8",
-      timeout: 4000,
-    });
-  const start = (entry: string) => {
-    const child = spawn(process.execPath, args(entry, ["serve"]), { env, stdio: "ignore" });
-    t.after(() => {
-      child.kill("SIGKILL");
-    });
-    return child;
-  };
-  return { home, dir, run, start };
-}
-
-async function until(check: () => boolean) {
-  for (let i = 0; i < 300 && !check(); i++) await delay(10);
-  assert.ok(check(), "service did not reach the expected state");
-}
 
 void test("enabled is read without treating the state lock as a running service", (t) => {
   const f = fixture(t, "exit 99");
@@ -163,5 +132,232 @@ void test(
     child.kill("SIGTERM");
     assert.deepEqual(await exited, [0, null]);
     assert.ok(f.run(["status"]).stdout.startsWith("queue-watch: not running\n"));
+  },
+);
+
+// Route                        Answer                      Defers / must never happen
+// Off or missing executable    Watch as before             Pending unchanged, no delivery reads
+// Executable, missing database  Visible hold                Keep pending; resolve next cycle
+// Question during forge read    Visible hold                Fake CLI receives nothing
+// Send refuses                  Back off this notice        Watch other PRs; no delivered record
+// Send accepts                  Commit acknowledgement      Never acknowledge before exit 0
+// Skill replaced during send    Finish and exit 0            No second send from old version
+
+const PREFIX = "orchestration_v2_projection_";
+const GH_DELIVERY = GH_CLOSED.replace(JSON.stringify(PR), JSON.stringify({ ...PR, merged: false }));
+
+function deliveryFixture(t: TestContext, script = 'cat >"$HOME/sent"') {
+  const f = fixture(t, GH_DELIVERY);
+  f.env.T3CODE_HOME = "~/custom";
+  const assets = join(f.home, "assets.yaml");
+  f.env.AGENT_ORCHESTRATION_ASSETS = assets;
+  const t3 = join(f.home, "custom", "runtime");
+  const executable = join(t3, "versions", "1", "t3");
+  mkdirSync(join(t3, "versions", "1"), { recursive: true });
+  writeFileSync(executable, "#!/bin/sh\n" + script, { mode: 0o755 });
+  const active = join(t3, "service-state.json");
+  writeFileSync(active, '{"activeVersion":"1"}');
+  const detected = Date.now() - 60_000;
+  const watch = addWatch(f.dir, { ...WATCH, head: HEAD }, detected);
+  endWatch(f.dir, watch, { outcome: "closed", url: "" }, detected);
+  const database = join(f.home, "custom", "userdata", "statev2.sqlite");
+  const enable = () => writeFileSync(assets, "preferences:\n  queue_watch:\n    delivery: t3\n");
+  const createDatabase = (question: boolean, version = 2) => {
+    mkdirSync(join(database, ".."), { recursive: true });
+    const db = new DatabaseSync(database);
+    try {
+      db.exec(`
+        CREATE TABLE ${PREFIX}metadata(projection_name TEXT, schema_version INTEGER);
+        INSERT INTO ${PREFIX}metadata VALUES ('thread-projections',${version});
+        CREATE TABLE ${PREFIX}threads(thread_id TEXT, archived_at TEXT, deleted_at TEXT);
+        INSERT INTO ${PREFIX}threads VALUES ('${WATCH.thread}',NULL,NULL);
+        CREATE TABLE ${PREFIX}runtime_requests(thread_id TEXT, kind TEXT, status TEXT);
+        ${question ? `INSERT INTO ${PREFIX}runtime_requests VALUES ('${WATCH.thread}','user_input','pending');` : ""}
+      `);
+    } finally {
+      db.close();
+    }
+  };
+  return {
+    ...f,
+    active,
+    enable,
+    createDatabase,
+    sent: join(f.home, "sent"),
+    record: () => readRecords(f.dir)[0]?.record,
+  };
+}
+
+void test("delivery opts in, holds without a database or during a question, and records true", (t) => {
+  const f = deliveryFixture(t);
+  const check = () => {
+    const run = f.run(["serve", "--once"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr, "");
+  };
+  check();
+  assert.equal(f.record()?.pending[0]?.held, undefined);
+  f.enable();
+  check();
+  assert.equal(f.record()?.pending[0]?.held?.reason, "snapshot-unreadable");
+  f.createDatabase(true);
+  check();
+  assert.equal(f.record()?.pending[0]?.held?.reason, "question");
+  assert.equal(existsSync(f.sent), false);
+  rmSync(join(f.home, "custom", "userdata"), { recursive: true });
+  f.createDatabase(false);
+  check();
+  assert.equal(
+    readFileSync(f.sent, "utf8").split("\n")[0],
+    "Automatic tool notice. This answers no question.",
+  );
+  assert.equal(f.record()?.pending.length, 0);
+  assert.equal(f.record()?.delivered.length, 1);
+  rmSync(f.sent);
+  check();
+  assert.equal(existsSync(f.sent), false);
+});
+
+void test("opted-in delivery with no T3 leaves the notice untouched and stays quiet", (t) => {
+  const f = deliveryFixture(t);
+  f.enable();
+  rmSync(f.active);
+  const run = f.run(["serve", "--once"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stderr, "");
+  assert.equal(f.record()?.pending[0]?.held, undefined);
+  assert.equal(existsSync(f.sent), false);
+});
+
+void test("the installed version changes during a send", { timeout: 8000 }, async (t) => {
+  const f = deliveryFixture(
+    t,
+    'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"',
+  );
+  f.enable();
+  f.env.AO_SKILL_DIR = f.home;
+  const skill = join(f.home, "SKILL.md");
+  writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+  const stderr: string[] = [];
+  const child = f.start(CLI, stderr);
+  const exited = once(child, "close");
+  await until(() => f.record()?.pending[0]?.held?.reason === "snapshot-unreadable");
+  f.createDatabase(false);
+  const watchPath = readRecords(f.dir)[0]?.path;
+  assert.ok(watchPath !== undefined);
+  writeFileSync(watchPath, readFileSync(watchPath));
+  await until(() => existsSync(join(f.home, "sending")));
+  writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+  renameSync(skill + ".new", skill);
+  assert.equal(f.record()?.pending.length, 1);
+  writeFileSync(join(f.home, "finish"), "");
+  assert.deepEqual(await exited, [0, null]);
+  assert.equal(f.record()?.delivered.length, 1);
+  assert.equal(
+    stderr.join(""),
+    "queue-watch: installed skill version changed; exiting for supervisor restart\n",
+  );
+});
+
+// An idle queue still needs a compatible snapshot before relying on delivery.
+void test("idle delivery health requires a real compatible T3 snapshot", (t) => {
+  for (const [schema, expected] of [
+    [3, "ok"],
+    [2, "t3"],
+  ] as const) {
+    const f = deliveryFixture(t);
+    rmSync(join(f.dir, "watches"), { recursive: true });
+    f.enable();
+    f.createDatabase(false, schema);
+    const run = f.run(["serve", "--once"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readFileSync(join(f.dir, "watches", "health"), "utf8"), expected);
+  }
+});
+
+void test(
+  "a new process clears the last service's delivery health before its first forge read",
+  { timeout: 8000 },
+  async (t) => {
+    const f = fixture(
+      t,
+      'touch "$HOME/checking"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done',
+    );
+    addWatch(f.dir, WATCH, Date.now());
+    const health = join(f.dir, "watches", "health");
+    writeFileSync(health, "t3");
+    const child = f.start(CLI);
+    const exited = once(child, "exit");
+    await until(() => existsSync(join(f.home, "checking")));
+    assert.equal(readFileSync(health, "utf8"), "ok");
+    writeFileSync(join(f.home, "finish"), "");
+    child.kill("SIGTERM");
+    assert.deepEqual(await exited, [0, null]);
+  },
+);
+
+for (const mode of ["off", "no T3"]) {
+  void test(
+    `a skill update keeps watching when delivery is ${mode}`,
+    { timeout: 8000 },
+    async (t) => {
+      const f = deliveryFixture(t);
+      if (mode === "no T3") {
+        f.enable();
+        rmSync(f.active);
+      }
+      f.env.AO_SKILL_DIR = f.home;
+      const skill = join(f.home, "SKILL.md");
+      writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+      const child = f.start(CLI);
+      const exited = once(child, "exit");
+      await until(() => existsSync(join(f.dir, "watches", "health")));
+      writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+      renameSync(skill + ".new", skill);
+      addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+      const watched = until(() => f.record()?.watch === null);
+      assert.equal(
+        await Promise.race([watched.then(() => "watched"), exited.then(() => "exited")]),
+        "watched",
+      );
+      child.kill("SIGTERM");
+      assert.deepEqual(await exited, [0, null]);
+      assert.equal(existsSync(f.sent), false);
+    },
+  );
+}
+
+void test(
+  "enabling delivery reloads a skill update observed while delivery was off",
+  { timeout: 8000 },
+  async (t) => {
+    const f = deliveryFixture(t);
+    f.createDatabase(false);
+    f.env.AO_SKILL_DIR = f.home;
+    const skill = join(f.home, "SKILL.md");
+    writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+    const stderr: string[] = [];
+    const child = f.start(CLI, stderr);
+    const exited = once(child, "close");
+    await until(() => existsSync(join(f.dir, "watches", "health")));
+    writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+    renameSync(skill + ".new", skill);
+    addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+    await until(() => f.record()?.watch === null);
+    assert.equal(existsSync(f.sent), false);
+
+    f.enable();
+    addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+    const resumed = until(() => f.record()?.watch === null);
+    assert.equal(
+      await Promise.race([exited.then(() => "reloaded"), resumed.then(() => "watched")]),
+      "reloaded",
+    );
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(
+      stderr.join(""),
+      "queue-watch: installed skill version changed; exiting for supervisor restart\n",
+    );
+    assert.equal(existsSync(f.sent), false);
   },
 );

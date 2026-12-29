@@ -12,17 +12,24 @@ export const serviceLock = (dir: string): string => join(dir, "service.lock");
 
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 
-export function healthWriter(dir: string): (healthy: boolean, now: number) => void {
+export function healthWriter(
+  dir: string,
+): (healthy: boolean, now: number, delivery?: boolean) => void {
   let saved: string | undefined;
   let time = 0;
-  return (healthy: boolean, now: number): void => {
-    const next = healthy ? "ok" : "failed";
+  return (healthy: boolean, now: number, delivery = false): void => {
+    const next = healthy ? (delivery ? "t3" : "ok") : "failed";
     if (saved === next && now - time < HEARTBEAT) return;
     // The store tidies leftover staged files in this folder after an interrupted write.
     replaceFile(join(dir, "watches"), "health", next);
     saved = next;
     time = now;
   };
+}
+
+/** A new lease must earn delivery health on its own first pass. */
+export function invalidateDeliveryHealth(dir: string, now: number): void {
+  if (checked(dir, now) === "t3") replaceFile(join(dir, "watches"), "health", "ok");
 }
 
 function checked(dir: string, now: number): string {
@@ -33,9 +40,11 @@ function checked(dir: string, now: number): string {
       const meta = fstatSync(fd);
       if (!meta.isFile() || now - meta.mtimeMs > 2 * HEARTBEAT + 120_000) return "no recent check";
       const bytes = Buffer.alloc(2);
-      return meta.size === 2 && readSync(fd, bytes) === 2 && bytes.toString() === "ok"
-        ? ""
-        : "last check failed";
+      if (meta.size === 2 && readSync(fd, bytes) === 2) {
+        const value = bytes.toString();
+        if (value === "ok" || value === "t3") return value;
+      }
+      return "last check failed";
     } finally {
       closeSync(fd);
     }
@@ -65,13 +74,18 @@ export function hasServiceLease(dir: string): boolean {
 }
 
 /** The marker records install intent. The exclusive service lease establishes liveness. */
-export function inspectService(dir: string, now: number): { active: boolean; status: string } {
+export function inspectService(
+  dir: string,
+  now: number,
+): { active: boolean; status: string; delivery?: boolean } {
   const enabled = stat(join(dir, "enabled"));
   if (enabled !== undefined && !enabled.isFile())
     return { active: false, status: "unhealthy (invalid enabled marker)" };
   if (hasServiceLease(dir)) {
     const problem = checked(dir, now);
-    return { active: true, status: problem === "" ? "running" : `unhealthy (${problem})` };
+    if (problem === "ok" || problem === "t3")
+      return { active: true, status: "running", delivery: problem === "t3" };
+    return { active: true, status: `unhealthy (${problem})` };
   }
   return enabled === undefined
     ? { active: false, status: "not running" }
