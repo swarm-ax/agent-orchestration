@@ -111,3 +111,20 @@ export function priorAttempts(
   }
   return (ref) => found.get(ref) ?? {};
 }
+
+/** `append_decision` with the `(event, repo, ref, role)` keys of a managed phase. */
+export function alreadyLogged(
+  real: string,
+  keys: { event: string; repo: string; ref: string; role: string },
+): boolean {
+  let found = false;
+  for (const { text: line } of ledgerLines(real, { events: [keys.event] })) {
+    if (line.trim() === "") continue;
+    const row = parseJson(line);
+    if (row === undefined) return deferNow("ledger row needs Python to read");
+    if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
+    const stored = row as Record<string, unknown>;
+    found ||= Object.entries(keys).every(([key, value]) => stored[key] === value);
+  }
+  return found;
+}

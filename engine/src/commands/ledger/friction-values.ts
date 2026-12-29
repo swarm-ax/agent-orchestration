@@ -7,7 +7,7 @@ import { runKey } from "../shared/run-id.ts";
 import type { LedgerMutationEnv } from "./common.ts";
 import { frictionDefault, type LogAssets } from "./log-assets.ts";
 import { CATEGORIES, closestMatch } from "./log-refusals.ts";
-import { checkoutPolicy, logCheckoutRepo, type Where } from "./log-repo.ts";
+import { checkoutPolicy, logCheckoutRepo, toplevel, type Where } from "./log-repo.ts";
 
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
 const ALIASES: Readonly<Record<string, string>> = { instructions: "agents-md" };
@@ -47,7 +47,12 @@ function policyDefaults(
   const raw = policy.fields.get("Ledger");
   if (policy.invalidFields.has("Ledger")) deferNow("friction defaults come from policy");
   if (raw === undefined) return {};
-  if (!explicit) deferNow("friction defaults come from policy");
+  // Without `--repo-dir` Python derives the repository from the top level. Only a policy makes it
+  // matter, and deriving it can defer.
+  if (!explicit) {
+    const root = { ...checkout, cwd: toplevel(checkout) ?? checkout.cwd };
+    if (logCheckoutRepo(root, assets.repoKey) !== repo) return {};
+  }
   let value: unknown;
   try {
     value = JSON.parse(raw);

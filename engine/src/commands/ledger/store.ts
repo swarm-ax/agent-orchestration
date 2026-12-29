@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
+import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
@@ -45,6 +45,10 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** The permanent lock database Python's writers hold beside the ledger they append to. The index
  *  store takes `<ledger>.lock.sqlite` while a Python writer holds this one, so the names differ. */
 export const LEDGER_LOCK = ".write.lock.sqlite";
+
+/** `log` judges its writers' lock before it makes anything, so an unsafe one leaves the tree alone. */
+export const requireSafeWriteLock = ({ real }: { real: string }): void =>
+  deferOnUnsafeLock(real + LEDGER_LOCK);
 
 /** A failure after the first byte was attempted: the row may exist, so it is never a `defer`. */
 export class AppendFailed extends Error {}
