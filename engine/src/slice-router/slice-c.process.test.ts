@@ -255,7 +255,7 @@ const specs: Spec[] = [
   ),
   ro("board --all without --models", [["board", "--all"]]),
   ro("board --nudge with --publish", [["board", "--publish", "b.md", "--nudge"]]),
-  dfr("board --publish", "board publish writes a file", [["board", "--publish", "b.md"]]),
+  ro("board --publish", [["board", "--publish", "b.md"]]),
   ro("board --json", [["board", "--json"]]),
   ro(
     "snapshot --from codex without session metadata",
