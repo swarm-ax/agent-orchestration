@@ -121,7 +121,7 @@ export function entryCheck(
   cl?: boolean,
   issues: readonly string[] = [],
   later?: (check: () => void) => void,
-): (r: Row) => void {
+): (r: Row, tail?: boolean) => void {
   const { ref, signal, approvalAssets } = p;
   const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
   const raw = reviewOnlyForgeRef(a, ref);
@@ -146,13 +146,13 @@ export function entryCheck(
     }
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
-  return (r) => {
+  return (r, tail) => {
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
     if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
-    if (foreignNumber(r, sp, git)) return;
+    if (foreignNumber(r, sp, tail === true ? undefined : git)) return;
     if (possiblePlan(r, p, base)) defer("local plan");
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;

@@ -14,7 +14,7 @@ async function landHelp(command: string | undefined, args: string[]): Promise<nu
     (args[0] === "--help" || args[0] === "-h") &&
     pythonOutputIsUtf8(process.env)
   ) {
-    const { landCheckCmd } = await import("./commands/landing/node-compositor.ts");
+    const { landCheckCmd } = await import("./commands/landing/entry-p9b.ts");
     const result = landCheckCmd(args, { cwd: process.cwd(), env: process.env });
     if (result.status === "handled") {
       process.stdout.write(result.stdout);

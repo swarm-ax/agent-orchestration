@@ -7,7 +7,7 @@ import { Defer } from "../review/report-text.ts";
 import * as cr from "./compositor-report.ts";
 import * as ld from "./entry.ts";
 import { PyOSError } from "./forge/errors.ts";
-import type { RecheckPorts } from "./forge/recheck.ts";
+import { LANDING_RECHECK_ATTEMPTS, type RecheckPorts } from "./forge/recheck.ts";
 import { PyTimeoutError } from "./forge/state-files.ts";
 import { waitChecksConfig } from "./forge/wait-checks.ts";
 
@@ -172,7 +172,7 @@ function lockSnap<E, A>(
     p.prepareReviewsLockDir?.(pol.ledgerPath);
     snap.ensureLoaded();
     const { advanceIfUnaffected, reloadUnlocked } = p.recheck;
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < LANDING_RECHECK_ATTEMPTS; attempt++) {
       const stable = p.recheck.lock(dl, () => {
         if (p.refreshLockedScope()) return false;
         const current = p.recheck.revision();

@@ -53,7 +53,8 @@ const POSITIVE_MS = pythonRegex(String.raw`^[1-9][0-9]{0,8}\Z`);
  * Python on it: that would join the same queue and hold the lock longer. */
 export class ReviewsLockTimeoutError extends Error {
   readonly path: string;
-  constructor(path: string, limitMs: number) {
+  readonly deadlineExpired: boolean;
+  constructor(path: string, limitMs: number, deadlineExpired = false) {
     const name = path.endsWith(".gates.json.lock.sqlite")
       ? "gates"
       : path.endsWith(".retro.lock.sqlite")
@@ -61,8 +62,14 @@ export class ReviewsLockTimeoutError extends Error {
         : "reviews";
     super(`${name} lock busy for >${limitMs / 1000}s (${path})`);
     this.path = path;
+    this.deadlineExpired = deadlineExpired;
   }
 }
+
+type Acquisition = {
+  before?: () => (() => void) | undefined;
+  remainingMs?: () => number;
+};
 
 /** One command's lock-wait budget, and the `ReviewsLock` that spends it. Waits add up over every
  * `lock` call, nested ones too; the time a lock is held never counts. */
@@ -70,8 +77,10 @@ export class ReviewsLockBudget implements ReviewsLock, LockWait {
   readonly limitMs: number;
   #spent = 0;
   #since: number | undefined;
-  constructor(limitMs: number) {
+  #acquisition: Acquisition;
+  constructor(limitMs: number, acquisition: Acquisition = {}) {
     this.limitMs = limitMs;
+    this.#acquisition = acquisition;
   }
   #elapsed(): number {
     return this.#since === undefined
@@ -83,18 +92,22 @@ export class ReviewsLockBudget implements ReviewsLock, LockWait {
     return Math.round(this.#elapsed());
   }
   waiting(path: string): number {
-    this.#since ??= globalThis.performance.now();
-    const left = this.limitMs - this.#elapsed();
+    const now = globalThis.performance.now();
+    this.#since ??= now;
+    const remaining = this.#acquisition.remainingMs?.() ?? Number.POSITIVE_INFINITY;
+    const left = this.#since + (this.limitMs - this.#spent) - now;
+    if (remaining <= 0) throw new ReviewsLockTimeoutError(path, this.limitMs, true);
     if (left <= 0) throw new ReviewsLockTimeoutError(path, this.limitMs);
-    // Whole milliseconds, so a rounding remainder cannot become a sleep of no time.
-    return Math.ceil(left);
+    return this.#acquisition.remainingMs === undefined
+      ? Math.ceil(left)
+      : Math.min(left, remaining);
   }
   stop(): void {
     this.#spent = this.#elapsed();
     this.#since = undefined;
   }
   lock<T>(path: string, work: () => T): T {
-    return nodeLocks({ sleep }, undefined, this).lock(path, work);
+    return nodeLocks({ sleep }, this.#acquisition.before?.(), this).lock(path, work);
   }
 }
 
@@ -103,6 +116,7 @@ export class ReviewsLockBudget implements ReviewsLock, LockWait {
 export function reviewsLockBudget(
   env: Readonly<Record<string, string | undefined>>,
   maxMs: number = Number.POSITIVE_INFINITY,
+  acquisition?: Acquisition,
 ): ReviewsLockBudget {
   const set = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
   return new ReviewsLockBudget(
@@ -110,6 +124,7 @@ export function reviewsLockBudget(
       POSITIVE_MS.test(set) ? Number(set) : LOCK_TIMEOUT_MS,
       Number.isNaN(maxMs) ? 0 : Math.max(0, maxMs),
     ),
+    acquisition,
   );
 }
 

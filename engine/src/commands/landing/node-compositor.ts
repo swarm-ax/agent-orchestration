@@ -11,8 +11,6 @@ import {
   nodeGatePorts,
   type Gate,
 } from "../review/node-round-io.ts";
-import { helpText } from "../shared/help.ts";
-import { parseLandCheck } from "../shared/namespace.ts";
 import * as p8 from "./entry-p8.ts";
 import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
@@ -27,10 +25,9 @@ type NodePol = p8.CompositorPolicy &
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
+  lockMeter: f.LockMeter | undefined;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
-export type LandCheckCmdOptions = Omit<Env, "out"> &
-  Partial<{ home: string; closing: f.ClosingPorts; private: Ns }>;
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
@@ -43,14 +40,21 @@ export function nodeCompositorPorts(
   const envO: Env = Object.assign({}, o, { gitDeadline: () => gitDl ?? o.gitDeadline?.() ?? null });
   const [files, clock] = [f.nodeStateFiles(o.cwd), nf.p9a.nodeClock({ ...envO })];
   const readJson = nf.nodeReadJson(o.env, o.cwd);
-  let locks = f.nodeLocks({ ...clock });
   const ghCache: f.RollupCache = {};
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
+  let precheckChanges: (() => void) | undefined;
+  const locks = f.landingReviewsLock(
+    o.env,
+    () => files.realpath(activeLedger),
+    () => clock.monotonic(),
+    () => precheckChanges,
+    opts.lockMeter,
+  );
   const recheck: f.RecheckPorts = {
-    lock: (dl, work) => f.boundedLock(locks, clock, lockPath(activeLedger), dl, work),
+    lock: (dl, work) => locks.lock(dl ?? gitDl ?? undefined, work),
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
     advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
@@ -146,9 +150,10 @@ export function nodeCompositorPorts(
     // Only lockSnap needs the local preflight files.
     recheck: {
       ...recheck,
-      revision: () => {
+      lock: (dl, work) => {
+        const stable = recheck.lock(dl, work);
         verifyInputs();
-        return recheck.revision();
+        return stable;
       },
     },
     withGitDeadline: (dl, work) => {
@@ -161,6 +166,8 @@ export function nodeCompositorPorts(
       }
     },
     withSnapshot: (path, work) => {
+      locks.reset();
+      precheckChanges = undefined;
       activeLedger = path;
       snap = nr.governanceSnapshot(path, o.env);
       const result = work(snap);
@@ -333,15 +340,15 @@ export function nodeCompositorPorts(
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();
-      if (pol.lp.legacyItem) locks = f.nodeLocks({ ...clock }, snap.precheckChanges);
+      if (pol.lp.legacyItem) precheckChanges = snap.precheckChanges;
       snap.configure({
         a,
         p: pol.lp,
         issues,
-        check: (row) => {
+        check: (row, tail) => {
           checkSelection(row);
           checkLegacy(row);
-          if (!pol.binding || row.ref !== pol.binding.label) check(row);
+          if (!pol.binding || row.ref !== pol.binding.label) check(row, tail);
         },
         checkNames,
         checkRanges: (rows, entries) => {
@@ -379,40 +386,4 @@ export function nodeCompositorPorts(
     },
     approvedLanding: (c, ev, app, cap, em) => nr.nodeApprovedLanding(ctxOf(c), ev, app, cap, em),
   };
-}
-
-export function landCheckCmd(
-  argv: readonly string[],
-  opts: LandCheckCmdOptions,
-): Exclude<ReturnType<typeof parseLandCheck>, { status: "ok" }> {
-  const a0 = argv[0] ?? "";
-  const lead = a0 === "land-check" || a0 === "--harness" || a0.startsWith("--harness=");
-  const help = helpText("land-check", a0 === "land-check" ? argv.slice(1) : argv, opts.env);
-  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  const home = opts.home ?? opts.env["HOME"];
-  const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
-  if (p.status !== "ok") return p;
-  // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
-  if (p.namespace["idempotency_key"] !== undefined)
-    return { status: "defer", reason: "--idempotency-key" };
-  const lines: string[] = [];
-  const co: NodeCompositorOptions = opts.closing ? { closing: opts.closing } : {};
-  const env: Env = Object.assign({}, opts, { out: (l: string) => void lines.push(l) });
-  const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
-  const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
-  try {
-    rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
-    const invalid = nf.offersAssetsError(p.namespace, env);
-    if (invalid !== undefined) return invalid;
-    const exitCode = p8.landCheckCmd({ ...p.namespace, ...opts.private }, ports, (a) =>
-      p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
-    );
-    return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
-  } catch (e) {
-    const why = e instanceof rh.Defer ? e.message : rh.deferralReason(e);
-    if (why !== undefined) return { status: "defer", reason: why };
-    throw e;
-  } finally {
-    replay.close();
-  }
 }
