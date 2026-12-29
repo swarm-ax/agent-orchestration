@@ -126,8 +126,14 @@ function text(value, field, pattern) {
 }
 function parseAsset(value, field) {
 	const { url, sha256, bytes } = record(value, field);
-	const parsed = typeof url === "string" ? URL.parse(url) : null;
-	if (parsed?.protocol !== "https:" || parsed.username + parsed.password !== "") return invalid(`${field}.url`);
+	if (typeof url !== "string") return invalid(`${field}.url`);
+	let parsed;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return invalid(`${field}.url`);
+	}
+	if (parsed.protocol !== "https:" || parsed.username + parsed.password !== "") return invalid(`${field}.url`);
 	if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_BYTES) return invalid(`${field}.bytes`);
 	return {
 		url: parsed.href,
@@ -391,7 +397,11 @@ function verifyBundle(bundle, trust) {
 	need(entries.length > 0, "The bundle has no transparency log entry");
 	need(entries.length === 1, "The bundle has more than one transparency log entry");
 	const time = loggedAt(entries[0], envelope, leaf, trust);
-	const valid = ({ validFromDate, validToDate }) => validFromDate.getTime() <= time && time <= validToDate.getTime();
+	const valid = ({ validFrom, validTo }) => {
+		const from = Date.parse(validFrom);
+		const to = Date.parse(validTo);
+		return Number.isFinite(from) && Number.isFinite(to) && from <= time && time <= to;
+	};
 	need(valid(leaf), "The signing certificate was not valid when the log recorded the signature");
 	need(issuers.every(valid), "A pinned certificate was not valid when the log recorded the signature");
 	return envelope.payload;

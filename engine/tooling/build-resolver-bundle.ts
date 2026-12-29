@@ -18,8 +18,8 @@ async function resolverBundle(engine = ENGINE): Promise<string> {
     cwd: engine,
     platform: "node",
     external: /^node:/u,
-    // The launcher only ever runs the file, and Node 24.0 and 24.1 have no `import.meta.main`.
-    transform: { target: "node24", define: { "import.meta.main": "true" } },
+    // The launcher only ever runs the file, and older Node versions have no `import.meta.main`.
+    transform: { target: "node18", define: { "import.meta.main": "true" } },
   });
   try {
     const { output } = await bundle.generate({

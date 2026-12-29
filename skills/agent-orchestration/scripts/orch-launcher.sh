@@ -149,14 +149,18 @@ node_ok() {
 }
 
 node_26() {
-  node_bin= node_ver= node_need=
+  node_at_least 26
+}
+
+node_at_least() {
+  node_bin= node_ver= node_need= node_reason=
   if [ -n "${AO_NODE:-}" ]; then
     case $AO_NODE in /*) if usable "$AO_NODE"; then node_bin=$AO_NODE; fi ;; esac
   fi
   if [ -z "$node_bin" ]; then
     node_bin=$(command -v node 2>/dev/null) || node_bin=
   fi
-  [ -n "$node_bin" ] || { node_need='Node 26+ is not available'; return 1; }
+  [ -n "$node_bin" ] || { node_reason=node_missing; node_need="Node $1+ is not available"; return 1; }
   node_ver=$(LC_ALL=C "$node_bin" --version </dev/null 2>/dev/null) || node_ver=
   case $node_ver in
     v[0123456789]*.[0123456789]*.[0123456789]*)
@@ -171,7 +175,7 @@ node_26() {
           node_patch=${node_patch%%[-+]*}
           case $node_major:$node_minor:$node_patch in
             :*|0*:*:*|*[!0123456789:]*|?????*:*:*|*:*:|*::*) ;;
-            *) if [ "$node_major" -ge 26 ]; then return 0; fi ;;
+            *) if [ "$node_major" -ge "$1" ]; then return 0; fi ;;
           esac ;;
       esac ;;
   esac
@@ -181,7 +185,8 @@ node_26() {
     case $node_ver in *[!0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._+-]*) node_ver=invalid ;; esac
     [ "${#node_ver}" -le 32 ] || node_ver=invalid
   fi
-  node_need="Node 26+ is required (found: $node_ver)"
+  node_reason=node_too_old
+  node_need="Node $1+ is required (found: $node_ver)"
   return 1
 }
 
@@ -710,15 +715,17 @@ EOF
 
 # Ask engine-resolver.mjs (built from fingerprint.ts) for the signed engine of this
 # folder: 0 sets answer, 3 means that there is no answer, 4 that the network gave
-# none, any other status that the answer was rejected.
+# none, 5 that Node is unavailable or too old, any other status that the answer was rejected.
 resolve_rows() {
   skill_identity || return 3
   resolver=$scripts/engine-resolver.mjs
   [ -f "$resolver" ] || return 3
-  node_major=$(node --version 2>/dev/null) || return 3
-  node_major=${node_major#v}
-  [ "${node_major%%.*}" -ge 24 ] 2>/dev/null || return 3
-  answer=$(node "$resolver" "$skill" "$id" </dev/null)
+  if ! node_at_least 18; then
+    [ -n "$node_ver" ] || node_ver=none
+    node_need=
+    return 5
+  fi
+  answer=$("$node_bin" "$resolver" "$skill" "$id" </dev/null)
 }
 
 no_build() {
@@ -739,6 +746,17 @@ signed_engine() {
   ! "$background" || return 0
   resolved=0
   resolve_rows || resolved=$?
+  if [ "$resolved" = 5 ]; then
+    if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then
+      printf 'ok: the signed engine is already installed\n'
+      exit 0
+    fi
+    if [ "$AO_ENGINE_FINGERPRINT" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ]; then
+      printf 'orch: %s (found: %s); using engine.txt\n' "$node_reason" "$node_ver" >&2
+      return 0
+    fi
+    manual "$node_reason: Node 18+ is required to verify the signed engine on first install (found: $node_ver); install Node 18+ or set AO_NODE=/path/to/node" "$node_reason"
+  fi
   if [ "$resolved" = 4 ]; then
     # The identity names one engine for good, so a verified record needs no new answer.
     if (install=false; read_record && signed_row "$host" && verified) 2>/dev/null; then

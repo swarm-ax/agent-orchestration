@@ -38,8 +38,14 @@ function text(value: unknown, field: string, pattern: RegExp): string {
 
 function parseAsset(value: unknown, field: string): Asset {
   const { url, sha256, bytes } = record(value, field);
-  const parsed = typeof url === "string" ? URL.parse(url) : null;
-  if (parsed?.protocol !== "https:" || parsed.username + parsed.password !== "")
+  if (typeof url !== "string") return invalid(`${field}.url`);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return invalid(`${field}.url`);
+  }
+  if (parsed.protocol !== "https:" || parsed.username + parsed.password !== "")
     return invalid(`${field}.url`);
   if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MAX_BYTES)
     return invalid(`${field}.bytes`);
