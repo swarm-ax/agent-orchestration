@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 
 import { keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
 import * as slices from "./entry.ts";
@@ -60,8 +60,17 @@ export function rpcMutation(
   // Landing interprets naive reset times with the worker offset even for an explicit --now.
   const differentZone = env.TZ !== process.env.TZ;
   if (command === "land-check" && (given(gate.ns.now) || differentZone)) return;
-  if (command === "review-round" && !given(gate.ns.now) && differentZone) return;
-  const { assets } = gate.ns;
+  if (differentZone && (command === "select" || !given(gate.ns.now))) return;
+  const { assets, ledger, repo_dir } = gate.ns;
+  // Round ports can pass relative paths directly to the worker's filesystem.
+  if (
+    command === "review-round" &&
+    cwd !== process.cwd() &&
+    [ledger, assets ?? env.AGENT_ORCHESTRATION_ASSETS, repo_dir].some(
+      (path) => given(path) && !isAbsolute(path),
+    )
+  )
+    return;
   if (
     typeof assets === "string" &&
     !nodeRoute(command, argv, { cwd, env: { ...env, AGENT_ORCHESTRATION_ASSETS: assets } })

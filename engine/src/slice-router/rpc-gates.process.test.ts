@@ -80,11 +80,11 @@ const gates = {
     fx.head,
   ],
 };
-const request = (command: string, argv: string[]) => ({
+const request = (command: string, argv: string[], key = "sample") => ({
   jsonrpc: "2.0",
   id: 1,
   method: "mutate",
-  params: { command, argv: [...argv, "--idempotency-key", "sample"] },
+  params: { command, argv: [...argv, "--idempotency-key", key] },
 });
 type Request = ReturnType<typeof request>;
 function child(req: Request, python: boolean) {
@@ -448,3 +448,86 @@ followups:
       });
     },
   );
+
+// The persistent worker and its caller need not share either a directory or a time zone.
+function framed(req: Request, workerTZ: string, TZ: string, python = false) {
+  const dir = join(state, "worker");
+  mkdirSync(dir, { recursive: true });
+  const caller = {
+    ...context,
+    env: { ...env, TZ, ...(python ? { PATH: fx.env.PATH, AO_ENGINE: "python" } : {}) },
+  };
+  const result = spawnSync(
+    python ? "python3" : process.execPath,
+    python ? ["-IB", bridge, "--serve"] : [cli, "--rpc-worker"],
+    {
+      cwd: dir,
+      env: { ...env, TZ: workerTZ, PATH: fx.env.PATH },
+      timeout: 30000,
+      encoding: "utf8",
+      input: JSON.stringify(caller) + "\t" + JSON.stringify(req) + "\n",
+    },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(dir), []);
+  return JSON.parse(result.stdout) as unknown;
+}
+
+for (const [worker, caller, status] of [
+  ["Pacific/Auckland", "UTC", 4],
+  ["UTC", "Pacific/Auckland", 0],
+] as const)
+  void test("select leaves naive exhaustion to the caller in " + caller, () => {
+    const reset = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 19);
+    writeFileSync(
+      fx.assets,
+      assets.replace("status: ok", "status: exhausted, resets_at: " + reset),
+    );
+    const req = request("select", gates.select.slice(0, -4));
+    assert.deepEqual(framed(req, worker, caller), { status: "defer" });
+    assert.equal(existsSync(store), false);
+    assert.equal(read(ledger), "");
+    assert.partialDeepStrictEqual(framed(req, worker, caller, true), { result: { status } });
+  });
+
+void test("dispatch-check defers across time zones before taking the key lock", () => {
+  const req = request("dispatch-check", dispatchArgs());
+  const before = read(ledger);
+  assert.deepEqual(framed(req, "Pacific/Auckland", "UTC"), { status: "defer" });
+  assert.equal(existsSync(store), false);
+  assert.equal(read(ledger), before);
+  assert.partialDeepStrictEqual(framed(req, "Pacific/Auckland", "UTC", true), {
+    result: { status: 0 },
+  });
+});
+
+for (const flag of ["--ledger", "--assets"])
+  void test("review-round leaves relative " + flag + " in another cwd to Python", () => {
+    const file = flag === "--ledger" ? "round.jsonl" : "round.yaml";
+    const target = join(fx.repo, flag === "--ledger" ? file : "ledger.jsonl");
+    writeFileSync(target, "");
+    if (flag === "--assets") writeFileSync(join(fx.repo, file), assets);
+    const req = request("review-round", [...gates["review-round"], flag, file]);
+    assert.deepEqual(framed(req, "UTC", "UTC"), { status: "defer" });
+    assert.equal(read(target), "");
+    assert.equal(existsSync(store), false);
+    assert.equal(existsSync(join(fx.repo, ".idempotency")), false);
+    assert.partialDeepStrictEqual(framed(req, "UTC", "UTC", true), { result: { status: 0 } });
+    assert.ok(read(target).includes("round-a"));
+  });
+
+void test("review-round preserves the caller's relative ledger cap", () => {
+  const file = "capped.jsonl";
+  const target = join(fx.repo, file);
+  writeFileSync(target, "");
+  const round = (id: string) =>
+    request("review-round", ["--self", "--ref", "beds", "--run-id", id, "--ledger", file], id);
+  for (const id of ["first", "second"])
+    assert.partialDeepStrictEqual(framed(round(id), "UTC", "UTC", true), { result: { status: 0 } });
+  const before = read(target);
+  const req = round("third");
+  assert.deepEqual(framed(req, "UTC", "UTC"), { status: "defer" });
+  assert.equal(read(target), before);
+  const reply = JSON.stringify(framed(req, "UTC", "UTC", true));
+  assert.ok(reply.includes("2/2") && reply.includes("stop self-review"), reply);
+});
