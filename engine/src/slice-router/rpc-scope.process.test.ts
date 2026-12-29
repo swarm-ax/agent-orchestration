@@ -325,55 +325,40 @@ function approveLanding() {
 
 for (const transport of transports)
   for (const scenario of ["F1", "F2", "F3", "F4", "F5"]) {
-    void test(
-      transport + " " + scenario + " caller outcome",
-      {
-        todo:
-          scenario === "F3"
-            ? "https://github.com/swarm-ax/agent-orchestration/issues/2771: landing Date drops explicit offset"
-            : false,
-      },
-      async () => {
-        const select = scenario === "F4";
-        const review = scenario === "F1" || scenario === "F5";
-        const command = select ? "select" : review ? "review-round" : "land-check";
-        const args = review
-          ? ["--self", "--ref", "beds", "--run-id", "review"]
-          : [...base[command]];
-        if (scenario === "F5") args.push("--ledger", "relative.jsonl");
-        if (scenario === "F3")
-          args.push(
-            "--available",
-            "antigravity:gemini-4-neon",
-            "--now",
-            "2026-12-29T16:37:19+13:00",
+    void test(transport + " " + scenario + " caller outcome", async () => {
+      const select = scenario === "F4";
+      const review = scenario === "F1" || scenario === "F5";
+      const command = select ? "select" : review ? "review-round" : "land-check";
+      const args = review ? ["--self", "--ref", "beds", "--run-id", "review"] : [...base[command]];
+      if (scenario === "F5") args.push("--ledger", "relative.jsonl");
+      if (scenario === "F3")
+        args.push("--available", "antigravity:gemini-4-neon", "--now", "2026-12-29T16:37:19+13:00");
+      const relative = join(fx.repo, "relative.jsonl");
+      const until = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 19);
+      const run = call(command, args, "UTC");
+      function seed() {
+        reset();
+        writeFileSync(relative, "");
+        if (select)
+          writeFileSync(
+            fx.assets,
+            assets.replace("status: ok", "status: exhausted, resets_at: " + until),
           );
-        const relative = join(fx.repo, "relative.jsonl");
-        const until = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 19);
-        const run = call(command, args, "UTC");
-        function seed() {
-          reset();
-          writeFileSync(relative, "");
-          if (select)
-            writeFileSync(
-              fx.assets,
-              assets.replace("status: ok", "status: exhausted, resets_at: " + until),
-            );
-          if (scenario === "F2") {
-            writeFileSync(fx.assets, assets.replace("high_risk: true", "high_risk: false"));
-            approveLanding();
-            assert.partialDeepStrictEqual(run.python(), { status: 0 });
-            appendRow(ledger, {
-              ...cleanRow(ref, fx.base, fx.head, "second"),
-              result: "findings",
-              ts: "2026-12-26T10:00:00Z",
-            });
-          }
-          if (scenario === "F3") {
-            approveLanding();
-            writeFileSync(
-              fx.assets,
-              `preferences:
+        if (scenario === "F2") {
+          writeFileSync(fx.assets, assets.replace("high_risk: true", "high_risk: false"));
+          approveLanding();
+          assert.partialDeepStrictEqual(run.python(), { status: 0 });
+          appendRow(ledger, {
+            ...cleanRow(ref, fx.base, fx.head, "second"),
+            result: "findings",
+            ts: "2026-12-26T10:00:00Z",
+          });
+        }
+        if (scenario === "F3") {
+          approveLanding();
+          writeFileSync(
+            fx.assets,
+            `preferences:
   review: {cross_family_high_risk: false}
 providers:
   - id: antigravity
@@ -388,30 +373,29 @@ providers:
 followups:
   - {kind: preferred-review, ref: "${ref}", needs: "!anthropic/T4"}
 `,
-            );
-          }
+          );
         }
-        move(worker, "Pacific/Auckland");
-        seed();
-        const expected = run.python();
-        assert.partialDeepStrictEqual(expected, { status: review ? 0 : select ? 4 : 3 });
-        seed();
-        const actual = await run.via(transport);
-        if (select && actual === undefined) {
-          assert.equal(readFileSync(ledger, "utf8"), "");
-          assert.deepEqual(run.python(), expected);
-          return;
-        }
-        assert.deepEqual(actual, expected);
-        if (review) {
-          const rows = readFileSync(scenario === "F5" ? relative : ledger, "utf8");
-          assert.ok(rows.includes("review") && rows.includes("+00:00"), rows);
-        }
-        const saved = files(state);
+      }
+      move(worker, "Pacific/Auckland");
+      seed();
+      const expected = run.python();
+      assert.partialDeepStrictEqual(expected, { status: review ? 0 : select ? 4 : 3 });
+      seed();
+      const actual = await run.via(transport);
+      if (select && actual === undefined) {
+        assert.equal(readFileSync(ledger, "utf8"), "");
         assert.deepEqual(run.python(), expected);
-        assert.deepEqual(files(state), saved);
-      },
-    );
+        return;
+      }
+      assert.deepEqual(actual, expected);
+      if (review) {
+        const rows = readFileSync(scenario === "F5" ? relative : ledger, "utf8");
+        assert.ok(rows.includes("review") && rows.includes("+00:00"), rows);
+      }
+      const saved = files(state);
+      assert.deepEqual(run.python(), expected);
+      assert.deepEqual(files(state), saved);
+    });
   }
 
 // Cross the actual transport boundaries once per path. The executor matrix above varies

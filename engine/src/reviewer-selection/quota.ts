@@ -114,7 +114,13 @@ function clockMicros(
   return (!modern && !ONE_IGNORED.test(rest)) || last || micros > DAY * 1000 ? undefined : micros;
 }
 
-function timeOf(date: DatePart, offset: number | undefined, modern = false): Instant | undefined {
+type InstantWithOffset = Instant & { offsetMicros: number };
+
+function timeOf(
+  date: DatePart,
+  offset: number | undefined,
+  modern = false,
+): InstantWithOffset | undefined {
   const parts = TIME.exec(date.rest);
   const text = parts?.[1] ?? "";
   const time = CLOCK_HEAD.exec(text);
@@ -126,8 +132,26 @@ function timeOf(date: DatePart, offset: number | undefined, modern = false): Ins
   if (clock === undefined || zone === undefined) return undefined;
   const micros = date.ms * 1000 + clock - zone.micros;
   const barePoint = time[5] === undefined && (rest === "." || rest === ",");
-  if (time[1] === "24") return { micros, split: "hour24" };
-  return { micros, split: barePoint ? "text" : zone.split };
+  if (time[1] === "24") return { micros, offsetMicros: zone.micros, split: "hour24" };
+  return { micros, offsetMicros: zone.micros, split: barePoint ? "text" : zone.split };
+}
+
+function isoTimeWithOffset(
+  text: string,
+  offset?: number,
+  endOfDay = DAY - 1000,
+  modern = false,
+): InstantWithOffset | undefined {
+  const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
+  const date = datePart(normalized);
+  if (date === undefined) return undefined;
+  if (date.rest !== "") return timeOf(date, offset, modern);
+  if (offset === undefined) return undefined;
+  return {
+    micros: (date.ms + (date.endOfDay ? endOfDay : 0)) * 1000 - offset,
+    offsetMicros: offset,
+    split: "",
+  };
 }
 
 function isoTime(
@@ -136,12 +160,8 @@ function isoTime(
   endOfDay = DAY - 1000,
   modern = false,
 ): Instant | undefined {
-  const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
-  const date = datePart(normalized);
-  if (date === undefined) return undefined;
-  if (date.rest !== "") return timeOf(date, offset, modern);
-  if (offset === undefined) return undefined;
-  return { micros: (date.ms + (date.endOfDay ? endOfDay : 0)) * 1000 - offset, split: "" };
+  const read = isoTimeWithOffset(text, offset, endOfDay, modern);
+  return read === undefined ? undefined : { micros: read.micros, split: read.split };
 }
 
 /** `parse_time(s, now)`: malformed text has no reset; an exhausted scope then stays exhausted. */
@@ -149,6 +169,18 @@ export function parseTime(value: YamlValue | undefined, now: Now): number | unde
   if (value === undefined || value === null) return undefined;
   const read = isoTime(strip(yamlSpelling(value)), now.offsetMinutes * MINUTE * 1000);
   return read === undefined ? undefined : read.micros / 1000;
+}
+
+/** `parse_time(s, now)` with the resolved UTC offset in microseconds (including seconds/fractions). */
+export function parseTimeWithOffset(
+  value: YamlValue | undefined,
+  now: Now,
+): { readonly ms: number; readonly offsetMicros: number } | undefined {
+  if (value === undefined || value === null) return undefined;
+  const read = isoTimeWithOffset(strip(yamlSpelling(value)), now.offsetMinutes * MINUTE * 1000);
+  return read === undefined
+    ? undefined
+    : { ms: read.micros / 1000, offsetMicros: read.offsetMicros };
 }
 
 /**

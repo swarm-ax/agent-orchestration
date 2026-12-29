@@ -7,22 +7,16 @@ import { pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
 import { assetOffers } from "../assets/followup-pools.ts";
 import * as readiness from "../assets/followups-readiness.ts";
-type Reset = { ms: number; offset: number };
+type Reset = { ms: number; offsetMicros: number };
 type Limit = { ps: string; gs: string; lock: Reset | undefined; low: boolean };
 type Pool = YamlMap | undefined;
 type QuotaOffer = { pair: string; group: Pool };
 type Readiness = { matched: boolean; usable: boolean; reset: Reset | undefined };
 const maps = (v: unknown): YamlMap[] => (Array.isArray(v) ? v.filter((g) => g instanceof Map) : []);
 const calendar = pythonRegex("^[0-9]{4}-?[0-9]{2}-?[0-9]{2}");
-const offsetAt = pythonRegex(String.raw`([+-])([0-9]{2}):([0-9]{2})\Z`);
 function parsed(value: YamlValue | undefined, now: m.Now): Reset | undefined {
   if (typeof value !== "string" || !calendar.test(value.trim())) return undefined;
-  const ms = m.parseTime(value, now);
-  if (ms === undefined) return undefined;
-  const zone = offsetAt.exec(value.trim());
-  let offset = value.trim().endsWith("Z") ? 0 : now.offsetMinutes;
-  if (zone) offset = (zone[1] === "-" ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3]));
-  return { ms, offset };
+  return m.parseTimeWithOffset(value, now);
 }
 const pickReset = (values: Reset[], latest = false) =>
   values.reduce<Reset | undefined>(
@@ -134,11 +128,25 @@ export function scanFollowupQuota(
   };
   return { check, exposed };
 }
-export function resetText(reset: Reset, margin = 0, full = false): string {
-  const clock = new Date(reset.ms + margin + reset.offset * 60_000).toISOString();
-  const abs = Math.abs(reset.offset);
+function formatOffset(offsetMicros: number): string {
+  const sign = offsetMicros < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMicros);
+  const wholeSeconds = Math.floor(abs / 1_000_000);
+  const micros = abs % 1_000_000;
   const two = (n: number) => String(n).padStart(2, "0");
-  const zone = `${reset.offset < 0 ? "-" : "+"}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
-  const fraction = full && clock.slice(20, 23) !== "000" ? clock.slice(19, 23) + "000" : "";
-  return clock.slice(0, 19) + fraction + zone;
+  const base = `${sign}${two(Math.floor(wholeSeconds / 3600))}:${two(Math.floor((wholeSeconds % 3600) / 60))}`;
+  const seconds = wholeSeconds % 60;
+  if (seconds === 0 && micros === 0) return base;
+  const frac = micros === 0 ? "" : `.${String(micros).padStart(6, "0")}`;
+  return `${base}:${two(seconds)}${frac}`;
+}
+export function resetText(reset: Reset, margin = 0, full = false): string {
+  const wallMicros = Math.round((reset.ms + margin) * 1000 + reset.offsetMicros);
+  const wallMs = Math.floor(wallMicros / 1000);
+  const subMs = wallMicros - wallMs * 1000;
+  const clock = new Date(wallMs).toISOString();
+  const msPart = clock.slice(20, 23);
+  const fraction =
+    full && (msPart !== "000" || subMs !== 0) ? `.${msPart}${String(subMs).padStart(3, "0")}` : "";
+  return clock.slice(0, 19) + fraction + formatOffset(reset.offsetMicros);
 }
