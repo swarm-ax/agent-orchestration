@@ -6,9 +6,9 @@ import { join } from "node:path";
 
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan } from "../commands/plans/plan-file.ts";
-import { itemsLayout } from "../commands/plans/table.ts";
+import { itemsLayout, unescape } from "../commands/plans/table.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { pauseView } from "../plan-catalog/pauses.ts";
+import { labels, pauseView, refKey } from "../plan-catalog/pauses.ts";
 import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
 import { deferNow } from "./result.ts";
 import { PULL } from "./verdict-subject.ts";
@@ -27,6 +27,10 @@ const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
 const OPAQUE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._#-]*\Z`);
 const localRef = (ref: string, number: string | undefined, wanted: string | undefined): boolean =>
   (number === undefined && wanted !== undefined) || PULL.test(ref);
+// `_ref_key` leaves such a ref as it is and `_same_ref` matches it by equality only.
+const PLAIN_REF = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
+// Text that this port and Python strip and split the same way.
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -132,8 +136,50 @@ function mayEqual(path: string, text: string, keys: readonly string[], ref: stri
   }
 }
 
+/** `#N` keys of one number that Python could read in one repository: the same one, or either is bare. */
+function sameNumber(left: string, right: string): boolean {
+  const [repo, number] = left.split("#");
+  const [other, wanted] = right.split("#");
+  return (
+    number !== undefined && number === wanted && (repo === other || repo === "" || other === "")
+  );
+}
+
+/** Python `pause_scope` for a ref-only `work_hold` on a `PLAIN_REF`: true only when it certainly
+ * returns no record. A whole-plan pause, a sidecar and a table without IDs stay in doubt. */
+function clearOfRef(path: string, text: string, keys: readonly string[], ref: string): boolean {
+  if (!PLAIN_REF.test(ref) || keys.includes("plan")) return false;
+  if (!keys.every((key) => PRINTABLE.test(key))) return false;
+  if (existsSync(`${path.slice(0, -".md".length)}.threads.json`)) return false;
+  try {
+    const plan = scanPlan(realpathSync.native(path));
+    if (utf8.decode(plan.base.bytes) !== text) return false;
+    const layout = itemsLayout(plan);
+    if (layout?.columns.has("id") !== true) return false;
+    const found = new Set([ref]);
+    for (const row of layout.rows) {
+      // A label equal to the ref is spelled in the row's line.
+      if (!(plan.lines[row.line] ?? "").includes(ref)) continue;
+      const cell = unescape(row.cells[layout.columns.get("ref") ?? -1] ?? "");
+      if (!PRINTABLE.test(row.id) || !PRINTABLE.test(cell)) return false;
+      const own = labels(row.id, cell, undefined);
+      if (!own.has(ref)) continue;
+      if (keys.includes(`item ${row.id}`)) return false;
+      for (const label of Array.from(own)) found.add(label);
+    }
+    return keys.every((key) => {
+      if (!key.startsWith("ref ")) return true;
+      const paused = refKey(key.slice(4), undefined);
+      return Array.from(found).every((label) => label !== paused && !sameNumber(label, paused));
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** `number` is the item's, when the ref is not a pull request's but still names one. A ref that
- * names none is looked for as a `label`; with neither, `mayEqual` decides. */
+ * names none is looked for as a `label`; with neither, `mayEqual` decides. `refOnly` is Python's
+ * `work_hold(ref=...)` with no thread, where `clearOfRef` can overrule both. */
 export function requireNoPause(
   folder: string,
   ref: string,
@@ -141,6 +187,7 @@ export function requireNoPause(
   label?: string,
   checkedPlan?: string,
   journal?: ReadJournal,
+  refOnly = false,
 ): void {
   const named = number === undefined ? undefined : spells(number);
   const spoken = label?.toLowerCase();
@@ -170,7 +217,9 @@ export function requireNoPause(
     const held = unnamed
       ? mayEqual(path, text, keys, ref)
       : mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled);
-    if (own || held) deferNow("a plan may pause this ref");
+    const exact = refOnly && number === undefined;
+    if (own || (held && !(exact && clearOfRef(path, text, keys, ref))))
+      deferNow("a plan may pause this ref");
   };
   const watch = journal && watchPlansDir(journal, folder);
   for (const plan of watch?.plans ?? planTexts(folder)) check(plan);

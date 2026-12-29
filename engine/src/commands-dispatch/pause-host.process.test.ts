@@ -109,6 +109,7 @@ const cases: {
     ref: "618-dc-c",
     record: "ref #1209",
     extra: "Follows 618-DC-C.",
+    handled: true,
   },
   {
     name: "opaque ref with a sidecar",
