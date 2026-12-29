@@ -37,7 +37,7 @@ type Opts = NodeCapRoundOptions;
 type RI = rev.RecordInput;
 type Strs = readonly string[];
 type SSet = ReadonlySet<string>;
-const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only,delta_from,rebase_from".split(",");
+const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only".split(",");
 const once = (): never => h.defer("post_cap_fix_review=once is not ported");
 const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
@@ -149,14 +149,9 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
   if (rev.correctionEnabled(inp.options)) once();
-  if (h.isSet(inp.rebaseFrom) || h.isSet(r.delta_from)) h.defer("delta/rebase is not ported");
   const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases);
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
-  const [prev, options, ref] = [
-    idx < 0 ? undefined : seen.rounds[idx],
-    asOpts(inp.options),
-    String(r.ref),
-  ];
+  const [prev, ref] = [idx < 0 ? undefined : seen.rounds[idx], String(r.ref)];
   if (prev !== undefined && rev.truthy(prev.cap_cycle)) once();
   if (prev === undefined) {
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
@@ -165,11 +160,9 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
       h.defer("selected_review is not ported");
   }
-  const [effective, explicit, rows] = [{ ...prev, ...r }, resList(r), seen.rounds];
-  const n = idx < 0 ? rows.length + 1 : idx + 1;
+  const [effective, explicit] = [{ ...prev, ...r }, resList(r)];
   if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
     checkLinked(inp, effective, explicit, o, emptyRetry);
-  else h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
 }
 
 export function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {

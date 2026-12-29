@@ -478,8 +478,8 @@ void test("Check #62 write guard: every Defer leaves 0 output, unmutated ns, 0 w
     ["text-only", ["--ref", "PR-1", "--text-only"]],
     ["land", ["--ref", "PR-1", "--run-id", "r1", "--land", "--adapter", "github"]],
     [
-      "cross-range-resolves",
-      rnd("PR-1", "r2", "clean", repo.base, repo.head2, "ev2", ["--resolves", "r1"]),
+      "merge-from",
+      rnd("PR-1", "r2", "clean", repo.base, repo.head2, "ev2", ["--merge-from", repo.head]),
       "preferences:\n  review:\n    max_rounds: 3\n",
       prior,
     ],

@@ -1,14 +1,24 @@
-// #617 P4b: `_review_author_runs`, `validate_review_evidence`, and silent pre-write defer guards.
+// #617 P4b + NP-1c-2: `_review_author_runs`, `_implementation_receipts`, `validate_review_evidence`.
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
 import { reviewEntries } from "./ledger-read.ts";
 import { attachManifest } from "./manifest.ts";
-import { reviewOutcome, type ReviewOptions } from "./outcome.ts";
-import { truthy, type Row } from "./projection.ts";
+import {
+  checkResolutions,
+  Defer,
+  reviewOutcome,
+  runKey,
+  truthy,
+  validateRangeEvidence,
+  type RangeEvidenceContext,
+  type Retry,
+  type ReviewOptions,
+  type Row,
+} from "./range-evidence.ts";
 import type { TailHooks } from "./record-review.ts";
 import type { ReaderShadowMatch } from "./ref-rows.ts";
-import { Defer } from "./report-text.ts";
-import { checkResolutions, runKey, type Retry } from "./resolutions.ts";
+import { reviewRow } from "./row-types.ts";
+import { pyEquals } from "./values.ts";
 
 export type AuthorRunsOptions = {
   strict?: boolean;
@@ -23,6 +33,7 @@ export type EvidenceInput = {
   explicit: readonly string[];
   options: ReviewOptions;
   retry: Retry;
+  context?: RangeEvidenceContext;
 };
 const defer = (msg: string): never => {
   throw new Defer(msg);
@@ -64,7 +75,40 @@ export function reviewAuthorRuns(
   return runs;
 }
 
+/** `_implementation_receipts` (orch_scope.py) for range-diff author lookup. */
+export function implementationReceipts(
+  path: string,
+  repo: string,
+  ref: unknown,
+  aliases: Aliases,
+): (base: string, head: string) => Row {
+  const byRange = new Map<string, Row[]>();
+  for (const [, raw] of reviewEntries(path, { events: ["implementation"], strict: true })) {
+    const row = reviewRow(raw);
+    if (aliasRepo(row.repo, aliases) !== repo || row.ref !== ref) continue;
+    if (typeof row.base !== "string" || typeof row.head !== "string") continue;
+    const key = `${row.base}\0${row.head}`;
+    const list = byRange.get(key) ?? [];
+    list.push(row);
+    byRange.set(key, list);
+  }
+  const stripMeta = (r: Row): Row => {
+    const { ref_identity: _i, ref_shadow: _s, ...rest } = r;
+    return rest;
+  };
+  return (base: string, head: string): Row => {
+    const matched = byRange.get(`${base}\0${head}`) ?? [];
+    if (matched.length > 1) {
+      const first = stripMeta(matched[0] ?? {});
+      if (matched.some((r) => !pyEquals(stripMeta(r), first)))
+        throw new Error("reconcile conflicting scope author receipts for the current range");
+    }
+    return matched[0] ?? {};
+  };
+}
+
 export function validateReviewEvidence(i: EvidenceInput): string | undefined {
+  if (i.context !== undefined) return validateRangeEvidence(i.context, i);
   const { effective: e, n, rows, explicit, options, retry } = i;
   if (["scope", "old_base", "old_head"].some((k) => Object.hasOwn(e, k)))
     defer("range-diff evidence verification is not ported");

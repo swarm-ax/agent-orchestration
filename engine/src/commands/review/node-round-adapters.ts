@@ -1,5 +1,7 @@
 // #617 B7a P4c/P10a: thin adapter facade for review-round ports (keeps module dependency counts small).
+export { assetsPath } from "../../core/entry.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
+export { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
 export { repoOf, reviewCheckoutRepo, toplevel } from "../ledger/log-repo.ts";
 export { bindStaged } from "./candidate.ts";
 export { capTurn, type DecideHooks } from "./cap-decide.ts";
@@ -17,6 +19,7 @@ export { closeForRedesign, closingRow } from "./redesign-close.ts";
 export { finishRecording } from "./report-round.ts";
 export { checkResolutions, runKey, sameRun, type Retry } from "./resolutions.ts";
 export { inheritedRef } from "./review-append.ts";
+export { catalogFile } from "./review-identity.ts";
 export { capRefKey } from "./review-rows.ts";
 export type { CapTurn, RoundPorts } from "./review-round.ts";
 export { checkoutRange } from "./reviewed-range.ts";

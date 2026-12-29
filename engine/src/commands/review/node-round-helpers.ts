@@ -15,7 +15,12 @@ export { stampToNow } from "../ledger/clock.ts";
 
 export { isTelemetry } from "./refs.ts";
 
-export { nodeTailHooks, reviewAuthorRuns, validateReviewEvidence } from "./turn-hooks.ts";
+export {
+  implementationReceipts,
+  nodeTailHooks,
+  reviewAuthorRuns,
+  validateReviewEvidence,
+} from "./turn-hooks.ts";
 export { Defer, deferralReason, preference };
 export type { RoundAssets, Row };
 export type Env = Readonly<Record<string, string | undefined>>;

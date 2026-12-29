@@ -165,7 +165,7 @@ void test("Architect Check #64: makedirs never runs before late hygiene_paths De
   }
 });
 
-void test("Architect Check #64: nodeRoundPorts defers --rebase-from before makedirs creates folder", () => {
+void test("Architect Check #64: nodeRoundPorts defers --merge-from before makedirs creates folder", () => {
   const repo = makeRepo("delta-p4c");
   const sb = makeEnv("delta-p4c");
   const missingDir = join(TEMP, "uncreated-delta-p4c");
@@ -182,7 +182,7 @@ void test("Architect Check #64: nodeRoundPorts defers --rebase-from before maked
       repo.base,
       "--head",
       repo.head2,
-      "--rebase-from",
+      "--merge-from",
       `${repo.base}..${repo.head}`,
       "--evidence",
       "ev1",
