@@ -163,7 +163,10 @@ void test("a new lock on an unsampled visible provider survives publication", (t
 });
 
 void test("a bad second account prevents expiry, locking and sampling", (t) => {
-  const input = pools.replace("id: antigravity", "id: alias\n    probe: {kind: claude}");
+  const input = pools.replace(
+    "id: antigravity",
+    "id: alias\n    probe: {kind: claude, config_dir: [bad]}",
+  );
   const f = fixture(t, input);
   let calls = 0;
   const result = runProbeCommand(f.argv, {

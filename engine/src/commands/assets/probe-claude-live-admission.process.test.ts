@@ -79,14 +79,19 @@ void test("an unstartable curl blocks the batch before Antigravity runs", (t) =>
 });
 
 for (const hit of [false, true]) {
-  void test(`a late overlapping account blocks the first Claude ${hit ? "cache hit" : "request"}`, (t) => {
+  void test(`equivalent overlapping Claude accounts reuse safely (${hit ? "cache hit" : "live request"})`, (t) => {
     const f = claudeFixture(
       t,
       CLAUDE + "  - id: shared\n    probe: {kind: claude, config_dir: ~/.claude}\n",
     );
     account(f.accountDir);
     if (hit) f.seedCache();
-    assertDeferred(f, ["--available=claude:m,shared:m"], "overlapping probe accounts");
+    const out = f.probe([...f.argv, "--available=claude:m,shared:m"]);
+    assert.equal(out.exitCode, hit ? 0 : 3, out.stdout + out.stderr);
+    assert.equal(out.stderr, "");
+    assert.equal(f.attempts().length, hit ? 0 : 1);
+    assert.ok(out.stdout.includes(hit ? "claude: ok (42% of 5h" : "claude: low (90% of 5h"));
+    assert.ok(out.stdout.includes(hit ? "shared: ok (42% of 5h" : "shared: low (90% of 5h"));
   });
 }
 
