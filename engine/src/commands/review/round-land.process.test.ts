@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,6 +14,10 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import {
+  writeLandingShellAdapter,
+  writePythonStubs,
+} from "../../../tooling/process-fixtures/landing-shell-stubs.fixture.ts";
 import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
@@ -120,42 +123,13 @@ function makeFixture(name: string, policy = ""): Fixture {
 
   // Poisoned python3/python shims prove AO_ALLOW_PYTHON=0 makes zero Python calls.
   const pyStubLog = join(dir, "python-called.log");
-  const pyStub = `#!/bin/sh\necho "$0 $*" >> ${JSON.stringify(pyStubLog)}\nexit 99\n`;
-  for (const bin of ["python3", "python"]) {
-    const p = join(stubBin, bin);
-    writeFileSync(p, pyStub);
-    chmodSync(p, 0o755);
-  }
+  writePythonStubs(stubBin, pyStubLog);
 
   // POSIX shell landing adapter (0 Python dependency) reads forge.json and logs operations.
   const forgeFile = join(dir, "forge.json");
   const opsFile = join(dir, "ops.log");
   const adapter = join(dir, "landing-adapter.sh");
-  writeFileSync(
-    adapter,
-    "#!/bin/sh\n" +
-      "set -eu\n" +
-      'REQ="$(cat)"\n' +
-      `printf '%s\\n' "$REQ" >> ${JSON.stringify(opsFile)}\n` +
-      'case "$REQ" in\n' +
-      '  *\'"operation": "read"\'*|*\'"operation":"read"\'*)\n' +
-      `    cat ${JSON.stringify(forgeFile)}\n` +
-      "    ;;\n" +
-      '  *\'"operation": "status"\'*|*\'"operation":"status"\'*)\n' +
-      '    printf \'{"status":"not admitted"}\\n\'\n' +
-      "    ;;\n" +
-      '  *\'"operation": "queue"\'*|*\'"operation":"queue"\'*)\n' +
-      '    printf \'{"status":"queued"}\\n\'\n' +
-      "    ;;\n" +
-      '  *\'"operation": "merge"\'*|*\'"operation":"merge"\'*)\n' +
-      `    printf '{"status":"merged","sha":"%s"}\\n' ${JSON.stringify(head)}\n` +
-      "    ;;\n" +
-      "  *)\n" +
-      "    exit 2\n" +
-      "    ;;\n" +
-      "esac\n",
-  );
-  chmodSync(adapter, 0o755);
+  writeLandingShellAdapter(adapter, forgeFile, opsFile, head);
 
   const setForge = (data: Record<string, unknown>) => {
     writeFileSync(
