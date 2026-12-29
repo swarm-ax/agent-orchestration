@@ -3,19 +3,8 @@ import { preference } from "../core/assets.ts";
 import { strip, type YamlMap } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { Rung } from "./inputs.ts";
-import {
-  before,
-  COSTS,
-  EFFORTS,
-  precedence,
-  rank,
-  type Context,
-  type quota,
-  type Row,
-  type Scan,
-} from "./rank.ts";
-import { stageOf, supersede } from "./reviewer-identity.ts";
-import { pacing } from "./reviewer-pacing.ts";
+import { EFFORTS, type quota, type Row } from "./rank.ts";
+import { stageOf } from "./reviewer-identity.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
@@ -107,35 +96,6 @@ export function requireDefaultTier(assets: YamlMap, pool: YamlMap): void {
 /** `cross`: an approved switch of the orchestrator's provider waits for a phase boundary. */
 export type Step = { to: Shown; score: unknown; pool: string; cross?: string };
 
-export function modelRank(call: Escalation, context: Context): Context {
-  const paced = context.floor >= Number(models.tierFloors(context.assets).get("T3"));
-  const highRisk =
-    call.risk === "high" ||
-    call.complexity === "frontier" ||
-    (call.role === "orchestrator" &&
-      (call.complexity === "" || call.risk === "") &&
-      context.floor === models.tierFloors(context.assets).get("T4"));
-  const task = { ...context, paced };
-  return {
-    ...task,
-    orderKey: ({ pool, group, state }, model, best, policy) => {
-      requireDefaultTier(task.assets, pool);
-      const read = pacing(pool, group, task.now, { highRisk, policy, spends: true }, task.assets);
-      if (read.aware || (paced && read.flat) || read.surplus || (read.applied && read.penalty))
-        deferNow("escalation quota pacing needs Python");
-      const cost = COSTS.indexOf(model.get("cost") as string);
-      return precedence(task, model, pool, {
-        group,
-        policy,
-        state,
-        nearFloor: best.top < task.floor + 3,
-        cost,
-        best,
-      });
-    },
-  };
-}
-
 export function stepTo(
   host: EscalationHost,
   pair: string,
@@ -186,16 +146,6 @@ export function nextEffort(
     ([effort, value]) =>
       EFFORTS.indexOf(effort) >= at && value >= floor && (score === undefined || value > score),
   )?.[0];
-}
-
-export function rankModels(host: EscalationHost, context: Context, pairs: readonly string[]): Scan {
-  return rank(context, pairs, (rows) => {
-    supersede(host.catalog, rows);
-    rows.sort((a, b) => {
-      const score = context.top === true ? (b.key[11] ?? 0) - (a.key[11] ?? 0) : 0;
-      return score || before(a.key, b.key);
-    });
-  });
 }
 
 /** The exact route, or the one offer of that catalog model in the provider. */

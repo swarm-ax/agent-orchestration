@@ -3,17 +3,17 @@ import { strip, type YamlValue } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import {
   emergencyAnswer,
+  emergencyPace,
   emergencyProposal,
   findEmergency,
   noEscalation,
 } from "./escalate-fallback.ts";
+import { modelRank, rankModels, requireUtcNotes } from "./escalate-rank.ts";
 import {
   canonicalRung,
   matchOffer,
-  modelRank,
   nextEffort,
   offerContext,
-  rankModels,
   rungScore,
   stepTo,
   type Current,
@@ -23,7 +23,7 @@ import {
 } from "./escalate-step.ts";
 import { parseRung } from "./inputs.ts";
 import { coordinatorApproval, escalationCoordinator } from "./ladder-coordinator.ts";
-import { EFFORTS, rank, type Context, type Row, type Scan } from "./rank.ts";
+import { EFFORTS, noteLines, rank, type Context, type Row, type Scan } from "./rank.ts";
 import { action, deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 
 type LadderContext = Context & { ladderCap: string };
@@ -96,8 +96,6 @@ function configuredRung(
   const row = scan.rows.find((entry) => entry.pair === pair);
   if (row === undefined) {
     const reason = scan.notes.find(([name]) => name === pair)?.[1] ?? "not usable";
-    if (reason.startsWith("model individually exhausted"))
-      deferNow("a model lock note needs Python");
     return `${item}: ${reason}`;
   }
   const { effort } = parsed;
@@ -162,6 +160,7 @@ function decision(
   const { context, tier, ladder } = ladderPolicy(host, call);
   const score = rungScore(route.model, route.rung.effort).value;
   const usable = discovery(context, pairs);
+  requireUtcNotes(host, usable.notes);
   const configured =
     score === undefined
       ? []
@@ -187,9 +186,10 @@ function decision(
   if (hit && sameProvider(hit.row.provider, route))
     return stepTo(host, hit.row.pair, hit.row.model, hit.effort);
 
+  const pace = emergencyPace(host, call, context, pairs, stage);
   const emergency = (offered: readonly string[]) => {
     if (score === undefined) return undefined;
-    if (ladder.length === 0) return findEmergency(context, route, offered, score, stage);
+    if (ladder.length === 0) return findEmergency(context, route, offered, score, stage, pace);
     const included = { ...context, emergency: new Set<string | null>() };
     const emergencyScan = discovery(included, offered, true);
     for (const item of ladder) {
@@ -200,7 +200,8 @@ function decision(
         scan: emergencyScan,
       });
       if (typeof rung === "string") continue;
-      const proposal = emergencyProposal(context, route, rung.row.pair, score, stage, rung.effort);
+      const { pair } = rung.row;
+      const proposal = emergencyProposal(context, route, pair, score, stage, pace, rung.effort);
       if (proposal) return proposal;
     }
     return undefined;
@@ -212,6 +213,7 @@ function decision(
     if (!host.journal.verify()) deferNow("escalation inputs changed");
     return finish(
       handled(0, [
+        ...noteLines([], pace.skipped),
         action(
           `no same-provider rung above ${route.label}: continue on it (the findings trigger asks for a provider switch only when the user requests one)`,
         ),
@@ -222,6 +224,7 @@ function decision(
   const notes = surviving.length > 0 ? configured.filter((item) => typeof item === "string") : [];
   return noEscalation(host, call, route, context, pairs, scan, score, stage, env, {
     notes,
+    pace,
     emergency: () => emergency(pairs),
   });
 }

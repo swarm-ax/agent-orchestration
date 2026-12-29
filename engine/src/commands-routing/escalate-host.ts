@@ -63,57 +63,53 @@ export function runHostedEscalation(
   if (hold !== undefined && call.role !== "orchestrator")
     return settle(handled(3, [action(hold)]), cooling);
   const notes = [...cooling, ...ignoredRoleFlags(flags, call.role)];
-  return withNotes(
-    notes,
-    guarded(() => {
-      const resolved = {
-        ...call,
-        findings: escalationFindings(host, at, route.model.get("id"), call),
-      };
-      const past = escalationHistory(host, resolved, at, policy.threshold, route, pairs);
-      if ("answer" in past) return settle(past.answer, []);
-      if (past.done >= policy.cap)
-        return withNotes(
-          past.lines,
-          capAnswer(host, env, at, call, policy.cap, hold, escalationCapOptions(flags, env)),
-        );
-      const { to, score, pool, cross = "" } = approved ?? effortStep(host, call, route, pairs, env);
-      const suffix = call.approved ? "; approved" : "";
-      const line = `escalate: ${call.role} ${route.label} -> ${to.label} (cause ${call.cause}; escalation ${past.done + 1} of ${policy.cap}${suffix})`;
-      const act = `${cross}switch the ${call.role} in place to ${to.label} (references/harnesses.md, Switch model in place)`;
-      const lead = [...past.lines, line];
-      if (flags.has("--dry-run")) {
-        const follow = action(act + " and continue; re-review after the change");
-        settle(handled(0, [...lead, "note: dry run: nothing logged", follow]), []);
-      }
-      const advisory = ref?.advisory ?? [];
-      const recorded = recordEscalation(
-        {
-          call: resolved,
-          repo,
-          from: canonicalRung(host, `${route.pair}@${call.current.effort}`),
-          to: to.rung,
-          canonicalTo: canonicalRung(host, to.rung),
-          pool,
-          score,
-          runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
-          identity: ref?.identity ?? at.item.identity,
-          flags,
-          ...(call.approved ? { approved: true } : {}),
-        },
-        host,
-        env,
+  // A rung search that ends the call still owes the history's advisory.
+  let owed: string[] = [];
+  const answer = guarded(() => {
+    const resolved = {
+      ...call,
+      findings: escalationFindings(host, at, route.model.get("id"), call),
+    };
+    const past = escalationHistory(host, resolved, at, policy.threshold, route, pairs);
+    if ("answer" in past) return settle(past.answer, []);
+    if (past.done >= policy.cap)
+      return withNotes(
+        past.lines,
+        capAnswer(host, env, at, call, policy.cap, hold, escalationCapOptions(flags, env)),
       );
-      const path = text(flags, "--ledger") || host.ledger;
-      if ("failed" in recorded) return withNotes([...past.lines, ...advisory], writeError(path));
-      const detail = full ? [`logged escalate (${repo}) -> ${path}`] : [];
-      return handled(0, [
-        ...past.lines,
-        ...advisory,
-        line,
-        ...detail,
-        action(act + recorded.follow),
-      ]);
-    }),
-  );
+    owed = past.lines;
+    const { to, score, pool, cross = "" } = approved ?? effortStep(host, call, route, pairs, env);
+    owed = [];
+    const suffix = call.approved ? "; approved" : "";
+    const line = `escalate: ${call.role} ${route.label} -> ${to.label} (cause ${call.cause}; escalation ${past.done + 1} of ${policy.cap}${suffix})`;
+    const act = `${cross}switch the ${call.role} in place to ${to.label} (references/harnesses.md, Switch model in place)`;
+    const lead = [...past.lines, line];
+    if (flags.has("--dry-run")) {
+      const follow = action(act + " and continue; re-review after the change");
+      settle(handled(0, [...lead, "note: dry run: nothing logged", follow]), []);
+    }
+    const advisory = ref?.advisory ?? [];
+    const recorded = recordEscalation(
+      {
+        call: resolved,
+        repo,
+        from: canonicalRung(host, `${route.pair}@${call.current.effort}`),
+        to: to.rung,
+        canonicalTo: canonicalRung(host, to.rung),
+        pool,
+        score,
+        runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
+        identity: ref?.identity ?? at.item.identity,
+        flags,
+        ...(call.approved ? { approved: true } : {}),
+      },
+      host,
+      env,
+    );
+    const path = text(flags, "--ledger") || host.ledger;
+    if ("failed" in recorded) return withNotes([...past.lines, ...advisory], writeError(path));
+    const detail = full ? [`logged escalate (${repo}) -> ${path}`] : [];
+    return handled(0, [...past.lines, ...advisory, line, ...detail, action(act + recorded.follow)]);
+  });
+  return withNotes([...notes, ...owed], answer);
 }

@@ -5,6 +5,9 @@ const terra = "codex:gpt-6-1-terra";
 const sonnet = "claude:claude-sonnet-5-5";
 const opus = "claude:claude-opus-5-5";
 const neon = "antigravity:gemini-4-neon";
+// Fixed instants, so that the engine run and the Python run read the same file.
+const seen = new Date(Date.now() - 3600000).toISOString();
+const renews = new Date(Date.now() + 6 * 86400000).toISOString();
 const flags = (current: string, ...offers: string[]) => ({
   "--current": current,
   "--available": offers.join(","),
@@ -48,12 +51,9 @@ runCases([
     says: "-> codex/fixture-beryl @ high",
   },
   {
-    name: "an over-pace competing pool defers ranked escalation without writing",
+    name: "an over-pace competing pool is ranked behind the one in pace",
     flags: flags(`${sol}@xhigh`, sol, neon, opus),
     edit(config) {
-      const now = Date.now();
-      const seen = new Date(now - 3600000).toISOString();
-      const reset = new Date(now + 6 * 86400000).toISOString();
       replace(
         "assets.yaml",
         "resets: weekly",
@@ -61,10 +61,10 @@ runCases([
     used_percent: 90
     window: 7d
     observed_at: "${seen}"
-    resets_at: "${reset}"`,
+    resets_at: "${renews}"`,
       )(config);
     },
-    reason: "escalation quota pacing",
+    says: "-> antigravity/gemini-4-neon @ high",
   },
   {
     name: "capacity wait picks the earliest of two live backoffs",

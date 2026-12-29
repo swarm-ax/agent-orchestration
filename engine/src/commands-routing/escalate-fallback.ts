@@ -1,8 +1,7 @@
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
-import { preference } from "../core/assets.ts";
-import { HANDBACK_OUTCOMES } from "../outcomes/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { escalationCapacity } from "./escalate-policy.ts";
+import { modelRank, rankModels, requireUtcNotes } from "./escalate-rank.ts";
 import type { Current, Escalation, EscalationHost } from "./escalate-step.ts";
 import { coordinatorApproval, escalationCoordinator } from "./ladder-coordinator.ts";
 import { EFFORTS, noteLines, quota, ratedEfforts, type Context, type Scan } from "./rank.ts";
@@ -10,13 +9,55 @@ import { pacing } from "./reviewer-pacing.ts";
 import { action, deferNow, finish, handled } from "./types.ts";
 import type { RoutingEnv } from "./types.ts";
 
-/** Find the first eligible emergency rung; leave pace-sensitive proposals to Python. */
+type Stage = (model: models.CatalogModel) => number | undefined;
+export type Pace = { inPace: () => boolean; skipped: string[] };
+
+/** `_in_pace_floor_exists`: an over-pace pool proposes no emergency while another pool is in pace. */
+export function emergencyPace(
+  host: EscalationHost,
+  call: Escalation,
+  context: Context,
+  pairs: readonly string[],
+  stage: Stage,
+): Pace {
+  const inPace = () =>
+    rankModels(host, modelRank(call, context), pairs).rows.some((row) => {
+      const { pool } = models.providerState(context.assets, row.provider, context.now);
+      return (
+        row.pace?.status === "ok" &&
+        stage(row.model) !== undefined &&
+        !models.truthy(pool.get("pay_per_use")) &&
+        row.pace.read.aware === undefined &&
+        (row.pace.read.valid || pool.get("manual_reset") === true)
+      );
+    });
+  return { inPace, skipped: [] };
+}
+
+/** Whether an over-pace pool proposes nothing because another is in pace; notes it if so. */
+function skipsOverPace(
+  context: Context,
+  pair: string,
+  aware: { detail: string } | undefined,
+  pace: Pace,
+) {
+  if (aware === undefined || !pace.inPace()) return false;
+  const provider = pair.slice(0, pair.indexOf(":"));
+  const reading = aware.detail.split(", margin ")[0] ?? "";
+  pace.skipped.push(
+    `skipped emergency proposal on over-pace pool ${provider} (${reading}; in-pace candidate meets floor ${context.floor})`,
+  );
+  return true;
+}
+
+/** Find the first eligible emergency rung. */
 export function emergencyProposal(
   context: Context,
   route: Current,
   pair: string,
   score: number,
-  stage: (model: models.CatalogModel) => number | undefined,
+  stage: Stage,
+  pace: Pace,
   fixedEffort?: string,
 ): { rung: string; grant: string } | undefined {
   const mid = pair.slice(pair.indexOf(":") + 1);
@@ -52,14 +93,14 @@ export function emergencyProposal(
           (!sameModel || EFFORTS.indexOf(candidate) > EFFORTS.indexOf(route.rung.effort)),
       )?.[0];
   if (effort === undefined) return undefined;
-  const pace = pacing(
+  const { aware } = pacing(
     pool,
     usable.group,
     context.now,
     { highRisk: false, policy: "normal", spends: true },
     context.assets,
   );
-  if (pace.aware) deferNow("emergency escalation pacing needs Python");
+  if (skipsOverPace(context, pair, aware, pace)) return undefined;
   const id = model.get("id");
   if (typeof id !== "string") deferNow("emergency model ID needs Python");
   return { rung: `${pair}@${effort}`, grant: gated ? id : `${id}@${effort}` };
@@ -71,26 +112,19 @@ export function noEscalation(
   route: Current,
   context: Context,
   pairs: readonly string[],
-  scan: Scan,
+  scan: Scan & { advice?: string[] },
   score: number | undefined,
-  stage: (model: models.CatalogModel) => number | undefined,
+  stage: Stage,
   env: RoutingEnv,
-  options: { notes?: string[]; emergency?: () => Proposal | undefined } = {},
+  options: { notes?: string[]; emergency?: () => Proposal | undefined; pace?: Pace } = {},
 ): never {
-  // The hosted history may already have produced a status advisory.
-  if (
-    call.role === "implementer" &&
-    call.cause === "status" &&
-    preference(host.assets, "select.early_handback_limit") !== 0 &&
-    host.rows.some((row) => row.event === "complete" && HANDBACK_OUTCOMES.includes(row.outcome))
-  )
-    deferNow("a status advisory needs Python");
-  if (scan.notes.some(([, reason]) => reason.startsWith("model individually exhausted")))
-    deferNow("a model lock note needs Python");
+  requireUtcNotes(host, scan.notes);
   const capacity = escalationCapacity(host, pairs);
   const lines = noteLines(
     scan.notes.filter(([pair, reason]) => !`${pair}: ${reason}`.includes("capacity backoff (")),
-    options.notes?.filter((note) => !note.includes("capacity backoff (")),
+    [...(options.notes ?? []), ...(scan.advice ?? [])].filter(
+      (note) => !note.includes("capacity backoff ("),
+    ),
   );
   if (capacity.size > 0) {
     if (!host.journal.verify()) deferNow("escalation inputs changed");
@@ -119,12 +153,14 @@ export function noEscalation(
     if (!host.journal.verify()) deferNow("escalation inputs changed");
     return finish(handled(3, [...lines, action(prompt)]));
   }
+  const pace = options.pace ?? emergencyPace(host, call, context, pairs, stage);
   const proposal = options.emergency
     ? options.emergency()
-    : findEmergency(context, route, pairs, score, stage);
+    : findEmergency(context, route, pairs, score, stage, pace);
   if (proposal) return emergencyAnswer(host, env, proposal, lines);
   if (!host.journal.verify()) deferNow("escalation inputs changed");
-  return finish(handled(2, [...lines, action(`no non-emergency escalation; keep ${route.label}`)]));
+  const keep = action(`no non-emergency escalation; keep ${route.label}`);
+  return finish(handled(2, [...lines, ...noteLines([], pace.skipped), keep]));
 }
 
 type Proposal = NonNullable<ReturnType<typeof emergencyProposal>>;
@@ -134,10 +170,11 @@ export function findEmergency(
   route: Current,
   pairs: readonly string[],
   score: number,
-  stage: (model: models.CatalogModel) => number | undefined,
+  stage: Stage,
+  pace: Pace,
 ): Proposal | undefined {
   for (const pair of pairs) {
-    const proposal = emergencyProposal(context, route, pair, score, stage);
+    const proposal = emergencyProposal(context, route, pair, score, stage, pace);
     if (proposal) return proposal;
   }
   return undefined;

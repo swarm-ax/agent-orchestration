@@ -1,8 +1,8 @@
 // `--approved --to`: the rung the user approved (`_approved_target`), its refusals, and the offer
 // a rung names (`_match_catalog_offer`).
 import { strip, type YamlMap } from "../core/yaml.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
+import { requireUtcLock } from "./escalate-rank.ts";
 import {
   matchOffer,
   offerContext,
@@ -21,8 +21,6 @@ import { action, deferNow, handled, type RoutingResult } from "./types.ts";
 
 export { effortStep } from "./escalate-model.ts";
 export { canonicalRung, matchOffer } from "./escalate-step.ts";
-
-const UTC = pythonRegex(String.raw`(?:Z|\+00:00)\Z`);
 
 export const fix = (problem: string, what: string, notes: string[] = []): RoutingResult =>
   handled(1, [...notes, "error: " + problem, action(`fix ${what} and rerun escalate`)]);
@@ -95,14 +93,6 @@ function resolveTarget(
   return { pair, provider, mid, model, effort: to.effort };
 }
 
-/** Python prints a model's lock in the offset it was written with; the shared note uses UTC. */
-function requireUtcLock({ mid, model }: Target, pool: YamlMap): void {
-  const locks = models.modelGroup(pool, mid, model)?.get("exhausted_models");
-  if (!(locks instanceof Map)) return;
-  if ([...locks.values()].some((end) => typeof end !== "string" || !UTC.test(end)))
-    deferNow("a model lock ends at another offset");
-}
-
 /** `_eligible_offer` for an approved rung: returns when current policy and grants admit it. */
 function requireEligible(host: EscalationHost, call: Escalation, target: Target, refuse: Refuse) {
   const { pair, provider, mid, model, effort } = target;
@@ -154,7 +144,7 @@ export function approvedStep(
     const problem = "--to is the implementer's model or cannot establish independence";
     refuse(fix(problem, "--to (an independent model)"));
   }
-  requireUtcLock(target, pool);
+  requireUtcLock(target.mid, model, pool);
   requireEligible(host, call, target, refuse);
   const switched = provider.toLowerCase() !== current.rung.provider.toLowerCase();
   return {
