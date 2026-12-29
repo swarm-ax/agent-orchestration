@@ -8,6 +8,7 @@ import { runKey } from "../shared/run-id.ts";
 
 export { handbackCheck } from "./log-handback.ts";
 export { tierOf } from "./log-tier.ts";
+export { safeAttemptTarget } from "./log-handback-select.ts";
 
 export type Receipt = {
   rubric: object | undefined;

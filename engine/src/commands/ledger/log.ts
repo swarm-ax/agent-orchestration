@@ -46,7 +46,13 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--ledger": null,
   "--component": null,
 };
-const LOG_SWITCHES: readonly string[] = ["--ui", "--provisional", "--unlinked", "--handback"];
+const LOG_SWITCHES: readonly string[] = [
+  "--ui",
+  "--provisional",
+  "--unlinked",
+  "--handback",
+  "--full",
+];
 const LOG: Spec = {
   command: "log",
   valued: LOG_VALUED,
@@ -84,6 +90,8 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     checkEventFlags(flags, env, event);
     const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
+    if (flags.has("--full") && (event !== "select" || ref !== ""))
+      deferNow("full attempt details need Python");
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
     if (checked === undefined) {
       stampOf(flags, env);

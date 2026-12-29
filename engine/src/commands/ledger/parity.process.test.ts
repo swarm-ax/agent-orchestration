@@ -270,10 +270,11 @@ const cases: Case[] = [
   ...[
     "--assets a.yaml|--dry-run|--idempotency-key k",
     "--rubric size=1|--service-tier fast|--surface-rule r",
-    "--failure-stage dispatch|--full|--handback|--catalog c.yaml|--json",
+    "--failure-stage dispatch|--handback|--catalog c.yaml|--json",
   ]
     .flatMap((group) => group.split("|"))
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
+  c("full on an unreferenced select", [sel({}, "--full")]),
   d("an event that is not an attempt", [["log", "--event", "revert", "--ref", "x"]]),
   c("a bad choice for --risk", [sel({ risk: "extreme" })]),
   c("a bad choice for --role", [sel({ role: "boss" })]),

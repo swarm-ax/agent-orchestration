@@ -2,7 +2,7 @@
 import type { CommandResult } from "../shared/result.ts";
 import { sealParts, type LedgerMutationEnv } from "./common.ts";
 import { failureSignal } from "./log-item.ts";
-import { handbackCheck, receiptOf, refuseRun, tierOf } from "./log-receipt.ts";
+import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
 import { rungsOf } from "./log-rungs.ts";
@@ -21,6 +21,7 @@ export function logAttempt(
   const receipt = receiptOf(flags, event);
   const place = placeOf(flags, env, checked, event, ref, forge);
   const { assets, repo, ts, target, item, attempt } = place;
+  if (flags.has("--full")) safeAttemptTarget(target, checked);
   const handback = handbackCheck(flags, event, target, checked, repo, item.ref, assets, ts);
   const prior = attempt.select?.row;
   const role =
