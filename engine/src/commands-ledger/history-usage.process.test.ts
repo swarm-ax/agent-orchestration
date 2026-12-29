@@ -50,6 +50,13 @@ const files = {
   [active]: recorded,
 };
 
+const largeUsdDiscarded =
+  usage({ model: "old", usage: { usd: { value: 1e30, provenance: "observed" } } }) +
+  usage({ model: "new", usage: { usd: { value: 0.25, provenance: "observed" } } });
+const largeUsdSurviving =
+  usage({ model: "old", usage: { usd: { value: 0.25, provenance: "observed" } } }) +
+  usage({ model: "new", usage: { usd: { value: 1e30, provenance: "observed" } } });
+
 const matching: [string, string[], Record<string, string>][] = [
   ["without usage", [], { [active]: '{"event":"select"}\n' }],
   ["provenance and means", [], files],
@@ -84,12 +91,19 @@ const matching: [string, string[], Record<string, string>][] = [
     [],
     { [active]: usage({ provider: "codex", service_tier: "fast" }) },
   ],
+  ["discarded large usd row", ["--last", "1"], { [active]: largeUsdDiscarded }],
+  [
+    "discarded large usd row by model hiding amounts",
+    ["--last", "1", "--by", "model", "--hide-amounts"],
+    { [active]: largeUsdDiscarded },
+  ],
 ];
 
 const deferred: [string, Record<string, string>][] = [
   ["strict malformed archive", { ...files, [archive]: "[]\n" }],
   ["runtime evidence", { [active]: '{"event":"runtime-evidence"}\n' }],
   ["integers outside the safe range", { [active]: usage({ usage: { usd: { value: 2 ** 53 } } }) }],
+  ["surviving large usd row", { [active]: largeUsdSurviving }],
   [
     "local quirks that change the standard tiers",
     {
@@ -171,6 +185,140 @@ for (const [name, records] of deferred) {
         runLedgerCommand("history", ["--usage"], { cwd, assetsPath, env }).status,
         "defer",
       );
+    });
+  });
+}
+
+void test("history --usage defers for surviving large usd with --last 1 --by model --hide-amounts", () => {
+  withLedger({ [active]: largeUsdSurviving }, (cwd, assetsPath, env) => {
+    assert.equal(
+      runLedgerCommand("history", ["--usage", "--last", "1", "--by", "model", "--hide-amounts"], {
+        cwd,
+        assetsPath,
+        env,
+      }).status,
+      "defer",
+    );
+  });
+});
+
+function runInCappedHeap(
+  args: string[],
+  cwd: string,
+  assetsPath: string,
+  env: Record<string, string>,
+): { status: string; exitCode: number; stdout: string; stderr: string } {
+  const entryUrl = new URL("./entry.ts", import.meta.url).href;
+  const script = [
+    `import { runLedgerCommand } from ${JSON.stringify(entryUrl)};`,
+    `const result = runLedgerCommand("history", ${JSON.stringify(args)}, {`,
+    `  cwd: ${JSON.stringify(cwd)},`,
+    `  assetsPath: ${JSON.stringify(assetsPath)},`,
+    `  env: ${JSON.stringify(env)},`,
+    `});`,
+    `process.stdout.write(JSON.stringify(result));`,
+  ].join("\n");
+  const node = spawnSync(
+    process.execPath,
+    ["--max-old-space-size=64", "--input-type=module", "-e", script],
+    { cwd, env, encoding: "utf8", timeout: 30_000 },
+  );
+  assert.ifError(node.error);
+  assert.equal(node.status, 0, `stderr:\n${node.stderr}`);
+  return JSON.parse(node.stdout) as {
+    status: string;
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  };
+}
+
+void test("history --usage --last 175 drops large invalid metric strings under a 64 MB heap cap", () => {
+  const big = "x".repeat(490_000);
+  const rows = usage({
+    model: "m",
+    usage: { input_tokens: { value: big, provenance: "observed" } },
+  }).repeat(175);
+  withLedger({ [active]: rows }, (cwd, assetsPath, env) => {
+    const args = ["--usage", "--last", "175"];
+    const actual = runInCappedHeap(args, cwd, assetsPath, env);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const python = spawnSync("python3", [orch.pathname, "history", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.ifError(python.error);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+  });
+});
+
+void test("history --usage --last 125000 handles 125000 tiny usage rows under a 64 MB heap cap", () => {
+  const rows = '{"event":"usage"}\n'.repeat(125_000);
+  withLedger({ [active]: rows }, (cwd, assetsPath, env) => {
+    const args = ["--usage", "--last", "125000"];
+    const actual = runInCappedHeap(args, cwd, assetsPath, env);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    const python = spawnSync("python3", [orch.pathname, "history", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.ifError(python.error);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+  });
+});
+
+const deferPriorityCases: [string, string[], string, string][] = [
+  [
+    "large usd before fast tier",
+    ["--usage"],
+    usage({ usage: { usd: { value: 1e30 } } }) +
+      usage({ provider: "codex", service_tier: "fast", tier_thread: "thread-1" }),
+    "service tier needs Python",
+  ],
+  [
+    "fast tier before large usd",
+    ["--usage"],
+    usage({ provider: "codex", service_tier: "fast", tier_thread: "thread-1" }) +
+      usage({ usage: { usd: { value: 1e30 } } }),
+    "service tier needs Python",
+  ],
+  [
+    "large usd before malformed JSON",
+    ["--usage"],
+    usage({ usage: { usd: { value: 1e30 } } }) + "{bad\n",
+    "ledger row needs Python",
+  ],
+  [
+    "large usd before runtime evidence",
+    ["--usage"],
+    usage({ usage: { usd: { value: 1e30 } } }) + '{"event":"runtime-evidence"}\n',
+    "runtime evidence needs Python",
+  ],
+  [
+    "large metric sum on earlier field before large usd on later field",
+    ["--usage", "--last", "2"],
+    usage({ usage: { input_tokens: { value: 5e15 }, usd: { value: 1e30 } } }) +
+      usage({ usage: { input_tokens: { value: 5e15 } } }),
+    "large metric sum",
+  ],
+];
+
+for (const [name, args, data, expectedReason] of deferPriorityCases) {
+  void test(`history --usage preserves deferral priority for ${name}`, () => {
+    withLedger({ [active]: data }, (cwd, assetsPath, env) => {
+      const actual = runLedgerCommand("history", args, { cwd, assetsPath, env });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.equal(actual.reason, expectedReason);
     });
   });
 }
