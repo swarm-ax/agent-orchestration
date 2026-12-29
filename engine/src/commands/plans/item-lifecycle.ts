@@ -245,9 +245,7 @@ function parseEvent(
   if (!validIds(item, worker, harness, runId)) return handled(1, [BAD_IDS]);
   const changes = LIFECYCLE_FIELDS.filter((f) => hasKey(raw, f));
   const fields: Record<string, string> = {};
-  const normalized: Record<string, string> = Object.fromEntries(
-    Object.entries(raw).map(([k, v]) => [k, v as string]),
-  );
+  const normalized = { ...(raw as Record<string, string>) };
   for (const f of changes) {
     const val = m.pyStrip(raw[f] as string);
     fields[f] = val;
@@ -337,6 +335,30 @@ type DecideState = {
   reports: string[];
 };
 
+function matchEventRow(
+  plan: Plan,
+  event: LifecycleEvent,
+  env: PlansEnv,
+  book: Record<string, Receipt>,
+  planPath: string,
+) {
+  const layout = itemsLayout(plan);
+  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
+    deferNow("unsupported Items table");
+  const extra = m.extraColumns(layout);
+  const hit = m.findMatch(layout, event.item, undefined);
+  if (hit === "ambiguous") return { refusal: handled(1, ["action: use a unique item ID"]) };
+  if (hit === "missing")
+    return { refusal: handled(1, [m.missingItem(event.item, planPath, env.home)]) };
+  if (hit.row.id !== event.item || !hit.row.wide)
+    return { refusal: handled(1, ["action: apply lifecycle events using an existing item ID"]) };
+  const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
+  const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
+  const matched = workerRequest(event, hit.row.id, threads, tags, book);
+  if (!matched.ok) return { refusal: handled(1, [UNMATCHED_WORKER]) };
+  return { layout, extra, row: hit.row, threads, tags, request: matched.request };
+}
+
 function stepTerminal(
   state: DecideState,
   event: LifecycleEvent,
@@ -346,21 +368,11 @@ function stepTerminal(
   book: Record<string, Receipt>,
   planPath: string,
 ): CommandResult | undefined {
-  const layout = itemsLayout(state.current);
-  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
-    deferNow("unsupported Items table");
-  const extra = m.extraColumns(layout);
-  const hit = m.findMatch(layout, event.item, undefined);
-  if (hit === "ambiguous") return handled(1, ["action: use a unique item ID"]);
-  if (hit === "missing") return handled(1, [m.missingItem(event.item, planPath, env.home)]);
-  if (hit.row.id !== event.item || !hit.row.wide)
-    return handled(1, ["action: apply lifecycle events using an existing item ID"]);
-  const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
-  const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
-  if (!workerRequest(event, hit.row.id, threads, tags, book).ok)
-    return handled(1, [UNMATCHED_WORKER]);
+  const matched = matchEventRow(state.current, event, env, book, planPath);
+  if ("refusal" in matched) return matched.refusal;
   if (event.kind !== "terminal") deferNow("lifecycle multi-event milestone needs Python");
-  const res = applyTerminal(state.current, layout, extra, hit.row, event, book, host, stamp);
+  const { layout, extra, row } = matched;
+  const res = applyTerminal(state.current, layout, extra, row, event, book, host, stamp);
   if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
   if (res.before !== undefined || res.lines !== undefined || res.after.length > 0)
     state.steps.push({ before: res.before, lines: res.lines, after: res.after });
@@ -369,7 +381,7 @@ function stepTerminal(
     state.written = true;
     const becameDone =
       stateKind(event.state ?? "", host.folded) === "done" &&
-      stateKind(hit.row.state, host.folded) !== "done";
+      stateKind(row.state, host.folded) !== "done";
     if (becameDone && host.ledger)
       state.retro = m.retroAdvisor(env, host.defaultRepo, stamp)(state.current);
   }
@@ -402,44 +414,6 @@ function commitSteps(
   return handled(0, output);
 }
 
-function decideSingleMilestone(
-  plan: Plan,
-  event: LifecycleEvent,
-  book: Record<string, Receipt>,
-  env: PlansEnv,
-  host: ReturnType<typeof m.itemHost>,
-  now: m.Now,
-): Edit {
-  const layout = itemsLayout(plan);
-  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
-    deferNow("unsupported Items table");
-  const extra = m.extraColumns(layout);
-  const hit = m.findMatch(layout, event.item, undefined);
-  if (hit === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
-  if (hit === "missing")
-    return { result: handled(1, [m.missingItem(event.item, plan.path, env.home)]) };
-  if (hit.row.id !== event.item || !hit.row.wide)
-    return { result: handled(1, ["action: apply lifecycle events using an existing item ID"]) };
-  const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
-  const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
-  const matched = workerRequest(event, hit.row.id, threads, tags, book);
-  if (!matched.ok) return { result: handled(1, [UNMATCHED_WORKER]) };
-  return decideMilestone(
-    plan,
-    layout,
-    extra,
-    hit.row,
-    event,
-    matched.request,
-    book,
-    env,
-    host,
-    now,
-    ownerAction,
-    requireCleanGateIndex,
-  );
-}
-
 function decide(
   plan: Plan,
   events: readonly LifecycleEvent[],
@@ -453,8 +427,14 @@ function decide(
   const book = receipts(plan.path);
   if (events.length === 0) return { result: handled(0, ["action: none"]) };
   const only = events.length === 1 ? events[0] : undefined;
-  if (only !== undefined && only.kind === "milestone")
-    return decideSingleMilestone(plan, only, book, env, host, now);
+  if (only !== undefined && only.kind === "milestone") {
+    const matched = matchEventRow(plan, only, env, book, plan.path);
+    if ("refusal" in matched) return { result: matched.refusal };
+    return decideMilestone(plan, matched, only, book, env, host, now, {
+      ownerAction,
+      requireCleanGateIndex,
+    });
+  }
   const state: DecideState = {
     current: plan,
     written: false,

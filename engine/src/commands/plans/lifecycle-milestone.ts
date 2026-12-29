@@ -3,7 +3,7 @@ import { handled } from "../shared/result.ts";
 import { dump, save, type Book, type Receipt } from "./completion-receipts.ts";
 import { OWNER_RE } from "./dispatch-selection.ts";
 import * as m from "./item-meta.ts";
-import { storedTags, threadsCell } from "./item-threads.ts";
+import { dumpTags, threadsCell } from "./item-threads.ts";
 import {
   prepareConflictGate,
   progressAlways,
@@ -23,6 +23,19 @@ export type MilestoneEvent = {
   fields: Record<string, string>;
 };
 
+export type MilestoneMatch = {
+  layout: Layout;
+  extra: ReadonlyMap<string, number>;
+  row: Row;
+  threads: string[];
+  tags: ReadonlyMap<string, string>;
+  request: string | undefined;
+};
+type MilestoneDeps = {
+  ownerAction: (p: Plan, e: PlansEnv, written: boolean, decision: string) => string;
+  requireCleanGateIndex: (gateLedger: string | undefined) => void;
+};
+
 const SPACES = pythonRegex(String.raw`\s+`, "g");
 const sameDict = (a: Record<string, string>, b: Record<string, string>): boolean => {
   const keys = Object.keys(a);
@@ -30,33 +43,25 @@ const sameDict = (a: Record<string, string>, b: Record<string, string>): boolean
     keys.length === Object.keys(b).length && keys.every((k) => Object.hasOwn(b, k) && a[k] === b[k])
   );
 };
-const dumpTags = (tags: ReadonlyMap<string, string>): string => {
-  const pairs: string[] = [];
-  tags.forEach((tag, id) => pairs.push(`${JSON.stringify(id)}: ${JSON.stringify(tag)}`));
-  return pairs.length === 0 ? "" : `{${pairs.join(", ")}}`;
-};
+const milestoneLines = (key: string, report: boolean, action: string): string[] => [
+  `event: ${key}`,
+  ...(report ? [`report: orch.py report --event ${key} --kind update`] : []),
+  "action: " + action,
+];
 const relayState = (state: string, blocked: boolean): string =>
   (blocked ? state : (state.split(":", 1)[0] ?? state))
     .toLowerCase()
     .trim()
     .replaceAll(SPACES, " ");
 
-function rowFields(
-  row: Row,
-  layout: Layout,
-  extra: ReadonlyMap<string, number>,
-): Record<string, string> {
-  const threads = m.afterIds(m.cellOf(row, extra, "threads"));
-  const tags = storedTags(m.cellOf(row, extra, "thread_harnesses"), threads);
-  return {
-    state: row.state,
-    owner: row.owner,
-    ref: m.cellOf(row, layout.columns, "ref"),
-    note: row.note,
-    threads: threads.join(", "),
-    thread_harnesses: dumpTags(tags),
-  };
-}
+const rowFields = ({ layout, row, threads, tags }: MilestoneMatch): Record<string, string> => ({
+  state: row.state,
+  owner: row.owner,
+  ref: m.cellOf(row, layout.columns, "ref"),
+  note: row.note,
+  threads: threads.join(", "),
+  thread_harnesses: dumpTags(tags),
+});
 
 function recordDispatchWorker(
   book: Book,
@@ -72,16 +77,13 @@ function recordDispatchWorker(
 }
 
 function dispatchAssignment(
-  row: Row,
-  extra: ReadonlyMap<string, number>,
+  { row, threads: existingThreads, tags: oldTags }: MilestoneMatch,
   rec: Receipt | undefined,
   event: MilestoneEvent,
   oldKind: string | undefined,
   host: m.Host,
 ): Record<string, string> {
-  const existingThreads = m.afterIds(m.cellOf(row, extra, "threads"));
   const nextThreads = [...new Set([...existingThreads, event.worker])];
-  const oldTags = storedTags(m.cellOf(row, extra, "thread_harnesses"), existingThreads);
   const tags = new Map<string, string>();
   for (const id of nextThreads) {
     const tag = oldTags.get(id);
@@ -122,22 +124,21 @@ function computeDelta(
 }
 
 function makeRecord(
-  row: Row,
-  extra: ReadonlyMap<string, number>,
+  match: MilestoneMatch,
   current: Record<string, string>,
   event: MilestoneEvent,
-  request: string | undefined,
   book: Book,
   host: m.Host,
   alwaysReport: boolean,
 ): { record?: Receipt; refusal?: string } {
+  const { row, request } = match;
   const oldKind = stateKind(row.state, host.folded);
   if (oldKind === "done" && (event.fields.state ?? row.state) !== row.state)
     return { refusal: "reopen the item before applying a new milestone state" };
   const changes =
     request === undefined
       ? { ...event.fields }
-      : { ...dispatchAssignment(row, extra, book[request], event, oldKind, host), ...event.fields };
+      : { ...dispatchAssignment(match, book[request], event, oldKind, host), ...event.fields };
   const newState = changes.state ?? row.state;
   const newKind = stateKind(newState, host.folded);
   const report =
@@ -167,19 +168,16 @@ function makeRecord(
 
 export function decideMilestone(
   plan: Plan,
-  layout: Layout,
-  extra: ReadonlyMap<string, number>,
-  row: Row,
+  match: MilestoneMatch,
   event: MilestoneEvent,
-  request: string | undefined,
   book: Book,
   env: PlansEnv,
   host: m.Host & { gateLedger: string | undefined },
   now: m.Now,
-  ownerAction: (p: Plan, e: PlansEnv, written: boolean, decision: string) => string,
-  requireCleanGateIndex: (gateLedger: string | undefined) => void,
+  deps: MilestoneDeps,
 ): Edit {
-  const current = rowFields(row, layout, extra);
+  const { layout, extra, row, request } = match;
+  const current = rowFields(match);
   const prior = book[event.key];
   let record: Receipt;
   let before: string | undefined;
@@ -190,31 +188,17 @@ export function decideMilestone(
       };
     record = prior;
   } else {
-    const made = makeRecord(
-      row,
-      extra,
-      current,
-      event,
-      request,
-      book,
-      host,
-      progressAlways(env, host.assets),
-    );
+    const made = makeRecord(match, current, event, book, host, progressAlways(env, host.assets));
     if (made.record === undefined) return { result: handled(1, ["action: " + made.refusal]) };
     record = made.record;
     before = dump(book);
   }
   const receiptPath = plan.path + ".dispatch.json";
+  const report = record.report === true;
   if (record.applied === true) {
-    requireCleanGateIndex(host.gateLedger);
-    const out = [
-      `event: ${event.key}`,
-      ...(record.report === true
-        ? [`report: orch.py report --event ${event.key} --kind update`]
-        : []),
-      "action: " + (record.report === true ? "run the listed report commands" : "silent"),
-    ];
-    return { result: handled(0, out) };
+    deps.requireCleanGateIndex(host.gateLedger);
+    const action = report ? "run the listed report commands" : "silent";
+    return { result: handled(0, milestoneLines(event.key, report, action)) };
   }
   const { delta, conflicts } = computeDelta(record.changes ?? {}, current, record.before);
   if (conflicts.length > 0) {
@@ -265,22 +249,16 @@ export function decideMilestone(
     recordDispatchWorker(book, request, event.worker, event.harness, event.run_id);
   record.applied = true;
   const after = [dump(book)];
-  requireCleanGateIndex(host.gateLedger);
-  const report = record.report === true;
-  const output = [
-    `event: ${event.key}`,
-    ...(report ? [`report: orch.py report --event ${event.key} --kind update`] : []),
-    "action: " +
-      ownerAction(
-        plan,
-        env,
-        lines !== undefined,
-        report ? "run the listed report commands" : "silent",
-      ),
-  ];
+  deps.requireCleanGateIndex(host.gateLedger);
+  const action = deps.ownerAction(
+    plan,
+    env,
+    lines !== undefined,
+    report ? "run the listed report commands" : "silent",
+  );
   return {
     lines,
-    result: handled(0, output),
+    result: handled(0, milestoneLines(event.key, report, action)),
     commit: (write) => save(receiptPath, before, after, write),
   };
 }
