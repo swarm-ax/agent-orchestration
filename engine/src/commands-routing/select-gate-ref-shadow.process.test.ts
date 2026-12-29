@@ -37,10 +37,10 @@ const flatPull = {
   },
 };
 
-function sandbox<T>(
+function sandbox(
   rows: readonly Record<string, unknown>[],
-  run: (b: Box, start: string) => T,
-): T {
+  run: (b: Box, start: string) => Answer,
+): Answer {
   const start = rows.map(jsonLine).join("");
   let result: Answer | undefined;
   fixture((b) => {
