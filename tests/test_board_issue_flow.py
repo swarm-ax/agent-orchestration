@@ -1,7 +1,9 @@
 """Issue flow through the board command and the forge adapter boundary."""
 
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -126,7 +128,13 @@ with open({str(calls)!r}, "a") as handle:
 print({''.join(pages)!r})
 """)
         stub.chmod(0o755)
-        with patch.dict("os.environ", {"PATH": str(self.root) + ":/usr/bin"}):
+        path_parts = [str(self.root), "/usr/bin"]
+        node = shutil.which("node")
+        if node:
+            node_dir = os.path.dirname(node)
+            if node_dir not in path_parts:
+                path_parts.append(node_dir)
+        with patch.dict("os.environ", {"PATH": os.pathsep.join(path_parts)}):
             flags = ("--reconcile",)
             out = self.board(*flags, repo="github.com/team/project")
             self.assertIn("1 opened | 1 closed | 1 open total | net 0", out)

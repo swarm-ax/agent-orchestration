@@ -137,6 +137,74 @@ const cases: Case[] = [
     [finish()],
     retro(undefined, opened(), routed("https://example.org/issues/1")),
   ),
+  // repeated flags (lastWins) matching Python argparse store / store_true
+  c("repeated --model on select uses last value", [pick({}, "--model", "second-model")]),
+  c("repeated --complexity and --risk on select use last value", [
+    pick({}, "--complexity", "hard", "--risk", "high"),
+  ]),
+  c("repeated --role and --surface on select use last value", [
+    pick({}, "--role", "implementer", "--surface", "conversation"),
+  ]),
+  c("repeated --outcome and --findings on complete use last value", [
+    close(
+      {},
+      "--outcome",
+      "failed",
+      "--findings",
+      "1",
+      "--failure-class",
+      "infra",
+      "--findings",
+      "3",
+    ),
+  ]),
+  c("repeated --unflagged on complete uses last value", [
+    close({}, "--unflagged", "1", "--unflagged", "4"),
+  ]),
+  c("repeated --ui and --provisional switches remain true", [
+    pick({}, "--ui", "--ui", "--provisional", "--provisional"),
+  ]),
+  c("repeated --rubric invalid then valid uses last value", [
+    pick({}, "--rubric", "size=1", "--rubric", RUBRIC),
+  ]),
+  c("repeated --service-tier non-default then default uses last value", [
+    pick({}, "--service-tier", "fast", "--service-tier", "default"),
+  ]),
+  c(
+    "repeated --effective invalid then valid uses last value",
+    [close({}, "--effective", "p:m", "--effective", "p:m@low")],
+    picked,
+  ),
+  c("repeated --event switches from friction to select", [
+    pick({}, "--event", "friction", "--event", "select"),
+  ]),
+  c("repeated --event switches from select to friction", [
+    rub({}, "--event", "select", "--event", "friction"),
+  ]),
+  c("repeated --note and --category and --severity on friction use last value", [
+    rub({ note: "first" }, "--note", "second", "--category", "tool-economy", "--severity", "P1"),
+  ]),
+  c("repeated --unlinked switch on friction remains true", [rub({}, "--unlinked", "--unlinked")]),
+  c("repeated --pr-head on revert uses last value", [
+    [
+      "log",
+      "--event",
+      "revert",
+      "--ref",
+      "item-1",
+      "--repo",
+      "r",
+      "--now",
+      NOW,
+      "--pr-head",
+      "aaaaaaa",
+      "--pr-head",
+      "bbbbbbb",
+    ],
+  ]),
+  c("repeated --event revert then select with --issue refuses", [
+    ["log", "--event", "revert", "--event", "select", "--issue", "#1", "--now", NOW],
+  ]),
 ];
 
 type Pinned = [name: string, run: Run, reason: RegExp, more?: Partial<Case>];
@@ -170,6 +238,102 @@ const pinned: Pinned[] = [
     finish(),
     rx`routed issue`,
     retro(undefined, opened(), routed("https://github.com/o/é/issues/1")),
+  ],
+  // repeated flags where an earlier occurrence must still be rejected/deferred
+  [
+    "repeated --findings invalid then valid",
+    close({}, "--findings", "abc", "--findings", "1"),
+    rx`integer text`,
+    picked,
+  ],
+  [
+    "repeated --findings valid then invalid",
+    close({}, "--findings", "1", "--findings", "abc"),
+    rx`integer text`,
+    picked,
+  ],
+  [
+    "repeated --unflagged invalid then valid",
+    close({}, "--unflagged", "nope", "--unflagged", "0"),
+    rx`integer text`,
+    picked,
+  ],
+  [
+    "repeated --risk invalid then valid",
+    attempt("--risk", "extreme", "--risk", "low"),
+    rx`invalid choice`,
+  ],
+  [
+    "repeated --complexity invalid then valid",
+    attempt("--complexity", "huge", "--complexity", "standard"),
+    rx`invalid choice`,
+  ],
+  [
+    "repeated --outcome invalid then valid",
+    close({}, "--outcome", "bad", "--outcome", "ok"),
+    rx`invalid choice`,
+    picked,
+  ],
+  [
+    "repeated --event retro then select",
+    attempt("--event", "retro", "--event", "select"),
+    rx`invalid choice`,
+  ],
+  [
+    "repeated --role invalid then valid",
+    attempt("--role", "boss", "--role", "reviewer"),
+    rx`invalid choice`,
+  ],
+  [
+    "repeated --surface invalid then valid",
+    attempt("--surface", "cli", "--surface", "subagent"),
+    rx`invalid choice`,
+  ],
+  [
+    "repeated --failure-class invalid then valid",
+    close({}, "--failure-class", "bad", "--failure-class", "infra"),
+    rx`invalid choice`,
+    picked,
+  ],
+  [
+    "repeated --ref empty then valid",
+    attempt("--ref", "", "--ref", "item-1"),
+    rx`flag value needs argparse`,
+  ],
+  [
+    "repeated --ref non-ASCII then valid",
+    attempt("--ref", "café", "--ref", "item-1"),
+    rx`non-ASCII argument`,
+  ],
+  [
+    "repeated --ref foreign URL then valid",
+    attempt("--ref", "https://user:pass@github.com/o/r/pull/1", "--ref", "item-1"),
+    rx`URL text needs Python`,
+  ],
+  [
+    "repeated --ledger blank then valid",
+    attempt("--ledger", "", "--ledger", "other.jsonl"),
+    rx`blank path needs Python`,
+  ],
+  [
+    "repeated --repo-dir blank then valid",
+    attempt("--repo-dir", " ", "--repo-dir", "."),
+    rx`blank path needs Python`,
+  ],
+  [
+    "repeated --issue with --unlinked",
+    rub({}, "--issue", "#1", "--issue", "#2", "--unlinked"),
+    rx`exclusive flags clash`,
+  ],
+  [
+    "repeated --note control char then valid",
+    rub({ note: "a\tb" }, "--note", "ok"),
+    rx`flag value needs argparse`,
+  ],
+  [
+    "repeated --event revert then select with --pr-head",
+    attempt("--event", "revert", "--event", "select", "--pr-head", "aaaaaaa"),
+    rx`revert flag on an attempt`,
   ],
 ];
 

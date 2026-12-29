@@ -51,7 +51,12 @@ const isForeignUrl = (token: string, at: number, argv: readonly string[]): boole
   return !named || forgeRef(glued ? token.slice(6) : token) === undefined;
 };
 
-const isRetro = (argv: readonly string[]): boolean =>
-  argv.some(
-    (token, at) => token === "--event=retro" || (token === "--event" && argv[at + 1] === "retro"),
-  );
+function isRetro(argv: readonly string[]): boolean {
+  let event = "";
+  for (let at = 0; at < argv.length; at++) {
+    const token = argv[at] ?? "";
+    if (token === "--event") event = argv[++at] ?? "";
+    else if (token.startsWith("--event=")) event = token.slice(8);
+  }
+  return event === "retro";
+}

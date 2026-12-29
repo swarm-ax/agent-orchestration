@@ -14,6 +14,8 @@ export type Spec = {
   paths?: readonly string[];
   choices?: Readonly<Record<string, readonly string[]>>;
   verbs?: readonly string[];
+  /** Flags that may be given again, the last one winning as argparse's default store does. */
+  lastWins?: readonly string[];
 };
 export type Parsed = { verb: string | undefined; flags: Map<string, string>; on: Set<string> };
 
@@ -52,6 +54,10 @@ function settle(spec: Spec, verb: string | undefined, flags: Map<string, string>
     usageError(spec, `the following arguments are required: ${missing.join(", ")}`);
 }
 
+function rejectRepeat(spec: Spec, name: string, seen: boolean): void {
+  if (seen && !(spec.lastWins?.includes(name) ?? false)) deferNow("repeated flag");
+}
+
 export function parseArgs(spec: Spec, argv: readonly string[]): Parsed {
   if (argv.some((token) => !plain.test(token))) deferNow("non-ASCII argument");
   const flags = new Map<string, string>();
@@ -66,7 +72,7 @@ export function parseArgs(spec: Spec, argv: readonly string[]): Parsed {
     }
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
-    if (flags.has(name) || on.has(name)) deferNow("repeated flag");
+    rejectRepeat(spec, name, flags.has(name) || on.has(name));
     if (spec.switches.includes(name) && cut < 0) {
       on.add(name);
       continue;
