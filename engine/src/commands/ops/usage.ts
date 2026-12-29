@@ -9,24 +9,32 @@ import { opsResult, words, type OpsCommandResult, type OpsContext } from "./resu
 import {
   boundOf,
   checkUsageLedger,
-  emptyExport,
   flagStamp,
+  fromCwd,
+  poolsOf,
   plansDirOf,
   readUsageAssets,
   requirePlainPaths,
-  requirePlainUsagePolicy,
+  usagePolicy,
+  type UsagePolicy,
   workspace,
 } from "./usage-config.ts";
 import {
+  entryOf,
+  lookupIn,
+  MODEL,
+  USAGE_METRICS,
+  singleObservation,
+  t3Observations,
   floatRepr,
   importAntigravity,
   mappedSessionRows,
   sessionRows,
   sessionsRoot,
-  validRunId,
   tryStampOf,
-  type Captured,
   stampOf,
+  validRunId,
+  type Captured,
   type Instant,
   type Source,
 } from "./usage-sessions.ts";
@@ -65,20 +73,8 @@ const BULK = words(
 );
 const SOURCE_BYTES = 64 * 1024 * 1024;
 const MAX_ROWS = 10_000;
-/** Flags that read a source, a catalog or a plan, or that are unsupported in manual capture. */
-const UNSUPPORTED = words("--input --sessions --since --model --catalog --skip-incomplete");
-const METRICS = words(
-  "input_tokens output_tokens cached_input_tokens cache_write_input_tokens duration_ms context_input_tokens context_cached_input_tokens context_window usd",
-);
-/** Catalog-only fields: `--estimate` rejects them, and a manual run without `--model` leaves them unknown. */
-const CATALOG_FIELDS = ["context_window", "usd"];
-const ESTIMATE_FIELDS = METRICS.filter((name) => !CATALOG_FIELDS.includes(name));
 const QUALITY_FIELDS = words("rework stall missed_notice");
 const SINGLE_RUN_SOURCES = words("codex manual t3");
-const TOTAL_AND_CACHE: readonly (readonly [string, string])[] = [
-  ["input_tokens", "cached_input_tokens"],
-  ["context_input_tokens", "context_cached_input_tokens"],
-];
 const DIGITS = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
 const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
@@ -131,18 +127,6 @@ function parseAssignments(
     result[name] = numeric;
   }
   return { ok: true, values: result };
-}
-
-/** One `_field` per metric in `METRICS` order: unknown unless this run estimated it. */
-function usageFields(estimates: Readonly<Record<string, number>>): Record<string, unknown> {
-  return Object.fromEntries(
-    METRICS.map((name) => [
-      name,
-      Object.hasOwn(estimates, name)
-        ? { value: estimates[name], provenance: "estimated" }
-        : { provenance: "unknown" },
-    ]),
-  );
 }
 
 function runKeyOf(source: string, runId: string): string {
@@ -310,10 +294,7 @@ function captureMapped(
       "action: export T3 sessions or save t3_thread_read results with worktreePath and timestamps",
     ]);
   }
-  const repoAliases = preference(assets, "ledger.repo_aliases");
-  if (repoAliases instanceof Map && repoAliases.size > 0) deferNow("repo aliases need Python");
-  const plansDir = plansDirOf(flags, ctx, assetsArg);
-  const { native, mapped } = loadSnapshotAttribution(plansDir, source, cleanRef);
+  const { native, mapped } = observedAttrs(flags, ctx, assetsArg, assets, source);
   const aliases = new Map<string, string>();
   evidence.explicit.forEach((threads, session) => {
     const known = [...threads].filter((tid) => {
@@ -414,10 +395,12 @@ function recordSessions(
   assets: YamlMap,
   source: Source | "t3" | "manual",
   mapFrom: readonly string[] | undefined,
+  policy: UsagePolicy,
 ): SelectionResult {
   const { flags, on } = parsed;
+  const allowed = source === "t3" ? [...BULK, "--catalog"] : BULK;
   const given = [...flags.keys(), ...on];
-  if (given.some((name) => !BULK.includes(name) && !BULK_CONFLICT.includes(name)))
+  if (given.some((name) => !allowed.includes(name) && !BULK_CONFLICT.includes(name)))
     deferNow("only a plain bulk session capture is decided here");
   // Python reaches this refusal through the ledger write path, which creates a missing ledger
   // directory or host-id and reads the ledger before iterating bulk_entries.
@@ -432,11 +415,10 @@ function recordSessions(
   const mode = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
   if ("kind" in mode) return mode;
   requirePlainPaths(flags, ctx);
-  const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES);
+  const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES, policy);
   let captured: Captured;
   if (mode.source === "t3") {
-    emptyExport(ctx.cwd, mode.input, limit);
-    captured = { rows: [], invalid: 0, undated: 0 };
+    captured = captureT3(mode.input, flags, ctx, assetsArg, assets, limit);
   } else if (mode.mapFrom !== undefined) {
     const result = captureMapped(mode, flags, ctx, assetsArg, assets, mode.mapFrom, limit);
     if (!("rows" in result)) return result;
@@ -451,14 +433,18 @@ function recordSessions(
     });
   }
   const { rows } = captured;
-  const providers = assets.get("providers");
   if (
-    Array.isArray(providers) &&
-    providers.length > 0 &&
+    source !== "t3" &&
+    poolsOf(assets.get("providers")).length > 0 &&
     rows.some(({ body }) => Object.hasOwn(body, "service_tier"))
   )
     deferNow("session tiers need the configured provider");
-  const space = workspace(flags, ctx, assetsArg, mapFrom === undefined && rows.length > 0);
+  const space = workspace(
+    flags,
+    ctx,
+    assetsArg,
+    source !== "t3" && mapFrom === undefined && rows.length > 0,
+  );
   const bulk = rows.map(({ key, body, usedMapping, isUnknown }) => ({
     key,
     usedMapping,
@@ -470,7 +456,7 @@ function recordSessions(
       space.ledger,
       ctx.env,
       bulk,
-      boundOf(assets, "usage_max_rows", MAX_ROWS),
+      boundOf(assets, "usage_max_rows", MAX_ROWS, policy),
     );
     return formatBulkResult(
       mode.source === "t3" ? "claude" : mode.source,
@@ -507,7 +493,7 @@ function validateSingleRun(parsed: Parsed, source: string): SingleRunArgs | Sele
   if (typeof previous === "object") return previous;
   const qualityRaw = parseAssignments(repeated.get("--quality"), QUALITY_FIELDS, "--quality");
   if (!qualityRaw.ok) return qualityRaw.result;
-  const estimates = parseAssignments(repeated.get("--estimate"), ESTIMATE_FIELDS, "--estimate");
+  const estimates = parseAssignments(repeated.get("--estimate"), USAGE_METRICS, "--estimate");
   if (!estimates.ok) return estimates.result;
   const refresh = on.has("--refresh");
   const hasQuality = Object.keys(qualityRaw.values).length > 0;
@@ -522,46 +508,102 @@ function validateSingleRun(parsed: Parsed, source: string): SingleRunArgs | Sele
   };
 }
 
-/** `usage --from manual|t3 --run-id ID --role R` pure validation and manual single-layout capture. */
-function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): SelectionResult {
-  const { flags, on } = parsed;
-  const from = flags.get("--from");
-  const given = [...flags.keys(), ...on];
-  if ((from !== "manual" && from !== "t3") || given.some((name) => UNSUPPORTED.includes(name)))
-    deferNow("only a manual single-run capture is decided here");
+function observedAttrs(
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+  assets: YamlMap,
+  source: string,
+) {
+  const aliases = preference(assets, "ledger.repo_aliases");
+  if (aliases instanceof Map && aliases.size > 0) deferNow("repo aliases need Python");
+  return loadSnapshotAttribution(plansDirOf(flags, ctx, assetsArg), source, cleanRef);
+}
+
+function lookupOf(flags: ReadonlyMap<string, string>, ctx: OpsContext, assetsArg: string) {
+  const catalog = flags.get("--catalog");
+  return lookupIn(
+    resolve(ctx.cwd, assetsArg),
+    catalog === undefined ? undefined : fromCwd(ctx.cwd, catalog),
+  );
+}
+
+function captureT3(
+  input: string,
+  flags: ReadonlyMap<string, string>,
+  ctx: OpsContext,
+  assetsArg: string,
+  assets: YamlMap,
+  limit: number,
+): Captured {
+  const observed = t3Observations(ctx.cwd, input, limit);
+  const attr =
+    observed.length > 0 ? observedAttrs(flags, ctx, assetsArg, assets, "t3").native : undefined;
+  const lookup = lookupOf(flags, ctx, assetsArg);
+  const rows = observed.flatMap((seen) =>
+    seen.run === undefined ? [] : [entryOf("t3", seen.run, seen, lookup, attr?.(seen.thread))],
+  );
+  return { rows, invalid: observed.length - rows.length, undated: 0 };
+}
+
+function recordSingle(
+  from: "manual" | "codex" | "t3",
+  parsed: Parsed,
+  ctx: OpsContext,
+  assetsArg: string,
+  assets: YamlMap,
+  policy: UsagePolicy,
+  splitImport: boolean,
+): SelectionResult {
+  const { flags } = parsed;
   const space = workspace(flags, ctx, assetsArg, false);
   const validated = validateSingleRun(parsed, from);
   if ("kind" in validated) return validated;
-  if (from === "t3")
-    return handled(1, [
-      "action: pass --input for codex or t3; use manual for estimates or unknown fields",
-    ]);
+  const model = flags.get("--model") ?? "";
+  if (model !== "" && !MODEL.test(model)) return deferNow("model ID needs Python");
+  const run = flags.get("--run-id") ?? "";
+  const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES, policy);
+  const input = flags.get("--input");
+  if (input !== undefined) requirePlainPaths(flags, ctx);
+  const seen = singleObservation(ctx.cwd, from, input, limit, run, splitImport);
   const { key, previous, estimates, quality, refresh } = validated;
-  for (const [total, cached] of TOTAL_AND_CACHE) {
-    const amount = estimates[total];
-    const hit = estimates[cached];
-    if (amount !== undefined && hit !== undefined && hit > amount)
-      return handled(1, [
-        "action: pass compatible estimates: cached input must fit within total input",
-      ]);
-  }
   const ref = flags.get("--ref") ?? "";
-  if (ref.includes("://")) deferNow("Python strips credentials from a URL ref or rejects it");
-  const label = ref === "" ? undefined : cleanRef(ref);
+  const plan =
+    seen.thread === undefined
+      ? undefined
+      : observedAttrs(flags, ctx, assetsArg, assets, from).native(seen.thread);
+  const attr = {
+    role: flags.get("--role") ?? "unknown",
+    repo: plan?.repo,
+    ref: ref === "" ? plan?.ref : cleanRef(ref),
+  };
+  if (
+    from === "codex" &&
+    typeof seen.tier === "string" &&
+    poolsOf(assets.get("providers")).length > 0
+  )
+    deferNow("session tiers need the configured provider");
+  const body = entryOf(from, run, seen, lookupOf(flags, ctx, assetsArg), attr, false, undefined, {
+    model: model === "" ? undefined : model,
+    estimates,
+  }).body;
+  Object.assign(body, {
+    refresh: refresh || previous !== undefined ? true : undefined,
+    refresh_from: previous,
+    quality,
+  });
   return written(() => {
-    const entry = {
-      event: "usage",
-      run_key: key,
-      source: "manual",
-      role: flags.get("--role"),
-      usage: usageFields(estimates),
-      ...(label === undefined ? {} : { ref: label }),
-      ...(refresh || previous !== undefined ? { refresh: true } : {}),
-      ...(previous === undefined ? {} : { refresh_from: previous }),
-      ...(quality === undefined ? {} : { quality }),
-    };
-    const added = appendUsage(space.ledger, ctx.env, key, (host) => lineOf(entry, space, host));
-    return handled(0, [added ? "ok: usage recorded" : "ok: usage already recorded"]);
+    const line = (host: string) => lineOf(body, space, host);
+    const cap = boundOf(assets, "usage_max_rows", MAX_ROWS, policy);
+    const stats =
+      cap === MAX_ROWS
+        ? { added: Number(appendUsage(space.ledger, ctx.env, key, line)), overLimit: undefined }
+        : appendBulk(space.ledger, ctx.env, [{ key, line }], cap, true);
+    if (stats.overLimit)
+      return handled(1, [
+        "action: usage row limit reached; review preferences.ledger.usage_max_rows and repo Ledger policy",
+      ]);
+    return handled(0, [stats.added > 0 ? "ok: usage recorded" : "ok: usage already recorded"]);
   });
 }
 
@@ -571,6 +613,7 @@ function recordAntigravity(
   assetsArg: string,
   assets: YamlMap,
   mapFrom: readonly string[] | undefined,
+  policy: UsagePolicy,
 ): SelectionResult {
   const { flags, on } = parsed;
   if (
@@ -605,7 +648,7 @@ function recordAntigravity(
     ctx,
     space.ts,
     space.version,
-    boundOf(assets, "usage_max_rows", MAX_ROWS),
+    boundOf(assets, "usage_max_rows", MAX_ROWS, policy),
   );
 }
 
@@ -635,8 +678,15 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
     if (preference(assets, "ledger.usage_enabled") !== true)
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
     const bulk = isBulk(from, flags, mapFrom);
-    requirePlainUsagePolicy(ctx);
-    checkUsageLedger(raw, assets, bulk);
+    const policy = usagePolicy(ctx);
+    if (policy.usage_enabled === false)
+      return handled(0, ["ok: usage telemetry disabled (repo Ledger policy)"]);
+    const splitImport =
+      !bulk &&
+      flags.has("--input") &&
+      preference(raw, "ledger.layout") === "split" &&
+      preference(raw, "ledger.retention_enabled") === true;
+    checkUsageLedger(raw, assets, splitImport);
     if (
       on.has("--skip-incomplete") &&
       !(mapFrom !== undefined && (from === "claude" || from === "codex"))
@@ -644,10 +694,12 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       if (flags.get("--now") !== undefined) flagStamp(flags.get("--now") ?? "");
       return handled(1, ["action: use --skip-incomplete with bulk Claude or Codex --map-from"]);
     }
-    if (from === "antigravity") return recordAntigravity(parsed, ctx, assetsArg, assets, mapFrom);
-    if (!bulk) return recordManual(parsed, ctx, assetsArg);
+    if (from === "antigravity")
+      return recordAntigravity(parsed, ctx, assetsArg, assets, mapFrom, policy);
     if (from !== "claude" && from !== "codex" && from !== "manual" && from !== "t3")
       deferNow("invalid choice");
-    return recordSessions(parsed, ctx, assetsArg, assets, from, mapFrom);
+    if (!bulk && from !== "claude")
+      return recordSingle(from, parsed, ctx, assetsArg, assets, policy, splitImport);
+    return recordSessions(parsed, ctx, assetsArg, assets, from, mapFrom, policy);
   });
 }
