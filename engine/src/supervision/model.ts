@@ -30,6 +30,8 @@ export interface ConversationRow {
   last_activity_at: string | null;
   wait_kind?: string | null;
   pending_background_work?: boolean;
+  /** Optional harness distinction for `status === "waiting"` (omitted when unknown). */
+  waiting_on?: "work" | "external";
   work_type?: string;
   harness?: string;
   reset_at?: string | null;

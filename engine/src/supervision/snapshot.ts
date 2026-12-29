@@ -7,6 +7,7 @@ import { parseInstant } from "./text.ts";
 const STATUSES = new Set(["queued", "running", "waiting", "idle", "unknown"]);
 const OUTCOMES = new Set(["unknown", "completed", "failed", "interrupted", "cancelled", "quota"]);
 const WAIT_KINDS = new Set([null, undefined, "command", "approval", "provider-reset"]);
+const WAITING_ON = new Set(["work", "external"]);
 const WORK_TYPE = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
 const CODEX_ID = pythonRegex(
   String.raw`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z`,
@@ -39,6 +40,7 @@ function valid(row: Row): boolean {
     stamp(row.last_activity_at) &&
     stamp(row.reset_at) &&
     WAIT_KINDS.has(row.wait_kind as string) &&
+    (!Object.hasOwn(row, "waiting_on") || WAITING_ON.has(row.waiting_on as string)) &&
     (!Object.hasOwn(row, "pending_background_work") ||
       typeof row.pending_background_work === "boolean") &&
     (!Object.hasOwn(row, "work_type") || (typeof workType === "string" && WORK_TYPE.test(workType)))
