@@ -56,6 +56,32 @@ function sandbox(t: TestContext) {
 
 const redirectTo = (location: string) => new Response(null, { status: 302, headers: { location } });
 
+await test("installs pinned musl when the GNU executable cannot start", async (t) => {
+  const box = sandbox(t);
+  const gnu = "#!/bin/sh\nexit 127\n";
+  const musl = `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ engine_version: "1.0.0", source_tree: TREE })}'\n`;
+  const manifest = manifestFor(gnu);
+  const muslAsset = { url: "https://example.test/musl", sha256: digest(musl), bytes: musl.length };
+  const pins = `1.0.0 linux-x64-gnu ${digest(gnu)}\n1.0.0 linux-x64-musl ${muslAsset.sha256}\n`;
+  const release = { ...manifest, assets: { ...manifest.assets, "linux-x64-musl": muslAsset } };
+  const options: Options = {
+    env: { AO_BIN_CACHE_DIR: box.cache },
+    host: { ...HOST, glibc: "2.34" },
+    pins,
+    fetch: (url) => Promise.resolve(new Response(url === muslAsset.url ? musl : gnu)),
+  };
+  const result = await install(release, options);
+  assert.equal(result.status, "installed", JSON.stringify(result));
+  assert.equal(box.current(), `1.0.0/linux-x64-musl-${muslAsset.sha256.slice(0, 12)}`);
+  const health: unknown = JSON.parse(
+    fs.readFileSync(join(box.cache, "native.health.json"), "utf8"),
+  );
+  assert.ok(typeof health === "object" && health !== null && "target" in health);
+  assert.equal(health.target, "linux-x64-musl");
+  const cached = await install(release, { ...options, env: { ...options.env, AO_OFFLINE: "1" } });
+  assert.equal(cached.status, "cached", JSON.stringify(cached));
+});
+
 function rejected(result: Awaited<ReturnType<typeof install>>, reason: string) {
   assert.equal(result.status, "fallback", JSON.stringify(result));
   assert.equal(result.reason, reason, result.detail);

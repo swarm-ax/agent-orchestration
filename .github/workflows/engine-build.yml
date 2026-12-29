@@ -205,6 +205,11 @@ jobs:
           cd "$ASSETS" || exit 1
           [[ $(find . -mindepth 1 -printf . | wc -c) == 6 && $(wc -l < "$sums") == 6 ]] || { echo "::error::Expected six built files with checksums" >&2; exit 1; }
           sha256sum --check --strict "$sums"
+      - name: Check the glibc requirements of the built GNU binaries
+        shell: bash
+        env:
+          ASSETS: ${{ runner.temp }}/engine-assets
+        run: node engine/tooling/release/glibc-floor.ts "$ASSETS"
       - name: Write verified content manifest
         id: assets
         shell: bash

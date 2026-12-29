@@ -199,6 +199,7 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
       "native-build.ts",
       "native-build-cache.ts",
       "native-build-lowering.ts",
+      "native-build-targets.ts",
       "build-identity.ts",
       "engine-source-hash.ts",
       "build-node-bundle.ts",

@@ -1,5 +1,5 @@
 {
-  "ignoreBinaries": ["bwrap", "flock"],
+  "ignoreBinaries": ["bwrap", "flock", "readelf"],
   "entry": [
     "src/*/entry.ts!",
     "src/installer/fingerprint.ts!",

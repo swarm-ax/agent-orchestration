@@ -50,6 +50,7 @@ function checkout(t: TestContext, version: string) {
     "scratch-root.ts",
     "native-build-cache.ts",
     "native-build-lowering.ts",
+    "native-build-targets.ts",
     "build-identity.ts",
     "engine-source-hash.ts",
     "build-node-bundle.ts",

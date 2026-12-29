@@ -485,6 +485,9 @@ jobs:
         env:
           FILES: engine-assets
         run: *declared-files
+      - name: Check the glibc requirements of the prebuilt GNU binaries
+        shell: bash
+        run: node engine/tooling/release/glibc-floor.ts "$RUNNER_TEMP/engine-assets"
       - name: Check the identity of the prebuilt executables
         shell: bash
         run: |
