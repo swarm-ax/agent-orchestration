@@ -15,8 +15,6 @@ const OTHER_ITEM = pythonRegex(
 const PARENTS = ["amendment_of", "amends", "parent_digest", "parent_row_id", "parent_conflict"];
 const IDENTITY = ["claim", "local_id", "item_id"];
 
-type Args = Record<string, unknown>;
-
 /** A plain spelling of an item that neither is `number` nor holds it outside its own number. */
 function otherItem(ref: string, number: string): boolean {
   const match = OTHER_ITEM.exec(ref);
@@ -38,10 +36,9 @@ function unlinked(row: f.PyObject): boolean {
   return links === undefined || (f.isList(links) && links.length === 0);
 }
 
-// Only reached after `namesNothing`, so a field that is not a string is absent or null.
+// `subjectFields` runs after `namesNothing`, so a field that is not a string is absent or null.
 const text = (value: f.PyJson | undefined): string => (typeof value === "string" ? value : "");
 
-/** The fields `disjointLedgerRow` reads from an unlinked row. */
 function subjectFields(row: f.PyObject, ref: string): Row {
   const lite: Record<string, unknown> = { event: row.get("event"), ref };
   const id = row.get("ref_identity");
@@ -61,7 +58,7 @@ function namesNothing(id: f.PyJson | undefined, number: string): boolean {
 
 /** The pre-filter of one landing: `entryCheck` and the gate's other row checks ignore these rows. */
 export function foreignRows(
-  a: Args,
+  a: Record<string, unknown>,
   p: ld.LandingPolicy,
   issues: readonly string[],
 ): (row: f.PyObject) => boolean {
@@ -85,11 +82,9 @@ export function foreignRows(
     const key = f.isDict(id)
       ? [ref, ...IDENTITY.map((name) => text(id.get(name)))].join("\n")
       : ref;
-    let answer = seen.get(key);
-    if (answer === undefined) {
-      answer = disjointLedgerRow(subjectFields(row, ref), subject, links, base);
-      seen.set(key, answer);
-    }
+    const answer =
+      seen.get(key) ?? disjointLedgerRow(subjectFields(row, ref), subject, links, base);
+    seen.set(key, answer);
     return answer;
   };
   return (row) => {

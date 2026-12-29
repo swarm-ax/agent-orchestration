@@ -77,9 +77,7 @@ function projectedValue(value: unknown, live = false): f.PyJson {
   const obj = value as Ns;
   const marked = obj["\0float"];
   if (typeof marked === "number" && Object.keys(obj).length === 1) return new f.PyFloat(marked);
-  const map = new Map<string, f.PyJson>();
-  for (const key of Object.keys(obj)) map.set(key, projectedValue(obj[key], live));
-  return map;
+  return new Map(Object.entries(obj).map(([k, v]) => [k, projectedValue(v, live)]));
 }
 
 function readGovernanceLedger(scan: guard.LedgerScan, env: Env): Batch {
