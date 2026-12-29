@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import {
   gatePorts,
   GATE_RECORD_WARNING,
@@ -9,6 +7,7 @@ import {
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import type { Gate } from "../commands/ledger/gate-state.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { precheckDispatchGate, requireNoHold } from "./verdict-holds.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
@@ -29,7 +28,7 @@ export function commitDispatchGate(
   const notes: string[] = [];
   const ports = gatePorts(
     view.real,
-    { map: assets, text: readFileSync(assetsPath, "utf8") },
+    { map: assets, text: readRegularFile(assetsPath, "utf8") },
     env.cwd,
     env.env ?? deferNow("no environment"),
     notes,

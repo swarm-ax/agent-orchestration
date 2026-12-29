@@ -1,7 +1,6 @@
 // `work_hold(ref=...)` in orch_pause.py, for the one answer it needs: no plan holds this ref. Python
 // holds a pull request only through a canonical `owner/repo#N` or `#N` record with its number, or through a
 // row, which is one line, that spells it and is the record's: every doubt about that defers.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
@@ -9,6 +8,7 @@ import { scanPlan } from "../commands/plans/plan-file.ts";
 import { itemsLayout } from "../commands/plans/table.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
+import { existsSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
 import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
 import { deferNow } from "./result.ts";
 import { PULL } from "./verdict-subject.ts";
@@ -35,7 +35,7 @@ function planText(path: string): string | undefined {
     const info = statSync(path, { throwIfNoEntry: false });
     if (info === undefined) return undefined;
     if (!info.isFile()) return deferNow("plan is not a plain file");
-    return utf8.decode(readFileSync(path));
+    return utf8.decode(readRegularFile(path));
   } catch {
     return deferNow("plan is not readable UTF-8");
   }

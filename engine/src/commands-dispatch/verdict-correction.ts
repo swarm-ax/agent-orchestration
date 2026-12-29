@@ -1,6 +1,5 @@
 // Proof that the correction cycle is off (`post_cap_fix_review`), which Python reads from the
 // preferences, the checkout's policy and the policy of the pull request's target.
-import { readFileSync } from "node:fs";
 
 import { checkoutForgeRemotes } from "../commands/landing/forge/remotes.ts";
 import { gatherTarget } from "../commands/landing/target-gather.ts";
@@ -10,6 +9,7 @@ import { policyAtCommit } from "../commands/review/policy-at-commit.ts";
 import { reviewOptionsField } from "../commands/review/round-policy.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { checkoutGit } from "../core/git-checkout.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { Defer, deferNow, flagValue, type DispatchEnv, type readArgs } from "./result.ts";
 
 // What the target's policy could say that this pass does not model.
@@ -123,7 +123,7 @@ export function requireNoCorrection(
   for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
     let text = "";
     try {
-      text = readFileSync(`${env.repoRoot}/${name}`, "utf8");
+      text = readRegularFile(`${env.repoRoot}/${name}`, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("unreadable repo policy");
     }
