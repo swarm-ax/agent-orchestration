@@ -15,6 +15,8 @@ import {
 } from "../commands/shared/result.ts";
 import { selectLockAction } from "./select-lock-action.ts";
 
+export { deferralReason };
+
 /** What the discovery bridge would pass to Python and print before its answer. */
 export type SelectContext = {
   harness: string;

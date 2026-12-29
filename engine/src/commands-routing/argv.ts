@@ -1,6 +1,6 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { isCommitSha } from "../commands/review/refs.ts";
-import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import { isOptionToken as isPyOptionToken, parsePyInt } from "../commands/shared/py-argparse.ts";
 import { pyRepr } from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
 import { closestMatch } from "../parity/difflib.ts";
@@ -14,11 +14,12 @@ import {
   type CommandOptions,
 } from "./argv-options.ts";
 import { sanitizeRefArgs } from "./argv-ref.ts";
-import { deferNow, finish, handled } from "./types.ts";
+import { deferralReason, deferNow, finish, handled } from "./types.ts";
 
 const pyInt = pythonRegex(String.raw`^[+-]?[0-9](?:_?[0-9])*\Z`);
 const negativeNumber = pythonRegex(String.raw`^-(?:[0-9]+|[0-9]*\.[0-9]+)\Z`);
 const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+const decimalDigit = pythonRegex(String.raw`\p{Nd}`, "g");
 const REF_ERROR = "invalid --ref URL; supply a valid URL without credentials";
 const PARENT_USAGE = "usage: orch.py [-h] <command> ...";
 
@@ -74,6 +75,8 @@ export function usageError(spec: Spec, message: string, requiredArgv?: readonly 
 }
 
 function isOptionToken(state: ParseState, value: string): boolean {
+  if (state.silent === true)
+    return value.startsWith("-=") || isPyOptionToken(value, state.meta?.ordered ?? []);
   if (!value.startsWith("-") || value === "-" || negativeNumber.test(value)) return false;
   if (value.startsWith("-h")) return true;
   if (!value.includes(" ")) return true;
@@ -130,16 +133,9 @@ function correctChoiceArgv(
 function canParseExample(state: ParseState, args: readonly string[]): boolean {
   try {
     const found = runParse({ ...state, argv: args, trailingHelp: false, silent: true });
-    if (
-      state.spec.command === "select" &&
-      !found.has("--available") &&
-      !found.has("--override") &&
-      !found.has("--reason")
-    )
-      return false;
-    return true;
+    return state.spec.command !== "select" || hasSelectOffers(found);
   } catch (error) {
-    if (error instanceof SilentParseError || error instanceof CommandDeferral) return false;
+    if (error instanceof SilentParseError || deferralReason(error) !== undefined) return false;
     throw error;
   }
 }
@@ -168,6 +164,13 @@ function flagHints(state: FlagContext, tokens: readonly string[]): string {
 }
 
 function parseIntegerValue(state: ParseState, name: string, value: string): string {
+  if (state.silent === true) {
+    if ((value.match(decimalDigit)?.length ?? 0) <= 4300) {
+      const parsed = parsePyInt(value);
+      if (parsed.ok) return String(parsed.value);
+    }
+    return failUsage(state, "invalid integer");
+  }
   if (nonAscii.test(value)) deferNow("integer text");
   const trimmed = pyStripAscii(value);
   if (!pyInt.test(trimmed))
@@ -363,6 +366,25 @@ export function parseFlags(
   if (state.advisory !== "") deferNow("a URL can draw an advisory");
   return found;
 }
+
+/** The syntax check also covers options whose effects the engine leaves to Python. */
+export function acceptsSelectArgv(spec: Spec, argv: readonly string[]): boolean {
+  const meta = COMMAND_OPTIONS[spec.command];
+  try {
+    const { argv: safe } = sanitizeRefArgs(meta, argv, () => {
+      throw new SilentParseError("invalid ref");
+    });
+    // Discovery can supply offers after routing. Check the tokens the caller actually supplied.
+    runParse({ spec, meta, argv: safe, advisory: "", silent: true });
+    return true;
+  } catch (error) {
+    if (error instanceof SilentParseError || deferralReason(error) !== undefined) return false;
+    throw error;
+  }
+}
+
+const hasSelectOffers = (flags: Flags): boolean =>
+  flags.has("--available") || flags.has("--override") || flags.has("--reason");
 
 /** A string flag value; an absent flag reads as "" like Python's falsy `None`. */
 export function text(flags: Flags, name: string): string {

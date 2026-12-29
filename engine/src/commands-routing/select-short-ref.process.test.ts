@@ -15,6 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { cases as invalidArgv } from "../../tooling/parity/twin/rows/select-short-ref-argv.ts";
+import { parseYaml, type YamlMap } from "../core/yaml.ts";
+import { buildDiscoveryCache, writeDiscoveryCache } from "../host/discovery.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 const orch = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
@@ -94,12 +97,49 @@ function fixture(remote = "https://github.com/acme/orchard.git") {
     });
     return { rc: done.status, out: done.stdout, err: done.stderr };
   };
-  return { home, work, base: from, head, ledger, rows, run };
+  return { home, work, base: from, head, ledger, rows, run, env };
 }
 
 const PICK = ["--implementer", "claude:claude-opus-5-5", "--complexity", "standard"];
 PICK.push("--risk", "low", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol");
 const REVIEW = ["select", "--role", "reviewer", ...PICK, "--run-id", "auto"];
+
+void test("a reviewer can omit offers when discovery has a cache", () => {
+  for (const [ref, exit] of [
+    [FULL, 0],
+    ["#7", 3],
+  ] as const) {
+    const at = fixture();
+    const cache = join(at.home, "discovery.json");
+    const assets = parseYaml(readFileSync(join(at.home, "assets.yaml"), "utf8")) as YamlMap;
+    writeDiscoveryCache(
+      cache,
+      buildDiscoveryCache({
+        harness: "codex",
+        source: "cli",
+        assets,
+        now: new Date(),
+        providers: [{ id: "codex", can_run_child: true, models: ["gpt-6-2-sol"] }],
+      }),
+    );
+    at.env.AO_DISCOVERY_FILE = cache;
+    at.env.AGENT_ORCHESTRATION_HARNESS = "codex";
+    const argv = [
+      "select",
+      "--role",
+      "reviewer",
+      ...PICK.slice(0, -2),
+      "--run-id",
+      "auto",
+      "--ref",
+      ref,
+    ];
+    const result = at.run("hybrid", argv);
+    assert.equal(result.rc, exit, result.out + result.err);
+    assert.equal(at.rows().trim().split("\n").filter(Boolean).length, exit === 0 ? 1 : 0);
+    if (exit === 3) assert.deepEqual(printed(result.out), [...argv.slice(0, -1), FULL]);
+  }
+});
 
 /** Every command an action line prints, as the shell reads it with the variables it names set. */
 function commands(out: string, vars: NodeJS.ProcessEnv = {}): string[][] {
@@ -148,6 +188,10 @@ void test("every form that could write a review row is refused, those Python ans
     [...REVIEW, "--ref", "#7", "--final-review", "--base", at.base, "--head", at.head],
     [...REVIEW, "--ref", "#7", "--paths", "a.txt", "b.txt"],
     [...REVIEW, "--ref", "#7", "--full"],
+    [...REVIEW, "--ref", "#7", "--pa", "src/*", "-"],
+    [...REVIEW, "--ref", "#7", "--fallback", "ask", "--coordination", "٢"],
+    [...REVIEW, "--ref", "#7", "--led", "~/ledger.jsonl", "--no", "a date"],
+    ["select", "--implementer=fixture:model", "--ref=#7", "--rea=example"],
     [...REVIEW, "--ref", "#7", "--catalog", "missing.yaml"],
     [...REVIEW, "--ref", "#7", "--repo-dir", at.work],
     [...REVIEW, "--ref", "#7", "--repo", "orchard"],
@@ -158,6 +202,20 @@ void test("every form that could write a review row is refused, those Python ans
     assert.equal(done.rc, 3, `${args.join(" ")}: ${done.out}${done.err}`);
     assert.ok(printed(done.out).some((arg) => arg.endsWith(FULL)));
     assert.equal(at.rows(), "", args.join(" "));
+  }
+});
+
+void test("argparse refusals take precedence over the short-ref hold without writing", () => {
+  const at = fixture();
+  for (const { argv, name, expected, pythonExit } of invalidArgv) {
+    const python = at.run("python", argv);
+    assert.equal(python.rc, pythonExit, name);
+    assert.deepEqual(at.run("hybrid", argv), python, name);
+    const native = at.run("ts", argv);
+    assert.equal(native.rc, expected.exit, name);
+    assert.equal(native.out, "", name);
+    assert.equal(existsSync(at.ledger), false, name);
+    assert.equal(existsSync(at.ledger + ".reviews.lock.sqlite"), false, name);
   }
 });
 

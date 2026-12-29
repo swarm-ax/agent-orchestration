@@ -10,6 +10,7 @@ const route = pythonRegex(
   "iu",
 );
 const querySeparator = pythonRegex(String.raw`(&|;(?=[^;&=]+=))`);
+const netlocSeparator = pythonRegex(String.raw`[/#?@:]`, "g");
 const credentialKeys = new Set([
   "access_token",
   "private_token",
@@ -98,6 +99,10 @@ export function stripUrlCredentials(ref: string): string {
   const netEnd = rest.search(pythonRegex(String.raw`[/?#]`));
   const netloc = netEnd === -1 ? rest : rest.slice(0, netEnd);
   checkBracketedNetloc(netloc);
+  // urllib rejects characters that become URL delimiters after NFKC normalization.
+  const normalized = netloc.replace(netlocSeparator, "").normalize("NFKC");
+  if (normalized.replace(netlocSeparator, "") !== normalized)
+    throw new RangeError("Invalid normalized URL authority");
   const path = rest.slice(netloc.length).split("#")[0]?.split("?")[0] ?? "";
   const host = netloc.slice(netloc.lastIndexOf("@") + 1);
   const hostname = (

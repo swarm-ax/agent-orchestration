@@ -133,9 +133,10 @@ async function runCommand(
 ): Promise<number | undefined> {
   const early = earlyAnswer(argv);
   if (early !== undefined) return early;
-  const selectCapture = argv[0] === "select" ? {} : undefined;
+  const selectCapture: SelectCapture | undefined = argv[0] === "select" ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
+  if (selectCapture?.argvRejected === true) return dispatch(argv, undefined, native);
   const prepared = prepareBridgeArgv(argv, { selectCapture });
   if (prepared.status === "exit") return prepared.code;
   if (prepared.afterSuccess !== undefined) {
