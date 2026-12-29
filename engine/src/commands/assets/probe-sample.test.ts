@@ -47,7 +47,7 @@ void test("STATUS_RANK, quotaStatus, parseMs, and basic classifiers", () => {
   assert.equal(parseMs("2026-02-30", NOW), undefined);
   assert.equal(parseMs("unknown", NOW), undefined);
   assert.throws(() => parseMs(12345, NOW));
-  assert.throws(() => parseMs("2026-12-25T10:00:00.123456Z", NOW));
+  assert.equal(parseMs("2026-12-25T10:00:00.123456Z", NOW), NOW_MS + 0.456 + 123);
   assert.throws(() => parseMs("2026/12/25", NOW));
   assert.equal(restrictivePolicy(["ending"]), "ending");
   assert.equal(restrictivePolicy(["spend-first"]), "spend-first");
@@ -238,4 +238,30 @@ void test("keepUnprobedPolicies and noticePolicyChange merge overlaps and disamb
   assert.equal(emits.length, 1);
   assert.equal(emits[0]?.policyChange, true);
   assert.match(emits[0].text, pythonRegex(String.raw`policy-only group 'Pool A \(unprobed\)'`));
+});
+
+void test("live clocks preserve microseconds across locks, resets and recovery", async () => {
+  const { parseLiveProbeNow } = await import("./probe-live-args.ts");
+  const { now } = parseLiveProbeNow("2026-W52-5T10:00:30.000001+00:00:30", { TZ: "UTC" });
+  assert.equal(now.ms, NOW_MS + 0.001);
+  const before = "20261225T100000.000001Z";
+  const after = "20261225T100000.000002Z";
+  assert.equal(modelLockedUntil({ exhausted_models: { m: before } }, "m", now), undefined);
+  assert.equal(modelLockedUntil({ exhausted_models: { m: after } }, "m", now), NOW_MS + 0.002);
+  const prev = { window: "5h", resets_at: before };
+  assert.equal(scopeRecoveredInProbe(prev, "ok", 50, "5h", after, now), true);
+  assert.equal(scopeRecoveredInProbe(prev, "ok", 50, "5h", before, now), false);
+});
+
+void test("fallback uses one caller clock and historical offset seconds survive display", async () => {
+  const { probeClock } = await import("./probe-clock.ts");
+  const at = new Date("2026-12-31T23:59:59.234Z");
+  const env = { TZ: "Asia/Kathmandu" };
+  const fallback = probeClock("bogus", env, at);
+  assert.equal(fallback.seconds, "2027-01-01T05:44:59+05:45");
+  assert.equal(fallback.now.ms, at.getTime());
+  assert.deepEqual(probeClock(undefined, env, at), fallback);
+  const old = probeClock(undefined, { TZ: "Europe/Paris" }, new Date("1900-01-01T00:00:00Z"));
+  assert.equal(old.seconds, "1900-01-01T00:09:21+00:09:21");
+  assert.equal(parseMs("1900-01-01T00:09:21", old.now), old.now.ms);
 });

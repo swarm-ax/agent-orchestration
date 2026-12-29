@@ -91,9 +91,9 @@ void test("Codex compares event time across UTC and local days and reads split U
   const cfg = { codex_home: "~/override" };
   const home = join(env.HOME, "override");
   const early = record("2026-12-24T21:45:00Z", { primary: window(99, 300) });
-  const latest = record("2026-12-24T22:12:02.123456Z", {
+  const latest = record("2026-W52-4T22:12:02.123456Z", {
     primary: window("85.05", "300", Date.parse(FUTURE) / 1000),
-    secondary: window(85.049, 10080, "2026-12-31T08:00:00.123456+02:00"),
+    secondary: window(85.049, 10080, "2026W534T080000.123456+0200"),
   });
   rollout(home, 25, "local", early, NOW.ms / 1000 + 5);
   rollout(
@@ -128,7 +128,7 @@ void test("Codex stops at the mtime cutoff and skips malformed windows", async (
 });
 
 const BUCKETS = [
-  { remaining_fraction: 0.08, reset_time: FUTURE, window: " Five_Hour " },
+  { remaining_fraction: 0.08, reset_time: "2026-W52-5T03:00:00.000001Z", window: " Five_Hour " },
   { remaining_fraction: 0, resets_at: FUTURE, window: "weekly" },
   { remaining_fraction: 0.9, window: "daily" },
   { remaining_fraction: 0.7, reset_time: EXPIRED },

@@ -2,19 +2,15 @@ import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { floatRepr } from "../landing/forge/py-json.ts";
 import * as store from "../ledger/store.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferNow } from "../shared/result.ts";
+import { historyTime, inUtcRange, probeTime } from "./probe-clock.ts";
 import type { QuotaSampleRow } from "./probe-sample-helpers.ts";
 import * as s from "./probe-sampler-common.ts";
 
 const TAIL_BYTES = 256 * 1024;
-const ZONE = pythonRegex(String.raw`(?:Z|([+-][0-9]{2}):([0-9]{2}))\Z`);
-const TIME_ONLY = pythonRegex(String.raw`^\d{4}-\d{2}-\d{2}\Z`);
-const WEEK_DATE = pythonRegex(String.raw`^\d{4}-?W\d{2}`);
-
 function tail(path: string): Buffer {
   let fd: number;
   try {
@@ -39,13 +35,7 @@ function tail(path: string): Buffer {
 const scope = (row: s.ProbeConfig): string =>
   JSON.stringify([row.provider, row.group, row.window, row.informational === true]);
 
-function timestamp(raw: unknown): number | undefined {
-  if (typeof raw !== "string" || raw !== raw.trim()) return undefined;
-  if (WEEK_DATE.test(raw)) deferNow("quota history ISO week date needs Python");
-  return s.sampleTime(TIME_ONLY.test(raw) ? `${raw}T00:00:00` : raw, { ms: 0, offsetMinutes: 0 });
-}
-
-type Reading = { stamp: number; used: number; reset: unknown };
+type Reading = { stamp: bigint; used: number; reset: unknown };
 
 function priorReadings(path: string, pending: Set<string>): Map<string, Reading> {
   const found = new Map<string, Reading>();
@@ -61,8 +51,8 @@ function priorReadings(path: string, pending: Set<string>): Map<string, Reading>
     if (typeof used !== "number" || !(used >= 0 && used <= 100)) continue;
     const key = scope(row);
     if (!pending.has(key)) continue;
-    const stamp = timestamp(row.ts);
-    if (stamp === undefined || Number.isNaN(stamp)) continue;
+    const stamp = historyTime(row.ts);
+    if (stamp === undefined) continue;
     found.set(key, { stamp, used, reset: row.resets_at });
     pending.delete(key);
   }
@@ -76,13 +66,17 @@ function scaledDecimal(value: number): bigint {
   return BigInt(coefficient.replace(".", "")) * 10n ** BigInt(324 + Number(exponent) - places);
 }
 
-function similar(old: Reading, used: number, reset: unknown, now: s.ProbeNow): boolean {
+function similar(old: Reading, used: number, reset: unknown, offsetMinutes: number): boolean {
   const delta = scaledDecimal(used) - scaledDecimal(old.used);
   const limit = 2n * 10n ** 324n;
   if (delta <= -limit || delta >= limit) return false;
-  const [left, right] = [s.sampleTime(old.reset, now), s.sampleTime(reset, now)];
-  if (Number.isNaN(left) || Number.isNaN(right)) deferNow("quota history reset outside UTC range");
-  return left === right || Math.abs((left ?? Infinity) - (right ?? Infinity)) <= 60_000;
+  const left = probeTime(old.reset, offsetMinutes)?.micros;
+  const right = probeTime(reset, offsetMinutes)?.micros;
+  for (const value of [left, right])
+    if (value !== undefined && !inUtcRange(value))
+      deferNow("quota history reset outside UTC range");
+  if (left === undefined || right === undefined) return left === right;
+  return left - right <= 60_000_000n && right - left <= 60_000_000n;
 }
 
 function eventLine(event: object): string {
@@ -99,13 +93,11 @@ function eventLine(event: object): string {
 
 type Batch = (samples: readonly QuotaSampleRow[]) => (host_id: string) => string[];
 export function sampleBatch(real: string, iso: string, min: number): Batch {
-  const [stamp, zone] = [timestamp(iso), ZONE.exec(iso)];
-  if (stamp === undefined || Number.isNaN(stamp) || zone === null)
+  const clock = probeTime(iso, 0);
+  if (clock?.offset !== true || !inUtcRange(clock.micros))
     deferNow("quota sample clock needs Python");
-  const [, hours = "+00", minutes = "00"] = zone;
-  const offsetMinutes = Number(hours) * 60 + (hours.startsWith("-") ? -1 : 1) * Number(minutes);
-  const now = { ms: stamp, offsetMinutes };
-  const ts = zone[0] === "Z" ? iso.slice(0, -1) + "+00:00" : iso;
+  const { micros: stamp, seconds: ts } = clock;
+  const offsetMinutes = clock.offsetMicros / 60_000_000;
   const skill_version = skillVersion();
   return (samples) => {
     const seen = min
@@ -114,12 +106,12 @@ export function sampleBatch(real: string, iso: string, min: number): Batch {
     const rows = samples.filter((sample) => {
       const key = scope(sample);
       const previous = seen.get(key);
-      const age = stamp - (previous?.stamp ?? Infinity);
+      const age = previous ? stamp - previous.stamp : -1n;
       if (
         previous &&
-        age >= 0 &&
-        age < min * 60_000 &&
-        similar(previous, sample.used_percent, sample.resets_at, now)
+        age >= 0n &&
+        age < BigInt(min) * 60_000_000n &&
+        similar(previous, sample.used_percent, sample.resets_at, offsetMinutes)
       )
         return false;
       seen.set(key, { stamp, used: sample.used_percent, reset: sample.resets_at });

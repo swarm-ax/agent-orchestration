@@ -73,10 +73,10 @@ function tree(cwd: string) {
     });
 }
 
-function compare(t: TestContext, flags: string[], initial?: string, sample = false) {
+function compare(t: TestContext, flags: string[], initial?: string, sample = false, now = NOW) {
   const options = fixture(t);
   const { cwd, env } = options;
-  const args = [...flags, "--now", NOW];
+  const args = [...flags, "--now", now];
   function setup() {
     fs.mkdirSync(cwd);
     if (initial !== undefined) {
@@ -393,3 +393,15 @@ void test("available defers unseen followups before Python stamps them", (t) =>
       assert.ok(fs.readFileSync(join(cwd, FILE), "utf8").includes("seen_at:"));
     },
   ));
+
+for (const offset of ["+00:00:30", "+01:00:00.5"]) {
+  void test("naive resume time uses the resolved probe offset " + offset, (t) => {
+    for (const second of ["01", "00"]) {
+      const initial = HOST.replace(
+        "2027-01-05T00:00:00+00:00",
+        "2026-01-01T00:00:" + second,
+      ).replace("needs: T3", "ref: next\n    needs: T3");
+      compare(t, ["--available", DISCOVERY], initial, false, "2026-01-01T00:00:00" + offset);
+    }
+  });
+}

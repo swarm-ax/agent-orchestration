@@ -2,14 +2,14 @@
 import { join } from "node:path";
 
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { expandUser as sharedExpandUser } from "../shared/paths.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { probeHelpCommand } from "./probe-caller.ts";
+import { probeClock } from "./probe-clock.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
-import { formatStatusNow, type StatusCommandOptions } from "./status.ts";
+import type { StatusCommandOptions } from "./status.ts";
 
 type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -133,14 +133,11 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
   };
 }
 
-export function parseLiveProbeNow(raw: string | undefined, env: Env): { iso: string; now: Now } {
-  const iso = formatStatusNow(raw, env);
-  const s = iso.slice(-6, -5) === "-" ? -1 : 1;
-  const off = s * (Number(iso.slice(-5, -3)) * 60 + Number(iso.slice(-2)));
-  const ms = parseTime(iso, { ms: 0, offsetMinutes: off });
-  if (ms === undefined) return deferNow("--now invalid");
-  const now: Now = { ms: Number(ms), offsetMinutes: off };
-  return { iso, now };
+export function parseLiveProbeNow(
+  raw: string | undefined,
+  env: Env,
+): { iso: string; now: sh.ProbeNow } {
+  return probeClock(raw, env, new Date());
 }
 
 export function expandUser(raw: string, home: string): string {
@@ -211,7 +208,7 @@ export function formatProbeOutput(
 export function sampleTargets(
   targets: readonly YamlMap[],
   opts: ProbeSamplerContext,
-  now: Now,
+  now: sh.ProbeNow,
   samplers?: ProbeSamplers,
 ): { acts: SampleAct[]; samples: sh.QuotaSampleRow[] } {
   const [acts, samples]: [SampleAct[], sh.QuotaSampleRow[]] = [[], []];

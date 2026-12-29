@@ -5,17 +5,16 @@ import { assetsPath } from "../../core/entry.ts";
 import { parseEntryLine, retention, type Row } from "../../host/ledger.ts";
 import { capabilityFailure, probeCapabilityLines } from "../../outcomes/capabilities.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import {
-  callerOffset,
   catalogPathFromCwd,
   collapseParents,
   commitCapabilityAssets,
   hasFastTierDefault,
   planCapabilityAssets,
 } from "./probe-capability-assets.ts";
+import { evidenceMicros, probeClock } from "./probe-clock.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;
@@ -65,13 +64,7 @@ function unsupportedFlag(name: string, hasValue: boolean): never {
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const nonempty = (value: string | undefined): string | undefined =>
   value === "" ? undefined : value;
-const TIME_WHITESPACE = pythonRegex(String.raw`^[\x09-\x0d ]*([^\r\n]*?)[\x09-\x0d ]*\Z`);
 const BLANK_PATH = pythonRegex(String.raw`^\s*\Z`);
-
-const DATE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
-const TIME = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`,
-);
 
 function parseFlags(argv: readonly string[]): Map<string, string> {
   // Argparse can print help even after an unknown option or positional argument.
@@ -100,22 +93,6 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
   }
   if (!flags.has("--capabilities")) refuseArguments();
   return flags;
-}
-
-function cutoff(
-  raw: string | undefined,
-  env: NonNullable<ProbeCapabilitiesOptions["env"]>,
-  now: number,
-): number | undefined {
-  const value = TIME_WHITESPACE.exec(raw ?? "")?.[1];
-  if (value === undefined) deferNow("--now needs Python");
-  if (value === "") return undefined;
-  const stamp = DATE.test(value) ? value + "T23:59:59" : value;
-  const instant = TIME.test(stamp) ? parseInstant(stamp) : undefined;
-  if (instant === undefined || !Number.isSafeInteger(instant.micros))
-    deferNow("--now needs Python");
-  if (instant.offset || env.TZ === "UTC" || env.TZ === "Etc/UTC") return instant.micros;
-  return instant.micros - callerOffset(env, new Date(now)) * 60_000_000;
 }
 
 function fileArg(cwd: string, given: string): string {
@@ -159,21 +136,11 @@ function failLedger(kind: ReadFailure, reason: string, pendingWork: boolean): ne
   return deferNow(reason);
 }
 
-function checkEvidenceTime(row: Row, wallClockMs: number | undefined): void {
-  const time = row.ts;
-  if (typeof time !== "string") return;
-  if (!TIME.test(time) && !DATE.test(time)) deferNow("ledger evidence timestamp needs Python");
-  const stamp = parseInstant(time);
-  if (stamp === undefined || !Number.isSafeInteger(stamp.micros))
-    deferNow("ledger evidence timestamp needs Python");
-  if (wallClockMs === Math.floor(stamp.micros / 1000))
-    deferNow("ledger evidence is within the wall clock's current millisecond");
-}
-
 function readEvidence(
   ledger: string,
   useCache: boolean,
   pendingWork: boolean,
+  stamps: Map<string, bigint>,
   wallClockMs?: number,
 ): Row[] {
   if (
@@ -195,7 +162,16 @@ function readEvidence(
         continue;
     }
     keep(text.length);
-    checkEvidenceTime(row, wallClockMs);
+    if (typeof row.ts === "string") {
+      const stamp = evidenceMicros(row.ts);
+      if (
+        wallClockMs !== undefined &&
+        stamp >= BigInt(wallClockMs) * 1000n &&
+        stamp < BigInt(wallClockMs + 1) * 1000n
+      )
+        deferNow("ledger evidence is within the wall clock current millisecond");
+      stamps.set(row.ts, stamp);
+    }
     rows.push(row);
   }
   return rows;
@@ -210,8 +186,8 @@ export function runProbeCapabilities(
     const env = options?.env ?? process.env;
     const cwd = options?.cwd ?? process.cwd();
     const flags = parseFlags(argv);
-    const now = Date.now();
-    const asOf = cutoff(flags.get("--now"), env, now);
+    const resolved = probeClock(flags.get("--now"), env, new Date());
+    const stamps = new Map<string, bigint>();
     const home = nonempty(options?.home ?? env.HOME);
     const givenAssets = flags.get("--assets") ?? nonempty(env.AGENT_ORCHESTRATION_ASSETS);
     if (givenAssets === undefined && home === undefined) deferNow("default assets need HOME");
@@ -219,7 +195,7 @@ export function runProbeCapabilities(
     checkFastTierConfig(cwd, home, env, assets);
     const beside = dirname(resolve(assets));
     const full = flags.has("--full");
-    const clock = { raw: flags.get("--now"), ms: (asOf ?? now * 1000) / 1000 };
+    const clock = { seconds: resolved.seconds, ms: resolved.now.ms };
     const plan = planCapabilityAssets(assets, env, clock, full, home);
     const givenLedger = flags.get("--ledger");
     const ledger =
@@ -228,10 +204,12 @@ export function runProbeCapabilities(
       ledger,
       env.AO_LEDGER_CACHE !== "0",
       plan.count > 0 || plan.bytes !== undefined,
-      asOf === undefined ? now : undefined,
+      stamps,
+      resolved.wall ? clock.ms : undefined,
     );
     const lines = probeCapabilityLines(rows, {
-      asOf: asOf ?? now * 1000,
+      asOf: resolved.micros,
+      stamps,
       full,
     });
     const n = plan.count;

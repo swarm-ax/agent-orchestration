@@ -12,7 +12,7 @@ const dateOnly = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const clockTime = pythonRegex(
   String.raw`^([0-9]{2})(?:(:?)([0-9]{2})(?:\2([0-9]{2})(?:[.,]([0-9]+))?)?)?\Z`,
 );
-const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*[\x00-\x7f]\Z`);
+const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*(?!Z)[\x00-\x7f]\Z`);
 const offsetTail = pythonRegex(String.raw`([+-][0-9:.,]+)\Z`);
 const monthDayTime = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`,
@@ -25,7 +25,13 @@ const micros = (text: string): number => Number(text.slice(0, 6).padEnd(6, "0"))
 const fractionText = (fraction: number): string =>
   fraction === 0 ? "" : "." + String(fraction).padStart(6, "0");
 
-export type ProductionTime = { micros: bigint; iso: string; seconds: string; offset: boolean };
+export type ProductionTime = {
+  micros: bigint;
+  iso: string;
+  seconds: string;
+  offset: boolean;
+  offsetMicros: number;
+};
 type Env = Readonly<Record<string, string | undefined>>;
 
 function firstWeek(year: number): number {
@@ -100,14 +106,18 @@ function parseClock(raw: string, hasZone: boolean): { hms: string; fraction: num
   return { hms: `${hour}:${minute}:${second}`, fraction: subsecond };
 }
 
-function instant(raw: string, defaultOffset?: () => number): ProductionTime | undefined {
+export function instant(
+  raw: string,
+  defaultOffset?: () => number,
+  endOfDay = true,
+): ProductionTime | undefined {
   const parts = splitDate(raw);
   if (parts === undefined) return undefined;
   const { date, time } = parts;
   const separator = (time.codePointAt(0) ?? 0) > 0xffff ? 2 : 1;
   const rest =
     time === ""
-      ? dateOnly.test(raw) && defaultOffset !== undefined
+      ? endOfDay && dateOnly.test(raw) && defaultOffset !== undefined
         ? "23:59:59"
         : "00:00:00"
       : time.slice(separator);
@@ -126,6 +136,7 @@ function instant(raw: string, defaultOffset?: () => number): ProductionTime | un
     iso: calendar + fractionText(clock.fraction) + zone,
     seconds: calendar + zone,
     micros: BigInt(whole.micros) + BigInt(clock.fraction - offset),
+    offsetMicros: offset,
     offset: rawZone !== "",
   };
 }
@@ -173,6 +184,7 @@ export function wallTime(at: Date, env: Env): ProductionTime {
     iso: local.slice(0, 19) + fraction + zone,
     seconds: local.slice(0, 19) + zone,
     micros: BigInt(at.getTime()) * 1000n,
+    offsetMicros: offset,
     offset: false,
   };
 }

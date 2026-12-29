@@ -46,7 +46,8 @@ export type ListingContext = {
 };
 export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): string[] {
   try {
-    const { lines, holds, count } = followupSummary(assets, entries, ctx);
+    const now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
+    const { lines, holds, count } = followupSummary(assets, entries, now, ctx);
     const actions = [...holds];
     const clear = "then clear each with followups --done <ref>";
     if (count) actions.push(`run the ${count} due follow-up(s) above, ${clear}`);
@@ -62,10 +63,10 @@ export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingC
 export function followupSummary(
   assets: YamlMap,
   entries: YamlMap[],
+  now: models.Now,
   ctx: ListingContext,
 ): { lines: string[]; holds: string[]; count: number } {
   const { flags } = ctx.args;
-  const now: models.Now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
   const effective = effectiveAssets(assets, ctx.harness);
   const { available } = ctx;
   effective.assets.delete("harnesses");

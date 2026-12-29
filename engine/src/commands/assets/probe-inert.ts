@@ -7,6 +7,7 @@ import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { stampUnseen } from "./followups-read.ts";
+import { displaySecond } from "./provider-edit.ts";
 
 export { hasInvalidGroupValues } from "./probe-merge.ts";
 
@@ -51,7 +52,7 @@ export function stampUndated(
   const items = assets.get("followups");
   if (!Array.isArray(items) || items.every((item) => !(item instanceof Map) || isDated(item)))
     return text;
-  const iso = typeof nowIso === "string" ? nowIso : nowIso();
+  const iso = displaySecond(typeof nowIso === "string" ? nowIso : nowIso());
   const edit = editFollowups(text, iso, (_assets, entries) => {
     stampUnseen(entries, iso);
   });
