@@ -171,6 +171,7 @@ export function compileLaunch(
       file,
       specAbs,
       options.clock?.stamp,
+      options.ledger,
     ),
   };
 }

@@ -1,5 +1,5 @@
 // Pause precheck and gate resolution helpers for `orch launch` (LN-4, #618).
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { withAssetsLock } from "../commands/assets/lock.ts";
@@ -7,7 +7,7 @@ import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
 import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
 import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
-import { appendLine, hostLine, ledgerPath } from "../commands/ledger/store.ts";
+import { appendLine, hostLine, ledgerPath, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { boundedLock } from "../commands/review/reviews-lock.ts";
 
@@ -24,6 +24,59 @@ function readGateState(gatesIndex: string): Record<string, GateEntry> | undefine
   }
 }
 
+function resolveGateTarget(
+  specAbs: string,
+  env: { cwd?: string; assetsPath: string },
+  explicitLedger?: string,
+): { gatesIndex: string; realLedger: string; suffix: string } | undefined {
+  const assetsReal = resolve(env.assetsPath);
+  const ledger =
+    explicitLedger !== undefined
+      ? ledgerPath(resolve(env.cwd ?? process.cwd(), explicitLedger))
+      : ledgerPath(assetsReal);
+  const gatesIndex =
+    explicitLedger !== undefined
+      ? `${ledger}.gates.json`
+      : existsSync(`${ledger}.gates.json`)
+        ? `${ledger}.gates.json`
+        : join(dirname(assetsReal), "ledger.jsonl.gates.json");
+  if (!existsSync(gatesIndex)) return undefined;
+  let realSpec = specAbs;
+  try {
+    realSpec = realpathSync(specAbs);
+  } catch {
+    return undefined;
+  }
+  return {
+    gatesIndex,
+    realLedger: gatesIndex.slice(0, -".gates.json".length),
+    suffix: `/${gateLabel(`spec-${gateDigest(realSpec).slice(0, 20)}`)}`,
+  };
+}
+
+/** Check before writing payload whether gate resolution will need a ledger rotation or touch it. */
+export function launchGateLedger(
+  specAbs: string,
+  env: { cwd?: string; assetsPath: string },
+  explicitLedger?: string,
+): { realLedger: string; needsRotation: boolean } | undefined {
+  const target = resolveGateTarget(specAbs, env, explicitLedger);
+  if (target === undefined) return undefined;
+  const state = readGateState(target.gatesIndex);
+  if (state === undefined) return undefined;
+  const hasMatch = Object.keys(state).some(
+    (k) => k.startsWith("launch:") && k.endsWith(target.suffix),
+  );
+  if (!hasMatch) return undefined;
+  let size = 0;
+  try {
+    size = lstatSync(target.realLedger).size;
+  } catch {
+    size = 0;
+  }
+  return { realLedger: target.realLedger, needsRotation: size >= ROTATE_BYTES };
+}
+
 /** Acquire assets/gates locks and resolve any prior `launch:<repo>/<item-hash>` gate entry.
  * When the gates lock is unusable, leaves `gates.json` untouched instead of writing unlocked. */
 export function finishLaunchLocks(
@@ -38,24 +91,9 @@ export function finishLaunchLocks(
 ): void {
   const assetsReal = resolve(env.assetsPath);
   withAssetsLock(assetsReal, () => undefined);
-  const ledger =
-    explicitLedger !== undefined
-      ? ledgerPath(resolve(env.cwd ?? process.cwd(), explicitLedger))
-      : ledgerPath(assetsReal);
-  const gatesIndex =
-    explicitLedger !== undefined
-      ? `${ledger}.gates.json`
-      : existsSync(`${ledger}.gates.json`)
-        ? `${ledger}.gates.json`
-        : join(dirname(assetsReal), "ledger.jsonl.gates.json");
-  if (!existsSync(gatesIndex)) return;
-  let realSpec = specAbs;
-  try {
-    realSpec = realpathSync(specAbs);
-  } catch {
-    return;
-  }
-  const suffix = `/${gateLabel(`spec-${gateDigest(realSpec).slice(0, 20)}`)}`;
+  const target = resolveGateTarget(specAbs, env, explicitLedger);
+  if (target === undefined) return;
+  const { gatesIndex, realLedger, suffix } = target;
   try {
     boundedLock(30).lock(gatesLockPath(gatesIndex), (): boolean => {
       const state = readGateState(gatesIndex);
@@ -69,7 +107,6 @@ export function finishLaunchLocks(
       const reason = entry?.inputs === null ? "resolved-unclassified" : "resolved-changed";
       const ts = nowStamp ?? `${new Date().toISOString().slice(0, 19)}+00:00`;
       const rowEnv = env.env ?? process.env;
-      const realLedger = gatesIndex.slice(0, -".gates.json".length);
       const ver = skillVersion();
       const row = hostLine(rowEnv, (host) =>
         JSON.stringify({

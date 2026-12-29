@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -265,6 +266,90 @@ await test("compiled launch routes --now, --ledger, and --paths natively", (t) =
   };
   assert.equal(row.ts, "2026-11-26T12:34:56+02:00");
   assert.deepEqual(row.paths, ["src/a.ts", "src/b.ts", "src/c.ts"]);
+  // F8: printed dispatch-check command must preserve the winning --ledger flag.
+  assert.ok(ts.stdout.includes("--ledger custom.jsonl --harness t3"), ts.stdout);
+});
+
+await test("F8: compiled launch dispatch-check quotes --ledger with spaces", (t) => {
+  const ctx = box(t, COMPILED_SPEC);
+  const res = runLaunch(
+    ["task.launch.yaml", "--now", "2026-11-26T12:34:56Z", "--ledger", "my ledger.jsonl"],
+    ctx,
+  );
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 0, res.stdout + res.stderr);
+  assert.ok(res.stdout.includes("--ledger 'my ledger.jsonl' --harness t3"), res.stdout);
+});
+
+await test("F9: manual launch with matching gate on >2 MiB ledger defers before writing payload", (t) => {
+  const ctx = box(t);
+  const big = join(ctx.cwd, "big.jsonl");
+  const pad = JSON.stringify({ event: "note", note: "x".repeat(200) }) + "\n";
+  writeFileSync(big, pad.repeat(11_000));
+  const specAbs = realpathSync(join(ctx.cwd, "task.launch.yaml"));
+  const key = `launch:orchard/${gateLabel(`spec-${gateDigest(specAbs).slice(0, 20)}`)}`;
+  writeFileSync(
+    `${big}.gates.json`,
+    JSON.stringify({
+      [key]: { gate: "launch", ref: "orchard/task", reason: "no-offers", inputs: null },
+    }) + "\n",
+  );
+
+  const res = runLaunch(["task.launch.yaml", "--ledger", big], ctx);
+  assert.deepEqual(res, { status: "defer", reason: "ledger needs rotation" });
+  assert.equal(existsSync(ctx.payload), false);
+});
+
+await test("F10: symlink payload rejection creates neither ledger nor sqlite lock", (t) => {
+  const ctx = box(t, COMPILED_SPEC);
+  const target = join(ctx.cwd, "outside.json");
+  writeFileSync(target, "keep");
+  symlinkSync(target, ctx.payload);
+  const custom = join(ctx.cwd, "custom.jsonl");
+
+  const res = runLaunch(
+    ["task.launch.yaml", "--now", "2026-11-26T12:34:56Z", "--ledger", custom],
+    ctx,
+  );
+  assert.equal(res.status, "handled", JSON.stringify(res));
+  assert.equal(res.exitCode, 1);
+  assert.ok(res.stdout.includes("cannot write payload"), res.stdout);
+  assert.equal(existsSync(custom), false);
+  assert.equal(existsSync(`${custom}.write.lock.sqlite`), false);
+  assert.equal(readFileSync(target, "utf8"), "keep");
+});
+
+await test("F11: --ledger pointing at payload path defers cleanly with zero writes", (t) => {
+  const ctx = box(t, COMPILED_SPEC);
+  const res = runLaunch(
+    ["task.launch.yaml", "--now", "2026-11-26T12:34:56Z", "--ledger=task.payload.json"],
+    ctx,
+  );
+  assert.deepEqual(res, { status: "defer", reason: "ledger path matches payload path" });
+  assert.equal(existsSync(ctx.payload), false);
+  assert.equal(existsSync(`${ctx.payload}.write.lock.sqlite`), false);
+  assert.equal(existsSync(ctx.defaultLedger), false);
+});
+
+await test("F11: manual launch with matching gate and --ledger=task.payload.json defers cleanly", (t) => {
+  const ctx = box(t);
+  const specAbs = realpathSync(join(ctx.cwd, "task.launch.yaml"));
+  const key = `launch:orchard/${gateLabel(`spec-${gateDigest(specAbs).slice(0, 20)}`)}`;
+  writeFileSync(ctx.payload, "");
+  writeFileSync(
+    `${ctx.payload}.gates.json`,
+    JSON.stringify({
+      [key]: { gate: "launch", ref: "orchard/task", reason: "no-offers", inputs: null },
+    }) + "\n",
+  );
+
+  const res = runLaunch(
+    ["task.launch.yaml", "--now", "2026-11-26T12:34:56Z", "--ledger=task.payload.json"],
+    ctx,
+  );
+  assert.deepEqual(res, { status: "defer", reason: "ledger path matches payload path" });
+  assert.equal(readFileSync(ctx.payload, "utf8"), "");
+  assert.equal(existsSync(`${ctx.payload}.write.lock.sqlite`), false);
 });
 
 for (const [label, extra, expectedReason] of [

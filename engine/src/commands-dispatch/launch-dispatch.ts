@@ -11,13 +11,14 @@ import {
   type YamlMap,
 } from "../core/entry.ts";
 import * as briefs from "./launch-compiled.ts";
-import { finishLaunchLocks } from "./launch-gate.ts";
+import { finishLaunchLocks, launchGateLedger } from "./launch-gate.ts";
 import {
   cleanupStaleLaunchPayloads,
   defaultPayloadPath,
   formatCodexCommand,
   formatLaunchOutput,
   renderLaunchPayload,
+  safeRealPath,
   t3WorkspaceStrategy,
   writeLaunchPayloadFile,
   type LaunchPayload,
@@ -272,6 +273,10 @@ function finishDispatch(
 ): DispatchResult {
   const { payload, compiled, phaseRef, repoBase } = built;
   const outPath = defaultPayloadPath(specAbs, cliHarness ?? (spec.harness || null));
+  const gate = launchGateLedger(specAbs, env, options.ledger);
+  if (gate?.needsRotation === true) deferNow("ledger needs rotation");
+  if (gate !== undefined && safeRealPath(gate.realLedger) === safeRealPath(outPath))
+    deferNow("ledger path matches payload path");
   const writePayload = (): void => {
     writeLaunchPayloadFile(
       outPath,

@@ -1,6 +1,7 @@
 // Pure payload formatting, ledger row building, CLI output formatting, and atomic private file
 // writing for `orch launch` (parity with `orch_dispatch_launch.py` and `orch_launch_reporting.py`).
 import {
+  accessSync,
   closeSync,
   constants,
   fstatSync,
@@ -427,6 +428,47 @@ export function cleanupStaleLaunchPayloads(specAbs: string, cliHarness?: string)
     }
   }
   return notes;
+}
+
+/** Format `dispatch-check` command preserving explicit `--ledger`, matching Python `_orch_command`. */
+export function formatDispatchCheckCommand(
+  ref: string,
+  selectionId: string,
+  harness: string,
+  explicitLedger?: string,
+): string {
+  const parts = [
+    "orch.py",
+    "dispatch-check",
+    `--ref=${ref}`,
+    `--selection=${selectionId}`,
+    ...(explicitLedger === undefined ? [] : ["--ledger", explicitLedger]),
+  ];
+  return `${parts.map(shellQuote).join(" ")} --harness ${shellQuote(harness)} --observed "$DISPATCH_OBSERVATION"`;
+}
+
+/** Validate payload destination before touching the ledger or creating lock files. */
+export function validatePayloadTarget(outPath: string): void {
+  try {
+    const st = lstatSync(outPath);
+    if (st.isSymbolicLink()) throw new Error(`refusing to overwrite symlink at ${outPath}`);
+    if (st.isDirectory()) throw new Error(`payload path is a directory: ${outPath}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  let dir = dirname(outPath);
+  for (;;) {
+    try {
+      if (!lstatSync(dir).isDirectory()) throw new Error(`parent path is not a directory: ${dir}`);
+      accessSync(dir, constants.W_OK | constants.X_OK);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = dirname(dir);
+      if (parent === dir) return;
+      dir = parent;
+    }
+  }
 }
 
 /** Write a launch payload atomically, preserving existing file mode (new files use 0o666 & ~umask). */

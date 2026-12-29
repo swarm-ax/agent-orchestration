@@ -9,7 +9,10 @@ import {
   buildSelectReceiptRow,
   cleanupStaleLaunchPayloads,
   formatCompiledLaunchOutput,
+  formatDispatchCheckCommand,
   renderSelectLedgerLine,
+  safeRealPath,
+  validatePayloadTarget,
 } from "./launch-payload.ts";
 import { reviewerDegradation, type ResolvedOffer } from "./launch-roles.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
@@ -51,6 +54,7 @@ export function receipt(
   file: string,
   specAbs: string,
   ts: string = localStamp(now),
+  explicitLedger?: string,
 ): Compiled["record"] {
   const runId = randomUUID().replaceAll("-", "");
   const row = buildSelectReceiptRow({
@@ -82,6 +86,19 @@ export function receipt(
     }),
   );
   return (outPath, writePayload) => {
+    if (safeRealPath(file) === safeRealPath(outPath)) {
+      return deferNow("ledger path matches payload path");
+    }
+    const writeFail = (err: string): DispatchResult =>
+      handled(1, [
+        `error: cannot write payload to ${outPath}: ${err}`,
+        "error: 1 problem(s); action: pass a writable file path to --out and rerun launch",
+      ]);
+    try {
+      validatePayloadTarget(outPath);
+    } catch (error) {
+      return writeFail(error instanceof Error ? error.message : String(error));
+    }
     const state: { writeError: string | undefined; wrote: boolean } = {
       writeError: undefined,
       wrote: false,
@@ -101,12 +118,7 @@ export function receipt(
     try {
       appendLine(file, line, true, undefined, ready);
     } catch (error) {
-      if (state.writeError !== undefined) {
-        return handled(1, [
-          `error: cannot write payload to ${outPath}: ${state.writeError}`,
-          "error: 1 problem(s); action: pass a writable file path to --out and rerun launch",
-        ]);
-      }
+      if (state.writeError !== undefined) return writeFail(state.writeError);
       if (isDeferral(error) || error instanceof AppendFailed) throw error;
       if (!state.wrote) {
         return handled(1, [action("restore selection ledger access and rerun launch")]);
@@ -125,7 +137,7 @@ export function receipt(
       isCodex: r.isCodex,
       plain: false,
       selectionId: runId,
-      verifyCommand: `orch.py dispatch-check --ref=${ref} --selection=${runId} --harness ${r.harness} --observed "$DISPATCH_OBSERVATION"`,
+      verifyCommand: formatDispatchCheckCommand(ref, runId, r.harness, explicitLedger),
     });
     return handled(0, report.stdout, report.stderr);
   };

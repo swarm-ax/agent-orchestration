@@ -102,8 +102,8 @@ const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock, ledger?: string): 
   repoRoot: env.repoRoot,
   env: env.env ?? {},
   selectCapture: undefined,
-  ...(clock === undefined ? {} : { clock }),
-  ...(ledger === undefined ? {} : { ledgerPath: ledger }),
+  ledgerPath: ledger,
+  clock,
 });
 const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
   kind: "no-dispatchable-model",
