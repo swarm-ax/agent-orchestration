@@ -52,7 +52,12 @@ export function attach(
     floatPenalty: low > base,
     ...(count ? { count } : {}),
   };
-  scan.rows.push({ ...row, pace, surplus: read.applied ? read.surplus : 0 });
+  scan.rows.push({
+    ...row,
+    pace,
+    surplus: read.applied ? read.surplus : 0,
+    ...(state !== "ok" ? { status: state } : {}),
+  });
 }
 
 export function penalize(rows: Row[]): void {
